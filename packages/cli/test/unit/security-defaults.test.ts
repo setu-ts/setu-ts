@@ -212,7 +212,8 @@ describe('M140a scaffold security defaults', () => {
       if (envExists) await fs.writeFile('/work/shop/.env', new TextEncoder().encode('PORT=3000\n'));
       else await fs.rm('/work/shop/.env');
       expect(await runCli(['add', 'session'], { ...deps, cwd: '/work/shop' })).toBe(0);
-      expect(fs.read('/work/shop/.gitignore')).toBe(after);
+      // The test file's own exception is always the last line.
+      expect(fs.read('/work/shop/.gitignore')).toBe(`${after}!/.env.test\n`);
       expect(fs.read('/work/shop/.env')).toContain(`SESSION_SECRET=${'f'.repeat(64)}`);
       expect(lines.some((line) => line.startsWith('Added .env to .gitignore'))).toBe(
         before !== after,
@@ -239,7 +240,7 @@ describe('M140a scaffold security defaults', () => {
     await fs.writeFile('/work/shop/.gitignore', new TextEncoder().encode('node_modules/\n'));
     expect(await runCli(['add', 'session'], { ...deps, cwd: '/work/shop' })).toBe(0);
     expect(fs.read('/work/shop/config/local.env')).toContain(`SESSION_SECRET=${'b'.repeat(64)}`);
-    expect(fs.read('/work/shop/.gitignore')).toBe('node_modules/\nconfig/local.env\n');
+    expect(fs.read('/work/shop/.gitignore')).toBe('node_modules/\nconfig/local.env\n!/.env.test\n');
     await fs.writeFile(
       '/work/shop/.gitignore',
       new TextEncoder().encode('config/local.env\n!config/local.env\n'),
@@ -329,8 +330,8 @@ describe('M140a scaffold security defaults', () => {
       if (after === null) expect(fs.has(path)).toBe(false);
       else expect(fs.read(path)).toBe(after ?? scaffolded);
       // A scaffold's own .gitignore already lists the file after its only
-      // negation (`!.env.example`), so nothing is appended to it.
-      expect(fs.read('/work/shop/.gitignore')).toBe(gitignore);
+      // negation (`!.env.example`), so only the test file's exception joins it.
+      expect(fs.read('/work/shop/.gitignore')).toBe(`${gitignore}!/.env.test\n`);
     },
   );
 

@@ -164,9 +164,9 @@ describe('functional hosts and generated test tasks', () => {
         }
         const env =
           target === 'node'
-            ? '--env-file-if-exists=.env '
+            ? `--env-file-if-exists=.env ${name === 'full-stack' ? '--env-file-if-exists=.env.test ' : ''}`
             : target === 'deno' && files.some(({ path }) => path === '.env')
-              ? '--env-file=.env '
+              ? `--env-file=.env ${name === 'full-stack' ? '--env-file=.env.test ' : ''}`
               : '';
         const unit =
           target === 'deno'

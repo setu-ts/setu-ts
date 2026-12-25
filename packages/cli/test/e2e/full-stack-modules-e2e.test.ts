@@ -103,6 +103,8 @@ it(
       process.stdout.write(`Built manifest route id: ${articleRoute!.id}\n`);
       // (1, X91-2) The generated module tests pass with no hand edit: they sign a
       // session and send its CSRF token.
+      // A fresh clone has no dotenv file: the committed `.env.test` stands in.
+      await nodeFs.rm(`${project}/.env`);
       const unit = await npmRun(project, 'test');
       expect(unit.code, unit.output).toBe(0);
       process.stdout.write(

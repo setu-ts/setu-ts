@@ -49,7 +49,7 @@ import {
 } from '../templates/project-files.ts';
 import { resolveTemplateChoice, type TemplateChoice } from '../templates/choice.ts';
 import { resolveLoggerChoice, withLogger } from '../templates/logger.ts';
-import { isCoveredDotenvName, readEnvFilePath } from '../templates/env-file.ts';
+import { isCoveredDotenvName, readDotenvFlag } from '../templates/env-file.ts';
 import { planWorkspacePeers } from '../utils/peer-dependencies.ts';
 import { listTemplates } from '../templates/registry.ts';
 import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
@@ -349,7 +349,7 @@ function planMember(
       readonly ok: false;
       readonly message: string;
     } {
-  const envFile = readEnvFilePath(args.flags['dotenv']);
+  const envFile = readDotenvFlag(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
 
   const extra: GeneratedFile[] = [];
@@ -851,7 +851,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   );
   // A custom dotenv name the generated `.env`/`.env.*` rules miss is recorded,
   // so the managed root .dockerignore lists it on every regeneration.
-  const envFlag = readEnvFilePath(args.flags['dotenv']);
+  const envFlag = readDotenvFlag(args.flags['dotenv']);
   const envFilePath =
     envFlag.ok &&
     envFlag.path !== undefined &&

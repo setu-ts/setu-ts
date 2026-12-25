@@ -23,13 +23,13 @@ import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.t
 import { escapeName } from '../utils/names.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import {
-  assignedEnvValue,
   planAddEnvVariable,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
   readProjectText,
   resolveEnvFile,
 } from '../utils/env-planning.ts';
+import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { isCoveredDotenvName } from '../templates/env-file.ts';
 import { workspaceManifestRefusal, workspaceMemberOf } from '../app-loader.ts';
 import type { EnvVariable } from '../templates/registry.ts';

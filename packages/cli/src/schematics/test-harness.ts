@@ -135,9 +135,44 @@ export async function createTestApplication(): Promise<IKernelApplication> {
  * @returns The `test/support/server.ts` contents
  */
 export function renderTestServer(runtime: TargetRuntime): string {
-  if (runtime === 'cloudflare-workers') {
-    return `import { createTestHarness } from 'wrangler';
+  return runtime === 'cloudflare-workers'
+    ? renderWorkersTestServer(true)
+    : renderSocketTestServer();
+}
 
+/**
+ * The Workers test server as releases before 0.15 wrote it, without the secrets.
+ *
+ * `setu add` replaces a file with exactly this text, so an existing project's
+ * tests read `.env.test`; anything else is the developer's.
+ *
+ * @returns The earlier `test/support/server.ts` contents
+ */
+export function renderWorkersTestServerWithoutSecrets(): string {
+  return renderWorkersTestServer(false);
+}
+
+/** Renders the workerd-backed test server, with or without the `.env.test` read. */
+function renderWorkersTestServer(secrets: boolean): string {
+  return `${secrets ? "import { readFileSync } from 'node:fs';\nimport { parseEnv } from 'node:util';\n" : ''}import { createTestHarness } from 'wrangler';
+${
+  secrets
+    ? `
+/** The secrets \`.env.test\` holds, when the project has that file. */
+function testSecrets(): Record<string, string> {
+  try {
+    const text = readFileSync(new URL('../../.env.test', import.meta.url), 'utf8');
+    return Object.fromEntries(
+      Object.entries(parseEnv(text)).map(([name, value]) => [name, value ?? '']),
+    );
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+`
+    : ''
+}
 /**
  * Boots the real Worker on workerd, with the bindings \`wrangler.toml\` declares.
  *
@@ -150,7 +185,7 @@ export async function startTestServer(): Promise<
   { readonly baseUrl: string; readonly stop: () => Promise<void> }
 > {
   const harness = createTestHarness({
-    workers: [{ configPath: new URL('../../wrangler.toml', import.meta.url) }],
+    workers: [{ configPath: new URL('../../wrangler.toml', import.meta.url) }],${secrets ? '\n    secrets: testSecrets(),' : ''}
   });
   const { url } = await harness.listen();
   return {
@@ -161,7 +196,10 @@ export async function startTestServer(): Promise<
   };
 }
 `;
-  }
+}
+
+/** Renders the test server that starts the application on a free loopback port. */
+function renderSocketTestServer(): string {
   return `import { createServer } from 'node:net';
 import { createApp } from '../../setu.config.ts';
 

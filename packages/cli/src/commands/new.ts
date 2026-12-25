@@ -58,7 +58,7 @@ import {
   withEnvFile,
   workersQueueProjectNameLimit,
 } from '../templates/project-files.ts';
-import { readEnvFilePath } from '../templates/env-file.ts';
+import { readDotenvFlag } from '../templates/env-file.ts';
 import { DEFAULT_BASE_PORT, readPortFlag, workspaceProjectSlug } from '../workspace/manifest.ts';
 import {
   BROKERS,
@@ -513,7 +513,7 @@ function readProjectOptions(
   const choice = resolveTemplateChoice(args);
   if (!choice.ok) return { ok: false, message: choice.message };
 
-  const envFile = readEnvFilePath(args.flags['dotenv']);
+  const envFile = readDotenvFlag(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
 
   // The no-template path is a HOST like any other — that is what gives a bare

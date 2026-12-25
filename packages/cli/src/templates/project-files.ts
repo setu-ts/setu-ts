@@ -43,6 +43,12 @@ import type {
 } from './registry.ts';
 import { packagesOf } from './registry.ts';
 import { renderConfigOptions } from './env-file.ts';
+import {
+  ENV_TEST_FILE,
+  ENV_TEST_IGNORE_LINE,
+  envTestFlag,
+  withTestSecrets,
+} from './env-test-file.ts';
 import { defaultLogger, withLogger } from './logger.ts';
 import {
   DENO_CLI_IMPORTS,
@@ -1318,6 +1324,7 @@ function denoTasks(
   // the platform environment and pass no flag (the image CMD runs the entry
   // directly, never `npm start`), so this flag cannot reach a container.
   const denoEnvFile = dotenvFlag(runtime, manifest);
+  const testSecrets = signingSecretNames(manifest).length === 0 ? '' : envTestFlag(runtime);
   const start = `NODE_ENV=production deno run ${denoPermissions(manifest)} ${denoEnvFile}${entry}`;
 
   // A3: every Deno template emits a `test` task now. `setu generate module`
@@ -1331,8 +1338,8 @@ function denoTasks(
   // executes them (V10-23). A `deno test --permit-no-files` task beside it was
   // the defect's visible symptom — a "test" command that ran nothing.
   const test = {
-    test: `deno test -A ${denoEnvFile}--ignore='**/*.e2e.test.ts'`,
-    'test:e2e': `deno test -A ${denoEnvFile}'**/*.e2e.test.ts'`,
+    test: `deno test -A ${denoEnvFile}${testSecrets}--ignore='**/*.e2e.test.ts'`,
+    'test:e2e': `deno test -A ${denoEnvFile}${testSecrets}'**/*.e2e.test.ts'`,
   };
   const development = {
     'start:dev': `deno run --watch ${denoPermissions(manifest)} ${denoEnvFile}main.ts`,
@@ -1670,6 +1677,13 @@ function denoCompilerOptions(
   return options && Object.keys(options).length > 0 ? options : undefined;
 }
 
+/** The secrets a template asks to be generated, which its tests need a value for too. */
+function signingSecretNames(manifest?: TemplateManifest): readonly string[] {
+  return (manifest?.envVariables ?? [])
+    .filter((variable) => variable.generated === 'secret')
+    .map((variable) => variable.name);
+}
+
 /**
  * Renders only the runtime's dotenv fragment, shared by local start and test scripts.
  *
@@ -1716,7 +1730,9 @@ function generatedTestScripts(
   const envFile =
     runtime === 'bun' && startEnv !== ''
       ? `${startEnv}--env-file=.env.test --env-file=.env.test.local `
-      : startEnv;
+      : signingSecretNames(manifest).length === 0
+        ? startEnv
+        : `${startEnv}${envTestFlag(runtime)}`;
   // A3 applies to every target, not just the Deno ones: `setu generate module`
   // emits a `<name>.test.ts` here too, and before this nothing could run it.
   // Each runtime's own runner, matching the harness the schematic emits — `bun
@@ -2349,7 +2365,10 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
   }`;
 
   // Deno's nodeModulesDir: 'auto' creates node_modules for standalone projects too.
-  const gitignore = `node_modules/\ncoverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${runtime === 'node' ? 'dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
+  const testSecrets = signingSecretNames(manifest);
+  const gitignore = `node_modules/\ncoverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${
+    testSecrets.length === 0 ? '' : `${ENV_TEST_IGNORE_LINE}\n`
+  }${runtime === 'node' ? 'dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
     // A frontend build's output and its typegen directory are generated, so
     // they are ignored like any other build artifact — the generated file used
     // to list only `coverage/` and the env file, which left a minified bundle
@@ -2638,6 +2657,11 @@ describe('application composition', () => {
       contents: envExampleContents('.dev.vars', manifest.envVariables ?? []),
     });
   }
+
+  // Committed, unlike the files above: a clone has none of those, and its tests
+  // still have to start the application.
+  const testFile = withTestSecrets(undefined, testSecrets, options?.secret ?? generateSecret);
+  if (testFile !== undefined) files.push({ path: ENV_TEST_FILE, contents: testFile });
 
   if (runtime === 'cloudflare-workers') {
     files.push({

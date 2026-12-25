@@ -8873,6 +8873,7 @@ describe('add --dry-run reports what the real run writes (V13-156)', () => {
       '/app/setu.config.ts': FUNCTIONAL_CONFIG,
       '/app/.env': `JWT_SECRET=${'j'.repeat(64)}\n`,
       '/app/.env.example': 'JWT_SECRET=\n',
+      '/app/.env.test': 'JWT_SECRET=mine\n',
       '/app/.gitignore': '.env\n',
     });
     expect(await h.run(['auth', '--dry-run']), h.err.join('\n')).toBe(0);

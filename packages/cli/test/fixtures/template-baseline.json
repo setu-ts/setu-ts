@@ -79,7 +79,7 @@
   "rest/cloudflare-workers": {
     "README.md": "9a7830c7a4ca7007f49b2f193b55a1a7f8e953100c79ebf87fb54fbd25001fa8",
     ".gitignore": "be5cc988e433269bf7e830ddc9af7ce45e9a35819884585e90adbd1e76f0e76d",
-    "test/support/server.ts": "5f9198fb6315cc4290840fc4c241ac54808dbfc93230331726b3ca7f5b423324",
+    "test/support/server.ts": "5b6c67a5dbfaba2c9c88aaf8819b72f03be2f26fef2a84848b1789abefd6c02f",
     "test/e2e/app.e2e.test.ts": "45b88481e10785078791df2b73b0abf5c5a3a432b7c32cd3a987c795e073c533",
     "test/app.test.ts": "3a38b05bffb7a14eab22b5ca52d7bd63e511f68e1920027ac59b8b87d7450277",
     "package.json": "129214c61ce5a33b717849496b1657468c8c466e826f0ab17aa841f3b7041194",
@@ -182,7 +182,7 @@
   "microservice/cloudflare-workers": {
     "README.md": "12977a911d1a1d6906a794916440611ff4b050f4e1e94259ea74b54c56494943",
     ".gitignore": "be5cc988e433269bf7e830ddc9af7ce45e9a35819884585e90adbd1e76f0e76d",
-    "test/support/server.ts": "5f9198fb6315cc4290840fc4c241ac54808dbfc93230331726b3ca7f5b423324",
+    "test/support/server.ts": "5b6c67a5dbfaba2c9c88aaf8819b72f03be2f26fef2a84848b1789abefd6c02f",
     "test/e2e/app.e2e.test.ts": "07fbe686c627f71c326e96113106d514563d47004ec1e963d9b19402c5ad364e",
     "test/app.test.ts": "3a38b05bffb7a14eab22b5ca52d7bd63e511f68e1920027ac59b8b87d7450277",
     "package.json": "1715a6704e0d8c5d9f9035905827e25e1c18c2a688d08e76521e5bf00ce29a71",
@@ -289,7 +289,7 @@
   "class-based/cloudflare-workers": {
     "README.md": "9a7830c7a4ca7007f49b2f193b55a1a7f8e953100c79ebf87fb54fbd25001fa8",
     ".gitignore": "be5cc988e433269bf7e830ddc9af7ce45e9a35819884585e90adbd1e76f0e76d",
-    "test/support/server.ts": "5f9198fb6315cc4290840fc4c241ac54808dbfc93230331726b3ca7f5b423324",
+    "test/support/server.ts": "5b6c67a5dbfaba2c9c88aaf8819b72f03be2f26fef2a84848b1789abefd6c02f",
     "test/e2e/app.e2e.test.ts": "45b88481e10785078791df2b73b0abf5c5a3a432b7c32cd3a987c795e073c533",
     "test/app.test.ts": "3a38b05bffb7a14eab22b5ca52d7bd63e511f68e1920027ac59b8b87d7450277",
     "package.json": "5933df8ef649860440c99e90e83f93fb034b96d7bcc2e26d3fba32697457c571",

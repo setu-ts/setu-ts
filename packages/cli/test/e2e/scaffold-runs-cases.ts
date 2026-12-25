@@ -940,6 +940,40 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
         );
       }
 
+      for (const [target, template] of [
+        ['node', 'rest'],
+        ['cloudflare-workers', 'rest'],
+        ['cloudflare-workers', 'full-stack'],
+      ] as const) {
+        it(
+          `a fresh ${target} ${template} clone tests without its dotenv file, and never starts on the test secret`,
+          { skip: noNpm, timeout: 900_000 },
+          async () => {
+            expect(await run(['new', 'shop', '--template', template, '--runtime', target])).toBe(0);
+            const project = `${root}/shop`;
+            if (template === 'rest') expect(await run(['add', 'auth', '--dir', project])).toBe(0);
+            await nodeFs.rm(`${project}/${target === 'node' ? '.env' : '.dev.vars'}`);
+            const overlay = await startOverlay();
+            try {
+              const installed = await npmInstall(project, overlay);
+              expect(installed.code, installed.output).toBe(0);
+              for (const script of ['test', 'test:e2e']) {
+                const tested = await npmRun(project, script);
+                expect(tested.code, tested.output).toBe(0);
+              }
+              if (target !== 'node') return;
+              const built = await npmRun(project, 'build');
+              expect(built.code, built.output).toBe(0);
+              const started = await npmRun(project, 'start');
+              expect(started.code, started.output).not.toBe(0);
+              expect(started.output).toContain('JWT_SECRET');
+            } finally {
+              await overlay.close();
+            }
+          },
+        );
+      }
+
       for (const target of ['node', 'deno'] as const) {
         it(
           `V13-141 ${target} view tests build CSS from a clean tree`,
@@ -1464,6 +1498,8 @@ await app.stop();
               target === 'deno' ? ['task', name] : ['run', name];
             const checked = await runIn(project, target, task('check'), overlay);
             expect(checked.code, checked.output).toBe(0);
+            // A fresh clone has no dotenv file: the committed `.env.test` stands in.
+            await nodeFs.rm(`${project}/.env`);
             const tested = await runIn(project, target, task('test'), overlay);
             expect(tested.code, tested.output).toBe(0);
           } finally {

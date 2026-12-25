@@ -75,7 +75,6 @@ import {
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import {
-  assignedEnvValue,
   planAddEnvVariable,
   planIgnoreEntries,
   planMemberEnvFileRecord,
@@ -83,6 +82,8 @@ import {
   readProjectText,
   withEnvVariable,
 } from '../utils/env-planning.ts';
+import { assignedEnvValue } from '../utils/env-assignment.ts';
+import { planTestSecrets } from '../utils/test-secrets.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -5111,6 +5112,20 @@ async function addOne(
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
+    // A clone has no dotenv file, so its tests take their secrets from a committed
+    // one that no start script loads.
+    if (
+      !(await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile,
+        names: [variableName, ...(signedValuesRequested ? ['SIGNING_SECRET'] : [])],
+        secret: deps.secret ?? generateSecret,
+        edits,
+      }))
+    )
+      return EXIT_ERROR;
     const workspace = await workspaceMemberOf(deps.fs, dir);
     if (workspace !== undefined) {
       reportWorkspaceWarnings(workspace.warnings);
