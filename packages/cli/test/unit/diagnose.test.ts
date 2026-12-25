@@ -343,7 +343,7 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
           '/app/setu.config.ts':
             "import { createApplication } from '@setu-ts/kernel';\n" +
             "import { cacheMiddleware, CachePlugin } from '@setu-ts/cache-plugin';\n" +
-            "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
+            "import { buildFullStackPlugins, createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
             "import { withErrors } from './src/errors.ts';\n" +
             `export async function createApp() {\n  ${body}\n  return withErrors(app);\n}\n`,
           ...barrel,
@@ -395,6 +395,12 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
       options,
     ).toEqual(unchecked);
   }
+  expect(
+    await check('...buildFullStackPlugins({ realtime: { sse: {} } })', [
+      'full-stack-starter',
+      'sse-plugin',
+    ]),
+  ).toEqual([]);
   // A generated barrel nothing here calls is still named.
   expect(
     await check('CachePlugin()', ['cache-plugin'], { '/app/src/modules/index.ts': '' }),

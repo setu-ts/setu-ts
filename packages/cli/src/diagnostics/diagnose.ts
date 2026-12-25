@@ -801,6 +801,8 @@ export async function diagnoseProject(
     // optional arm when it is set or cannot be read. The rest may be registered over there.
     const unsetArm = (pkg: string): boolean =>
       GATED_STARTER_ARMS.has(pkg) &&
+      // A starter used as a plugin list has options this file does not read.
+      configAst.starterCalls.length > 0 &&
       configAst.starterCalls.every((call) => {
         const state = call.arms.get(pkg)?.state;
         return state !== 'set' && state !== 'unknown';
