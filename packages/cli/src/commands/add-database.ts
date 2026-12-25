@@ -1,4 +1,5 @@
 /** Additive schema-migration tooling; data migrations remain a separate CLI seam. @module */
+import { posix } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
@@ -266,14 +267,15 @@ export async function existingDrizzleDialect(
  *
  * @param fs - The filesystem to read through
  * @param dir - The project directory
- * @returns The folder, or `undefined` when a kept config names none this can read, or one a
- *   shell would not take as a plain word
+ * @returns The folder without a trailing slash, or `undefined` when a kept config names none
+ *   this can read, or one a shell would not take as a plain word
  */
 export async function drizzleOutput(fs: IFileSystem, dir: string): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
   if (existing === undefined) return 'drizzle';
-  const output = (await configString(existing, 'out'))?.replace(/^\.\//, '');
-  return output !== undefined && /^[\w./-]+$/.test(output) ? output : undefined;
+  const output = await configString(existing, 'out');
+  if (output === undefined || !/^[\w./-]+$/.test(output)) return undefined;
+  return posix.normalize(`${output}/`).slice(0, -1) || '/';
 }
 
 /** One string a `drizzle.config.ts` sets, under the rules of {@linkcode existingDrizzleDialect}. */
@@ -391,10 +393,11 @@ function mentionsModule(node: unknown): boolean {
 }
 
 /**
- * Keeps `deno fmt` off drizzle-kit's folder, as `.prettierignore` does elsewhere: the tool
- * writes its snapshots in a JSON layout of its own, which a format check would reject.
+ * Keeps `deno fmt` off the folder drizzle-kit writes: the tool lays out its JSON snapshots in
+ * its own way, which a format check would reject.
  *
- * @returns The new manifest, or `undefined` when it already leaves the folder out
+ * @returns The new manifest, or `undefined` when an `exclude` list already names the folder,
+ *   or when `fmt` holds something this cannot add to
  */
 function withoutDenoFormatting(
   source: string,
@@ -403,11 +406,19 @@ function withoutDenoFormatting(
 ): string | undefined {
   const parsed = JSON.parse(source) as Record<string, unknown>;
   const fmt = parsed['fmt'] ?? {};
+  if (typeof fmt !== 'object' || Array.isArray(fmt)) return undefined;
   const excluded = (fmt as Record<string, unknown>)['exclude'] ?? [];
-  if (typeof fmt !== 'object' || !Array.isArray(excluded) || excluded.includes(folder))
+  if (!Array.isArray(excluded)) return undefined;
+  const everywhere = parsed['exclude'];
+  const names = (entry: unknown): boolean =>
+    typeof entry === 'string' && posix.normalize(`${entry}/`) === `${folder}/`;
+  if (excluded.some(names) || (Array.isArray(everywhere) && everywhere.some(names)))
     return undefined;
-  log(`Added ${folder} to fmt.exclude: drizzle-kit writes the migrations there.`);
-  const next = { ...parsed, fmt: { ...fmt, exclude: [...(excluded as unknown[]), folder] } };
+  log(`Added ${folder}/ to fmt.exclude: drizzle-kit writes the migrations there.`);
+  const next = {
+    ...parsed,
+    fmt: { ...fmt, exclude: [...(excluded as unknown[]), `${folder}/`] },
+  };
   return `${JSON.stringify(next, null, 2)}\n`;
 }
 
@@ -422,6 +433,7 @@ export function withDatabaseScripts(
   runtime: TargetRuntime,
   log: (line: string) => void,
   output?: string,
+  dryRun = false,
 ): string | undefined {
   if (!['drizzle', 'prisma'].includes(type) || runtime === 'cloudflare-workers') return undefined;
   const commands =
@@ -435,8 +447,9 @@ export function withDatabaseScripts(
   if (runtime === 'deno') {
     for (const [name, command] of Object.entries(commands))
       log(`${name}: ${denoCommand(command, dialect, output)}`);
-    return type === 'drizzle'
-      ? withoutDenoFormatting(source, `${output ?? 'drizzle'}/`, log)
+    // Only a folder inside the project, and never the project itself, is left out.
+    return type === 'drizzle' && output !== undefined && /^(?!\.\.?(\/|$)|\/)/.test(output)
+      ? withoutDenoFormatting(source, output, dryRun ? () => {} : log)
       : undefined;
   }
   const parsed = JSON.parse(source) as Record<string, unknown>;
@@ -515,7 +528,7 @@ export function databaseConfig(
 import process from 'node:process';
 import { parseEnv } from 'node:util';
 
-// A variable that is already set wins, and an earlier file wins over a later one.
+// Fills only what is unset, so a DATABASE_URL from the shell wins.
 for (const file of ${JSON.stringify(envFiles)}) {
   if (!existsSync(file)) continue;
   for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {

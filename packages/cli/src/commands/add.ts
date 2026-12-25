@@ -5087,6 +5087,7 @@ async function addOne(
           runtime,
           deps.log,
           await drizzleOutput(deps.fs, dir),
+          args.flags['dry-run'] === true,
         ) ?? updated;
     }
     if (updated === undefined) continue;

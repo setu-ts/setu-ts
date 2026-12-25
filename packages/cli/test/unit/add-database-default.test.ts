@@ -130,21 +130,53 @@ describe('setu add database without --type', () => {
   );
 
   it.each([
-    ["out: './migrations'", '--allow-write=migrations', 'migrations/'],
+    ["out: './migrations'", '--allow-write=migrations', ['migrations/']],
+    ["out: './/src/../db/'", '--allow-write=db', ['db/']],
+    // Outside the project, or all of it: nothing is taken from the formatter.
+    ["out: '../shared'", '--allow-write=../shared', []],
+    ["out: '.'", '--allow-write=.', []],
     // A folder this cannot read is not guessed: the grant stays open rather than wrong.
-    ["out: ['a', 'b'].join('/')", '--allow-write', 'drizzle/'],
-    ["out: './my migrations'", '--allow-write', 'drizzle/'],
-  ])('lets drizzle-kit write where a kept config says: %s', async (out, grant, folder) => {
+    ["out: ['a', 'b'].join('/')", '--allow-write', []],
+    ["out: './my migrations'", '--allow-write', []],
+  ])('lets drizzle-kit write where a kept config says: %s', async (out, grant, added) => {
     const p = await project(
       { 'drizzle.config.ts': `export default { dialect: 'sqlite', ${out} };\n` },
       {},
       { runtime: 'deno' },
     );
+    const excluded = (): string[] =>
+      (JSON.parse(p.fs.read('/work/svc/deno.json')) as { fmt?: { exclude?: string[] } }).fmt
+        ?.exclude ?? [];
+    const before = excluded();
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.out).toContain(
       `db:generate: deno run --allow-env --allow-read --allow-sys ${grant} npm:drizzle-kit@0.31 generate`,
     );
-    expect(p.fs.read('/work/svc/deno.json')).toContain(`"${folder}"`);
+    expect(excluded()).toEqual([...before, ...added]);
+  });
+
+  it('adds the Drizzle folder to the formatter only when it is missing and the run writes', async () => {
+    const p = await project({}, {}, { runtime: 'deno' });
+    const add = ['add', 'database', '--type', 'drizzle', '--yes'];
+    const line = 'Added drizzle/ to fmt.exclude: drizzle-kit writes the migrations there.';
+    expect(await p.run([...add, '--dry-run'])).toBe(0);
+    expect(p.out).not.toContain(line);
+    expect(await p.run(add)).toBe(0);
+    expect(p.out).toContain(line);
+    const manifest = JSON.parse(p.fs.read('/work/svc/deno.json')) as Record<string, unknown>;
+    for (const [fmt, exclude] of [
+      [{ exclude: ['./drizzle'] }, undefined],
+      [{}, ['drizzle']],
+      [{ exclude: 'drizzle' }, undefined],
+      [[], undefined],
+    ] as const) {
+      const source = JSON.stringify({ ...manifest, fmt, ...(exclude ? { exclude } : {}) });
+      await p.fs.writeFile('/work/svc/deno.json', new TextEncoder().encode(source));
+      p.out.length = 0;
+      expect(await p.run(add)).toBe(0);
+      expect(p.out).not.toContain(line);
+      expect(JSON.parse(p.fs.read('/work/svc/deno.json'))).toEqual(JSON.parse(source));
+    }
   });
 
   it('writes the Prisma config on Deno, which its migrate commands need', async () => {
