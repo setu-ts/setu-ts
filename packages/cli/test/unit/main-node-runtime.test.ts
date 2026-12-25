@@ -1,4 +1,8 @@
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
+import type { IProjectLockFileSystem } from '../../src/utils/project-lock.ts';
 import { runMain, nodeProcess, type MainProcess } from '../../src/main.ts';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
@@ -23,6 +27,33 @@ it('installs the bounded reader and writer that both executables share', async (
     fs: expect.objectContaining({ readRegularFile, writeRegularFile }),
   });
   expect(nodeRuntime().fs).toMatchObject({ invokingPid: process.pid });
+});
+
+it('removes a held lock when the process ends inside the command, unless it was released', async () => {
+  const { nodeRuntime } = await import('../../src/main.ts');
+  services.createNodeRuntimeServices.mockReturnValue({ fs: createFakeFs() });
+  const { releaseOnExit } = nodeRuntime().fs as IProjectLockFileSystem;
+  await mkdir('.tmp', { recursive: true });
+  const root = await mkdtemp(resolve('.tmp/exit-release-'));
+  const lock = join(root, '.setu-ts/write.lock');
+  const exits = process.listeners('exit');
+  const added = () => process.listeners('exit').filter((listener) => !exits.includes(listener));
+  try {
+    await mkdir(lock, { recursive: true });
+    const cancel = releaseOnExit!(lock);
+    const [release] = added();
+    cancel();
+    expect(added()).toEqual([]);
+    release!(0);
+    expect(existsSync(join(root, '.setu-ts'))).toBe(false);
+    // Settings beside the lock stay, and a lock already gone is no error.
+    await mkdir(join(root, '.setu-ts'));
+    await writeFile(join(root, '.setu-ts/check.json'), '{}');
+    release!(0);
+    expect(existsSync(join(root, '.setu-ts/check.json'))).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('passes a runtime without a filesystem through unchanged', async () => {

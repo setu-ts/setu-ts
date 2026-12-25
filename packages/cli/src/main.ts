@@ -8,6 +8,8 @@
  * @module
  */
 
+import { rmdirSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import process from 'node:process';
 import { createServer } from 'node:net';
 import type { IFileSystem, RuntimeSignal } from '@setu-ts/common';
@@ -96,6 +98,19 @@ export function nodeRuntime(): MainRuntime {
   const fs: IProjectLockFileSystem = {
     ...withRegularFileReads(runtime.fs),
     invokingPid: process.pid,
+    releaseOnExit: (lock) => {
+      const release = (): void => {
+        try {
+          rmSync(lock, { recursive: true, force: true });
+          // Refuses a folder that holds anything, and a link to one.
+          rmdirSync(dirname(lock));
+        } catch {
+          // The process is ending; the next command names a lock that is left.
+        }
+      };
+      process.once('exit', release);
+      return () => void process.off('exit', release);
+    },
   };
   return { ...runtime, fs };
 }

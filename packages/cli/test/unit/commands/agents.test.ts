@@ -455,7 +455,9 @@ describe('setu agents', () => {
           'through links inside a workspace. Replace the link with the directory it points at, ' +
           'then run setu agents from /logical.',
       );
-      expect(fs.projectWrites).toEqual([]);
+      // Not even a lock: it would be a folder at the link's target.
+      expect(fs.writes).toEqual([]);
+      expect(fs.mkdirs).toEqual([]);
     },
   );
 });

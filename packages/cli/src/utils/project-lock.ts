@@ -12,6 +12,12 @@ import { memberPath } from './member-path.ts';
 export interface IProjectLockFileSystem extends IFileSystem {
   /** The invoking process; absent for callers without a process boundary. */
   readonly invokingPid?: number;
+  /**
+   * Removes a held lock if the process ends before the command releases it: the
+   * application a command loads can call `process.exit`, and no `finally` runs then.
+   * Returns the function that cancels this.
+   */
+  readonly releaseOnExit?: (lock: string) => () => void;
 }
 
 /** Command dependencies consumed by lock acquisition and refusal. */
@@ -137,6 +143,23 @@ export async function withProjectLock<T>(
       throw new ProjectLockError(`Cannot acquire ${escapeName(lock)}: ${failureText(cause)}`);
     }
   }
+  const cancelExitRelease = fs.releaseOnExit?.(lock);
+  try {
+    return await runHoldingLock(fs, lock, command, fn, report, completed);
+  } finally {
+    cancelExitRelease?.();
+  }
+}
+
+/** Publishes the owner, runs the command, and releases the lock whatever happened. */
+async function runHoldingLock<T>(
+  fs: IProjectLockFileSystem,
+  lock: string,
+  command: string,
+  fn: () => Promise<T>,
+  report: ((message: string) => void) | undefined,
+  completed: (result: T) => boolean,
+): Promise<T> {
   let result: T;
   try {
     try {
@@ -194,7 +217,12 @@ async function releaseProjectLock(fs: IFileSystem, lock: string, completed = fal
     );
   }
   // Not recursive: a folder that holds the project's own settings, or another command's lock, stays.
-  await fs.rm(dirName(lock)).catch(() => {});
+  // A linked folder stays too: removing the link would succeed whatever its target holds.
+  const parent = dirName(lock);
+  const linked =
+    memberPath(await canonicalDir(fs, parent)) !==
+    memberPath(joinPath(await canonicalDir(fs, dirName(parent)), '.setu-ts'));
+  if (!linked) await fs.rm(parent).catch(() => {});
 }
 
 /**

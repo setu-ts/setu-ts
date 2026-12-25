@@ -169,11 +169,12 @@ the folders it created. Dry runs print `WOULD REFUSE` for these cases and write 
 
 ### The write lock
 
-Every command that changes a project holds `.setu-ts/write.lock/` while it runs, using the workspace
-root for members: `new`, `add`, `generate`, `sync`, `adopt`, `agents`, `client`, `credentials init`,
-`devtool enable`, and `workspace broker`, `rpc` and `ports`. Dry runs and `--check` skip the lock. A
-second writer exits `1` and names the lock path; it never removes or replaces an existing lock. If a
-killed command leaves a lock behind, confirm no Setu command is running before deleting the named
+Every command that changes a project's files holds `.setu-ts/write.lock/` while it runs, using the
+workspace root for members: `new`, `add`, `generate`, `sync`, `adopt`, `agents`, `client`,
+`credentials init`, `devtool enable`, and `workspace broker`, `rpc` and `ports`. Dry runs and
+`--check` skip the lock, and `setu build`, which writes only `dist/`, takes none. A second writer
+exits `1` and names the lock path; it never removes or replaces an existing lock. If a killed
+command leaves a lock behind, confirm no Setu command is running before deleting the named
 directory.
 
 ### Interrupts and rollback

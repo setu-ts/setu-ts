@@ -92,6 +92,19 @@ describe('the folder a new project is written in', () => {
       await expect(h.fs.stat('/work/app/.setu-ts')).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it(`${name}: ignores the empty folder a deleted lock leaves`, async () => {
+      const h = harness();
+      await h.fs.mkdir('/work/app/.setu-ts', { recursive: true });
+      expect(await h.run(argv), h.err.text()).toBe(0);
+      // What a killed run wrote is called that, once its lock is deleted.
+      const main = h.fs.read('/work/app/main.ts');
+      const killed = harness(createFakeFs({ '/work/app/main.ts': main }));
+      await killed.fs.mkdir('/work/app/.setu-ts', { recursive: true });
+      expect(await killed.run(argv)).toBe(1);
+      expect(killed.err.text()).toContain('is not empty (1 entries)');
+      if (argv[0] === 'new') expect(killed.err.text()).toContain('delete /work/app');
+    });
+
     for (const dry of [false, true])
       it(`${name}: names a held lock before calling the folder not empty, dry run ${dry}`, async () => {
         const owner = JSON.stringify({ pid: 321, command: 'new' });

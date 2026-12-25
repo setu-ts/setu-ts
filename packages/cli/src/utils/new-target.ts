@@ -72,7 +72,11 @@ export async function newTargetRefusal(
     : undefined;
   if (locked?.includes('write.lock') === true && options.claimed !== true)
     return (await heldLockMessage(fs, root, options.isProcessAlive)).split('\n');
-  const claim = options.claimed === true && locked?.length === 1 ? '.setu-ts' : undefined;
+  // A deleted lock leaves its empty folder, which is nobody's content.
+  const claim =
+    locked !== undefined && locked.length === (options.claimed === true ? 1 : 0)
+      ? '.setu-ts'
+      : undefined;
   const entries = contents.filter((entry) => entry !== '.git' && entry !== claim);
   if (entries.length === 0) return [];
   const refusal = `${escapeName(root)} already exists and is not empty (${entries.length} entries); choose another name or empty it.`;

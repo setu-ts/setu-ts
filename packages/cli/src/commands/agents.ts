@@ -118,6 +118,18 @@ export async function runAgentsCommand(
     const found = await findBriefWorkspace(deps.fs, dir, () => {});
     if (found !== undefined)
       await assertAgentWorkspaceOwnership(deps.fs, briefDirectories(found.root, found.manifest));
+    // The lock would be a folder written at the link's target, as `sync` explains.
+    else if (
+      (await refuseSymlinkedMember(
+        deps.fs,
+        deps.logicalCwd,
+        stringFlag(args.flags, 'dir'),
+        deps.cwd,
+        'setu agents',
+        () => {},
+      )) !== undefined
+    )
+      return await writeAgentBriefs(args, deps);
     root = found?.root ?? dir;
   } catch {
     return await writeAgentBriefs(args, deps);

@@ -1,3 +1,6 @@
+import { lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { describe, expect, it } from 'vitest';
 import {
   withProjectLock,
@@ -261,6 +264,45 @@ describe('project write lock', () => {
     await withProjectLock(settings, '/work', undefined, 'add', () => Promise.resolve());
     expect(settings.read('/work/.setu-ts/check.json')).toBe('{}');
     await expect(settings.stat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('leaves a linked metadata folder, on the real filesystem', async () => {
+    await mkdir('.tmp', { recursive: true });
+    const root = await mkdtemp(resolve('.tmp/linked-lock-'));
+    try {
+      await mkdir(join(root, 'shared'));
+      await mkdir(join(root, 'app'));
+      await symlink('../shared', join(root, 'app/.setu-ts'));
+      const fs = createNodeRuntimeServices().fs!;
+      await withProjectLock(fs, join(root, 'app'), undefined, 'add', () => Promise.resolve());
+      expect((await lstat(join(root, 'app/.setu-ts'))).isSymbolicLink()).toBe(true);
+      expect(await readdir(join(root, 'shared'))).toEqual([]);
+      // Reached through a linked project folder, its own folder is still removed.
+      await rm(join(root, 'app/.setu-ts'));
+      await symlink('app', join(root, 'alias'));
+      await withProjectLock(fs, join(root, 'alias'), undefined, 'add', () => Promise.resolve());
+      expect(await readdir(join(root, 'app'))).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('asks the host to release the lock on exit only while it holds it', async () => {
+    const events: string[] = [];
+    const fs = {
+      ...createFakeFs(),
+      releaseOnExit: (path: string) => {
+        events.push(`armed ${path}`);
+        return () => events.push('cancelled');
+      },
+    };
+    await expect(
+      withProjectLock(fs, '/work', undefined, 'client', () => {
+        events.push('ran');
+        return Promise.reject(new Error('stop'));
+      }),
+    ).rejects.toThrow('stop');
+    expect(events).toEqual([`armed ${lock}`, 'ran', 'cancelled']);
   });
 
   it.each([
