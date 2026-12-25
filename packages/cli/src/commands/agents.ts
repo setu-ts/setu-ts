@@ -103,10 +103,6 @@ export async function runAgentsCommand(
     deps.error('--strict requires --check.');
     return EXIT_USAGE;
   }
-  if (args.flags['dir'] !== undefined && typeof args.flags['dir'] !== 'string') {
-    deps.error('--dir requires a path.');
-    return EXIT_USAGE;
-  }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   if (args.flags['check'] === true || args.flags['dry-run'] === true)
     return await writeAgentBriefs(args, deps);

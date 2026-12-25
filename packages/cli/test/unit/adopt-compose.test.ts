@@ -216,6 +216,16 @@ describe('the credentials file', () => {
     expect(out).toContain('Left at the root: config');
   });
 
+  it('moves from the path a namespace import’s call names', async () => {
+    const { fs } = await adopt({
+      [CONFIG]: withPath("'secrets/prod.json'")
+        .replace('{ SecretsPlugin }', '* as secrets')
+        .replace('SecretsPlugin({', 'secrets.SecretsPlugin({'),
+      '/work/shop/secrets/prod.json': '{"v":1}\n',
+    });
+    expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('{"v":1}\n');
+  });
+
   it.each([
     ['process.env.CREDENTIALS', 'which credentials file the app reads, so none was moved'],
     ["'../shared/credentials.json'", 'is outside the project'],
@@ -648,6 +658,11 @@ describe('the broker the project already uses', () => {
     ["MessagingPlugin({ broker: 'kafka', brokers: [process.env.KAFKA_BROKERS] })", 'kafka'],
     ["MessagingPlugin({ broker: 'pubsub', projectId: process.env.PUBSUB_PROJECT_ID })", 'pubsub'],
     ["MessagingPlugin({ broker: 'service-bus', connectionString: x() })", 'service-bus'],
+    ['MessagingPlugin({ broker: `redis-streams` })', 'redis'],
+    ["MessagingPlugin(({ 'broker': 'nats' } as const))", 'nats'],
+    ["MessagingPlugin({ ...{ broker: 'nats' } })", 'nats'],
+    ["MessagingPlugin({ broker: 'nats', ...sources.messaging })", 'nats'],
+    ["MessagingPlugin({ ...(tuned ? { prefetch: 5 } : {}), broker: 'rabbitmq' })", 'rabbitmq'],
   ])('records %s as %s and prints its line', async (messaging, broker) => {
     const { code, fs, out, err } = await adopt({ [CONFIG]: config(messaging) });
     expect(code, err).toBe(0);
@@ -691,6 +706,18 @@ describe('the broker the project already uses', () => {
     ['MessagingPlugin(options)', 'does not name its broker in a literal'],
     [
       "MessagingPlugin({ broker: 'redis-streams', ...options })",
+      'does not name its broker in a literal',
+    ],
+    [
+      "MessagingPlugin({ broker: 'redis-streams', ...(local ? { broker: 'memory' } : {}) })",
+      'does not name its broker in a literal',
+    ],
+    [
+      "MessagingPlugin({ broker: 'redis-streams', ...(local ? options : {}) })",
+      'does not name its broker in a literal',
+    ],
+    [
+      "MessagingPlugin({ broker: 'redis-streams', [option]: 'nats' })",
       'does not name its broker in a literal',
     ],
     ["MessagingPlugin({ broker: 'custom' })", 'uses "custom", which a workspace cannot record'],
@@ -817,6 +844,37 @@ export const createApp = () => createMicroserviceApp({
     expect(out).not.toContain('canary');
   });
 
+  it('follows a namespace import', async () => {
+    const { fs } = await adopt({
+      [CONFIG]: `import * as bus from '@setu-ts/messaging-plugin';
+createApplication({ plugins: [bus.MessagingPlugin({ broker: 'nats' }), other.MessagingPlugin()] });
+`,
+    });
+    expect(manifestOf(fs).broker).toBe('nats');
+  });
+
+  it.each([
+    ['service-bus', 'SERVICE_BUS_CONNECTION_STRING', 'connectionString'],
+    ['pubsub', 'PUBSUB_PROJECT_ID', 'projectId'],
+  ])('says a %s literal is not carried, without printing it', async (broker, variable, option) => {
+    const { out } = await adopt({
+      [CONFIG]: config(`MessagingPlugin({ broker: '${broker}', ${option}: 'canary' })`),
+    });
+    expect(out).toContain(
+      `The transport module does not carry MessagingPlugin's connection literal: set ${variable} to it.`,
+    );
+    expect(out).not.toContain('canary');
+  });
+
+  it('names several dropped options, a method among them', async () => {
+    const { out } = await adopt({
+      [CONFIG]: config(
+        "MessagingPlugin({ broker: 'nats', url: process.env.NATS_URL, group: 'a', onError() {} })",
+      ),
+    });
+    expect(out).toContain('does not pass group, onError: keep them after its spread');
+  });
+
   it('names what the printed line would drop', async () => {
     const { out } = await adopt({
       [CONFIG]: config(
@@ -867,6 +925,8 @@ export const createApp = () => createMicroserviceApp({
     ["busEnv('URL')", "jobsEnv('URL')", false],
     ["env('REDIS_URL')", 'process.env.REDIS_URL', false],
     ['staging.env.REDIS_URL', 'production.env.REDIS_URL', false],
+    ['staging().env.REDIS_URL', 'production().env.REDIS_URL', false],
+    ["staging().get('REDIS_URL')", "production().get('REDIS_URL')", false],
     ["bus.env.get('REDIS_URL')", "jobs.env.get('REDIS_URL')", false],
     ["Deno.env.get('REDIS_URL')", "process.env['REDIS_URL']", true],
     ["config.getOrThrow<string>('REDIS_URL')", "config.get<string>('REDIS_URL')", true],
@@ -953,6 +1013,31 @@ export const createApp = () => createFullStackAppFromConfig((config) => { return
     const queueOnly = await adopt(starter("queue: { adapter: 'redis' }"));
     expect(manifestOf(queueOnly.fs).broker).toBe('redis');
     expect(queueOnly.out).not.toContain('messagingOptions');
+  });
+
+  it.each([
+    ["{ messaging: { broker: 'nats' } }", 'nats'],
+    ["() => ({ messaging: { broker: 'nats' } })", 'nats'],
+    // The inner function's return is not the options.
+    [
+      "() => { const f = () => { return { messaging: { broker: 'kafka' } }; }; return { messaging: { broker: 'nats' } }; }",
+      'nats',
+    ],
+    ['{ messaging: undefined }', 'memory'],
+    // Nothing here states the options.
+    ['', 'memory'],
+    ['options', 'memory'],
+    ['() => { return build(); }', 'memory'],
+    ['{ messaging() {} }', 'memory'],
+  ])('reads starter options written as %s as %s', async (argument, broker) => {
+    const { code, fs, err } = await adopt({
+      '/work/shop/package.json': '{"dependencies":{"@setu-ts/microservice-starter":"^0.14.0"}}\n',
+      [CONFIG]: `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
+export const createApp = () => createMicroserviceApp(${argument});
+`,
+    });
+    expect(code, err).toBe(0);
+    expect(manifestOf(fs).broker).toBe(broker);
   });
 
   it('compares ports with the whole root stack, members included', async () => {

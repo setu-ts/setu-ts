@@ -28,6 +28,21 @@ function harness(
 }
 
 describe('setu agents', () => {
+  it('warns once about a parent workspace it cannot read', async () => {
+    const denied = (path: string) =>
+      path === '/setu.workspace.json'
+        ? Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        : undefined;
+    const h = harness(undefined, (fs) => ({
+      ...fs,
+      stat: (path) => (denied(path) ? Promise.reject(denied(path)!) : fs.stat(path)),
+      readFile: (path) => (denied(path) ? Promise.reject(denied(path)!) : fs.readFile(path)),
+    }));
+    expect(await h.run(['agents'])).toBe(0);
+    expect(h.err.lines.filter((line) => line.includes('/setu.workspace.json'))).toHaveLength(1);
+    expect(h.fs.has('/work/AGENTS.md')).toBe(true);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'R2-3 does not adopt apps\\x as the listed apps/x member',
     async () => {

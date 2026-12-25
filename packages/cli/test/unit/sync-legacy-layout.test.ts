@@ -168,6 +168,24 @@ describe('a barrel that registers a .routes.ts file', () => {
   });
 });
 
+describe('a barrel whose imports setu does not follow', () => {
+  it.each([
+    ['holds a template string', `${FLAT_BARREL}export const kind = \`flat\`;\n`],
+    [
+      'imports from outside its folder',
+      FLAT_BARREL.replace("'./billing.routes.ts'", "'./../billing.routes.ts'"),
+    ],
+  ])('reports no .routes.ts file when it %s', async (_, barrel) => {
+    const app = await shop('rest');
+    await app.put('src/controllers/billing.routes.ts', registrar('Billing'));
+    await app.put('src/billing.routes.ts', registrar('Billing'));
+    await app.put('src/controllers/index.ts', barrel);
+    app.out.length = 0;
+    await app.run('check');
+    expect(app.out.join('\n')).not.toContain('setu.E021');
+  });
+});
+
 describe('a class-based module index without its registrar', () => {
   async function classBased(): Promise<Shop> {
     const app = await shop('class-based');
@@ -204,6 +222,17 @@ describe('a class-based module index without its registrar', () => {
     }
   });
 
+  it('is found in an index that holds a template string', async () => {
+    const app = await classBased();
+    await app.put(
+      'src/modules/orders/index.ts',
+      `${CLASS_INDEX}export const table = \`orders\`;\n`,
+    );
+    app.out.length = 0;
+    expect(await app.run('check')).toBe(1);
+    expect(app.out.join('\n')).toContain('setu.E022');
+  });
+
   it('is repaired by deleting the index', async () => {
     const app = await classBased();
     await app.fs.rm('/work/shop/src/modules/orders/index.ts');
@@ -219,6 +248,7 @@ describe('a class-based module index without its registrar', () => {
     for (const index of [
       `${CLASS_INDEX}export function registerOrdersModule(): void {}\n`,
       `${CLASS_INDEX}export * from './registration.ts';\n`,
+      `${CLASS_INDEX}export const table = \`orders\`;\nexport * from './registration.ts';\n`,
     ]) {
       await app.put('src/modules/orders/index.ts', index);
       app.out.length = 0;

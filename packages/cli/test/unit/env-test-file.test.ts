@@ -17,6 +17,8 @@ import {
   withEnvTestFlag,
   withTestSecrets,
 } from '../../src/templates/env-test-file.ts';
+import type { GeneratedFile } from '../../src/utils/file-writer.ts';
+import { planTestSecrets } from '../../src/utils/test-secrets.ts';
 import { createFakeFs, type FakeFs } from '../fixtures/fake-fs.ts';
 
 const VALUE = /^test-only-[0-9a-f]{64}$/;
@@ -255,6 +257,77 @@ describe('a project that gains a secret', () => {
     );
     expect(testScripts(edited.fs, 'node')[0]).toBe('vitest run');
     expect(testScripts(edited.fs, 'node')[1]).toContain('--env-file-if-exists=.env.test');
+  });
+
+  it('names every edited script, with the flag Bun takes', async () => {
+    const edited = await scaffold('bun');
+    const manifest = JSON.parse(edited.fs.read('/work/shop/package.json')) as {
+      scripts: Record<string, string>;
+    };
+    manifest.scripts['test'] = 'vitest run';
+    manifest.scripts['test:e2e'] = 'vitest run e2e';
+    await edited.fs.writeFile(
+      '/work/shop/package.json',
+      new TextEncoder().encode(JSON.stringify(manifest)),
+    );
+    expect(await edited.run(['add', 'auth'])).toBe(0);
+    expect(edited.out.join('\n')).toContain(
+      'Add --env-file=.env.test after any other env-file flag of test and test:e2e in package.json, which were edited.',
+    );
+  });
+
+  /** Plans the test secrets of a project on disk, without a command around it. */
+  const planFor = async (
+    fs: Pick<FakeFs, 'stat' | 'readFile'>,
+    runtime: TargetRuntime,
+  ): Promise<{ done: boolean; errors: string[]; edits: GeneratedFile[] }> => {
+    const errors: string[] = [];
+    const edits: GeneratedFile[] = [];
+    const done = await planTestSecrets(
+      {
+        fs: { ...createFakeFs(), ...fs },
+        log: () => {},
+        error: (line) => void errors.push(line),
+      },
+      {
+        dir: '/work/shop',
+        runtime,
+        config: undefined,
+        envFile: '.env',
+        names: ['JWT_SECRET'],
+        secret: () => 'x',
+        edits,
+      },
+    );
+    return { done, errors, edits };
+  };
+
+  it('adds the exception on a line of its own', async () => {
+    const { edits } = await planFor(createFakeFs({ '/work/shop/.gitignore': '.env.*' }), 'node');
+    expect(edits.find(({ path }) => path === '/work/shop/.gitignore')?.contents).toBe(
+      '.env.*\n!/.env.test\n',
+    );
+  });
+
+  it.each([
+    ['.env.test', 'node'],
+    ['.env.example', 'node'],
+    ['.gitignore', 'node'],
+    ['package.json', 'node'],
+    ['deno.jsonc', 'deno'],
+    ['test/support/server.ts', 'cloudflare-workers'],
+  ] as const)('stops when %s cannot be read, and names it', async (file, runtime) => {
+    const path = `/work/shop/${file}`;
+    const fs = createFakeFs();
+    const { done, errors } = await planFor(
+      {
+        stat: (at) => (at === path ? Promise.reject(new Error('EACCES')) : fs.stat(at)),
+        readFile: (at) => (at === path ? Promise.reject(new Error('EACCES')) : fs.readFile(at)),
+      },
+      runtime,
+    );
+    expect(done).toBe(false);
+    expect(errors).toEqual([expect.stringContaining(`Cannot read ${file}`)]);
   });
 
   it('leaves an edited Workers test server alone and says what to pass', async () => {

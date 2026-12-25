@@ -62,10 +62,11 @@ export async function findRetiredRegistrations(
   const read = await readBarrel(fs, dir, joinPath(dir, barrel));
   if (read.kind !== 'source') return undefined;
   const source = maskComments(read.source);
-  if (source === undefined) return undefined;
+  const code = maskSourceCode(read.source);
+  if (source === undefined || code === undefined) return undefined;
   const home = barrel.slice(0, barrel.lastIndexOf('/'));
   const files = new Set<string>();
-  for (const specifier of declarationSpecifiers(source, maskSourceCode(source) ?? '')) {
+  for (const specifier of declarationSpecifiers(source, code)) {
     if (!specifier.startsWith('./') || !specifier.endsWith(RETIRED_ROUTES_SUFFIX)) continue;
     const path = `${home}/${specifier.slice(2)}`;
     if (path.split('/').some((segment) => ['', '.', '..'].includes(segment))) continue;
@@ -97,9 +98,10 @@ export async function findMissingModuleRegistrar(
   const read = await readBarrel(fs, dir, joinPath(dir, path));
   if (read.kind !== 'source' || read.source.startsWith(MODULE_INDEX_MARKER)) return undefined;
   const symbol = registerModuleSymbol(deriveNames(module));
-  // `export * from` may carry the registrar, and only the type checker can tell.
+  // `export * from` may carry the registrar, and only the type checker can tell. Text the
+  // masker cannot classify is searched as it is, so such an export is never overlooked.
   return exportsSymbol(read.source, symbol) ||
-    /\bexport\s*\*\s*from\b/.test(maskSourceCode(read.source) ?? '')
+    /\bexport\s*\*\s*from\b/.test(maskSourceCode(read.source) ?? read.source)
     ? undefined
     : { kind: 'module-registrar-missing', path, symbol };
 }

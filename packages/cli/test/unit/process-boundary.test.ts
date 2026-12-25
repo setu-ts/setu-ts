@@ -2,6 +2,7 @@ import * as nodeFs from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { createServer } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { tempDir } from '../../../../test/node-helpers.ts';
 import { emitInterrupt, type MainProcess, nodeProcess, runMain } from '../../src/main.ts';
 import type { RuntimeSignal } from '@setu-ts/common';
@@ -428,6 +429,36 @@ describe('the process boundary of packages/cli/src', () => {
     host.dispose?.();
     // Disposed: every later question answers "no answer" rather than reading.
     expect(await host.prompt('Again? ')).toBeNull();
+  });
+
+  it('delivers a terminal that closes at a question as one SIGHUP event', async () => {
+    const streams = { stdin: process.stdin, stdout: process.stdout };
+    const terminal = () =>
+      Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, columns: 80 });
+    const input = terminal();
+    let hangups = 0;
+    const handler = (): void => {
+      hangups++;
+    };
+    process.on('SIGHUP', handler);
+    const replace = (name: 'stdin' | 'stdout', value: unknown): void => {
+      Object.defineProperty(process, name, { value, configurable: true });
+    };
+    try {
+      replace('stdin', input);
+      replace('stdout', terminal());
+      const host = nodeProcess(() => {});
+      const answer = host.prompt('Name? ');
+      input.emit('end');
+      input.emit('close');
+      expect(hangups).toBe(1);
+      host.dispose?.();
+      expect(await answer).toBeNull();
+    } finally {
+      replace('stdin', streams.stdin);
+      replace('stdout', streams.stdout);
+      process.off('SIGHUP', handler);
+    }
   });
 
   it('disposes the host after the run, so an open terminal reader cannot keep it alive', async () => {
