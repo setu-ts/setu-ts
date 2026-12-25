@@ -153,7 +153,9 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
     // Resolve the filesystem path
     const fullPath = normalizedPath === '/' ? root : `${root}/${normalizedPath}`;
 
-    // Symlink-safe containment check (only for existing paths)
+    // Symlink-safe containment check. A path that cannot be resolved is missing,
+    // or cannot be checked; neither is served, whatever `stat` says of it.
+    let resolved = true;
     if (fs.realPath) {
       let realBase: string;
       try {
@@ -161,13 +163,16 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
       } catch {
         return refuse(ctx, 404, 'Not Found');
       }
+      let realTarget = realBase;
       try {
-        const realTarget = await fs.realPath(fullPath);
-        if (realTarget !== realBase && !realTarget.startsWith(`${realBase}/`)) {
-          return refuse(ctx, 404, 'Not Found');
-        }
+        realTarget = await fs.realPath(fullPath);
       } catch {
-        // Path doesn't exist yet — fall through to stat/fallback
+        resolved = false;
+      }
+      // Outside the `try`: the refusal runs the application's error formatter,
+      // and one that throws must not let the request go on to the file.
+      if (realTarget !== realBase && !realTarget.startsWith(`${realBase}/`)) {
+        return refuse(ctx, 404, 'Not Found');
       }
     }
 
@@ -181,10 +186,13 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
     const rootRelative = normalizedPath === '/' ? '/' : `/${normalizedPath}`;
 
     // Stat the file
-    let stat: StatResult;
+    let stat: StatResult | undefined;
     try {
-      stat = await fs.stat(fullPath);
+      if (resolved) stat = await fs.stat(fullPath);
     } catch {
+      // Missing
+    }
+    if (stat === undefined) {
       // File doesn't exist - check fallback
       if (fallback && (ctx.request.method === 'GET' || ctx.request.method === 'HEAD')) {
         appendVary(ctx.response, 'Accept');

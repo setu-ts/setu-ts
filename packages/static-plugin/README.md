@@ -118,7 +118,7 @@ StaticPlugin({
 When a requested path doesn't exist and the request's `Accept` explicitly names `text/html` with
 positive quality, the plugin serves the fallback file instead of returning 404. A fallback, or a
 directory's index, whose real path leaves `root` (a symlink pointing outside) is treated as missing
-and answers 404.
+and answers 404. So is a path that exists but whose real path cannot be resolved.
 
 A 404, and the 400 for a path that cannot be decoded, carry the application's configured error body.
 

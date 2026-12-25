@@ -78,6 +78,8 @@ All notable changes to this project are documented here. The format follows
   responses that declare no schema.
 - **static-plugin** (M152c) — A 404, and the 400 for a path that cannot be decoded, carry the
   configured error body instead of an empty one.
+- **static-plugin** (M152c) — A file whose real path cannot be resolved answers 404 instead of being
+  served without the check that it stays inside `root`.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.
 - **sdk** (M152c) — `generateOpenApiClient` refuses an operation whose parameters or body would
