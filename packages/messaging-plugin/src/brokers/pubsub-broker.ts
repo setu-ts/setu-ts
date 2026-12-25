@@ -39,6 +39,7 @@ import {
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
 import type { ReplyInbox } from './inbox.ts';
 import {
@@ -484,6 +485,7 @@ export function adaptPubSubModule(
   },
 ): IPubSubTransport {
   const pubsub = new mod.PubSub({ projectId: options.projectId, credentials: options.credentials });
+  const logger = guardLogger(options.logger);
   const duration = (ms: number): { seconds: number; nanos: number } => ({
     seconds: Math.floor(ms / 1000),
     nanos: (ms % 1000) * 1_000_000,
@@ -689,7 +691,7 @@ export function adaptPubSubModule(
       }
       let ownClose = false;
       const onError = (error: unknown): void =>
-        options.logger?.error(`Pub/Sub subscription error (code ${errorCode(error)})`);
+        logger?.error(`Pub/Sub subscription error (code ${errorCode(error)})`);
       const onClosed = (error: unknown): void => {
         if (!ownClose) openOptions?.onClosed?.(error);
       };
@@ -799,7 +801,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   #defaultQueue: string;
   #replyTopic: string;
   #enableMessageOrdering: boolean;
-  #logger: PubSubLogger | undefined;
+  #logger: GuardedLogger | undefined;
   readonly #retry: ResolvedConsumerRetry;
   readonly #deadLetterTopic: string | undefined;
   readonly #warnings = new Set<string>();
@@ -846,7 +848,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
         options?.client as (IPubSubTransport & { readonly [PUBSUB_ORDERED]?: boolean }) | undefined
       )?.[PUBSUB_ORDERED] ??
       false;
-    this.#logger = options?.logger;
+    this.#logger = guardLogger(options?.logger);
     this.#subscriptions = new Map();
     this.#rr = new RequestReplyCore({
       warn: (message) => this.#write(message),
@@ -890,9 +892,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
           msg.ack();
         } catch (err) {
           // Deserialization failure — nack so transport retries.
-          if (this.#logger) {
-            this.#logger.error(`Pub/Sub reply deserialization error: ${describeError(err)}`);
-          }
+          this.#logger?.error(`Pub/Sub reply deserialization error: ${describeError(err)}`);
           msg.nack();
         }
       });
@@ -1701,17 +1701,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   }
 
   #write(message: string, level: 'warn' | 'info' | 'error' = 'warn'): void {
-    try {
-      const logger = this.#logger;
-      (level === 'info'
-        ? logger?.info
-        : level === 'error'
-          ? logger?.error
-          : (logger?.warn ?? logger?.error)
-      )?.call(logger, message);
-    } catch {
-      /* Diagnostic sinks cannot change subscription lifecycle. */
-    }
+    this.#logger?.[level](message);
   }
 
   #warnOnce(key: string, message: string, info = false): void {

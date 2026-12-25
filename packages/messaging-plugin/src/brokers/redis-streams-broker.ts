@@ -25,6 +25,7 @@ import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { IntegrationEventRejectedError, PublishTimeoutError } from '../errors.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
 import { createTopicInbox } from './inbox.ts';
 import {
@@ -36,7 +37,7 @@ import { RequestReplyCore } from './request-reply-core.ts';
 import type { IRedisStreamsClient, RedisStreamsOptions } from '../interfaces/index.ts';
 
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
-import type { RedisStreamsLogger, StreamReader, StreamReaderDeps } from './redis-streams-reader.ts';
+import type { StreamReader, StreamReaderDeps } from './redis-streams-reader.ts';
 import { createStreamReader, forceClose, quitOrForce } from './redis-streams-reader.ts';
 
 /**
@@ -188,7 +189,7 @@ interface ConsumerLoopDeps {
   readonly blockSizeMs: number;
   readonly maxAttempts: number;
   readonly delaysMs: readonly number[];
-  readonly logger: RedisStreamsLogger | undefined;
+  readonly logger: GuardedLogger | undefined;
   readonly openReader: OpenReader;
   readonly deliver: (
     client: IRedisStreamsClient,
@@ -223,17 +224,17 @@ interface ConsumerLoopDeps {
  * reader opens it again; a read the server refuses is an error.
  */
 function reportReads(
-  logger: RedisStreamsLogger | undefined,
+  logger: GuardedLogger | undefined,
   topic: string,
 ): Pick<StreamReaderDeps, 'onFailure' | 'onRecovered'> {
   const name = JSON.stringify(topic);
   return {
     onFailure: (error, connectionLost) => {
       const text = `Poll error: reading ${name} failed: ${describeError(error)}`;
-      if (connectionLost && logger?.warn !== undefined) logger.warn(text);
+      if (connectionLost) logger?.warn(text);
       else logger?.error(text);
     },
-    onRecovered: () => logger?.info?.(`Reading ${name} works again`),
+    onRecovered: () => logger?.info(`Reading ${name} works again`),
   };
 }
 
@@ -404,7 +405,7 @@ interface BatchConsumerLoopDeps {
   readonly blockSizeMs: number;
   readonly maxAttempts: number;
   readonly delaysMs: readonly number[];
-  readonly logger: RedisStreamsLogger | undefined;
+  readonly logger: GuardedLogger | undefined;
   readonly openReader: OpenReader;
   readonly parse: (topic: string, entry: [string, string[]]) => BatchMessage<unknown> | null;
   readonly fail: (
@@ -666,7 +667,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   #publishTimeoutMs: number;
   #pollIntervalMs: number;
   #blockSizeMs: number;
-  #logger?: RedisStreamsLogger;
+  #logger: GuardedLogger | undefined;
   /** Whether the missing `duplicate()` was reported; once per broker. */
   #sharedReadsReported = false;
   #reporter: ConnectionErrorReporter | undefined;
@@ -726,9 +727,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     positiveInteger('deadLetterMaxLen', this.#deadLetterMaxLen);
     positiveInteger('reclaimIntervalMs', this.#reclaimIntervalMs, 2147483647);
     positiveInteger('consumerIdleSweepMs', this.#consumerIdleSweepMs, 2147483647);
-    if (options?.logger) {
-      this.#logger = options.logger;
-    }
+    this.#logger = guardLogger(options?.logger);
     this.#reporter = options?.connectionErrorReporter;
     this.#activeSubscriptions = new Map();
     this.#rr = new RequestReplyCore({
@@ -1259,17 +1258,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     let stopped = false;
     let flight: Promise<void> | undefined;
     const id = this.#runtime.uuid();
-    // A throwing logger must never escape the reader (it would reject unhandled).
-    const log = (message: string, level: 'error' | 'warn' | 'info' = 'error'): void => {
-      try {
-        const logger = this.#logger;
-        if (level === 'info') logger?.info?.(message);
-        else if (level === 'warn' && logger?.warn !== undefined) logger.warn(message);
-        else logger?.error(message);
-      } catch {
-        /* Diagnostic sinks cannot stop the reader. */
-      }
-    };
+    const log = (message: string, level: 'error' | 'warn' | 'info' = 'error'): void =>
+      this.#logger?.[level](message);
     const reader = this.#openReader(client, blockMs, {
       // With the Redis error code, never its text.
       onFailure: (error, connectionLost) =>
@@ -1328,12 +1318,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       const text =
         'RedisStreamsBroker: the injected client has no duplicate(), so its subscriptions ' +
         `check for messages every ${this.#pollIntervalMs} ms on the publishing connection`;
-      try {
-        if (this.#logger?.warn !== undefined) this.#logger.warn(text);
-        else this.#logger?.error(text);
-      } catch {
-        // A broken logger must not fail the subscription.
-      }
+      this.#logger?.warn(text);
     }
     return createStreamReader({
       runtime: this.#runtime,

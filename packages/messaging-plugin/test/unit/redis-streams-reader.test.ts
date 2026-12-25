@@ -6,7 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { IRedisStreamsClient } from '../../src/interfaces/index.ts';
-import type { RedisStreamsLogger } from '../../src/brokers/redis-streams-reader.ts';
+import type { BrokerLogger } from '../../src/brokers/broker-logger.ts';
 import { quitOrForce } from '../../src/brokers/redis-streams-reader.ts';
 import { RedisStreamsBroker } from '../../src/brokers/redis-streams-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
@@ -64,7 +64,7 @@ const reset = (): Error => Object.assign(new Error('read ECONNRESET'), { code: '
 const entry = (id: string, payload = '1'): Answer => [['t', [[id, ['payload', payload]]]]];
 
 async function connected(
-  options: { blockSizeMs?: number; logger?: RedisStreamsLogger; client?: IRedisStreamsClient } = {},
+  options: { blockSizeMs?: number; logger?: BrokerLogger; client?: IRedisStreamsClient } = {},
 ) {
   const clock = clockRuntime();
   const main = new MainClient();

@@ -33,6 +33,7 @@ import {
   NatsConsumerNameCollisionError,
   PublishTimeoutError,
 } from '../errors.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
 import { toJetStreamConsumerName } from './nats-consumer-name.ts';
 
@@ -312,7 +313,7 @@ export class NatsBroker implements MessageBrokerAdapter {
   #sweepActive: { active: boolean } | null = null;
   #streamSubjects: readonly string[] | undefined;
   #headersFactory: (() => INatsHeaders) | undefined;
-  #logger: { error: (msg: string) => void; warn?: (msg: string) => void } | undefined;
+  #logger: GuardedLogger | undefined;
   /** Guards the no-header-channel report so it is emitted once, not per publish. */
   #headerWarningEmitted = false;
   #connection: INatsConnection | null = null;
@@ -354,13 +355,10 @@ export class NatsBroker implements MessageBrokerAdapter {
     this.#streamName = options?.streamName ?? 'MESSAGING';
     this.#streamSubjects = options?.streamSubjects;
     this.#headersFactory = options?.headersFactory;
-    this.#logger = options?.logger;
+    this.#logger = guardLogger(options?.logger);
     this.#activeConsumers = new Map();
     this.#rr = new RequestReplyCore({
-      warn: (message) => {
-        const logger = this.#logger;
-        (logger?.warn ?? logger?.error)?.call(logger, message);
-      },
+      warn: (message) => this.#logger?.warn(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
       subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
       uuid: () => this.#runtime.uuid(),
@@ -960,18 +958,8 @@ export class NatsBroker implements MessageBrokerAdapter {
         // error left that loop completely silent — the one broker that
         // retries was the only one that reported nothing. Report first,
         // exactly as the RabbitMQ adapter does, then nak.
-        //
-        // The reporter is an application-supplied callback with no
-        // non-throwing contract, and it is the LAST-RESORT sink: its own
-        // failure must never cost the message its disposition, nor escape as
-        // an unhandled rejection. Swallowed for the same reason
-        // `InMemoryBroker.#reportDispatchError` swallows.
         const fail = (error: unknown): void => {
-          try {
-            this.#logger?.error(`Message handler failed: ${describeError(error)}`);
-          } catch {
-            // Swallowed deliberately — see above.
-          }
+          this.#logger?.error(`Message handler failed: ${describeError(error)}`);
           msgTyped.nak();
         };
 
@@ -1108,18 +1096,13 @@ export class NatsBroker implements MessageBrokerAdapter {
 
   /**
    * Reports a consumer-lifecycle failure (stop, inbox delete, recovery, the
-   * leaked-consumer sweep) to the logger. Never throws: a failing logger must
-   * not interrupt shutdown or recovery.
+   * leaked-consumer sweep) to the logger.
    *
    * @param operation - The lifecycle step that failed, named in the log line
    * @param error - The failure, rendered through `describeError`
    */
   #reportLifecycleError(operation: string, error: unknown): void {
-    try {
-      this.#logger?.error(`NatsBroker ${operation} failed: ${describeError(error)}`);
-    } catch {
-      // Last-resort logging must not interrupt shutdown or recovery.
-    }
+    this.#logger?.error(`NatsBroker ${operation} failed: ${describeError(error)}`);
   }
 
   /** Subscribes through the header-aware internal path. @internal */
@@ -1288,15 +1271,11 @@ export class NatsBroker implements MessageBrokerAdapter {
       // ONE disposition path for the whole batch: one error report, then every
       // message nacked — the per-message path's `fail`, applied per batch.
       const failAll = (error: unknown): void => {
-        try {
-          this.#logger?.error(
-            `Message batch handler failed for ${msgs.length} message(s) on ${JSON.stringify(
-              topic,
-            )}: ${describeError(error)}`,
-          );
-        } catch {
-          // Last-resort logging must not interrupt the loop.
-        }
+        this.#logger?.error(
+          `Message batch handler failed for ${msgs.length} message(s) on ${JSON.stringify(
+            topic,
+          )}: ${describeError(error)}`,
+        );
         for (const msg of msgs) msg.nak();
       };
       const batch: BatchMessage<unknown>[] = [];

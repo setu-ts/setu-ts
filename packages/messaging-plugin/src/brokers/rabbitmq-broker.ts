@@ -25,6 +25,7 @@ import {
 } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import { IntegrationEventRejectedError, PublishTimeoutError } from '../errors.ts';
 import { normalizeTransportHeaders, type TransportHeaderValue } from './header-normalize.ts';
@@ -626,7 +627,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #persistentMessages: boolean;
   #publishTimeoutMs: number;
   #consumerOptions: ConsumerOptions;
-  #logger?: { error: (msg: string) => void; warn?: (msg: string) => void };
+  #logger: GuardedLogger | undefined;
   #connection: IAmqpConnection | null = null;
   #channel: unknown | null = null;
   /** The channels this broker opened that have emitted `close`. */
@@ -704,15 +705,10 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     this.#persistentMessages = options?.persistentMessages ?? true;
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#consumerOptions = resolveConsumerOptions(options);
-    if (options?.logger) {
-      this.#logger = options.logger;
-    }
+    this.#logger = guardLogger(options?.logger);
     this.#activeConsumers = new Map();
     this.#rr = new RequestReplyCore({
-      warn: (message) => {
-        const logger = this.#logger;
-        (logger?.warn ?? logger?.error)?.call(logger, message);
-      },
+      warn: (message) => this.#logger?.warn(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
       subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
       uuid: () => this.#runtime.uuid(),
@@ -1422,17 +1418,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     await this.#applyPrefetch(channel, prefetch);
     if (!this.#warnedUnconfirmed) {
       this.#warnedUnconfirmed = true;
-      const message =
+      this.#logger?.warn(
         'RabbitMqBroker: the injected AMQP connection has no ' +
-        'createConfirmChannel(), so publishes are NOT confirmed: publish() resolves ' +
-        'before RabbitMQ has stored the message, and a broker failure can lose it';
-      // Called as a method, never detached: a logger may keep its state in
-      // private fields (the M52c `logQueries` defect).
-      if (this.#logger?.warn !== undefined) {
-        this.#logger.warn(message);
-      } else {
-        this.#logger?.error(message);
-      }
+          'createConfirmChannel(), so publishes are NOT confirmed: publish() resolves ' +
+          'before RabbitMQ has stored the message, and a broker failure can lose it',
+      );
     }
     return channel;
   }
@@ -1802,23 +1792,14 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Reports one failure line through the logger without letting a throwing
-   * reporter change the delivery's outcome. The reporter is an
-   * application-supplied callback with no non-throwing contract, and
-   * {@linkcode RabbitMqBroker.#disposeDelivery} treats ANY throw inside it as
-   * a failed disposition that starts recovery — so a logger that threw while
-   * reporting a handler failure would cost the message its ack, and one that
-   * threw from the `catch` would stop the recovery it reports. Called as a
-   * method, never detached: a logger may keep its state in private fields.
+   * Reports one failure line. {@linkcode RabbitMqBroker.#disposeDelivery} treats
+   * any throw inside it as a failed disposition that starts recovery, which is
+   * why the logger is guarded where the broker takes it.
    *
    * @param line - The complete diagnostic; never a message body
    */
   #reportFailure(line: string): void {
-    try {
-      this.#logger?.error(line);
-    } catch {
-      // Swallowed deliberately — see above, and the NATS adapter's `fail`.
-    }
+    this.#logger?.error(line);
   }
 
   /**

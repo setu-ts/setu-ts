@@ -24,6 +24,7 @@ import {
   resolveRegistryEntry,
   withDeadline,
 } from '@setu-ts/common';
+import { writeLogLine } from '../brokers/broker-logger.ts';
 import { InMemoryBroker } from '../brokers/in-memory-broker.ts';
 import { RedisStreamsBroker } from '../brokers/redis-streams-broker.ts';
 import {
@@ -331,6 +332,8 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       if (ctx.services.has('logger')) {
         logger = ctx.services.get('logger');
       }
+      // Read through `ctx` at call time: a logger registered later is still seen.
+      const warn = (message: string): void => writeLogLine(() => ctx.logger?.warn(message));
       const telemetry =
         options.tracing !== false && ctx.services.has(CAPABILITIES.TELEMETRY)
           ? ctx.services.get<ITelemetryService>(CAPABILITIES.TELEMETRY)
@@ -341,7 +344,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
 
       if (brokerType === 'memory') {
         broker = new InMemoryBroker(ctx.runtime, serializer, {
-          warn: (message) => ctx.logger?.warn(message),
+          warn,
           // `publish` resolves on dispatch hand-off (M89c), so a rejected
           // handler's only observable outcome is this report. The logger is
           // read at CALL time, not captured here — the M52b lesson, where a
@@ -532,7 +535,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         broker = new ServiceBusBroker(ctx.runtime, serializer, serviceBusOptions);
       } else if (brokerType === 'custom') {
         const opts = options as { instance: ICustomMessageBroker };
-        broker = asBrokerAdapter(opts.instance, (message) => ctx.logger?.warn(message));
+        broker = asBrokerAdapter(opts.instance, warn);
       } else {
         throw new Error(`Unknown broker type: ${brokerType}`);
       }
@@ -646,7 +649,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       // guarantee true. With no factory declared the chain is already
       // complete here and the timing is unchanged.
       for (const definition of subscriptionInstances) {
-        await subscribeDefinition(broker, definition, (message) => ctx.logger?.warn(message));
+        await subscribeDefinition(broker, definition, warn);
       }
 
       // Register health indicator. M70c: reports BOTH signals. `isReady()` is
@@ -727,7 +730,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
                 ctx.services,
                 `MessagingPlugin({ subscriptions })[${slot.index}]`,
               );
-              await subscribeDefinition(broker, definition, (message) => ctx.logger?.warn(message));
+              await subscribeDefinition(broker, definition, warn);
             }
 
             // LAST: the chain is final, so any delivery held during startup may
@@ -768,11 +771,7 @@ async function subscribeDefinition(
     definition.options,
   );
   if (definition.options?.fanOut === true && subscription.fanOut !== true) {
-    try {
-      warn('Messaging declarative fanOut subscription was not confirmed by the broker');
-    } catch {
-      /* Diagnostics cannot change subscription startup. */
-    }
+    warn('Messaging declarative fanOut subscription was not confirmed by the broker');
   }
 }
 
@@ -817,7 +816,9 @@ function registerOutbox(ctx: IPluginContext, registration: OutboxRegistration): 
         outboxToken,
         // Read through `ctx` at CALL time (the M52b lesson).
         (error: Error): void => {
-          ctx.logger?.warn('outbox metrics write failed', { error: error.message });
+          writeLogLine(() =>
+            ctx.logger?.warn('outbox metrics write failed', { error: error.message }),
+          );
         },
       )
     : undefined;
@@ -923,9 +924,11 @@ function registerInbox(
     try {
       await active.remove(purgeJobName);
     } catch (error) {
-      ctx.logger?.warn('inbox: could not remove the purge job while stopping', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      writeLogLine(() =>
+        ctx.logger?.warn('inbox: could not remove the purge job while stopping', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
     }
   };
   ctx.lifecycle.onShutdown(unschedule);
@@ -1023,10 +1026,12 @@ function createOutboxDrain(
           try {
             await scheduled.scheduler.remove(job);
           } catch (error) {
-            ctx.logger?.warn('outbox: could not remove a scheduled job while draining', {
-              job,
-              error: error instanceof Error ? error.message : String(error),
-            });
+            writeLogLine(() =>
+              ctx.logger?.warn('outbox: could not remove a scheduled job while draining', {
+                job,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            );
           }
         }
       }

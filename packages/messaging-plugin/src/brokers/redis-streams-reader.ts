@@ -28,16 +28,6 @@ const MAX_TIMER_MS = 2_147_483_647;
 /** Bound on closing an idle reader. */
 const QUIT_MS = 1000;
 
-/** The logger a Redis Streams broker writes to. */
-export interface RedisStreamsLogger {
-  /** Records a failure. */
-  error(message: string): void;
-  /** Records an outage; `error` is used when absent. */
-  warn?(message: string): void;
-  /** Records a recovery; nothing is written when absent. */
-  info?(message: string): void;
-}
-
 /** What one read answered. */
 export interface StreamRead {
   /** The entries, in stream order; empty when the read ended without any. */

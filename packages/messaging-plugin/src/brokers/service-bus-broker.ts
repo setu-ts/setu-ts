@@ -43,6 +43,7 @@ import {
   scheduledInstant,
   validatePublishOptions,
 } from './publish-options.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
 import type { ReplyInbox } from './inbox.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
@@ -770,6 +771,7 @@ export function adaptServiceBusModule(
         })
       : new mod.ServiceBusClient(options.connectionString);
   const admin = new mod.ServiceBusAdministrationClient(options.adminConnectionString);
+  const logger = guardLogger(options.logger);
 
   const senders = new Map<string, ReturnType<(typeof client)['createSender']>>();
   // Track multiple receiver handles per key to support duplicate opens
@@ -870,7 +872,7 @@ export function adaptServiceBusModule(
           processError: (args: IServiceBusProcessErrorArgs) =>
             Promise.resolve().then(() => {
               receiveOptions?.onReceiveError?.(args.error, args.errorSource);
-              options.logger?.error(`Service Bus receiver error: ${describeError(args.error)}`);
+              logger?.error(`Service Bus receiver error: ${describeError(args.error)}`);
             }),
         },
         {
@@ -1052,7 +1054,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #injectedClient: IServiceBusTransport | undefined;
   #defaultQueue: string;
   #replyTopic: string;
-  #logger: { error: (msg: string) => void; warn?: (msg: string) => void } | undefined;
+  #logger: GuardedLogger | undefined;
   readonly #retry: ResolvedConsumerRetry;
   readonly #warnings = new Set<string>();
   /** Ends each pending `maxDeliveryCount` read at once; `disconnect` calls them. */
@@ -1115,7 +1117,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? DEFAULT_QUEUE;
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
-    this.#logger = options?.logger;
+    this.#logger = guardLogger(options?.logger);
     this.#retryOptions = options?.retryOptions;
     this.#evidenceMs = resolveEvidenceMs(options?.dataPlaneEvidenceMs);
     this.#subscriptions = new Map();
@@ -1965,12 +1967,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   }
 
   #write(message: string, level: 'warn' | 'error' = 'warn'): void {
-    try {
-      const logger = this.#logger;
-      (level === 'error' ? logger?.error : (logger?.warn ?? logger?.error))?.call(logger, message);
-    } catch {
-      /* Diagnostic sinks cannot affect message disposition. */
-    }
+    this.#logger?.[level](message);
   }
 
   /** Subscribes through the header-aware internal path. @internal */

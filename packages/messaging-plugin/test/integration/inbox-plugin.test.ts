@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   IInboxStore,
   IMessageBroker,
@@ -28,6 +28,7 @@ import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { HealthPlugin } from '@setu-ts/health-plugin';
 import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
+import { createMockPlugin } from '@setu-ts/testing';
 
 import {
   InboxPurgeUnscheduledError,
@@ -275,6 +276,30 @@ describe('inbox through a real kernel app', () => {
     await repo.create(row('c'.repeat(64), 'parked', Date.now()));
     await settle(150);
     expect((await repo.findAll()).map((r) => r.id)).toEqual(['c'.repeat(64)]);
+  });
+
+  it('closes when neither the purge job nor the warning about it can be handled', async () => {
+    const warn = vi.fn((_message: string): void => {
+      throw new Error('sink closed');
+    });
+    const app = buildApp({
+      scheduler: false,
+      before: [
+        createMockPlugin({ name: 'logger', service: { warn, error: warn, info: warn } }),
+        createMockPlugin({
+          name: CAPABILITIES.SCHEDULER,
+          service: {
+            every: () => Promise.resolve(),
+            remove: () => Promise.reject(new Error('scheduler gone')),
+          },
+        }),
+      ],
+    });
+    await app.start();
+    await app.stop();
+    expect(warn.mock.calls.map(([message]) => message)).toEqual([
+      'inbox: could not remove the purge job while stopping',
+    ]);
   });
 
   it('refuses start() without a scheduler unless the purge is unscheduled', async () => {

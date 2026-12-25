@@ -19,6 +19,7 @@ import type {
 } from '@setu-ts/common';
 import { publishIdProblem, ScheduledDeliveryUnsupportedError, traceHeaders } from '@setu-ts/common';
 
+import { writeLogLine } from '../brokers/broker-logger.ts';
 import { describeError } from '../brokers/describe-error.ts';
 import type { IntegrationEventDefinition } from '../integration/definition.ts';
 import { prepareIntegrationPublish } from '../integration/prepare.ts';
@@ -458,9 +459,11 @@ export class OutboxService implements IOutbox {
 
   /** Logs a dispatched sweep's failure; the logger is read at call time. */
   #logFailure(error: unknown): void {
-    this.#deps.logger?.()?.error('outbox: a dispatched sweep failed', {
-      error: describeError(error),
-    });
+    writeLogLine(() =>
+      this.#deps.logger?.()?.error('outbox: a dispatched sweep failed', {
+        error: describeError(error),
+      }),
+    );
   }
 }
 

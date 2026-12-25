@@ -43,6 +43,7 @@ import { RequestReplyCore } from './request-reply-core.ts';
 import { ReconnectSupervisor } from '@setu-ts/common';
 import type { IKafkaEventEmitter, IKafkaFactory, KafkaOptions } from '../interfaces/index.ts';
 import { KafkaTopicUnavailableError, PublishTimeoutError } from '../errors.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
 import { type KafkaMessage, KafkaOrderedSender } from './kafka-ordered-sender.ts';
 
@@ -486,7 +487,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
   #generation = 0;
   /** Cancels each pending subscribe-retry wait, so `disconnect()` holds no timer open. */
   #retryWaits = new Set<() => void>();
-  #logger: KafkaOptions['logger'];
+  #logger: GuardedLogger | undefined;
   #publishTimeoutMs: number;
   #startModule: IKafkaStartModule | null = null;
   #probeAdmin: IKafkaAdmin | null = null;
@@ -521,14 +522,11 @@ export class KafkaBroker implements MessageBrokerAdapter {
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#retry = options?.retry;
     this.#subscribeRetry = resolveSubscribeRetry(options?.retry);
-    this.#logger = options?.logger;
+    this.#logger = guardLogger(options?.logger);
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#activeConsumers = new Map();
     this.#rr = new RequestReplyCore({
-      warn: (message) => {
-        const logger = this.#logger;
-        (logger?.warn ?? logger?.error)?.call(logger, message);
-      },
+      warn: (message) => this.#logger?.warn(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
       subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
       uuid: () => this.#runtime.uuid(),
@@ -1101,15 +1099,11 @@ export class KafkaBroker implements MessageBrokerAdapter {
         );
         runPromise.catch((err: unknown) => {
           activeConsumer.running = false;
-          try {
-            this.#logger?.error(
-              `Kafka consumer for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
-                groupId,
-              )}) stopped: ${describeError(err)}`,
-            );
-          } catch {
-            // The logger is the last-resort sink; its own failure is swallowed.
-          }
+          this.#logger?.error(
+            `Kafka consumer for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
+              groupId,
+            )}) stopped: ${describeError(err)}`,
+          );
         });
       },
     };
@@ -1274,15 +1268,11 @@ export class KafkaBroker implements MessageBrokerAdapter {
     }
 
     const reportFailure = (error: unknown): void => {
-      try {
-        this.#logger?.error(
-          `Kafka batch handler failed for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
-            groupId,
-          )}): ${describeError(error)}`,
-        );
-      } catch {
-        // The logger is the last-resort sink; its own failure is swallowed.
-      }
+      this.#logger?.error(
+        `Kafka batch handler failed for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
+          groupId,
+        )}): ${describeError(error)}`,
+      );
     };
 
     const eachBatch = async ({
@@ -1427,17 +1417,11 @@ export class KafkaBroker implements MessageBrokerAdapter {
     return (error: unknown): void => {
       if (warned) return;
       warned = true;
-      try {
-        const logger = this.#logger;
-        (logger?.warn ?? logger?.error)?.call(
-          logger,
-          `Kafka start-offset setup for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
-            groupId,
-          )}): ${describeError(error)}`,
-        );
-      } catch {
-        /* Reporting must remain non-fatal. */
-      }
+      this.#logger?.warn(
+        `Kafka start-offset setup for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
+          groupId,
+        )}): ${describeError(error)}`,
+      );
     };
   }
 

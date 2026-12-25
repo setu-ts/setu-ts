@@ -96,6 +96,26 @@ describe('Service Bus subscribe while disconnecting', () => {
       expect([...opens, ...batches]).toHaveLength(0);
     });
 
+    it(`${name} is refused until the last of two overlapping disconnects ends`, async () => {
+      const { broker, transport, opens, batches } = await connected();
+      const first = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      vi.mocked(transport.close)
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const failing = expect(broker.disconnect()).rejects.toThrow('close refused');
+      const disconnecting = broker.disconnect();
+      await flushCloud();
+      expect(transport.close).toHaveBeenCalledTimes(2);
+      first.reject(new Error('close refused'));
+      await failing;
+      await expect(call(broker)).rejects.toThrow(REFUSED);
+      expect([...opens, ...batches]).toHaveLength(0);
+      second.resolve();
+      await disconnecting;
+      await expect(call(broker)).rejects.toThrow('not connected');
+    });
+
     it(`${name} deletes a fan-out subscription created after disconnect`, async () => {
       const { broker, transport, opens, batches, logger, names } = await connected();
       const creating = Promise.withResolvers<void>();
