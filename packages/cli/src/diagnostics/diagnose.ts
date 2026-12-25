@@ -796,21 +796,19 @@ export async function diagnoseProject(
   }
   const starter = composingStarter(config);
   if (elsewhere !== undefined) {
-    // One this config registers itself, or a starter it calls does, is checked; the
-    // rest may be registered over there.
+    // What the unregistered-plugin check accepts here as registered: a call whose value
+    // is used, and what a starter called here registers, an optional arm when it is set.
+    // The rest may be registered over there.
+    const unsetArm = (pkg: string): boolean =>
+      GATED_STARTER_ARMS.has(pkg) &&
+      configAst.starterCalls.every((call) => {
+        const state = call.arms.get(pkg)?.state;
+        return state !== 'set' && state !== 'unknown';
+      });
     const checked = new Set([
-      ...configAst.factoryCalls.filter((call) => call.composed).map((call) => call.pkg),
-      ...(configAst.starterCalls.length === 0 ? [] : configAst.starterOwnedPackages),
+      ...configAst.factoryCalls.filter((call) => !call.discarded).map((call) => call.pkg),
+      ...[...configAst.starterOwnedPackages].filter((pkg) => !unsetArm(pkg)),
     ]);
-    // A starter registers these only when their option is set.
-    for (const call of configAst.starterCalls)
-      for (const [pkg, { state }] of call.arms)
-        if (
-          GATED_STARTER_ARMS.has(pkg) &&
-          (state === 'absent' || state === 'unset') &&
-          !configAst.factoryCalls.some((factory) => factory.pkg === pkg && factory.composed)
-        )
-          checked.delete(pkg);
     const uncheckedProviders = installedProviderPackages(installed).filter(
       (name) => elsewhere.whole || !checked.has(name.slice('@setu-ts/'.length)),
     );

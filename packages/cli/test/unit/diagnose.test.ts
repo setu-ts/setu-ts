@@ -361,23 +361,25 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
   expect(await check('', ['cache-plugin'])).toMatchObject([
     { uncheckedProviders: ['@setu-ts/cache-plugin'] },
   ]);
-  // The list can be a constant, but one that is never used registers nothing.
-  for (const [list, uses, unchecked] of [
-    ['plugins', '{ plugins }', []],
-    ['plugins', '{ plugins: plugins }', []],
-    ['spare', '{ plugins: [] }', ['@setu-ts/cache-plugin']],
+  // Read as the unregistered-plugin check reads it: any used call counts, a bare one does not.
+  for (const [body, unchecked] of [
+    ['const plugins = [CachePlugin()]; const app = createApplication({ plugins });', []],
+    ['const c = CachePlugin(); const app = createApplication({ plugins: [c] });', []],
+    ['const l = [CachePlugin()]; const app = createApplication({ plugins: [...l] });', []],
+    ['CachePlugin(); const app = createApplication({});', ['@setu-ts/cache-plugin']],
+    ['const c = CachePlugin(); const app = createApplication({});', ['@setu-ts/cache-plugin']],
   ] as const) {
-    const found = await compose(
-      `const ${list} = [CachePlugin()];\n  const app = createApplication(${uses});`,
-      ['cache-plugin'],
-    );
-    expect(found.flatMap((finding) => finding.uncheckedProviders ?? [])).toEqual(unchecked);
+    const found = await compose(body, ['cache-plugin']);
+    expect(
+      found.flatMap((finding) => finding.uncheckedProviders ?? []),
+      body,
+    ).toEqual(unchecked);
   }
   // A starter registers its own plugins, and an optional one only when its option is set.
   for (const [options, unchecked] of [
     ['{}', ['@setu-ts/sse-plugin']],
-    ['{ sse: undefined }', ['@setu-ts/sse-plugin']],
-    ['{ sse: {} }', []],
+    ['{ realtime: { sse: undefined } }', ['@setu-ts/sse-plugin']],
+    ['{ realtime: { sse: {} } }', []],
   ] as const) {
     const found = await compose(
       `const app = await createFullStackAppFromConfig(() => (${options}));`,
