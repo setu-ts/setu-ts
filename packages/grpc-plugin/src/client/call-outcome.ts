@@ -377,3 +377,38 @@ function isLocalResetRefusal(error: object): boolean {
     metadata.keys().next().done === true
   );
 }
+
+/** Node's names for the steps before a connection exists: the DNS lookup and the connect. */
+const CONNECT_SYSCALLS: ReadonlySet<unknown> = new Set(['connect', 'getaddrinfo']);
+
+/**
+ * Whether a call failed because no connection could be made, so that nothing
+ * was sent: a system error of the DNS lookup or the connect in the cause chain
+ * (at most five objects), or an `AggregateError` with members that all are,
+ * which is what Node raises for a name with several addresses. A connection
+ * lost after it was made (`read`, `write`) never matches.
+ *
+ * The caller passes only errors a transport call itself rejected with: an
+ * interceptor's own failed connection looks the same.
+ *
+ * @param error - What a transport call rejected with
+ * @returns `true` when no connection was made
+ */
+export function isConnectFailure(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
+    const { syscall, errors, cause } = current as {
+      syscall?: unknown;
+      errors?: unknown;
+      cause?: unknown;
+    };
+    if (CONNECT_SYSCALLS.has(syscall)) return true;
+    if (Array.isArray(errors) && errors.length > 0) {
+      return errors.every((member) =>
+        CONNECT_SYSCALLS.has((member as { syscall?: unknown } | null | undefined)?.syscall),
+      );
+    }
+    current = cause;
+  }
+  return false;
+}

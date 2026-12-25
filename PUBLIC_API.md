@@ -19569,9 +19569,13 @@ Register `DecoratorPlugin` and `GrpcPlugin` to consume `@GrpcService(descriptor)
 receive Connect client interceptors. Global interceptors run first. A per-call client list replaces
 the configured target's list. Define the interceptor functions once and reuse their references for
 client and transport reuse. Interceptors run once per attempt: a unary call resent after a
-pre-processing refusal runs them twice, and on a refused HTTP/2 stream they see connect-node's own
-error (usually `Internal`), which the plugin turns into `Unavailable` only for the caller — wrap the
-client method to count or time a whole call.
+pre-processing refusal or a failed connection runs them twice, and on a refused HTTP/2 stream they
+see connect-node's own error (usually `Internal`), which the plugin turns into `Unavailable` only
+for the caller — wrap the client method to count or time a whole call.
+
+A failing handler is logged as `gRPC handler failed` with its procedure. Since 0.15.0 the ten codes
+that map to an HTTP status below 500, and a cancellation the client caused, are a `warn` without a
+stack; every other failure is an `error` with one.
 
 gRPC/Connect co-serving on the same port as ordinary Hono routes. Registered under
 `CAPABILITIES.GRPC`. Added in Milestone 49.
@@ -19717,12 +19721,15 @@ errors whose metadata carries exactly `x-setu-unprocessed: shutdown` are resent 
 within the remaining deadline, regardless of wire status. The kernel's pre-pipeline drain answer
 carries this marker even with a custom error responder; over HTTP/2 a draining Setu server on Node
 refuses the new stream instead, so the marked 503 reaches a client over HTTP/1.1 or through a proxy.
-Streaming calls, unmarked errors, other marker values and other codes are not resent; the second
-refusal surfaces. Caller abort prevents resend. The instance still reports failure. The header is
-reserved: an application setting it on its own `Unavailable` claims no processing and gets one
-resend of that unary call; the kernel does not strip it. The plugin's own post-close 503 is
-unmarked. Discover per-pod addresses (headless DNS mode `'a'` or Kubernetes) to balance calls: one
-Service address pins the session to one pod.
+Streaming calls, unmarked server errors, other marker values and other codes are not resent; the
+second refusal surfaces. Since 0.15.0 a unary call that made no connection (a refused or timed-out
+connect, a name that does not resolve) gets the same one resend, and then fails as `Unavailable`,
+`could not connect to "<target>"`, with the system error as `cause`; a connection lost after it was
+made does not. An interceptor's own error is never resent. Caller abort prevents resend. The
+instance still reports failure. The header is reserved: an application setting it on its own
+`Unavailable` claims no processing and gets one resend of that unary call; the kernel does not strip
+it. The plugin's own post-close 503 is unmarked. Discover per-pod addresses (headless DNS mode `'a'`
+or Kubernetes) to balance calls: one Service address pins the session to one pod.
 
 Cancelling a response stream aborts the handler's combined `ctx.signal` before awaiting iterator
 cleanup with no bound. A handler ignoring the signal holds the stream until it yields. Unary signals

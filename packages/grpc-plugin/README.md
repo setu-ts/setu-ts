@@ -194,14 +194,20 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   depend on the wire flag. The kernel's pre-pipeline drain 503 carries it even with a custom error
   responder. Over HTTP/2 a draining Setu server on Node refuses a new stream instead (its drain
   `GOAWAY`), so the marked 503 reaches a client over HTTP/1.1 (`httpVersion: '1.1'` on `connect` or
-  `grpc-web`) or through a proxy that forwards the kernel's answer. Unmarked `Unavailable`, other
-  marker values, other codes and streaming calls are not resent. A second marked failure surfaces to
-  the caller. Retry setup races caller abort and the remaining deadline. Stopping before the resend
-  starts returns the original refusal, records no outcome for that unsent attempt, and cannot
-  dispatch through a late pick. A resend that starts returns its own outcome. The instance still
-  reports failure. The header is reserved: an application setting it on its own `Unavailable` claims
-  the request was not processed and gets one resend of that unary call. The kernel does not strip it
-  from application responses. The server's own post-`close()` 503 is unmarked.
+  `grpc-web`) or through a proxy that forwards the kernel's answer. An unmarked `Unavailable` from a
+  server, other marker values, other codes and streaming calls are not resent. A second marked
+  failure surfaces to the caller. Retry setup races caller abort and the remaining deadline.
+  Stopping before the resend starts returns the original refusal, records no outcome for that unsent
+  attempt, and cannot dispatch through a late pick. A resend that starts returns its own outcome.
+  The instance still reports failure. The header is reserved: an application setting it on its own
+  `Unavailable` claims the request was not processed and gets one resend of that unary call. The
+  kernel does not strip it from application responses. The server's own post-`close()` 503 is
+  unmarked.
+- **An instance that cannot be reached.** A unary call for which no connection could be made (the
+  host refused it, the connect timed out, or the name did not resolve) gets the same one resend on
+  another pick: no server saw it. The instance still reports failure. When the second pick cannot be
+  reached either, the call fails as `Unavailable`, `could not connect to "billing"`, with the system
+  error as its `cause`. A connection lost after it was made is not resent.
 - **Caching.** The same arguments return the same client; each service definition keeps at most 256
   clients, the least recently used dropped first, so a target built from request data cannot grow
   the cache without bound.
@@ -434,12 +440,14 @@ Set `clientInterceptors` on the plugin for all targets. A target can configure i
 the selected local list. Define interceptor functions once and reuse their references so calls can
 reuse the client and transport.
 
-Interceptors run inside each attempt. A unary call the peer refused before processing is sent again
-at most once, so its interceptors can run twice for one call. On a refused HTTP/2 stream an
-interceptor sees connect-node's own error, usually `Internal`, because the plugin turns it into
-`Unavailable` after the interceptors have run, so only the caller sees `Unavailable`. To count or
-time a whole call, wrap the client method; do not read an interceptor's `Internal` as the server's
-answer.
+Interceptors run inside each attempt. A unary call the peer refused before processing, or whose peer
+could not be reached, is sent again at most once, so its interceptors can run twice for one call. An
+interceptor that handles a failed connection itself, by calling a fallback service for example, must
+throw an error of its own when it gives up: rethrowing the one it caught sends the call again. On a
+refused HTTP/2 stream an interceptor sees connect-node's own error, usually `Internal`, because the
+plugin turns it into `Unavailable` after the interceptors have run, so only the caller sees
+`Unavailable`. To count or time a whole call, wrap the client method; do not read an interceptor's
+`Internal` as the server's answer.
 
 ## Exports
 

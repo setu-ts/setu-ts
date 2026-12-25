@@ -38,6 +38,8 @@ All notable changes to this project are documented here. The format follows
 - **metrics-plugin** (M152c) — The built-in HTTP metrics carry exemplars.
 - **websocket-plugin** (M152c) — A failing handler on a route or gateway without `onError` is
   logged.
+- **grpc-plugin** (M152c) — A unary call that cannot connect to an instance is tried once on
+  another.
 - **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.

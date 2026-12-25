@@ -191,6 +191,14 @@ describeNode.each(['connect', 'grpc', 'grpc-web'] as const)('instance faults on 
         { clients: { billing: { basePath: '/grpc', protocol, timeoutMs: 500 } } },
       );
       const billing = grpcClient(caller.services, SVC.echo, 'billing') as unknown as Echo;
+      const discovery = caller.services.get<IServiceDiscovery>(CAPABILITIES.SERVICE_DISCOVERY);
+      if (fault === 'dead-port') {
+        // Nothing was sent, so the call is tried once more, on the live instance.
+        expect((await billing.echo({ message: 'first' })).response).toBe('echo: first');
+        expect((await discovery.pick('billing'))?.id).toBe('live');
+        for (let n = 0; n < 5; n++) await billing.echo({ message: 'ok' });
+        return;
+      }
       const error = await failure(billing.echo({ message: 'first' }));
       const causes: { code: unknown; name: unknown }[] = [];
       let current: unknown = error;
@@ -214,7 +222,6 @@ describeNode.each(['connect', 'grpc', 'grpc-web'] as const)('instance faults on 
           causes,
         }),
       ).toBe('failure');
-      const discovery = caller.services.get<IServiceDiscovery>(CAPABILITIES.SERVICE_DISCOVERY);
       expect((await discovery.pick('billing'))?.id).toBe('live');
       for (let n = 0; n < 5; n++)
         expect((await billing.echo({ message: 'ok' })).response).toBe('echo: ok');
