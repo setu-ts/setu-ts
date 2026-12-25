@@ -1015,9 +1015,10 @@ AuthPlugin({
 - **`requestPasswordReset(email)`** rejects a value that is not a plausible address (`RangeError`);
   for any other it resolves at once, whether or not an account has the address; the lookup and the
   mail run afterwards, so neither the answer nor its timing reveals an account. A delivery failure
-  is logged at `warn` without the address. Stopping the application waits up to 5 s for deliveries
-  in progress. On Workers, where the application never stops, a delivery outlives the response only
-  through `runtime.waitUntil`: pass `waitUntil` to `RuntimePlugin` in the Worker entry.
+  is logged at `warn` without the address. Stopping the application waits for deliveries in progress
+  before and after the last requests finish, up to 5 s each time. On Workers, where the application
+  never stops, a delivery outlives the response only through `runtime.waitUntil`: pass `waitUntil`
+  to `RuntimePlugin` in the Worker entry.
 - **`resetPassword(token, newPassword)`** answers `reset`, `invalid` or `expired`, and rejects an
   empty or over-1024-character password with `RangeError`. The token is bound to the account's email
   and current password hash, so once redeemed it is `invalid`, as is a token for an address the
