@@ -42,6 +42,13 @@ isolation through the database service; an omitted declaration is refused rather
 the adapter default. Prisma needs a resolved `provider` for an isolation request: when its client
 provider cannot be detected, set `options.provider` explicitly.
 
+**Prisma on MySQL under `repeatable-read` (MySQL's default)** can return the row as it was before
+from `update()`. It happens when another session changed the row after your transaction first read
+and your update writes the values the row already has: MySQL then changes nothing, and Prisma reads
+the row from the transaction's older snapshot. The stored row is right. Read committed data with
+`isolation: 'read-committed'`, or do not use the returned row there. Drizzle on MySQL reads the row
+back with a lock and returns the stored one.
+
 ## Optimistic locking
 
 `updateVersioned` and `deleteVersioned` write only while the record still carries the version you
