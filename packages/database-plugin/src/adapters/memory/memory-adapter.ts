@@ -158,7 +158,9 @@ function overlayKeyPart(value: unknown): string {
  * primary-key column with `===` in the mapping's declared order — so this reads
  * the same columns in the same order, and encodes each component with
  * {@linkcode overlayKeyPart} so that neither a type difference nor a delimiter
- * inside a value can collide.
+ * inside a value can collide. One exception: two `Date` objects with the same
+ * time are different rows to `===` but share one key here, so a transaction
+ * treats them as one row.
  *
  * The previous encoding (`entity::scalar`, or `col=value` joined with `|`) had
  * both collisions, and both let ONE delete hide TWO rows inside a transaction

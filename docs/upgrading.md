@@ -136,8 +136,9 @@ failure is dropped without a report. Read the logger itself with
 
 `audit.log()` now waits for that promise, and rejects when it does. Handle the rejection where you
 call it. A recorded sign-in still succeeds: a failure is logged as a warning, on standard error too
-(the log channel on Workers), and while one log call stays pending for more than 5 seconds, later
-sign-ins, failed sign-ins and sign-outs are not recorded until it settles.
+(the log channel on Workers). While one log call is pending, later sign-ins, failed sign-ins and
+sign-outs wait and are recorded once it settles. They are lost only when the listener's queue is
+full, on Workers about 25 seconds after they happened, or at shutdown.
 
 ### `setu check` reports a logger nothing registers
 
@@ -204,9 +205,10 @@ last drain at shutdown. A listener that never settles can hold a stop for two
 
 **Who:** clients and alerts that read a masked `500` as a mail outage (`@setu-ts/mail-plugin`).
 
-Expect `503` when the message was not accepted, and `504` when it may have gone out. Retry only the
-first without a duplicate check. Code that read an SMTP error's `code` or `responseCode` finds them
-on `error.cause` for these two.
+Expect `503` when the message was not accepted, and `504` when it may have gone out. A `503` means
+the message can be sent again, not that repeating the request is safe: the handler may have done
+other work first. Code that read an SMTP error's `code` or `responseCode` finds them on
+`error.cause` for these two.
 
 ### An outage in `notifier.send` answers `503` or `504`
 
