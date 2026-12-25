@@ -5,7 +5,7 @@
  */
 
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
 import { dirArgument } from '../utils/dir-argument.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { moduleRouteBase } from '../schematics/module-route-base.ts';
@@ -1132,7 +1132,11 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   }
 
   try {
-    const formatted = await formatForTarget(files, runtime, dir, deps.error, undefined, deps);
+    const formatted = await withRefreshedBriefs(
+      deps.fs,
+      dir,
+      await formatForTarget(files, runtime, dir, deps.error, undefined, deps),
+    );
     renderEditWarnings(
       diagnosis.rewriteLosses,
       dir,

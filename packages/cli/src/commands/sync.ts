@@ -1,7 +1,8 @@
 /** Rewrites only CLI-managed barrels using their schematic renderers. @module */
 import { describeReconcileFailure, reconcileMembers } from '../workspace/reconcile.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { findBriefWorkspace } from '../agents/workspace-walk.ts';
 import { stringFlag, type ParsedArgs } from '../args.ts';
 import {
@@ -423,13 +424,17 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
               deps.error(unquotableSkipLine(module, `${moduleDir}/${path}`));
             if (relocated.source !== undefined) plan(declaration, relocated.source);
           }
-        const formatted = await formatForTarget(
-          [...files.values()],
-          await detectTargetRuntime(deps.fs, dir),
+        const formatted = await withRefreshedBriefs(
+          deps.fs,
           dir,
-          deps.error,
-          undefined,
-          deps,
+          await formatForTarget(
+            [...files.values()],
+            await detectTargetRuntime(deps.fs, dir),
+            dir,
+            deps.error,
+            undefined,
+            deps,
+          ),
         );
         renderEditWarnings(
           diagnosis.rewriteLosses,
@@ -475,7 +480,12 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
         // Only a sync that rewrote a barrel can have moved what the brief describes.
         if (outcomes.some((outcome) => outcome.outcome !== 'unchanged'))
-          await reportAgentsHint(deps, dir, await detectTargetRuntime(deps.fs, dir));
+          await reportAgentsHint(
+            deps,
+            dir,
+            await detectTargetRuntime(deps.fs, dir),
+            dirArgument(stringFlag(args.flags, 'dir')),
+          );
         return await reportRemaining(deps.fs);
       } catch (cause) {
         const interrupted = interruptionMessage(cause);

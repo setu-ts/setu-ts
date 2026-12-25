@@ -11,7 +11,7 @@
 
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint } from '../agents/refresh.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
 

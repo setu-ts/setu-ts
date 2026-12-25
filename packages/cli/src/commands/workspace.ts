@@ -9,6 +9,7 @@ import {
   isDevEntry,
   renderDevEntry,
 } from '../devtool/dev-entry.ts';
+import { withRefreshedBriefs } from '../agents/refresh.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { ParsedArgs } from '../args.ts';
@@ -362,13 +363,10 @@ export async function applyTransportChange(
     // run writes: the unformatted render can differ from every file on disk
     // while the written one is byte-identical.
     if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
-    for (const file of await formatForTarget(
-      files,
-      plan.manifest.runtime,
+    for (const file of await withRefreshedBriefs(
+      deps.fs,
       dir,
-      deps.error,
-      undefined,
-      deps,
+      await formatForTarget(files, plan.manifest.runtime, dir, deps.error, undefined, deps),
     ))
       deps.log(await dryRunLine(deps.fs, file));
     for (const note of plan.notes) deps.log(note);
@@ -377,7 +375,11 @@ export async function applyTransportChange(
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(files, plan.manifest.runtime, dir, deps.error, undefined, deps),
+      await withRefreshedBriefs(
+        deps.fs,
+        dir,
+        await formatForTarget(files, plan.manifest.runtime, dir, deps.error, undefined, deps),
+      ),
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
@@ -567,13 +569,10 @@ export async function runWorkspaceCommand(
         // Classified from the FORMATTED bytes the real run writes.
         if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
         for (const line of advice) deps.log(line);
-        for (const file of await formatForWriter(
-          files,
-          next.runtime,
+        for (const file of await withRefreshedBriefs(
+          deps.fs,
           dir,
-          deps.error,
-          undefined,
-          deps,
+          await formatForWriter(files, next.runtime, dir, deps.error, undefined, deps),
         ))
           deps.log(await dryRunLine(deps.fs, file));
         return EXIT_OK;
@@ -581,7 +580,11 @@ export async function runWorkspaceCommand(
       try {
         const outcomes = await writeFiles(
           deps.fs,
-          await formatForWriter(files, next.runtime, dir, deps.error, undefined, deps),
+          await withRefreshedBriefs(
+            deps.fs,
+            dir,
+            await formatForWriter(files, next.runtime, dir, deps.error, undefined, deps),
+          ),
           deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
         );
         for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);

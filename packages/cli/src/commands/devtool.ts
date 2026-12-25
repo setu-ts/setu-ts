@@ -65,7 +65,8 @@ import {
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import type { NodeDevtoolEnvFileFlag } from '../devtool/npm-manifest.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { devEntryPort, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
 import {
   DEFAULT_DEVTOOL_PORT,
@@ -147,6 +148,16 @@ interface PlannedWrite {
   readonly creating: boolean;
   /** Written only when it does not exist — an existing file is left byte for byte. */
   readonly createOnly?: boolean;
+}
+
+/** Appends the agent briefs the planned files make stale, so they are written together. */
+async function planBriefWrites(
+  fs: IFileSystem,
+  dir: string,
+  planned: PlannedWrite[],
+): Promise<void> {
+  for (const brief of (await withRefreshedBriefs(fs, dir, [...planned])).slice(planned.length))
+    planned.push({ path: brief.path, contents: brief.contents, creating: false });
 }
 
 /** Reads the target manifest and dotenv declaration and plans its conservative merge. */
@@ -827,6 +838,7 @@ async function enableInWorkspace(
       if (write.createOnly !== true) planned[index] = { ...write, creating: true };
     }
   }
+  await planBriefWrites(deps.fs, dir, planned);
   if (args.flags['dry-run'] === true) {
     if (await refusedDryRunContainment(deps, planned as readonly GeneratedFile[], dir))
       return EXIT_ERROR;
@@ -872,8 +884,20 @@ async function enableInWorkspace(
     `  SETU_DEVTOOL_MEMBER=${escapeName(member.name)} ${workspaceProfile(manifest.runtime).runScript('dev')}`,
   );
   deps.log('The launcher supplies the session credentials through the environment.');
-  if (!(await reportAgentsHint(deps, dir, manifest.runtime)))
-    await reportAgentsHint(deps, joinPath(dir, memberRoot), manifest.runtime);
+  if (
+    !(await reportAgentsHint(
+      deps,
+      dir,
+      manifest.runtime,
+      dirArgument(stringFlag(args.flags, 'dir')),
+    ))
+  )
+    await reportAgentsHint(
+      deps,
+      joinPath(dir, memberRoot),
+      manifest.runtime,
+      dirArgument(stringFlag(args.flags, 'dir')),
+    );
   return EXIT_OK;
 }
 
@@ -1013,6 +1037,7 @@ async function enableStandalone(
     planned.push({ path: entryPath, contents: entry, creating: existingEntry === undefined });
   }
 
+  await planBriefWrites(deps.fs, dir, planned);
   if (args.flags['dry-run'] === true) {
     // Classified like the first path's plan: a byte-identical file is a no-op,
     // which is what the real write reports for it too.
@@ -1057,7 +1082,7 @@ async function enableStandalone(
   }
   deps.log(`  ${workspaceProfile(runtime).runScript('dev')}`);
   deps.log('The launcher supplies the session credentials through the environment.');
-  await reportAgentsHint(deps, dir, runtime);
+  await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
   return EXIT_OK;
 }
 

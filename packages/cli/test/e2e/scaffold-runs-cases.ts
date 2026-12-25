@@ -1540,8 +1540,7 @@ await app.stop();
               overlay,
             );
             expect(install.code, install.output).toBe(0);
-            // g module's own hint: a new src/shared/ changes the brief's directory list.
-            expect(await run(['agents', '--dir', project])).toBe(0);
+            // A new src/shared/ changes the brief's directory list, and g module wrote both.
             expect(await run(['agents', '--check', '--strict', '--dir', project])).toBe(0);
             const task = (name: string): string[] =>
               target === 'deno' ? ['task', name] : ['run', name];
@@ -1904,6 +1903,8 @@ try {
           await run(['new', '--runtime', 'node', 'shop', '--template', 'rest', '--agents']),
         ).toBe(0);
         const project = `${root}/shop`;
+        // The brief follows the package: nothing refreshes it between the add and the checks.
+        expect(await run(['add', 'cache', '--dir', project])).toBe(0);
         const overlay = await startOverlay();
         try {
           const installed = await npmInstall(project, overlay);
@@ -1911,6 +1912,7 @@ try {
           const formatting = await npmRun(project, 'format:check');
           expect(formatting.code, formatting.output).toBe(0);
           expect(await run(['agents', '--check', '--strict', '--dir', project])).toBe(0);
+          expect(await run(['check', '--strict', '--dir', project])).toBe(0);
           const readme = await nodeFs.readFile(`${project}/README.md`, 'utf8');
           const command = readme
             .split('\n')

@@ -16,7 +16,7 @@ import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { posix } from 'node:path';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
 import { formatForWriter } from '../devtool/dev-entry.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
@@ -1064,7 +1064,12 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     // write the real run does not perform.
     return reportDryRunPlan(
       deps,
-      await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
+      await withRefreshedBriefs(
+        deps.fs,
+        deps.dir,
+        await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
+        joinPath(deps.dir, MEMBERS_DIR, name),
+      ),
       deps.dir,
     );
   }
@@ -1081,7 +1086,12 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
+      await withRefreshedBriefs(
+        deps.fs,
+        deps.dir,
+        await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
+        joinPath(deps.dir, MEMBERS_DIR, name),
+      ),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },

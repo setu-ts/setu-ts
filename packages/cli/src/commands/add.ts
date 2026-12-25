@@ -128,7 +128,8 @@ import {
 } from './starter-options.ts';
 import { stringFlag } from '../args.ts';
 import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { findWorkspaceMarker } from '../utils/project-detector.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
@@ -4529,7 +4530,7 @@ async function addRequests(
     const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
     deps.log(`  ${installCommand(runtime, manager, appPackages)}`);
-    await reportAgentsHint(deps, dir, runtime);
+    await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
   }
   return EXIT_OK;
 }
@@ -6658,7 +6659,8 @@ async function addOne(
     if (topicNote !== undefined) deps.log(topicNote);
     for (const line of readGrantNotes) deps.log(line);
     if (bare === 'exceptions') printErrorHandlerNote(configSource, deps.log);
-    if (summary && args.flags['dry-run'] !== true) await reportAgentsHint(deps, dir, runtime);
+    if (summary && args.flags['dry-run'] !== true)
+      await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
     return EXIT_OK;
   }
 
@@ -6958,7 +6960,11 @@ async function addOne(
     // classifier the real write reports through (`reportDryRunPlan`), from the
     // FORMATTED bytes the real run writes. A byte-identical file is `unchanged`,
     // and a collision is refused exactly as the real run refuses it.
-    const planned = await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps);
+    const planned = await withRefreshedBriefs(
+      deps.fs,
+      dir,
+      await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps),
+    );
     const code = await reportDryRunPlan(deps, planned, writeRoot);
     // A refused plan prints no guidance, like the refused write below.
     if (code !== EXIT_OK) return code;
@@ -6978,7 +6984,11 @@ async function addOne(
 
   let outcomes: Awaited<ReturnType<typeof writeFiles>>;
   try {
-    const planned = await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps);
+    const planned = await withRefreshedBriefs(
+      deps.fs,
+      dir,
+      await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps),
+    );
     // New view files remain developer-owned, even if one appeared while formatting.
     const appeared = new Set(await findExisting(deps.fs, planned));
     for (const path of appeared)
@@ -7028,7 +7038,8 @@ async function addOne(
     );
   }
   reportAddGuidance(false);
-  if (summary) await reportAgentsHint(deps, dir, runtime);
+  if (summary)
+    await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
   return EXIT_OK;
 }
 
