@@ -4,7 +4,7 @@
  * Node and Bun close the socket as soon as such a response is written. A
  * client that is still sending its body then gets a reset, which can discard
  * the response it has not read. So the connection is kept while a declared
- * body is still arriving, save for a short one the kernel refused unread.
+ * body may still be arriving, save for a short one the kernel refused unread.
  *
  * Internal: not exported from the package barrel.
  *

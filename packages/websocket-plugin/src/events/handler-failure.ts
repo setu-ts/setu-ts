@@ -46,7 +46,7 @@ export interface HandlerFailure {
  * has closed is a `warn`: the caller is still there and is answered with an
  * error.
  *
- * Never throws. The plugin adds nothing of the frame; the error's own message
+ * Never throws. Of the frame the plugin adds only its event name; the error's own message
  * and stack can quote it, as they can for an HTTP error.
  *
  * @param logger - The application's logger, when one is registered

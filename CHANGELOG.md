@@ -64,11 +64,13 @@ All notable changes to this project are documented here. The format follows
 - **runtime, websocket-plugin** (M152c) — On Bun `maxMessageBytes` is the server's own limit, so
   messages over 16 MiB work when it allows them, and one over the limit is refused before it is
   buffered.
+- **runtime** (M152c) — On Deno a path character that `URL` encodes, such as `{` or `é`, reads
+  encoded in `ctx.request.path`, as on Bun.
 - **openapi-plugin** (M152c) — A document no longer holds a `$ref` to `#` when a schema that refers
   to itself is reached through a list or a second schema.
 - **openapi-plugin** (M152c) — An anonymous object or array schema is a component when two places
   use it and inline when one does, and a copy of a schema with an id no longer gets a second
-  component. Some component names change.
+  component on the same side (request or response). Some component names change.
 - **openapi-plugin** (M152c) — A `formFile()` field keeps its title, examples and other annotations.
 - **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
   responses that declare no schema.

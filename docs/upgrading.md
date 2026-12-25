@@ -78,10 +78,10 @@ OpenAPI document.
 **Who:** API clients generated from documents with shared or self-referring schemas.
 
 An anonymous object or array that two places use is now a component, one that a single place uses is
-inline, a described or refined copy of a schema with an id refers to that component instead of a
-second one (`Address2`), and a schema that refers to itself is written correctly. Regenerate the
-client, and rename the types your code imports. To keep a name fixed, give the schema
-`.meta({ id })`.
+inline, a described or refined copy of a schema with an id refers to its component for the same side
+(request or response) instead of a second one (`Address2`), and a schema that refers to itself is
+written correctly. Regenerate the client, and rename the types your code imports. To keep a name
+fixed, give the schema `.meta({ id })`.
 
 ### Set the `service.name` of your traces and metrics
 

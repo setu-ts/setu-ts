@@ -13516,13 +13516,14 @@ schema carrying an id is a component at any use count, a primitive included. The
 component. A use that is documented separately gets a name of its own, either the next free one
 (`Order2`) or one from the place it is used (`PostOrdersBody`): the other form, when the request and
 response forms differ, as a plain `z.object`'s do (only the response form closes it to extra
-fields); a `.describe()`, `.meta()` or refined copy in another body or response than its original; a
-use in `params`, `query` or `headers`; and a use of a schema that an `addSchema` schema contains.
-The order of operations decides which use keeps the id. In bodies and responses, a schema registered
-with `addSchema` keeps the registered name instead of its id, and its request form, when it differs,
-is `<name>Input`; when it carries an id, each of those names is a `$ref` to an extra component such
-as `Schema`. A nullable primitive without an id stays inline. Regenerating a document/client may
-rename component types; inspect `setu client --check` output before replacing generated code.
+fields); a use in `params`, `query` or `headers`; and a use of a schema that an `addSchema` schema
+contains. The order of operations decides which use keeps the id. A `.describe()`, `.meta()` or
+refined copy of a schema with an id refers to the component of its original; a copy with an id of
+its own is a component too, which does the same. In bodies and responses, a schema registered with
+`addSchema` keeps the registered name instead of its id, and its request form, when it differs, is
+`<name>Input`; when it carries an id, each of those names is a `$ref` to an extra component such as
+`Schema`. A nullable primitive without an id stays inline. Regenerating a document/client may rename
+component types; inspect `setu client --check` output before replacing generated code.
 
 <!-- version:history -->
 

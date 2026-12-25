@@ -453,7 +453,8 @@ next response, so it moves to another instance instead of collecting `503`s. On 
 connection stays open where closing it could cost the client its response: when the body of its
 request may still be arriving, because nothing has read it to its end. Of a request refused with the
 drain's `503`, a declared body of at most 64 KiB is read for at most 250 ms, so that its connection
-can close too. On Node a request that `@hono/node-server` refuses itself may keep its connection.
+can close too, except for a `GET` or `HEAD`, whose body is never read. On Node a request that
+`@hono/node-server` refuses itself may keep its connection.
 
 On Cloudflare Workers an invocation may end with its response, and work still pending is cancelled.
 `runtime.waitUntil` (present only when `RuntimePlugin({ waitUntil })` was given the module import)
