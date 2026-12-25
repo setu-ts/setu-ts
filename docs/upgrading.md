@@ -55,7 +55,7 @@ Run `setu add auth` or `setu add session` again. It writes `.env.test` with test
 allows it in `.gitignore` and, on Node and Deno, adds it to the generated test scripts; commit those
 files. A script you edited is named with the flag to add. A `.env.test` of your own is left alone.
 
-### Rename controllers that still end in `.routes.ts`
+### Rename the `.routes.ts` controllers `setu.E021` and `setu.E022` name
 
 **Who:** projects whose `src/controllers/index.ts` registers a `.routes.ts` file, and class-based
 modules scaffolded before 0.11 (`@setu-ts/cli`).
@@ -73,21 +73,21 @@ They are now generated artifacts, and `setu check` fails on them. Export
 `messageHandlers()` lines `setu check` prints to `setu.config.ts`. Or move them out of the folder,
 or keep an `src/messaging/index.ts` of your own.
 
-### Write plain flags without a value
+### Write `--dry-run`, not `--dry-run=true`, and no value on any plain flag
 
 **Who:** scripts that pass `--dry-run=true` or another value to a flag that takes none
 (`@setu-ts/cli`).
 
 It is refused with exit `2`. Write `--dry-run`.
 
-### Call the transport module from every workspace member
+### Call the transport module where `setu.W009` asks for it
 
 **Who:** workspace members made before 0.12, or by `setu adopt` (`@setu-ts/cli`).
 
 `setu check` reports a member that uses nothing from `src/transport/index.ts` as `setu.W009`, and
 `setu check --strict` fails. Add the lines it prints.
 
-### Check a project adopted with 0.14
+### Check a project `setu adopt` converted with 0.14
 
 **Who:** workspaces made with `setu adopt` from a project that had its own `docker/` files or a
 broker (`@setu-ts/cli`).
@@ -98,14 +98,14 @@ other than the root one's, or Compose treats both stacks as one. Move ignore rul
 such as `/prisma/dev.db`, into `apps/<member>/.gitignore`. Run `setu workspace broker <name>` after
 the member's config calls its transport module.
 
-### Move a Workers project's Wrangler and date together
+### Move Wrangler and `compatibility_date` together on Workers
 
 **Who:** Workers projects that raise Wrangler to `~4.172.1` (`@setu-ts/cli`).
 
 Set `compatibility_date = "2026-12-07"` and remove `enable_request_signal`, which that date turns on
 and Wrangler warns about when both are there. A project that keeps its Wrangler needs no change.
 
-### Name the backplane topic on NATS
+### Name the topic of a `messaging` backplane on NATS
 
 **Who:** projects where `setu add realtime-backplane --backplane messaging` wrote the call, on a
 NATS broker (`@setu-ts/cli`).
