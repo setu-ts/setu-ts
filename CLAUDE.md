@@ -1071,7 +1071,7 @@ here.
   flows bound to a tenant, refresh families in one record, audit rows that say when a sign-in
   happened, one event queue per listener, tenant writes compared exactly, conditional writes checked
   again at a memory or D1 commit, and error texts that say only what failed; security-audited) —
-  complete (PR pending).
+  complete (PR #654).
 - **Next milestone** — M152c and M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)

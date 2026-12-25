@@ -8,22 +8,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **auth, common, audit** (M152a) — `AuthenticationEvent.occurredAt` says when an event happened,
-  also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery limits.
+- **auth, common, audit** (M152a, #654) — `AuthenticationEvent.occurredAt` says when an event
+  happened, also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery limits.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
-- **common, auth-plugin** (M152a) — Account flows take `{ tenant }` (`AccountFlowCallOptions`), bind
-  it into every reset and verification token, and hand it to the directory and `link` as an
-  `AccountScope`; required while multi-tenancy is registered.
-- **auth-plugin** (M152a) — `RedisRefreshTokenStore` (`RedisRefreshTokenStoreOptions`,
+- **common, auth-plugin** (M152a, #654) — Account flows take `{ tenant }`
+  (`AccountFlowCallOptions`), bind it into every reset and verification token, and hand it to the
+  directory and `link` as an `AccountScope`; required while multi-tenancy is registered.
+- **auth-plugin** (M152a, #654) — `RedisRefreshTokenStore` (`RedisRefreshTokenStoreOptions`,
   `IRefreshTokenRedisClient`) keeps refresh-token families in Redis, one constant-size key each; a
   failed command is a 503 `RefreshTokenStoreUnavailableError`.
-- **database-plugin** (M152a) — `createDatabaseTenantDataStore({ databases, minOpenMs })` keeps a
-  tenant's service open at least that long (default 100 ms), so more active tenants than `maxOpen`
-  no longer reconnect until the host runs out of ports; one warning a minute says to raise it.
-- **auth-plugin** (M152a) — `accounts.<flow>.mail.from` sets the sender of reset and verification
-  mail.
+- **database-plugin** (M152a, #654) — `createDatabaseTenantDataStore({ databases, minOpenMs })`
+  keeps a tenant's service open at least that long (default 100 ms), so more active tenants than
+  `maxOpen` no longer reconnect until the host runs out of ports; one warning a minute says to raise
+  it.
+- **auth-plugin** (M152a, #654) — `accounts.<flow>.mail.from` sets the sender of reset and
+  verification mail.
 - **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
   independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
   whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
@@ -44,20 +45,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **database-plugin, vector-store-plugin** (M152a) — The `drizzle-orm` peer range is `^0.45.2`, was
-  exactly `0.45.2`, and a scaffold installs that range.
-- **database-plugin** (M152a) — `prisma` and `@prisma/client` are optional peers at `^7`, so npm
-  refuses an install beside Prisma 8, which the plugin does not support.
-- **secrets-plugin** (M152a) — `SecretsPlugin({ fieldKeys })` reads the keys at start, so a missing
-  or short key stops the start with an error naming it, not the first encrypted request.
-- **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
-  `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now exported
-  by `@setu-ts/common`, not `@setu-ts/database-plugin`.
-- **common, database-plugin** (M152a) — The `detail` of `SerializationConflictError`,
+- **database-plugin, vector-store-plugin** (M152a, #654) — The `drizzle-orm` peer range is
+  `^0.45.2`, was exactly `0.45.2`, and a scaffold installs that range.
+- **database-plugin** (M152a, #654) — `prisma` and `@prisma/client` are optional peers at `^7`, so
+  npm refuses an install beside Prisma 8, which the plugin does not support.
+- **secrets-plugin** (M152a, #654) — `SecretsPlugin({ fieldKeys })` reads the keys at start, so a
+  missing or short key stops the start with an error naming it, not the first encrypted request.
+- **database-plugin, cloudflare-plugin, common** (M152a, #654) — `update()` of a missing record
+  throws `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now
+  exported by `@setu-ts/common`, not `@setu-ts/database-plugin`.
+- **common, database-plugin** (M152a, #654) — The `detail` of `SerializationConflictError`,
   `DatabaseUnavailableError` and `BackendUnavailableError` says only what failed, no longer that the
   request was not applied or is safe to retry; status and problem type stay.
-- **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and a
-  value that is empty or under one second throws; without it, access tokens never expired.
+- **auth-plugin** (M152a, #654) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`,
+  and a value that is empty or under one second throws; without it, access tokens never expired.
 - **mail-plugin** (M152b, #652) — Each `IMailEventSource` listener has its own queue of up to 10,000
   events. A slow one delays only itself and is no longer skipped
   ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
@@ -83,43 +84,45 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **database-plugin** (M152a) — A stored value that does not decrypt names its row:
+- **database-plugin** (M152a, #654) — A stored value that does not decrypt names its row:
   `FieldDecryptionError` has `key`, the row's primary key, which the logged message includes.
-- **database-plugin** (M152a) — The logged `DatabaseUnavailableError` says whether the connection
-  pool was full or the database could not be reached; both read alike before.
-- **database-plugin** (M152a) — Under column isolation a write compares the tenant exactly, so
+- **database-plugin** (M152a, #654) — The logged `DatabaseUnavailableError` says whether the
+  connection pool was full or the database could not be reached; both read alike before.
+- **database-plugin** (M152a, #654) — Under column isolation a write compares the tenant exactly, so
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
-- **database-plugin** (M152a) — The tenant data store refuses a tenant id with an unpaired surrogate
-  (404 `TenantIdRefusedError`), which a database stores as another tenant's id. The database
-  notification store refuses a recipient that holds one with a `TypeError`.
-- **database-plugin, auth-plugin** (M152a) — A logger that throws or rejects no longer fails a
+- **database-plugin** (M152a, #654) — The tenant data store refuses a tenant id with an unpaired
+  surrogate (404 `TenantIdRefusedError`), which a database stores as another tenant's id. The
+  database notification store refuses a recipient that holds one with a `TypeError`.
+- **database-plugin, auth-plugin** (M152a, #654) — A logger that throws or rejects no longer fails a
   repository call or ends the process through the lines of `DatabasePlugin`, the tenant pool and the
   account flows.
-- **cloudflare-plugin, database-plugin, common** (M152a) — `updateWhere` and `deleteWhere` work in
-  D1 and memory-adapter transactions. A row that is another tenant's by the commit is no longer
-  written: the commit throws `SerializationConflictError` (409) and saves nothing.
-- **database-plugin** (M152a) — A memory-adapter transaction writes only the columns it set, so it
-  no longer undoes another request's change to another column of the row.
-- **database-plugin** (M152a) — A memory-adapter transaction sees the row it created, not one that
-  another request stored under the same key meanwhile; the commit still refuses the duplicate.
-- **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
-  `null`, as column isolation does, instead of throwing.
-- **database-plugin** (M152a) — A Cosmos DB 404 with a non-zero substatus, such as a missing
+- **cloudflare-plugin, database-plugin, common** (M152a, #654) — `updateWhere` and `deleteWhere`
+  work in D1 and memory-adapter transactions. A row that is another tenant's by the commit is no
+  longer written: the commit throws `SerializationConflictError` (409) and saves nothing.
+- **database-plugin** (M152a, #654) — A memory-adapter transaction writes only the columns it set,
+  so it no longer undoes another request's change to another column of the row.
+- **database-plugin** (M152a, #654) — A memory-adapter transaction sees the row it created, not one
+  that another request stored under the same key meanwhile; the commit still refuses the duplicate.
+- **database-plugin** (M152a, #654) — With schema or database isolation, updating an unknown id
+  answers `null`, as column isolation does, instead of throwing.
+- **database-plugin** (M152a, #654) — A Cosmos DB 404 with a non-zero substatus, such as a missing
   container (1003), throws on every call, instead of reading as a missing record.
-- **database-plugin, common** (M152a) — An applied MongoDB write whose write concern was not met, or
-  one that the server interrupted (`11601`, as `killOp` does), answers 504 `database-unconfirmed`,
-  not a 503 saying it was not applied or a 500.
-- **database-plugin** (M152a) — A value MySQL refuses as truncated data (1265), such as an unknown
-  `ENUM` value, answers 400 through Prisma too.
-- **database-plugin** (M152a) — On MySQL through Drizzle, `update()` returns the row's newest
+- **database-plugin, common** (M152a, #654) — An applied MongoDB write whose write concern was not
+  met, or one that the server interrupted (`11601`, as `killOp` does), answers 504
+  `database-unconfirmed`, not a 503 saying it was not applied or a 500.
+- **database-plugin** (M152a, #654) — A value MySQL refuses as truncated data (1265), such as an
+  unknown `ENUM` value, answers 400 through Prisma too.
+- **database-plugin** (M152a, #654) — On MySQL through Drizzle, `update()` returns the row's newest
   committed values also when another transaction changed it first.
-- **database-plugin** (M152a) — A waiting tenant is served in order of arrival, and one stuck
+- **database-plugin** (M152a, #654) — A waiting tenant is served in order of arrival, and one stuck
   `onClose` no longer blocks new tenants while another idle service can be closed.
-- **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
-  one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
-- **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a
-  logout or a replayed token no longer blocks the process while a large store is scanned.
-- **auth-plugin** (M152a) — `RefreshTokenService` writes custom claims at the top level of the
+- **auth-plugin** (M152a, #654) — Each authentication-event listener has its own queue, so a slow or
+  hung one no longer makes the audit trail lose sign-ins, and events are not skipped after a
+  timeout.
+- **auth-plugin** (M152a, #654) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own
+  family, so a logout or a replayed token no longer blocks the process while a large store is
+  scanned.
+- **auth-plugin** (M152a, #654) — `RefreshTokenService` writes custom claims at the top level of the
   access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under `claims`.
 - **messaging-plugin, common** (M152b, #652) — Each `redis-streams` subscription reads on its own
   connection, so idle subscriptions no longer delay publishes and deliveries
