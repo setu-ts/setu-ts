@@ -268,9 +268,10 @@ drain. On the manifests `setu new` generates — 30 s of grace and a 5 s pre-sto
 — the generated entry passes **10 000 ms** for the kernel drain, so one queue fits the whole budget:
 queue 10 s + kernel 10 s + 5 s hooks = 25 s = grace − pre-stop, with or without `QueuePlugin`. With
 more queues, lower the queue bounds so their sum and the kernel drain still fit. When RabbitMQ does
-not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook; count it under hooks.
-Change any one of the grace period, the pre-stop sleep or either drain bound, and recheck the
-others.
+not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a connection it opened;
+count it under hooks. On a connection you pass as `client`, a poll RabbitMQ never answers can hold
+the hook until that connection ends. Change any one of the grace period, the pre-stop sleep or
+either drain bound, and recheck the others.
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header

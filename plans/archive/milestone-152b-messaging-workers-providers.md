@@ -526,9 +526,13 @@ refused provider answer has a bound and a named status.
   that a later `connect()` opened.
 - **A `connect()` whose channel cannot be opened** disconnects before it rejects. Its supervisor
   would otherwise keep retrying and replace the connection of a later `connect()`.
-- **A reconnect a shutdown overtook** stops when its supervisor is no longer the current one, not
-  only while `#closing` is set. Bounded, it can now resume after a later `connect()`, whose
-  connection it would replace.
+- **A `connect()` or a reconnect that a `disconnect()` overtook** closes what it opened and changes
+  nothing else; such a `connect()` rejects. Each compares a count of disconnects after every wait.
+  Bounded, it can now resume after a later `connect()`, whose connection it would replace.
+- **Overlapping `connect()` calls** share one attempt, and one made during a `disconnect()` waits
+  for it.
+- **Not covered:** a poll that RabbitMQ never answers on a caller's own connection. The service
+  waits for it, and the adapter may not end that connection.
 - **Unchanged:** the health probe's channel close keeps the bound `QueueService` puts around the
   whole probe, and the declaration channel's close is not awaited.
 - **Why:** amqplib settles a close only on RabbitMQ's answer. A connection lost at that moment left
