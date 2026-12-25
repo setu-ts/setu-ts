@@ -348,15 +348,19 @@ export function CacheEvict<A extends unknown[]>(
           // The method's work is done: rejecting would make the caller repeat
           // it. The key may hold personal data and the error may quote it, so
           // neither is logged.
-          const { name, classifiers } = serializeError(error);
-          binding.owner
-            .logger?.()
-            ?.warn('A cache eviction failed; an old entry may be served until it expires', {
-              class: labelOf(this),
-              method: handler,
-              error: name,
-              ...(classifiers?.code === undefined ? {} : { code: classifiers.code }),
-            });
+          try {
+            const { name, classifiers } = serializeError(error);
+            binding.owner
+              .logger?.()
+              ?.warn('A cache eviction failed; an old entry may be served until it expires', {
+                class: labelOf(this),
+                method: handler,
+                error: name,
+                ...(classifiers?.code === undefined ? {} : { code: classifiers.code }),
+              });
+          } catch {
+            // A logger that throws must not fail the call either.
+          }
         }
         return value;
       })();

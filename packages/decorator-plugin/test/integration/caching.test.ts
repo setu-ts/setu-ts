@@ -678,6 +678,21 @@ describe('@CacheEvict', () => {
       expect(JSON.stringify(lines)).not.toContain('ada');
     });
 
+    it('returns the result when the logger throws', async () => {
+      const logger = {
+        warn: () => {
+          throw new Error('logger down');
+        },
+        info: () => undefined,
+        error: () => undefined,
+        debug: () => undefined,
+      };
+      const plugin = providerPlugin('logger', CAPABILITIES.LOGGER, logger);
+      await withReports([plugin], async (reports) => {
+        await expect(reports.save('ada')).resolves.toBe('saved ada');
+      });
+    });
+
     it('returns the result without a logger', async () => {
       await withReports([], async (reports) => {
         await expect(reports.save('ada')).resolves.toBe('saved ada');
