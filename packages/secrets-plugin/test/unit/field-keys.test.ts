@@ -1,7 +1,7 @@
 /**
  * `SecretsPlugin({ fieldKeys })`: the option is checked at construction, the
- * keyring reads its secrets on first use, retries a failed read, and derives
- * the same keys `createFieldKeyring` does.
+ * keyring reads its secrets at start, fails it by name when one is missing or
+ * short, and derives the same keys `createFieldKeyring` does.
  *
  * @module
  */
@@ -11,7 +11,7 @@ import type { ISecretManager } from '@setu-ts/common';
 import { CAPABILITIES, createFieldKeyring } from '@setu-ts/common';
 
 import { SecretsPlugin } from '../../src/index.ts';
-import { createSecretsFieldKeyring } from '../../src/services/field-keyring.ts';
+import { loadSecretsFieldKeyring } from '../../src/services/field-keyring.ts';
 
 const subtle = globalThis.crypto.subtle;
 const V1 = 'field-key-v1-0123456789-0123456789-0';
@@ -56,16 +56,16 @@ describe('SecretsPlugin fieldKeys', () => {
   });
 });
 
-describe('createSecretsFieldKeyring', () => {
-  it('should read the named secrets on first use, once, and derive createFieldKeyring keys', async () => {
+describe('loadSecretsFieldKeyring', () => {
+  it('should read the named secrets once and derive createFieldKeyring keys', async () => {
     const reads: string[] = [];
-    const ring = createSecretsFieldKeyring(manager({ K1: V1, B: BLIND }, reads), subtle, {
+    const ring = await loadSecretsFieldKeyring(manager({ K1: V1, B: BLIND }, reads), subtle, {
       current: 'v1',
       keys: { v1: 'K1' },
       blindIndex: 'B',
     });
     expect(ring.currentKeyId).toBe('v1');
-    expect(reads).toEqual([]);
+    expect(reads).toEqual(['K1', 'B']);
     const key = await ring.encryptionKey('v1');
     await ring.encryptionKey('v1');
     expect(reads).toEqual(['K1', 'B']);
@@ -82,23 +82,37 @@ describe('createSecretsFieldKeyring', () => {
   it('should keep an own __proto__ key id, and read the options only at construction', async () => {
     const keys = JSON.parse('{"__proto__":"K1"}') as Record<string, string>;
     const options = { current: '__proto__', keys };
-    const ring = createSecretsFieldKeyring(manager({ K1: V1, K2: V1 }), subtle, options);
+    const loading = loadSecretsFieldKeyring(manager({ K1: V1, K2: V1 }), subtle, options);
     options.current = 'v2';
     keys['v2'] = 'K2';
+    const ring = await loading;
     expect(ring.currentKeyId).toBe('__proto__');
     expect(await ring.encryptionKey('__proto__')).toBeDefined();
     expect(await ring.encryptionKey('v2')).toBeUndefined();
   });
 
-  it('should retry a failed read on the next call', async () => {
-    const values: Record<string, string> = {};
-    const ring = createSecretsFieldKeyring(manager(values), subtle, {
-      current: 'v1',
-      keys: { v1: 'K1' },
-    });
-    await expect(ring.encryptionKey('v1')).rejects.toThrow(/Secret not found: K1/);
-    values['K1'] = V1;
-    expect(await ring.encryptionKey('v1')).toBeDefined();
-    expect(await ring.blindIndexKey()).toBeUndefined();
+  it('should name the key and the secret it cannot use, never a value', async () => {
+    const options = { current: 'v1', keys: { v1: 'K1', v2: 'K2' }, blindIndex: 'B' };
+    const failure = (values: Record<string, string>) =>
+      loadSecretsFieldKeyring(manager(values), subtle, options).then(
+        () => new Error('the keyring loaded'),
+        (error: unknown) => error as Error,
+      );
+    const short = 'short-secret-value';
+    const cases: [Record<string, string>, string][] = [
+      [
+        { K2: V1, B: BLIND },
+        "the secret 'K1' for the key id 'v1' could not be read: Secret not found: K1",
+      ],
+      [{ K1: V1, K2: short, B: BLIND }, "the secret 'K2' for the key id 'v2' is not usable: "],
+      [{ K1: V1, K2: V1 }, "the secret 'B' for the blind index could not be read: "],
+      [{ K1: V1, K2: V1, B: short }, "the secret 'B' for the blind index is not usable: "],
+    ];
+    for (const [values, message] of cases) {
+      const error = await failure(values);
+      expect(error.message).toContain(`SecretsPlugin fieldKeys: ${message}`);
+      expect(error.message).not.toContain(short);
+      expect(error.cause).toBeInstanceOf(Error);
+    }
   });
 });

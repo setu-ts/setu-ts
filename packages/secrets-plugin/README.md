@@ -331,11 +331,11 @@ export const secrets = SecretsPlugin({
 
 - Each key id matches `^[A-Za-z0-9_-]{1,32}$` and is stored in every value it encrypts, so it never
   changes. The ids are checked when the plugin is constructed (`RangeError`).
-- The secrets are read through this plugin on first use, and each must be at least 32 bytes; a
-  failed read is retried on the next call. A read is bounded by `options.requestTimeoutMs` on the
-  remote providers; with `0` a backend that never answers holds every encrypted call until it does.
-  Keys are derived with `createFieldKeyring` from `@setu-ts/common` (HKDF-SHA-256) and are not
-  extractable.
+- The secrets are read through this plugin while the application starts, and each must be at least
+  32 bytes. A missing or short one stops the start with an error naming the key id and the secret,
+  never the value. On a remote provider each read is one request to the backend, bounded by
+  `options.requestTimeoutMs`; with `0` a backend that never answers holds the start. Keys are
+  derived with `createFieldKeyring` from `@setu-ts/common` (HKDF-SHA-256) and are not extractable.
 - **Rotation:** add a new id, point `current` at it, and keep the old id while any value still
   carries it. A value moves to the current key whenever its field is written; a bulk rewrite is the
   application's.

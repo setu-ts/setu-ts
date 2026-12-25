@@ -27,6 +27,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **secrets-plugin** (M152a) — `SecretsPlugin({ fieldKeys })` reads the keys at start, so a missing
+  or short key stops the start with an error naming it, not the first encrypted request.
 - **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
   `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now exported
   by `@setu-ts/common`, not `@setu-ts/database-plugin`.

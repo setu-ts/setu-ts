@@ -6,12 +6,13 @@
  * @module
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
 import { SecretsPlugin } from '../../src/index.ts';
+import { EnvProvider } from '../../src/providers/env-provider.ts';
 import { DatabasePlugin, DatabaseService } from '../../../database-plugin/src/index.ts';
 import type { IDatabaseService } from '../../../database-plugin/src/index.ts';
 import { MemoryAdapter } from '../../../database-plugin/src/adapters/memory/memory-adapter.ts';
@@ -63,5 +64,37 @@ describe('SecretsPlugin fieldKeys with DatabasePlugin encryption', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it('should fail to start on a missing or short key, and disconnect the provider', async () => {
+    let ended = 0;
+    const start = async (): Promise<unknown> => {
+      const provider = vi
+        .spyOn(EnvProvider.prototype, 'disconnect')
+        .mockImplementation(() => Promise.resolve(void ended++));
+      try {
+        const app = createApplication({
+          plugins: [
+            RuntimePlugin(),
+            SecretsPlugin({ fieldKeys: { current: 'v1', keys: { v1: 'FIELD_KEY_V1' } } }),
+          ],
+        });
+        const error: unknown = await app.start().then(
+          () => undefined,
+          (caught: unknown) => caught,
+        );
+        if (error === undefined) await app.stop();
+        return error;
+      } finally {
+        provider.mockRestore();
+      }
+    };
+    expect(String(await start())).toContain("the secret 'FIELD_KEY_V1' for the key id 'v1'");
+    expect(ended).toBe(1);
+    process.env['FIELD_KEY_V1'] = 'too-short';
+    expect(String(await start())).toMatch(/is not usable: .*shorter than 32 bytes/);
+    expect(ended).toBe(2);
+    process.env['FIELD_KEY_V1'] = 'env-field-key-0123456789-0123456789-0';
+    expect(await start()).toBeUndefined();
   });
 });

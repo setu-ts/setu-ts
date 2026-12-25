@@ -31,7 +31,7 @@ import type {
 } from '../interfaces/index.ts';
 import type { CredentialsFileOptions } from '../interfaces/index.ts';
 import { SecretsService } from '../services/secrets-service.ts';
-import { createSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
+import { loadSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
 import { EnvProvider } from '../providers/env-provider.ts';
 import { AwsKmsProvider } from '../providers/aws-kms.ts';
 import { GcpSecretManagerProvider } from '../providers/gcp-secret-manager.ts';
@@ -202,13 +202,17 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
         { fs: ctx.runtime.fs, subtle: ctx.runtime.subtle },
       );
       await provider.connect();
+      // Before the keys are read: a failed start still runs `onClose`.
+      ctx.lifecycle.onClose(async () => {
+        await provider.disconnect();
+      });
 
       const service = new SecretsService(provider, buildServiceOptions(providerOptions, ctx));
       ctx.services.register<ISecretManager>(CAPABILITIES.SECRETS, service);
       if (fieldKeys !== undefined) {
         ctx.services.register(
           CAPABILITIES.FIELD_KEYRING,
-          createSecretsFieldKeyring(service, ctx.runtime.subtle, fieldKeys),
+          await loadSecretsFieldKeyring(service, ctx.runtime.subtle, fieldKeys),
         );
       }
 
@@ -240,10 +244,6 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
           status: reachable ? 'up' : 'down',
           data: { provider: providerType, reachable },
         };
-      });
-
-      ctx.lifecycle.onClose(async () => {
-        await provider.disconnect();
       });
     },
   };

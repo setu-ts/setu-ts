@@ -282,8 +282,9 @@ export interface SecretsPluginOptions {
   /**
    * Field-encryption keys held as secrets. When set, the plugin also
    * provides `CAPABILITIES.FIELD_KEYRING`, which `DatabasePlugin({ encryption })`
-   * resolves. Key ids are checked at construction; the secrets are read on
-   * first use.
+   * resolves. Key ids are checked at construction; the secrets are read and
+   * checked at start, and an unusable one stops it (0.15.0; before, the first
+   * use of the keyring failed).
    * @since 0.14.0
    */
   fieldKeys?: SecretsFieldKeysOptions;

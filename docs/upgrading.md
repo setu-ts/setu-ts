@@ -12,6 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Have the field-encryption keys ready at start
+
+**Who:** applications that set `SecretsPlugin({ fieldKeys })`.
+
+The start now reads every named secret and fails when one is missing or shorter than 32 bytes. With
+Vault, AWS, GCP or Azure it waits for the backend, up to `requestTimeoutMs` for each secret; do not
+set that to `0`.
+
 ### Import `EntityNotFoundError` from `@setu-ts/common`
 
 **Who:** applications that import `EntityNotFoundError` from `@setu-ts/database-plugin`, or expect
