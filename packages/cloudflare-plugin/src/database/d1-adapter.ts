@@ -263,7 +263,7 @@ export class D1Adapter implements IDatabaseAdapter {
         try {
           await db.batch(statements.map((s) => prepareStatement(db, s)));
         } catch (error) {
-          // A row that changed since a conditional write checked it is a 409.
+          // A row that no longer meets a conditional write's condition is a 409.
           // The batch also carries the buffered payloads: a refusal naming one
           // of their keys, or a STRICT-table value, is the client's 400 here too.
           throw d1CommitError(error, writes);

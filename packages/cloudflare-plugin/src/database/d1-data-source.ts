@@ -514,7 +514,7 @@ function storedValues(
  *
  * `updateWhere` and `deleteWhere` check their condition against the committed
  * row at the call, where a miss buffers nothing, and again at the commit: a row
- * that changed in between fails the whole `batch()` with
+ * that is gone or no longer matches by then fails the whole `batch()` with
  * `SerializationConflictError`.
  *
  * @param db - The D1 binding

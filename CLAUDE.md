@@ -1054,9 +1054,10 @@ here.
   `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
 - **Milestone 152a** (`auth-plugin` + `audit-plugin` + `database-plugin` + `secrets-plugin` +
   `cloudflare-plugin` + `vector-store-plugin` + `common` — accounts, tenants and database: account
-  flows bound to a tenant, refresh families in one record, audited sign-in outcomes, exact tenant
-  comparison inside the write, conditional writes checked again at a memory or D1 commit, and error
-  texts that say only what failed; security-audited) — complete (PR pending).
+  flows bound to a tenant, refresh families in one record, audit rows that say when a sign-in
+  happened, one event queue per listener, tenant writes compared exactly, conditional writes checked
+  again at a memory or D1 commit, and error texts that say only what failed; security-audited) —
+  complete (PR pending).
 - **Next milestone** — M152b, M152c and M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)

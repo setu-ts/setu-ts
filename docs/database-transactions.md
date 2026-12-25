@@ -159,9 +159,9 @@ export async function editArticle(
   unit of work. The commit also fails when a trigger or a foreign key's `ON DELETE SET NULL` changes
   a column before a later conditional write that names it.
 - **Inside a memory-adapter transaction** the predicate sees the transaction's own writes. The
-  commit checks the stored rows, and throws the same `409` and saves nothing when a row no longer
-  matches. It writes only the columns the transaction set, so another request's change of another
-  column stays.
+  commit throws the same `409` and saves nothing when the row is gone, or when a column that a
+  condition named no longer holds the value the transaction first found there. It writes only the
+  columns the transaction set, so another request's change of another column stays.
 - On a miss the record is read once to choose the error, so a delete that lands in between is
   reported as not found (`404`) outside a transaction and at `read-committed`. Inside a transaction
   whose snapshot predates the delete — `repeatable-read` or `serializable` on PostgreSQL,
