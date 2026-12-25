@@ -866,6 +866,29 @@ jobs:
       - name: Sweep for residual version references
         run: pnpm run check:versions
 
+  # The JSR mirror's PR gate: stages every published package with its generated
+  # deno.json and runs `deno publish --dry-run` per package, with the same flags
+  # the tag's `jsr` job uses. It catches a new module augmentation, a Deno-only
+  # type error or an export JSR cannot map on the PR that introduces it.
+  jsr-dry-run:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: JSR publish dry-run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.6
+      - name: Stage the JSR tree
+        run: node scripts/jsr-manifests.ts "$(jq -r .version packages/kernel/package.json)"
+      - name: JSR publish dry-run
+        run: node scripts/jsr-publish.ts "$(jq -r .version packages/kernel/package.json)" --dry-run
+
   # Node/Bun compat lives in compat.yml and consumes the published npm packages
   # at latest, testing the last release independently of HEAD. This separate
   # job proves a Deno project resolves the npm view-plugin release, records it

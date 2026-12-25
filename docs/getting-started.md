@@ -92,8 +92,39 @@ deno add npm:@setu-ts/kernel npm:@setu-ts/runtime npm:@setu-ts/common
 
 `deno add` creates the `deno.json` for you, mapping each `@setu-ts/…` import to its npm package.
 
-Earlier releases were published on JSR (`jsr:@setu-ts/…`). They stay there, but nothing new is
-published to JSR; see the [upgrading guide](upgrading.md) to move an existing project.
+### Also on JSR
+
+<!-- version:history -->
+
+npm is the primary registry. New releases are mirrored to JSR as well, published from the same
+tagged source, so a release npm refuses can still be installed. Third-party dependencies come from
+npm either way, so an install from JSR still needs npm's registry. On Deno, import
+`jsr:@setu-ts/<package>` in place of `npm:@setu-ts/<package>`:
+
+```bash
+deno add jsr:@setu-ts/kernel jsr:@setu-ts/runtime jsr:@setu-ts/common
+```
+
+On Node and Bun, install from npm. JSR's npm route (`@jsr:registry=https://npm.jsr.io` in `.npmrc`,
+then the `@jsr/setu-ts__<package>` names) works, with two costs. Every optional peer becomes a
+required dependency, so `@jsr/setu-ts__database-plugin` installs the DynamoDB, Cosmos DB, Bigtable
+and MongoDB SDKs and `drizzle-orm`. And four packages (`cloudflare-plugin`, `database-plugin`,
+`messaging-plugin`, `static-plugin`) extend `@setu-ts/common`'s types through module augmentation,
+so JSR may generate no type declarations for them on that route, or replace the affected types with
+`any`.
+
+The `setu` CLI loads a project's packages from npm, so it refuses plugin commands and `setu client`
+in a Deno project that imports the framework from `jsr:` and has no `node_modules/@setu-ts/kernel`.
+Keep `npm:` imports in a project you run the CLI in: replace `jsr:` with `npm:` at the same version,
+set `"nodeModulesDir": "auto"` in the `deno.json` or `deno.jsonc` at your Deno workspace root (or in
+the project's own manifest outside one) and run `deno install`. The CLI looks for that install at a
+workspace root only for a member at `apps/<name>` listed in that root's `setu.workspace.json`.
+
+<!-- version:history -->
+
+JSR has every release tagged after the mirror began. The releases from 0.9.0 until the mirror began
+are on npm only (0.14.0 only in part). Releases through 0.8.0 are on JSR only; the
+[upgrading guide](upgrading.md) moves a project from them to npm.
 
 ## Your First Application
 

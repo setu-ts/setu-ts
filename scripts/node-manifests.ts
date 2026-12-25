@@ -49,7 +49,8 @@ import { workspaceApps, workspaceMembers } from './lib/workspace.ts';
 import { DENO_LANE_TESTS, DENO_ONLY_SOURCES, denoLaneGroup } from './test-lanes.ts';
 import { type ImportEdge, scanImportEdges } from './npm-specifier-audit.ts';
 import { PACKAGE_METADATA } from './jsr-metadata.ts';
-import { REPOSITORY_URL } from './npm-release-gate.ts';
+import { FUNDING, REPOSITORY_URL } from './npm-release-gate.ts';
+import { PUBLISHED_PACKAGES } from './release-packages.ts';
 import { auditSideEffects, SIDE_EFFECT_MODULES } from './side-effects.ts';
 import {
   EXTERNAL_RANGES,
@@ -506,6 +507,7 @@ export function renderPackageJson(member: MemberInput, classified: ClassifiedMem
     repository: { type: 'git', url: REPOSITORY_URL, directory: member.dir },
     homepage: `https://github.com/setu-ts/setu-ts/tree/main/${member.dir}`,
     bugs: { url: 'https://github.com/setu-ts/setu-ts/issues' },
+    ...(PUBLISHED_PACKAGES.includes(member.dir) ? { funding: FUNDING } : {}),
     publishConfig: { access: 'public' },
     sideEffects: effects.length === 0 ? false : effects,
     type: 'module',
@@ -628,7 +630,8 @@ export function renderRootPackageJson(): string {
         'release:publish': 'node scripts/npm-publish.ts',
         'release:link-repos': 'node scripts/link-jsr-repos.ts',
         'release:archive-old-scope': 'node scripts/archive-old-scope.ts',
-        'release:set-metadata': 'node scripts/set-jsr-metadata.ts',
+        'release:jsr-manifests': 'node scripts/jsr-manifests.ts',
+        'release:jsr-publish': 'node scripts/jsr-publish.ts',
         lint: 'eslint .',
         // `'!**/.tmp'` keeps Prettier out of every `.tmp`, the root's and any nested one (a
         // worktree's under `.claude/worktrees/`). Its CLI lists every file under `.` before it

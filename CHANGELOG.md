@@ -24,6 +24,11 @@ All notable changes to this project are documented here. The format follows
   no longer reconnect until the host runs out of ports; one warning a minute says to raise it.
 - **auth-plugin** (M152a) — `accounts.<flow>.mail.from` sets the sender of reset and verification
   mail.
+- **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
+  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
+  whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
+- **every published package** (#651) — Manifests carry a `funding` link to the maintainer's GitHub
+  Sponsors page, so `npm fund` lists it.
 
 ### Changed
 
@@ -78,6 +83,11 @@ All notable changes to this project are documented here. The format follows
   logout or a replayed token no longer blocks the process while a large store is scanned.
 - **auth-plugin** (M152a) — `RefreshTokenService` writes custom claims at the top level of the
   access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under `claims`.
+- **cli** (#650) — The refusal for a Deno project importing the framework from JSR says to import
+  the same version from npm with `nodeModulesDir: "auto"`, instead of sending every such project to
+  the 0.9.0 upgrade step.
+- **runtime** (#650) — The Node adapter's and worker port's types also check under Deno's Node
+  types, which JSR's publish-time type check uses.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

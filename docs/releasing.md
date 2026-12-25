@@ -1,8 +1,9 @@
-# Releasing to npm
+# Releasing to npm and JSR
 
 The npm publisher ships all 55 workspace members as `@setu-ts/*`. M111c builds the machinery; it
 publishes nothing. `v0.9.0` was the first npm release. Existing versions through `0.8.0` remain on
-JSR. npm versions cannot be reused.
+JSR, and every new release is also mirrored to JSR by a job of its own (see
+[The JSR mirror](#the-jsr-mirror)). npm versions cannot be reused.
 
 ## One-time setup — the first npm publish
 
@@ -360,10 +361,12 @@ released heading and an `[unreleased]` that compares from the newest release, so
 either to a hand edit. The changelog PR check exempts the release PR for the version being verified
 (`release/v<version>`): its source changes are the version bump, and the section it would have to
 name is the release itself. Without the exemption the check passes on the release PR, which is not
-merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by `tsc -b` with
-`isolatedDeclarations`; the `@module`-first rule is retired because npm renders README.md. The
-`@since` gate reads JSR through 0.8.x and later claims from npm tarball `package/src/` sources.
-`check:versions` still catches stale specifiers outside manifests; fixtures remain data.
+merged yet, and fails on the tag (#452). For npm, `tsc -b` with `isolatedDeclarations` stands in for
+JSR's slow-type dry run; the JSR mirror runs that dry run itself in the `jsr-dry-run` job. The
+`@module`-first rule is retired because npm renders README.md; on JSR pages a description-first
+module JSDoc still hides the README, and no gate checks for it. The `@since` gate reads JSR through
+0.8.x and later claims from npm tarball `package/src/` sources. `check:versions` still catches stale
+specifiers outside manifests; fixtures remain data.
 
 `check:third-party` also runs in CI's static shard, so `ci:local` runs it too. It scans every
 tracked text file in a published package's directory, except its top-level `test/` folder and its
@@ -395,21 +398,23 @@ git tag v0.9.0 <reviewed-main-merge-sha>
 git push origin v0.9.0
 ```
 
-`release.yml` has three jobs. `gates` has `contents: read` and runs as ten parallel shards, split
+`release.yml` has four jobs. `gates` has `contents: read` and runs as ten parallel shards, split
 like ci.yml's `node` job: static checks, four CLI shards, messaging, the other packages, the Deno
 lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`. The Node
 and tooling gates run without coverage, which ci.yml enforces on every PR; the Deno lane keeps its
 own coverage bar. Sharded, the gates should take about as long as PR CI rather than the ~75 minutes
 one job took for `v0.11.0`, and a failed shard can be re-run alone. `publish` needs every gate
-shard, names environment `npm`, and alone holds `id-token: write` (plus `contents: read`). It checks
-out without credentials, installs with `--ignore-scripts`, builds, packs and publishes with scripts
-disabled, and runs no tests. It uses OIDC alone; there is no npm token. `release` needs publish,
-holds `contents: write`, downloads the resolved-set artifact and creates the GitHub Release. Both
-`publish` and `release` run only for a pushed `v*` tag. A manual `workflow_dispatch` is always a
-rehearsal: it runs the gates and then the publisher's dry run INSIDE the gates job, which cannot
-request an OIDC token, and neither later job runs. Every action in the workflow is pinned to a full
-commit SHA, with its version in a comment; update a pin by resolving the new tag to its commit,
-never by switching back to a tag.
+shard, names environment `npm`, and with `jsr` is the only job holding `id-token: write` (plus
+`contents: read`). It checks out without credentials, installs with `--ignore-scripts`, builds,
+packs and publishes with scripts disabled, and runs no tests. It uses OIDC alone; there is no npm
+token. `release` needs publish, holds `contents: write`, downloads the resolved-set artifact and
+creates the GitHub Release. `jsr` needs every gate shard but not `publish`, names environment `jsr`,
+holds `id-token: write`, and publishes the same tree to JSR (see [The JSR mirror](#the-jsr-mirror)).
+`publish`, `jsr` and `release` run only for a pushed `v*` tag. A manual `workflow_dispatch` is
+always a rehearsal: it runs the gates and then the publisher's dry run INSIDE the gates job, which
+cannot request an OIDC token, and none of the three later jobs runs. Every action in the workflow is
+pinned to a full commit SHA, with its version in a comment; update a pin by resolving the new tag to
+its commit, never by switching back to a tag.
 
 The publisher requires npm ≥11.5.1 and adds `--provenance` on GitHub Actions. A local dry run cannot
 establish OIDC or live provenance; the first tag run supplies that proof. Back-merge `main` into
@@ -565,21 +570,92 @@ links and README on npm. The weekly compat suite installs/imports all 55 and ser
 Node/Bun. Before the first publish, its explicit scope probe reports HTTP 404 and skips; HTTP 200
 arms the suite, and any other status fails.
 
-## JSR sunset
+## The JSR mirror
 
-JSR retains 0.8.0 and earlier; nothing new is published there. Published version READMEs are
-immutable. The package description is mutable and leads with the npm migration pointer. The 49-name
-inventory in `scripts/jsr-sunset.ts` excludes the three npm-only additions. Descriptions for npm
-continue to use the original metadata.
+<!-- version:history -->
 
-After this milestone merges, a maintainer performs the one-time metadata update:
+Every release tagged after the mirror merged is published to JSR as well as npm, under the same
+`@setu-ts` scope, from the same tagged tree. Earlier tags, `0.14.1` included, are not mirrored. npm
+stays the primary registry; JSR is the hedge for a refused npm upload (the 403 that stopped `0.14.0`
+after 12 packages). It is no hedge for an npm outage: third-party dependencies still come from npm.
+The `jsr` job needs the gates but not `publish`, so either registry can fail without holding the
+other back.
+
+The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each published package's
+`src/` and its other package.json `files` into `.tmp/jsr/`, which git ignores, and writes a
+`deno.json` there from package.json: `exports` mapped from `dist/*.js` to `src/*.ts`, every
+`@setu-ts/*` dependency as a `jsr:` range on the release version, and every other dependency and
+peer dependency as an `npm:` range. The root `.tmp/jsr/deno.json` lists them as a workspace with the
+subset of `tsconfig.base.json`'s compiler options that a type check shares (with `deno.ns` added to
+`lib`), so Deno's publish-time type check agrees with the repository's. Nothing is committed:
+package.json stays the one source of names, exports and ranges.
+
+`scripts/jsr-publish.ts <version>` publishes one package at a time in dependency order, because JSR
+refuses a package whose `jsr:` dependency version does not exist yet. Before each publish it reads
+`https://jsr.io/@setu-ts/<name>/meta.json` and skips a version already there, so a re-run resumes. A
+package whose source declares an ambient module (as `declare module '@setu-ts/common'` does) or a
+global cannot pass JSR's slow-type check and is published with `--allow-slow-types`; today that is
+`cloudflare-plugin`, `database-plugin`, `messaging-plugin` and `static-plugin`, listed in
+`SLOW_TYPE_PACKAGES` in `scripts/jsr-publish.ts`, which a test keeps equal to the source. JSR then
+may generate no type declarations for those four on `npm.jsr.io`, or replace the affected types with
+`any`, and type-checks them more slowly for Deno users. Every other package keeps the check.
+
+The `jsr-dry-run` job in `ci.yml` stages the tree at the current version and runs the same
+per-package command with `--dry-run` on every pull request from this repository (a fork's PR skips
+it, as it skips the npm dry run), so a new module augmentation, a Deno-only type error or an export
+JSR cannot map fails on the PR that introduces it. Reproduce it locally with Deno 2.9.6:
 
 ```fish
-node scripts/set-jsr-metadata.ts --dry-run
-env JSR_TOKEN=jsrp_… pnpm run release:set-metadata
+node scripts/jsr-manifests.ts (jq -r .version packages/kernel/package.json)
+node scripts/jsr-publish.ts (jq -r .version packages/kernel/package.json) --dry-run
 ```
 
-The dry run lists all 49 descriptions and makes no network requests. The real run needs a maintainer
-personal access token and resumes safely after a partial failure: matching descriptions and runtime
-flags are skipped independently. Do not archive the packages: that would hide the pointer from
-search and block a possible security patch.
+### One-time setup
+
+JSR publishes from GitHub Actions without a token: the job's OIDC identity authenticates, and JSR
+accepts it only for a package that exists and is linked to `setu-ts/setu-ts`. Unlike npm, JSR does
+not check the workflow, the ref or the environment: any workflow run in this repository that
+requests `id-token: write` could publish. Two controls stand in for that binding. Keep the scope's
+setting that requires the workflow's actor to be a scope member turned on (JSR enables it by
+default), and give write access to this repository only to scope members. The repository's own guard
+is that only `publish`, `jsr` and the backfill request an OIDC identity, which
+`test/workflow-credentials-gate.test.ts` enforces. Create the GitHub `jsr` environment as for `npm`
+(the maintainer as required reviewer), with two deployment rules: tags `v*` for the release job and
+the branch `main` for the backfill below; it gates those jobs, not JSR itself. For a new package,
+create its JSR name and link it before the next tag; both scripts skip what already exists, so they
+can run for the whole set:
+
+```fish
+env JSR_TOKEN=jsrp_… pnpm run release:create-packages
+env JSR_TOKEN=jsrp_… pnpm run release:link-repos
+pnpm run release:verify-repos
+```
+
+The token is a JSR personal access token from https://jsr.io/account/tokens; revoke it afterwards.
+JSR allows 20 new packages per scope a week. `release:verify-repos` must print no `MISSING`,
+`UNLINKED` or `WRONG LINK` line.
+
+### If the JSR job fails
+
+<!-- version:history -->
+
+Re-run the `jsr` job of the same tag run; the publisher skips the packages already published. A tag
+whose `jsr` job cannot be re-run (its run expired, or the job is broken in that tag's `release.yml`)
+is published with the **JSR backfill** workflow: dispatch it by hand from `main` with the tag as
+input. GitHub offers a manual run only for a workflow on the default branch, so it can run once a
+release has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in
+`main`'s history, runs no gates (the tag's own release gates already ran), and passes no
+`--no-check`, so Deno's type check runs as in the tag's `jsr` job. Its scripts, its Deno version,
+its package list and its `--allow-slow-types` list come from `main`, not from the tag, so a tag
+older than a newly added package fails while staging and publishes nothing. A JSR version can be
+deleted only within 24 hours, with fewer than 10 downloads, and while no published package depends
+on it; its number stays reserved afterwards. Otherwise yank it.
+
+### Verifying the JSR release
+
+In an empty directory under `.tmp/`, import `jsr:@setu-ts/kernel` and `jsr:@setu-ts/runtime` at the
+release version from Deno and run `proof.mjs` from
+[Verifying the real npm release](#verifying-the-real-npm-release) with the `jsr:` specifiers. On
+Node, add `@jsr:registry=https://npm.jsr.io` to `.npmrc`, install `@jsr/setu-ts__kernel` and
+`@jsr/setu-ts__runtime`, and run the same proof with those names. Smoke-register rows close only on
+an npm install; the JSR proof shows the mirror works.
