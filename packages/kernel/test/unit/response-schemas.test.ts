@@ -149,17 +149,31 @@ describe('prepareRouteResponseSchemas', () => {
     ]);
   });
 
-  it('warns for a documentation-only wrapper without a schema', () => {
+  it.each<[string, unknown, boolean]>([
+    ['a description', { description: 'List of users' }, false],
+    ['headers', { headers: { 'x-total': {} } }, false],
+    ['an unset schema', { description: 'List', schema: undefined }, false],
+    ['raw bytes', { content: { 'application/pdf': {} } }, false],
+    ['no media type', { description: 'List', content: undefined }, false],
+    [
+      'a schema under a media type',
+      { content: { 'application/pdf': {}, 'application/json': { schema: { type: 'object' } } } },
+      true,
+    ],
+    ['a branded JSON Schema', withJsonSchema({ type: 'object', description: 'List' }), true],
+    ['a wrapped branded JSON Schema', { schema: withJsonSchema({ type: 'object' }) }, true],
+  ])('names a response in the warning only for a schema: %s', (_name, value, named) => {
     const route = entry('/users', 'GET', {
       handler: () => ({ __handlerResult: true }) as never,
-      schema: { response: { 200: { description: 'List of users' } } },
+      schema: { response: { 200: value } },
     });
     const { service, compiled: seen } = fakeService();
     const { logger, warnings } = capturingLogger();
     prepareRouteResponseSchemas([route], service, logger);
     expect(seen).toHaveLength(0);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.[0]).toContain('GET /users 200');
+    expect(warnings.map(([message]) => message)).toEqual(
+      named ? [expect.stringContaining('GET /users 200')] : [],
+    );
   });
 
   it('warns when compile cannot enforce the value and does not install a shaper', () => {
@@ -223,7 +237,7 @@ describe('prepareRouteResponseSchemas', () => {
     const routes = Array.from({ length: 25 }, (_, index) =>
       entry(`/r${index}`, 'GET', {
         handler: () => ({ __handlerResult: true }) as never,
-        schema: { response: { 200: { description: 'docs only' } } },
+        schema: { response: { 200: { content: { 'text/csv': { schema: {} } } } } },
       }),
     );
     const { logger, warnings } = capturingLogger();
@@ -244,7 +258,7 @@ describe('prepareRouteResponseSchemas', () => {
       }),
       entry('/docs', 'GET', {
         handler: () => ({ __handlerResult: true }) as never,
-        schema: { response: { 404: { description: 'Missing' } } },
+        schema: { response: { 404: { type: 'object' } } },
       }),
     ];
     const { logger, warnings } = capturingLogger();
@@ -328,7 +342,7 @@ describe('prepareRouteResponseSchemas', () => {
       schema: {
         response: {
           200: fakeSchema(() => undefined),
-          404: { description: 'Missing' },
+          404: { content: { 'text/plain': { schema: {} } } },
         },
       },
     });

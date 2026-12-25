@@ -58,6 +58,8 @@ All notable changes to this project are documented here. The format follows
 - **runtime, websocket-plugin** (M152c) — On Bun `maxMessageBytes` is the server's own limit, so
   messages over 16 MiB work when it allows them, and one over the limit is refused before it is
   buffered.
+- **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
+  responses that declare no schema.
 - **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.
