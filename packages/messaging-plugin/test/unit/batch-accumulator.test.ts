@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBatchAccumulator } from '../../src/brokers/batch-accumulator.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
+import { unhandledDuring } from '../fixtures/rejecting-log.ts';
 
 /**
  * The accumulate-under-`maxWaitMs` buffer of M149 D8 (plan §3.17 R6):
@@ -129,7 +130,12 @@ describe('createBatchAccumulator', () => {
 
   it('observes a rejecting onFlush so it can never end the process unhandled', async () => {
     const { runtime, advance } = clockRuntime();
-    const onFlush = vi.fn(() => Promise.reject(new Error('broker defect')));
+    let flushes = 0;
+    // A plain function: a spy would mark the promise it returns as handled.
+    const onFlush = (): Promise<void> => {
+      flushes++;
+      return Promise.reject(new Error('broker defect'));
+    };
     const accumulator = createBatchAccumulator<number>({
       clock: {
         setTimeout: (fn, ms) => runtime.setTimeout(fn, ms),
@@ -140,14 +146,17 @@ describe('createBatchAccumulator', () => {
       onFlush,
     });
 
-    accumulator.add(1);
-    // The rejection is observed inside the drain; the test process survives
-    // and the remaining items stay for the next flush.
-    await advance(100);
-    accumulator.add(2);
-    await advance(100);
+    // The rejection is observed inside the drain, and the remaining items stay
+    // for the next flush.
+    const unhandled = await unhandledDuring(async () => {
+      accumulator.add(1);
+      await advance(100);
+      accumulator.add(2);
+      await advance(100);
+    });
 
-    expect(onFlush).toHaveBeenCalledTimes(2);
+    expect(flushes).toBe(2);
+    expect(unhandled).toEqual([]);
   });
 
   it('dispose clears the wait timer and drops the buffer without flushing', async () => {

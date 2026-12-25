@@ -818,7 +818,12 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   /**
    * Disconnects the broker and clears all subscriptions.
    *
+   * Every step runs whatever an earlier one did, and the broker always ends
+   * closed, so a later `connect()` connects again.
+   *
    * @returns Resolves when disconnected
+   * @throws {Error} The first step's failure, such as a refused `QUIT`, once the
+   *   broker is closed
    * @since 0.1.0
    */
   async disconnect(): Promise<void> {
@@ -835,28 +840,28 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       this.#runtime.clearInterval(this.#reclaimTimer);
       this.#reclaimTimer = undefined;
     }
-    await this.#rr.close();
+    const failures: unknown[] = [];
+    const note = (error: unknown): void => void failures.push(error);
+    await this.#rr.close().catch(note);
     // In parallel: each drain is bounded by SHUTDOWN_DRAIN_MS, and draining in
     // sequence would multiply that bound by the subscription count.
     await Promise.all(
-      [...this.#activeSubscriptions.values()].map((subscription) => subscription.unsubscribe()),
+      [...this.#activeSubscriptions.values()].map((subscription) =>
+        subscription.unsubscribe().catch(note),
+      ),
     );
 
-    // Detached only after QUIT, in a finally: an ioredis client with no
+    // Detached only after QUIT, whether or not it was refused: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
     // console (M131a re-audit N-4), and a shared injected client must not report
     // into this stopped component afterwards.
     const watch = this.#watch;
     this.#watch = undefined;
-    try {
-      if (this.#client) {
-        await quitOrForce(this.#client);
-      }
-    } finally {
-      watch?.detach();
-    }
+    if (this.#client) await quitOrForce(this.#client).catch(note);
     this.#client = null;
     this.#ready = false;
+    watch?.detach();
+    if (failures.length > 0) throw failures[0];
   }
 
   /**

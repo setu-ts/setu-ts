@@ -146,6 +146,49 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
     expect(client.listenerCount('error')).toBe(0);
   });
 
+  it('is closed and can connect and subscribe again after a rejected QUIT', async () => {
+    const client = new FakeRedisStreamsClient();
+    let quits = 0;
+    client.quit = (): Promise<void> =>
+      ++quits === 1 ? Promise.reject(new Error('Command timed out')) : Promise.resolve();
+    const broker = new RedisStreamsBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    await expect(broker.disconnect()).rejects.toThrow('Command timed out');
+    expect(broker.isReady()).toBe(false);
+    await expect(broker.subscribe('s', () => {})).rejects.toThrow('not connected');
+    await broker.connect();
+    expect(broker.isReady()).toBe(true);
+    const subscription = await broker.subscribe('s', () => {});
+    await subscription.unsubscribe();
+    await broker.disconnect();
+    expect(quits).toBe(2);
+  });
+
+  it('still quits when a subscription cannot be ended, and reports that first', async () => {
+    const client = new FakeRedisStreamsClient();
+    let quits = 0;
+    client.quit = (): Promise<void> => {
+      quits++;
+      return Promise.reject(new Error('Command timed out'));
+    };
+    // The reader's own connection refuses to close.
+    Object.assign(client, {
+      duplicate: () =>
+        Object.assign(new FakeRedisStreamsClient(), {
+          quit: () => Promise.reject(new Error('reader quit')),
+          disconnect: () => {
+            throw new Error('reader refused');
+          },
+        }),
+    });
+    const broker = new RedisStreamsBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    await broker.subscribe('s', () => {});
+    await expect(broker.disconnect()).rejects.toThrow('reader refused');
+    expect(quits).toBe(1);
+    expect(broker.isReady()).toBe(false);
+  });
+
   it('a failed connect does not detach a concurrent attempt’s listeners (R3-2)', async () => {
     const client = failingPublishClient(new Error('unused'), 'wait');
     let attempts = 0;
