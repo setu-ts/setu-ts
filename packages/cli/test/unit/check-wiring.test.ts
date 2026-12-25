@@ -49,7 +49,7 @@ it('V12-59 reports installed uncalled providers once and respects starter owners
   expect(await unregistered('QueuePlugin({}); McpPlugin({});', installed)).toEqual([]);
   expect(
     await unregistered(
-      "import { createMicroserviceApp } from '@setu-ts/microservice-starter'; McpPlugin({});",
+      "import { createMicroserviceApp } from '@setu-ts/microservice-starter'; createMicroserviceApp({}); McpPlugin({});",
       installed,
     ),
   ).toEqual([]);
