@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { renderBrief } from '../../../src/agents/render.ts';
 import { RULE_BLOCKS } from '../../../src/agents/rules.ts';
 import { CORRECTIONS } from '../../../src/agents/corrections.ts';
 import type { ProjectFacts } from '../../../src/agents/facts.ts';
@@ -63,37 +64,49 @@ describe('composition-specific rule blocks', () => {
   });
   const always = ['verify', 'generate', 'services', 'add-first', 'time', 'config', 'imports'];
   for (const [runtime, style, plugins, expected] of [
-    ['node', 'functional', [], ['functional', 'node-tests']],
-    ['bun', 'class-based', ['decorator-plugin', 'di-plugin'], ['class-based', 'bun-tests']],
+    ['node', 'functional', [], ['functional', 'cross-module-functional', 'node-tests']],
+    [
+      'bun',
+      'class-based',
+      ['decorator-plugin', 'di-plugin'],
+      ['class-based', 'cross-module-class-based', 'bun-tests'],
+    ],
     [
       'deno',
       'functional',
       ['react-router-plugin', 'messaging-plugin'],
-      ['functional', 'deno-tests', 'full-stack', 'messaging'],
+      ['functional', 'cross-module-full-stack', 'deno-tests', 'full-stack', 'messaging'],
     ],
     [
       'cloudflare-workers',
       'class-based',
       ['decorator-plugin'],
-      ['class-based', 'workers-tests', 'workers'],
+      ['class-based', 'cross-module-class-based', 'workers-tests', 'workers'],
     ],
     [
       'cloudflare-workers',
       'functional',
       ['react-router-plugin'],
-      ['functional', 'workers-tests', 'full-stack-workers', 'workers'],
+      ['functional', 'cross-module-full-stack', 'workers-tests', 'full-stack-workers', 'workers'],
     ],
     [
       'node',
       'functional',
       ['full-stack-starter'],
-      ['functional', 'functional-validation', 'node-tests', 'messaging', 'full-stack'],
+      [
+        'functional',
+        'cross-module-full-stack',
+        'functional-validation',
+        'node-tests',
+        'messaging',
+        'full-stack',
+      ],
     ],
     [
       'bun',
       'functional',
       ['microservice-starter'],
-      ['functional', 'functional-validation', 'bun-tests', 'messaging'],
+      ['functional', 'cross-module-functional', 'functional-validation', 'bun-tests', 'messaging'],
     ],
   ] as const) {
     it(`${runtime} ${style}: selects exactly its ordered applicable rules`, () => {
@@ -105,6 +118,21 @@ describe('composition-specific rule blocks', () => {
       ).toEqual([...always, ...expected].sort());
     });
   }
+  it('tells every style how one module calls another, and gives each one form', () => {
+    for (const [style, plugins, form] of [
+      ['functional', [], '`../<other>/<other>.service.ts`'],
+      ['functional', ['react-router-plugin'], '`resolveRequestService(ctx, OTHER)`'],
+      ['class-based', ['decorator-plugin'], '`@Inject("<other>-service")`'],
+      ['class-based', ['decorator-plugin', 'react-router-plugin'], '`@Inject("<other>-service")`'],
+    ] as const) {
+      const lines = renderBrief(agentFacts({ style, installed: new Set(plugins) }))
+        .split('\n')
+        .filter((line) => line.includes('One module uses another'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(form);
+      expect(lines[0]).toContain('never its store');
+    }
+  });
   it('gives Workers the dev script instead of the socket development entry', () => {
     const text = RULE_BLOCKS.find((r) => r.id === 'full-stack-workers')!.text;
     expect(text).toContain('dev script');

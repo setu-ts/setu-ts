@@ -293,6 +293,68 @@ I/O itself, so `--dry-run` is exact.
 - Every target gets both module tests, except a full-stack module on Cloudflare Workers, which gets
   only the e2e test.
 
+### One module calling another
+
+Call the other module through its service, never through its store, so its rules still apply. The
+form depends on the project's style. Here `orders` reserves stock when it creates an order.
+
+In a functional project a module's service file exports plain functions, so import one:
+
+```ts
+// src/modules/orders/orders.service.ts
+import { reserveStock } from '../stock/stock.service.ts';
+
+export function placeOrder(sku: string): { readonly sku: string } {
+  reserveStock(sku);
+  return { sku };
+}
+```
+
+In a functional full-stack project a service is built once per request. Resolve the other one with
+its token inside the factory, so both share that request's user, tenant and abort signal:
+
+```ts
+// src/modules/orders/orders.service.ts
+import { type IRequestContext, resolveRequestService } from '@setu-ts/common';
+import { STOCK } from '../stock/stock.token.ts';
+
+export function ordersService(ctx: IRequestContext) {
+  const stock = resolveRequestService(ctx, STOCK);
+  return {
+    place(sku: string): { readonly sku: string } {
+      stock.reserve(sku);
+      return { sku };
+    },
+  };
+}
+```
+
+A test that builds this service itself registers the other one first:
+`ctx.services.register(STOCK, requestService(stockService))` on the `createTestContext()` it passes.
+
+In a class-based project inject the other service by the token `setu g module` gave it:
+
+```ts
+// src/modules/orders/orders.service.ts
+import { Inject, Injectable } from '@setu-ts/decorator-plugin';
+import type { StockService } from '../stock/stock.service.ts';
+
+@Injectable({ token: 'orders-service' })
+@Inject('stock-service')
+export class OrdersService {
+  constructor(private readonly stock: StockService) {}
+
+  place(sku: string): { readonly sku: string } {
+    this.stock.reserve(sku);
+    return { sku };
+  }
+}
+```
+
+Two modules must not need each other this way. A class-based application with such a cycle refuses
+to start and names it, and a full-stack one fails the request. Move the part both need into a third
+module.
+
 ### Module paths and registration
 
 - Functional full-stack controllers mount at `/api/<module>/<name>` (SSE at

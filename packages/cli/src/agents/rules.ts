@@ -79,6 +79,24 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     text: 'Use `@Controller` and `@Get` on classes and methods. These are TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`. Use `@Transactional`, `@Cacheable`, `@CacheEvict` and `@UseMiddleware`. Register `@Respond`, `@Subscribe`, `@SubscribeBatch`, `@Processor` and `@Subscription` classes via `DecoratorPlugin({ ingress })`.',
   },
   {
+    id: 'cross-module-functional',
+    packages: [],
+    applies: (f) => f.style === 'functional' && !hasPackage(f, 'react-router-plugin'),
+    text: 'One module uses another through its service, never its store: import the function from `../<other>/<other>.service.ts`. Two that need each other: move the shared part to a third.',
+  },
+  {
+    id: 'cross-module-full-stack',
+    packages: [],
+    applies: (f) => f.style === 'functional' && hasPackage(f, 'react-router-plugin'),
+    text: 'One module uses another through its service, never its store: `resolveRequestService(ctx, OTHER)` from `@setu-ts/common` in the service factory, `OTHER` from `../<other>/<other>.token.ts`. Two that need each other: move the shared part to a third.',
+  },
+  {
+    id: 'cross-module-class-based',
+    packages: ['decorator-plugin'],
+    applies: (f) => f.style === 'class-based',
+    text: 'One module uses another through its service, never its store: `@Inject("<other>-service")` and a constructor parameter. Two that need each other: move the shared part to a third.',
+  },
+  {
     id: 'time',
     packages: [],
     applies: () => true,
