@@ -149,7 +149,7 @@ A 4xx no longer marks the span as an error. To count client errors, filter on `h
 Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are now logged at
 `warn`. `error` is left for faults of the server.
 
-### Rethrow a refused gRPC call in client interceptors
+### Rethrow a refused (`Unavailable`) gRPC call in client interceptors
 
 **Who:** applications whose gRPC client interceptors wrap errors or call `next` more than once
 (`@setu-ts/grpc-plugin`).
