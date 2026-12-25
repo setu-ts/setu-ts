@@ -168,7 +168,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   at startup —
   `transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — beside
   the `store` that `--store` selects.
-- `--backplane messaging` writes `RealtimeBackplanePlugin({ transport: 'messaging' })`.
+- `--backplane messaging` writes
+  `RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' })`.
 - The `qdrant` and `pgvector` adapters are built in `src/vector-store.ts`, so `setu.config.ts` keeps
   only framework and relative imports and stays readable to `setu check`. The printed call is
   `VectorStorePlugin({ adapter: vectorStoreAdapter(), … })`. pgvector's Compose port

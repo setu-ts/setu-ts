@@ -322,7 +322,7 @@ describe('a different backend on re-run is reported', () => {
       h.errors.join('\n'),
     ).toBe(0);
     expect(h.logs.join('\n')).toContain(
-      "Set RealtimeBackplanePlugin({ transport: 'messaging' }) in setu.config.ts; the existing call was preserved.",
+      "Set RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' }) in setu.config.ts; the existing call was preserved.",
     );
     expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
   });
@@ -513,7 +513,8 @@ describe('a transport merges into an existing object literal', () => {
 });
 
 describe('the messaging shapes of the arm flags', () => {
-  const MESSAGING_BACKPLANE = "RealtimeBackplanePlugin({ transport: 'messaging' })";
+  const MESSAGING_BACKPLANE =
+    "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' })";
   // Whitespace and the trailing commas a wrapped literal carries removed.
   const flat = (text: string): string => text.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1');
 
@@ -551,6 +552,42 @@ describe('the messaging shapes of the arm flags', () => {
     const manifest = h.fs.read('/work/svc/package.json');
     expect(manifest).toContain('@setu-ts/messaging-plugin');
     expect(manifest).toContain('@setu-ts/realtime-backplane-plugin');
+  });
+
+  it('names the missing topic of an existing messaging backplane only on NATS', async () => {
+    const TOPIC_LINE = "add topic: 'app.realtime' beside transport: 'messaging'";
+    for (const [broker, options, named] of [
+      ['nats', "{ transport: 'messaging' }", true],
+      ['nats', "{ transport: 'messaging', topic: 'app.rooms' }", false],
+      ['redis', "{ transport: 'messaging' }", false],
+    ] as const) {
+      const h = harness();
+      await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+      const add = ['add', 'messaging', 'realtime-backplane', '--broker', broker];
+      expect(
+        await h.run([...add, '--backplane', 'messaging', '--dir', '/work/svc']),
+        h.errors.join('\n'),
+      ).toBe(0);
+      const path = '/work/svc/setu.config.ts';
+      const written = flat(h.fs.read(path));
+      expect(written).toContain(flat(MESSAGING_BACKPLANE));
+      const existing = written.replace(
+        flat(MESSAGING_BACKPLANE),
+        `RealtimeBackplanePlugin(${options})`,
+      );
+      await h.fs.writeFile(path, new TextEncoder().encode(existing));
+      for (const flags of [[], ['--backplane', 'messaging']]) {
+        h.logs.length = 0;
+        expect(
+          await h.run(['add', 'realtime-backplane', ...flags, '--dir', '/work/svc']),
+          h.errors.join('\n'),
+        ).toBe(0);
+        const out = h.logs.join('\n');
+        expect(out.includes(TOPIC_LINE), `${broker} ${options}`).toBe(named);
+        expect(out).not.toContain('the existing call was preserved');
+        expect(h.fs.read(path)).toBe(existing);
+      }
+    }
   });
 
   it('refuses the messaging backplane without a message broker', async () => {

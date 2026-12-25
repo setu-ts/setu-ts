@@ -126,10 +126,10 @@ describe('setu add choice prompts', () => {
       },
     ]);
     expect(fs.read('/work/svc/setu.config.ts')).toContain(
-      "RealtimeBackplanePlugin({ transport: 'messaging' })",
+      "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' })",
     );
     expect(messagingRun.out.join('\n')).toContain(
-      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging' }).",
+      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' }).",
     );
   });
 

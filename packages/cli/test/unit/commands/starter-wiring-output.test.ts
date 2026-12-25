@@ -308,7 +308,9 @@ it('writes the messaging backplane as the realtime arm on full-stack', async () 
     .read(CONFIG_PATH)
     .replace(/\s+/g, ' ')
     .replace(/,(\s*})/g, '$1');
-  expect(flat).toContain("realtime: { backplane: { transport: 'messaging' } },");
+  expect(flat).toContain(
+    "realtime: { backplane: { transport: 'messaging', topic: 'app.realtime' } },",
+  );
   expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
 });
 
@@ -322,7 +324,9 @@ it('writes the messaging backplane on a fresh full-stack project with no broker 
     .read(CONFIG_PATH)
     .replace(/\s+/g, ' ')
     .replace(/,(\s*})/g, '$1');
-  expect(flat).toContain("realtime: { backplane: { transport: 'messaging' } },");
+  expect(flat).toContain(
+    "realtime: { backplane: { transport: 'messaging', topic: 'app.realtime' } },",
+  );
   expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
 });
 

@@ -1777,7 +1777,7 @@ const PRISMA_MARIADB_ADAPTER = '@prisma/adapter-mariadb';
  * @param dir - The project directory
  * @returns The drivers, empty when none is declared
  */
-async function declaredDatabaseDriver(
+async function declaredDatabaseDrivers(
   fs: IFileSystem,
   dir: string,
 ): Promise<readonly TelemetryDriverArm[]> {
@@ -2569,6 +2569,31 @@ function starterArmValue(source: string, arm: string): string | undefined {
   return entries.find(([key]) => key === child)?.[1];
 }
 
+/** The options a plugin's registration holds: its direct call's, else its starter arm's. */
+function registeredOptions(source: string, bare: string, symbol: string): string | undefined {
+  const direct = providerCallArguments(source, bare, symbol)[0]?.trim();
+  if (direct !== undefined) return direct;
+  const arm = composingStarter(source)?.arms.get(bare);
+  return arm === undefined ? undefined : starterArmValue(source, arm)?.trim();
+}
+
+/**
+ * Whether the project's messages go through NATS: this run's `--broker`, the
+ * workspace's broker for a member, or the configuration's own messaging options.
+ */
+async function messagingRunsOnNats(
+  fs: AddCommandDependencies['fs'],
+  dir: string,
+  source: string,
+  flag: string | boolean | readonly string[] | undefined,
+): Promise<boolean> {
+  if (flag !== undefined) return flag === 'nats';
+  const member = await workspaceMemberOf(fs, dir);
+  if (member !== undefined) return member.manifest.broker === 'nats';
+  const options = registeredOptions(source, 'messaging-plugin', 'MessagingPlugin');
+  return options !== undefined && carriesStarterOptions(options, "{ broker: 'nats' }");
+}
+
 /**
  * Writes a starter arm's option value.
  *
@@ -3226,12 +3251,14 @@ const TRANSACTIONAL_STORE_OPTION =
 /** The transactional idempotency registration, as one whole call. */
 const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STORE_OPTION} })`;
 
-/**
- * The realtime backplane registration `--backplane messaging` selects: the
- * transport that runs on the project's message broker, with no connection of
- * its own.
- */
-const MESSAGING_BACKPLANE_CALL = "RealtimeBackplanePlugin({ transport: 'messaging' })";
+/** The backplane transport that runs on the project's message broker. */
+const MESSAGING_BACKPLANE_OPTIONS = "{ transport: 'messaging' }";
+
+/** A topic every broker accepts: the generated NATS stream takes only `app.` subjects. */
+const BACKPLANE_TOPIC = "topic: 'app.realtime'";
+
+/** The realtime backplane registration `--backplane messaging` selects. */
+const MESSAGING_BACKPLANE_CALL = `RealtimeBackplanePlugin({ transport: 'messaging', ${BACKPLANE_TOPIC} })`;
 
 /**
  * The D1 guidance `add database` prints on Cloudflare Workers, where the
@@ -4920,10 +4947,8 @@ async function addOne(
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
   // The configuration is read once, before both the signing-secret planning and
-  // the wiring below: a read that fails for any reason but absence is not
-  // mistaken for a project without a configuration. The transactional decision
-  // reads it too: a configured call already carrying `transactional` is the
-  // developer's own and is left alone.
+  // the wiring below. The transactional decision reads it too: a configured call
+  // already carrying `transactional` is the developer's own and is left alone.
   const configText = await readProjectText(deps, configPath, CONFIG_MODULE);
   if (configText === null) return EXIT_ERROR;
   // The config is read again here, and the wiring below is planned and written
@@ -6176,14 +6201,33 @@ async function addOne(
   // The comparison target for a backend or memory arm: the written registration's
   // options, or the bare call for a `memory` transport arm. The transport arm's
   // own target is `transportArgs`, handled inside the note.
+  // The backplane call the project already had, when it runs on the broker. Its
+  // topic is the project's own, so a re-run compares the transport alone.
+  const ownBackplane =
+    bare === 'realtime-backplane-plugin' && !configWired && configSource !== undefined
+      ? registeredOptions(configSource, bare, 'RealtimeBackplanePlugin')
+      : undefined;
+  const brokerBackplane =
+    ownBackplane !== undefined && carriesStarterOptions(ownBackplane, MESSAGING_BACKPLANE_OPTIONS)
+      ? starterLiteralEntries(ownBackplane)
+      : undefined;
+  const topicNote =
+    brokerBackplane !== undefined &&
+    configSource !== undefined &&
+    !brokerBackplane.some(([key]) => key === 'topic') &&
+    (await messagingRunsOnNats(deps.fs, dir, configSource, args.flags.broker))
+      ? `  On NATS the realtime backplane needs a topic under app.; add ${BACKPLANE_TOPIC} beside transport: 'messaging' in setu.config.ts. Its default topic is outside the generated stream.`
+      : undefined;
   const armArgs =
     transportArgs !== undefined
       ? undefined
-      : ARM_FLAGS.some((flag) => args.flags[flag] === 'memory')
-        ? ''
-        : armFlagGiven
-          ? writtenArgs
-          : undefined;
+      : messagingBackplane && brokerBackplane !== undefined
+        ? MESSAGING_BACKPLANE_OPTIONS
+        : ARM_FLAGS.some((flag) => args.flags[flag] === 'memory')
+          ? ''
+          : armFlagGiven
+            ? writtenArgs
+            : undefined;
 
   // The registration to print for a chosen backend. The log arm is mail's default
   // rather than a choice: beside a registration that exists, there is none to print.
@@ -6366,6 +6410,7 @@ async function addOne(
         );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
+    if (topicNote !== undefined) deps.log(topicNote);
     if (summary && args.flags['dry-run'] !== true) await reportAgentsHint(deps, dir, runtime);
     return EXIT_OK;
   }
@@ -6548,6 +6593,7 @@ async function addOne(
           optionCallWritten,
         );
     }
+    if (topicNote !== undefined) deps.log(topicNote);
     // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
     // as usual and names the unconfirmed relationship once, so the developer knows
     // SessionPlugin still checks it at boot.
