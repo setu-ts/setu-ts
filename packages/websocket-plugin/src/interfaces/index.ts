@@ -88,9 +88,10 @@ export interface WebSocketPluginOptions {
   readonly idleTimeoutMs?: number;
   /**
    * Maximum size in bytes of a single inbound message. Defaults to 1 MiB;
-   * `0` means unlimited. Node enforces the bound while reading; Bun and Deno
-   * enforce it after buffering. A larger message closes with code `1009`
-   * (message too big) and is never delivered to `onMessage`.
+   * `0` means unlimited. Node and Bun enforce the bound while reading; Deno
+   * enforces it after buffering. A larger message closes with code `1009`
+   * (message too big) and is never delivered to `onMessage`. On Node and Bun
+   * `onClose` then gets `1006`.
    */
   readonly maxMessageBytes?: number;
   /**

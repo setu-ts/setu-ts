@@ -826,9 +826,16 @@ export interface IHttpAdapter {
    * non-WebSocket traffic.
    *
    * @param router - Decides accept, reject, or fall-through per upgrade request
+   * @param options - `maxMessageBytes` (0.15.0) is the largest inbound message,
+   *   `0` for unlimited. Only an adapter whose server takes one limit at
+   *   `listen` reads it: Bun, where an absent value leaves 16 MiB. The others
+   *   read {@linkcode WebSocketEventSink.maxMessageBytes} per connection.
    * @since 0.2.0
    */
-  setUpgradeRouter?(router: WebSocketUpgradeRouter): void;
+  setUpgradeRouter?(
+    router: WebSocketUpgradeRouter,
+    options?: { readonly maxMessageBytes?: number },
+  ): void;
   /**
    * Installs a gRPC/Connect fetch handler.
    *

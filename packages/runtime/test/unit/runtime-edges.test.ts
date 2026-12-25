@@ -352,10 +352,31 @@ describe('WebSocket ceiling report (V13-41)', () => {
     expect(() => throwing.check(sink(0))).not.toThrow();
   });
 
-  it('states the runtime ceilings, and Bun passes its own to Bun.serve', () => {
+  it('honours the limit its server was given, unlimited included', () => {
+    const records: Readonly<Record<string, unknown>>[] = [];
+    const unlimited = new WebSocketCeilingReport(100, 'bun', (r) => records.push(r));
+    unlimited.honour(0);
+    unlimited.check(sink(0));
+    unlimited.check(sink(5_000));
+    expect(records).toEqual([]);
+    const raised = new WebSocketCeilingReport(100, 'bun', (r) => records.push(r));
+    raised.honour(5_000);
+    raised.check(sink(5_000));
+    expect(records).toEqual([]);
+    raised.check(sink(0));
+    expect(records).toMatchObject([{ configured: 0, ceiling: 5_000 }]);
+  });
+
+  it.each([
+    [undefined, BUN_WS_MAX_MESSAGE_BYTES],
+    [1_048_576, 1_048_576],
+    [20 * 1024 * 1024, 20 * 1024 * 1024],
+    // Bun reads 0 as no messages at all, so unlimited is its largest limit.
+    [0, 4_294_967_295],
+  ])('gives Bun.serve the limit %s as %i', (limit, expected) => {
     expect(BUN_WS_MAX_MESSAGE_BYTES).toBe(16 * 1024 * 1024);
     expect(DENO_WS_MAX_MESSAGE_BYTES).toBe(64 * 1024 * 1024);
-    expect(createBunWebSocketHandlers().maxPayloadLength).toBe(BUN_WS_MAX_MESSAGE_BYTES);
+    expect(createBunWebSocketHandlers(limit).maxPayloadLength).toBe(expected);
   });
 });
 
@@ -420,6 +441,21 @@ describe('Bun adapter', () => {
     await fetch(new Request('http://localhost/ws'), bun.server);
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ configured: 0, ceiling: BUN_WS_MAX_MESSAGE_BYTES });
+  });
+
+  it('serves the limit that came with the upgrade router, and reports nothing', async () => {
+    const bun = bunHost();
+    const records: Readonly<Record<string, unknown>>[] = [];
+    const adapter = new BunHttpAdapter(bun.host, { reportError: (r) => records.push(r) });
+    adapter.setUpgradeRouter(() => Promise.resolve(null), { maxMessageBytes: 0 });
+    adapter.setHandler((request: IRequest): IResponse => {
+      setUpgradeIntent(request, { sink: sink(0) });
+      return respond();
+    });
+    await adapter.listen(0);
+    expect(bun.options().websocket?.maxPayloadLength).toBe(4_294_967_295);
+    await bun.serve()(new Request('http://localhost/ws'), bun.server);
+    expect(records).toEqual([]);
   });
 });
 

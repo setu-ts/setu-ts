@@ -52,6 +52,9 @@ All notable changes to this project are documented here. The format follows
   another path or host.
 - **runtime** (M152c) — A connection that a client keeps open is closed with its next HTTP/1.1
   response while the application drains, on Node, Bun and Deno, so the client stops collecting 503s.
+- **runtime, websocket-plugin** (M152c) — On Bun `maxMessageBytes` is the server's own limit, so
+  messages over 16 MiB work when it allows them, and one over the limit is refused before it is
+  buffered.
 - **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.

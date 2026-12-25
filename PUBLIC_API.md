@@ -6079,8 +6079,9 @@ acknowledgement.
 
 `WebSocketEventSink.maxMessageBytes?: number` carries the resolved message limit to the runtime.
 Node keeps one `ws` server per distinct limit and enforces `maxPayload` while reading; `0` means
-unlimited and an absent sink field preserves the transport default. Bun keeps its 16 MB transport
-cap; Bun and Deno check the plugin limit after buffering. The plugin defaults to 1 MiB.
+unlimited and an absent sink field preserves the transport default. Bun takes one limit for its
+whole server, so the plugin also passes the limit to `IHttpAdapter.setUpgradeRouter` (0.15.0). Deno
+checks it after buffering, below its own fixed ceiling of 64 MiB. The plugin defaults to 1 MiB.
 
 Provides full-duplex, bidirectional real-time messaging, completing the real-time story that
 `SsePlugin` covers one-way. Registers an `IWebSocketService` under `CAPABILITIES.WEBSOCKET`. Added
@@ -6156,7 +6157,7 @@ app.register(
 | `heartbeatMs`      | `number`                                                             | `0`         | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer. Anything else throws.                                                                                                                                                                                                                                                                                                           |
 | `heartbeatPayload` | `string`                                                             | `'ping'`    | The text frame sent each tick. Read only when `heartbeatMs > 0`. An inbound text frame exactly equal to it, on a route that takes part in heartbeats, is dropped before the route's behaviours and `onMessage` — it still counts as inbound activity for `idleTimeoutMs`. An empty payload turns the drop off.                                                                                                    |
 | `idleTimeoutMs`    | `number`                                                             | `0`         | Inbound silence after which a connection is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. Requires `heartbeatMs > 0` — otherwise `WebSocketPlugin()` throws, so the option can never be silently inert.                                                                                                                                                                           |
-| `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message; `0` is unlimited. Oversized messages close with `1009`. Node enforces this while reading; Bun and Deno check after buffering.                                                                                                                                                                                                                                                            |
+| `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                                                                                                                                                                  |
 | `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at registration when no realtime backplane is registered, stating that rooms broadcast in-process only. `false` silences the message; room delivery is unaffected.                                                                                                                                                                                                                           |
 | `routes`           | `readonly WebSocketRouteEntry[]`                                     | —           | Declarative exact-path `route()` registrations. An entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a `RegistryFactory` resolved at `onInit`.                                                                                                                                                                                                                                            |
 | `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —           | Plugin-level chain around every route's `onMessage`. It sees `kind: 'websocket'`, the route path, and the frame; a configured chain returns a promise while preserving immediate execution for synchronous behaviours; a deferred `next()` delays the handler. No behaviours keep the direct synchronous invoke.                                                                                                  |
@@ -18054,17 +18055,19 @@ Contract notes:
   `close` tears it down. Adapters (`NodeHttpAdapter`, `DenoHttpAdapter`, `BunHttpAdapter`,
   `CloudflareWorkersHttpAdapter`) are registered under `CAPABILITIES.HTTP_ADAPTER` via
   `RuntimePlugin`.
-- **M46 added a fifth, OPTIONAL member: `setUpgradeRouter?(router)`.** It installs a
-  `WebSocketUpgradeRouter` consulted for every inbound WebSocket upgrade **before** the request is
-  mapped to an `IRequest` and enters the middleware pipeline. That ordering is a correctness
-  requirement, not an optimization: the shared mapping pre-reads the body via `arrayBuffer()`, and
-  `Deno.upgradeWebSocket` fails once the request body has been disturbed. The router answers accept
-  (with the `WebSocketEventSink` the adapter binds its native socket into), reject (with a status),
-  or `null` to fall through — so installing a router never changes the behavior of non-WebSocket
-  traffic. Because the member is optional, adapters written before this seam remain valid
-  implementations; consumers must degrade gracefully when it is absent (see `WebSocketPlugin`, which
-  reports `available: false` and fails `route()` with a typed error). All four first-party adapters
-  implement it.
+- **M46 added a fifth, OPTIONAL member: `setUpgradeRouter?(router, options?)`.** Since 0.15.0
+  `options.maxMessageBytes` is the largest inbound message (`0` for unlimited), which the Bun
+  adapter gives to `Bun.serve` at `listen` (16 MiB when absent); the other adapters ignore it. It
+  installs a `WebSocketUpgradeRouter` consulted for every inbound WebSocket upgrade **before** the
+  request is mapped to an `IRequest` and enters the middleware pipeline. That ordering is a
+  correctness requirement, not an optimization: the shared mapping pre-reads the body via
+  `arrayBuffer()`, and `Deno.upgradeWebSocket` fails once the request body has been disturbed. The
+  router answers accept (with the `WebSocketEventSink` the adapter binds its native socket into),
+  reject (with a status), or `null` to fall through — so installing a router never changes the
+  behavior of non-WebSocket traffic. Because the member is optional, adapters written before this
+  seam remain valid implementations; consumers must degrade gracefully when it is absent (see
+  `WebSocketPlugin`, which reports `available: false` and fails `route()` with a typed error). All
+  four first-party adapters implement it.
 - **M49 added a sixth, OPTIONAL member: `setRpcHandler?(handler)`.** It installs an
   `RpcFetchHandler` consulted for every inbound request **after** the WebSocket upgrade
   short-circuit (where one exists) and **before** the request is mapped to an `IRequest`. The

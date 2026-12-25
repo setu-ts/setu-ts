@@ -55,6 +55,12 @@ Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are
 
 Such a request now gets a `400` on Node, Deno and Bun. Send a name or address with an optional port.
 
+### Expect a different close code for a message over `maxMessageBytes` on Bun
+
+On Bun a message over `WebSocketPlugin`'s `maxMessageBytes` is now refused by the server itself, as
+on Node. The client still sees close code `1009`, but the route's `onClose` gets `1006` instead of
+`1009`. If you count oversized messages on that code, count `1006` closes as well.
+
 ### Set the `service.name` of your traces and metrics
 
 **Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set

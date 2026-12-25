@@ -443,7 +443,7 @@ opaque 500/error fallback. The body cap's omission does not remove a native runt
 | Drain start (`beginDrain`)                      | HTTP/2 `GOAWAY`, idle HTTP/1.1 closed | through the Node adapter when `http2` is set | no `GOAWAY`; stated at `listen` with `http2` |
 | HTTP/1.1 connections during the drain (0.15.0)  | closed after the response             | closed after the response                    | `Connection: close` sent, the client closes  |
 | Refused WebSocket upgrade                       | the pipeline's response, whole        | the pipeline's response                      | the pipeline's response                      |
-| WebSocket per-message ceiling                   | none (the sink's limit)               | 16 MiB, reported once if the limit is higher | 64 MiB, reported once if the limit is higher |
+| WebSocket per-message ceiling                   | none (the sink's limit)               | none (`WebSocketPlugin`'s limit)             | 64 MiB, reported once if the limit is higher |
 | Quiet response stream                           | stays open                            | stays open (idle timeout off for streams)    | stays open                                   |
 | Response stream that fails                      | connection cut, nothing printed       | connection cut, nothing printed              | connection cut, nothing printed              |
 

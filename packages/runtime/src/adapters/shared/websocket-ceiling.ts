@@ -7,9 +7,8 @@
 import type { WebSocketEventSink } from '@setu-ts/common';
 
 /**
- * Bun's per-message ceiling. Bun refuses a larger message itself (close 1009),
- * before the plugin sees it. Passed explicitly as `maxPayloadLength`, so it is
- * this adapter's number rather than a hidden Bun default.
+ * Bun's per-message ceiling when no limit was given with the upgrade router.
+ * Bun refuses a larger message itself (close 1009), before the plugin sees it.
  */
 export const BUN_WS_MAX_MESSAGE_BYTES: number = 16 * 1024 * 1024;
 
@@ -26,7 +25,7 @@ export const DENO_WS_MAX_MESSAGE_BYTES: number = 64 * 1024 * 1024;
  * @internal - Not exported from package index
  */
 export class WebSocketCeilingReport {
-  readonly #ceiling: number;
+  #ceiling: number;
   readonly #platform: string;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
   #reported = false;
@@ -47,6 +46,15 @@ export class WebSocketCeilingReport {
   }
 
   /**
+   * Replaces the ceiling with the limit the server was given.
+   *
+   * @param maxMessageBytes - The limit in bytes; `0` for unlimited
+   */
+  honour(maxMessageBytes: number): void {
+    this.#ceiling = maxMessageBytes === 0 ? Infinity : maxMessageBytes;
+  }
+
+  /**
    * Checks one handshake's sink.
    *
    * @param sink - The sink the upgrade binds to
@@ -54,7 +62,7 @@ export class WebSocketCeilingReport {
   check(sink: WebSocketEventSink): void {
     const configured = sink.maxMessageBytes;
     if (this.#reported || configured === undefined) return;
-    if (configured !== 0 && configured <= this.#ceiling) return;
+    if ((configured === 0 ? Infinity : configured) <= this.#ceiling) return;
     this.#reported = true;
     try {
       this.#reportError?.({

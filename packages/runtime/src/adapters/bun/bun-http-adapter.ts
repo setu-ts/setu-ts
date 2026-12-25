@@ -163,6 +163,7 @@ export class BunHttpServerHandle {
   readonly #upgrades = new UpgradeRouterStore();
   readonly #maxBodyBytes: number | undefined;
   readonly #ceiling: WebSocketCeilingReport;
+  #maxMessageBytes: number | undefined;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   /**
@@ -195,10 +196,21 @@ export class BunHttpServerHandle {
   }
 
   /**
-   * Stores the WebSocket upgrade router set by `setUpgradeRouter`.
+   * Stores the WebSocket upgrade router set by `setUpgradeRouter`, and the
+   * message limit that comes with it.
    */
-  setUpgradeRouter(router: WebSocketUpgradeRouter): void {
+  setUpgradeRouter(
+    router: WebSocketUpgradeRouter,
+    options?: { readonly maxMessageBytes?: number },
+  ): void {
     this.#upgrades.set(router);
+    this.#maxMessageBytes = options?.maxMessageBytes;
+    if (this.#maxMessageBytes !== undefined) this.#ceiling.honour(this.#maxMessageBytes);
+  }
+
+  /** The handlers and message limit for `Bun.serve`. */
+  webSocketHandlers(): BunWebSocketHandlers {
+    return createBunWebSocketHandlers(this.#maxMessageBytes);
   }
 
   /**
@@ -418,8 +430,11 @@ export class BunHttpAdapter implements IHttpAdapter {
     this.#handle.setHandler(handler);
   }
 
-  setUpgradeRouter(router: WebSocketUpgradeRouter): void {
-    this.#handle.setUpgradeRouter(router);
+  setUpgradeRouter(
+    router: WebSocketUpgradeRouter,
+    options?: { readonly maxMessageBytes?: number },
+  ): void {
+    this.#handle.setUpgradeRouter(router, options);
   }
 
   setRpcHandler(handler: RpcFetchHandler): void {
@@ -436,7 +451,7 @@ export class BunHttpAdapter implements IHttpAdapter {
       port,
       ...(hostname !== undefined ? { hostname } : {}),
       fetch: this.#handle.createServeCallback(),
-      websocket: createBunWebSocketHandlers(),
+      websocket: this.#handle.webSocketHandlers(),
     });
 
     this.#handle.server = server;
