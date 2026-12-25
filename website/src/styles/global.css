@@ -18,6 +18,8 @@
   --code-bg: #f2f4f7;
   --code-fg: #24292f;
   --header-bg: rgba(255, 255, 255, 0.92);
+  --header-inner-height: 4rem;
+  --header-bottom: calc(var(--header-inner-height) + 1px);
   --shadow: 0 1px 3px rgba(16, 24, 32, 0.08);
 }
 
@@ -42,6 +44,7 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--header-bottom) + 0.5rem);
 }
 
 body {
@@ -108,7 +111,7 @@ kbd {
 .site-header .inner {
   max-width: 72rem;
   margin: 0 auto;
-  min-height: 4rem;
+  min-height: var(--header-inner-height);
   padding: 0.5rem 1.25rem;
   display: flex;
   align-items: center;
@@ -123,6 +126,7 @@ kbd {
   font-size: 1.05rem;
   font-weight: 700;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .brand-link:hover {
@@ -180,8 +184,11 @@ kbd {
 }
 
 @media (max-width: 48rem) {
+  :root {
+    --header-inner-height: 3.75rem;
+  }
+
   .site-header .inner {
-    min-height: 3.75rem;
     padding: 0.4rem 0.9rem;
   }
 
@@ -400,6 +407,13 @@ kbd {
   font-size: 1.15rem;
   max-width: 42rem;
   margin: 0 auto;
+}
+
+.hero-status {
+  color: var(--muted);
+  font-size: 0.875rem;
+  max-width: 42rem;
+  margin: 0.75rem auto 0;
 }
 
 .hero .install {
@@ -650,7 +664,6 @@ kbd {
 
   .hero .tagline {
     max-width: 23rem;
-    margin-bottom: 1.5rem;
     font-size: 1rem;
     line-height: 1.55;
   }
@@ -723,9 +736,9 @@ kbd {
   .docs-toc {
     display: block;
     position: sticky;
-    top: 4rem;
+    top: var(--header-bottom);
     align-self: start;
-    max-height: calc(100vh - 4rem);
+    max-height: calc(100vh - var(--header-bottom));
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 1.5rem 0 2rem 1rem;
@@ -771,9 +784,9 @@ kbd {
 
 .docs-sidebar {
   position: sticky;
-  top: 4rem;
+  top: var(--header-bottom);
   align-self: start;
-  max-height: calc(100vh - 4rem);
+  max-height: calc(100vh - var(--header-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 1.5rem 0.75rem 2rem 0;

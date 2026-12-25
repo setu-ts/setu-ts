@@ -4,6 +4,10 @@ Thank you for helping improve Setu-TS. The project is pre-1.0 and welcomes repor
 using it in production-like conditions, documentation improvements, focused bug fixes, and plugins
 that use the published capability model.
 
+Anyone can open an issue or start a discussion. Only repository collaborators can open pull
+requests. Share proposed patches and ideas in an issue or discussion. A maintainer makes accepted
+changes on a repository branch.
+
 ## Choose the right channel
 
 | You have                             | Start here                                                                                                |
@@ -25,32 +29,19 @@ focused on the behaviour, documentation, or proposal at hand.
    maintainer will confirm whether the proposal fits the roadmap and identify the issue that owns
    it.
 2. Open a focused issue with a reproducible problem or agreed acceptance criteria.
-3. Wait for a maintainer to mark the issue as accepted for contribution before opening a code PR.
-   Small documentation corrections may skip the discussion when their expected wording is clear.
-4. Fork the repository, create one branch for the agreed change from `develop`, and open a PR
-   against `develop`. GitHub proposes `main`, the default branch, as the base — change it to
-   `develop`: `main` holds only the last release and accepts release PRs alone. Do not push to
-   either, and do not request write access solely to contribute.
-5. Keep the PR scoped to its linked issue. Include tests and documentation when the change requires
-   them, and explain any intentional trade-off in the PR description.
+3. Share a proposed patch or suggested wording in the issue or discussion. Small documentation
+   corrections can go straight into an issue if the expected wording is clear.
+4. For an accepted change, a maintainer creates a repository branch from `develop` and opens a pull
+   request against `develop`. The maintainer keeps the change scoped to the linked issue, adds any
+   needed tests and documentation, and explains trade-offs in the pull request.
 
 Opening a discussion or issue does not promise acceptance, implementation, review, or merge.
 Maintainers decide the public API, architecture, and release scope.
 
 ## Pull-request validation
 
-Setu-TS runs a substantial validation suite. Pull requests from forks deliberately do **not** start
-the repository's validation jobs, service containers, or website build, and CodeRabbit reviews no
-pull request (maintainers run it through its CLI on their own branches). GitHub requires maintainer
-approval before any outside contributor's fork workflow can begin. If a maintainer explicitly
-approves one, it receives only a small policy check that does not check out contributor code and
-prevents skipped checks from satisfying merge protection. This prevents untriaged, untrusted changes
-from consuming project resources or being merged as if they had been validated.
-
-After accepting a contribution, a maintainer reproduces the change in a trusted repository branch,
-where the full validation suite (`ci:local`) and the CodeRabbit CLI review run. Fork PRs are
-proposals; the validated repository-branch PR is the one that can merge. Please do not ask
-maintainers to run those services before the change has been accepted for review.
+Maintainers run the full validation suite (`ci:local`) on repository branches and run CodeRabbit
+through its CLI where required by [CLAUDE.md](CLAUDE.md).
 
 For work performed in a repository branch, install Node 24 and pnpm 12.11.2, then run
 `pnpm install --frozen-lockfile`. Deno is on `PATH` only where a Deno runtime is the subject:
@@ -75,8 +66,8 @@ failed targeted run is authoritative. Select members with `pnpm test:coverage cl
 `pnpm run test:coverage:pkg cli runtime`; use the member basename or its workspace path. Running
 without selections measures every member.
 
-The [local CI runner](docs/local-ci.md) requires Linux + Docker. Run it before you push, so the PR's
-GitHub CI run, which is the merge gate (`CLAUDE.md`), is not the first time the suites run.
+The [local CI runner](docs/local-ci.md) requires Linux and Docker. Maintainers run it before
+pushing. See [CLAUDE.md](CLAUDE.md) for the GitHub CI requirements for merging.
 
 Changes to a published package also require its documented coverage and publish checks. See
 [AI_GUIDELINES.md](AI_GUIDELINES.md) for the complete engineering requirements that apply once a
