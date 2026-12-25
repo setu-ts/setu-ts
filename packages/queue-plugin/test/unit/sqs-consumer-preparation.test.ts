@@ -353,6 +353,8 @@ describe('SQS consumer preparation', () => {
     });
 
     const pending = queue.reserve('build', 1, runtime.now());
+    // The clock moves before anything else runs, so the timer must exist first.
+    await vi.waitFor(() => expect(transport.receive).toHaveBeenCalledOnce());
     await runtime.advanceMs(20);
 
     expect((await pending)[0]?.maxAttempts).toBe(2);

@@ -98,26 +98,32 @@ function withOutageStatus(
   error: AggregateError,
   outcomes: readonly ChannelOutcome[],
 ): AggregateError {
-  if (outcomes.every((outcome) => outcome.error instanceof BackendUnavailableError)) {
+  try {
+    if (outcomes.every((outcome) => outcome.error instanceof BackendUnavailableError)) {
+      return withHttpStatusHint(error, {
+        status: 503,
+        title: 'Service Unavailable',
+        detail: 'The notification was not sent: every channel was unavailable.',
+      });
+    }
+    const onlyOutages = outcomes.every(
+      ({ error: failure }) =>
+        failure === undefined ||
+        failure instanceof BackendUnavailableError ||
+        failure instanceof BackendOutcomeUnknownError,
+    );
+    if (!onlyOutages) return error;
     return withHttpStatusHint(error, {
-      status: 503,
-      title: 'Service Unavailable',
-      detail: 'The notification was not sent: every channel was unavailable.',
+      status: 504,
+      title: 'Gateway Timeout',
+      detail:
+        'The notification may have been sent on some channels; at least one was unavailable or did not confirm it.',
     });
+  } catch {
+    // `instanceof` runs a `Proxy` error's traps, which may throw here after
+    // `toError` accepted it. The aggregate is still what the caller gets.
+    return error;
   }
-  const onlyOutages = outcomes.every(
-    ({ error: failure }) =>
-      failure === undefined ||
-      failure instanceof BackendUnavailableError ||
-      failure instanceof BackendOutcomeUnknownError,
-  );
-  if (!onlyOutages) return error;
-  return withHttpStatusHint(error, {
-    status: 504,
-    title: 'Gateway Timeout',
-    detail:
-      'The notification may have been sent on some channels; at least one was unavailable or did not confirm it.',
-  });
 }
 
 /**

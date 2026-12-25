@@ -85,6 +85,27 @@ describe('the status of a failed NotificationService.send', () => {
     expect(httpStatusHintOf(error)).toBeUndefined();
   });
 
+  it('keeps the aggregate when a failure cannot be inspected', async () => {
+    let reads = 0;
+    // Passes the first type test, then throws from the next one.
+    const hostile = new Proxy(new Error('refused'), {
+      getPrototypeOf: () => {
+        if (reads++ > 0) throw new Error('trap');
+        return Error.prototype;
+      },
+    });
+    const service = new NotificationService(
+      new Map([['c0', { name: 'c0', send: () => Promise.reject(hostile) }]]),
+    );
+    const error: unknown = await service
+      .send({ channels: ['c0'], to: {}, body: 'hello' })
+      .catch((reason: unknown) => reason);
+    if (!(error instanceof AggregateError)) throw new Error('send did not reject as documented');
+    expect((error.errors[0] as Error).cause).toBe(hostile);
+    expect(httpStatusHintOf(error)).toBeUndefined();
+    expect(reads).toBe(2);
+  });
+
   it('sendSettled still reports every channel and never rejects', async () => {
     const { service, notification } = serviceFor(['sent', 'unavailable']);
     const settled = await service.sendSettled(notification);
