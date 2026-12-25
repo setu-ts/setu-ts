@@ -283,6 +283,8 @@ interface PendingFactoryCall {
   readonly binding: string | undefined;
   /** Whether the call is written inline in a `plugins` list or `app.register`. */
   readonly direct: boolean;
+  /** The constant whose array the call is an element of. */
+  readonly list: string | undefined;
   registered: boolean;
   discarded: boolean;
 }
@@ -312,6 +314,10 @@ interface WalkState {
   readonly registeredArrays: Set<number>;
   /** Arrays written as a `plugins: [ … ]` value, whose elements register. */
   readonly pluginsArrays: Set<number>;
+  /** Arrays a constant holds, by where they start. */
+  readonly arrayBindings: Map<number, string>;
+  /** Names written as a `plugins` value. */
+  readonly pluginsIdentifiers: Set<string>;
   readonly objects: Map<number, ObjectFact>;
   readonly functionReturns: Map<number, FunctionReturns>;
   readonly pendingFactoryCalls: PendingFactoryCall[];
@@ -363,6 +369,16 @@ function constBindingFor(context: WalkContext, state: WalkState): string | undef
   if (context.parent?.type !== 'VariableDeclarator' || context.key !== 'init') return undefined;
   const name = identifierName(context.parent.id);
   return name !== undefined && state.constBindings.has(name) ? name : undefined;
+}
+
+/** Whether a node is the value of a `plugins` property. */
+function isPluginsValue({ parent, key }: WalkContext): boolean {
+  return (
+    parent?.type === 'ObjectProperty' &&
+    key === 'value' &&
+    parent.computed !== true &&
+    (identifierName(parent.key) === 'plugins' || stringValue(parent.key) === 'plugins')
+  );
 }
 
 function objectFact(node: AstNode): ObjectFact {
@@ -545,15 +561,12 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
     if (isRegisterArgument(context)) state.registeredArrays.add(startOf(node));
     // A `plugins: [ … ]` list is the configuration's plugin list: a provider
     // call written inline as one of its elements is a direct registration.
-    if (
-      context.parent?.type === 'ObjectProperty' &&
-      context.key === 'value' &&
-      context.parent.computed !== true &&
-      (identifierName(context.parent.key) === 'plugins' ||
-        stringValue(context.parent.key) === 'plugins')
-    )
-      state.pluginsArrays.add(startOf(node));
+    if (isPluginsValue(context)) state.pluginsArrays.add(startOf(node));
+    const binding = constBindingFor(context, state);
+    if (binding !== undefined) state.arrayBindings.set(startOf(node), binding);
   }
+  if (node.type === 'Identifier' && isPluginsValue(context))
+    state.pluginsIdentifiers.add(node.name as string);
   if (node.type === 'ReturnStatement' && context.functionRoot !== undefined) {
     const root = startOf(context.functionRoot);
     const returns = state.functionReturns.get(root) ?? { count: 0, object: undefined };
@@ -630,6 +643,10 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
           argument,
           binding,
           direct: isRegisterArgument(context) || inRegisteredArray || inPluginsArray,
+          list:
+            context.parent?.type === 'ArrayExpression'
+              ? state.arrayBindings.get(startOf(context.parent))
+              : undefined,
           registered: isRegisterArgument(context) || inRegisteredArray,
           discarded: context.parent?.type === 'ExpressionStatement' && context.key === 'expression',
         });
@@ -1061,7 +1078,10 @@ function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
       factory: call.factory,
       line: call.line,
       registered,
-      composed: registered || call.direct,
+      composed:
+        registered ||
+        call.direct ||
+        (call.list !== undefined && state.pluginsIdentifiers.has(call.list)),
       discarded:
         call.discarded || (call.binding !== undefined && !state.references.has(call.binding)),
       name:
@@ -1234,6 +1254,8 @@ export async function parseConfigAst(
     registerIdentifiers: new Set(),
     registeredArrays: new Set(),
     pluginsArrays: new Set(),
+    arrayBindings: new Map(),
+    pluginsIdentifiers: new Set(),
     objects: new Map(),
     functionReturns: new Map(),
     pendingFactoryCalls: [],

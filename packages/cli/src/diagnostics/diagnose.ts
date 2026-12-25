@@ -66,7 +66,7 @@ import {
   wiringSites,
 } from './wiring.ts';
 import { flatArtifactFiles, projectLayout, type ProjectLayout } from '../utils/project-layout.ts';
-import { composingStarter } from '../utils/starter-arms.ts';
+import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** Typed findings carry facts; renderers own prose and exit policy. */
 export type Finding =
@@ -802,6 +802,15 @@ export async function diagnoseProject(
       ...configAst.factoryCalls.filter((call) => call.composed).map((call) => call.pkg),
       ...(configAst.starterCalls.length === 0 ? [] : configAst.starterOwnedPackages),
     ]);
+    // A starter registers these only when their option is set.
+    for (const call of configAst.starterCalls)
+      for (const [pkg, { state }] of call.arms)
+        if (
+          GATED_STARTER_ARMS.has(pkg) &&
+          (state === 'absent' || state === 'unset') &&
+          !configAst.factoryCalls.some((factory) => factory.pkg === pkg && factory.composed)
+        )
+          checked.delete(pkg);
     const uncheckedProviders = installedProviderPackages(installed).filter(
       (name) => elsewhere.whole || !checked.has(name.slice('@setu-ts/'.length)),
     );

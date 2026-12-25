@@ -335,7 +335,7 @@ it('reports what a createApp built elsewhere hides, and still what it holds', as
 });
 
 it('lists no plugin the file registers, and says nothing when none is left', async () => {
-  const check = async (plugins: string, installed: readonly string[], barrel = {}) =>
+  const compose = async (body: string, installed: readonly string[], barrel = {}) =>
     (
       await diagnoseProject(
         createFakeFs({
@@ -343,14 +343,17 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
           '/app/setu.config.ts':
             "import { createApplication } from '@setu-ts/kernel';\n" +
             "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+            "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
             "import { withErrors } from './src/errors.ts';\n" +
-            `export function createApp() {\n  const app = createApplication({ plugins: [${plugins}] });\n  return withErrors(app);\n}\n`,
+            `export async function createApp() {\n  ${body}\n  return withErrors(app);\n}\n`,
           ...barrel,
         }),
         '/app',
         new Set(installed),
       )
     ).findings.filter((finding) => finding.kind === 'unwired');
+  const check = (plugins: string, installed: readonly string[], barrel = {}) =>
+    compose(`const app = createApplication({ plugins: [${plugins}] });`, installed, barrel);
   expect(await check('CachePlugin()', ['cache-plugin'])).toEqual([]);
   expect(await check('CachePlugin()', ['cache-plugin', 'view-plugin'])).toMatchObject([
     { uncheckedProviders: ['@setu-ts/view-plugin'] },
@@ -358,6 +361,33 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
   expect(await check('', ['cache-plugin'])).toMatchObject([
     { uncheckedProviders: ['@setu-ts/cache-plugin'] },
   ]);
+  // The list can be a constant, but one that is never used registers nothing.
+  for (const [list, uses, unchecked] of [
+    ['plugins', '{ plugins }', []],
+    ['plugins', '{ plugins: plugins }', []],
+    ['spare', '{ plugins: [] }', ['@setu-ts/cache-plugin']],
+  ] as const) {
+    const found = await compose(
+      `const ${list} = [CachePlugin()];\n  const app = createApplication(${uses});`,
+      ['cache-plugin'],
+    );
+    expect(found.flatMap((finding) => finding.uncheckedProviders ?? [])).toEqual(unchecked);
+  }
+  // A starter registers its own plugins, and an optional one only when its option is set.
+  for (const [options, unchecked] of [
+    ['{}', ['@setu-ts/sse-plugin']],
+    ['{ sse: undefined }', ['@setu-ts/sse-plugin']],
+    ['{ sse: {} }', []],
+  ] as const) {
+    const found = await compose(
+      `const app = await createFullStackAppFromConfig(() => (${options}));`,
+      ['full-stack-starter', 'sse-plugin', 'cache-plugin'],
+    );
+    expect(
+      found.flatMap((finding) => finding.uncheckedProviders ?? []),
+      options,
+    ).toEqual(unchecked);
+  }
   // A generated barrel nothing here calls is still named.
   expect(
     await check('CachePlugin()', ['cache-plugin'], { '/app/src/modules/index.ts': '' }),
