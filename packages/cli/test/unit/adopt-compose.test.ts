@@ -441,6 +441,12 @@ describe('the broker the project already uses', () => {
     ['settings.bus.url', 'settings.jobs.url', false],
     ["settings.bus ?? 'redis://a:6379'", "settings.jobs ?? 'redis://a:6379'", false],
     ['settings.bus.url', 'settings.bus.url', true],
+    // One key in two objects, or behind two readers, is two values.
+    ['BUS.URL', 'JOBS.URL', false],
+    ['SECRETS.REDIS_URL', 'process.env.REDIS_URL', false],
+    ["busEnv('URL')", "jobsEnv('URL')", false],
+    ["Deno.env.get('REDIS_URL')", "process.env['REDIS_URL']", true],
+    ["config.getOrThrow<string>('REDIS_URL')", "config.get<string>('REDIS_URL')", true],
   ])('a bus on %s and a queue on %s are one server: %s', async (bus, queue, same) => {
     const option = (url: string | undefined): string => (url === undefined ? '' : `, url: ${url}`);
     const { out } = await adopt({
@@ -450,7 +456,8 @@ describe('the broker the project already uses', () => {
       ),
     });
     expect(out.includes(QUEUE_LINE)).toBe(same);
-    expect(out).not.toMatch(/reads (url|bus|jobs);/);
+    // Only an environment variable is named as one.
+    expect(out).not.toMatch(/reads (url|URL|bus|jobs);/);
   });
 
   it('leaves a queue on a client of its own', async () => {
@@ -583,6 +590,11 @@ describe('the ignore rules of files that move', () => {
     ['**/*\n', '**/*'],
     ['/apps/web/\n', undefined],
     ['*.db\n', undefined],
+    // Git brings back nothing under a folder that stays ignored.
+    ['/*\n!/apps/**\n', '/*'],
+    ['/*\n!/apps/*\n', '/*'],
+    ['/apps/*\n!/apps/\n', '/apps/*'],
+    ['shop\n', 'shop'],
   ])('names the rule of %j that hides the moved project: %s', async (rules, rule) => {
     const { out } = await adopt({ '/work/shop/.gitignore': rules });
     expect(out.includes('makes Git ignore the moved project')).toBe(rule !== undefined);

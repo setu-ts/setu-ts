@@ -59,6 +59,8 @@ interface EndpointFact {
   readonly literal?: string;
   /** The environment or configuration key it reads first. */
   readonly variable?: string;
+  /** What reads the variable: the environment, or a function of the application's own. */
+  readonly reader?: string;
   /** The option's own source, compacted; absent when the call names no connection. */
   readonly text?: string;
   /** Set when the value comes from code this reader cannot name a variable in. */
@@ -250,23 +252,45 @@ function isDiagnosticsSpread(node: AstNode | undefined): boolean {
 /** An environment variable's name, which is what a reader function is given. */
 const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
 
+/** The one name for every reader of the process environment, the configuration service included. */
+const ENVIRONMENT = 'environment';
+
+const ENVIRONMENT_READER = /^(?:(?:.*\.)?env(?:\.get)?|config\.get(?:OrThrow)?)$/;
+
+/** An expression's dotted name, `Deno.env.get`, or undefined for anything else. */
+function dottedName(value: unknown): string | undefined {
+  const node = unwrap(value);
+  const name = identifierName(node);
+  if (name !== undefined || node?.type !== 'MemberExpression' || node.computed === true)
+    return name;
+  const object = dottedName(node.object);
+  return object === undefined ? undefined : `${object}.${identifierName(node.property) ?? ''}`;
+}
+
 /**
- * The key a connection expression reads first: `process.env.X`,
- * `Deno.env.get('X')`, `config.get('X')`.
+ * The variable a connection expression reads, and what reads it: `process.env.X`,
+ * `Deno.env.get('X')`, `config.get('X')`. A property is a variable only of an `env`
+ * object: `SETTINGS.URL` is some object's own value.
  */
-function readVariable(value: unknown): string | undefined {
+function readVariable(
+  value: unknown,
+): { readonly variable: string; readonly reader: string } | undefined {
   const node = unwrap(value);
   if (node === undefined) return undefined;
-  // `settings.bus.url` is a member too, and `X.split(',')` a call: neither names a variable.
-  const key =
-    node.type === 'MemberExpression'
-      ? node.computed === true
-        ? stringValue(node.property)
-        : identifierName(node.property)
-      : node.type === 'CallExpression' && nodeList(node.arguments).length === 1
-        ? stringValue(nodeList(node.arguments)[0])
-        : undefined;
-  return key !== undefined && VARIABLE_NAME.test(key) ? key : undefined;
+  const member = node.type === 'MemberExpression';
+  const reader = member
+    ? dottedName(node.object)
+    : node.type === 'CallExpression' && nodeList(node.arguments).length === 1
+      ? dottedName(node.callee)
+      : undefined;
+  if (reader === undefined || (member && !/(?:^|\.)env$/.test(reader))) return undefined;
+  const variable = !member
+    ? stringValue(nodeList(node.arguments)[0])
+    : node.computed === true
+      ? stringValue(node.property)
+      : identifierName(node.property);
+  if (variable === undefined || !VARIABLE_NAME.test(variable)) return undefined;
+  return { variable, reader: ENVIRONMENT_READER.test(reader) ? ENVIRONMENT : reader };
 }
 
 /** Reads a connection option: a literal, a read, or a read with a literal fallback. */
@@ -280,16 +304,15 @@ function endpointOf(value: unknown): EndpointFact {
   }
   if (node?.type === 'LogicalExpression' && (node.operator === '||' || node.operator === '??')) {
     const fallback = literalText(node.right);
-    const variable = readVariable(node.left);
+    const read = readVariable(node.left);
     return {
       ...(fallback === undefined ? {} : { literal: fallback }),
       // Neither an unnamed read nor a fallback that is code can be compared.
-      ...(variable === undefined ? {} : { variable }),
-      ...(variable === undefined || fallback === undefined ? { computed: true } : {}),
+      ...read,
+      ...(read === undefined || fallback === undefined ? { computed: true } : {}),
     };
   }
-  const variable = readVariable(node);
-  return variable === undefined ? { computed: true } : { variable };
+  return readVariable(node) ?? { computed: true };
 }
 
 /** One spelling for this machine: the plugins default to one, the CLI's templates to the other. */
@@ -299,7 +322,7 @@ function sameHost(address: string | undefined): string | undefined {
 
 /**
  * Whether two registrations are on one server wherever the application runs: they
- * are written alike, or read one variable and fall back to one address. A call
+ * are written alike, or read one variable from one place and fall back to one address. A call
  * that names no address falls back to the plugin's own default, `fallback`.
  */
 function shareConnection(
@@ -311,6 +334,7 @@ function shareConnection(
   if (first.computed === true || second.computed === true) return false;
   return (
     first.variable === second.variable &&
+    first.reader === second.reader &&
     sameHost(first.literal ?? fallback) === sameHost(second.literal ?? fallback)
   );
 }
@@ -610,6 +634,7 @@ export function omittedCapabilities(
       : messaging.kind === 'undecided' && messaging.module === true && connection !== undefined
         ? {
             variable: connection.variable,
+            reader: ENVIRONMENT,
             literal: brokerUrl ?? connection.localDefault,
             text: TRANSPORT_EXPORTS.messaging,
           }
