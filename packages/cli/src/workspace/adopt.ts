@@ -420,6 +420,11 @@ export async function planAdoption(
     const kept = (ignore ?? '').split('\n').some((line) => line.trim() === ENV_TEST_IGNORE_LINE);
     if (kept && test !== undefined && isGeneratedEnvTest(test))
       ignoreRules.push(ENV_TEST_IGNORE_LINE);
+    else if (kept && test !== undefined)
+      notes.push(
+        `Git now ignores ${joinPath(memberRoot, ENV_TEST_FILE)}: to keep it committed, add ` +
+          `${ENV_TEST_IGNORE_LINE} to ${joinPath(memberRoot, '.gitignore')}.`,
+      );
   }
   const carried = await carriedIgnoreRules(
     fs,
@@ -427,8 +432,14 @@ export async function planAdoption(
     files.map((file) => file.from),
   );
   if (!carried.ok) return carried;
-  // The conversion's own rules come last: in an ignore file the last match decides.
-  const memberRules = [...new Set([...carried.lines, ...ignoreRules])];
+  if (carried.hidesMembers !== undefined)
+    notes.push(
+      `The rule ${escapeName(carried.hidesMembers)} in .gitignore makes Git ignore apps/, the moved ` +
+        'project included: add !/apps/ after it, and exceptions for the new root files you commit.',
+    );
+  // In an ignore file the last match decides: the conversion's own rules come last,
+  // and of a repeated rule the last copy is the one kept.
+  const memberRules = [...new Set([...carried.lines, ...ignoreRules].reverse())].reverse();
   if (memberRules.length > 0) {
     const gitignore = await memberGitignore(fs, project, memberRoot, memberRules);
     if (!gitignore.ok) return { ok: false, message: gitignore.message };
@@ -470,8 +481,16 @@ export async function planAdoption(
 
 /** The lines a project's own ignore file contributes, or why it cannot be read. */
 type IgnoreLines =
-  | { readonly ok: true; readonly lines: readonly string[] }
+  | {
+      readonly ok: true;
+      readonly lines: readonly string[];
+      /** The root rule that ignores the folder members live in, when one does. */
+      readonly hidesMembers?: string;
+    }
   | { readonly ok: false; readonly message: string };
+
+/** A rule, or an exception, for every folder of the root or for `apps/` itself. */
+const MEMBERS_RULE = /^!?\/?(?:\*{1,2}|apps)\/?$/;
 
 /**
  * The root `.gitignore` rules the moved files still need.
@@ -515,7 +534,12 @@ async function carriedIgnoreRules(
     const [first = ''] = pattern.replace(/^\//, '').split('/');
     return first !== '**' && (folders.has(first) || /[*?[\\]/.test(first));
   });
-  return { ok: true, lines: reachesAMove ? lines : [] };
+  const members = lines.map((line) => line.trimEnd()).findLast((line) => MEMBERS_RULE.test(line));
+  return {
+    ok: true,
+    lines: reachesAMove ? lines : [],
+    ...(members === undefined || members.startsWith('!') ? {} : { hidesMembers: members }),
+  };
 }
 
 /**

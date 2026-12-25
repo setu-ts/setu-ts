@@ -61,6 +61,8 @@ interface EndpointFact {
   readonly variable?: string;
   /** The option's own source, compacted; absent when the call names no connection. */
   readonly text?: string;
+  /** Set when the value comes from code this reader cannot name a variable in. */
+  readonly computed?: true;
 }
 
 /** One capability's registration, as the configuration's text decides it. */
@@ -255,12 +257,15 @@ const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
 function readVariable(value: unknown): string | undefined {
   const node = unwrap(value);
   if (node === undefined) return undefined;
-  if (node.type === 'MemberExpression') {
-    return node.computed === true ? stringValue(node.property) : identifierName(node.property);
-  }
-  if (node.type !== 'CallExpression') return undefined;
-  // `X.split(',')` is a call too, and its argument names nothing.
-  const key = stringValue(nodeList(node.arguments)[0]);
+  // `settings.bus.url` is a member too, and `X.split(',')` a call: neither names a variable.
+  const key =
+    node.type === 'MemberExpression'
+      ? node.computed === true
+        ? stringValue(node.property)
+        : identifierName(node.property)
+      : node.type === 'CallExpression'
+        ? stringValue(nodeList(node.arguments)[0])
+        : undefined;
   return key !== undefined && VARIABLE_NAME.test(key) ? key : undefined;
 }
 
@@ -271,34 +276,40 @@ function endpointOf(value: unknown): EndpointFact {
   if (literal !== undefined) return { literal };
   if (node?.type === 'ArrayExpression') {
     const elements = nodeList(node.elements);
-    return elements.length === 1 ? endpointOf(elements[0]) : {};
+    return elements.length === 1 ? endpointOf(elements[0]) : { computed: true };
   }
   if (node?.type === 'LogicalExpression' && (node.operator === '||' || node.operator === '??')) {
     const fallback = literalText(node.right);
     const variable = readVariable(node.left);
     return {
       ...(fallback === undefined ? {} : { literal: fallback }),
-      ...(variable === undefined ? {} : { variable }),
+      ...(variable === undefined ? { computed: true } : { variable }),
     };
   }
   const variable = readVariable(node);
-  return variable === undefined ? {} : { variable };
+  return variable === undefined ? { computed: true } : { variable };
 }
 
-/** Whether a call names a connection this reader cannot take a value from. */
-function isUnreadable(endpoint: EndpointFact): boolean {
-  return (
-    endpoint.text !== undefined && endpoint.literal === undefined && endpoint.variable === undefined
-  );
+/** One spelling for this machine: the plugins default to one, the CLI's templates to the other. */
+function sameHost(address: string | undefined): string | undefined {
+  return address?.replace(/(^|\/\/|@)127\.0\.0\.1(?=[:/]|$)/, '$1localhost');
 }
 
 /**
- * Whether two registrations may be given one connection. A call that names none
- * takes whatever the module passes, so it never counts as another server.
+ * Whether two registrations are on one server. A call that names no connection
+ * is on the plugin's own default, which is `fallback`.
  */
-function shareConnection(a: EndpointFact, b: EndpointFact): boolean {
-  if (a.text === undefined || b.text === undefined || a.text === b.text) return true;
-  if (isUnreadable(a) || isUnreadable(b)) return false;
+function shareConnection(
+  first: EndpointFact,
+  second: EndpointFact,
+  fallback: string | undefined,
+): boolean {
+  if (first.text === second.text) return true;
+  if (first.computed === true || second.computed === true) return false;
+  const [a, b] = [first, second].map(({ text, variable, literal }) => ({
+    variable,
+    literal: sameHost(text === undefined ? fallback : literal),
+  })) as [EndpointFact, EndpointFact];
   // Two variables can hold two addresses. One beside a bare literal is the same
   // server only when it falls back to that literal.
   if (a.variable !== b.variable)
@@ -379,9 +390,11 @@ function readRegistration(
   const client = unwrap(options.get('client'));
   const nodeRedis =
     client?.type === 'CallExpression' && identifierName(client.callee) === NODE_REDIS_FACTORY;
+  // A client of the application's own carries its connection where the text does not say.
   const connection = nodeRedis
     ? nodeList(client.arguments)[0]
-    : options.get(ENDPOINT_OPTIONS.find((name) => options.has(name)) ?? '');
+    : (options.get(ENDPOINT_OPTIONS.find((name) => options.has(name)) ?? '') ??
+      options.get('client'));
   return {
     kind: 'named',
     backend,
@@ -613,7 +626,7 @@ export function omittedCapabilities(
     queue.backend !== 'memory' &&
     !omitted.has('messaging') &&
     !omitted.has('queue') &&
-    !shareConnection(bus, queue.endpoint)
+    !shareConnection(bus, queue.endpoint, connection?.localDefault)
   )
     omitted.set(
       'queue',
@@ -712,7 +725,7 @@ export function planAdoptedBus(
         `${factory} reads ${escapeName(own.endpoint.variable)}; the transport module reads ${variable}, so set that variable too.`,
       );
     }
-    if (backend !== 'memory' && variable !== undefined && isUnreadable(own.endpoint)) {
+    if (backend !== 'memory' && variable !== undefined && own.endpoint.computed === true) {
       notes.push(
         `${factory} builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
       );

@@ -10,6 +10,7 @@ import {
   composeHostPorts,
   projectComposeName,
 } from '../../src/workspace/compose-name.ts';
+import { withTestSecrets } from '../../src/templates/env-test-file.ts';
 import { renderDockerignore } from '../../src/workspace/compose.ts';
 import { readWorkspaceManifest } from '../../src/workspace/manifest.ts';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
@@ -395,7 +396,7 @@ describe('the broker the project already uses', () => {
     const { out } = await adopt({
       [CONFIG]: config(
         "MessagingPlugin({ broker: 'redis-streams', url: process.env.BUS_URL, consumerGroup: 'a' })",
-        "QueuePlugin({ adapter: 'redis', processors: [], prefix: 'q' })",
+        "QueuePlugin({ adapter: 'redis', url: process.env.BUS_URL, processors: [], prefix: 'q' })",
       ),
     });
     expect(out).toContain('does not pass consumerGroup');
@@ -418,6 +419,35 @@ describe('the broker the project already uses', () => {
     expect(out.includes(QUEUE_LINE)).toBe(line);
     expect(out.includes('// queue: keep its own options; the queue has a connection')).toBe(!line);
     expect(out.includes('run no server for QueuePlugin, which keeps its own redis')).toBe(!line);
+  });
+
+  it.each([
+    ['process.env.BUS_URL', undefined, false],
+    ["'redis://bus:6379'", undefined, false],
+    [undefined, 'process.env.JOBS_URL', false],
+    [undefined, undefined, true],
+    ["process.env.REDIS_URL ?? 'redis://localhost:6379'", undefined, true],
+    ["'redis://localhost:6379'", "'redis://127.0.0.1:6379'", true],
+    ['settings.bus.url', 'settings.jobs.url', false],
+    ["settings.bus ?? 'redis://a:6379'", "settings.jobs ?? 'redis://a:6379'", false],
+    ['settings.bus.url', 'settings.bus.url', true],
+  ])('a bus on %s and a queue on %s are one server: %s', async (bus, queue, same) => {
+    const option = (url: string | undefined): string => (url === undefined ? '' : `, url: ${url}`);
+    const { out } = await adopt({
+      [CONFIG]: config(
+        `MessagingPlugin({ broker: 'redis-streams'${option(bus)} })`,
+        `QueuePlugin({ adapter: 'redis'${option(queue)} })`,
+      ),
+    });
+    expect(out.includes(QUEUE_LINE)).toBe(same);
+    expect(out).not.toMatch(/reads (url|bus|jobs);/);
+  });
+
+  it('leaves a queue on a client of its own', async () => {
+    const { out } = await adopt({
+      [CONFIG]: config(BUS, "QueuePlugin({ adapter: 'redis', client: jobsClient })"),
+    });
+    expect(out).not.toContain(QUEUE_LINE);
   });
 
   it.each([
@@ -519,6 +549,37 @@ describe('the ignore rules of files that move', () => {
       );
     },
   );
+
+  it('keeps the last copy of a repeated rule, which is the one that decides', async () => {
+    expect(await ignore('*.db\n/prisma/*.db\n!/prisma/prod.db\n*.db\n')).toBe(
+      '/prisma/*.db\n!/prisma/prod.db\n*.db\n',
+    );
+  });
+
+  it.each([
+    ['/*\n!/src/\n', '/*'],
+    ['*\n', '*'],
+    ['apps/\n', 'apps/'],
+    ['/*\n!/apps/\n', undefined],
+    ['*\n!*/\n', undefined],
+    ['*.db\n', undefined],
+  ])('names the rule of %j that hides the moved project: %s', async (rules, rule) => {
+    const { out } = await adopt({ '/work/shop/.gitignore': rules });
+    expect(out.includes('makes Git ignore apps/')).toBe(rule !== undefined);
+    if (rule !== undefined) expect(out).toContain(`The rule ${rule} in .gitignore`);
+  });
+
+  it('says that a test file of your own is ignored after the move', async () => {
+    const run = (test: string) =>
+      adopt({
+        '/work/shop/.gitignore': '.env.*\n!/.env.test\n',
+        '/work/shop/.env.test': test,
+      });
+    expect((await run('MINE=1\n')).out).toContain('Git now ignores apps/shop/.env.test');
+    expect(
+      (await run(withTestSecrets(undefined, ['SESSION_SECRET'], () => 'x')!)).out,
+    ).not.toContain('Git now ignores');
+  });
 
   it.each(['*.db', 'prisma/', '**/dev.db', '/tmp/cache', '# /prisma/dev.db'])(
     'writes nothing for %s, which matches as before or names nothing that moves',
