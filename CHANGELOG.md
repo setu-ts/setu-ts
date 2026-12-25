@@ -8,24 +8,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **openapi-plugin** (M152c) — `deriveSecurity.headerParameter` lists an API key's header as an
-  optional parameter, so that Swagger UI shows a field for it.
-- **telemetry-plugin** (M152c) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
+- **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
+  an optional parameter, so that Swagger UI shows a field for it.
+- **telemetry-plugin** (M152c, #655) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
   processor's queue size, batch size and times.
-- **common, runtime, kernel, testing** (M152c) — `ctx.request.bodyStream({ maxBytes })` streams a
-  request body under a bound. `RequestBodyTooLargeError` and `RequestBodyReadError` are exported by
-  `common` too.
-- **common** (M152c) — `@setu-ts/common/body-stream`, for a custom `IRequest`: `boundedBodyStream`
-  with `BodyStreamOptions`, `asBodyReadFailure`, `assertBodyChunk`, `bodyTakenError` and
-  `isInProcessFormData`.
-- **openapi-plugin, sdk, kernel, common** (M152c) — Documents name the version header or media type
-  of each operation whose version is known, and generated clients send it, unless the route declares
-  that header itself. `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it is read.
-- **website** (M152c) — Each problem type under `https://setu-ts.dev/errors` has a page that says
-  what it means and what a client can do.
-- **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
-- **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
-  and its end as one `info`.
+- **common, runtime, kernel, testing** (M152c, #655) — `ctx.request.bodyStream({ maxBytes })`
+  streams a request body under a bound. `RequestBodyTooLargeError` and `RequestBodyReadError` are
+  exported by `common` too.
+- **common** (M152c, #655) — `@setu-ts/common/body-stream`, for a custom `IRequest`:
+  `boundedBodyStream` with `BodyStreamOptions`, `asBodyReadFailure`, `assertBodyChunk`,
+  `bodyTakenError` and `isInProcessFormData`.
+- **openapi-plugin, sdk, kernel, common** (M152c, #655) — Documents name the version header or media
+  type of each operation whose version is known, and generated clients send it, unless the route
+  declares that header itself. `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it
+  is read.
+- **website** (M152c, #655) — Each problem type under `https://setu-ts.dev/errors` has a page that
+  says what it means and what a client can do.
+- **common** (M152c, #655) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports
+  it.
+- **telemetry-plugin, metrics-plugin** (M152c, #655) — An OTLP collector outage is logged as one
+  `warn` and its end as one `info`.
 - **auth, common, audit** (M152a, #654) — `AuthenticationEvent.occurredAt` says when an event
   happened, also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery limits.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
@@ -82,14 +84,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **decorator-plugin** (M152c) — `@CacheEvict` returns the method's result when the eviction fails
-  and logs one `warn`, instead of failing a call whose write is stored.
-- **telemetry-plugin** (M152c) — A 4xx no longer marks the server span as an error or records an
-  exception, and a thrown error records its status.
-- **grpc-plugin** (M152c) — A handler failure that is the caller's, such as `NotFound`, or that the
-  client caused by leaving, is logged at `warn` without a stack instead of `error`.
-- **telemetry-plugin, metrics-plugin** (M152c) — The default `service.name` is `OTEL_SERVICE_NAME`,
-  else `unknown_service`, instead of `hono-app`; metrics use the telemetry plugin's name.
+- **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
+  fails and logs one `warn`, instead of failing a call whose write is stored.
+- **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records
+  an exception, and a thrown error records its status.
+- **grpc-plugin** (M152c, #655) — A handler failure that is the caller's, such as `NotFound`, or
+  that the client caused by leaving, is logged at `warn` without a stack instead of `error`.
+- **telemetry-plugin, metrics-plugin** (M152c, #655) — The default `service.name` is
+  `OTEL_SERVICE_NAME`, else `unknown_service`, instead of `hono-app`; metrics use the telemetry
+  plugin's name.
 - **database-plugin, vector-store-plugin** (M152a, #654) — The `drizzle-orm` peer range is
   `^0.45.2`, was exactly `0.45.2`, and a scaffold installs that range.
 - **database-plugin** (M152a, #654) — `prisma` and `@prisma/client` are optional peers at `^7`, so
@@ -145,57 +148,59 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **telemetry-plugin, metrics-plugin** (M152c) — The optional OpenTelemetry peers accept the
+- **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start
   by name.
-- **metrics-plugin** (M152c) — The built-in HTTP metrics carry exemplars.
-- **websocket-plugin** (M152c) — A failing handler on a route or gateway without `onError` is
+- **metrics-plugin** (M152c, #655) — The built-in HTTP metrics carry exemplars.
+- **websocket-plugin** (M152c, #655) — A failing handler on a route or gateway without `onError` is
   logged.
-- **grpc-plugin** (M152c) — A unary call that cannot connect to an instance is tried once more, on
-  another pick.
-- **grpc-plugin** (M152c) — When an interceptor makes several requests for one unary call, a refused
-  one no longer sends the whole call again if another may have run: the caller gets `Unavailable`.
-  An interceptor's own error is no longer replaced by a resend when its cause is the refusal.
-- **runtime** (M152c) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not a
-  valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
+- **grpc-plugin** (M152c, #655) — A unary call that cannot connect to an instance is tried once
+  more, on another pick.
+- **grpc-plugin** (M152c, #655) — When an interceptor makes several requests for one unary call, a
+  refused one no longer sends the whole call again if another may have run: the caller gets
+  `Unavailable`. An interceptor's own error is no longer replaced by a resend when its cause is the
+  refusal.
+- **runtime** (M152c, #655) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not
+  a valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
   another path or host. Bun ignores the host of an absolute target.
-- **runtime, grpc-plugin** (M152c) — A logger whose method rejects no longer ends the process when a
-  request is refused before routing, a WebSocket handshake fails or a gRPC handler fails.
-- **runtime** (M152c) — While the application drains, Node and Bun close a kept-alive HTTP/1.1
+- **runtime, grpc-plugin** (M152c, #655) — A logger whose method rejects no longer ends the process
+  when a request is refused before routing, a WebSocket handshake fails or a gRPC handler fails.
+- **runtime** (M152c, #655) — While the application drains, Node and Bun close a kept-alive HTTP/1.1
   connection with its next response, and Deno asks the client to, so the client stops collecting
   503s.
-- **runtime, websocket-plugin** (M152c) — On Bun `maxMessageBytes` is the server's own limit, so
-  messages over 16 MiB work when it allows them, and one over the limit is refused before it is
+- **runtime, websocket-plugin** (M152c, #655) — On Bun `maxMessageBytes` is the server's own limit,
+  so messages over 16 MiB work when it allows them, and one over the limit is refused before it is
   buffered.
-- **runtime** (M152c) — On Deno a path character that `URL` encodes, such as `{` or `é`, reads
+- **runtime** (M152c, #655) — On Deno a path character that `URL` encodes, such as `{` or `é`, reads
   encoded in `ctx.request.path`, as on Bun.
-- **openapi-plugin** (M152c) — A document no longer holds a `$ref` to `#` when a schema that refers
-  to itself is reached through a list or a second schema.
-- **openapi-plugin** (M152c) — An anonymous object or array schema is a component only when it is
-  used twice (in one schema, among request bodies, among responses, or across both when documented
-  alike) or refers to itself. A copy of a schema with an id no longer gets a second component among
-  request bodies, or among responses. Some names change.
-- **openapi-plugin** (M152c) — A path parameter declared as a plain `z.any()` or `z.unknown()` is
-  documented as a string.
-- **openapi-plugin** (M152c) — An object schema given as `params`, `query`, `headers` or an upload
-  body keeps its fields in the document when it is a copy with an id of its own.
-- **openapi-plugin** (M152c) — An intersection given as `params`, `query`, `headers` or an upload
-  body lists its fields also when it, or a part, has an id, a description or a refinement. What
-  cannot be merged is left out and reported through `onWarning`.
-- **decorator-plugin** (M152c) — The handler of a `@Subscription` definition is called on the
+- **openapi-plugin** (M152c, #655) — A document no longer holds a `$ref` to `#` when a schema that
+  refers to itself is reached through a list or a second schema.
+- **openapi-plugin** (M152c, #655) — An anonymous object or array schema is a component only when it
+  is used twice (in one schema, among request bodies, among responses, or across both when
+  documented alike) or refers to itself. A copy of a schema with an id no longer gets a second
+  component among request bodies or responses. Some names change.
+- **openapi-plugin** (M152c, #655) — A path parameter declared as a plain `z.any()` or `z.unknown()`
+  is documented as a string.
+- **openapi-plugin** (M152c, #655) — An object schema given as `params`, `query`, `headers` or an
+  upload body keeps its fields in the document when it is a copy with an id of its own.
+- **openapi-plugin** (M152c, #655) — An intersection given as `params`, `query`, `headers` or an
+  upload body lists its fields also when it, or a part, has an id, a description or a refinement.
+  What cannot be merged is left out and reported through `onWarning`.
+- **decorator-plugin** (M152c, #655) — The handler of a `@Subscription` definition is called on the
   definition, so a class instance can read its own fields.
-- **openapi-plugin** (M152c) — A `formFile()` field keeps its title, examples and other annotations.
-- **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
-  responses that declare no schema.
-- **static-plugin** (M152c) — A 404, and the 400 for a path that cannot be decoded, carry the
+- **openapi-plugin** (M152c, #655) — A `formFile()` field keeps its title, examples and other
+  annotations.
+- **kernel** (M152c, #655) — The start warning about response schemas that cannot be enforced leaves
+  out responses that declare no schema.
+- **static-plugin** (M152c, #655) — A 404, and the 400 for a path that cannot be decoded, carry the
   configured error body instead of an empty one.
-- **static-plugin** (M152c) — A file whose real path cannot be resolved is treated as missing
+- **static-plugin** (M152c, #655) — A file whose real path cannot be resolved is treated as missing
   instead of being served without the check that it stays inside `root`.
-- **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
-  ends, given `RuntimePlugin({ waitUntil })`.
-- **sdk** (M152c) — `generateOpenApiClient` refuses an operation whose parameters or body would
-  share an argument name, instead of writing a client that does not compile.
+- **telemetry-plugin** (M152c, #655) — On Workers a request's spans are exported before the
+  invocation ends, given `RuntimePlugin({ waitUntil })`.
+- **sdk** (M152c, #655) — `generateOpenApiClient` refuses an operation whose parameters or body
+  would share an argument name, instead of writing a client that does not compile.
 - **database-plugin** (M152a, #654) — A stored value that does not decrypt names its row:
   `FieldDecryptionError` has `key`, the row's primary key, which the logged message includes.
 - **database-plugin** (M152a, #654) — The logged `DatabaseUnavailableError` says whether the

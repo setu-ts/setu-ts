@@ -1080,7 +1080,7 @@ here.
   version and generated clients that send it, recursive schemas that refer to their own component,
   described copies that share their original's component, handler failures logged at the right
   level, and a page per problem type; 26 V14/V13 rows, V14-87 closing with the preload M152d
-  generates; ships in `0.15.0`) — complete (PR pending).
+  generates; ships in `0.15.0`) — complete (PR #655).
 - **Milestone 152d** (`packages/cli` + `packages/create` + the website's `llms.txt` + docs — CLI:
   `setu add` answers that end in working wiring or a refusal, prompts that survive a closed
   terminal, generated names that cannot collide, a signing secret for a fresh clone, `sync` that
