@@ -62,10 +62,12 @@ refuses ciphertext.
 
 **What a value is bound to.** The entity, the field, the key id and, with `tenantColumn`, the
 tenant. A value copied into another field, entity or tenant fails to decrypt
-(`FieldDecryptionError`, reason `tampered`). It is not bound to its row, because an auto-generated
-id is unknown when the row is created: a value copied between two rows of the same field and tenant
-still decrypts. A write that changes the tenant column of an encrypted row is refused, even with
-every field written again; to move a row, delete it and create it again under the new tenant.
+(`FieldDecryptionError`, reason `tampered`). One such row fails a whole list; the error's message
+and `key` name the row by its primary key, for the log, and the response stays a masked 500. A value
+is not bound to its row, because an auto-generated id is unknown when the row is created: a value
+copied between two rows of the same field and tenant still decrypts. A write that changes the tenant
+column of an encrypted row is refused, even with every field written again; to move a row, delete it
+and create it again under the new tenant.
 
 **Finding rows.** A field with `blindIndex` answers equality: a `where` entry, a filter `eq` or
 `in`, and a write precondition become an equality on its column, an HMAC of the normalized value.

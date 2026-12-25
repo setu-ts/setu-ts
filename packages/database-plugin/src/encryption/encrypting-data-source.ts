@@ -176,9 +176,21 @@ export function encryptingDataSource(
     const tenant = tenantColumn === undefined ? '' : String(row[tenantColumn] ?? '');
     for (const field of fields.keys()) {
       if (!Object.hasOwn(out, field)) continue;
-      // A stored tenant that is not well-formed text could collide with another tenant's binding.
-      if (!isWellFormedText(tenant)) throw new FieldDecryptionError(entity, field, 'malformed');
-      setOwn(out, field, await cipher.decrypt(entity, field, tenant, out[field]));
+      try {
+        // A stored tenant that is not well-formed text could collide with another tenant's binding.
+        if (!isWellFormedText(tenant)) throw new FieldDecryptionError(entity, field, 'malformed');
+        setOwn(out, field, await cipher.decrypt(entity, field, tenant, out[field]));
+      } catch (error) {
+        if (!(error instanceof FieldDecryptionError)) throw error;
+        // The cipher never sees the row; say here which one it was.
+        const key = keyColumns.filter((column) => Object.hasOwn(row, column));
+        throw new FieldDecryptionError(
+          entity,
+          field,
+          error.reason,
+          Object.fromEntries(key.map((column) => [column, row[column]])),
+        );
+      }
     }
     for (const column of blindColumns.keys()) delete out[column];
     for (const column of drop) delete out[column];
@@ -335,20 +347,20 @@ export function encryptingDataSource(
     const where = await rewriteEqualities(query.where, 'where', tenant);
     const filter =
       query.filter === undefined ? undefined : await rewriteFilter(query.filter, tenant);
-    // A projection that decrypts needs the row's tenant; fetch it and drop it again.
-    const needsTenant =
-      tenantColumn !== undefined &&
-      query.select.length > 0 &&
-      !query.select.includes(tenantColumn) &&
-      query.select.some((field) => fields.has(field));
-    const select = needsTenant ? [...query.select, tenantColumn] : query.select;
+    // A projection that decrypts needs the row's tenant, and its key to name a
+    // row that does not decrypt; fetch them and drop them again.
+    const needed = [...(tenantColumn === undefined ? [] : [tenantColumn]), ...keyColumns];
+    const drop = query.select.some((field) => fields.has(field))
+      ? [...new Set(needed)].filter((column) => !query.select.includes(column))
+      : [];
+    const select = drop.length > 0 ? [...query.select, ...drop] : query.select;
     const rewritten: NormalizedQuery = {
       ...query,
       where,
       select,
       ...(filter === undefined ? {} : { filter }),
     };
-    return { query: rewritten, drop: needsTenant ? [tenantColumn] : [] };
+    return { query: rewritten, drop };
   };
 
   /** The tenant of an existing row, read through the same data source. */
