@@ -116,28 +116,32 @@ export function reportExports(
   const send = exporter.export.bind(exporter);
 
   const report = (result: ExportOutcome): void => {
-    const now = runtime.hrtime();
-    if (result.code === 0) {
-      if (outage.succeeded(now)) logger()?.info('Traces are exported again', fields);
-      if (overload.succeeded(now)) logger()?.info('Traces are no longer dropped', fields);
-    } else if (
-      result.error instanceof Error &&
-      result.error.message === CONCURRENCY_LIMIT_MESSAGE
-    ) {
-      if (overload.failed(now)) {
-        logger()?.warn(
-          'Traces are dropped: too many exports run at once. ' +
-            (kind === 'batch'
-              ? "Raise 'batch.maxExportBatchSize', or flush less often."
-              : "Set spanProcessor: 'batch'."),
-          fields,
-        );
+    try {
+      const now = runtime.hrtime();
+      if (result.code === 0) {
+        if (outage.succeeded(now)) logger()?.info('Traces are exported again', fields);
+        if (overload.succeeded(now)) logger()?.info('Traces are no longer dropped', fields);
+      } else if (
+        result.error instanceof Error &&
+        result.error.message === CONCURRENCY_LIMIT_MESSAGE
+      ) {
+        if (overload.failed(now)) {
+          logger()?.warn(
+            'Traces are dropped: too many exports run at once. ' +
+              (kind === 'batch'
+                ? "Raise 'batch.maxExportBatchSize', or flush less often."
+                : "Set spanProcessor: 'batch'."),
+            fields,
+          );
+        }
+      } else if (outage.failed(now)) {
+        logger()?.warn('Traces could not be exported and are lost until the collector answers', {
+          ...fields,
+          ...faultFields(result.error),
+        });
       }
-    } else if (outage.failed(now)) {
-      logger()?.warn('Traces could not be exported and are lost until the collector answers', {
-        ...fields,
-        ...faultFields(result.error),
-      });
+    } catch {
+      // A logger that throws must not reach the SDK or replace its error.
     }
   };
 

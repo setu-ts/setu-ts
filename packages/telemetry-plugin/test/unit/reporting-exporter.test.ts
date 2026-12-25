@@ -44,6 +44,29 @@ function setup(kind: SpanProcessorKind = 'simple', waitUntil?: (p: Promise<unkno
 }
 
 describe('reportExports', () => {
+  it('keeps a throwing logger away from the SDK, and the error of the export', () => {
+    const down = new Error('the export itself');
+    for (const answer of ['calls back', 'throws'] as const) {
+      const exporter = {
+        export(_spans: unknown[], done: (r: ExportOutcome) => void) {
+          if (answer === 'throws') throw down;
+          done({ code: 1, error: down });
+        },
+      };
+      reportExports(exporter, ENDPOINT, 'simple', {
+        runtime: { hrtime: () => 0 },
+        logger: () => {
+          throw new Error('logger down');
+        },
+      });
+      const told: ExportOutcome[] = [];
+      const run = () => exporter.export([], (r) => told.push(r));
+      if (answer === 'throws') expect(run).toThrow(down);
+      else expect(run).not.toThrow();
+      expect(told).toHaveLength(answer === 'throws' ? 0 : 1);
+    }
+  });
+
   it('writes one warn for an outage and one info when it is over', () => {
     const { run, lines } = setup();
     const failure = { code: 1, error: DOWN };

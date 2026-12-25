@@ -63,19 +63,26 @@ export function reportPushes(
   const send = exporter.export.bind(exporter);
 
   const report = (result: ExportOutcome): void => {
-    const now = runtime.hrtime();
-    if (result.code !== 0) {
-      const starts = failedAt === undefined;
-      failedAt = now;
-      if (starts) {
-        logger()?.warn('Metrics could not be exported; the next export sends the current totals', {
-          ...fields,
-          ...faultFields(result.error),
-        });
+    try {
+      const now = runtime.hrtime();
+      if (result.code !== 0) {
+        const starts = failedAt === undefined;
+        failedAt = now;
+        if (starts) {
+          logger()?.warn(
+            'Metrics could not be exported; the next export sends the current totals',
+            {
+              ...fields,
+              ...faultFields(result.error),
+            },
+          );
+        }
+      } else if (failedAt !== undefined && now - failedAt >= RECOVERY_MS) {
+        failedAt = undefined;
+        logger()?.info('Metrics are exported again', fields);
       }
-    } else if (failedAt !== undefined && now - failedAt >= RECOVERY_MS) {
-      failedAt = undefined;
-      logger()?.info('Metrics are exported again', fields);
+    } catch {
+      // A logger that throws must not reach the SDK or replace its error.
     }
   };
 
