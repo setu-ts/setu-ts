@@ -116,8 +116,10 @@ setu adopt --name orders --port 8101
 ```
 
 This turns a generated single-service project into a workspace whose first member is that project.
-It moves only the files the CLI generated, so `.git`, CI configuration and the lockfile stay at the
-root, and rewrites `main.ts` to bind the port the workspace allocated.
+It moves the service's own files into `apps/orders/` and rewrites `main.ts` to bind the port the
+workspace allocated. `.git`, CI configuration and the lockfile stay at the root. The run ends by
+listing what else it left there, and the lines to add to `setu.config.ts` so the member takes its
+broker and discovery from the workspace.
 
 ## Workspace images (`setu workspace build` and `setu workspace deploy`)
 
@@ -162,7 +164,8 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 | `--dry-run`                         | Check everything and print the plan, change nothing                |
 
 - Put each member's secret values in `k8s/secrets/<member>/.env` (never committed). Deploy refuses,
-  naming every variable from the member's `.env.example` that has no value.
+  naming every variable from the member's `.env.example` that has no value or still holds a
+  `test-only-` value.
 - A `kind-<cluster>` context loads images into that cluster; any other context needs `--registry`.
 - After editing `setu.workspace.json`, run `setu sync` at the root: deploy refuses a
   `k8s/members.yaml` that does not match the manifest.
@@ -203,6 +206,8 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 | `healthcheck.interval` / `healthcheck.timeout` / `healthcheck.startPeriod` | An integer immediately followed by `ms`, `s`, `m` or `h`, at most 2^63-1 nanoseconds (`2562047h`). Compose renders a healthcheck only for a member with `healthProbes: true`; on any other member `healthcheck` is ignored, with a warning.                                        | `5s` / `3s` / `30s` |
 | `healthcheck.retries`                                                      | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`                |
 
+- `dockerignore` is a list of extra rules for the root `.dockerignore`, relative to the member's
+  folder. `setu adopt` fills it from the project's own file.
 - An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
   path and its requirement.
 - An unknown key, at any level, is ignored and kept in `setu.workspace.json` until you fix or remove
@@ -278,6 +283,20 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 
 ### Adopting
 
+- What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
+  `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
+  `components.json` and the encrypted credentials file.
+- The workspace's broker is the one `MessagingPlugin` names in `setu.config.ts` (`QueuePlugin` when
+  there is no messaging). When it cannot be read, or a workspace has no such broker, `memory` is
+  recorded and the run says so.
+- The project's own Compose file moves with it, and the workspace's own takes the name
+  `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
+- The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
+  rendered into the root's file, because a member's image is built from the root.
+- A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
+  first move.
+- A member whose config takes nothing from its transport module is reported by `setu check` as
+  `setu.W009` until you add the printed lines.
 - `adopt` records whether the project's dependencies declare health and metrics support, and moves
   the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` is
   left in place and the step to move it by hand is printed.

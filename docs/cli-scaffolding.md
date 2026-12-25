@@ -32,6 +32,8 @@ setu new my-app --template rest --dotenv config/local.env
   and the CLI reads plugin commands from it, so the plugin list has one home.
 - Config-backed templates on Node, Deno and Bun write a gitignored `.env` and a tracked
   `.env.example`. `--dotenv` picks another relative path. Workers writes no dotenv file.
+- A template with a signing secret also writes `.env.test`. Commit it: it holds a separate
+  `test-only-` value that only the test scripts load, so a fresh clone's tests run.
 - Socket targets get `test/app.test.ts`, which starts the real app, checks `/health` (`/` on the
   minimal host) and stops it.
 - Every target gets a `README.md` and a `.gitignore`, and takes the framework from npm.

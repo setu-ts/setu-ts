@@ -218,6 +218,8 @@ I/O itself, so `--dry-run` is exact.
   `/health`, `/metrics` and `/`. Attach it per route (`@UseGuards`, a route's `middleware` list).
   Generated guards use `requirePermission` from auth-plugin, which needs `AuthPlugin`'s `rbac`
   option: without it, every authenticated request to a guarded route answers `501`.
+- `setu g plugin <name>` refuses a name whose plugin name or capability an installed package, the
+  starter or the application already uses, because the kernel refuses to start with two.
 - `setu g migration <name>` refuses a name an existing migration already uses (the part after the
   timestamp), writing nothing.
 - A functional `service` is a plain exported function. `src/services/index.ts` re-exports it and
@@ -231,6 +233,12 @@ I/O itself, so `--dry-run` is exact.
   barrel.
 - On Workers, where queue-plugin cannot run, `g job` prints that restriction instead of an
   `add queue` command that would refuse.
+- `g subscription` writes a typed handler with its topic and a queue named after the service
+  (`shop.order-placed`), so its replicas share the messages and another service gets its own copy.
+  `g responder` does the same for request and reply. On NATS the topic must be inside the stream's
+  subjects, which is why it starts with `app.`.
+- A functional project that has no `messageHandlers()` in its plugin list yet is told the two lines
+  to add. A `src/messaging/index.ts` you wrote yourself is not replaced.
 - `g job --fields` and `g event-handler --fields` list those fields in the payload interface instead
   of the default `id`, with the same grammar as `g module --fields`.
 - In a full-stack project, run `setu add events`, `setu add cqrs` or `setu add queue` before the
@@ -391,6 +399,9 @@ module.
   unverifiable. Otherwise it is left unchanged, and one `Held src/modules/index.ts: …` line names
   each blocking path and says the new module is not active yet. The new module's own files are still
   written, and the refused paths print as `setu.E013` findings.
+- `src/controllers/index.ts` is held the same way while it still registers a `.routes.ts` file
+  (`setu.E021`: rename the file to `.controller.ts`), and so is a class module's `index.ts` in the
+  form written before 0.11 (`setu.E022`: delete it and run `setu sync`).
 - A module whose index lacks its registrar export stays listed when the barrel already imports that
   registrar, and is never newly added without it.
 - `setu generate --module` and `setu add view --module` refuse a module whose recognition is

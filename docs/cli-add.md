@@ -32,37 +32,43 @@ setu add messaging --broker redis
 
 ## Choose a backend
 
-| Package            | Flag          | Values                                                                     | Default      |
-| ------------------ | ------------- | -------------------------------------------------------------------------- | ------------ |
-| mail               | `--provider`  | `log`, `smtp`, `ses`, `sendgrid`                                           | `log`        |
-| database           | `--type`      | `memory`, `drizzle`, `prisma`, `mongodb`, `dynamodb`, `cosmos`, `bigtable` | `memory`     |
-| database (Drizzle) | `--dialect`   | `postgresql`, `sqlite`                                                     | `postgresql` |
-| vector-store       | `--adapter`   | `memory`, `pgvector`, `qdrant`                                             | `memory`     |
-| messaging          | `--broker`    | see [Scaffolding](./cli-scaffolding.md)                                    | `memory`     |
-| queue              | `--queue`     | see [Scaffolding](./cli-scaffolding.md)                                    | `memory`     |
-| cache, idempotency | `--store`     | `memory`, `redis`                                                          | `memory`     |
-| scheduler          | `--lock`      | `memory`, `redis`                                                          | `memory`     |
-| realtime-backplane | `--backplane` | `memory`, `redis`, `messaging`                                             | `memory`     |
+| Package            | Flag          | Values                                                                     | Default                             |
+| ------------------ | ------------- | -------------------------------------------------------------------------- | ----------------------------------- |
+| mail               | `--provider`  | `log`, `smtp`, `ses`, `sendgrid`                                           | `log`                               |
+| database           | `--type`      | `memory`, `drizzle`, `prisma`, `mongodb`, `dynamodb`, `cosmos`, `bigtable` | `memory`, or the schema tool in use |
+| database (Drizzle) | `--dialect`   | `postgresql`, `sqlite`                                                     | `postgresql`                        |
+| vector-store       | `--adapter`   | `memory`, `pgvector`, `qdrant`                                             | `memory`                            |
+| messaging          | `--broker`    | see [Scaffolding](./cli-scaffolding.md)                                    | `memory`                            |
+| queue              | `--queue`     | see [Scaffolding](./cli-scaffolding.md)                                    | `memory`                            |
+| cache, idempotency | `--store`     | `memory`, `redis`                                                          | `memory`                            |
+| scheduler          | `--lock`      | `memory`, `redis`                                                          | `memory`                            |
+| realtime-backplane | `--backplane` | `memory`, `redis`, `messaging`                                             | `memory`                            |
 
 At a terminal, `setu add` asks for any of these you leave out, and it only offers answers that would
 succeed. `--yes`, or a run outside a terminal, takes the defaults.
 
 ## What you get
 
-| Command                                   | Writes                                                                                                        |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `add database --type memory`              | `DatabasePlugin({ type: 'memory' })`                                                                          |
-| `add database --type drizzle` or `prisma` | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)          |
-| `add mail --provider smtp`                | `MailPlugin` reading `SMTP_HOST` and `SMTP_PORT`, plus a local Mailpit (inbox at `http://localhost:8025`)     |
-| `add mail --provider ses`                 | `MailPlugin` with `{}`; the AWS SDK reads region and credentials itself                                       |
-| `add mail --provider sendgrid`            | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                               |
-| `add auth`                                | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed |
-| `add websocket`                           | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                      |
-| `add telemetry`                           | `TelemetryPlugin()`                                                                                           |
-| `add vector-store --adapter qdrant`       | `src/vector-store.ts`, `QDRANT_URL` in the dotenv pair, and a Qdrant Compose service                          |
-| `add vector-store --adapter pgvector`     | `src/vector-store.ts`, `PGVECTOR_URL` in the dotenv pair, and a pgvector Compose service on port 5433         |
-| `add messaging --broker custom`           | the package only; the custom-arm registration is printed with its docs link                                   |
-| `add mcp`                                 | nothing in `setu.config.ts`; prints `McpPlugin({})` and what it needs before the app boots                    |
+| Command                                   | Writes                                                                                                                 |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `add http-security`                       | `HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })`                                                      |
+| `add config`                              | `ConfigPlugin({ envFilePath: '.env', envFileOptional: true })`                                                         |
+| `add exceptions`                          | the `errorHandler({ format: 'rfc9457' })` middleware, before the generated routes                                      |
+| `add session`                             | `SessionPlugin()` when the dotenv file holds a usable `SESSION_SECRET`, else printed                                   |
+| `add di`, `add feature-flags`             | `DiPlugin()`, `FeatureFlagsPlugin({ provider: 'memory' })`                                                             |
+| `add database --type memory`              | `DatabasePlugin({ type: 'memory' })`                                                                                   |
+| `add database --type drizzle` or `prisma` | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)                   |
+| `add mail --provider smtp`                | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`) |
+| `add mail --provider ses`                 | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself          |
+| `add mail --provider sendgrid`            | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                        |
+| `add auth`                                | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed          |
+| `add websocket`                           | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                               |
+| `add telemetry`                           | `TelemetryPlugin()`                                                                                                    |
+| `add vector-store --dimensions <n>`       | `VectorStorePlugin` with a `MemoryVectorStore` and one `documents` collection of that vector length                    |
+| `add vector-store --adapter qdrant`       | `src/vector-store.ts`, `QDRANT_URL` in the dotenv pair, and a Qdrant Compose service                                   |
+| `add vector-store --adapter pgvector`     | `src/vector-store.ts`, `PGVECTOR_URL` in the dotenv pair, and a pgvector Compose service on port 5433                  |
+| `add messaging --broker custom`           | the package only; the custom-arm registration is printed with its docs link                                            |
+| `add mcp`                                 | nothing in `setu.config.ts`; prints `McpPlugin({})` and what it needs before the app boots                             |
 
 Every Compose service it adds also gets a line in the README's "Local transport services" section.
 
@@ -75,6 +81,9 @@ setu add session --remember 2592000
 
 - `setu add auth` and `setu add session` write a random 64-hex `JWT_SECRET` or `SESSION_SECRET` into
   the env file and add that file to `.gitignore`.
+- Both also write `.env.test`, which holds a random `test-only-` value for the same variable. Commit
+  it: the test scripts load it, so a fresh clone's tests run without your secrets. Nothing else
+  loads it, and `setu workspace deploy` refuses a `test-only-` value.
 - `--signed-values` also writes a `SIGNING_SECRET` and adds `signedValues: {}` to the `AuthPlugin`
   call.
 - `--remember <seconds>` writes `SessionPlugin({ rememberMaxAge: <seconds> })` for "remember me"
@@ -140,8 +149,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 
 - At a terminal, each backend flag you leave out is asked, default first. A flag two listed packages
   share is asked once, and `--dialect` is asked only after Drizzle is chosen.
-- A question offers only the answers that some successful run would accept. When no answer would
-  succeed, nothing is asked and the refusal is printed.
+- A question offers only the answers that some successful run would accept. When one is left it is
+  applied and named instead of asked. When no answer would succeed, nothing is asked and the refusal
+  is printed.
 - A workspace member and a Workers project are not asked for a transport backend, because the
   command refuses one there.
 - A flag that works with only one value applies it: `--dialect sqlite` applies `--type drizzle`, and
@@ -161,6 +171,11 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   no `${` (and, off Node, no `$`). Otherwise the call is printed with the reason.
 - `smtp`'s Mailpit runs in `docker/compose.yaml` with `SMTP_PORT=1025`, and `smtp` also gets the
   `createTestApp` override that keeps generated tests offline.
+- Every mail registration carries a sender,
+  `defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' }`. Set `MAIL_FROM` before
+  production.
+- `add mail --provider ses` names the credentials SES needs. Until it has them every send fails, and
+  the mail health indicator reports it.
 - `sendgrid` stays printed on every runtime, because an empty `SENDGRID_API_KEY` stops the app at
   registration. On Workers no dotenv entry is written: supply it as a Workers var or secret.
 - `add websocket` says the idle timeout closes a client that does not answer the server's `ping`.
@@ -182,6 +197,11 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 
 ### Zero-configuration providers
 
+- `add config` on Deno also grants `--allow-read` to the generated start tasks, because
+  `ConfigPlugin` treats a file it may not read as missing. An edited task is named instead.
+- `add telemetry` on Node lists each database driver the project declares (`pg`, `mysql2`,
+  `mongodb`) in `instrumentation.mjs`, so its queries record spans. An edited `instrumentation.mjs`
+  is left as it is, and the lines to add are printed.
 - For generated projects in either style, `setu add` registers the 22 safe zero-configuration
   providers' defaults for validation, worker-pool, secrets, storage, audit, mail, resilience, view,
   idempotency, cqrs, events, messaging, queue, scheduler, websocket, cache, health, metrics,
@@ -192,14 +212,23 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   keep the bare call; their handlers arrive through the ingress barrel.
 - Other shapes get registration guidance. Starter compositions get their named option arm and a link
   to the starter README; configure that arm rather than registering the plugin twice.
-- `setu add vector-store` prints a registration with one `documents` collection and never inserts
-  the call, because the collections are the application's. See
+- `setu add vector-store` prints a registration with one `documents` collection, because the vector
+  length is your embedding model's. `--dimensions <n>` names it and has the memory store registered;
+  it applies to no other adapter and not on Workers. See
   [Retrieval (vector search)](./retrieval.md).
 
 ### Secrets, `--signed-values` and `--remember`
 
 - With `jwt: {}`, `JWT_SECRET` is resolved from a secrets provider, then configuration, then the
   environment, and a value shorter than 32 bytes is refused.
+- On Deno, `AuthPlugin` and `SessionPlugin` are written only when the `start` task can read the
+  dotenv file. Otherwise the call is printed with what to add.
+- Tests load the dotenv file first and `.env.test` after it, and a variable set in the shell wins
+  over both. `add` puts the file into generated `test` and `test:e2e` scripts and allows it in
+  `.gitignore` with `!/.env.test`; an edited script is named with the flag to add, and a `.env.test`
+  you wrote yourself is not changed.
+- The generated line ends in `# gitleaks:allow`. Another secret scanner needs its own rule for the
+  file.
 - A secret's env file already in `.gitignore` gets a `git rm --cached` hint. A custom env path is
   appended to an existing `.dockerignore`.
 - For a project at or under `apps/<name>`, a `setu.workspace.json` above it that cannot be read or
@@ -258,6 +287,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   that only generates need not set it.
 - A SQLite database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/`
   output to `.prettierignore`.
+- Without `--type`, a project that already has Drizzle or Prisma keeps it.
+- The generated `drizzle.config.ts` stops a connecting command that runs without `DATABASE_URL` and
+  names the variable.
 - An existing `drizzle.config.ts` is kept, and its dialect, not the flag, decides the driver and the
   Compose service. When the dialect cannot be read, `add` exits 1 unless `--dialect` names it. A
   kept dialect it does not scaffold, such as `mysql`, exits 1.
@@ -280,6 +312,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 | `setu.config.ts` is over 64 KiB                                      | 1    | Move code out of it into a module it imports                                    |
 | `--backplane messaging` with no broker installed or in the same call | 1    | Add `messaging` first, or in the same call                                      |
 | `add decorator` on a functional project                              | 1    | Start a class-based `rest` or `microservice` project with `--style class-based` |
+| `setu.config.ts` exists and cannot be read                           | 1    | Fix the file's permissions or type, then run it again                           |
+| `add database` without `--type` in a project with both schema tools  | 1    | Name one with `--type`                                                          |
 | A second schema tool                                                 | 1    | Keep the one you have; re-adding the same tool exits 0                          |
 | `--type prisma --dialect` other than `postgresql`                    | 2    | Register by hand per the database-plugin README's Prisma 7 setup                |
 | `--type drizzle --dialect mysql`                                     | 2    | Not scaffolded yet                                                              |

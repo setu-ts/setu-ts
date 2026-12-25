@@ -47,6 +47,73 @@ A schema one route uses is now a component under its id, or under the next free 
 a schema registered with `addSchema` also contains it. Regenerate the client and rename the types
 your code imports.
 
+### Commit `.env.test` so a fresh clone's tests run
+
+**Who:** projects with a `JWT_SECRET` or `SESSION_SECRET` made by an earlier CLI (`@setu-ts/cli`).
+
+Run `setu add auth` or `setu add session` again. It writes `.env.test` with test-only secrets,
+allows it in `.gitignore` and adds it to the generated test scripts; commit those files. A script
+you edited is named with the flag to add. A `.env.test` of your own is left alone.
+
+### Rename controllers that still end in `.routes.ts`
+
+**Who:** projects whose `src/controllers/index.ts` registers a `.routes.ts` file, and class-based
+modules scaffolded before 0.11 (`@setu-ts/cli`).
+
+`setu sync` no longer drops them; it stops with `setu.E021` or `setu.E022`. Rename each file to
+`.controller.ts`, or delete the module's old `index.ts`, then run `setu sync`.
+
+### Write plain flags without a value
+
+**Who:** scripts that pass `--dry-run=true` or another value to a flag that takes none
+(`@setu-ts/cli`).
+
+It is refused with exit `2`. Write `--dry-run`.
+
+### Call the transport module from every workspace member
+
+**Who:** workspace members made before 0.12, or by `setu adopt` (`@setu-ts/cli`).
+
+`setu check` reports a member that uses nothing from `src/transport/index.ts` as `setu.W009`, and
+`setu check --strict` fails. Add the lines it prints.
+
+### Check a project adopted with 0.14
+
+**Who:** workspaces made with `setu adopt` from a project that had its own `docker/` files or a
+broker (`@setu-ts/cli`).
+
+`adopt` replaced the files in `docker/` and recorded the `memory` broker. Take your own files back
+from git history into `apps/<member>/docker/`. Run `setu workspace broker <name>` after the member's
+config calls its transport module.
+
+### Move a Workers project's Wrangler and date together
+
+**Who:** Workers projects that raise Wrangler to `~4.172.1` (`@setu-ts/cli`).
+
+Set `compatibility_date = "2026-12-07"` and remove `enable_request_signal`, which that date turns on
+and Wrangler warns about when both are there. A project that keeps its Wrangler needs no change.
+
+### Name the backplane topic on NATS
+
+**Who:** projects where `setu add realtime-backplane --backplane messaging` wrote the call, on a
+NATS broker (`@setu-ts/cli`).
+
+Add `topic: 'app.realtime'` to `RealtimeBackplanePlugin`. NATS has no stream for the default topic.
+
+### Serve `public/` from the full-stack development server
+
+**Who:** full-stack projects with files in `public/`, such as a favicon (`@setu-ts/cli`).
+
+In `dev.ts`, add `assetsDir: './public/assets'` beside `loadRequestHandler`. In `setu.config.ts`,
+add `'assetsDir'` to the `Pick<ReactRouterPluginOptions, …>` that `createApp` takes.
+
+### Refresh `instrumentation.mjs`
+
+**Who:** Node projects with telemetry and a `pg`, `mysql2` or `mongodb` driver (`@setu-ts/cli`).
+
+Run `setu add telemetry` again, so queries record spans and worker threads start no extra loader. A
+file you edited is left alone and the lines to add are printed.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

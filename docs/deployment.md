@@ -235,21 +235,22 @@ happens at deploy time, so regenerating workspace files does not lose the option
 full-stack member's `SESSION_SECRET` and `TRUSTED_PROXIES`, for instance — less those the generated
 manifest already sets. Their values go in `k8s/secrets/<member>/.env`, which the root's `.env`
 ignore rule and the generated `.dockerignore` keep out of git and out of every image. Deploy refuses
-before building, naming every missing variable, and refuses a values file git tracks. It applies
-each Secret with `kubectl apply --server-side --force-conflicts` from stdin (it owns `<member>-env`,
-including one first made by hand), values base64-encoded under `data:`: measured on kind, a
-client-side apply stores every value in plaintext in the `last-applied-configuration` annotation,
-and `stringData` under a server-side apply keeps keys the file has dropped. Each generated
-Deployment reads `<member>-env` through `envFrom`, after its explicit `env:` entries, which keep
-precedence. When the broker has connection defaults (`REDIS_URL`, for one), `envFrom` lists the
-generated `<member>-transport` ConfigMap before the Secret, so a value in the Secret overrides the
-default; a `setu-ts.dev/transport-config` annotation rolls members when the defaults change.
-`generate app` and `setu add auth|session` append a random value for each newly generated secret
-name to `k8s/secrets/<member>/.env`, keeping existing entries and refusing symbolic links; a file it
-creates is owner-only (`0600`). envFrom is read when a container starts, so deploy writes each
-Secret's `resourceVersion` into its member's pod-template annotation (`setu-ts.dev/secret-version`):
-a changed Secret changes the template and Kubernetes rolls the member out — a rotation on a clean
-tree keeps the tag and the manifest and would otherwise leave the old value live, and the annotation
+before building, naming every missing variable and every one that still holds a `test-only-` value
+from `.env.test`, and refuses a values file git tracks. It applies each Secret with
+`kubectl apply --server-side --force-conflicts` from stdin (it owns `<member>-env`, including one
+first made by hand), values base64-encoded under `data:`: measured on kind, a client-side apply
+stores every value in plaintext in the `last-applied-configuration` annotation, and `stringData`
+under a server-side apply keeps keys the file has dropped. Each generated Deployment reads
+`<member>-env` through `envFrom`, after its explicit `env:` entries, which keep precedence. When the
+broker has connection defaults (`REDIS_URL`, for one), `envFrom` lists the generated
+`<member>-transport` ConfigMap before the Secret, so a value in the Secret overrides the default; a
+`setu-ts.dev/transport-config` annotation rolls members when the defaults change. `generate app` and
+`setu add auth|session` append a random value for each newly generated secret name to
+`k8s/secrets/<member>/.env`, keeping existing entries and refusing symbolic links; a file it creates
+is owner-only (`0600`). envFrom is read when a container starts, so deploy writes each Secret's
+`resourceVersion` into its member's pod-template annotation (`setu-ts.dev/secret-version`): a
+changed Secret changes the template and Kubernetes rolls the member out — a rotation on a clean tree
+keeps the tag and the manifest and would otherwise leave the old value live, and the annotation
 keeps a re-run after a partial failure from losing the rollout. After the apply, deploy reads each
 member's pod template back from the cluster and sets the annotation with `kubectl patch` wherever it
 is not current — a `members.yaml` from before the annotation or an earlier deploy that failed
@@ -801,14 +802,14 @@ which is what you want during a version bump, when the pinned version is not on 
 
 #### Dotenv files never reach an image
 
-The generated workspace `.dockerignore` excludes `**/.env` and `**/.env.*` and keeps
-`!**/.env.example`; the root `.gitignore` ignores `.env`/`.env.*` and keeps the example. The rules
-cover the default `.env` and any name beginning `.env.`. A custom `--dotenv name` that does not
-match those patterns is recorded on the member's `envFilePaths` by `setu generate app`, `setu adopt`
-and `setu add auth|session`, and the managed `.dockerignore` lists it by its path from the workspace
-root (for example `apps/billing/local.env`): that file sits at the workspace root, and a pattern
-without a slash matches only there. Because the file is regenerated from the record, the entry
-survives every later `generate app`.
+The generated workspace `.dockerignore` excludes `**/.env` and `**/.env.*`, so the committed
+`.env.test` too, and keeps `!**/.env.example`; the root `.gitignore` ignores `.env`/`.env.*` and
+keeps the example. The rules cover the default `.env` and any name beginning `.env.`. A custom
+`--dotenv name` that does not match those patterns is recorded on the member's `envFilePaths` by
+`setu generate app`, `setu adopt` and `setu add auth|session`, and the managed `.dockerignore` lists
+it by its path from the workspace root (for example `apps/billing/local.env`): that file sits at the
+workspace root, and a pattern without a slash matches only there. Because the file is regenerated
+from the record, the entry survives every later `generate app`.
 
 `setu adopt` moves a configured single-segment dotenv pair into the member, where the member's
 `envFilePath` reads it, and writes `apps/<member>/.gitignore` with `/<name>` for the moved dotenv
