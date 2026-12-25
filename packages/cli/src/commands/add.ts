@@ -3057,6 +3057,20 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
 };
 
 /**
+ * The dotenv file a project's variables go in: the last one its configuration
+ * lists, because ConfigPlugin lets an earlier file override a later one.
+ *
+ * @param configText - The configuration, or undefined for a project without one
+ * @returns The file, `.env` without a configuration, or undefined when the
+ *   configuration loads none or names it in a form the CLI cannot read
+ */
+function dotenvFile(configText: string | undefined): string | undefined {
+  if (configText === undefined) return '.env';
+  const declaration = envFileDeclaration(configText);
+  return declaration.kind === 'paths' ? declaration.paths.at(-1) : undefined;
+}
+
+/**
  * Plans the README section `setu new --broker` writes about the local Compose
  * services, before `## Run`: without it a fresh clone's `start:dev` meets a
  * backend nothing told the developer to start. Extends a README edit already
@@ -3077,7 +3091,15 @@ async function planLocalServicesReadme(
   const pending = edits.find((edit) => edit.path === readmePath);
   const base = pending?.contents ?? readme;
   if (base === undefined || base.includes(`\n${LOCAL_TRANSPORT_HEADING}\n`)) return true;
-  const section = renderLocalTransportSection('', lead);
+  const configText = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
+  if (configText === null) return false;
+  const envFile = dotenvFile(configText);
+  const example = envFile === undefined ? undefined : joinPath(dir, `${envFile}.example`);
+  const tracked =
+    example !== undefined &&
+    (edits.some((edit) => edit.path === example) ||
+      (await findExisting(deps.fs, [{ path: example, contents: '' }])).length > 0);
+  const section = renderLocalTransportSection('', tracked ? envFile : undefined, lead);
   const at = base.indexOf('\n## Run\n');
   if (at < 0) {
     deps.log(`  README.md has no "## Run" section; add this one before it:${section}`);
@@ -5682,20 +5704,29 @@ async function addOne(
       }
     }
     deps.log(`Connection: ${variable} (local default ${localDefault}).`);
+    for (const entry of selected.connection.emulator ?? [])
+      deps.log(
+        `  ${entry.variable} names the local emulator (${entry.localDefault}); leave it unset for the real service.`,
+      );
+    const names = variables.map((row) => row.name).join(' and ');
     if (selected.connection.note !== undefined) deps.log(selected.connection.note);
     if (updated.length > 0) {
       const verb = args.flags['dry-run'] === true ? 'Would add' : 'Added';
       deps.log(`  ${verb} ${[...addedVariables].join(', ')} to ${updated.join(' and ')}.`);
     }
     if (lacking.length > 0) {
-      deps.log(`  No ${lacking.join(' or ')} here; set ${variable} where the app reads it.`);
+      deps.log(
+        `  No ${lacking.join(' or ')} here; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
+      );
     }
     if (declaration.kind !== 'paths') {
       const reason =
         declaration.kind === 'absent'
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
           : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
-      deps.log(`  ${reason}; set ${variable} where the app reads it.`);
+      deps.log(
+        `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
+      );
     }
     const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
     const existingCompose = await readProjectText(deps, composePath, BROKER_COMPOSE_FILE);

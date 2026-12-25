@@ -418,7 +418,7 @@ describe('node-redis CLI', () => {
     // M140d: the local transport section also says a container needs each
     // connection variable passed in. The `setu new --broker` captures already
     // carry the section; the paragraph follows its Compose command.
-    const section = renderLocalTransportSection('');
+    const section = renderLocalTransportSection('', '.env');
     const block = '```bash\ndocker compose -f docker/compose.yaml up -d\n```\n';
     const paragraph = section.slice(section.indexOf(block) + block.length);
     for (const path of Object.keys(expected)) {
@@ -448,7 +448,7 @@ describe('node-redis CLI', () => {
         const at = expected[readme]!.indexOf('\n## Run\n');
         expect(at, readme).toBeGreaterThan(0);
         expected[readme] =
-          `${expected[readme]!.slice(0, at + 1)}${renderLocalTransportSection('').slice(1)}\n` +
+          `${expected[readme]!.slice(0, at + 1)}${renderLocalTransportSection('', '.env').slice(1)}\n` +
           expected[readme]!.slice(at + 1);
       }
     }

@@ -2182,12 +2182,22 @@ export const LOCAL_TRANSPORT_HEADING = '## Local transport services';
  *
  * @param transportNotes - Each selected transport's operational note, already
  *   wrapped and joined, or the empty string
+ * @param envFile - The dotenv file whose tracked `<file>.example` the project has;
+ *   omitted when it has none, so the section names no file that is not there
  * @param lead - The opening sentence for services that are not all transports
  *   (Mailpit, Qdrant, pgvector, PostgreSQL from `setu add`); the transport sentence otherwise
  * @returns The section, starting with a newline and ending with one
  * @since 0.13.0
  */
-export function renderLocalTransportSection(transportNotes: string, lead?: string): string {
+export function renderLocalTransportSection(
+  transportNotes: string,
+  envFile: string | undefined,
+  lead?: string,
+): string {
+  const variables =
+    envFile === undefined
+      ? 'Each connection variable has a local default for these services.'
+      : `Each connection variable in \`${envFile}.example\` has a local default for these services. A container does not read \`${envFile}\`.`;
   const opening =
     lead === undefined
       ? 'Start these FIRST: the transport plugins you selected ' +
@@ -2196,7 +2206,7 @@ export function renderLocalTransportSection(transportNotes: string, lead?: strin
       : wrapProse(lead);
   return (
     `\n${LOCAL_TRANSPORT_HEADING}\n\n${opening}\n\n\`\`\`bash\ndocker compose -f ${BROKER_COMPOSE_FILE} up -d\n\`\`\`\n\n` +
-    `${wrapProse('Each connection variable in `.env.example` has a local default for these services. A container does not read `.env`: pass each variable to it, for example with `docker run -e NAME=value`.')}\n` +
+    `${wrapProse(`${variables} Pass each variable to a container, for example with \`docker run -e NAME=value\`.`)}\n` +
     transportNotes
   );
 }
@@ -2299,7 +2309,7 @@ ${
       // "the plugins you selected", never "the messaging and queue plugins":
       // the two flags are independent, so `--broker redis` alone leaves
       // `QueuePlugin()` in memory, connecting to nothing.
-      renderLocalTransportSection(transportNotes)
+      renderLocalTransportSection(transportNotes, host.manifest?.envFilePath)
     : ''
 }
 ## Run
