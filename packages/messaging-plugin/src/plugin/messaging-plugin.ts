@@ -396,9 +396,13 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         if (logger !== undefined) redisOptions.logger = logger;
         // The built client's reconnect failures go to the logger (read at call
         // time) rather than being dropped.
+        const line =
+          (level: 'debug' | 'info' | 'warn') =>
+          (message: string, metadata?: Record<string, unknown>): void =>
+            writeLogLine(() => ctx.logger?.[level](message, metadata));
         redisOptions.connectionErrorReporter = createConnectionErrorReporter({
           source: `${pluginName}: redis-streams broker`,
-          logger: () => ctx.logger,
+          logger: () => ({ debug: line('debug'), info: line('info'), warn: line('warn') }),
         });
         broker = new RedisStreamsBroker(ctx.runtime, serializer, redisOptions);
       } else if (brokerType === 'rabbitmq') {

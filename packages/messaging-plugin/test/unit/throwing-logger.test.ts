@@ -3,9 +3,15 @@
  * no guard of their own. Kafka's cases are in `kafka-broker.test.ts`.
  */
 import { EventEmitter } from 'node:events';
+import process from 'node:process';
 import { describe, expect, it, vi } from 'vitest';
 import type { ILogger } from '@setu-ts/common';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { createMockPlugin } from '@setu-ts/testing';
 
+import { MessagingPlugin } from '../../src/index.ts';
+import { InMemoryBroker } from '../../src/brokers/in-memory-broker.ts';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
 import { adaptPubSubModule, GcpPubSubBroker } from '../../src/brokers/pubsub-broker.ts';
 import type { PubSubSdkModule } from '../../src/brokers/pubsub-broker.ts';
@@ -31,6 +37,72 @@ function throwingLogger() {
   });
   return { error: write, warn: write, info: write, write };
 }
+
+/** Runs `work` and returns the rejections nothing handled. */
+async function unhandledDuring(work: () => Promise<void>): Promise<unknown[]> {
+  const unhandled: unknown[] = [];
+  const record = (reason: unknown): void => void unhandled.push(reason);
+  process.on('unhandledRejection', record);
+  try {
+    await work();
+    // Node reports one after the microtasks of the turn it happened in.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    process.off('unhandledRejection', record);
+  }
+  return unhandled;
+}
+
+describe('a log method that is async and rejects', () => {
+  const rejecting = () => vi.fn(() => Promise.reject(new Error('sink closed')));
+
+  it("is contained for the in-memory broker's warning", async () => {
+    const warn = rejecting();
+    const broker = new InMemoryBroker(createFakeRuntime(), new JsonSerializer(), { warn });
+    await broker.connect();
+    const unhandled = await unhandledDuring(async () => {
+      await broker.respond('t', () => Promise.resolve(1), { fanOut: true });
+    });
+    await broker.disconnect();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(unhandled).toEqual([]);
+  });
+
+  it("is contained for the plugin's Redis connection errors", async () => {
+    const events = new EventEmitter();
+    const client = Object.assign(new FakeRedisStreamsClient(), {
+      on: (event: string, listener: (...args: unknown[]) => void) => events.on(event, listener),
+    });
+    const warn = rejecting();
+    const debug = rejecting();
+    const info = rejecting();
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        createMockPlugin({ name: 'logger', service: { warn, debug, info, error: warn } }),
+        MessagingPlugin({ broker: 'redis-streams', client }),
+      ],
+    });
+    // The kernel's own `info` lines are not guarded here: only this window is.
+    info.mockImplementation(() => Promise.resolve() as Promise<never>);
+    await app.start();
+    info.mockImplementation(() => Promise.reject(new Error('sink closed')));
+    const unhandled = await unhandledDuring(() => {
+      events.emit('error', new Error('refused'));
+      events.emit('error', new Error('refused'));
+      events.emit('ready');
+      return Promise.resolve();
+    });
+    info.mockImplementation(() => Promise.resolve() as Promise<never>);
+    await app.stop();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('connection error: '),
+      expect.anything(),
+    );
+    expect(debug).toHaveBeenCalledOnce();
+    expect(unhandled).toEqual([]);
+  });
+});
 
 async function flush(): Promise<void> {
   for (let n = 0; n < 200; n++) await Promise.resolve();

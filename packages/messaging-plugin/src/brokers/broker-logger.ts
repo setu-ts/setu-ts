@@ -34,8 +34,8 @@ export function writeLogLine(write: () => unknown): void {
 
 /**
  * Wraps a broker's logger so that calling it never throws or rejects. `LoggerPlugin`
- * already guards a logger the application gives it; one registered or passed in
- * by hand is not guarded.
+ * already contains a throw from a logger the application gives it; one
+ * registered or passed in by hand has no guard.
  *
  * Each method is read and called on the logger itself at every call, because a
  * logger may keep its state in private fields.
