@@ -460,9 +460,9 @@ the header names that OpenAPI reserves, and each path parameter takes the field 
 `params` schema, or is a string.
 
 An intersection is merged. A field is required when any part requires it, and must satisfy every
-part that defines it. Unknown fields are refused only when every part refuses them. A part that
-cannot be merged, such as a union, is left out, and `onWarning` names the route, once for each
-schema. The document then says less than the route checks.
+part that defines it. Unknown fields are refused only when every part refuses them. What cannot be
+merged, such as a union or a record whose keys follow a pattern, is left out, and `onWarning` names
+the route, once for each schema. The document then says less than the route checks.
 
 A schema that is not a plain object lists no fields, and `onWarning` names the route. An
 intersection with a union can be such a schema, because Zod may write the whole of it as a union.

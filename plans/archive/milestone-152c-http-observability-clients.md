@@ -623,9 +623,8 @@ Found in review, outside the 26 rows, and approved by the user on 2026-12-25 (op
 - **An intersection keeps its fields in the document** when it or a part has an id, a description or
   a refinement: `params`, `query`, `headers` and upload bodies read them through
   `generators/object-fields.ts`, which merges by the rules Zod validates with. A field is required
-  when any part requires it, and must satisfy every part that defines it. A part that cannot be
-  merged is left out and reported, and the document never refuses what the route accepts because of
-  it.
+  when any part requires it, and must satisfy every part that defines it. What cannot be merged is
+  left out and reported, and the document never refuses what the route accepts because of it.
 
 ## 9. Out of scope
 

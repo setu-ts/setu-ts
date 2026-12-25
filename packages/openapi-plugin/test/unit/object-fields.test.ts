@@ -87,10 +87,6 @@ describe('objectFieldsOf', () => {
       { properties: { a: text, x: short, y: short } },
     ],
     [
-      { type: 'string', pattern: '^x' },
-      { properties: { a: text }, patternProperties: { '^x': short } },
-    ],
-    [
       { type: 'string' },
       { properties: { a: { allOf: [text, short] } }, additionalProperties: short },
     ],
@@ -102,15 +98,52 @@ describe('objectFieldsOf', () => {
   });
 
   it('closes two records only to the keys that neither has', () => {
-    expect(merge(record({ pattern: '^a' }), record({ pattern: 'b$' })).schema).toEqual({
-      type: 'object',
-      properties: {},
-      patternProperties: { '^a': short, b$: short },
-      additionalProperties: false,
+    expect(merge(record({ enum: ['x'] }), record({ enum: ['y'] })).schema).toEqual(
+      object({ x: short, y: short }, { additionalProperties: false }),
+    );
+  });
+
+  it('follows references to the keys of a record', () => {
+    const schemas: Record<string, OpenApiSchemaObject> = {
+      Keys: { anyOf: [{ $ref: 'X' }, { const: 'y' }] },
+      X: { enum: ['x'] },
+      Loop: { anyOf: [{ $ref: 'Loop' }] },
+    };
+    const resolve = (schema: OpenApiSchemaObject) =>
+      schema.$ref === undefined ? schema : schemas[schema.$ref]!;
+    const keyedBy = ($ref: string) =>
+      objectFieldsOf({ allOf: [object({ a: text }), record({ $ref })] }, resolve);
+    expect(keyedBy('Keys')).toEqual({
+      schema: object({ a: text, x: short, y: short }),
+      complete: true,
+    });
+    expect(keyedBy('Loop')).toEqual({ schema: object({ a: text }), complete: false });
+  });
+
+  // Each rule reads what stands beside it, so in a merged schema it could refuse
+  // a value that its own part accepts. [the rule, the other part]
+  const bound: readonly [object, OpenApiSchemaObject][] = [
+    [{ patternProperties: { '^b': short } }, object({ b: text })],
+    [{ patternProperties: { '^b': short }, additionalProperties: false }, object({ b: text })],
+    [
+      { patternProperties: { '^b': text }, additionalProperties: { type: 'number' } },
+      object({ b: text }),
+    ],
+    [{ unevaluatedProperties: false }, object({ b: text })],
+    [{ if: { required: ['a'] } }, object({ b: text })],
+    [{ else: { required: ['b'] } }, object({ b: text })],
+  ];
+  it.each(bound)('keeps the fields and leaves out the rule %j', (rule, other) => {
+    const closed = object({ c: text }, { additionalProperties: false });
+    const part = { ...object({ a: text }), ...rule } as OpenApiSchemaObject;
+    expect(merge(closed, part, other)).toEqual({
+      schema: object({ c: text, a: text, b: text }),
+      complete: false,
     });
   });
 
   it.each([
+    ['a pattern', record({ type: 'string', pattern: '^x' })],
     ['a length', record({ type: 'string', minLength: 2 })],
     ['fields beside its keys', record({ enum: ['x'] }, { properties: { x: text } })],
   ])('leaves out a record whose keys have %s', (_name, part) => {
@@ -163,9 +196,13 @@ describe('objectFieldsOf', () => {
       schema: { ...closed, required: ['a'] },
       complete: true,
     });
-    expect(merge({ required: ['a'] }, { required: ['b'] }).schema).toEqual(
-      object({}, { required: ['a', 'b'] }),
-    );
+  });
+
+  it('lists a required field that no part describes', () => {
+    expect(merge(object({ a: text }), { required: ['b'] })).toEqual({
+      schema: object({ a: text, b: {} }, { required: ['b'] }),
+      complete: true,
+    });
   });
 
   it('reads an intersection that is used many times once', () => {
@@ -188,6 +225,15 @@ describe('objectFieldsOf', () => {
 
   it('reports an intersection of no objects as incomplete and unchanged', () => {
     expect(merge(text, short)).toEqual({ schema: { allOf: [text, short] }, complete: false });
+    expect(merge({ $dynamicRef: '#x' } as OpenApiSchemaObject, {}).complete).toBe(false);
+  });
+
+  it('reads an intersection of schemas that accept anything as one of them', () => {
+    const anything = { allOf: [{}, { default: 1 }], description: 'd' } as OpenApiSchemaObject;
+    expect(objectFieldsOf(anything, keep)).toEqual({
+      schema: { description: 'd' },
+      complete: true,
+    });
   });
 
   it('ends for an intersection that refers to itself', () => {

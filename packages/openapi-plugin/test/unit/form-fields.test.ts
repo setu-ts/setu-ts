@@ -2,14 +2,49 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import { withFormFileMetadata, withFormJsonMetadata } from '@setu-ts/common';
 import {
+  bodyShapesOf,
+  fileFieldsIn,
   fileMetadataOf,
   formFileFieldsOf,
   formJsonFieldsOf,
+  jsonFieldsIn,
 } from '../../src/generators/form-fields.ts';
 import { OpenApiGenerator } from '../../src/index.ts';
 
 const file = () => withFormFileMetadata(z.custom<unknown>(), { mimeTypes: ['image/*'] });
 const json = (schema: unknown) => withFormJsonMetadata(z.custom<unknown>(), { schema });
+
+describe('the fields of each part of a body', () => {
+  const names = (schema: unknown) => bodyShapesOf(schema).map((shape) => Object.keys(shape));
+  const a = z.object({ a: z.string() });
+
+  it('lists the parts in order, each once', () => {
+    const both = z.intersection(a, z.object({ b: z.string() }));
+    expect(names(z.intersection(both, a.describe('again')).optional())).toEqual([['a'], ['b']]);
+    expect(names(z.string())).toEqual([[]]);
+  });
+
+  it('reads the keys a record lists by name', () => {
+    const value = z.string();
+    enum Level {
+      Low = 1,
+    }
+    expect(names(z.record(z.enum(['x', 'y']), value))).toEqual([['x', 'y']]);
+    expect(names(z.partialRecord(z.enum(['x']).describe('keys'), value))).toEqual([['x']]);
+    expect(names(z.record(z.union([z.literal(['x', 'y']), z.enum(['z'])]), value))).toEqual([
+      ['x', 'y', 'z'],
+    ]);
+    expect(names(z.record(z.enum(Level), value))[0]).toContain('1');
+    expect(names(z.record(z.string(), value))).toEqual([[]]);
+  });
+
+  it('finds the branded values of a record', () => {
+    const shapeOf = (value: z.ZodType) => bodyShapesOf(z.record(z.enum(['part']), value))[0]!;
+    expect([...fileFieldsIn(shapeOf(file()))]).toEqual([['part', { mimeTypes: ['image/*'] }]]);
+    expect([...jsonFieldsIn(shapeOf(json(z.string()))).keys()]).toEqual(['part']);
+    expect(jsonFieldsIn(shapeOf(z.string())).size).toBe(0);
+  });
+});
 
 describe('form field structural walk', () => {
   it('reads own brands and metadata clone parents but does not unwrap wrappers in fileMetadataOf', () => {

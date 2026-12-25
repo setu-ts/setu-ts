@@ -134,6 +134,39 @@ describe('the fields of an intersection', () => {
   });
 });
 
+describe('a record in an intersection', () => {
+  const keys = () => z.enum(['x', 'y']);
+  const names = (fields: Documented['fields']) =>
+    (fields as { name: string }[]).map((field) => field.name);
+
+  it.each([
+    ['inline', keys],
+    ['a component', () => keys().meta({ id: 'Keys' })],
+  ])('lists its keys when their schema is %s', (_name, keySchema) => {
+    const { fields, warnings } = documented(
+      'query',
+      z.intersection(z.object({ a: z.string() }), z.record(keySchema(), z.string())),
+    );
+    expect(names(fields)).toEqual(['a', 'x', 'y']);
+    expect(warnings).toEqual([]);
+  });
+
+  it('lets an upload field through whatever the key pattern says', () => {
+    const { fields, warnings } = documented(
+      'body',
+      z.intersection(
+        z.object({ title: z.string() }),
+        z.record(z.string().regex(/^[a-z]+$/), z.string()),
+      ),
+    );
+    expect(Object.keys((fields as { properties: object }).properties)).toEqual(['title', 'file']);
+    expect(fields).not.toHaveProperty('patternProperties');
+    expect(fields).not.toHaveProperty('additionalProperties');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(PART);
+  });
+});
+
 describe('fields that cannot be listed', () => {
   const union = () => z.union([z.object({ x: z.string() }), z.object({ y: z.string() })]);
 
@@ -172,6 +205,7 @@ describe('fields that cannot be listed', () => {
   it('does not warn for a schema that accepts anything', () => {
     expect(documented('query', z.any()).warnings).toEqual([]);
     expect(documented('query', z.any().meta({ 'x-owner': 'a' })).warnings).toEqual([]);
+    expect(documented('query', z.intersection(z.any(), z.unknown())).warnings).toEqual([]);
   });
 
   it('does not warn for a component that two routes share', () => {

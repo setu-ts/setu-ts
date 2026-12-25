@@ -24,7 +24,14 @@ import {
   isRouteExcluded,
 } from './declared-operation-ids.ts';
 import { buildDocumentMetadata, validateDocumentMetadata } from './document-metadata.ts';
-import { bodyPartsOf, fileMetadataOf, formFileFieldsOf, formJsonFieldsOf } from './form-fields.ts';
+import {
+  bodyShapesOf,
+  fileFieldsIn,
+  fileMetadataOf,
+  formFileFieldsOf,
+  formJsonFieldsOf,
+  jsonFieldsIn,
+} from './form-fields.ts';
 import {
   collectErrorFacts,
   deriveErrorStatuses,
@@ -1207,7 +1214,7 @@ export class OpenApiGenerator {
       // `allOf` in a multipart body, and two upload routes sharing a body
       // schema must stay accepted, so an intersection is merged. A body that is
       // not a plain object (a union or a nullable object) cannot be: the file
-      // fields are documented alone. A part of an intersection that is not one is
+      // fields are documented alone. What cannot be merged of an intersection is
       // left out. Either way the generator warns once, naming the route. It does
       // so in the emit pass only: in the counting pass a body already seen
       // resolves to a placeholder, which would read as "not a plain object" and
@@ -1228,7 +1235,7 @@ export class OpenApiGenerator {
         }
         if (read?.complete === false && this.#pass === 'emit') {
           this.#warn(
-            `${route.method} ${route.path}: a part of the declared body could not be merged into one object, so it is not in the document.`,
+            `${route.method} ${route.path}: something that a part of the declared body says could not be merged into one object, so it is not in the document.`,
           );
         }
       } else if (inline !== undefined && this.#pass === 'emit') {
@@ -1278,13 +1285,13 @@ export class OpenApiGenerator {
       if (schema?.body !== undefined) {
         // A field of a part that is left out is not in the document.
         const documented = (key: string) => !fileNames.has(key) && Object.hasOwn(properties, key);
-        for (const part of bodyPartsOf(schema.body)) {
-          for (const [key, metadata] of formFileFieldsOf(part)) {
+        for (const shape of bodyShapesOf(schema.body)) {
+          for (const [key, metadata] of fileFieldsIn(shape)) {
             if (documented(key) && metadata.mimeTypes !== undefined) {
               encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
             }
           }
-          for (const key of formJsonFieldsOf(part).keys()) {
+          for (const key of jsonFieldsIn(shape).keys()) {
             if (documented(key)) encoding[key] = { contentType: 'application/json' };
           }
         }
@@ -2160,7 +2167,7 @@ export class OpenApiGenerator {
         );
       } else if (!fields.complete) {
         this.#warn(
-          `${where}a part of the declared ${site} schema could not be merged into one object, so it is not in the document.`,
+          `${where}something that a part of the declared ${site} schema says could not be merged into one object, so it is not in the document.`,
         );
       }
     }

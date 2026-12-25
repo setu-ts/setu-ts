@@ -83,15 +83,40 @@ function unwrap(schema: unknown): unknown {
   return current;
 }
 
+/** The fields of a form body: each name with its schema. */
+type Shape = Readonly<Record<string, unknown>>;
+
+/** The fields of a Zod object, or `undefined` for any other schema. */
+function objectShapeOf(schema: unknown): Shape | undefined {
+  const def = record(internals(unwrap(schema))?.['def']);
+  return def?.['type'] === 'object' ? record(def['shape']) : undefined;
+}
+
+/** The keys a Zod record lists by name; empty when its key schema lists none. */
+function listedKeysOf(keySchema: unknown): readonly string[] {
+  const def = record(internals(unwrap(keySchema))?.['def']);
+  switch (def?.['type']) {
+    case 'enum':
+      return Object.values(record(def['entries']) ?? {}).map(String);
+    case 'literal':
+      return (def['values'] as readonly unknown[]).map(String);
+    case 'union':
+      return (def['options'] as readonly unknown[]).flatMap(listedKeysOf);
+    default:
+      return [];
+  }
+}
+
 /**
- * Lists the object schemas of a Zod intersection, those of its own
- * intersections included; any other schema is its own only part.
+ * Lists the fields of each part of a Zod intersection, those of its own
+ * intersections included; any other schema is its own only part. A record
+ * counts when its keys are listed by name.
  * @param bodySchema - Effective body schema
- * @returns The parts, each once
+ * @returns The fields of each part, each part once
  * @since 0.15.0
  */
-export function bodyPartsOf(bodySchema: unknown): readonly unknown[] {
-  const parts: unknown[] = [];
+export function bodyShapesOf(bodySchema: unknown): readonly Shape[] {
+  const shapes: Shape[] = [];
   const pending = [bodySchema];
   // Also ends an intersection inside itself.
   const seen = new Set<unknown>();
@@ -100,10 +125,51 @@ export function bodyPartsOf(bodySchema: unknown): readonly unknown[] {
     if (seen.has(part)) continue;
     seen.add(part);
     const def = record(internals(part)?.['def']);
-    if (def?.['type'] === 'intersection') pending.push(def['right'], def['left']);
-    else parts.push(part);
+    if (def?.['type'] === 'intersection') {
+      pending.push(def['right'], def['left']);
+    } else if (def?.['type'] === 'record') {
+      const names = listedKeysOf(def['keyType']);
+      shapes.push(Object.fromEntries(names.map((name) => [name, def['valueType']])));
+    } else {
+      shapes.push(objectShapeOf(part) ?? {});
+    }
   }
-  return parts;
+  return shapes;
+}
+
+/** Collects the fields (arrays included) whose schema, or element, has a brand. */
+function brandedFields<T>(
+  shape: Shape,
+  metadataOf: (schema: unknown) => T | undefined,
+): ReadonlyMap<string, T> {
+  const fields = new Map<string, T>();
+  for (const [key, field] of Object.entries(shape)) {
+    const value = unwrap(field);
+    const def = record(internals(value)?.['def']);
+    const metadata = metadataOf(def?.['type'] === 'array' ? unwrap(def['element']) : value);
+    if (metadata !== undefined) fields.set(key, metadata);
+  }
+  return fields;
+}
+
+/**
+ * Finds the file fields (arrays included) among the fields of a form body.
+ * @param shape - The fields, from {@linkcode bodyShapesOf}
+ * @returns Field names and their file constraints
+ * @since 0.15.0
+ */
+export function fileFieldsIn(shape: Shape): ReadonlyMap<string, FormFileMetadata> {
+  return brandedFields(shape, fileMetadataOf);
+}
+
+/**
+ * Finds the json fields (arrays included) among the fields of a form body.
+ * @param shape - The fields, from {@linkcode bodyShapesOf}
+ * @returns Field names and their json constraints
+ * @since 0.15.0
+ */
+export function jsonFieldsIn(shape: Shape): ReadonlyMap<string, FormJsonMetadata> {
+  return brandedFields(shape, jsonMetadataOf);
 }
 
 /**
@@ -113,20 +179,7 @@ export function bodyPartsOf(bodySchema: unknown): readonly unknown[] {
  * @since 0.13.0
  */
 export function formFileFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormFileMetadata> {
-  const fields = new Map<string, FormFileMetadata>();
-  const def = record(internals(unwrap(bodySchema))?.['def']);
-  if (def?.['type'] !== 'object') return fields;
-  const shape = record(def['shape']);
-  if (shape === undefined) return fields;
-  for (const [key, field] of Object.entries(shape)) {
-    const value = unwrap(field);
-    const fieldDef = record(internals(value)?.['def']);
-    const metadata = fileMetadataOf(
-      fieldDef?.['type'] === 'array' ? unwrap(fieldDef['element']) : value,
-    );
-    if (metadata !== undefined) fields.set(key, metadata);
-  }
-  return fields;
+  return fileFieldsIn(objectShapeOf(bodySchema) ?? {});
 }
 
 /**
@@ -136,18 +189,5 @@ export function formFileFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormF
  * @since 0.14.1
  */
 export function formJsonFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormJsonMetadata> {
-  const fields = new Map<string, FormJsonMetadata>();
-  const def = record(internals(unwrap(bodySchema))?.['def']);
-  if (def?.['type'] !== 'object') return fields;
-  const shape = record(def['shape']);
-  if (shape === undefined) return fields;
-  for (const [key, field] of Object.entries(shape)) {
-    const value = unwrap(field);
-    const fieldDef = record(internals(value)?.['def']);
-    const metadata = jsonMetadataOf(
-      fieldDef?.['type'] === 'array' ? unwrap(fieldDef['element']) : value,
-    );
-    if (metadata !== undefined) fields.set(key, metadata);
-  }
-  return fields;
+  return jsonFieldsIn(objectShapeOf(bodySchema) ?? {});
 }

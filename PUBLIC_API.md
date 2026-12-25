@@ -13353,15 +13353,16 @@ component nothing references, `addSchema` registrations excepted). A body that i
 the route. A `params`, `query` or `headers` schema that is not a plain object lists no fields, with
 a warning of its own (`z.any()` and `z.record()` list none without one). In all four places an
 intersection is merged: a field is required when any part requires it and must satisfy every part
-that defines it, unknown fields are refused only when every part refuses them, and a part that
-cannot be merged is left out with one warning. An intersection with a union can lose every field,
-with the warning, because Zod may write the whole of it as a union. A validation body brand without
-`forms: true` keeps the document multipart and warns once, naming the route. A `formJson()` part
-carries an `encoding` entry (`contentType: 'application/json'`) on the multipart and urlencoded arms
-(OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
-field. A route whose multipart body has a file field and a `formJson()` field generates a typed
-client: the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's
-JSON content type — beside the files.
+that defines it, unknown fields are refused only when every part refuses them, and what cannot be
+merged, such as a union or a record whose keys follow a pattern, is left out with one warning. An
+intersection with a union can lose every field, with the warning, because Zod may write the whole of
+it as a union. A validation body brand without `forms: true` keeps the document multipart and warns
+once, naming the route. A `formJson()` part carries an `encoding` entry
+(`contentType: 'application/json'`) on the multipart and urlencoded arms (OpenAPI 3.1.1: `encoding`
+applies to both), or on the multipart arm only when the body has a file field. A route whose
+multipart body has a file field and a `formJson()` field generates a typed client: the generated
+client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON content type —
+beside the files.
 
 ### Deriving The Success Status From The Handler
 

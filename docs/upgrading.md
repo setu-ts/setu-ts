@@ -81,8 +81,9 @@ intersection as `params`, `query`, `headers` or an upload body.
 Regenerate the client, then:
 
 - Rename the types your code imports. An anonymous object or array is now a component only when two
-  places use it, and a copy of a schema with an id refers to that component instead of getting a
-  second one (`Address2`). To keep a name fixed, give the schema `.meta({ id })`.
+  places use it or it refers to itself. Among request bodies, and among responses, a copy of a
+  schema with an id no longer gets a second component (`Address2`). To keep a name fixed, give the
+  schema `.meta({ id })`.
 - Pass the arguments and body fields that are new. An intersection now lists its fields also when
   it, or a part, has an id, a description or a refinement.
 

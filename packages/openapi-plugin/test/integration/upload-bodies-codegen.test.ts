@@ -117,7 +117,7 @@ describe('the generated client of a real upload route', () => {
           photo: formFile({ mimeTypes: ['image/png'] }),
         }),
         'Detailed',
-      ),
+      ).and(z.record(z.enum(['extra']), formJson(z.object({ note: z.string() })))),
     );
     app.router.post('/upload', {
       middleware: [createUploadMiddleware(), validateBody(body, { forms: true })],
@@ -130,6 +130,7 @@ describe('the generated client of a real upload route', () => {
       const media = doc.paths['/upload']!.post!.requestBody!.content['multipart/form-data']!;
       expect(media.encoding).toEqual({
         details: { contentType: 'application/json' },
+        extra: { contentType: 'application/json' },
         photo: { contentType: 'image/png' },
       });
       const source = generateOpenApiClient(doc as unknown as SdkOpenApiDocument);
