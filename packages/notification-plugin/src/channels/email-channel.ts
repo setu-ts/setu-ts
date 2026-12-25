@@ -24,17 +24,26 @@ export class EmailChannel implements NotificationChannel {
   }
 
   /**
-   * Builds a `MailMessage` and sends it via `IMailer`.
+   * Builds a `MailMessage` and sends it via `IMailer`. The sender is
+   * `from.email` when given, otherwise the mailer's own default.
    *
    * @param notification - The notification to send
-   * @throws {Error} If `to.email` is absent or mailer rejects
+   * @throws {Error} If `to.email` is absent, `from.email` is empty or contains a
+   *   line break, or the mailer rejects
    */
   async send(notification: NotificationMessage): Promise<void> {
     const email = notification.to.email;
     if (!email) {
       throw new Error('Email channel requires "to.email"');
     }
+    const from = notification.from?.email;
+    // The mailer checks only that a sender is a string, and a line break in one
+    // could add a mail header.
+    if (from !== undefined && (from.trim() === '' || /[\r\n]/.test(from))) {
+      throw new Error('Email channel requires "from.email" to be one address on one line');
+    }
     await this.mailer.send({
+      ...(from !== undefined && { from }),
       to: email,
       subject: notification.subject ?? '(no subject)',
       text: notification.body,
