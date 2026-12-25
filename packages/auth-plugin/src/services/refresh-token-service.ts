@@ -73,8 +73,8 @@ export interface RefreshTokenOptions {
   /** Optional access token options (passed through to jwt.sign). */
   readonly accessToken?: {
     /**
-     * Access token lifetime (default: '15m'). Read at construction, so an
-     * empty or unreadable value throws there. A token already minted keeps the
+     * Access token lifetime (default: '15m'), at least one second. Read at
+     * construction, so a shorter, empty or unreadable value throws there. A token already minted keeps the
      * lifetime it was minted with.
      */
     readonly expiresIn?: string;
@@ -179,8 +179,9 @@ export class RefreshTokenService {
 
   /**
    * @param options - Service options; `resolvePrincipal` is required
-   * @throws {TypeError} When `resolvePrincipal` is not a function, or
-   *   `refreshTokenFamilyMaxAge` parses to less than one second
+   * @throws {TypeError} When `resolvePrincipal` or `sessionStamp` is not a function,
+   *   or `accessToken.expiresIn` or `refreshTokenFamilyMaxAge` parses to less
+   *   than one second
    * @throws {Error} When `accessToken.expiresIn`, `refreshTokenFamilyMaxAge` or
    *   `refreshTokenExpiresIn` is not a duration `parseDuration` reads
    */

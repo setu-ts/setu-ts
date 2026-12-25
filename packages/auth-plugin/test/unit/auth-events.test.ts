@@ -553,10 +553,32 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       const box: { emit?: () => void } = {};
       const { source, warnings } = setup({ maxPending: 1, onWarn: () => box.emit?.() });
       box.emit = () => source.emit(signIn('from the logger'));
-      source.subscribe(() => forever());
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
       for (const id of ['a', 'b', 'c']) source.emit(signIn(id));
       await settle();
+      finish[0]();
+      await settle();
       expect(warnings).toHaveLength(1);
+      expect(calls).toEqual(['a', 'b']);
+    });
+
+    it('drops an expired event once when the logger of that drop emits another', async () => {
+      const box: { emit?: () => void } = {};
+      const { source, warnings, skip } = setup({ requestsEnd: true, onWarn: () => box.emit?.() });
+      box.emit = () => {
+        delete box.emit;
+        source.emit(signIn('from the logger'));
+      };
+      const { calls, listener } = gated();
+      source.subscribe(listener);
+      // The request of the first event ends before its own turn runs.
+      source.emit(signIn('a'));
+      skip(25_000);
+      source.emit(signIn('b'));
+      await settle();
+      expect(warnings).toHaveLength(1);
+      expect(calls).toEqual(['b']);
     });
 
     it('still stops the slow-call timer after an old expiry timer has fired', async () => {

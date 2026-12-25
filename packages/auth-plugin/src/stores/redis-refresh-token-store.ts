@@ -176,7 +176,7 @@ export class RedisRefreshTokenStore implements RefreshTokenStore {
    *   does not belong to its family
    * @throws {Error} When the family already has a different token
    * @throws {RefreshTokenStoreUnavailableError} When Redis fails or answers
-   *   with something other than a number
+   *   with something other than 0 or 1
    */
   async save(record: RefreshTokenRecord): Promise<void> {
     const saved = await this.#run(
