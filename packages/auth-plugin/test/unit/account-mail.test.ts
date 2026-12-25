@@ -31,6 +31,26 @@ describe('sendAccountMail', () => {
     });
   });
 
+  it('names the sender in both forms when one is set, and leaves it off otherwise', async () => {
+    const mailer = new RecordingMailer();
+    const send = (options: Parameters<typeof sendAccountMail>[5]): Promise<void> =>
+      sendAccountMail(mailer, 'password-reset', 'a@b.c', 'https://l', 0, options);
+    await send({ from: 'Setu <no-reply@app.test>' });
+    await send({ from: 'no-reply@app.test', template: 'reset' });
+    await send(undefined);
+    await send({ template: 'reset' });
+    const envelopes = mailer.sent.map((mail) =>
+      mail.kind === 'message' ? mail.message : mail.envelope,
+    );
+    expect(envelopes.map((envelope) => envelope.from)).toEqual([
+      'Setu <no-reply@app.test>',
+      'no-reply@app.test',
+      undefined,
+      undefined,
+    ]);
+    expect(envelopes.map((envelope) => 'from' in envelope)).toEqual([true, true, false, false]);
+  });
+
   it('escapes every HTML-special character', () => {
     expect(escapeHtml(`&<>"'`)).toBe('&amp;&lt;&gt;&quot;&#39;');
   });

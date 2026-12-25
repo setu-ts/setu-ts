@@ -613,6 +613,13 @@ export interface AccountMailOptions {
   readonly template?: string;
   /** The subject line. Defaults to "Reset your password" or "Verify your email address". */
   readonly subject?: string;
+  /**
+   * The sender address. Needed when the mail provider has no default sender:
+   * without one from either place the send fails.
+   *
+   * @since 0.15.0
+   */
+  readonly from?: string;
 }
 
 /**

@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - **common, auth-plugin** (M152a) — Account flows take `{ tenant }` (`AccountFlowCallOptions`), bind
   it into every reset and verification token, and hand it to the directory and `link` as an
   `AccountScope`; required while multi-tenancy is registered.
+- **auth-plugin** (M152a) — `accounts.<flow>.mail.from` sets the sender of reset and verification
+  mail.
 
 ### Changed
 

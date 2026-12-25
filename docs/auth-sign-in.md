@@ -1041,7 +1041,9 @@ AuthPlugin({
   that email and returns whether it wrote, and a refused write answers `invalid`.
 - **Lifetimes** default to `'1h'` for reset and `'24h'` for verification (`expiresIn`). A flow's
   `mail.template` renders through the mailer with `{ link, expiresAt }` (`expiresAt` is an ISO-8601
-  string); without one a plain-text and HTML body is sent.
+  string); without one a plain-text and HTML body is sent. `mail.from` names the sender (since
+  0.15.0): set it when the mail provider has no default sender, because a mail with no sender from
+  either place fails.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';

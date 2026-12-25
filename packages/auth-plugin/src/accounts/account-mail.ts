@@ -50,7 +50,7 @@ export function escapeHtml(value: string): string {
  * @param to - The recipient
  * @param link - The link carrying the token
  * @param expiresAt - When the token expires (ms since epoch)
- * @param options - Template and subject
+ * @param options - Template, subject and sender
  * @returns Nothing
  * @throws Whatever the mailer throws
  */
@@ -63,9 +63,14 @@ export async function sendAccountMail(
   options: AccountMailOptions | undefined,
 ): Promise<void> {
   const subject = options?.subject ?? SUBJECTS[kind];
+  const envelope = {
+    to,
+    subject,
+    ...(options?.from === undefined ? {} : { from: options.from }),
+  };
   const expires = new Date(expiresAt).toISOString();
   if (options?.template !== undefined) {
-    await mailer.sendTemplate(options.template, { to, subject }, { link, expiresAt: expires });
+    await mailer.sendTemplate(options.template, envelope, { link, expiresAt: expires });
     return;
   }
   const text = `${LEADS[kind]}\n\n${link}\n\nThe link expires at ${expires}.\n\n${TAILS[kind]}\n`;
@@ -73,5 +78,5 @@ export async function sendAccountMail(
   const html =
     `<p>${escapeHtml(LEADS[kind])}</p>\n<p><a href="${href}">${href}</a></p>\n` +
     `<p>The link expires at ${escapeHtml(expires)}.</p>\n<p>${escapeHtml(TAILS[kind])}</p>\n`;
-  await mailer.send({ to, subject, text, html });
+  await mailer.send({ ...envelope, text, html });
 }
