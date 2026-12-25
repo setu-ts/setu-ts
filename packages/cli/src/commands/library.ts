@@ -9,6 +9,7 @@
  * @module
  */
 
+import type { CommandRunner } from '../utils/run-command.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -57,6 +58,8 @@ import { workspaceProfile } from '../workspace/runtime-profile.ts';
 
 /** Everything `runLibraryCommand` reaches the outside world through. */
 export interface LibraryDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** The filesystem to read the workspace through and write the library with. */
   readonly fs: IFileSystem;
   /** The workspace root to operate on (absolute, already `--dir`-resolved). */
@@ -256,7 +259,7 @@ export async function runLibraryCommand(
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(planned, profile.runtime, deps.dir, deps.error),
+      await formatForTarget(planned, profile.runtime, deps.dir, deps.error, undefined, deps),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },

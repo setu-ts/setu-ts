@@ -84,7 +84,11 @@ import {
   type SchematicOptions,
 } from '../schematics/registry.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
-import { planModuleSwitch, type IModuleSwitch } from '../utils/module-switch.ts';
+import {
+  planModuleSwitch,
+  type IModuleSwitch,
+  type IModuleSwitchMove,
+} from '../utils/module-switch.ts';
 import { pruneAdoptedDirectories } from '../workspace/adopt.ts';
 import {
   withModuleDeclarationEntry,
@@ -291,6 +295,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // installs nothing) would say nothing about the member being created.
   if (args.positionals[0] === APP_VERB) {
     return await runAppCommand(args, {
+      ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
       ...(deps.secret === undefined ? {} : { secret: deps.secret }),
       fs: deps.fs,
       cwd: deps.cwd,
@@ -308,6 +313,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // say nothing about a library that depends on no plugin at all.
   if (args.positionals[0] === LIBRARY_VERB) {
     return await runLibraryCommand(args, {
+      ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
       fs: deps.fs,
       dir,
       at,
@@ -909,9 +915,6 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // The first module switches the project from flat to modular (§4.7): it takes
   // the flat controllers and services with it, or refuses.
   let moduleSwitch: IModuleSwitch | undefined;
-  // The switch's config and importer edits are the developer's files with only
-  // their import lines changed, so they are written verbatim, never reformatted.
-  const verbatim = new Set<string>();
   if (schematicName === 'module' && modules.length === 0) {
     let planned: Awaited<ReturnType<typeof planModuleSwitch>>;
     try {
@@ -939,8 +942,6 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       return EXIT_ERROR;
     }
     moduleSwitch = planned.plan;
-    for (const file of moduleSwitch.writes)
-      if (!generated.some((own) => own.path === file.path)) verbatim.add(joinPath(dir, file.path));
     generated = moduleSwitch.writes;
   } else if (adoptControllers) {
     deps.error(
@@ -1033,15 +1034,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   }
 
   try {
-    const formatted = [
-      ...(await formatForTarget(
-        files.filter((file) => !verbatim.has(file.path)),
-        runtime,
-        dir,
-        deps.error,
-      )),
-      ...files.filter((file) => verbatim.has(file.path)),
-    ];
+    const formatted = await formatForTarget(files, runtime, dir, deps.error, undefined, deps);
     renderEditWarnings(
       diagnosis.rewriteLosses,
       dir,
@@ -1089,7 +1082,15 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     const outcomes =
       moduleSwitch === undefined
         ? await write(deps.fs)
-        : await applyModuleSwitch(deps, dir, moduleSwitch, write);
+        : await applyModuleSwitch(
+            deps,
+            dir,
+            {
+              ...moduleSwitch,
+              moves: await formattedMoves(moduleSwitch.moves, runtime, dir, deps),
+            },
+            write,
+          );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
     if (schematicName === 'schema') {
       const file = generated.find((entry) => entry.path.endsWith('.schemas.ts'))!;
@@ -1260,6 +1261,45 @@ function moduleDeclarationTarget(
 
 /** Schematics whose artifact lives in `src/controllers`/`src/services` or in a module. */
 const PLACED_SCHEMATICS: readonly string[] = ['controller', 'route', 'service', 'sse'];
+
+/**
+ * Formats each moved file whose imports were rewritten, when it matched the
+ * project's formatter before the move. A longer specifier can pass the line width.
+ *
+ * @param moves - The planned moves
+ * @param runtime - The project's runtime target
+ * @param dir - The project root
+ * @param deps - The command's dependencies
+ * @returns The moves, in order
+ */
+async function formattedMoves(
+  moves: readonly IModuleSwitchMove[],
+  runtime: TargetRuntime,
+  dir: string,
+  deps: GenerateDependencies,
+): Promise<readonly IModuleSwitchMove[]> {
+  const rewritten = moves.filter(
+    (move): move is IModuleSwitchMove & { readonly contents: string } =>
+      typeof move.contents === 'string' && move.original !== undefined,
+  );
+  const formatted = await formatForTarget(
+    rewritten.map((move) => ({
+      path: joinPath(dir, move.to),
+      contents: move.contents,
+      original: move.original!,
+    })),
+    runtime,
+    dir,
+    deps.error,
+    undefined,
+    deps,
+  );
+  const contents = new Map(formatted.map((file) => [file.path, file.contents]));
+  return moves.map((move) => ({
+    ...move,
+    contents: contents.get(joinPath(dir, move.to)) ?? move.contents,
+  }));
+}
 
 /**
  * Applies the flat-to-modular switch and the module's files as one transaction:

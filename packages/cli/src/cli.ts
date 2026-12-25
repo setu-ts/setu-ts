@@ -433,6 +433,7 @@ async function dispatchCommand(
         ...(deps.ask === undefined ? {} : { ask: deps.ask }),
         ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
         ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+        ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
       });
 
     case 'generate':
@@ -488,6 +489,7 @@ async function dispatchCommand(
 
     case 'adopt':
       return await runAdoptCommand(rest, {
+        ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
         fs: deps.fs,
         cwd: deps.cwd,
         log: deps.log,

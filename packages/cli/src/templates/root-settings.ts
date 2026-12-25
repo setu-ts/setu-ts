@@ -36,13 +36,20 @@ export const DENO_CLI_IMPORTS: Readonly<Record<string, string>> = {
  */
 export const GENERATED_LINE_WIDTH = 100;
 
-const FMT_SETTINGS = {
+/** The `fmt` settings every generated root `deno.json` carries. */
+export const FMT_SETTINGS: {
+  readonly proseWrap: 'preserve';
+  readonly lineWidth: number;
+  readonly indentWidth: number;
+  readonly singleQuote: boolean;
+  readonly semiColons: boolean;
+} = {
   proseWrap: 'preserve',
   lineWidth: GENERATED_LINE_WIDTH,
   indentWidth: 2,
   singleQuote: true,
   semiColons: true,
-} as const;
+};
 
 /**
  * The dependency-age cooldown every generated project carries, in DAYS: a

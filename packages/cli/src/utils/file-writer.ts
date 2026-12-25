@@ -144,6 +144,12 @@ export interface GeneratedFile {
    * regular-file writer the CLI binary installs; a filesystem without it writes as before.
    */
   readonly secret?: boolean;
+  /**
+   * The developer's own text this file was edited from. The edit is formatted
+   * only when that text already matched the project's formatter, so an edit
+   * never reformats lines it did not touch.
+   */
+  readonly original?: string;
 }
 
 /**

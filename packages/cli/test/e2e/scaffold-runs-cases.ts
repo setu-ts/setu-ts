@@ -36,6 +36,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import type { IFileSystem } from '@setu-ts/common';
 import { runCli } from '../../src/cli.ts';
+import { createCommandRunner } from '../../src/utils/run-command.ts';
 import { VERSION } from '../../src/version.ts';
 import type { Prompter } from '../../src/prompt.ts';
 import { BROKERS, brokerSpec } from '../../src/workspace/transport.ts';
@@ -122,6 +123,8 @@ async function run(args: readonly string[]): Promise<number> {
     now: () => runtime.now(),
     log: () => {},
     error: () => {},
+    // As the published binary has it: a Deno project's files go through `deno fmt`.
+    runCommand: createCommandRunner(),
   });
 }
 
@@ -1508,6 +1511,51 @@ await app.stop();
         },
       );
     }
+
+    it(
+      'keeps deno fmt --check clean over long names, model fields, and a devtool on a brokered scaffold',
+      { timeout: 300_000 },
+      async () => {
+        const base = ['--runtime', 'deno'];
+        expect(await run(['new', 'plain', ...base, '--template', 'rest'])).toBe(0);
+        const plain = `${root}/plain`;
+        expect(await run(['g', 'module', 'customer-invoice', '--dir', plain])).toBe(0);
+        expect(
+          await run([
+            'g',
+            'module',
+            'tickets',
+            '--fields',
+            'title:string,priority:number,resolved:boolean',
+            '--dir',
+            plain,
+          ]),
+        ).toBe(0);
+        expect(await run(['new', 'classes', ...base, '--template', 'class-based'])).toBe(0);
+        const classes = `${root}/classes`;
+        expect(await run(['g', 'module', 'billing', '--dir', classes])).toBe(0);
+        for (const name of ['customer-refund', 'payment-reminder', 'subscription-renewal'])
+          expect(
+            await run(['g', 'controller', name, '--module', 'billing', '--dir', classes]),
+          ).toBe(0);
+        expect(
+          await run([
+            'new',
+            'bus',
+            ...base,
+            '--template',
+            'microservice',
+            '--broker',
+            'service-bus',
+            '--devtool',
+          ]),
+        ).toBe(0);
+        for (const project of [plain, classes, `${root}/bus`]) {
+          const formatted = await denoRun(project, ['fmt', '--check']);
+          expect(formatted.code, formatted.output).toBe(0);
+        }
+      },
+    );
 
     it('V12-59 fresh scaffolds of every host have no unregistered provider warning', async () => {
       for (const [label, args] of HOSTS) {

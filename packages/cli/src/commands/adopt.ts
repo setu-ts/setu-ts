@@ -10,6 +10,7 @@
  * @module
  */
 
+import type { CommandRunner } from '../utils/run-command.ts';
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
 import { formatForTarget, loadPrettier, type PrettierLoader } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -135,6 +136,8 @@ class AdoptAbortedError extends Error {
 
 /** Everything `runAdoptCommand` reaches the outside world through. */
 export interface AdoptDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** The filesystem to read the project through and write the workspace with. */
   readonly fs: ICliFileSystem;
   /** The working directory `--dir` resolves against (absolute). */
@@ -1024,6 +1027,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       project,
       deps.error,
       deps.loadPrettier ?? loadPrettier,
+      deps,
     );
     const outcomes: WriteOutcome[] = [];
     for (const file of formatted) {
@@ -1100,6 +1104,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               project,
               deps.error,
               deps.loadPrettier ?? loadPrettier,
+              deps,
             ),
           deps.interrupt,
         ),
@@ -1152,6 +1157,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
                 project,
                 deps.error,
                 deps.loadPrettier ?? loadPrettier,
+                deps,
               ),
             deps.interrupt,
           ),
@@ -1221,6 +1227,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               memberDir,
               deps.error,
               deps.loadPrettier ?? loadPrettier,
+              deps,
             ),
           deps.interrupt,
         );
@@ -1251,6 +1258,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
                   memberDir,
                   deps.error,
                   deps.loadPrettier ?? loadPrettier,
+                  deps,
                 ),
               deps.interrupt,
             ),
@@ -1318,6 +1326,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               project,
               deps.error,
               deps.loadPrettier ?? loadPrettier,
+              deps,
             ),
           deps.interrupt,
         ),

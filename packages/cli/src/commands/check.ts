@@ -19,6 +19,7 @@ import {
 } from '../workspace/manifest.ts';
 import { EXIT_ERROR, EXIT_OK, VERSION } from '../constants.ts';
 import { findUnwiredMember } from '../workspace/member-wiring.ts';
+import type { CommandRunner } from '../utils/run-command.ts';
 import { escapeName } from '../utils/names.ts';
 import { memberPath } from '../utils/member-path.ts';
 import { isFileSystemFailure, isMissingPath } from '../utils/filesystem-errors.ts';
@@ -52,6 +53,8 @@ export interface ICheckDependencies {
    */
   readonly logicalCwd?: string;
   readonly interrupt?: AbortSignal;
+  /** Runs external tools; `setu sync` formats a Deno project's files with `deno fmt`. */
+  readonly runCommand?: CommandRunner;
 }
 
 /** A thrown value's message. */

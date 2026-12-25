@@ -12,6 +12,7 @@
  * @module
  */
 
+import type { CommandRunner } from '../utils/run-command.ts';
 import { posix } from 'node:path';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
@@ -119,6 +120,8 @@ import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
  * Everything `runAppCommand` reaches the outside world through.
  */
 export interface AppDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** Creates secrets for ignored member configuration. */
   readonly secret?: () => string;
   /** The filesystem to read the workspace through and write the member with. */
@@ -1061,7 +1064,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     // write the real run does not perform.
     return reportDryRunPlan(
       deps,
-      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
+      await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
       deps.dir,
     );
   }
@@ -1078,7 +1081,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
+      await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },

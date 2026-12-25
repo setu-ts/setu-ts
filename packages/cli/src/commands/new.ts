@@ -8,6 +8,7 @@
  * @module
  */
 
+import type { CommandRunner } from '../utils/run-command.ts';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -106,6 +107,8 @@ import type { AncestorManifestWarning } from '../utils/symlinked-member.ts';
  * Everything `runNewCommand` reaches the outside world through.
  */
 export interface NewDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh secret for ignored local configuration. */
@@ -862,11 +865,15 @@ async function yesRunPlannedFiles(
   runtime: TargetRuntime,
   args: ParsedArgs,
   workspace: boolean,
+  target: string,
   deps: NewDependencies,
 ): Promise<readonly PlannedFile[]> {
   const plan = await planRunFiles(name, runtime, args, workspace, deps);
   if (!plan.ok) return [];
-  return formatForTarget(plan.files, runtime, undefined, () => {});
+  return formatForTarget(plan.files, runtime, undefined, () => {}, undefined, {
+    ...deps,
+    target,
+  });
 }
 
 /**
@@ -1017,7 +1024,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     // bytes, so the write-time check judges the target again.
     if (
       !(await targetAvailable(deps, directory, dry, () =>
-        yesRunPlannedFiles(name, runtime, args, workspace, deps),
+        yesRunPlannedFiles(name, runtime, args, workspace, directory, deps),
       ))
     )
       return EXIT_ERROR;
@@ -1083,7 +1090,10 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   if (
     !(await targetAvailable(deps, root, dry, () =>
       // Ownership is judged against the formatted bytes the write produces.
-      formatForTarget(plan.files, runtime, undefined, () => {}),
+      formatForTarget(plan.files, runtime, undefined, () => {}, undefined, {
+        ...deps,
+        target: root,
+      }),
     ))
   )
     return EXIT_ERROR;
@@ -1126,7 +1136,10 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   }
 
   try {
-    const formatted = await formatForTarget(files, runtime, undefined, deps.error);
+    const formatted = await formatForTarget(files, runtime, undefined, deps.error, undefined, {
+      ...deps,
+      target: root,
+    });
     const outcomes = await writeFiles(
       deps.fs,
       formatted,

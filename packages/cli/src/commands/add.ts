@@ -1,3 +1,4 @@
+import type { CommandRunner } from '../utils/run-command.ts';
 import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 /**
  * `setu add <plugin>` — installing a framework package into a project.
@@ -231,6 +232,8 @@ import { RUNTIME_WIRING } from '../templates/rest.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
 export interface AddCommandDependencies extends IProjectLockDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh local secret when adding session support. */
@@ -6458,17 +6461,24 @@ async function addOne(
     if (runtime === 'deno') printPermissionNote(specifier, deps.log);
   };
 
+  // The configuration is the developer's file, so an edit leaves its layout alone
+  // unless it already matched the project's formatter.
+  const originalConfig = edits.some((edit) => edit.path === configPath)
+    ? await readExistingText(deps.fs, configPath).catch(() => undefined)
+    : undefined;
+  const writtenEdits = edits.map((edit) => ({
+    ...edit,
+    managed: !createOnlyPaths.has(edit.path),
+    ...(edit.path === configPath && originalConfig !== undefined
+      ? { original: originalConfig }
+      : {}),
+  }));
   if (args.flags['dry-run'] === true) {
     // The plan names what the real run would do, classified by the same
     // classifier the real write reports through (`reportDryRunPlan`), from the
     // FORMATTED bytes the real run writes. A byte-identical file is `unchanged`,
     // and a collision is refused exactly as the real run refuses it.
-    const planned = await formatForTarget(
-      edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
-      runtime,
-      dir,
-      deps.error,
-    );
+    const planned = await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps);
     const code = await reportDryRunPlan(deps, planned, writeRoot);
     // A refused plan prints no guidance, like the refused write below.
     if (code !== EXIT_OK) return code;
@@ -6489,12 +6499,7 @@ async function addOne(
   let outcomes: Awaited<ReturnType<typeof writeFiles>>;
   let failedPath: string | undefined;
   try {
-    const planned = await formatForTarget(
-      edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
-      runtime,
-      dir,
-      deps.error,
-    );
+    const planned = await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps);
     // New view files remain developer-owned, even if one appeared while formatting.
     const appeared = new Set(await findExisting(deps.fs, planned));
     for (const path of appeared)

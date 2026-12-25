@@ -212,7 +212,7 @@ async function regenerateRootManagedFiles(
   const formatted =
     dryRun && deps.interrupt?.aborted === true
       ? files
-      : await formatForTarget(files, read.manifest.runtime, dir, deps.error);
+      : await formatForTarget(files, read.manifest.runtime, dir, deps.error, undefined, deps);
   try {
     if (dryRun) {
       if (deps.interrupt?.aborted === true) {
@@ -297,6 +297,8 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
               await detectTargetRuntime(deps.fs, dir),
               dir,
               deps.error,
+              undefined,
+              deps,
             );
             if (dryRun) {
               // A refused target ends the run here, as the write's refusal does.
@@ -412,6 +414,8 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           await detectTargetRuntime(deps.fs, dir),
           dir,
           deps.error,
+          undefined,
+          deps,
         );
         renderEditWarnings(
           diagnosis.rewriteLosses,
