@@ -185,7 +185,16 @@ export async function startTestServer(): Promise<
   { readonly baseUrl: string; readonly stop: () => Promise<void> }
 > {
   const harness = createTestHarness({
-    workers: [{ configPath: new URL('../../wrangler.toml', import.meta.url) }],${secrets ? '\n    secrets: testSecrets(),' : ''}
+    workers: [${
+      secrets
+        ? `
+      {
+        configPath: new URL('../../wrangler.toml', import.meta.url),
+        secrets: testSecrets(),
+      },
+    `
+        : "{ configPath: new URL('../../wrangler.toml', import.meta.url) }"
+    }],
   });
   const { url } = await harness.listen();
   return {

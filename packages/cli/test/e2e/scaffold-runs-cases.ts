@@ -960,7 +960,7 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
             try {
               const installed = await npmInstall(project, overlay);
               expect(installed.code, installed.output).toBe(0);
-              for (const script of ['test', 'test:e2e']) {
+              for (const script of ['check', 'test', 'test:e2e']) {
                 const tested = await npmRun(project, script);
                 expect(tested.code, tested.output).toBe(0);
               }
