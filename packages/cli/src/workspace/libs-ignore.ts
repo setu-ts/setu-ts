@@ -19,7 +19,7 @@ export function leavesNothing(rule: string): boolean {
 /**
  * Whether a rule uses pattern syntax this CLI cannot carry to another folder.
  *
- * A rule without a wildcard is plain text to Docker, and stays so. In the others `^` is text in some
+ * A rule with none of `* ? [ ] \` is plain text to Docker, and stays so. In the others `^` is text in some
  * rules and an anchor in others, and a folder written before the rule can change which. A slash inside a set or after a backslash hides where the first
  * folder ends, and an escaped letter other than `\d`, `\s` and `\w` can be an anchor. `|`, `{` and
  * `}` are operators. `rulesInsideLibs` could miss a rule that

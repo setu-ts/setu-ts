@@ -276,6 +276,18 @@ describe('the credentials file', () => {
     expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
   });
 
+  it.each(['src/config/.env', 'src/node_modules/.env'])(
+    'gives no step for an envFilePath of %s, which moves with its folder',
+    async (path) => {
+      const { fs, out } = await adopt({
+        [CONFIG]: `export const config = { envFilePath: '${path}' };\n`,
+        [`/work/shop/${path}`]: 'A=1\n',
+      });
+      expect(fs.read(`/work/shop/apps/shop/${path}`)).toBe('A=1\n');
+      expect(out).not.toContain('envFilePath');
+    },
+  );
+
   it('is left in place when the path is a folder', async () => {
     const { fs, out } = await adopt({
       [CONFIG]: withPath("'vendor'"),
@@ -533,7 +545,7 @@ describe('a rule for the libs/ folder that stays at the root', () => {
     const refused = await linked('packages/secret.key\n');
     expect(refused.code).toBe(1);
     expect(refused.err).toContain('/work/shop/libs resolves to /work/shop/packages');
-    expect(refused.err).toContain('cannot be carried to a linked libs/');
+    expect(refused.err).toContain('If libs/ is a link, the rules of the project');
     expect(refused.fs.projectWrites).toEqual([]);
     const plain = await linked('');
     expect(plain.code, plain.err).toBe(0);

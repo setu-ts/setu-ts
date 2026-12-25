@@ -310,11 +310,12 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   `libsDockerignore`. When a rule leaves nothing in the folder, as `libs`, `libs/*` or `libs/**/*`
   do, the run says that no image gets it.
 - A `.dockerignore` with a `!` rule, a rule with `..`, a rule over 4,096 characters, more than 64
-  KiB of rules for `libs/`, or a rule with a wildcard and pattern syntax that cannot be carried to
-  another folder (a `^` outside a set; a set that is empty or holds a slash, a backslash or a class
-  such as `[:alpha:]`; a backslash before a slash, a star, or a letter or digit other than `d`, `s`
-  and `w`; a `|`, `{` or `}`) is refused before the first move. So is a `libs/` that is a link, when
-  the project has rules of its own. The refusal names the line, or the folder.
+  KiB of rules for `libs/`, or a rule with a wildcard, a set or a backslash and pattern syntax that
+  cannot be carried to another folder (a `^` outside a set; a set that is empty or holds a slash, a
+  backslash or a class such as `[:alpha:]`; a backslash before a slash, a star, or a letter or digit
+  other than `d`, `s` and `w`; a `|`, `{` or `}`) is refused before the first move. So is a `libs/`
+  that is a link, when the project has rules of its own. The refusal names the line, the file or the
+  folder.
 - When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
   project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
@@ -322,9 +323,10 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
 - A member whose config imports nothing from its transport module, or still registers the empty
   service map, is reported by `setu check` as `setu.W009` until you make the printed changes.
 - `adopt` records whether the project's dependencies declare health and metrics support, and moves
-  the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` is
-  left in place and the step to move it by hand is printed. So is one in a `.git`, `.setu-ts` or
-  `node_modules` folder, or with such a name, and the run says so.
+  the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` inside
+  a folder that moves, such as `src/`, goes with it. Any other is left in place and the step to move
+  it by hand is printed. So is one in a `.git`, `.setu-ts` or `node_modules` folder, or with such a
+  name, and the run says so.
 - Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
   planned write that would overwrite a file the conversion is about to move. It lists every
   collision first, exits 1, writing nothing, names the project's source file and its destination and

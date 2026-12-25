@@ -375,7 +375,11 @@ export async function planAdoption(
   const creates: AdoptCreatedFile[] = [];
   const ignoreRules: string[] = [];
   const configuredPath = configuredEnvFilePath(source);
-  if (configuredPath !== undefined) {
+  // Inside a folder that moves, the file goes with it and its path still holds.
+  const movesWithFolder =
+    configuredPath?.includes('/') === true &&
+    ADOPTED_DIRECTORIES.includes(configuredPath.split('/')[0] ?? '');
+  if (configuredPath !== undefined && !movesWithFolder) {
     if (configuredPath.split('/').some(isToolFolder)) {
       // `.git` is a file in a linked worktree, and moving it ends the repository.
       notes.push(
@@ -497,7 +501,7 @@ export async function planAdoption(
     const reason = cause instanceof Error ? cause.message : String(cause);
     return {
       ok: false,
-      message: `${reason} The rules of the project's ${DOCKERIGNORE} cannot be carried to a linked ${LIBS_DIR}/.`,
+      message: `${reason} If ${LIBS_DIR}/ is a link, the rules of the project's ${DOCKERIGNORE} cannot be carried to it.`,
     };
   }
   try {
