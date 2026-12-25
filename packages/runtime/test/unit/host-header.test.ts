@@ -26,6 +26,7 @@ const VALID = [
   '[::1]:80',
   '[0:0:0:0:0:0:0:1]:80',
   'a%41.test',
+  'b%C3%BCcher.test',
 ];
 
 const INVALID = [
@@ -44,6 +45,10 @@ const INVALID = [
   '*.a.test',
   '%2A',
   'a%2ab.test:80',
+  'a%2Cb',
+  'a%22b',
+  'a%7Bb',
+  'a%60b:80',
   'a"b',
   'a{b}',
   'a`b',
