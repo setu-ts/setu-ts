@@ -336,7 +336,7 @@ describe('setu add choice prompts', () => {
       name: '--dialect with a non-drizzle --type',
       argv: ['add', 'mail', 'database', '--type', 'prisma', '--dialect', 'sqlite'],
       refusal:
-        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3@7 (@prisma/adapter-libsql@7 on Bun) by hand (database-plugin README, Prisma 7 setup).',
     },
     {
       name: 'an unknown --provider beside another package',

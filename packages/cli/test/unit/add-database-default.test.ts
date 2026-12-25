@@ -87,7 +87,29 @@ describe('setu add database without --type', () => {
     const p = await project({}, { '@prisma/client': 'npm:@prisma/client@^7' }, { runtime: 'deno' });
     expect(await p.run(['add', 'database', '--yes']), p.err.join('\n')).toBe(0);
     expect(p.config()).not.toContain('DatabasePlugin(');
-    expect(p.out).toContain('db:generate: prisma generate');
+    expect(p.out).toContain('db:generate: deno run -A npm:prisma@7 generate');
+    expect(p.out).toContain('db:deploy: deno run -A npm:prisma@7 migrate deploy');
+  });
+
+  // The latest `prisma` is a major ahead of the one the scripts pin.
+  it.each([
+    ['node', 'npm install @prisma/client@7 @prisma/adapter-pg@7 pg'],
+    ['bun', 'bun add @prisma/client@7 @prisma/adapter-pg@7 pg'],
+    ['deno', 'deno add npm:@prisma/client@7 npm:@prisma/adapter-pg@7 npm:pg'],
+  ] as const)('prints a Prisma install line at the pinned major on %s', async (runtime, line) => {
+    for (const argv of [
+      ['add', 'database', '--type', 'prisma', '--dry-run'],
+      ['add', 'database', '--type', 'prisma'],
+      ['add', 'database', 'cors', '--type', 'prisma'],
+    ]) {
+      const p = await project({}, {}, { runtime });
+      expect(await p.run([...argv, '--yes']), p.err.join('\n')).toBe(0);
+      expect(p.out).toContain(`  ${line}`);
+      expect(p.out).toContain(
+        '  App-owned clients (not plugin peers): @prisma/client@7 @prisma/adapter-pg@7 pg',
+      );
+      expect(p.out.join('\n')).not.toMatch(/@prisma\/[a-z-]+(?!@7|[a-z-])/);
+    }
   });
 
   it('plans a batch around the detected tool, its Compose service included', async () => {

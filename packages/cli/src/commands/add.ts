@@ -32,6 +32,7 @@ import {
   existingSchemaTool,
   type ExistingSchemaTool,
   otherSchemaToolRefusal,
+  prismaSpec,
   withDatabaseScripts,
   databaseConfig,
 } from './add-database.ts';
@@ -3616,9 +3617,9 @@ function dialectRefusal(
     // Each dialect Prisma 7 serves through a driver adapter names its adapter.
     const adapter =
       flag === 'mysql'
-        ? '@prisma/adapter-mariadb'
+        ? prismaSpec('@prisma/adapter-mariadb')
         : flag === 'sqlite'
-          ? '@prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun)'
+          ? `${prismaSpec('@prisma/adapter-better-sqlite3')} (${prismaSpec('@prisma/adapter-libsql')} on Bun)`
           : undefined;
     return `--dialect ${escapeName(flag)} is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; ${adapter === undefined ? 'see the database-plugin README, Prisma 7 setup.' : `register ${adapter} by hand (database-plugin README, Prisma 7 setup).`}`;
   }
@@ -4060,7 +4061,7 @@ const QDRANT_CLIENT_SPEC = '@qdrant/js-client-rest@1.20.0';
 
 function appBackendPackages(bare: string, arm: string, dialect = 'postgresql'): readonly string[] {
   if (bare === 'database-plugin' && arm === 'prisma')
-    return ['@prisma/client', '@prisma/adapter-pg', 'pg'];
+    return [prismaSpec('@prisma/client'), prismaSpec('@prisma/adapter-pg'), 'pg'];
   if (bare === 'database-plugin' && arm === 'drizzle') return DRIZZLE_DIALECTS[dialect] ?? [];
   if (bare === 'vector-store-plugin' && arm === 'qdrant') return [QDRANT_CLIENT_SPEC];
   return bare === 'vector-store-plugin' && arm === 'pgvector' ? ['pg'] : [];

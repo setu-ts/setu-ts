@@ -24,6 +24,15 @@ const SCHEMA_TOOLS: Readonly<
   prisma: { tool: 'prisma', config: 'prisma.config.ts' },
 };
 
+/**
+ * A Prisma package at the major version the generated scripts pin, for a line the user
+ * runs: the tool, its client and its adapters must share one, and `latest` moves on. The
+ * major alone holds no character a shell reads.
+ */
+export function prismaSpec(name: string): string {
+  return `${name}@${/\d+/.exec(CLIENT_RANGES['prisma']!)![0]}`;
+}
+
 /** Manifest sections that can pin a package. */
 const DEPENDENCY_FIELDS = [
   'dependencies',
@@ -356,7 +365,11 @@ export function withDatabaseScripts(
           'db:deploy': 'prisma migrate deploy',
         };
   if (runtime === 'deno') {
-    for (const [name, command] of Object.entries(commands)) log(`${name}: ${command}`);
+    // Nothing installs the tool on Deno, so Prisma's lines run it by its own name.
+    for (const [name, command] of Object.entries(commands))
+      log(
+        `${name}: ${type === 'prisma' ? command.replace(/^prisma/, `deno run -A npm:${prismaSpec('prisma')}`) : command}`,
+      );
     return undefined;
   }
   const parsed = JSON.parse(source) as Record<string, unknown>;

@@ -1585,12 +1585,12 @@ describe('M139d add request and backend contracts', () => {
       [
         ['--type', 'prisma', '--dialect', 'mysql'],
         2,
-        '--dialect mysql is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect mysql is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb@7 by hand (database-plugin README, Prisma 7 setup).',
       ],
       [
         ['--type', 'prisma', '--dialect', 'sqlite'],
         2,
-        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3@7 (@prisma/adapter-libsql@7 on Bun) by hand (database-plugin README, Prisma 7 setup).',
       ],
       [
         ['--type', 'prisma', '--dialect', 'oracle'],
