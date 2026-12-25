@@ -12,6 +12,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Stay on Prisma 7
+
+**Who:** applications with `@setu-ts/database-plugin` and Prisma.
+
+`npm install` now stops with `ERESOLVE` when `prisma` or `@prisma/client` is not version 7. Set both
+to `^7`, and the driver adapter with them.
+
 ### Have the field-encryption keys ready at start
 
 **Who:** applications that set `SecretsPlugin({ fieldKeys })`.

@@ -50,7 +50,7 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   '@opentelemetry/instrumentation-mongodb': '^0.79.1',
   nodemailer: '^10',
   '@aws-sdk/client-sesv2': '^3',
-  'drizzle-orm': '0.45.2',
+  'drizzle-orm': '^0.45.2',
   mongodb: '^7.8.0',
   '@aws-sdk/client-dynamodb': '^3',
   '@azure/cosmos': '^4',

@@ -130,13 +130,20 @@ const LINT_DEV_DEPENDENCIES: Readonly<Record<string, string>> = {
 const DENO_TYPES_MEMBERS: readonly string[] = ['packages/runtime', 'packages/cli'];
 
 /**
+ * The lowest `drizzle-orm` the peer range accepts. `pnpm run check:compat` runs the Drizzle suites
+ * on it (`SETU_DRIZZLE_ORM=floor`, `scripts/codemods/node-test-config.ts`).
+ */
+const DRIZZLE_FLOOR = 'npm:drizzle-orm@0.45.2';
+
+/**
  * Command-line tools a member's CI steps run with `pnpm exec`, pinned so the lockfile resolves
  * their whole graph. No import names them, so the scan cannot find them. `prisma` generates the
  * MySQL Prisma test client (`.github/workflows/ci.yml`); bump it with the `@prisma/client` version `pnpm-lock.yaml`
  * resolves, which no gate compares.
  */
 const TOOL_DEV_DEPENDENCIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  'packages/database-plugin': { prisma: '7.10.1' },
+  'packages/database-plugin': { prisma: '7.10.1', 'drizzle-orm-floor': DRIZZLE_FLOOR },
+  'packages/vector-store-plugin': { 'drizzle-orm-floor': DRIZZLE_FLOOR },
 };
 
 /**
@@ -325,6 +332,16 @@ export function classifyMember(
   // Classification overrides, each applied only when the scan actually found the dependency;
   // an override whose target is absent is itself a refusal (the table cannot drift ahead of the code).
   for (const override of overridesFor(member.dir)) {
+    if (override.kind === 'peer-only') {
+      if (override.range === undefined) {
+        refusals.push(
+          `override ${member.dir} → ${override.dependency}: a peer-only one needs a range`,
+        );
+      } else {
+        peerDependencies.set(override.dependency, override.range);
+      }
+      continue;
+    }
     const scanned =
       dependencies.get(override.dependency) ??
       peerDependencies.get(override.dependency) ??
@@ -587,7 +604,7 @@ export function renderRootPackageJson(): string {
         'check:third-party': 'node scripts/check-third-party-code.ts',
         'check:api-docs': 'node scripts/generate-api-docs.ts --check',
         'check:compat':
-          'SETU_TEST_MEMBER=packages/validation-plugin pnpm exec vitest run packages/validation-plugin/test/unit/validation-service.test.ts && SETU_TEST_MEMBER=packages/openapi-plugin pnpm exec vitest run packages/openapi-plugin/test/unit/zod-to-openapi.test.ts packages/openapi-plugin/test/unit/zod4-to-openapi.test.ts packages/openapi-plugin/test/unit/zod4-dedup.test.ts packages/openapi-plugin/test/integration/openapi-zod4-integration.test.ts && SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run packages/database-plugin/test/integration/real-import.test.ts packages/database-plugin/test/integration/real-drizzle-adapter.test.ts',
+          'SETU_TEST_MEMBER=packages/validation-plugin pnpm exec vitest run packages/validation-plugin/test/unit/validation-service.test.ts && SETU_TEST_MEMBER=packages/openapi-plugin pnpm exec vitest run packages/openapi-plugin/test/unit/zod-to-openapi.test.ts packages/openapi-plugin/test/unit/zod4-to-openapi.test.ts packages/openapi-plugin/test/unit/zod4-dedup.test.ts packages/openapi-plugin/test/integration/openapi-zod4-integration.test.ts && SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run packages/database-plugin/test/integration/real-import.test.ts packages/database-plugin/test/integration/real-drizzle-adapter.test.ts && SETU_DRIZZLE_ORM=floor SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run drizzle real-import filter-conformance tenant-schema && SETU_DRIZZLE_ORM=floor SETU_TEST_MEMBER=packages/vector-store-plugin pnpm exec vitest run pgvector conformance',
         'check:script-coverage': 'pnpm run test:tooling:coverage',
         'docs:api': 'node scripts/generate-api-docs.ts',
         'release:docs': 'node scripts/generate-api-docs.ts',

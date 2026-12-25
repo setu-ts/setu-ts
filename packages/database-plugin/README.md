@@ -37,12 +37,13 @@ owns the optional ORM and driver clients and injects them into the plugin.
 
 ## ORM compatibility
 
-Drizzle's current tested baseline is `0.45.2`; a broader application-instance range is pending
-removal of the adapter's exact lazy-loader pin and tests at both declared endpoints. Prisma v7 is
-the current integration, but its formal support range is also pending a boundary repair. Pass
-`options.provider` for connector-sensitive `contains` filters rather than relying on automatic
-connector detection: that fallback is not a compatibility promise. This distinction is deliberate —
-a documented range is a tested compatibility claim, not a guess.
+- **Drizzle:** `drizzle-orm` `^0.45.2`. The Drizzle suites run on `0.45.2` and on the newest `0.45`.
+- **Prisma:** version 7 of `prisma`, `@prisma/client` and the driver adapter. Prisma 8 is not
+  supported.
+
+Both ranges are optional peer dependencies, so npm stops an install beside another version with
+`ERESOLVE`. Pass `options.provider` for connector-sensitive `contains` filters rather than relying
+on automatic connector detection: that fallback is not a compatibility promise.
 
 ## Installation
 

@@ -43,8 +43,10 @@
     "@aws-sdk/client-dynamodb": "^3",
     "@azure/cosmos": "^4",
     "@google-cloud/bigtable": "^6",
-    "drizzle-orm": "0.45.2",
-    "mongodb": "^7.8.0"
+    "@prisma/client": "^7",
+    "drizzle-orm": "^0.45.2",
+    "mongodb": "^7.8.0",
+    "prisma": "^7"
   },
   "peerDependenciesMeta": {
     "@aws-sdk/client-dynamodb": {
@@ -56,10 +58,16 @@
     "@google-cloud/bigtable": {
       "optional": true
     },
+    "@prisma/client": {
+      "optional": true
+    },
     "drizzle-orm": {
       "optional": true
     },
     "mongodb": {
+      "optional": true
+    },
+    "prisma": {
       "optional": true
     }
   },
@@ -79,7 +87,8 @@
     "@setu-ts/testing": "workspace:^",
     "@types/node": "^24",
     "@types/pg": "^8.23.1",
-    "drizzle-orm": "0.45.2",
+    "drizzle-orm": "^0.45.2",
+    "drizzle-orm-floor": "npm:drizzle-orm@0.45.2",
     "mongodb": "^7.8.0",
     "mysql2": "^3.25.0",
     "pg": "^8.0.0",

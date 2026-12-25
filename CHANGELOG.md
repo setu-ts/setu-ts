@@ -27,6 +27,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin, vector-store-plugin** (M152a) — The `drizzle-orm` peer range is `^0.45.2`, was
+  exactly `0.45.2`, and a scaffold installs that range.
+- **database-plugin** (M152a) — `prisma` and `@prisma/client` are optional peers at `^7`, so npm
+  refuses an install beside Prisma 8, which the plugin does not support.
 - **secrets-plugin** (M152a) — `SecretsPlugin({ fieldKeys })` reads the keys at start, so a missing
   or short key stops the start with an error naming it, not the first encrypted request.
 - **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
