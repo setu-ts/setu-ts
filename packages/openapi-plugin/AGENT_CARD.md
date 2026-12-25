@@ -54,7 +54,7 @@ export function registerStatusRoutes(router: IRouterApi): void {
 
 - `swagger: false` disables the UI; `swagger.assets` also accepts a custom `baseUrl` object.
 - `errorSchema: 'rfc9457'` adds a Problem Details error body.
-- `deriveSecurity: { scheme }` derives requirements from branded guards; the scheme must be
-  declared.
+- `deriveSecurity: { scheme, headerParameter? }` derives requirements from branded guards; declare
+  the scheme.
 - Duplicate declared operation IDs throw `OperationIdError`. Upload routes document multipart. Use
   security schemes to describe Authorization.

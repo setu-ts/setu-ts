@@ -504,6 +504,29 @@ policy at all, and the condition is permanent for that deployment. A principal t
 a policy check still gets `403`. The guards fail **closed** either way — supply `rbac` to make them
 evaluate.
 
+### Using an API key in Swagger UI
+
+Name the key's header in a security scheme, and
+[`@setu-ts/openapi-plugin`](https://github.com/setu-ts/setu-ts/tree/main/packages/openapi-plugin)
+marks every route behind a guard with it:
+
+```typescript
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
+
+OpenApiPlugin({
+  title: 'Orders',
+  version: '1.0.0',
+  securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' } },
+  deriveSecurity: { scheme: 'apiKey' },
+});
+```
+
+The Swagger UI page then has an **Authorize** button that takes the key once for all of them. If you
+set `apiKey.header`, use that name. Add `headerParameter: true` to `deriveSecurity` for an editable
+field on each operation as well.
+[Guards and OpenAPI](https://setu-ts.dev/docs/auth-limits-events/#guards-and-openapi) says what each
+guard documents.
+
 ## Password Hashing
 
 `PasswordHasher` is an exported utility for provisioning passwords and verifying them inside a

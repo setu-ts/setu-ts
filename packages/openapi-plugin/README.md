@@ -175,7 +175,7 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `endpoint`             | `string`                         | `'/docs'`                             | Path for the Swagger UI page.                                |
 | `specEndpoint`         | `string`                         | `'/openapi.json'`                     | Path for the JSON spec.                                      |
 | `security`             | `readonly SecurityRequirement[]` | —                                     | Document-level requirement inherited by every operation.     |
-| `deriveSecurity`       | `{ scheme: string }`             | —                                     | Derive each operation's requirement from its route guards.   |
+| `deriveSecurity`       | `{ scheme, headerParameter? }`   | —                                     | Derive each operation's requirement from its route guards.   |
 | `exclude`              | `readonly string[]`              | —                                     | Router paths to omit; matches the resolved pattern.          |
 | `excludeOwners`        | `readonly string[]`              | `['health-plugin', 'metrics-plugin']` | Plugin names whose routes are omitted, by `RouteInfo.owner`. |
 | `deriveRequestSchemas` | `boolean`                        | `true`                                | Fill `requestBody`/`parameters` from validation middleware.  |
@@ -206,16 +206,17 @@ spec routes serve (a later `addSchema` invalidates them as today).
 
 `OpenApiDocumentDefinition` is
 `{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
-where `deriveSecurity` is `{ scheme }` or `false`. `prefixes` are the registered route patterns (as
-`listRoutes()` reports them) the document contains: a string prefix matches a registered pattern
-that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not
-`/api/v10`); a `RegExp` prefix matches with `test()`. Unset fields inherit the plugin's. A document
-whose effective `security` or `deriveSecurity` (its own, or inherited) names a scheme its effective
-`securitySchemes` does not declare is refused at construction (`OpenApiDocumentOptionsError`, reason
-`document-security`, naming the document, the scheme and the field it came through) — the rule the
-whole document is held to. `deriveSecurity: false` turns derivation off for one document, the way
-out when the plugin's derived scheme is not among the document's own `securitySchemes`. A document
-whose `prefixes` match no route is built empty and warned about once, through `onWarning`.
+where `deriveSecurity` is `{ scheme, headerParameter? }` or `false`. `prefixes` are the registered
+route patterns (as `listRoutes()` reports them) the document contains: a string prefix matches a
+registered pattern that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and
+`/api/v1/x`, not `/api/v10`); a `RegExp` prefix matches with `test()`. Unset fields inherit the
+plugin's. A document whose effective `security` or `deriveSecurity` (its own, or inherited) names a
+scheme its effective `securitySchemes` does not declare is refused at construction
+(`OpenApiDocumentOptionsError`, reason `document-security`, naming the document, the scheme and the
+field it came through) — the rule the whole document is held to. `deriveSecurity: false` turns
+derivation off for one document, the way out when the plugin's derived scheme is not among the
+document's own `securitySchemes`. A document whose `prefixes` match no route is built empty and
+warned about once, through `onWarning`.
 
 The Swagger UI lists the whole document first (primary) and each named one through `urls`.
 `SwaggerOptions.primary` names the document to load first (refused at construction when it names no
@@ -621,6 +622,24 @@ correct for `authMiddleware()` — it populates rather than enforces); roles and
 expressed, since a requirement names a scheme and none can be inferred from `'admin'`; and the
 scheme name is configured rather than inferred, because a guard cannot know what your document calls
 it.
+
+For an API key, `headerParameter: true` also lists the key's header as an optional parameter, so
+Swagger UI shows a field for it on each operation next to the Authorize button, and a generated
+client accepts it:
+
+```typescript
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
+
+OpenApiPlugin({
+  securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' } },
+  deriveSecurity: { scheme: 'apiKey', headerParameter: true },
+});
+```
+
+An operation gets the field when its own requirement, derived or declared, names the scheme, and the
+route does not declare the header itself; one that only inherits the document's `security` does not.
+Startup refuses the option for any other kind of scheme, and for a header named `Accept`,
+`Content-Type` or `Authorization`, which OpenAPI tells tools to ignore.
 
 On a decorated controller, `@Public` produces the same empty `security` array, so the opt-out is
 available without writing a schema:

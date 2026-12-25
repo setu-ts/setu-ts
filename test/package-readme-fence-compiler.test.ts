@@ -106,7 +106,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M147: +5 for signed values, signed links, the accounts option, the reset routes and remember-me.
   // Authentication events: +1 for the CAPABILITIES.AUTH_EVENTS subscribe example.
   // M143n: topic sections move to docs/auth-*.md, gated as guides.
-  'packages/auth-plugin/README.md': 9,
+  'packages/auth-plugin/README.md': 10,
   'packages/static-plugin/README.md': 3,
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
@@ -225,7 +225,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M149: +1 for the store-channel and inbox example.
   'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
-  'packages/openapi-plugin/README.md': 8,
+  'packages/openapi-plugin/README.md': 9,
   // M147: +2 for the credentials-file option and the editing script.
   'packages/secrets-plugin/README.md': 9,
   'packages/service-discovery-plugin/README.md': 6,

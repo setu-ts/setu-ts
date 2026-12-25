@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **openapi-plugin** (M152c) — `deriveSecurity.headerParameter` lists an API key's header as an
+  optional parameter, so that Swagger UI shows a field for it.
 - **telemetry-plugin** (M152c) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
   processor's queue size, batch size and times.
 - **common, runtime, kernel, testing** (M152c) — `ctx.request.bodyStream({ maxBytes })` streams a

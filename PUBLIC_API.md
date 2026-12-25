@@ -13443,6 +13443,13 @@ document-level `security`. The scope list is the union of every authenticated br
 sorted and de-duplicated, so two `requireScopes` guards on one route produce one requirement; a
 route guarded by `requireAuth()` alone keeps the empty list.
 
+`deriveSecurity.headerParameter: true` also lists an API-key scheme's header as an optional string
+parameter of each operation whose own requirement, derived or declared, names that scheme, unless
+the route declares the header itself. The option is refused with `OpenApiDocumentOptionsError`
+(`document-security`) at start when the scheme is not `{ type: 'apiKey', in: 'header', name }`, or
+its name is `Accept`, `Content-Type` or `Authorization`. A named document inherits or overrides it
+with the rest of `deriveSecurity`.
+
 Three limits, stated rather than left to discovery:
 
 - **Only route-level middleware is inspected.** Middleware added with `app.middleware.add()` is not

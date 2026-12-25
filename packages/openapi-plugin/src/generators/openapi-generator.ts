@@ -29,6 +29,11 @@ import {
   documentsBearerChallenge,
   PROBLEM_DETAILS_SCHEMA,
 } from './error-responses.ts';
+import {
+  apiKeyHeaderParameters,
+  RESERVED_HEADER_NAMES,
+  validateHeaderParameter,
+} from './security-header.ts';
 import { versionHeader, versionMediaTypes } from './version-selector.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 
@@ -58,19 +63,6 @@ export interface OpenApiTag {
 
 /** Prefix of a component reference in the generated document. */
 const COMPONENT_REF_PREFIX = '#/components/schemas/';
-
-/**
- * Header names a route's `headers` schema may not document as parameters
- * (M143l §3.16). Per OpenAPI 3.1 such a parameter "SHALL be ignored" by
- * tooling, and Swagger UI draws it but never sends it — so a hand-declared
- * one is dropped from the operation's parameters with a warning, and the way
- * out is a security scheme. Compared by lower-cased name.
- */
-const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
-  'authorization',
-  'accept',
-  'content-type',
-]);
 
 /**
  * The keywords of a declared upload body that the merged multipart body sets
@@ -481,9 +473,15 @@ export interface OpenApiGeneratorOptions {
    *
    * A requirement declared on the route's own `schema.security` always wins.
    *
+   * `headerParameter: true` also lists the header of an API-key scheme as an
+   * optional parameter of each operation whose own requirement, derived or
+   * declared, names it, unless the route declares that header itself. It needs
+   * `scheme` to be `{ type: 'apiKey', in: 'header', name }`, with a name that
+   * OpenAPI does not reserve (`Accept`, `Content-Type`, `Authorization`).
+   *
    * @defaultValue undefined — nothing is derived
    */
-  readonly deriveSecurity?: { readonly scheme: string };
+  readonly deriveSecurity?: { readonly scheme: string; readonly headerParameter?: boolean };
   /**
    * Router paths to leave out of the generated document.
    *
@@ -794,10 +792,11 @@ export class OpenApiGenerator {
    * Creates a new OpenAPI generator.
    *
    * @param options - Generator options
-   * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat or `errorSchema` is unknown
+   * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat, `errorSchema` is unknown, or `deriveSecurity.headerParameter` names a scheme without an API-key header
    */
   constructor(options: OpenApiGeneratorOptions) {
     validateDocumentMetadata(options);
+    validateHeaderParameter('The document', options.securitySchemes, options.deriveSecurity);
     this.#options = {
       title: options.title ?? 'API',
       version: options.version ?? '1.0.0',
@@ -1386,6 +1385,16 @@ export class OpenApiGenerator {
       selector?.in === 'media-type' && version !== undefined
         ? versionMediaTypes(selector, version, responses)
         : undefined;
+    // Precedence: a DECLARED requirement wins, then a DERIVED one, then
+    // nothing — which leaves the operation inheriting the document-level
+    // default. The declared test is deliberately `!== undefined` rather than
+    // a length check, because an empty array is the specification's way of
+    // marking an operation public and is what lets a route opt out.
+    const security = schema?.security ?? this.#deriveSecurity(route);
+    if (this.#options.deriveSecurity?.headerParameter === true && security !== undefined)
+      parameters.push(
+        ...apiKeyHeaderParameters(security, this.#options.securitySchemes, parameters),
+      );
 
     return {
       operationId,
@@ -1402,14 +1411,7 @@ export class OpenApiGenerator {
       ...(this.#operationDiagnostics.length > 0
         ? { 'x-setu-unrepresentable': [...this.#operationDiagnostics] }
         : {}),
-      // Precedence: a DECLARED requirement wins, then a DERIVED one, then
-      // nothing — which leaves the operation inheriting the document-level
-      // default. The declared test is deliberately `!== undefined` rather than
-      // a length check, because an empty array is the specification's way of
-      // marking an operation public and is what lets a route opt out.
-      ...(schema?.security !== undefined
-        ? { security: schema.security }
-        : this.#deriveSecurity(route)),
+      ...(security === undefined ? {} : { security }),
     };
   }
 
@@ -1548,21 +1550,18 @@ export class OpenApiGenerator {
   /**
    * Derives an operation's security requirement from the guards on its route.
    *
-   * Returns a spreadable fragment rather than a value so the caller can splice
-   * it in without a second `undefined` check: `{}` contributes no `security`
-   * key at all, which is what lets the document-level default apply.
-   *
    * `authenticated: true` wins over `false` when both are present, because
    * that is what the middleware chain does — `publicRoute()` only calls
    * `next()`, so a route carrying it alongside `requireAuth()` still rejects
    * an anonymous caller.
    *
    * @param route - The route being documented
-   * @returns `{ security }` when a requirement was derived, else `{}`
+   * @returns The requirement, or `undefined` when no guard says anything, which
+   * leaves the document-level default to apply
    */
-  #deriveSecurity(route: RouteInfo): { security?: readonly SecurityRequirement[] } {
+  #deriveSecurity(route: RouteInfo): readonly SecurityRequirement[] | undefined {
     const derive = this.#options.deriveSecurity;
-    if (derive === undefined) return {};
+    if (derive === undefined) return undefined;
 
     let sawBrand = false;
     let authenticated = false;
@@ -1577,10 +1576,10 @@ export class OpenApiGenerator {
       }
     }
 
-    if (!sawBrand) return {};
+    if (!sawBrand) return undefined;
     // Sorted and unique so the document does not depend on guard order; an
     // authenticated route with no scope guard keeps the empty list.
-    return { security: authenticated ? [{ [derive.scheme]: [...scopes].sort() }] : [] };
+    return authenticated ? [{ [derive.scheme]: [...scopes].sort() }] : [];
   }
 
   /**
