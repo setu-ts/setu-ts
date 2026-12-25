@@ -678,6 +678,10 @@ export interface IMessageBroker {
   connect(): Promise<void>;
   /**
    * Closes the broker connection.
+   *
+   * Wait for it before calling {@linkcode IMessageBroker.connect} again. A
+   * broker that is still closing can count as connected: `connect()` then
+   * returns at once, and the broker is closed when `disconnect()` finishes.
    */
   disconnect(): Promise<void>;
   /**

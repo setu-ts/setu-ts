@@ -1,3 +1,4 @@
+import process from 'node:process';
 import { describe, expect, it, vi } from 'vitest';
 import type { ILogger, LogLevel, LogMetadata } from '@setu-ts/common';
 import { CAPABILITIES, createRedactionService } from '@setu-ts/common';
@@ -95,6 +96,20 @@ function pinoRecorder(): { factory: PinoFactory; calls: Call[] } {
     };
   };
   return { factory: (() => make({})) as unknown as PinoFactory, calls };
+}
+
+/** Runs `work` and returns the rejections nothing handled meanwhile. */
+async function unhandledDuring(work: () => void): Promise<unknown[]> {
+  const unhandled: unknown[] = [];
+  const record = (reason: unknown): void => void unhandled.push(reason);
+  process.on('unhandledRejection', record);
+  try {
+    work();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    process.off('unhandledRejection', record);
+  }
+  return unhandled;
 }
 
 describe('log calls never throw to their caller', () => {
@@ -245,6 +260,42 @@ describe('log calls never throw to their caller', () => {
       await first.stop();
       await second.stop();
       await third.stop();
+    }
+  });
+
+  it('should handle a sink that rejects, on every level and on child(), and report it once', async () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const lines: string[] = [];
+    // Plain functions: a spy would mark the promise it returns as handled.
+    const reject = (message: unknown): Promise<void> => {
+      lines.push(String(message));
+      return Promise.reject(new TypeError('sink canary'));
+    };
+    const { logger, stop } = await customLogger({
+      level: 'trace',
+      fatal: reject,
+      error: reject,
+      warn: reject,
+      info: reject,
+      debug: reject,
+      trace: reject,
+      child: reject,
+    } as unknown as ILogger);
+    try {
+      const unhandled = await unhandledDuring(() => {
+        for (const level of ['fatal', 'error', 'warn', 'info'] as const) logger[level](level);
+        logger.child({ requestId: 'r1' }).info('from the child');
+      });
+      expect(unhandled).toEqual([]);
+      expect(lines).toEqual(expect.arrayContaining(['fatal', 'info', 'from the child']));
+      expect(stderr.mock.calls).toEqual([
+        [
+          '[@setu-ts/logger-plugin] custom logger sink threw TypeError; records it rejects are dropped (reported once)',
+        ],
+      ]);
+    } finally {
+      stderr.mockRestore();
+      await stop();
     }
   });
 
