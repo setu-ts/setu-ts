@@ -232,8 +232,9 @@ export const D1_TRANSACTION_CASES: Readonly<Record<string, (db: ID1Database) => 
 
   'saves a condition D1 reads back in another form': async (db) => {
     const { tx, tasks, sql, rows } = await open(db);
-    // D1 answers an integer above 2^53 rounded; SQLite ignores case in a column name.
-    await sql('UPDATE tasks SET account = 9007199254740993');
+    // D1 answers an integer above 2^53 rounded. SQLite ignores case in a column
+    // name, and this column ignores it in its values too.
+    await sql("UPDATE tasks SET account = 9007199254740993, tenant_id = 'A'");
     await tasks.updateWhere!(7, { account: '9007199254740993' }, { body: 'one' });
     await tasks.updateWhere!(7, { TENANT_ID: 'a' }, { version: 2 });
     await tx.commit();
