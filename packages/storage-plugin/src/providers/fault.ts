@@ -44,6 +44,9 @@ const WRITES: ReadonlySet<StorageOperation> = new Set(['put', 'delete']);
 /** The longest cause message copied into a provider-named error. */
 const MAX_CAUSE_MESSAGE = 300;
 
+/** The longest SDK error code copied after it. */
+const MAX_CAUSE_CODE = 64;
+
 /** The error a call rejects with when its bound expires. */
 export class StorageDeadlineError extends Error {
   override readonly name = 'StorageDeadlineError';
@@ -109,7 +112,8 @@ export function runBounded<T>(
 
 /**
  * Reads the HTTP status a backend answered, from the shapes the three SDKs
- * use: AWS `$metadata.httpStatusCode`, Azure `statusCode`, GCS numeric `code`.
+ * use: AWS `$metadata.httpStatusCode`, Azure `statusCode`, GCS numeric `code`,
+ * or numeric `status` where its `code` is a string.
  *
  * @param error - The thrown value
  * @returns The status, or `undefined` when none was answered
@@ -120,8 +124,14 @@ export function answeredStatus(error: unknown): number | undefined {
     $metadata?: { httpStatusCode?: unknown };
     statusCode?: unknown;
     code?: unknown;
+    status?: unknown;
   };
-  for (const candidate of [record.$metadata?.httpStatusCode, record.statusCode, record.code]) {
+  for (const candidate of [
+    record.$metadata?.httpStatusCode,
+    record.statusCode,
+    record.code,
+    record.status,
+  ]) {
     if (typeof candidate === 'number' && candidate >= 100 && candidate <= 599) return candidate;
   }
   return undefined;
@@ -139,8 +149,9 @@ export function answeredStatus(error: unknown): number | undefined {
  *   `500`, `502`, `504`, or a refusal after the SDK retried, or from a client
  *   whose attempt count is unknown and which may retry on its own).
  * - Anything else (a refused credential, a missing bucket) becomes a plain
- *   `Error` whose message names the plugin, the provider and the call, with the
- *   original as `cause`: the response stays a masked `500`, and the log says
+ *   `Error` whose message names the plugin, the provider and the call and ends
+ *   with the answered status and the SDK's string `code` (a refused `HEAD` has no
+ *   other text), with the original as `cause`: the response stays a masked `500`, and the log says
  *   which backend failed.
  *
  * @param error - The rejection
@@ -191,12 +202,42 @@ export function toStorageError(
     return new BackendOutcomeUnknownError(label, { cause: error });
   }
   const message = error instanceof Error ? error.message : describeValue(error);
-  // Control characters (CR/LF, C1 and the Unicode line separators included) are
-  // replaced, so a backend's text
-  // cannot forge a log line.
+  return new Error(`${label} failed: ${printable(message, MAX_CAUSE_MESSAGE)}${detailOf(error)}`, {
+    cause: error,
+  });
+}
+
+/**
+ * A backend's text for a message: control characters (CR/LF, C1 and the Unicode
+ * line separators included) are replaced, so it cannot forge a log line, and it
+ * is cut to `max` characters.
+ *
+ * @param text - The backend's text
+ * @param max - The most characters kept
+ * @returns The printable text
+ */
+function printable(text: string, max: number): string {
   // eslint-disable-next-line no-control-regex -- control characters are what it replaces
-  const printable = message.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ');
-  return new Error(`${label} failed: ${printable.slice(0, MAX_CAUSE_MESSAGE)}`, { cause: error });
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').slice(0, max);
+}
+
+/**
+ * The status and string code a rejection carries, as the end of a message.
+ * Only these two values are read, never the SDK's other fields, which can hold
+ * a signed URL.
+ *
+ * @param error - The rejection
+ * @returns ` (status 403, code AccessDenied)`, or `''` when it carries neither
+ */
+function detailOf(error: unknown): string {
+  const status = answeredStatus(error);
+  const code =
+    typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  const parts = [
+    ...(status === undefined ? [] : [`status ${status}`]),
+    ...(typeof code === 'string' && code !== '' ? [`code ${printable(code, MAX_CAUSE_CODE)}`] : []),
+  ];
+  return parts.length === 0 ? '' : ` (${parts.join(', ')})`;
 }
 
 /**
