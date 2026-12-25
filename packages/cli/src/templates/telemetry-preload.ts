@@ -15,6 +15,11 @@
  * `catch` swallows it, and the application starts with nothing wrapped. That
  * is what lets every Node project carry the preload, telemetry or not.
  *
+ * Worker threads inherit `--import`, and no plugin enables an instrumentation
+ * inside one, so the preload registers its hook on the main thread only. It
+ * resolves the hook first, so a project without the instrumentation package
+ * starts no loader thread either.
+ *
  * Node only: Deno and Bun scripts carry no preload, since OpenTelemetry's
  * auto-instrumentation records `unsupported platform` there anyway.
  *
@@ -28,9 +33,8 @@ export const TELEMETRY_PRELOAD_PATH: string = 'instrumentation.mjs';
 export const TELEMETRY_PRELOAD_FLAG: string = `--import ./${TELEMETRY_PRELOAD_PATH}`;
 
 /**
- * The database arm whose driver the preload also hooks: the
- * `setu add database` arm the project runs, when a hook-based driver
- * instrumentation exists for it.
+ * A database driver the preload also hooks, when the project declares it and a
+ * hook-based instrumentation exists for it.
  *
  * @since 0.14.1
  */
@@ -57,62 +61,114 @@ const DRIVER_HOOK_MODULES: Readonly<Record<TelemetryDriverArm, readonly string[]
 
 /** The driver dependency that names each arm. */
 const DRIVER_DEPENDENCIES: Readonly<Record<TelemetryDriverArm, readonly string[]>> = {
-  pg: ['pg'],
+  // Prisma on PostgreSQL runs the pg driver under its adapter.
+  pg: ['pg', '@prisma/adapter-pg'],
   mysql2: ['mysql2'],
   mongodb: ['mongodb'],
 };
 
+/** Every driver, in the order the preload lists them. */
+const DRIVER_ARMS: readonly TelemetryDriverArm[] = ['pg', 'mysql2', 'mongodb'];
+
 /**
- * The modules the preload's loader hook wraps: the base set, plus the project's
- * database driver when an arm is given (the `pg` arm hooks `pg` and
- * `pg-pool`).
+ * The modules the preload's loader hook wraps: the base set, plus those of each
+ * database driver given (`pg` hooks `pg` and `pg-pool`).
  *
- * @param arm - The project's database arm, when it has one
+ * @param arms - The drivers the project declares
  * @returns The hook module list
  * @since 0.14.1
  */
-export function telemetryHookModules(arm?: TelemetryDriverArm): readonly string[] {
-  return arm === undefined
-    ? BASE_TELEMETRY_HOOK_MODULES
-    : [...BASE_TELEMETRY_HOOK_MODULES, ...DRIVER_HOOK_MODULES[arm]];
+export function telemetryHookModules(arms: readonly TelemetryDriverArm[] = []): readonly string[] {
+  return [
+    ...BASE_TELEMETRY_HOOK_MODULES,
+    ...DRIVER_ARMS.filter((arm) => arms.includes(arm)).flatMap((arm) => DRIVER_HOOK_MODULES[arm]),
+  ];
 }
 
 /** The hook modules the arm-less preload wraps (fixed set). @since 0.14.1 */
 export const TELEMETRY_HOOK_MODULES: readonly string[] = telemetryHookModules();
 
 /**
- * Reads a project's database arm from its dependency names: the first driver
- * the manifests declare. Prisma names no driver here on purpose — Prisma on
- * MySQL runs through the mariadb adapter, which has no OpenTelemetry
- * instrumentation, so the project stays uninstrumented and the CLI says so.
+ * Reads every database driver a project's dependency names declare. Prisma on
+ * MySQL names none on purpose: it runs through the mariadb adapter, which has no
+ * OpenTelemetry instrumentation, so it stays uninstrumented and the CLI says so.
  *
  * @param dependencies - The dependency names the project's manifests declare
- * @returns The database arm, or `undefined` when none matches
- * @since 0.14.1
+ * @returns The drivers, in the order the preload lists them
+ * @since 0.15.0
  */
-export function telemetryArmOfDependencies(
+export function telemetryArmsOfDependencies(
   dependencies: Iterable<string>,
-): TelemetryDriverArm | undefined {
+): readonly TelemetryDriverArm[] {
   const names = new Set(dependencies);
-  for (const [arm, markers] of Object.entries(DRIVER_DEPENDENCIES) as [
-    TelemetryDriverArm,
-    readonly string[],
-  ][]) {
-    if (markers.some((marker) => names.has(marker))) return arm;
-  }
-  return undefined;
+  return DRIVER_ARMS.filter((arm) =>
+    DRIVER_DEPENDENCIES[arm].some((dependency) => names.has(dependency)),
+  );
+}
+
+/** Every set of drivers a project can declare, the empty one first. */
+function driverSets(): readonly (readonly TelemetryDriverArm[])[] {
+  return DRIVER_ARMS.reduce<readonly (readonly TelemetryDriverArm[])[]>(
+    (sets, arm) => [...sets, ...sets.map((set) => [...set, arm])],
+    [[]],
+  );
 }
 
 /**
- * Builds the preload's contents, hooking the project's database driver when an
- * arm is given.
+ * Whether a preload is one the CLI wrote, for any set of drivers, so a run may
+ * replace it. Anything else is the developer's.
  *
- * @param arm - The project's database arm, when it has one
+ * @param contents - The file on disk
+ * @returns Whether the text is the CLI's own
+ * @since 0.15.0
+ */
+export function isGeneratedTelemetryPreload(contents: string): boolean {
+  return driverSets().some(
+    (arms) =>
+      contents === telemetryPreloadContents(arms) || contents === everyThreadPreloadContents(arms),
+  );
+}
+
+/**
+ * Builds the preload's contents, hooking the project's database drivers.
+ *
+ * @param arms - The drivers the project declares
  * @returns The preload file contents
  * @since 0.14.1
  */
-export function telemetryPreloadContents(arm?: TelemetryDriverArm): string {
-  const modules = telemetryHookModules(arm);
+export function telemetryPreloadContents(arms: readonly TelemetryDriverArm[] = []): string {
+  const modules = telemetryHookModules(arms);
+  return `// Registers OpenTelemetry's ESM loader hook before the application loads, so
+// the Redis, AMQP and Kafka drivers the plugins import lazily can be traced.
+// The start scripts and the image run this with \`node --import\`.
+//
+// Without @opentelemetry/instrumentation installed this does nothing and the
+// application starts normally. \`setu add telemetry\` installs it.
+import { register } from 'node:module';
+import { isMainThread } from 'node:worker_threads';
+
+// Worker threads run this file too, and nothing there uses the hook.
+if (isMainThread) {
+  try {
+    register(import.meta.resolve('@opentelemetry/instrumentation/hook.mjs'), {
+      data: {
+        include: [
+${modules.map((name) => `          '${name}',`).join('\n')}
+        ],
+      },
+    });
+  } catch {
+    // No instrumentation package: start without the hook.
+  }
+}
+`;
+}
+
+/**
+ * The preload releases before 0.15.0 wrote, which registered the hook in every
+ * thread. Kept so `setu add telemetry` still recognises that file as its own.
+ */
+function everyThreadPreloadContents(arms: readonly TelemetryDriverArm[]): string {
   return `// Registers OpenTelemetry's ESM loader hook before the application loads, so
 // the Redis, AMQP and Kafka drivers the plugins import lazily can be traced.
 // The start scripts and the image run this with \`node --import\`.
@@ -125,7 +181,9 @@ try {
   register('@opentelemetry/instrumentation/hook.mjs', import.meta.url, {
     data: {
       include: [
-${modules.map((name) => `        '${name}',`).join('\n')}
+${telemetryHookModules(arms)
+  .map((name) => `        '${name}',`)
+  .join('\n')}
       ],
     },
   });

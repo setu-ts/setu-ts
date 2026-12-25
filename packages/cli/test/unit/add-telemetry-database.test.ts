@@ -14,7 +14,8 @@ import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { runCli } from '../../src/cli.ts';
 import { CLIENT_RANGES } from '../../src/templates/client-dependencies.ts';
 import {
-  telemetryArmOfDependencies,
+  isGeneratedTelemetryPreload,
+  telemetryArmsOfDependencies,
   TELEMETRY_HOOK_MODULES,
   TELEMETRY_PRELOAD_CONTENTS,
   telemetryHookModules,
@@ -80,26 +81,33 @@ describe('the telemetry hook modules per database arm', () => {
       ['mongodb', ['mongodb']],
     ];
     for (const [arm, modules] of arms) {
-      expect(telemetryHookModules(arm)).toEqual([...base, ...modules]);
-      const contents = telemetryPreloadContents(arm);
-      for (const name of telemetryHookModules(arm)) {
+      expect(telemetryHookModules([arm])).toEqual([...base, ...modules]);
+      const contents = telemetryPreloadContents([arm]);
+      for (const name of telemetryHookModules([arm])) {
         expect(contents).toContain(`'${name}',`);
       }
     }
+    // Several drivers are listed in one fixed order, whatever order they come in.
+    expect(telemetryHookModules(['mongodb', 'pg'])).toEqual([...base, 'pg', 'pg-pool', 'mongodb']);
     // The arm-less contents stay byte-identical to the constant.
     expect(telemetryPreloadContents()).toBe(TELEMETRY_PRELOAD_CONTENTS);
   });
 
-  it('reads the arm from the project\u2019s dependency names', () => {
-    const cases: readonly [string[], TelemetryDriverArm | undefined][] = [
-      [['pg'], 'pg'],
-      [['mysql2'], 'mysql2'],
-      [['mongodb'], 'mongodb'],
-      [['@prisma/adapter-mariadb'], undefined],
-      [['hono', '@setu-ts/kernel'], undefined],
+  it('reads every driver from the dependency names of a project', () => {
+    const cases: readonly [string[], readonly TelemetryDriverArm[]][] = [
+      [['pg'], ['pg']],
+      [['@prisma/adapter-pg'], ['pg']],
+      [['mysql2'], ['mysql2']],
+      [['mongodb'], ['mongodb']],
+      [
+        ['mongodb', 'hono', '@prisma/adapter-pg', 'pg'],
+        ['pg', 'mongodb'],
+      ],
+      [['@prisma/adapter-mariadb'], []],
+      [['hono', '@setu-ts/kernel'], []],
     ];
     for (const [names, expected] of cases) {
-      expect(telemetryArmOfDependencies(names)).toBe(expected);
+      expect(telemetryArmsOfDependencies(names)).toEqual(expected);
     }
   });
 });
@@ -304,13 +312,95 @@ describe('preload placement and re-run', () => {
       CLIENT_RANGES['@opentelemetry/instrumentation-pg'];
     h.fs.writeFile(manifestPath, new TextEncoder().encode(JSON.stringify(pkg)));
     expect(await h.run(['add', 'telemetry', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
-    expect(preload(h)).toBe(telemetryPreloadContents('pg'));
+    expect(preload(h)).toBe(telemetryPreloadContents(['pg']));
+  });
+
+  it('installs and hooks every declared driver, and extends a preload an earlier run wrote', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node'])).toBe(0);
+    const manifestPath = '/work/svc/package.json';
+    const declare = async (name: string): Promise<void> => {
+      const pkg = JSON.parse(h.fs.read(manifestPath)) as { dependencies: Record<string, string> };
+      pkg.dependencies[name] = '^1.0.0';
+      await h.fs.writeFile(manifestPath, new TextEncoder().encode(JSON.stringify(pkg)));
+    };
+    await declare('pg');
+    expect(await h.run(['add', 'telemetry', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
+    expect(preload(h)).toBe(telemetryPreloadContents(['pg']));
+
+    await declare('mongodb');
+    expect(await h.run(['add', 'telemetry', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
+    expect(preload(h)).toBe(telemetryPreloadContents(['pg', 'mongodb']));
+    for (const name of ['pg', 'mongodb'])
+      expect(dependencies(h)).toHaveProperty([`@opentelemetry/instrumentation-${name}`]);
+    expect(h.logs.join('\n')).toContain('instrumentations: { pg: true, mongodb: true }');
+  });
+
+  it('adds the pg driver of a kept PostgreSQL drizzle.config.ts beside a declared one', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node'])).toBe(0);
+    const pkg = JSON.parse(h.fs.read('/work/svc/package.json')) as {
+      dependencies: Record<string, string>;
+    };
+    pkg.dependencies['mongodb'] = '^1.0.0';
+    const encoder = new TextEncoder();
+    await h.fs.writeFile('/work/svc/package.json', encoder.encode(JSON.stringify(pkg)));
+    await h.fs.writeFile(
+      '/work/svc/drizzle.config.ts',
+      encoder.encode("export default { dialect: 'postgresql', schema: './src/schema.ts' };\n"),
+    );
+    expect(await h.run(['add', 'telemetry', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
+    expect(preload(h)).toBe(telemetryPreloadContents(['pg', 'mongodb']));
+  });
+
+  it('recognises a preload for any set of drivers, and prints only what a changed one lacks', async () => {
+    const drivers: readonly TelemetryDriverArm[] = ['pg', 'mysql2', 'mongodb'];
+    const sets: readonly (readonly TelemetryDriverArm[])[] = [
+      [],
+      ['pg'],
+      ['mysql2'],
+      ['mongodb'],
+      ['pg', 'mongodb'],
+      drivers,
+    ];
+    for (const set of sets)
+      expect(isGeneratedTelemetryPreload(telemetryPreloadContents(set))).toBe(true);
+    // The file 0.14.1 wrote for a project with no driver.
+    const released = `${TELEMETRY_PRELOAD_CONTENTS.slice(0, TELEMETRY_PRELOAD_CONTENTS.indexOf('import { register }'))}import { register } from 'node:module';
+
+try {
+  register('@opentelemetry/instrumentation/hook.mjs', import.meta.url, {
+    data: {
+      include: [
+${TELEMETRY_HOOK_MODULES.map((name) => `        '${name}',`).join('\n')}
+      ],
+    },
+  });
+} catch {
+  // No instrumentation package: start without the hook.
+}
+`;
+    expect(isGeneratedTelemetryPreload(released)).toBe(true);
+    const owned = `${telemetryPreloadContents(['pg'])}// mine\n`;
+    expect(isGeneratedTelemetryPreload(owned)).toBe(false);
+    const h = harness({
+      '/work/svc/instrumentation.mjs': owned,
+      '/work/svc/package.json': JSON.stringify({
+        name: 'svc',
+        type: 'module',
+        dependencies: { pg: '^8.0.0', mysql2: '^3.0.0' },
+      }),
+    });
+    expect(await h.run(['add', 'telemetry', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
+    expect(preload(h)).toBe(owned);
+    expect(h.logs).toContain("          'mysql2',");
+    expect(h.logs).not.toContain("          'pg',");
   });
 
   it('a preload this command wrote with the driver arm is not reported as changed, ', async () => {
     // The driver preload EXACTLY as `add telemetry` writes it — but the plugin
     // itself is being installed in this invocation.
-    const driverPreload = telemetryPreloadContents('pg');
+    const driverPreload = telemetryPreloadContents(['pg']);
     const h = harness({
       '/work/svc/instrumentation.mjs': driverPreload,
       '/work/svc/package.json': `${JSON.stringify(
