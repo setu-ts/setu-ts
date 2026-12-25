@@ -199,7 +199,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
   'packages/sdk/README.md': 16,
-  'packages/telemetry-plugin/README.md': 2,
+  'packages/telemetry-plugin/README.md': 3,
   // Recording fakes: +1 for the capability override example.
   'packages/testing/README.md': 11,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —

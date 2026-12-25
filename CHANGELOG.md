@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **telemetry-plugin** (M152c) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
+  processor's queue size, batch size and times.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional

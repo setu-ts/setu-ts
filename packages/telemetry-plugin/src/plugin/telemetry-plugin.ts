@@ -42,6 +42,7 @@ import {
   type InstrumentationReporter,
 } from '../instrumentation/instrumentation-registry.ts';
 import type { BuildTracerHostOptions, ContextActivationReporter } from '../tracing/tracer.ts';
+import { resolveBatchConfig } from '../services/span-processor-factory.ts';
 import {
   compileTraceDiagnosticsPolicy,
   createInactiveTraceSource,
@@ -197,6 +198,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
   const middlewareEnabled = options.middleware !== false;
   const queryParameters = options.queryParameters ?? 'omit';
   const redaction = resolveRedaction(options.redaction);
+  const batch = resolveBatchConfig(options);
   // The baggage allowlist is compiled ONCE at construction, so a broken
   // option refuses before any application exists. The SAME compiled filter
   // goes to the HTTP middleware and to the telemetry service, so inbound and
@@ -267,7 +269,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             traceCollector = new SpanObservationCollector(traceAvailability, ctx.runtime);
           }
           tracerHost = await loadOtelTracerProvider(
-            { ...options, serviceName },
+            { ...options, serviceName, ...(batch === undefined ? {} : { batch }) },
             createActivationReporter(ctx),
             tracePolicy !== null && traceCollector !== null
               ? { policy: tracePolicy, collector: traceCollector }

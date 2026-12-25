@@ -41,9 +41,9 @@ export function registerOrderRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - Sampling honors the parent by default. `sampling.parentBased: false` uses the bare sampler.
-  Allowlist propagation with `baggage.keys`. Read through `telemetry.activeBaggage?.()`.
-  `copyToSpans` needs redaction.
-- No exporter means no SDK load; callbacks still run.
+  Allowlist propagation with `baggage.keys`. Read with `telemetry.activeBaggage?.()`. `copyToSpans`
+  needs redaction.
+- No exporter: no SDK loads; callbacks run.
 - `withSpan` always ends its span and marks thrown errors before rethrowing.
 - `serviceName` is required with an exporter; OTLP also needs `endpoint`.
 - Pass `links` to `withSpan` for fan-in, such as a broker batch.
@@ -53,6 +53,7 @@ export function registerOrderRoutes(router: IRouterApi): void {
 
 ## Other options
 
+- `batch` sets the batch processor's queue, batch size and times.
 - `exporter: 'console'` writes spans locally; `middleware: false` disables request spans.
 - `instrumentations` runs on Node only. Load `instrumentation.mjs` first for ES modules; generated
   Node apps do this. Options include HTTP, fetch, Redis, brokers and database drivers.

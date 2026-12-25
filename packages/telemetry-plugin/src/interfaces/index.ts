@@ -46,6 +46,27 @@ export type SpanExporterKind = 'otlp' | 'console';
 export type SpanProcessorKind = 'simple' | 'batch';
 
 /**
+ * Limits of the `'batch'` span processor. Each is a positive integer.
+ *
+ * @since 0.15.0
+ */
+export interface BatchSpanProcessorConfig {
+  /** Spans held at most; a span that ends while it is full is dropped (default 2048). */
+  readonly maxQueueSize?: number;
+  /**
+   * Spans in one export, at most `maxQueueSize` (default: the smaller of 512
+   * and `maxQueueSize`). `maxQueueSize` may hold at most 29 batches of this
+   * size: a flush sends them all at once, and the OTLP exporter drops what is
+   * past 30.
+   */
+  readonly maxExportBatchSize?: number;
+  /** How long a span waits for its batch to fill, in ms (default 5000). */
+  readonly scheduledDelayMillis?: number;
+  /** How long one export may take, in ms (default 30000). */
+  readonly exportTimeoutMillis?: number;
+}
+
+/**
  * The kind of instrumentation to enable.
  *
  * @since 0.2.0
@@ -231,6 +252,13 @@ export interface TelemetryPluginOptions {
    * @since 0.2.0
    */
   spanProcessor?: SpanProcessorKind;
+  /**
+   * Limits of the batch processor. Refused without `spanProcessor: 'batch'`,
+   * and with `tracerProviderFactory`, whose host brings its own processors.
+   *
+   * @since 0.15.0
+   */
+  batch?: BatchSpanProcessorConfig;
   /**
    * Auto-instrumentation configuration.
    *

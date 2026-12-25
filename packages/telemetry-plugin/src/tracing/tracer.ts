@@ -276,6 +276,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
 
   // Build exporter
   let exporter: unknown;
+  const processorKind = pluginOptions.spanProcessor ?? 'simple';
   const exporterKind = pluginOptions.exporter;
 
   if (exporterKind === 'otlp') {
@@ -332,10 +333,12 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
       : new ParentBasedSampler({ root: rootSampler });
 
   // Build span processor via factory
-  const processor = createSpanProcessor(pluginOptions.spanProcessor ?? 'simple', exporter, {
-    SimpleSpanProcessor,
-    BatchSpanProcessor,
-  } as never);
+  const processor = createSpanProcessor(
+    processorKind,
+    exporter,
+    { SimpleSpanProcessor, BatchSpanProcessor } as never,
+    pluginOptions.batch,
+  );
 
   const spanProcessors: unknown[] = [];
   const mysql2 = pluginOptions.instrumentations?.mysql2;
