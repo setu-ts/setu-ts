@@ -371,8 +371,10 @@ const store = new RedisRefreshTokenStore({
 - A failed command throws `RefreshTokenStoreUnavailableError`, which `errorHandler` answers with
   a 503. The client may try again. If Redis had already rotated the token when the command failed,
   as after a timeout, the retry counts as reuse and ends that sign-in.
-- The principal must survive JSON. A `Date`, `Map` or getter in it throws a `TypeError` naming the
-  member, before anything is consumed. Records are not encrypted.
+- The principal must survive JSON. A `Date`, a `Map`, or a member that only the class's `toJSON()`
+  adds throws a `TypeError` naming the member, before anything is consumed. So does a class getter
+  for `id`, `roles`, `permissions`, `scopes`, `actor` or `claims` that JSON leaves out; any other
+  getter is dropped without an error. Records are not encrypted.
 - A failover to a Redis replica can lose the last writes. A lost revocation reopens the family until
   a consumed token is presented again. After a lost rotation the client's newest token counts as
   reuse: the family is revoked and the newest access token lives to its own `exp`.

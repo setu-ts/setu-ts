@@ -68,7 +68,12 @@ export interface AccountFlowCallOptions {
  *   const body = (await ctx.request.json()) as { email?: unknown } | null;
  *   if (typeof body?.email !== 'string') return ctx.response.status(400).json({ error: 'email' });
  *   const email = body.email;
- *   await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email);
+ *   try {
+ *     await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email);
+ *   } catch (error) {
+ *     if (error instanceof RangeError) return ctx.response.status(400).json({ error: 'email' });
+ *     throw error;
+ *   }
  *   return ctx.response.status(202).json({ ok: true });
  * });
  * ```

@@ -53,12 +53,12 @@
  * can still be written.
  *
  * Every built-in non-transactional data source supports them. A source lacking
- * the members, as D1's transactions do, keeps the ownership-read then key-write
- * fallback: a delete-and-recreate under the same key can then retarget the
- * write to another tenant. Only a key that is never issued twice avoids that:
- * SQLite and D1 reuse a deleted last row's key without `AUTOINCREMENT`. Both update paths
- * check the returned tenant column before returning it, including Bigtable's
- * separate read-back.
+ * the members, as the transactions of D1 and the memory adapter do, keeps the
+ * ownership-read then key-write fallback: a delete-and-recreate under the same
+ * key can then retarget the write to another tenant. Only a key that is never
+ * issued twice avoids that: SQLite and D1 reuse a deleted last row's key
+ * without `AUTOINCREMENT`. Both update paths check the returned tenant column
+ * before returning it, including Bigtable's separate read-back.
  *
  * **`find` filters are equality only.** A filter key starting with `$` or a
  * non-scalar value is refused, because some backends (MongoDB) read those as
