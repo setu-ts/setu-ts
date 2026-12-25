@@ -692,8 +692,8 @@ or in a route guard, never inside the cached method.
 one `warn` with the class, the method and the error's name and code, never the key. An old entry may
 be served until it expires. Under an outer `@Transactional` a failed eviction does not roll the
 write back, and the cache tries the delete again once the transaction ends. To fail the call
-instead, call the cache's `delete()` in the method. A `key` function that throws or returns no key
-still rejects.
+instead, call the cache's `delete()` in the method, or `clear()` for `allEntries`. A `key` function
+that throws or returns no key still rejects.
 
 **Caching `key` parameters.** The `key` of `@Cacheable` and `@CacheEvict` must declare exactly the
 decorated method's parameters, in order, including ones it does not use. Leaving out a required

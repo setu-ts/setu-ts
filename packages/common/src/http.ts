@@ -160,8 +160,8 @@ export interface IRequest {
    * without `maxBytes` is unbounded. On Bun the server's own
    * `maxRequestBodySize` applies above any `maxBytes`.
    *
-   * The body can be taken as a stream once: a second call, and a buffered read
-   * after it, fail. After a buffered read this gives the bytes already read.
+   * An unread body can be taken as a stream once: a second call, and a buffered
+   * read after it, fail. After a buffered read, every call gives the bytes it read.
    *
    * Optional, as `formData()` is: a custom `IRequest` implementer may omit it,
    * or build it from `boundedBodyStream` in `@setu-ts/common/body-stream`.

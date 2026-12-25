@@ -20,19 +20,18 @@ Read `host` instead of `hostname`; `hostname` is now only the logger's machine n
 
 ### Add `telemetry-plugin` or `metrics-plugin` beside an existing Bigtable or Sentry
 
-**Who:** projects that install `@setu-ts/telemetry-plugin` or `@setu-ts/metrics-plugin` after
-`@google-cloud/bigtable` 6 or `@sentry/node` 10.
+**Who:** projects that add `@setu-ts/telemetry-plugin` or `@setu-ts/metrics-plugin`, or upgrade to
+0.15.0, with `@google-cloud/bigtable` 6 or `@sentry/node` 10 already installed.
 
-npm can still refuse that one order. Run `npm install @opentelemetry/api@~1.10.0`, then install the
-plugin.
+npm can still refuse that order. Run `npm install @opentelemetry/api@~1.10.0` first.
 
 ### Handle a failed `@CacheEvict` yourself if a stale entry is not acceptable
 
 **Who:** applications that rely on the call failing when the cache is down
 (`@setu-ts/decorator-plugin`).
 
-A failed eviction now logs a `warn` and the call succeeds. Replace the decorator with a call to the
-cache's `delete()` in the method to keep the error.
+A failed eviction now logs a `warn` and the call succeeds. To keep the error, replace the decorator
+with a call to the cache's `delete()` in the method, or `clear()` for `allEntries`.
 
 ### Alert on 5xx server spans of `telemetry-plugin`, not on 4xx
 
@@ -68,7 +67,9 @@ OpenAPI document.
 
 - Regenerate each client. A generated `@setu-ts/sdk` client then sends its version by itself; until
   then it reaches the default version, as before.
-- With another generator under `header`, pass the new required header parameter.
+- With another generator under `header`, pass the new required header parameter. It is absent when
+  your route declares that header itself, and when the header is `Accept`, `Content-Type` or
+  `Authorization`.
 - If your code reads the document under `media-type`, expect keys such as `application/json;v=2`.
 
 ### Regenerate clients after the `openapi-plugin` component fixes
@@ -81,11 +82,12 @@ the types your code imports. To keep a name fixed, give the schema `.meta({ id }
 
 ### Set the `service.name` of your traces and metrics
 
-**Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set
-(`@setu-ts/telemetry-plugin`, `@setu-ts/metrics-plugin`).
+**Who:** applications that export traces without `serviceName`, or metrics without
+`export.otlp.serviceName` (`@setu-ts/telemetry-plugin`, `@setu-ts/metrics-plugin`).
 
-Both now report `unknown_service` instead of `hono-app`. Set one of the two, and update dashboards
-that filter on `hono-app`.
+The name was `hono-app`. Traces now take `OTEL_SERVICE_NAME`, else `unknown_service`; metrics take
+the telemetry plugin's name first. Set the name you want, and update dashboards that filter on
+`hono-app`.
 
 ### `setu check` reports a logger nothing registers
 

@@ -120,7 +120,7 @@ positive quality, the plugin serves the fallback file instead of returning 404. 
 directory's index, whose real path leaves `root` (a symlink pointing outside) is treated as missing
 and answers 404.
 
-A 404 carries the application's configured error body.
+A 404, and the 400 for a path that cannot be decoded, carry the application's configured error body.
 
 ## Precompressed Sidecars
 

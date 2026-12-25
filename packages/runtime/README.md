@@ -401,8 +401,9 @@ Your request logger, metrics, CORS and security headers do not cover it.
 links read, so a request is refused when its `Host` header is empty, sent twice, or anything but a
 name or an address with an optional port: a path, a query, `user@`, a space, a comma, a port over
 65535 or an address such as `web.1`. The same rule holds for an HTTP/2 `:authority` and for an
-absolute request target (Bun ignores the host of such a target and uses `Host`). To accept only your
-own names, check the host in a middleware or at the proxy: any well-formed name passes here.
+absolute request target (Bun ignores the host of such a target and uses `Host`). Bun also refuses an
+HTTP/1.0 request without `Host` this way. To accept only your own names, check the host in a
+middleware or at the proxy: any well-formed name passes here.
 
 **A target Node cannot turn into a URL,** such as an encoded dot segment (`%2e`), a backslash in the
 path, or `OPTIONS *`.
@@ -451,7 +452,8 @@ While the application drains, a client with a kept-alive connection is told to c
 next response, so it moves to another instance instead of collecting `503`s. On Node and Bun a
 connection stays open where closing it could cost the client its response: while the body of its
 request is still arriving. A refused request with a declared body of at most 64 KiB is read first,
-for at most 250 ms, so that its connection can close too.
+for at most 250 ms, so that its connection can close too. On Node a request that `@hono/node-server`
+refuses itself may keep its connection.
 
 On Cloudflare Workers an invocation may end with its response, and work still pending is cancelled.
 `runtime.waitUntil` (present only when `RuntimePlugin({ waitUntil })` was given the module import)

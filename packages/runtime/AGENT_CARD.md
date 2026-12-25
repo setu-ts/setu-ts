@@ -39,7 +39,7 @@ export const runtimePlugin = RuntimePlugin({ maxBodyBytes: 10 * 1024 * 1024 });
 - `maxBodyBytes` counts bytes read, not `ctx.request.raw.body`; omitted is unbounded, zero refuses
   bodies; a negative, fractional or unsafe-integer limit throws at construction.
 - `ctx.request.bodyStream({ maxBytes })` streams an upload under its own bound (else `maxBodyBytes`)
-  and can be taken once.
+  once, unless a buffered reader read it first.
 - A body over the limit rejects with `RequestBodyTooLargeError` (413), its cap Infinity for an
   unknown native bound, with generic detail; native read failures become `RequestBodyReadError`
   (400) with fixed detail and the native cause retained.

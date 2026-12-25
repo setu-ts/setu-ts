@@ -121,16 +121,16 @@ With `spanProcessor: 'batch'`, `batch` sets the processor's limits. Each is a po
 
 Raise `maxQueueSize` to keep more spans through a short collector outage. The queue may hold at most
 29 batches: a flush sends all of them at once, and the OTLP exporter drops what is past 30. A larger
-queue is refused at start with the batch size it needs. The option is also refused without
-`spanProcessor: 'batch'`, and with `tracerProviderFactory`.
+queue is refused when the plugin is created, naming the batch size it needs. The option is also
+refused without `spanProcessor: 'batch'`, and with `tracerProviderFactory`.
 
 ## When the collector is down
 
-Requests are answered as usual, and the spans of a failed export are lost. The plugin logs one
-`warn` at the first failure, with the collector's origin and the error's class and code, and one
-`info` once an export succeeds and none has failed for 60 seconds. "Too many exports run at once" is
-reported apart: the exporter drops everything past 30 at a time, so use `spanProcessor: 'batch'`, or
-a larger `maxExportBatchSize`.
+Requests are answered as usual, and the spans of a failed export are lost. With the built-in OTLP
+exporter (not with `tracerProviderFactory`) the plugin logs one `warn` at the first failure, with
+the collector's origin and the error's class and code, and one `info` once an export succeeds and
+none has failed for 60 seconds. "Too many exports run at once" is reported apart: the exporter drops
+everything past 30 at a time, so use `spanProcessor: 'batch'`, or a larger `maxExportBatchSize`.
 
 Stopping the application sends what is left, and waits up to 10 seconds for a collector that does
 not answer. Set `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) to shorten that.
@@ -222,12 +222,13 @@ install `@opentelemetry/instrumentation` in the application, so the hook resolve
 root under any package manager. Without that package no hook is registered and the application
 starts with nothing wrapped.
 
-A Node project from `setu new` or `setu generate app` already has this file, runs it from its
-`start`, `start:dev` and `start:debug` scripts, and copies it into the production image, whose `CMD`
-passes the same flag. `setu add telemetry` installs `@opentelemetry/instrumentation`, the OTLP
-exporter, the instrumentation for the Redis client the project uses, and the `pg`, `mysql2` or
-`mongodb` instrumentation for its database driver, and prints the `instrumentations` keys that
-enable them. Deno and Bun need no preload: OpenTelemetry's auto-instrumentation does not run there.
+A Node project from `setu new` or `setu generate app` already has this file (one generated before
+0.15.0 needs the `isMainThread` check added by hand), runs it from its `start`, `start:dev` and
+`start:debug` scripts, and copies it into the production image, whose `CMD` passes the same flag.
+`setu add telemetry` installs `@opentelemetry/instrumentation`, the OTLP exporter, the
+instrumentation for the Redis client the project uses, and the `pg`, `mysql2` or `mongodb`
+instrumentation for its database driver, and prints the `instrumentations` keys that enable them.
+Deno and Bun need no preload: OpenTelemetry's auto-instrumentation does not run there.
 
 Each plugin instance calls `setTracerProvider` on itself; there is no global singleton.
 

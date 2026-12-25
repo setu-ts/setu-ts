@@ -159,7 +159,7 @@ consumer, and `RuntimePlugin({ maxBodyBytes })` bounds that read for every frame
 (`bytes()`, `text()`, `json()`, `formData()`); it does not bound `ctx.request.raw.body`, the
 undisturbed web `Request` stream, which a handler can read without that bound. Use
 `ctx.request.bodyStream({ maxBytes })` for a streamed read with a bound of its own; without
-`maxBytes` the `RuntimePlugin` bound applies, and with neither the read is unbounded.
+`maxBytes` the `RuntimePlugin` bound applies, and with neither, only Bun's own server limit applies.
 
 ## Object metadata
 

@@ -204,10 +204,11 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   kernel does not strip it from application responses. The server's own post-`close()` 503 is
   unmarked.
 - **An instance that cannot be reached.** A unary call for which no connection could be made (the
-  host refused it, the connect timed out, or the name did not resolve) gets the same one resend on
-  another pick: no server saw it. The instance still reports failure. When the second pick cannot be
-  reached either, the call fails as `Unavailable`, `could not connect to "billing"`, with the system
-  error as its `cause`. A connection lost after it was made is not resent.
+  host refused it, the system reported a connect timeout, or the name did not resolve) gets the same
+  one resend on another pick: no server saw it. The instance still reports failure. When the second
+  pick cannot be reached either, the call fails as `Unavailable`, `could not connect to "billing"`,
+  with the system error as its `cause`. A connection lost after it was made is not resent, nor is a
+  call that the client library's own connect timeout ended.
 - **Caching.** The same arguments return the same client; each service definition keeps at most 256
   clients, the least recently used dropped first, so a target built from request data cannot grow
   the cache without bound.

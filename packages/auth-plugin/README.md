@@ -508,7 +508,7 @@ evaluate.
 
 Name the key's header in a security scheme, and
 [`@setu-ts/openapi-plugin`](https://github.com/setu-ts/setu-ts/tree/main/packages/openapi-plugin)
-marks every route behind a guard with it:
+marks every route behind a guard that requires authentication with it:
 
 ```typescript
 import { OpenApiPlugin } from '@setu-ts/openapi-plugin';

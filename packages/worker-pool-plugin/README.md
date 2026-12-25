@@ -244,9 +244,10 @@ served first, then FIFO among equals. A busy module hands over a worker after a 
 another module has no slot. Timeouts include time waiting for this budget. Workers stay resident
 between bursts; there is no timed idle reaping.
 
-**Avoid rotation.** Evicting a worker costs a new worker start. A pool without a `size` may take as
-many workers as the machine has CPUs, so one busy module can use the whole budget and the others
-evict each other. Give every busy module a `size`, and keep their sum within `maxWorkers`:
+**Avoid rotation.** Evicting a worker costs a new worker start. A pool without a `size` or
+`defaultPoolSize` may take as many workers as the machine has CPUs, so one busy module can use the
+whole budget and the others evict each other. Give every busy module a `size`, and keep their sum
+within `maxWorkers`:
 
 ```typescript
 import { WorkerPoolPlugin } from '@setu-ts/worker-pool-plugin';

@@ -1460,7 +1460,7 @@ pnpm --dir apps/background-jobs run smoke
 - [`src/modules/imports/imports.owners.ts`](../apps/background-jobs/src/modules/imports/imports.owners.ts)
   — the owner marker recorded at enqueue time and checked before a job record is served.
 - [`src/modules/imports/imports.upload.ts`](../apps/background-jobs/src/modules/imports/imports.upload.ts)
-  — the counting transform that bounds the request stream and the `x-import-key` naming rule.
+  — opens the bounded body stream, refuses an empty body, and holds the `x-import-key` naming rule.
 - [`src/modules/imports/imports.job.ts`](../apps/background-jobs/src/modules/imports/imports.job.ts)
   — the processor: progress on the runtime clock, `job.signal`, the timeout and limiter, and the
   completions it publishes.

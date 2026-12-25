@@ -18,8 +18,8 @@ All notable changes to this project are documented here. The format follows
 - **common** (M152c) — `@setu-ts/common/body-stream`, for a custom `IRequest`: `boundedBodyStream`
   with `BodyStreamOptions`, `asBodyReadFailure`, `bodyTakenError` and `isInProcessFormData`.
 - **openapi-plugin, sdk, kernel, common** (M152c) — Documents name the version header or media type
-  of each operation, and generated clients send it. `RouteInfo.versionSelector`, a
-  `RouteVersionSelector`, says where it is read.
+  of each operation whose version is known, and generated clients send it.
+  `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it is read.
 - **website** (M152c) — Each problem type under `https://setu-ts.dev/errors` has a page that says
   what it means and what a client can do.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
@@ -48,17 +48,19 @@ All notable changes to this project are documented here. The format follows
 
 - **telemetry-plugin, metrics-plugin** (M152c) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
-  beside them; exporting with a 1.x SDK is refused at start by name.
+  when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start
+  by name.
 - **metrics-plugin** (M152c) — The built-in HTTP metrics carry exemplars.
 - **websocket-plugin** (M152c) — A failing handler on a route or gateway without `onError` is
   logged.
-- **grpc-plugin** (M152c) — A unary call that cannot connect to an instance is tried once on
-  another.
+- **grpc-plugin** (M152c) — A unary call that cannot connect to an instance is tried once more, on
+  another pick.
 - **runtime** (M152c) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not a
   valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
-  another path or host.
-- **runtime** (M152c) — A connection that a client keeps open is closed with its next HTTP/1.1
-  response while the application drains, on Node, Bun and Deno, so the client stops collecting 503s.
+  another path or host. Bun ignores the host of an absolute target.
+- **runtime** (M152c) — While the application drains, Node and Bun close a kept-alive HTTP/1.1
+  connection with its next response, and Deno asks the client to, so the client stops collecting
+  503s.
 - **runtime, websocket-plugin** (M152c) — On Bun `maxMessageBytes` is the server's own limit, so
   messages over 16 MiB work when it allows them, and one over the limit is refused before it is
   buffered.
@@ -69,9 +71,12 @@ All notable changes to this project are documented here. The format follows
 - **openapi-plugin** (M152c) — A `formFile()` field keeps its title, examples and other annotations.
 - **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
   responses that declare no schema.
-- **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
+- **static-plugin** (M152c) — A 404, and the 400 for a path that cannot be decoded, carry the
+  configured error body instead of an empty one.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.
+- **sdk** (M152c) — `generateOpenApiClient` refuses an operation whose parameters or body would
+  share an argument name, instead of writing a client that does not compile.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

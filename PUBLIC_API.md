@@ -329,10 +329,10 @@ With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it
 `Shutdown drain finished` (`{ durationMs, remaining, timedOut }`, at `warn` when `timedOut`) and
 `Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). After the
 `onStopping` hooks the kernel calls `IHttpAdapter.beginDrain` once (Node: HTTP/2 `GOAWAY`, idle
-HTTP/1.1 connections closed; since 0.15.0 later HTTP/1.1 responses close theirs, on Bun and Deno
-too), then waits up to `drainTimeoutMs` for in-flight requests. A streamed RPC reply (gRPC, Connect,
-gRPC-Web) holds the drain until it ends, and so does a streamed body whose request registered
-`ctx.defer` cleanups; other streamed bodies do not.
+HTTP/1.1 connections closed; since 0.15.0 later HTTP/1.1 responses close theirs, on Bun too, and on
+Deno ask the client to), then waits up to `drainTimeoutMs` for in-flight requests. A streamed RPC
+reply (gRPC, Connect, gRPC-Web) holds the drain until it ends, and so does a streamed body whose
+request registered `ctx.defer` cleanups; other streamed bodies do not.
 
 While it runs, the kernel subscribes `IRuntimeServices.onFatalError`, so an uncaught exception or an
 unhandled rejection logs one `fatal` line, `Process failed` (`{ origin, error }`); the process still
@@ -12832,8 +12832,9 @@ times at most 2147483647. `TelemetryPlugin` throws a `RangeError` for a value ou
 larger than the queue, or a queue of more than 29 batches, and an `Error` when `batch` is given
 without `spanProcessor: 'batch'` or with `tracerProviderFactory`.
 
-An OTLP export that fails is logged as one `warn`, and its recovery as one `info`. Where the runtime
-has `waitUntil`, each export is handed to it, and the batch processor is flushed at the end of every
+With the built-in exporter, an OTLP export that fails is logged as one `warn`, and its recovery as
+one `info` once an export succeeds and none has failed for 60 seconds. Where the runtime has
+`waitUntil`, each export is handed to it, and the batch processor is flushed at the end of every
 sampled span without a local parent.
 
 ### Registration
@@ -12986,9 +12987,11 @@ When the application reads the version from a header or a media type, every oper
 is known says how to select it. `RouteInfo.versionSelector` (a `RouteVersionSelector`, absent when
 the path carries the version) is where the generator reads that from. Under the `header` strategy
 the operation gets a required header parameter whose only value is the version, marked
-`x-setu-api-version: true`. Under `media-type` every media type of its 2xx responses gets the
-version parameter, such as `application/json;v=2`, and `x-setu-accept` holds the `Accept` value to
-send. A version-neutral route takes the version of an `apiVersion` document.
+`x-setu-api-version: true`, unless the route declares that header itself or the header is `Accept`,
+`Content-Type` or `Authorization`, which OpenAPI ignores (the build warns). Under `media-type` every
+media type of its 2xx responses gets the version parameter, such as `application/json;v=2`, and
+`x-setu-accept` holds the `Accept` value to send. A version-neutral route takes the version of an
+`apiVersion` document.
 
 `OpenApiDocumentDefinition.apiVersion` selects the version to show in a named document. After path
 membership and exclusions, a matching versioned route shadows its version-neutral sibling for the
@@ -13016,7 +13019,7 @@ filesystem refuses self-hosting and names CDN and custom-base remedies.
 | `OperationIdError`          | class     | Refuses blank or duplicate declared ids; readonly `reason: 'duplicate' \| 'blank'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `SwaggerOptions`            | type      | `{ readonly assets?: 'self' \| 'cdn' \| { readonly baseUrl: string }; readonly primary?: string; readonly persistAuthorization?: boolean }` — `primary` (0.14.0) names the document to load first in the spec selector (refused at construction when it names no registered document and is not `'default'`); `persistAuthorization` (0.14.0, default `false`) persists the Authorize credentials in `localStorage` across reloads                                                                                                                                                                                                                                                   |
 | `SwaggerUiOptions`          | interface | `specUrl`, optional `title`, `assets` with the same modes, local `endpoint` (default `/docs`), and `csrfTokenUrl` (0.14.0: installs the Try-it-out CSRF interceptor) for `swaggerUiHtml`; 0.14.0: `urls` (the specs to list in the spec selector; when set the page uses `urls` and drops the single `url`), `primaryName` (set through the flat `urls.primaryName` config key) and `persistAuthorization` (emitted only when `true`). `urls` and `primaryName` are JSON-escaped; `specUrl` is HTML-escaped; `persistAuthorization` is a boolean; `nonce` (0.14.0) is written on every `<script>`, `<style>` and stylesheet `<link>`, and the `/docs` route passes `cspNonceOf(ctx)` |
-| `OpenApiDocumentDefinition` | interface | 0.14.0: a named document — `prefixes` (registered route patterns, matched at a segment boundary; a string prefix must not end with `/` or contain `*`), `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`, `securitySchemes`, `security`, `deriveSecurity` (`{ scheme }`, or `false` to turn derivation off for the document) — unset fields inherit the plugin's; a document whose effective security names a scheme its effective `securitySchemes` does not declare is refused at construction (reason `document-security`)                                                                                                               |
+| `OpenApiDocumentDefinition` | interface | 0.14.0: a named document — `prefixes` (registered route patterns, matched at a segment boundary; a string prefix must not end with `/` or contain `*`), `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`, `securitySchemes`, `security`, `deriveSecurity` (`{ scheme, headerParameter? }`, `headerParameter` since 0.15.0, or `false` to turn derivation off for the document) — unset fields inherit the plugin's; a document whose effective security names a scheme its effective `securitySchemes` does not declare is refused at construction (reason `document-security`)                                                             |
 
 CDN mode uses `https://unpkg.com/swagger-ui-dist@5.33.3` with SHA-384 SRI and
 `crossorigin="anonymous"` on all three asset tags. `{ baseUrl }` uses the same hashes and requires
@@ -17073,10 +17076,12 @@ Contract notes:
   plugin registers.
 - `IHttpAdapter.beginDrain?(handle)` (0.14.0) starts the drain while in-flight requests continue:
   the Node adapter sends HTTP/2 `GOAWAY` to every session (and to any that opens later) and closes
-  idle HTTP/1.1 connections. Since 0.15.0 every HTTP/1.1 response during the drain closes its
-  connection on Node, Bun and Deno, except on Node and Bun while the request body is still arriving.
-  Deno sends no `GOAWAY` (`Deno.serve` has no session control) and says so once at `listen` when
-  HTTP/2 is configured; Bun serves HTTP/2 through the Node adapter. Workers omits the method.
+  idle HTTP/1.1 connections. Since 0.15.0 an HTTP/1.1 response during the drain closes its
+  connection: on Node and Bun the server closes it, except while the request body is still arriving
+  or, on Node, when `@hono/node-server` refused the request itself; on Deno the response carries
+  `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no session
+  control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through the
+  Node adapter. Workers omits the method.
 - `IHttpAdapter.close(handle)` stops accepting requests at once and resolves when the adapter has
   finished closing: the promise settles when the adapter finished closing, or when its bound is
   reached. On Node and Bun, connections still open after 1 000 ms are ended — Node also ends the
