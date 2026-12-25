@@ -1,6 +1,8 @@
 # Milestone 152b — Messaging, Workers and Providers
 
-> **Status:** Planning; §3.1 to §3.15 are recommendations awaiting the maintainer's answers. Branch:
+> **Status:** Planning; under review before implementation. The options in §3.1 to §3.14 and §3.16
+> to §3.18 are the recommended ones, taken 2026-12-25 under the user's delegation, for the
+> maintainer to confirm. §3.15 is added scope and waits for the maintainer. Branch:
 > `feat/152b-messaging-workers-providers`, targeting `develop`. All work (code and fixes) stays on
 > this one branch until it merges via a single PR.
 
@@ -66,6 +68,38 @@ refused provider answer has a bound and a named status.
 
 ## 3. Design decisions
 
+### 3.0 Rows, causes and proofs
+
+| Row     | Cause on today's `develop`                                                                       | Fix   | Fails without the fix                               |
+| ------- | ------------------------------------------------------------------------------------------------ | ----- | --------------------------------------------------- |
+| V14-59  | Blocking reads share the publishing connection (`redis-streams-broker.ts:262,501`)               | §3.2  | `real-redis-streams-throughput.test.ts`             |
+| V14-153 | Another name's message is retired as unreadable (`sqs-envelope.ts:66`)                           | §3.1  | `sqs-queue.test.ts`, `real-sqs-queue-names.test.ts` |
+| V14-111 | `publish` awaits an open that dies with the answered request (`durable-object-backplane.ts:243`) | §3.5  | `workerd-realtime-sse.test.ts`                      |
+| V14-160 | The SDK pipes a late answer into the stream the expired bound destroyed (`gcs-provider.ts:1027`) | §3.19 | `gcs-late-answer.test.ts`                           |
+| V14-60  | Nagle's algorithm on amqplib's socket (`rabbitmq-broker.ts:506`)                                 | §3.4  | `real-rabbitmq-publish-latency.test.ts`             |
+| V14-33  | A settled job starts no reserve (`queue-service.ts:1029`)                                        | §3.3  | `queue-service-continuation.test.ts`                |
+| V14-154 | `requeue` ignores its attempt count (`sqs-queue.ts:836`)                                         | §3.9  | `sqs-shutdown-requeue.test.ts`                      |
+| V14-155 | Receipts are keyed by job id (`sqs-queue.ts:796`)                                                | §3.19 | `sqs-queue.test.ts`                                 |
+| V14-112 | The shared socket is opened once and never reopened (`sse-service.ts:237`)                       | §3.5  | `workerd-realtime-sse.test.ts`                      |
+| V14-161 | The fault table does not read `status` (`fault.ts:117`)                                          | §3.19 | `storage-fault.test.ts`                             |
+| V14-162 | The default HTTP call has no bound (`default-http.ts:23`)                                        | §3.6  | `notification-send-bound.test.ts`                   |
+| V14-85  | The health probe verifies one cached address (`smtp-provider.ts:520`)                            | §3.19 | `provider-health-and-dns-refresh.test.ts`           |
+| V14-40  | One read's result is the batch (`redis-streams-broker.ts:508`), and the JSDoc says otherwise     | §3.7  | `batch-gathering-conformance.test.ts`               |
+| V14-41  | Equal scores sort by random id (`redis-queue-scripts.ts`)                                        | §3.19 | `real-redis-queue-throughput.test.ts`               |
+| V14-56  | Every operation sorts the whole backlog (`memory-queue.ts`)                                      | §3.19 | `memory-job-store.test.ts`                          |
+| V14-72  | Queues are declared by the first poll (`rabbitmq-queue.ts:822`), and 406 is an outage            | §3.19 | `real-rabbitmq-ready-queue.test.ts`                 |
+| V14-94  | kafkajs reorders concurrent sends (`kafka-broker.ts`)                                            | §3.8  | `real-kafka-backplane-order.test.ts`                |
+| V14-157 | A failed policy read is cached as the answer (`sqs-queue.ts:673`)                                | §3.19 | `sqs-consumer-preparation.test.ts`                  |
+| V14-158 | The README promises what a cancelled long poll cannot give                                       | §3.19 | Documentation                                       |
+| V14-159 | `.fifo` is accepted at start and refused on every send                                           | §3.10 | `sqs-queue.test.ts`, `sns-publisher.test.ts`        |
+| V14-163 | The SDK does not report a cut body                                                               | §3.11 | `gcs-late-answer.test.ts`                           |
+| V14-164 | Azure's `AbortError` for a cut body reads as an abort (`azure-provider.ts:548`)                  | §3.19 | `azure-provider.test.ts`                            |
+| V14-165 | A HEAD error has no message, and nothing else is reported (`fault.ts:154`)                       | §3.19 | `storage-fault.test.ts`                             |
+| V14-166 | The SMS channel drops `subject`, undocumented                                                    | §3.13 | `channel-subject.test.ts`                           |
+| V14-156 | An answered 5xx passes through `toMailError`, and SMTP does not use it (`bounded-send.ts:89`)    | §3.12 | `mail-fault-status.test.ts`                         |
+| V14-170 | Two pages disagree on the MySQL outbox table                                                     | C1    | Documentation                                       |
+| V13-267 | Only a delivery clears an outage where management cannot answer (`service-bus-broker.ts:1287`)   | §3.14 | `service-bus-consume-only-health.test.ts`           |
+
 ### 3.1 Two job names on one SQS queue (V14-153)
 
 - **Decision:** `queues` refuses two names with one URL at construction, naming both. A message with
@@ -104,15 +138,19 @@ refused provider answer has a bound and a named status.
 
 ### 3.5 Each SSE stream has its own hub link (V14-111, V14-112)
 
-- **Decision:** When the backplane has connection links, `SseService` opens one per stream, from the
-  stream's request, and closes it with the stream; the link delivers a frame to its own connection
-  if that connection is a member of the channel. A channel publish goes through `publishViaHub`,
-  with no socket. `DurableObjectBackplane.publish` no longer waits for `connect()`, and `connect()`
-  hands its open to `waitUntil`. Other backplanes keep the shared subscription.
-- **Why:** workerd ties a socket to the request that opened it, so no shared socket can outlive one.
-  WebSocket rooms already work this way, reopening included.
+- **Decision:** When `hasConnectionLinks(backplane)`, `SseService.open` opens a link for the stream,
+  from the stream's request, and closes it with the stream. The link sends a frame to its own stream
+  when that stream is a member of the channel, and drops this isolate's own frames by `origin`,
+  because a publish still reaches the isolate's streams directly. A link that cannot open closes the
+  stream, as WebSocket rooms do. A channel publish calls `publishViaHub`, with no socket, and
+  `SseService` no longer calls `connect()` there. `DurableObjectBackplane.publish` posts without
+  waiting for `connect()`, and `connect()` hands its open to `waitUntil`. Other backplanes keep the
+  shared subscription.
+- **Why:** workerd ties a socket to the request that opened it. Measured on workerd at the
+  scaffold's date: a stream's own link got 10 of 10 hub frames, 10 of 10 again after its socket was
+  dropped, and a publish from another request of the same isolate reached every stream directly.
 - **Test home:** `sse-link-delivery.test.ts`, `durable-object-backplane.test.ts`,
-  `workerd-realtime-sse.test.ts` (publish first, then hub restart, on real workerd).
+  `workerd-realtime-sse.test.ts`.
 
 ### 3.6 A time bound on Slack, Twilio and FCM (V14-162)
 
@@ -134,20 +172,28 @@ refused provider answer has a bound and a named status.
 ### 3.8 Kafka publishes in order (V14-94)
 
 - **Decision:** `KafkaBroker` has one send in flight per topic; messages published meanwhile go in
-  the next, in call order, up to 500 messages or 512 KiB. When Kafka refuses a send of several
-  messages for one of them, they are sent again one at a time, so each caller gets its own answer.
-  `publishTimeoutMs` runs from the call. The backplane publishes with its `origin` as the ordering
-  key, so one sender's frames share a partition.
+  the next, in call order, up to 500 messages or 512 KiB; one larger message goes alone. When Kafka
+  refuses a send of several messages, they are sent again one at a time, so each caller gets its own
+  answer. kafkajs throws for the whole send when one partition refuses its part, so messages another
+  partition had accepted are then delivered twice; the README says so. `publishTimeoutMs` runs from
+  the call, and a message whose time ends before it was sent is taken out of the queue. `disconnect`
+  waits for the queue within the existing bound. The backplane publishes with its `origin` as the
+  ordering key, so one sender's frames share a partition.
 - **Why:** kafkajs reorders concurrent sends, which also breaks the order `orderingKey` promises.
 - **Test home:** `kafka-ordered-send.test.ts`, `real-kafka-backplane-order.test.ts`.
 
 ### 3.9 A drained SQS job does not spend an attempt (V14-154)
 
-- **Decision:** When the drain times out, the SQS adapter sends the unchanged body to the source
-  queue and then deletes the original, so SQS's receive count starts again from the attempts really
-  used, carried in one message attribute. If the send is refused, the job is released as today and
-  one `warn` says an attempt was spent.
-- **Why:** SQS counts receives and offers no way to give one back.
+- **Decision:** `runJob` already passes the unspent count when a drain ends an attempt
+  (`job-processor.ts:268`). When the count it passes is not above the delivery's own, the SQS
+  adapter checks the claim, sends the unchanged body to the source queue with the attempts already
+  used in a `setu-attempts` message attribute, and deletes the original. `reserve` asks for that
+  attribute and adds it to SQS's receive count; a value that is not a whole number from 0 to 1000 is
+  ignored. If the send is refused, the job is released as today and one `warn` says an attempt was
+  spent. `disconnect` waits for these sends, each bounded by `requestTimeoutMs`.
+- **Limit:** A processor that ignores its signal keeps its message until the visibility timeout, and
+  that delivery still counts.
+- **Why:** SQS counts receives, and its API has no call that takes one back.
 - **Test home:** `sqs-shutdown-requeue.test.ts`, `real-sqs-shutdown.test.ts`.
 
 ### 3.10 FIFO queues and topics are refused (V14-159)
@@ -183,9 +229,12 @@ refused provider answer has a bound and a named status.
 
 - **Decision:** While the last evidence is an outage and the management probe has no answer, the
   broker peeks one message on an open subscription's receiver, bounded at 2 s and cached with the
-  probe. A successful peek clears the outage.
+  probe. A successful peek clears the outage, under the rule that already keeps an older answer from
+  erasing a newer failure. A transport without `peekMessages` behaves as today.
 - **Why:** #648 made an outage visible to a consumer; nothing but a delivery then clears it where
-  the management endpoint cannot answer. A peek neither locks nor removes a message.
+  the management endpoint cannot answer. The SDK documents a peek as not modifying messages.
+  Measured on the emulator: a peek on a subscribed receiver succeeds again 24 s after the restart
+  began, and both a broker and a plain SDK subscription receive again on their own.
 - **Test home:** `service-bus-consume-only-health.test.ts`, `service-bus-outage-real.test.ts`.
 
 ### 3.15 Two older `subscribeBatch` problems on Service Bus
@@ -338,10 +387,26 @@ pnpm run release:publish --dry-run
 ```
 
 V14-59, V14-60 and V14-33 also carry before and after numbers from one setup, measured with no suite
-running. A security audit follows, because §3.1, §3.6 and §3.9 change what crosses the process
-boundary. No row counts as closed until it is re-run on the published packages.
+running. A security audit follows, against §8. No row counts as closed until it is re-run on the
+published packages.
 
-## 8. Risks & mitigations
+## 8. Design security review
+
+| Boundary                                        | Threat                                                                        | Control                                                                                                                         | Test                                                           |
+| ----------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `setu-attempts` on an SQS message               | A sender with queue access forges it to dead-letter a job early or run longer | Whole number 0 to 1000 only, added to SQS's own count, so it can only shorten a job's budget                                    | `sqs-shutdown-requeue.test.ts`                                 |
+| Resending a drained job                         | A copy loses its trace headers, or goes to a queue the message names          | The body is unchanged and the URL is always the configured one for the name; the claim is checked before the send               | `sqs-shutdown-requeue.test.ts`                                 |
+| Startup errors that name a queue URL            | A URL can carry credentials                                                   | The two-names and `.fifo` errors name the job names and the URL's path, never its userinfo or query                             | `sqs-queue.test.ts`                                            |
+| A hub frame reaching an SSE stream              | A frame for a channel the stream is not in, or malformed data                 | Membership is checked per frame, for that stream; `encodeSseMessage` refuses an invalid message, and logs the reason only       | `sse-link-delivery.test.ts`                                    |
+| Kafka messages sharing a send                   | One caller learns about, or fails with, another caller's message              | Each caller's promise settles with its own answer; a refused group is resent one at a time; no payload is logged                | `kafka-ordered-send.test.ts`                                   |
+| Provider answers that now reach a client status | Provider text, a token or an address leaks through a 503 or 504               | The named errors carry a fixed source name; the provider's text stays in `cause`, and Twilio, Slack and FCM secrets never enter | `notification-send-bound.test.ts`, `mail-fault-status.test.ts` |
+| Storage failure text (V14-165)                  | A signed URL or key in the SDK's message                                      | Only the status and the SDK's `code` are added, through `describeError`                                                         | `storage-fault.test.ts`                                        |
+| `NotificationMessage.from`                      | Header injection through the sender                                           | It is passed to `MailMessage.from`, which the mail plugin already validates; the README says not to take it from a request      | `email-channel.test.ts`                                        |
+| A duplicated Redis connection                   | It loses the original's credentials, TLS or database number                   | It is made by the client's own `duplicate()` or the application's factory, never rebuilt from options                           | `redis-streams-reader.test.ts`                                 |
+
+No row changes authentication, authorization or tenancy.
+
+## 9. Risks & mitigations
 
 - More Redis connections: one per subscription → the README gives the count, for `maxclients`.
 - An SSE stream costs one hub socket, and the hub sends every frame to each → the README gives the
@@ -353,7 +418,7 @@ boundary. No row counts as closed until it is re-run on the published packages.
 - Merge conflicts in shared documents with M152a, M152c and M152d → `develop` is merged in once,
   before the last review.
 
-## 9. Out of scope
+## 10. Out of scope
 
 - Several job names on one SQS queue, and FIFO support: no milestone yet.
 - `packages/cli`: M152d.
