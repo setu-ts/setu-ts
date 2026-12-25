@@ -13,6 +13,8 @@ import {
   validationMetadataOf,
 } from '@setu-ts/common';
 
+import { constrains, isObjectSchema, objectFieldsOf } from './object-fields.ts';
+import type { ObjectFields } from './object-fields.ts';
 import type { OpenApiSchemaObject } from '../transformers/zod-to-openapi.ts';
 import { isStructuralShape, ZodToOpenApi } from '../transformers/zod-to-openapi.ts';
 import type { SchemaIo } from '../transformers/zod-to-openapi.ts';
@@ -1203,19 +1205,16 @@ export class OpenApiGenerator {
       // unless the declared body itself lists the field as required. The body
       // is written as ONE flat object, never `allOf`: the SDK codegen refuses
       // `allOf` in a multipart body, and two upload routes sharing a body
-      // schema must stay accepted. A body that is not a plain object (a union
-      // or a nullable object; an intersection of objects arrives flattened)
-      // cannot be merged flat — the file fields are documented alone and the
-      // generator warns once, naming the route and saying its body fields are
-      // not in the document. The warning is raised in the emit pass only: in
-      // the counting pass a body already seen resolves to a placeholder, which
-      // would read as "not a plain object" and stick through `#warn`'s dedupe.
-      const inline = resolved === undefined ? undefined : this.#unwrapComponentRef(resolved);
-      const plain =
-        inline !== undefined &&
-        (inline.type === 'object' || inline.properties !== undefined) &&
-        inline.$ref === undefined &&
-        inline.allOf === undefined;
+      // schema must stay accepted, so an intersection is merged. A body that is
+      // not a plain object (a union or a nullable object) cannot be: the file
+      // fields are documented alone. A part of an intersection that is not one is
+      // left out. Either way the generator warns once, naming the route. It does
+      // so in the emit pass only: in the counting pass a body already seen
+      // resolves to a placeholder, which would read as "not a plain object" and
+      // stick through `#warn`'s dedupe.
+      const read = resolved === undefined ? undefined : this.#objectFields(resolved);
+      const inline = read?.schema;
+      const plain = inline !== undefined && isObjectSchema(inline);
       const properties: Record<string, OpenApiSchemaObject> = {};
       const required: string[] = [];
       if (plain && inline !== undefined) {
@@ -1226,6 +1225,11 @@ export class OpenApiGenerator {
           for (const key of inline.required) {
             if (typeof key === 'string') required.push(key);
           }
+        }
+        if (read?.complete === false && this.#pass === 'emit') {
+          this.#warn(
+            `${route.method} ${route.path}: a part of the declared body is not a plain object, so the fields of that part are not in the document.`,
+          );
         }
       } else if (inline !== undefined && this.#pass === 'emit') {
         this.#warn(
@@ -1678,8 +1682,11 @@ export class OpenApiGenerator {
     // Hoist transform of params schema to avoid repeated transforms
     let paramsTransformed: Record<string, OpenApiSchemaObject> | undefined;
     if (schema?.params) {
-      const paramsObj = this.#unwrapComponentRef(
-        this.#transformParameterSchema(schema.params, `${operationId}Params`),
+      const paramsObj = this.#parameterFields(
+        route,
+        'params',
+        schema.params,
+        `${operationId}Params`,
       );
       paramsTransformed = paramsObj.properties ?? {};
     }
@@ -1705,9 +1712,7 @@ export class OpenApiGenerator {
 
     // Hoist transform of query schema to avoid repeated transforms
     if (schema?.query) {
-      const queryObj = this.#unwrapComponentRef(
-        this.#transformParameterSchema(schema.query, `${operationId}Query`),
-      );
+      const queryObj = this.#parameterFields(route, 'query', schema.query, `${operationId}Query`);
       const queryProps = queryObj.properties ?? {};
       const queryRequired = queryObj.required ?? [];
       for (const [name, propSchema] of Object.entries(queryProps)) {
@@ -1728,8 +1733,11 @@ export class OpenApiGenerator {
     // parameter no client can use — the way out is a security scheme. Each
     // route warns once, naming the route and the dropped names (M143l §3.16).
     if (schema?.headers) {
-      const headerObj = this.#unwrapComponentRef(
-        this.#transformParameterSchema(schema.headers, `${operationId}Headers`),
+      const headerObj = this.#parameterFields(
+        route,
+        'headers',
+        schema.headers,
+        `${operationId}Headers`,
       );
       const headerProps = headerObj.properties ?? {};
       const headerRequired = headerObj.required ?? [];
@@ -2111,6 +2119,52 @@ export class OpenApiGenerator {
       this.#nameHint = previous;
       this.#io = previousIo;
     }
+  }
+
+  /**
+   * Reads a schema's own fields, with its references followed and its
+   * intersections merged.
+   *
+   * @param schema - The transformed schema
+   * @returns The object's schema, and whether every part is in it
+   */
+  #objectFields(schema: OpenApiSchemaObject): ObjectFields {
+    return objectFieldsOf(schema, (reference) => this.#unwrapComponentRef(reference));
+  }
+
+  /**
+   * Reads the fields of a `params`, `query` or `headers` schema, and warns once
+   * about the ones it cannot read. OpenAPI lists parameters one by one, so a
+   * union has no form there.
+   *
+   * @param route - The route being documented
+   * @param site - Which schema it is
+   * @param schema - The declared schema
+   * @param nameHint - Name hint derived from the owning operation
+   * @returns The object schema that holds the fields
+   */
+  #parameterFields(
+    route: RouteInfo,
+    site: 'params' | 'query' | 'headers',
+    schema: unknown,
+    nameHint: string,
+  ): OpenApiSchemaObject {
+    const fields = this.#objectFields(this.#transformParameterSchema(schema, nameHint));
+    // As for an upload body: in the counting pass a schema already seen is a
+    // placeholder, which would read as no object.
+    if (this.#pass === 'emit') {
+      const where = `${route.method} ${route.path}: `;
+      if (constrains(fields.schema) && !isObjectSchema(fields.schema)) {
+        this.#warn(
+          `${where}the declared ${site} schema is not a plain object, so its fields are not in the document.`,
+        );
+      } else if (!fields.complete) {
+        this.#warn(
+          `${where}a part of the declared ${site} schema is not a plain object, so the fields of that part are not in the document.`,
+        );
+      }
+    }
+    return fields.schema;
   }
 
   /**

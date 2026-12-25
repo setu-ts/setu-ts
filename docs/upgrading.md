@@ -81,7 +81,8 @@ An anonymous object or array that two places use is now a component, one that a 
 inline, a described or refined copy of a schema with an id, in a body or response, refers to its
 component for the same side (request or response) instead of a second one (`Address2`), and a schema
 that refers to itself is written correctly. Regenerate the client, and rename the types your code
-imports. To keep a name fixed, give the schema `.meta({ id })`.
+imports. To keep a name fixed, give the schema `.meta({ id })`. An intersection with an id or a
+description now lists its fields as parameters, so a method can gain a required argument.
 
 ### Set the `service.name` of your traces and metrics
 

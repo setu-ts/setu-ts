@@ -105,7 +105,7 @@ const SOURCES_KEY = 'x-setu-sources';
  * node without describing a value. A node carrying only these is as empty as
  * `{}` for the unrepresentable report.
  */
-const ANNOTATION_KEYWORDS: ReadonlySet<string> = new Set([
+export const ANNOTATION_KEYWORDS: ReadonlySet<string> = new Set([
   'title',
   'description',
   'examples',

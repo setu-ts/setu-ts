@@ -443,14 +443,24 @@ unless the declared body lists it as required, and an `allowedMimeTypes` allow-l
 records as `mimeTypes`) becomes the field's `encoding` `contentType`. The declared body's properties
 are merged into one flat object, never `allOf`, so a body schema shared by several upload routes
 still generates a client; a component that inlining leaves unreferenced is not emitted. A body that
-is not a plain object (a union or a nullable object; an intersection of objects is merged with no
-warning) is documented by its file fields alone, with one `onWarning` naming the route. A validation
-body brand without `forms: true` keeps the document multipart and warns once, naming the route: that
-validator answers a multipart request `415` until `forms: true` is added.
+is not a plain object (a union or a nullable object) is documented by its file fields alone, with
+one `onWarning` naming the route. An intersection is merged as it is for
+[parameters](#parameters-from-a-schema). A validation body brand without `forms: true` keeps the
+document multipart and warns once, naming the route: that validator answers a multipart request
+`415` until `forms: true` is added.
 
 A route whose multipart body has a file field **and** a `formJson()` field generates a typed client:
 the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON
 content type — beside the files.
+
+## Parameters from a schema
+
+OpenAPI lists parameters one by one, so each field of a `params`, `query` or `headers` schema
+becomes one. An intersection is merged: a field is required when any part requires it, a field that
+several parts define must satisfy all of them, and unknown fields are refused only when every part
+refuses them. A part that is not a plain object, such as a union, is left out, and `onWarning` names
+the route once. A schema that is no plain object at all lists no fields, with the same warning; a
+path parameter is then a string.
 
 ## Derived error responses
 

@@ -13349,14 +13349,18 @@ the field's `encoding` `contentType` from the brand's MIME allow-list; the body'
 and `formJson()` encodings are kept. The declared body is merged into one flat object, never
 `allOf`, and a component that inlining leaves unreferenced is not emitted (no document emits a
 component nothing references, `addSchema` registrations excepted). A body that is not a plain object
-(a union or a nullable object; an intersection of objects is merged with no warning) is documented
-by its file fields alone, with one `onWarning` naming the route. A validation body brand without
-`forms: true` keeps the document multipart and warns once, naming the route. A `formJson()` part
-carries an `encoding` entry (`contentType: 'application/json'`) on the multipart and urlencoded arms
-(OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
-field. A route whose multipart body has a file field and a `formJson()` field generates a typed
-client: the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's
-JSON content type — beside the files.
+(a union or a nullable object) is documented by its file fields alone, with one `onWarning` naming
+the route. A `params`, `query` or `headers` schema that is not a plain object lists no fields, with
+the same warning. In all four places an intersection is merged: a field is required when any part
+requires it, a field that several parts define must satisfy all of them, unknown fields are refused
+only when every part refuses them, and a part that is not a plain object is left out with one
+warning. A validation body brand without `forms: true` keeps the document multipart and warns once,
+naming the route. A `formJson()` part carries an `encoding` entry
+(`contentType: 'application/json'`) on the multipart and urlencoded arms (OpenAPI 3.1.1: `encoding`
+applies to both), or on the multipart arm only when the body has a file field. A route whose
+multipart body has a file field and a `formJson()` field generates a typed client: the generated
+client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON content type —
+beside the files.
 
 ### Deriving The Success Status From The Handler
 
