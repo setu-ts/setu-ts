@@ -6,7 +6,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { PrimaryKeyChangeError } from '@setu-ts/common';
+import { DuplicateKeyError, PrimaryKeyChangeError } from '@setu-ts/common';
 import type { EntityKey, IAdapterTransaction, IDataSource } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import { SerializationConflictError, UnsupportedQueryFeatureError } from '../../src/errors.ts';
@@ -56,6 +56,33 @@ describe('memory transaction: conditional writes at the call', () => {
     expect(await stored.findById('n1')).toEqual(MINE);
     await tx.commit();
     expect(await stored.findById('n1')).toEqual({ ...MINE, body: 'new' });
+  });
+
+  it('sees its created row, not one another request stored under the same key', async () => {
+    const { stored, tx, source } = await open({ ...MINE, id: 'other' });
+    await source.create({ ...MINE });
+    await stored.create({ ...THEIRS });
+    expect(await source.findById('n1')).toEqual(MINE);
+    expect(await all(source)).toEqual([{ ...MINE, id: 'other' }, MINE]);
+    expect(await source.updateWhere!('n1', { tenant_id: 'b' }, { body: 'x' })).toBeNull();
+    expect(await source.deleteWhere!('n1', { tenant_id: 'b' })).toBe(false);
+    expect(await source.updateWhere!('n1', { tenant_id: 'a' }, { body: 'new' })).toEqual({
+      ...MINE,
+      body: 'new',
+    });
+    expect(await source.update('n1', { status: 'sent' })).toMatchObject({ tenant_id: 'a' });
+    await stored.delete('n1');
+    await tx.commit();
+    expect(await stored.findById('n1')).toEqual({ ...MINE, body: 'new', status: 'sent' });
+  });
+
+  it('refuses the commit while another request holds a created key', async () => {
+    const { stored, tx, source } = await open({ ...MINE, id: 'other' });
+    await source.create({ ...MINE });
+    await stored.create({ ...THEIRS });
+    await source.updateWhere!('n1', { tenant_id: 'a' }, { body: 'new' });
+    await expect(tx.commit()).rejects.toBeInstanceOf(DuplicateKeyError);
+    expect(await stored.findById('n1')).toEqual(THEIRS);
   });
 
   it('refuses a malformed condition and a changed primary key', async () => {

@@ -580,8 +580,8 @@ export class MemoryAdapter implements IDatabaseAdapter {
   ): DataSource {
     /**
      * Resolve the effective records for a transaction read: committed rows
-     * with update shadows applied, tombstoned rows removed, buffered creates
-     * appended.
+     * with update shadows applied, rows under a tombstoned or created key
+     * removed, buffered creates appended.
      */
     const effectiveRecords = (): Record<string, unknown>[] => {
       assertActiveGeneration();
@@ -597,9 +597,16 @@ export class MemoryAdapter implements IDatabaseAdapter {
       // as well, so after `delete(K)` every later `create(K)` passed the
       // duplicate check and one transaction could commit two rows keyed `K`
       // (M101c security audit R3-F1).
+      const created = new Set(
+        overlay.creates.filter((c) => c.entity === entity).map((c) => keyOf(c.record)),
+      );
       const applyOverlay = (row: Record<string, unknown>): Record<string, unknown> | null => {
         const key = keyOf(row);
         if (overlay.tombstones.has(key)) return null; // deleted
+        // Another request stored a row under a key this transaction created.
+        // The commit refuses that duplicate; until then the transaction sees
+        // its own row, so no condition is judged by the other one.
+        if (created.has(key)) return null;
         return overlay.shadows.get(key)?.record ?? row;
       };
       return store.records

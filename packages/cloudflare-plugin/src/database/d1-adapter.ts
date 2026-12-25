@@ -124,7 +124,7 @@ export interface D1AdapterOptions {
  *
  * `beginTransaction()` therefore **buffers** every write and flushes the whole
  * buffer as one `batch()` at `commit()`; `rollback()` discards the buffer and
- * sends nothing. Two consequences, both deliberate and both under test:
+ * sends nothing. Three consequences, all deliberate and all under test:
  *
  * - **No read-your-own-writes inside a transaction.** Reads run immediately
  *   against committed state, so a row written earlier in the same transaction
@@ -134,6 +134,9 @@ export interface D1AdapterOptions {
  *   cannot report a generated key to a caller that awaits `create()` before
  *   the flush. Outside a transaction `create()` uses `RETURNING *` and returns
  *   the real persisted row, generated columns included.
+ * - **`updateWhere` and `deleteWhere` check their condition twice**, at the
+ *   call and again at the commit, which throws `SerializationConflictError`
+ *   and saves nothing when a row no longer matches.
  *
  * @example
  * ```typescript
