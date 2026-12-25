@@ -1080,7 +1080,7 @@ here.
   version and generated clients that send it, recursive schemas that refer to their own component,
   described copies that share their original's component, handler failures logged at the right
   level, and a page per problem type; 26 V14/V13 rows, V14-87 closing with the preload M152d
-  generates; ships in `0.15.0`) — complete (PR pending).
+  generates; ships in `0.15.0`) — complete (PR #655).
 - **Next milestone** — M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)
