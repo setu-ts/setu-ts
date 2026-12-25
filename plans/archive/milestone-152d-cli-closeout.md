@@ -1,8 +1,8 @@
 # Milestone 152d — CLI (`@setu-ts/cli`)
 
-> **Status:** In plan review (§10); no code is written before it is clean. Branch: `feat/152d-cli`.
-> `develop` and `main` are protected — all work (implementation + fixes) stays on this one branch
-> until it merges via a single PR.
+> **Status:** Built, reviewed and security-audited. Branch: `feat/152d-cli`. `develop` and `main`
+> are protected — all work (implementation + fixes) stays on this one branch until it merges via a
+> single PR.
 
 ## 0. Objective & scope
 

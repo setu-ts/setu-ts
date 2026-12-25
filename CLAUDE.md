@@ -1081,7 +1081,16 @@ here.
   described copies that share their original's component, handler failures logged at the right
   level, and a page per problem type; 26 V14/V13 rows, V14-87 closing with the preload M152d
   generates; ships in `0.15.0`) — complete (PR pending).
-- **Next milestone** — M152d, the rest of the `v0.14.0` smoke closeout.
+- **Milestone 152d** (`packages/cli` + `packages/create` + the website's `llms.txt` + docs — CLI:
+  `setu add` answers that end in working wiring or a refusal, prompts that survive a closed
+  terminal, generated names that cannot collide, a signing secret for a fresh clone, `sync` that
+  deletes no hand-written file, `adopt` that keeps Compose files, ignore rules and credentials,
+  `g subscription` and `g responder`, generated modules that accept `null` for an optional field,
+  Prisma 7 pinned, and a development runner that stops with its services; 47 V14/V13/V12 rows,
+  security-audited) — complete (PR pending).
+- **Milestone 152** (the `v0.14.0` smoke closeout, 121 rows in four letters, M152a–M152d) — complete
+  with M152d; every row is re-run on published `0.15.0`.
+- **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)
 

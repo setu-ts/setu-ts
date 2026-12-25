@@ -19033,7 +19033,7 @@ workspace commands work on what the CLI itself wrote.
 - [x] **M152a** — Accounts, Tenants and Database
 - [x] **M152b** — Messaging, Workers and Providers
 - [x] **M152c** — HTTP, Observability and Clients
-- [ ] **M152d** — CLI
+- [x] **M152d** — CLI
 - [ ] Every row re-run on published `0.15.0`
 - [x] **ROADMAP.md** — this section and the Progress Tracking rows `152a` to `152d`
 
@@ -19360,4 +19360,4 @@ workspace commands work on what the CLI itself wrote.
 | 152a      | ✅     | auth, audit, database, secrets, cloudflare (D1) — Accounts, Tenants and Database; 21 rows (security-audited)                                                                                                                                                                              |
 | 152b      | ✅     | queue, messaging, realtime-backplane, sse, cloudflare, storage, mail, notification — Messaging, Workers and Providers; 27 rows                                                                                                                                                            |
 | 152c      | ✅     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
-| 152d      | ⬜     | cli, full-stack-starter, website — CLI; 47 rows                                                                                                                                                                                                                                           |
+| 152d      | ✅     | cli, create, website — CLI; 47 rows (security-audited)                                                                                                                                                                                                                                    |
