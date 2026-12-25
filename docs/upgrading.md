@@ -47,7 +47,7 @@ A schema one route uses is now a component under its id, or under the next free 
 a schema registered with `addSchema` also contains it. Regenerate the client and rename the types
 your code imports.
 
-### Allow one Redis connection per Streams subscription
+### Allow one Redis connection per `redis-streams` subscription
 
 **Who:** applications using `MessagingPlugin({ broker: 'redis-streams' })`
 (`@setu-ts/messaging-plugin`).
@@ -56,21 +56,21 @@ Each subscription, responder and reply inbox now opens its own Redis connection.
 `maxclients` and any proxy limit. If you pass a node-redis factory to `fromNodeRedis`, return a new
 client on each call; returning a shared one is refused.
 
-### Give each SQS job name its own standard queue
+### Give each `SqsQueue` job name its own standard queue
 
 **Who:** `QueuePlugin({ adapter: 'sqs' })` with two job names on one URL, or a `.fifo` queue or SNS
 topic (`@setu-ts/queue-plugin`).
 
 Both now throw at construction. Create one standard queue per name.
 
-### Allow a consumer to send to its own SQS queue
+### Grant an SQS consumer `sqs:SendMessage` on its own queue
 
 **Who:** SQS consumers with a restricted IAM policy (`@setu-ts/queue-plugin`).
 
 Grant `sqs:SendMessage` on the source queue, and `kms:GenerateDataKey` when it is encrypted. Without
 them a job stopped by a shutdown still spends an attempt.
 
-### Mail event listeners are no longer skipped
+### `IMailEventSource` listeners are no longer skipped
 
 **Who:** code that subscribes to `CAPABILITIES.MAIL_EVENTS` (`@setu-ts/mail-plugin`).
 
@@ -79,7 +79,7 @@ each other. Events are still dropped at a full queue, after 25 seconds on Worker
 last drain at shutdown. A listener that never settles can hold a stop for two
 `events.drainTimeoutMs`, 10 seconds by default.
 
-### A mail outage answers 503 or 504
+### A mail outage answers `503` or `504`
 
 **Who:** clients and alerts that read a masked `500` as a mail outage (`@setu-ts/mail-plugin`).
 
@@ -87,7 +87,7 @@ Expect `503` when the message was not accepted, and `504` when it may have gone 
 first without a duplicate check. Code that read an SMTP error's `code` or `responseCode` finds them
 on `error.cause` for these two.
 
-### Notification sends have a 15-second bound
+### `requestTimeoutMs` bounds a notification send at 15 seconds
 
 **Who:** applications using the Twilio, FCM or Slack channels (`@setu-ts/notification-plugin`).
 
@@ -95,7 +95,7 @@ Set `requestTimeoutMs` if a send may take longer, or `0` for no bound. A refused
 send now fails with `BackendUnavailableError` or `BackendOutcomeUnknownError` instead of the `fetch`
 error.
 
-### A stalled Google Cloud Storage stream now ends
+### A stalled `gcs` download stream now ends
 
 **Who:** `getStream` on the `gcs` provider (`@setu-ts/storage-plugin`).
 
@@ -116,14 +116,14 @@ A publish no longer opens the socket. Call `connect()` from the request that sub
 A `delayMs` that is not a finite number (`NaN`, `Infinity`, or `null` from JavaScript) now throws a
 `RangeError`. Omit it to run the job at once.
 
-### Queue jobs are aborted earlier in a shutdown
+### Queue jobs are aborted before `drainTimeoutMs` ends
 
 **Who:** processors that finish work after a shutdown begins (`@setu-ts/queue-plugin`).
 
 `job.signal` now aborts one second before `drainTimeoutMs` ends, or halfway through a bound under
 two seconds. Raise `drainTimeoutMs` by a second if your jobs need all of it.
 
-### Pub/Sub limits one backplane instance to 1 MB a second
+### Pub/Sub limits one backplane `orderingKey` to 1 MB a second
 
 **Who:** `RealtimeBackplanePlugin({ transport: 'messaging' })` over the Pub/Sub broker
 (`@setu-ts/realtime-backplane-plugin`).

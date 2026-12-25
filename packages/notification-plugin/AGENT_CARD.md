@@ -51,7 +51,7 @@ await notifier.send({
 
 ## Other options
 
-- `requestTimeoutMs` in the options of twilio, slack and fcm bounds a send (default 15000 ms).
+- twilio, slack and fcm sends stop at `options.requestTimeoutMs` (default 15000 ms).
 - `'twilio'` reads `to.phone` and requires `accountSid`, `authToken` and `from` in `options`.
 - `'slack'` requires `options.webhookUrl` and bolds `subject` first; `'fcm'` reads `to.token` and
   uses `subject` as its title.

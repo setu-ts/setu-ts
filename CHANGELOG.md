@@ -16,7 +16,7 @@ All notable changes to this project are documented here. The format follows
 - **notification-plugin** (M152b) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack send
   (default 15 seconds). A refused, lost or expired send fails with `BackendUnavailableError` or
   `BackendOutcomeUnknownError`
-  ([upgrade step](docs/upgrading.md#notification-sends-have-a-15-second-bound)).
+  ([upgrade step](docs/upgrading.md#requesttimeoutms-bounds-a-notification-send-at-15-seconds)).
 - **mail-plugin** (M152b) — `events` sets the limits of mail event delivery (`MailEventOptions`:
   `maxPending`, `listenerTimeoutMs`, `drainTimeoutMs`).
 - **messaging-plugin** (M152b) — `SubscriptionDefinition<T>` types its handler's message, and the
@@ -26,15 +26,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **mail-plugin** (M152b) — Each mail event listener has its own queue of up to 10,000 events. A
-  slow one delays only itself and is no longer skipped
-  ([upgrade step](docs/upgrading.md#mail-event-listeners-are-no-longer-skipped)).
+- **mail-plugin** (M152b) — Each `IMailEventSource` listener has its own queue of up to 10,000
+  events. A slow one delays only itself and is no longer skipped
+  ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
 - **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
   when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
 - **queue-plugin** (M152b) — `SqsDeadLetterTargetMissingError` shows only the path of the queue URL.
 - **queue-plugin** (M152b) — `SqsQueue` refuses two job names on one queue URL, and `.fifo` queues
   and topics, at construction
-  ([upgrade step](docs/upgrading.md#give-each-sqs-job-name-its-own-standard-queue)).
+  ([upgrade step](docs/upgrading.md#give-each-sqsqueue-job-name-its-own-standard-queue)).
 - **cloudflare-plugin** (M152b) — `DurableObjectBackplane.publish()` never opens a socket; only
   `connect()` does
   ([upgrade step](docs/upgrading.md#call-connect-before-subscribing-to-the-durable-object-backplane)).
@@ -46,14 +46,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **messaging-plugin, common** (M152b) — Each Redis Streams subscription reads on its own
+- **messaging-plugin, common** (M152b) — Each `redis-streams` subscription reads on its own
   connection, so idle subscriptions no longer delay publishes and deliveries
-  ([upgrade step](docs/upgrading.md#allow-one-redis-connection-per-streams-subscription)).
+  ([upgrade step](docs/upgrading.md#allow-one-redis-connection-per-redis-streams-subscription)).
 - **messaging-plugin, queue-plugin** (M152b) — RabbitMQ publishes no longer wait on packet batching
   or declare the exchange with every message.
 - **messaging-plugin, realtime-backplane-plugin** (M152b) — Kafka keeps the call order of
   overlapping publishes with one `orderingKey`, and backplane frames carry one per instance
-  ([upgrade step](docs/upgrading.md#pubsub-limits-one-backplane-instance-to-1-mb-a-second)).
+  ([upgrade step](docs/upgrading.md#pubsub-limits-one-backplane-orderingkey-to-1-mb-a-second)).
 - **messaging-plugin** (M152b) — A service that only consumes from Service Bus reports ready again
   after an outage, without a delivery.
 - **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
@@ -64,17 +64,20 @@ All notable changes to this project are documented here. The format follows
   so an outage there answers `503` or `504`.
 - **queue-plugin** (M152b) — A shutdown aborts running jobs one second before `drainTimeoutMs` ends,
   so they can still be requeued
-  ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-earlier-in-a-shutdown)).
+  ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-before-draintimeoutms-ends)).
 - **queue-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite number
   ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
 - **queue-plugin** (M152b) — A worker takes the next job as soon as a slot is free, instead of one
   job per poll interval.
-- **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, two messages with
-  one job id settle apart, and an unreadable redrive policy is read again.
+- **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, which needs
+  `sqs:SendMessage` on the queue
+  ([upgrade step](docs/upgrading.md#grant-an-sqs-consumer-sqssendmessage-on-its-own-queue)). Two
+  messages with one job id settle apart, and an unreadable redrive policy is read again.
 - **queue-plugin** (M152b) — Redis runs jobs added in the same millisecond in order, and the memory
   queue stays fast with a large backlog.
-- **storage-plugin** (M152b) — A Google Cloud Storage download that answers late no longer ends the
-  process, and one cut mid-body ends with an error instead of hanging.
+- **storage-plugin** (M152b) — A Google Cloud Storage (`gcs`) download that answers late no longer
+  ends the process, and one cut or stalled mid-body ends with an error instead of hanging
+  ([upgrade step](docs/upgrading.md#a-stalled-gcs-download-stream-now-ends)).
 - **storage-plugin** (M152b) — A connection lost during an Azure download answers `503`, and an
   unclassified storage failure names the backend's status and code in the log.
 - **mail-plugin** (M152b) — The SMTP health probe tries the host's other addresses, as a send does.

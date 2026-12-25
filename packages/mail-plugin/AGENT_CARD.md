@@ -44,8 +44,8 @@ export function registerWelcomeRoutes(router: IRouterApi): void {
   template names or missing placeholder variables reject.
 - Component templates require `CAPABILITIES.VIEW` at registration; an absent provider fails startup.
   Their data is passed as props without the string arm's missing-variable check.
-- Sending resolves when the provider accepts the message, not on delivery. An outage answers 503
-  when the message was not accepted and 504 when it may have gone out.
+- Sending resolves when the provider accepts the message, not on delivery. An outage answers 503, or
+  504 when the message may have gone out.
 - `attachments` takes bytes or UTF-8 text. Set `contentId` for inline content. Invalid headers or
   malformed recipient/attachment lists throw TypeError.
 - SMTP uses `nodemailer` and sockets. SES uses `@aws-sdk/client-sesv2`. Log, SES and SendGrid work
