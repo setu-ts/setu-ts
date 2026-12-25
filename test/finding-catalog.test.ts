@@ -331,7 +331,7 @@ describe('the repair skill frontmatter', () => {
     expect(description.length).toBeLessThanOrEqual(1024);
     expect(description).not.toMatch(/[<>]/);
     expect(description).toContain('setu.E001');
-    expect(description).toContain('setu.W008');
+    expect(description).toContain('setu.W009');
   });
 });
 
