@@ -142,7 +142,7 @@
   {
     "id": "setu.E021",
     "severity": "error",
-    "trigger": "A barrel registers a `.routes.ts` file, a suffix setu no longer lists, so rewriting the barrel would drop its routes; rename the file to `.controller.ts`, or move its routes there when that file exists. `setu sync` leaves the barrel alone, and `setu generate` and `setu add view` refuse to add to it",
+    "trigger": "A barrel registers a `.routes.ts` file from its own folder, a suffix setu no longer lists, so rewriting the barrel would drop its routes; rename the file to `.controller.ts`, or move its routes there when that file exists. `setu sync` leaves the barrel alone, and `setu generate` and `setu add view` refuse to add to it",
     "repair": "Rename each named `.routes.ts` file to `.controller.ts`, then run `setu sync`.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue021"
   },
