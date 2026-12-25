@@ -46,7 +46,7 @@ describe('TransportCalls', () => {
     }
   });
 
-  it('answers false once another call got a connection, whatever became of it', async () => {
+  it('answers false once a server may have processed another call', async () => {
     for (const other of [
       () => Promise.resolve('reply'),
       () => Promise.reject(Object.assign(new Error('read ECONNRESET'), { syscall: 'read' })),
@@ -89,5 +89,19 @@ describe('TransportCalls', () => {
     finish(refused());
     await running.catch(() => {});
     expect(calls.unprocessed(error)).toBe(true);
+  });
+
+  it('refuses a later call once it is sealed', async () => {
+    const calls = watcher();
+    const error = refusedStream();
+    await calls.watch(() => Promise.reject(error)).catch(() => {});
+    calls.seal(error);
+    let started = false;
+    const late = calls.watch(() => {
+      started = true;
+      return Promise.resolve('reply');
+    });
+    await expect(late).rejects.toBe(error);
+    expect(started).toBe(false);
   });
 });

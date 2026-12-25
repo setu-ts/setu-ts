@@ -18,6 +18,7 @@ export class TransportCalls {
   readonly #isUnprocessed: (error: unknown) => boolean;
   #pending = 0;
   #processed = false;
+  #sealed: { readonly reason: unknown } | undefined;
   readonly #errors = new Set<unknown>();
 
   /**
@@ -44,8 +45,10 @@ export class TransportCalls {
    * @param call - Starts the call
    * @param signal - The signal the call was given
    * @returns The call's own result or rejection, unchanged
+   * @throws The reason given to {@linkcode TransportCalls.seal}, once sealed
    */
   async watch<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.#sealed !== undefined) throw this.#sealed.reason;
     this.#pending++;
     try {
       const result = await call();
@@ -62,7 +65,8 @@ export class TransportCalls {
 
   /**
    * Whether a transport call of the attempt rejected with `error` itself. An
-   * error an interceptor made is not one, whatever its cause.
+   * error an interceptor made is not one, whatever its cause, unless it aborted
+   * a transport call with that error.
    *
    * @param error - What the attempt rejected with
    * @returns `true` when the error is a transport call's
@@ -80,5 +84,16 @@ export class TransportCalls {
    */
   unprocessed(error: unknown): boolean {
     return this.#pending === 0 && !this.#processed && this.#errors.has(error);
+  }
+
+  /**
+   * Refuses every later call of the attempt, for an attempt that is sent again:
+   * one an interceptor starts late, from a timer for example, would run beside
+   * the new attempt.
+   *
+   * @param reason - What a later call rejects with
+   */
+  seal(reason: unknown): void {
+    this.#sealed = { reason };
   }
 }

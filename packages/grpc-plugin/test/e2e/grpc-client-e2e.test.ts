@@ -502,18 +502,72 @@ describeNode('grpcClient — a member calling another through the plugin', () =>
           expect(log).toEqual(['a refused', 'b refused']);
         });
 
+        it('does not send a call an interceptor starts after the attempt was given up', async () => {
+          const log: string[] = [];
+          const a = await refusing('a', version, 0, log);
+          const b = await refusing('b', version, 9, log);
+          const late: Promise<unknown>[] = [];
+          let resent = (): void => {};
+          const second = new Promise<void>((resolve) => (resent = resolve));
+          let attempts = 0;
+          const hedge: Interceptor = (next) => (request) => {
+            if (++attempts === 2) {
+              resent();
+              return next(request);
+            }
+            // A backup with its own deadline, which the end of the attempt does not abort.
+            const signal = AbortSignal.timeout(5000);
+            const backup = second.then(() => next({ ...(request as object), signal }));
+            late.push(backup.catch((error: unknown) => ConnectError.from(error).code));
+            return Promise.race([next(request), backup]);
+          };
+          const result = await call(version, [a, b], hedge);
+          expect(result).toMatchObject({ status: 'fulfilled', value: { response: 'ok' } });
+          expect(await Promise.all(late)).toEqual([Code.Unavailable]);
+          expect(log).toEqual(['a refused', 'b ran']);
+        });
+
         it("keeps an interceptor's own error whose cause is the refusal", async () => {
           const log: string[] = [];
           const a = await refusing('a', version, 0, log);
           const b = await refusing('b', version, 9, log);
           const own: Interceptor = (next) => (request) =>
             next(request).catch((cause: unknown) =>
-              Promise.reject(new ConnectError('no fallback', Code.NotFound, {}, [], cause)),
+              Promise.reject(
+                // With the refusal's own metadata, so over HTTP/1.1 the marker is on it too.
+                new ConnectError(
+                  'no fallback',
+                  Code.Unavailable,
+                  (cause as ConnectError).metadata,
+                  [],
+                  cause,
+                ),
+              ),
             );
           const error = rejection(await call(version, [a, b], own));
-          expect([Code[error.code], error.rawMessage]).toEqual(['NotFound', 'no fallback']);
+          expect([Code[error.code], error.rawMessage]).toEqual(['Unavailable', 'no fallback']);
           expect(log).toEqual(['a refused']);
         });
+      });
+
+      it('names the target when one call ran and the next could not connect', async () => {
+        const log: string[] = [];
+        const b = await refusing('b', '1.1', 9, log);
+        const stopping = createServer((request, response) => {
+          request.resume();
+          log.push('a ran');
+          stopping.close();
+          response.writeHead(200, { 'content-type': 'application/proto', connection: 'close' });
+          response.end(reply);
+        });
+        await new Promise<void>((resolve) => stopping.listen(0, '127.0.0.1', resolve));
+        const a = { id: 'a', port: (stopping.address() as AddressInfo).port };
+        const error = rejection(await call('1.1', [a, b], twice));
+        expect([Code[error.code], error.rawMessage]).toEqual([
+          'Unavailable',
+          'could not connect to "echo"',
+        ]);
+        expect(log).toEqual(['a ran']);
       });
 
       it('sends again an attempt whose calls were refused and then not connected', async () => {

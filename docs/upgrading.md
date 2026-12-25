@@ -52,10 +52,12 @@ Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are
 **Who:** applications whose gRPC client interceptors wrap errors or call `next` more than once
 (`@setu-ts/grpc-plugin`).
 
-- To keep the automatic resend while a server restarts, rethrow the error `next` rejected with. An
-  error of your own now reaches the caller, even when its `cause` is the refusal.
-- If one of several requests in an attempt may have run, the caller now gets `Unavailable`. When the
-  call is safe to repeat, wrap the client method in resilience-plugin's `retry`.
+- To keep the automatic resend of a unary call, rethrow the error `next` rejected with. An error of
+  your own now reaches the caller, even when its `cause` is the refusal.
+- After calling a fallback service, throw your own error: rethrowing sends the call again.
+- When an attempt ends in a refusal and another of its requests may have run, the caller now gets
+  `Unavailable`. When the call is safe to repeat, wrap the client method in resilience-plugin's
+  `retry`.
 
 ### Send one valid `Host` header
 

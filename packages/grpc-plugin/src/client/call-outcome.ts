@@ -388,8 +388,8 @@ const CONNECT_SYSCALLS: ReadonlySet<unknown> = new Set(['connect', 'getaddrinfo'
  * which is what Node raises for a name with several addresses. A connection
  * lost after it was made (`read`, `write`) never matches.
  *
- * The caller passes only errors a transport call itself rejected with: an
- * interceptor's own failed connection looks the same.
+ * An interceptor's own failed connection, or that of a streaming call's input,
+ * looks the same: the caller must rule those out before it sends anything again.
  *
  * @param error - What a transport call rejected with
  * @returns `true` when no connection was made

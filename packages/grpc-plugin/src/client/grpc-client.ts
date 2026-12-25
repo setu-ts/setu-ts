@@ -856,37 +856,38 @@ export class GrpcClients {
         throw runtime.resourceExhausted(calm.message, calm);
       }
       const unprocessed = signal?.aborted ? undefined : this.#unprocessed(error);
-      // An interceptor's own error is its answer, whatever caused it.
+      // An interceptor's own error is a unary call's answer, whatever caused it.
       if (unprocessed === undefined || (unary && calls?.raised(error) === false)) throw error;
-      // One call an interceptor made may have run on a server although another
+      // Unary only: a streaming call also rejects with the error of the caller's
+      // own input, whose failed connection to a database looks the same.
+      if (unprocessed === 'unreached' && !unary) throw error;
+      const failure =
+        unprocessed === 'unreached'
+          ? runtime.unavailable(
+              `could not connect to "${displayName(target, base)}"`,
+              (error as Error).cause ?? error,
+            )
+          : runtime.isUnavailable(error)
+            ? (error as Error)
+            : runtime.unavailable(
+                findPeerHeaderListLimitError(error)?.message ??
+                  `"${displayName(target, base)}" refused the call before processing it`,
+                error,
+              );
+      // One request an interceptor made may have run on a server although another
       // was refused, so the attempt is sent again only when none did.
-      const safe = calls === undefined || calls.unprocessed(error);
-      if (unprocessed === 'unreached') {
-        // Unary only: a streaming call also rejects with the error of the caller's
-        // own input, whose failed connection to a database looks the same.
-        if (!unary || !safe) throw error;
-        throw new RefusedStream(
-          runtime.unavailable(
-            `could not connect to "${displayName(target, base)}"`,
-            (error as Error).cause ?? error,
-          ),
-        );
-      }
-      const refusal = runtime.isUnavailable(error)
-        ? (error as Error)
-        : runtime.unavailable(
-            findPeerHeaderListLimitError(error)?.message ??
-              `"${displayName(target, base)}" refused the call before processing it`,
-            error,
-          );
-      throw safe ? new RefusedStream(refusal) : refusal;
+      if (calls?.unprocessed(error) === false) throw failure;
+      calls?.seal(failure);
+      throw new RefusedStream(failure);
     }
   }
 
   /**
    * How a call's error proves that no server processed it: `'unreached'` when
-   * no connection was made, `'refused'` when the server refused the stream or
-   * answered with the shutdown marker, `undefined` when nothing proves it.
+   * no connection was made; `'refused'` when the server refused the stream, the
+   * client stopped it first (after `GOAWAY`, or over a small advertised header
+   * limit), or the answer carried the shutdown marker; `undefined` when nothing
+   * proves it.
    */
   #unprocessed(error: unknown): 'unreached' | 'refused' | undefined {
     const { runtime } = this.#deps;

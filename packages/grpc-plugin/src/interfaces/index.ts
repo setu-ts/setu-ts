@@ -72,7 +72,7 @@ export interface GrpcPluginOptions {
    * no plugin-wide client interceptors are installed. They run once per
    * attempt: a unary call resent after a pre-processing refusal or a failed
    * connection runs them twice, but an attempt in which they made several
-   * requests is resent only if every one has ended unprocessed. On a refused
+   * requests is resent only if every one has ended unprocessed. Pass the request's `contextValues` on to `next`, or that request is not counted. On a refused
    * HTTP/2 stream they see connect-node's own error (usually `Internal`),
    * which the plugin turns into `Unavailable` only for the caller.
    *
