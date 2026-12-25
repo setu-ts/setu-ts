@@ -42,8 +42,9 @@ export class JobTimeoutError extends Error {
 }
 
 /**
- * The queue's shutdown drain ran out of time with the job still running. It
- * is the abort reason of `IJob.signal`; the job is redelivered by adapters that
+ * The queue's shutdown drain is about to run out of time with the job still
+ * running: one second before its bound, or halfway through a bound under two
+ * seconds. It is the abort reason of `IJob.signal`; the job is redelivered by adapters that
  * redeliver unacknowledged work, and lost with the process on the memory
  * adapter.
  *

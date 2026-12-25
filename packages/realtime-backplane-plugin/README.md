@@ -84,8 +84,8 @@ during `register()` rather than failing silently per request.
 
 Each instance publishes its frames with one ordering key, an id the plugin generates, so a broker
 that honours `orderingKey` delivers one instance's frames in the order they were sent. Kafka does.
-Pub/Sub does when `enableMessageOrdering` is on, and then accepts at most 1 MB a second from one
-instance.
+Pub/Sub does when `enableMessageOrdering` is on for the subscription. With or without that setting,
+Pub/Sub accepts at most 1 MB a second per ordering key, so from one instance.
 
 ### `'redis'`
 

@@ -151,9 +151,9 @@ Slack workspace was used.
 ## Time bound
 
 `twilio`, `fcm` and `slack` take `options.requestTimeoutMs` (default `15000`, `0` for none), a bound
-on one whole send, FCM's token refresh included. An expired send fails with
-`BackendOutcomeUnknownError`: the message may have gone out, so retry with care. A refused
-connection, or a bound that ended before the message was posted, fails with
+on one whole send, FCM's token refresh included. An expired send, or a connection lost after the
+message was posted, fails with `BackendOutcomeUnknownError`: the message may have gone out, so retry
+with care. A refused connection, or a bound that ended before the message was posted, fails with
 `BackendUnavailableError`. Neither error, nor its cause, carries the request URL, because a Slack
 webhook URL is a secret. The bound aborts the `signal` an injected `http` receives as the optional
 fourth argument of `post`, and holds even when `http` ignores it.

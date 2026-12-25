@@ -566,7 +566,8 @@ export interface BatchSubscribeOptions extends SubscribeOptions {
    * (default 1000). The in-memory, RabbitMQ, Pub/Sub and NATS brokers gather
    * messages until it has passed. Service Bus waits this long for the first
    * message and at most one second more for others. Redis Streams and Kafka
-   * deliver what one read returned, so a partial batch comes sooner.
+   * deliver what one read returned, so a partial batch comes sooner; this bounds
+   * the wait of a Redis Streams read, and Kafka does not use it.
    */
   readonly maxWaitMs?: number;
 }
@@ -708,7 +709,8 @@ export interface IMessageBroker {
   ): Promise<ISubscription>;
   /**
    * Subscribes to a topic and receives messages in batches of up to
-   * `options.maxSize`, waiting at most `options.maxWaitMs` for messages.
+   * `options.maxSize`; see {@linkcode BatchSubscribeOptions.maxWaitMs} for how
+   * long a partial batch waits.
    * Settlement is per batch: resolving acknowledges every message and throwing
    * fails every message.
    *

@@ -187,12 +187,14 @@ refused provider answer has a bound and a named status.
   - The link sends a frame to its own stream when that stream is a member of the channel, and drops
     this isolate's own frames by `origin`, because a publish still reaches the isolate's streams
     directly. `ChannelRegistry` gains the membership check rooms already have.
-  - A link that cannot open closes the stream, as WebSocket rooms do. Frames published before a
-    stream's link joined the hub are missed; the README says so.
+  - A link that cannot open or is lost reopens for as long as the stream is open, as WebSocket
+    rooms' links do; only a backplane that throws instead of giving a link closes the stream. Frames
+    published while a stream's link is not joined to the hub are missed; the README says so.
   - Closing a stream closes its link. A stream may be closed from another request (a backlog, or
     `close()`), which cannot close the socket, so `ConnectionLink.close()` also signals the request
     that opened the socket, and that request closes it. The signal is given before the stream's own
-    controller is closed, while the opener's request is alive.
+    controller is closed, while the opener's request is alive. Every open is handed to `waitUntil`
+    when it starts, in the opener's request, since a close from another request cannot extend it.
   - A channel publish calls `publishViaHub`. A hub message `encodeSseMessage` refuses is logged at
     most once a minute per service, with a count.
   - `DurableObjectBackplane.publish` posts and never opens a socket; after `close()` it sends
@@ -203,7 +205,8 @@ refused provider answer has a bound and a named status.
 - **Why:** workerd ties a socket to the request that opened it. Measured on workerd at the
   scaffold's date: a stream's own link got 10 of 10 hub frames, 10 of 10 again after its socket was
   dropped, and a publish from another request of the same isolate reached every stream directly. The
-  signal between requests needs a compatibility date of 2024-10-14 or later; the README states it.
+  signal between requests needs a compatibility date of 2024-10-14 or later, which the 2025-08-08
+  the plugin already requires covers.
 - **Test home:** `sse-link-delivery.test.ts`, `durable-object-backplane.test.ts`,
   `connection-link.test.ts`, `workerd-realtime-sse.test.ts`.
 
@@ -248,7 +251,8 @@ refused provider answer has a bound and a named status.
   - **Refusal.** One key is one partition, so a refusal is for the whole group. After
     `MESSAGE_TOO_LARGE`, `RECORD_LIST_TOO_LARGE`, `INVALID_RECORD` or `INVALID_TIMESTAMP` the group
     is sent again one message at a time, so only the bad one fails. Any other failure is every
-    caller's, unchanged.
+    caller's, unchanged. kafkajs itself refuses a value of `undefined` for the whole send, so a
+    message with no serialized form is refused with a `TypeError` before it joins a group.
   - **Time.** `publishTimeoutMs` runs from the call. A message whose time ends while it waits is
     taken out and fails with `BackendUnavailableError` (503, not sent); one already in a send fails
     with today's `PublishTimeoutError`. The next send waits until kafkajs has given up on the one
@@ -261,9 +265,9 @@ refused provider answer has a bound and a named status.
     instrumentation a shared send belongs to that caller's trace; the README says so.
   - **Backplane.** It publishes with the instance id the plugin generated as the ordering key, never
     the configured `origin`, which may be text a key refuses. Pub/Sub then limits one instance to 1
-    MB a second, and orders its frames when `enableMessageOrdering` is on; the README says both.
-    `MessagingBackplane` takes the key as a last, optional constructor parameter; without it a frame
-    has no key, as today.
+    MB a second, and orders its frames when `enableMessageOrdering` is on; the README says both. The
+    limit is per key, so it applies without that setting too. `MessagingBackplane` takes the key as
+    a last, optional constructor parameter; without it a frame has no key, as today.
 - **Why:** kafkajs reorders concurrent sends, which breaks the order `orderingKey` promises. Neither
   one request in flight nor its idempotent producer changed that.
 - **Limit:** kafkajs retries a send whose answer was lost, so a duplicate is still possible, and a
@@ -304,7 +308,8 @@ refused provider answer has a bound and a named status.
 ### 3.10 FIFO queues and topics are refused (V14-159)
 
 - **Decision:** A `.fifo` queue URL in `queues` or `deadLetterQueues`, or a `.fifo` topic ARN,
-  throws at construction, in the message naming standard queues as the supported kind.
+  throws at construction, in the message naming standard queues as the supported kind. The messages
+  show a URL's path only, since a URL can hold credentials.
 - **Why:** FIFO refuses per-message delays, which retries and `delayMs` need.
 - **Test home:** `sqs-queue.test.ts`, `sns-publisher.test.ts`.
 
@@ -338,7 +343,10 @@ refused provider answer has a bound and a named status.
   its own, so a last refusal may follow an attempt that delivered; that rule exists today. Its
   status is read from `$metadata.httpStatusCode`, since a 429 may carry no known name. Measured: the
   SDK also retries `LimitExceededException`, so through the real SDK it answers 504. `EDNS` is added
-  to the status mapping only; which failures move to the next address stays as it is.
+  to the status mapping only; which failures move to the next address stays as it is. A connection
+  lost during the TLS handshake is a lost connection (nodemailer keeps `ECONNRESET` in
+  `originalCode`); an untrusted certificate, a plain port and an invalid port are refusals. Deno's
+  `fetch` gives its error no code, so `toBackendFault` in `common` reads the texts measured there.
 - **Test home:** `mail-fault-status.test.ts` holds the table; SES runs the real SDK against a local
   server, with an untyped 429 among its answers.
 
@@ -526,6 +534,13 @@ mail event listeners that are no longer skipped are behaviour changes, ship in m
 - `docs/messaging-brokers.md`, `docs/messaging-reliability.md`, `docs/messaging-emulators.md`; the
   agent cards of the mail, notification and queue packages.
 
+The build also changed these files, each part of a row above:
+`queue-plugin/src/adapters/redis-queue.ts` (V14-41), `sqs-faults.ts`, `sqs-layout.ts` (§3.9, §3.10)
+and `src/processors/job-timeout.ts` (§3.9); `storage-plugin/src/providers/provider-stream.ts`
+(V14-164); `mail-plugin/src/events/listener-queue.ts` (new, §3.18); in `notification-plugin/src`,
+`http/bounded-http.ts` (new, in place of `providers/bounded-post.ts`) and `channels/sms-channel.ts`
+(§3.13).
+
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
 Each fix's test fails without it. A test named `real-*` or `*-real` runs against a real broker,
@@ -562,6 +577,12 @@ emulator or SDK; one that needs a server is guarded by that backend's own variab
 | `notification-plugin/test/unit/notification-send-bound.test.ts`, `default-http.test.ts`, `service-account-token-source.test.ts`, `notification-plugin.test.ts`    | the files of §3.6                                    | The bound over the three providers; FCM's shared refresh ends for all and the next send starts another; an `http` that ignores the signal; recorded refused shapes of Node, Deno and Bun; a secret planted in the URL appears in no serialized error                                                                                                                                     |
 | `notification-plugin/test/unit/email-channel.test.ts`, `channel-subject.test.ts`                                                                                  | the channels                                         | `from` passed, absent, empty and with a line break; the table of §3.13                                                                                                                                                                                                                                                                                                                   |
 | `common/test/unit/node-redis-adapter.test.ts`                                                                                                                     | `node-redis-adapter.ts`                              | `duplicate()` from a client and from a factory, absent without one, and refused for a repeated client                                                                                                                                                                                                                                                                                    |
+
+Tests the build added beside the table: `mail-plugin/test/unit/mail-event-delivery.test.ts`
+(`listener-queue.ts`), `messaging-plugin/test/unit/rabbitmq-publish-declaration.test.ts` (§3.4),
+`queue-plugin/test/unit/rabbitmq-consumer-preparation.test.ts` (V14-72), `sqs-adapter.test.ts`
+(§3.10), `realtime-backplane-plugin/test/unit/backplane-factory.test.ts` (§3.8), and
+`storage-plugin/test/integration/azure-lost-download-real.test.ts` (V14-164).
 
 ### 6.1 Existing tests that change on purpose
 

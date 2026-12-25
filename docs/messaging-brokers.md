@@ -194,7 +194,8 @@ one for the reply inbox once `request()` is used, and one for the realtime backp
 over this broker. Set the server's `maxclients` and any proxy limit to fit.
 
 - `blockSizeMs` (default 100) is how long one read waits for a message. The next read starts at
-  once, so a message is delivered when it arrives, not on the next tick. `0` means 5 seconds.
+  once, so a message is delivered when it arrives, not on the next tick. `0` means 5 seconds, or
+  `maxWaitMs` on a batch subscription.
 - `pollIntervalMs` (default 100) starts a stopped reader again: after a failed read, or on a client
   that does not block.
 - A read that does not answer within its wait plus 5 seconds, or whose connection fails, closes that
@@ -434,8 +435,9 @@ their original error.
 
 A receive-side transport outage makes a consume-only service not-ready. Only outages with source
 `receive` count; settlement errors do not. A successful publish, a delivered application or
-reply-inbox message, or a positive management probe restores reachability. To keep this dependency
-out of readiness, use `HealthPlugin({ readiness: { exclude: ['messaging'] } })`.
+reply-inbox message, a positive management probe, or a successful peek of an open subscription
+restores reachability. To keep this dependency out of readiness, use
+`HealthPlugin({ readiness: { exclude: ['messaging'] } })`.
 
 Send outages throw `BackendOutcomeUnknownError` (504), because a retried send may already have
 arrived. Classification checks refusal codes `UnauthorizedAccess`, `MessagingEntityNotFound`,
@@ -611,7 +613,8 @@ larger message goes alone. Publishes without a key, and other keys, do not wait.
   rejects with `BackendUnavailableError` (`503`); one already in a send rejects with
   `PublishTimeoutError` (`504`).
 - When Kafka refuses a send because of a message in it (too large, or invalid), the messages are
-  sent again one at a time, so only the bad one fails. Any other failure is every waiting caller's.
+  sent again one at a time, so only the bad one fails. Any other failure rejects every caller in
+  that send; messages still waiting go in the next one.
 - `disconnect()` first stops consuming, then refuses new publishes with "KafkaBroker is not
   connected" and sends the waiting ones; those that cannot go in time reject as not sent.
 - A shared send runs in the trace of its first waiting caller.
@@ -752,7 +755,8 @@ partial one depends on the broker:
 | ------------------------------- | ------------------------------------------------------------------------ |
 | memory, RabbitMQ, Pub/Sub, NATS | when `maxWaitMs` has passed, with everything that arrived meanwhile      |
 | Service Bus                     | at most one second after its first message, waited for up to `maxWaitMs` |
-| Redis Streams, Kafka            | as soon as one read returns; `maxWaitMs` only bounds the wait of a read  |
+| Redis Streams                   | as soon as one read returns; `maxWaitMs` only bounds the wait of a read  |
+| Kafka                           | as soon as one read returns; `maxWaitMs` is not used                     |
 
 On Redis Streams and Kafka, messages that arrive slowly therefore come in small batches. Under load
 a read already returns full ones.
@@ -883,17 +887,17 @@ records real publish outcomes (including timeouts), receive outages only from so
 delivered application and reply-inbox messages as **data-plane** evidence. `reachability()` consults
 it FIRST: a successful publish or delivery resolves `true` for
 `ServiceBusOptions.dataPlaneEvidenceMs` (default `5000`); a publish outage or deadline, or a receive
-outage, resolves `false` until a successful publish, delivery or positive management probe
-contradicts it. Refusal codes take precedence over `retryable`.
+outage, resolves `false` until a successful publish, delivery, positive management probe or peek of
+an open subscription contradicts it. Refusal codes take precedence over `retryable`.
 
 An `AggregateError` stays a refusal only when its last inner error has a refusal code; every other
 aggregate is an outage. See [Service Bus retries](#service-bus-retries) for the full classification.
 Refusals stay unchanged and do not mark the data plane down. **Since M101a** that retained failure
-is answered at once: the management probe runs in the background, and only a `true` answer clears
-the outcome, for the NEXT read — before, `reachability()` awaited the probe, whose own 2 s bound
-tied the indicator's, so the indicator's bound fired first and a recorded outage was reported `up`.
-A failure inside a window the indicator has already cached as `up` is reported at the first poll
-after that 5 s cache expires.
+is answered at once: the management probe runs in the background, and a `true` answer (or, when it
+gives none, the peek described below) clears the outcome for the NEXT read — before,
+`reachability()` awaited the probe, whose own 2 s bound tied the indicator's, so the indicator's
+bound fired first and a recorded outage was reported `up`. A failure inside a window the indicator
+has already cached as `up` is reported at the first poll after that 5 s cache expires.
 
 The plane distinction is the substance: the management round trip proves the **management** plane is
 reachable — evidence about the data plane, never proof of it — and that gap is what let a stopped

@@ -74,15 +74,33 @@ them a job stopped by a shutdown still spends an attempt.
 
 **Who:** code that subscribes to `CAPABILITIES.MAIL_EVENTS` (`@setu-ts/mail-plugin`).
 
-A slow listener now gets every event, later. A listener that never settles can hold a stop for two
-`events.drainTimeoutMs`, 10 seconds by default. Make listeners settle, or lower the bound.
+A slow listener now gets its events late instead of missing them, and listeners no longer wait for
+each other. Events are still dropped at a full queue, after 25 seconds on Workers, and after the
+last drain at shutdown. A listener that never settles can hold a stop for two
+`events.drainTimeoutMs`, 10 seconds by default.
 
 ### A mail outage answers 503 or 504
 
 **Who:** clients and alerts that read a masked `500` as a mail outage (`@setu-ts/mail-plugin`).
 
 Expect `503` when the message was not accepted, and `504` when it may have gone out. Retry only the
-first without a duplicate check.
+first without a duplicate check. Code that read an SMTP error's `code` or `responseCode` finds them
+on `error.cause` for these two.
+
+### Notification sends have a 15-second bound
+
+**Who:** applications using the Twilio, FCM or Slack channels (`@setu-ts/notification-plugin`).
+
+Set `requestTimeoutMs` if a send may take longer, or `0` for no bound. A refused, lost or expired
+send now fails with `BackendUnavailableError` or `BackendOutcomeUnknownError` instead of the `fetch`
+error.
+
+### A stalled Google Cloud Storage stream now ends
+
+**Who:** `getStream` on the `gcs` provider (`@setu-ts/storage-plugin`).
+
+A wait for the next chunk longer than `requestTimeoutMs` errors the stream. Raise the bound if your
+bucket can pause for longer.
 
 ### Call `connect()` before subscribing to the Durable Object backplane
 
@@ -91,11 +109,20 @@ first without a duplicate check.
 
 A publish no longer opens the socket. Call `connect()` from the request that subscribes.
 
-### Set a compatibility date of 2024-10-14 or later for SSE on Workers
+### Queue jobs are aborted earlier in a shutdown
 
-**Who:** Workers that serve SSE through the Durable Object backplane (`@setu-ts/sse-plugin`).
+**Who:** processors that finish work after a shutdown begins (`@setu-ts/queue-plugin`).
 
-Raise `compatibility_date` in `wrangler.toml` if it is older.
+`job.signal` now aborts one second before `drainTimeoutMs` ends, or halfway through a bound under
+two seconds. Raise `drainTimeoutMs` by a second if your jobs need all of it.
+
+### Pub/Sub limits one backplane instance to 1 MB a second
+
+**Who:** `RealtimeBackplanePlugin({ transport: 'messaging' })` over the Pub/Sub broker
+(`@setu-ts/realtime-backplane-plugin`).
+
+Frames now carry one ordering key per instance, and Pub/Sub accepts 1 MB a second per key. Add
+instances or use the `'redis'` transport if one instance sends more.
 
 ## 0.14.1
 

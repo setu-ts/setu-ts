@@ -14,19 +14,20 @@ All notable changes to this project are documented here. The format follows
 - **notification-plugin, common** (M152b) — A notification may carry `from: { email }`, the sender
   of its email channel.
 - **notification-plugin** (M152b) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack send
-  (default 15 seconds), and an outage fails with `BackendUnavailableError` or
-  `BackendOutcomeUnknownError`.
+  (default 15 seconds). A refused, lost or expired send fails with `BackendUnavailableError` or
+  `BackendOutcomeUnknownError`
+  ([upgrade step](docs/upgrading.md#notification-sends-have-a-15-second-bound)).
 - **mail-plugin** (M152b) — `events` sets the limits of mail event delivery (`MailEventOptions`:
   `maxPending`, `listenerTimeoutMs`, `drainTimeoutMs`).
 - **messaging-plugin** (M152b) — `SubscriptionDefinition<T>` types its handler's message, and the
   handler is called on its definition.
 - **queue-plugin** (M152b) — `RabbitMqQueueRefusedError` names a queue RabbitMQ refuses to declare.
-  It fails the start instead of closing the publishing channel.
+  A processor in `processors` then fails the start; the publishing channel stays open.
 
 ### Changed
 
 - **mail-plugin** (M152b) — Each mail event listener has its own queue of up to 10,000 events. A
-  slow one delays only itself and misses nothing
+  slow one delays only itself and is no longer skipped
   ([upgrade step](docs/upgrading.md#mail-event-listeners-are-no-longer-skipped)).
 - **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
   when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
@@ -50,11 +51,20 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin, queue-plugin** (M152b) — RabbitMQ publishes no longer wait on packet batching
   or declare the exchange with every message.
 - **messaging-plugin, realtime-backplane-plugin** (M152b) — Kafka keeps the call order of
-  overlapping publishes with one `orderingKey`, and backplane frames carry one per instance.
+  overlapping publishes with one `orderingKey`, and backplane frames carry one per instance
+  ([upgrade step](docs/upgrading.md#pubsub-limits-one-backplane-instance-to-1-mb-a-second)).
 - **messaging-plugin** (M152b) — A service that only consumes from Service Bus reports ready again
   after an outage, without a delivery.
 - **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
   hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
+- **sse-plugin** (M152b) — Refused backplane messages are logged at most once a minute, with a
+  count.
+- **common** (M152b) — `toBackendFault` recognises a refused or lost connection of Deno's `fetch`,
+  so an outage there answers `503` or `504`.
+- **queue-plugin** (M152b) — A shutdown aborts running jobs one second before `drainTimeoutMs` ends,
+  so they can still be requeued
+  ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-earlier-in-a-shutdown)).
+- **queue-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite number.
 - **queue-plugin** (M152b) — A worker takes the next job as soon as a slot is free, instead of one
   job per poll interval.
 - **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, two messages with
