@@ -168,9 +168,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 
 ### What is recorded and written
 
-- Only plugin peers are recorded. App-owned clients such as `pg`, `@prisma/client@7` and
-  `@prisma/adapter-pg@7` appear in the install guidance. Every printed registration names its
-  imports.
+- The peers a backend needs are recorded, such as `drizzle-orm` for Drizzle and `mongodb` for
+  MongoDB. The clients your own code creates are not: `pg`, or `@prisma/client@7`,
+  `@prisma/adapter-pg@7` and `pg` for Prisma, are in the printed install command. Every printed
+  registration names its imports.
 - `AuthPlugin` is written only when the dotenv file holds one `JWT_SECRET` of at least 32 bytes with
   no `${` (and, off Node, no `$`). Otherwise the call is printed with the reason.
 - `smtp`'s Mailpit runs in `docker/compose.yaml` with `SMTP_PORT=1025`, and `smtp` also gets the

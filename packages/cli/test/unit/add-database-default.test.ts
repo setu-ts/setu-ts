@@ -206,7 +206,7 @@ describe('setu add database without --type', () => {
       expect(await p.run([...argv, '--yes']), p.err.join('\n')).toBe(0);
       expect(p.out).toContain(`  ${line}`);
       expect(p.out).toContain(
-        '  App-owned clients (not plugin peers): @prisma/client@7 @prisma/adapter-pg@7 pg',
+        '  App-owned clients (install them yourself): @prisma/client@7 @prisma/adapter-pg@7 pg',
       );
       expect(p.out.join('\n')).not.toMatch(/@prisma\/[a-z-]+(?!@7|[a-z-])/);
     }

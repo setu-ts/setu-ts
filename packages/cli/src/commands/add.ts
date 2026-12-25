@@ -6909,7 +6909,7 @@ async function addOne(
       );
     const appPackages = appBackendPackages(bare, backendArm, schemaDialect);
     if (appPackages.length > 0)
-      deps.log(`  App-owned clients (not plugin peers): ${appPackages.join(' ')}`);
+      deps.log(`  App-owned clients (install them yourself): ${appPackages.join(' ')}`);
     printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     if (bare === 'telemetry-plugin' && runtime === 'node' && inferredClient !== undefined) {
       deps.log(
