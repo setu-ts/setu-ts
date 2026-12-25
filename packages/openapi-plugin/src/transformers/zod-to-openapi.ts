@@ -487,10 +487,14 @@ function inlineOnePass(
       // copied one, as before. An ASSERTION sibling beside `$ref` is applied
       // IN ADDITION to the referenced schema (JSON Schema 2020-12 §8.2.3.1),
       // so when one names a keyword the definition also carries, both are
-      // kept: the definition under `allOf` and the siblings beside it.
-      const conflicting = siblings.some(
-        ([key2]) => !ANNOTATION_KEYWORDS.has(key2) && Object.hasOwn(copy, key2),
-      );
+      // kept: the definition under `allOf` and the siblings beside it. A node that
+      // repeats every assertion of the definition, as a clone of a clone can,
+      // needs neither.
+      const assertions = Object.keys(copy).filter((key2) => !ANNOTATION_KEYWORDS.has(key2));
+      const beside = Object.fromEntries(siblings);
+      const conflicting =
+        assertions.some((key2) => Object.hasOwn(beside, key2)) &&
+        !assertions.every((key2) => JSON.stringify(beside[key2]) === JSON.stringify(copy[key2]));
       for (const key2 of Object.keys(record)) delete record[key2];
       if (conflicting) {
         for (const [key2, value] of siblings) record[key2] = value;
@@ -812,7 +816,8 @@ function markSources(schema: Zod4SchemaLike, io: SchemaIo): MarkedTree {
  * Visits every use of every schema below the root, each parent before its
  * children, and the children of one schema once. A schema met only as the
  * original of a clone (`.describe()`, `.meta()`, a refinement) at the same
- * position is not used there: the clone is.
+ * position is not used there: the clone is. One with an id is, because it has a
+ * component whatever its uses, and the clone refers to it.
  *
  * @param tree - The marked conversion
  * @param rootSchema - The converted schema, which is not a use of itself
@@ -835,7 +840,9 @@ function walkUses(
     let stopped = false;
     for (const index of (entries[SOURCES_KEY] as number[] | undefined) ?? []) {
       const schema = sources[index]?.schema;
-      const isUse = schema !== rootSchema && !here.some((other) => isCloneOf(other, schema));
+      const isUse =
+        schema !== rootSchema &&
+        (registeredId(schema) !== undefined || !here.some((other) => isCloneOf(other, schema)));
       here.push(schema);
       if (isUse && onUse(schema, isModel)) {
         stopped = true;
@@ -1098,20 +1105,16 @@ export class ZodToOpenApi {
     // parent may still be empty before the clone's hook supplies a schema;
     // only the outermost node can decide whether the result is unrepresentable.
     // Zod names one path per schema, so a parent that is also used on its own
-    // elsewhere still asks the hook, and so does one with an id, which has a
-    // component whatever its uses: the clone then refers to that component.
+    // elsewhere still asks the hook: the clone then refers to its component.
     const isCloned =
       nodes?.some((node) => node !== ctx.zodSchema && isCloneOf(node, ctx.zodSchema)) === true;
-    const isOnlyCloned =
-      isCloned && !this.#usedNodes.has(ctx.zodSchema) && registeredId(ctx.zodSchema) === undefined;
-    if (isOnlyCloned) return;
+    if (isCloned && !this.#usedNodes.has(ctx.zodSchema)) return;
     const replacement = isConversionRoot ? undefined : this.#onSchema?.(ctx.zodSchema, ctx.path);
     if (replacement !== undefined) {
       this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
       replaceOwnKeys(ctx.jsonSchema, replacement);
       return;
     }
-    if (isCloned) return;
     // Zod leaves a `.describe()` or `.meta()` clone only what it adds beside the
     // `$ref` to its original, by comparing it with the original's node. That node
     // is a component `$ref` by now, so the comparison is repeated against what the
@@ -1132,6 +1135,7 @@ export class ZodToOpenApi {
       }
       this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
     }
+    if (isCloned) return;
     // A clone (`.describe()`, `.meta()`, a refinement) carries only the
     // annotations it added over its original's empty node, so the check reads
     // the original's type and ignores annotation keywords. One report per

@@ -733,8 +733,12 @@ export class OpenApiGenerator {
   #problemUsed = false;
   /** Whether a `generate` call is in flight; gates `#perDocComponents` recording. */
   #generating = false;
-  /** Guards hoisting reentrancy: the node being hoisted must transform normally. */
-  readonly #hoisting: Set<unknown>;
+  /** The components being built, by schema, so that a use inside one refers to it. */
+  readonly #hoisting: Map<unknown, string>;
+  /** The schema whose component is about to be built: it must transform normally. */
+  #entering: unknown = undefined;
+  /** Components referred to while they were built, which therefore must exist. */
+  readonly #selfReferenced = new Set<string>();
   /** `'count'` fills `#schemaCounts`; `'emit'` hoists anything counted twice or carrying an id. */
   #pass: 'count' | 'emit';
   /** Name hint for the schema currently being resolved, e.g. `PostOrdersBody`. */
@@ -874,7 +878,7 @@ export class OpenApiGenerator {
     this.#schemaMap = new Map();
     this.#componentSchemas = new Map();
     this.#schemaCounts = new Map();
-    this.#hoisting = new Set();
+    this.#hoisting = new Map();
     this.#pass = 'emit';
     this.#nameHint = 'Schema';
   }
@@ -979,6 +983,7 @@ export class OpenApiGenerator {
     this.#perDocComponents.clear();
     this.#schemaCounts.clear();
     this.#reservedNames.clear();
+    this.#selfReferenced.clear();
     this.#siteRootNames.clear();
   }
 
@@ -993,15 +998,11 @@ export class OpenApiGenerator {
   addSchema(name: string, schema: unknown): void {
     this.#dropPreviousDocument();
     this.#registered.add(schema);
-    // Transformed under the reentrancy guard, so the hook does not answer this
-    // node with a `$ref` to the component it is in the middle of building.
-    this.#hoisting.add(schema);
     // A contributor registration names one component and says nothing about
     // which side uses it, so it keeps the output view it has always had. A
     // request site that reaches the same schema gets its own `<name>Input` twin
     // (`#sideSibling`) when the two views differ.
-    const transformed = this.#transformer.transform(schema, 'output');
-    this.#hoisting.delete(schema);
+    const transformed = this.#transformAs(name, schema, 'output');
     this.#schemaMap.set(schema, { output: name });
     this.#componentSchemas.set(name, transformed);
     this.#registeredNames.add(name);
@@ -2157,6 +2158,25 @@ export class OpenApiGenerator {
   }
 
   /**
+   * Transforms a schema as the content of its component. The hook leaves the
+   * schema itself alone and answers every use inside it with the component.
+   *
+   * @param name - The component's name
+   * @param schema - The schema
+   * @param io - The side the component describes
+   * @returns The component's content
+   */
+  #transformAs(name: string, schema: unknown, io: SchemaIo): OpenApiSchemaObject {
+    this.#hoisting.set(schema, name);
+    this.#entering = schema;
+    try {
+      return this.#transformer.transform(schema, io);
+    } finally {
+      this.#hoisting.delete(schema);
+    }
+  }
+
+  /**
    * The per-node hook the deduplicating transformer consults.
    *
    * In the counting pass it records the identity and returns `undefined`, so
@@ -2172,9 +2192,15 @@ export class OpenApiGenerator {
    * @returns A `$ref`, or `undefined` to transform normally
    */
   #hook(schema: unknown, path: readonly (string | number)[] = []): OpenApiSchemaObject | undefined {
-    // The node currently BEING hoisted must transform normally, or it would
-    // answer itself with a `$ref` to the component it is building.
-    if (this.#hoisting.has(schema)) return undefined;
+    if (this.#entering === schema) {
+      this.#entering = undefined;
+      return undefined;
+    }
+    const building = this.#hoisting.get(schema);
+    if (building !== undefined) {
+      this.#selfReferenced.add(building);
+      return { $ref: `${COMPONENT_REF_PREFIX}${building}` };
+    }
 
     if (fileMetadataOf(schema) !== undefined) {
       return binaryField(schemaMetadata(schema));
@@ -2247,7 +2273,6 @@ export class OpenApiGenerator {
     const previousHint = this.#nameHint;
     this.#pendingHoistName = name;
     this.#nameHint = preferred;
-    this.#hoisting.add(schema);
     // `this.#io`, not the default: this is the component the hoisting site
     // will reference, so it must carry THAT site's side. Defaulting here gave
     // a hoisted request body the output shape while an inline one — the only
@@ -2255,9 +2280,8 @@ export class OpenApiGenerator {
     // reused request schema to surface.
     let transformed: OpenApiSchemaObject;
     try {
-      transformed = this.#recordHoistedRoot(schema, this.#transformer.transform(schema, this.#io));
+      transformed = this.#recordHoistedRoot(schema, this.#transformAs(name, schema, this.#io));
     } finally {
-      this.#hoisting.delete(schema);
       this.#pendingHoistName = previousName;
       this.#nameHint = previousHint;
     }
@@ -2266,7 +2290,7 @@ export class OpenApiGenerator {
     // is larger than the schema it replaces, and `components/schemas` is where
     // a reader looks for MODELS — a reused `z.string().uuid()` hoisted under a
     // name taken from whichever route happened to reach it first is noise.
-    if (!isStructuralShape(transformed)) {
+    if (!isStructuralShape(transformed) && !this.#mustExist(name)) {
       if (!this.#componentSchemas.has(name)) this.#reservedNames.delete(name);
       return transformed;
     }
@@ -2274,6 +2298,11 @@ export class OpenApiGenerator {
     this.#schemaMap.set(schema, { ...this.#schemaMap.get(schema), [bucket]: name });
     this.#componentSchemas.set(name, transformed);
     return { $ref: `#/components/schemas/${name}` };
+  }
+
+  /** Whether a component that was not delivered yet is already referred to. */
+  #mustExist(name: string): boolean {
+    return this.#selfReferenced.has(name) && !this.#componentSchemas.has(name);
   }
 
   /**
@@ -2332,15 +2361,11 @@ export class OpenApiGenerator {
     // does, which suffixes when the preference is taken and consults the
     // reserved set as well as the delivered one.
     const name = this.#claimComponentName(`${registeredName}Input`);
-    // Transformed under the reentrancy guard for the same reason `addSchema`
-    // uses one: without it the hook answers this node with a `$ref` to the
-    // component it is in the middle of building. A parent may be mid-hoist, and
-    // the name waiting for it must not go to a definition of this schema.
+    // A parent may be mid-hoist, and the name waiting for it must not go to a
+    // definition of this schema.
     const pendingName = this.#pendingHoistName;
     this.#pendingHoistName = undefined;
-    this.#hoisting.add(schema);
-    const transformed = this.#transformer.transform(schema, this.#io);
-    this.#hoisting.delete(schema);
+    const transformed = this.#transformAs(name, schema, this.#io);
     this.#pendingHoistName = pendingName;
     this.#componentSchemas.set(name, transformed);
     // Recorded against the SCHEMA, so a second request site finds it by
