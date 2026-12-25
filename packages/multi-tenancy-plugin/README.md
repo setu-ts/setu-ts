@@ -284,11 +284,13 @@ tenant without a service arrives at the bound:
   a 503 naming `maxOpen` and `acquireTimeoutMs`, never the tenant id.
 - A close that has run for a second no longer counts as a slot about to come free: the pool closes
   another idle service instead. So one stuck `onClose` costs one slot.
-- After two closes in a row have hung, the pool closes nothing for new tenants until the older one
-  has run for 30 seconds or a close finishes. Once more than half of `maxOpen` (rounded up) have
-  hung in a row, it waits until one of them finishes, and logs a warning. Meanwhile tenants with an
-  open service are served, and others wait until `acquireTimeoutMs`. A pool of 3 or fewer can lose
-  every service before that.
+- After a close has hung, the pool closes one service at a time for new tenants until a close
+  finishes. After two in a row have hung, it closes nothing for them until the older one has run for
+  30 seconds or a close finishes. Once more than half of `maxOpen` (rounded up) have hung in a row,
+  it waits until one of them finishes, and logs a warning. Meanwhile tenants with an open service
+  are served, and others wait until `acquireTimeoutMs`. A close counts as hung only after a second,
+  so tenants that arrive together before then can still cost one open service each, and a pool of 3
+  or fewer can lose every service to one waiting tenant.
 
 A number outside its range throws `RangeError` when `createDatabaseTenantDataStore` is called, and
 each option needs `databases`.

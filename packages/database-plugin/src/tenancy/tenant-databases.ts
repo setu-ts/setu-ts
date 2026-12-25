@@ -553,11 +553,11 @@ export class TenantDatabases {
    * pool back to its bound after an overshoot. A service younger than
    * `minOpenMs` is waited for, never passed over for a more recently used one.
    *
-   * While closing works, a close that has hung is replaced by closing one more
-   * service. Closing counts as not working, judged by the closes started since
-   * one last finished, while two of them hung within `HUNG_CLOSE_WINDOW_MS`, or
-   * once more than half of `maxOpen` (rounded up) hung. Nothing is closed for
-   * the tenants in line then: it would only take other tenants' services away.
+   * A close that has hung is replaced by closing one more service, but until a
+   * close finishes again only one runs at a time for the tenants in line. While
+   * two hung within `HUNG_CLOSE_WINDOW_MS`, or once more than half of `maxOpen`
+   * (rounded up) hung since one last finished, none is started for them: it
+   * would only take other tenants' services away.
    */
   #makeRoom(): void {
     this.#clearTimer();
@@ -583,8 +583,12 @@ export class TenantDatabases {
       next = Math.min(next, retry);
     }
     const stuck = hungSinceSettled > Math.ceil(this.#maxOpen / 2);
-    if (stuck) this.#reportStuck(hungSinceSettled);
-    if (!stuck && hungLately < 2) excess += this.#waiting.size + hung;
+    if (stuck || hung >= this.#maxOpen) this.#reportStuck(hung);
+    if (!stuck && hungLately < 2) {
+      const wanted = excess + this.#waiting.size + hung;
+      const running = this.#closing.size - hung;
+      excess = hungSinceSettled === 0 ? wanted : Math.min(wanted, Math.max(excess, 1 - running));
+    }
     for (const entry of this.#open.values()) {
       if (excess <= 0) break;
       if (entry.uses > 0) continue;
@@ -616,7 +620,7 @@ export class TenantDatabases {
     if (this.#stuckReported) return;
     this.#stuckReported = true;
     this.#warn(
-      `The per-tenant database pool stopped making room for new tenants: ${String(hung)} closes in a row have not finished. A tenant without an open service gets a 503 until one of them does; check onClose and the connections to the databases.`,
+      `The per-tenant database pool stopped making room for new tenants: closes that have not finished hold ${String(hung)} of its ${String(this.#maxOpen)} slots. A tenant without an open service gets a 503 until one of them finishes; check onClose and the connections to the databases.`,
     );
   }
 

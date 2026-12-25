@@ -2045,7 +2045,67 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     }
     for (const id of ['f', 'g', 'h']) (await tenants.acquire(id)).release();
     expect(closed).toHaveLength(5);
-    expect(warnings).toEqual([expect.stringContaining('5 closes in a row have not finished')]);
+    expect(warnings).toEqual([expect.stringContaining('hold 5 of its 8 slots')]);
+  });
+
+  it('tries one close at a time after a hang, however many tenants are in line', async () => {
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 16 },
+      { onClose: () => new Promise(() => {}) },
+    );
+    for (let i = 0; i < 16; i++) (await tenants.acquire(`t${i}`)).release();
+    tick(100);
+    for (let i = 0; i < 300; i++) {
+      // One tenant finds the pool full at first, ten more join before the retry.
+      if (i === 0 || (i >= 5 && i < 15)) tenants.acquire(`new${i}`).catch(() => undefined);
+      await settled();
+      tick(1_000);
+    }
+    expect(closed).toHaveLength(9);
+  });
+
+  it('still returns to maxOpen while closing does not work', async () => {
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 4 },
+      { onClose: () => new Promise(() => {}) },
+    );
+    const ids = Array.from({ length: 10 }, (_, i) => `t${i}`);
+    const leases = await Promise.all(ids.map((id) => tenants.acquire(id)));
+    tick(100);
+    for (const lease of leases) {
+      lease.release();
+      await settled();
+      tick(1_000);
+      await settled();
+    }
+    // Six over the bound close; the tenant in line takes no further service.
+    tenants.acquire('new').catch(() => undefined);
+    for (let i = 0; i < 100; i++) {
+      await settled();
+      tick(1_000);
+    }
+    expect(closed).toHaveLength(6);
+  });
+
+  it('warns again when closing stops working a second time', async () => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) } as ConstructionLogger;
+    const finish: (() => void)[] = [];
+    const { tenants, tick } = clockedPool(
+      { maxOpen: 1 },
+      { onClose: () => new Promise((resolve) => void finish.push(resolve)), logger },
+    );
+    for (const id of ['a', 'b', 'c']) {
+      const lease = tenants.acquire(id);
+      await settled();
+      tick(1_000);
+      await settled();
+      finish.at(-1)?.();
+      (await lease).release();
+      tick(100);
+    }
+    // One slot, held by the hung close: the first two evictions each reported it.
+    expect(warnings.filter((line) => line.includes('hold 1 of its 1 slots'))).toHaveLength(2);
   });
 
   it('keeps serving new tenants when a close hangs now and then', async () => {

@@ -388,9 +388,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     timer is not needed for it. A close still running after 1 s no longer counts as a slot about to
     come free, so another idle service is closed instead; the pool's timer is set for that too. Two
     closes in a row that hang stop all closing for waiting tenants: it would only take other
-    tenants' services away. The pool tries again when the older one is 30 s old or a close finishes;
-    once more than half of `maxOpen` (rounded up) have hung in a row, only a finished close resumes
-    it, and one warning says so.
+    tenants' services away. The pool tries one close again when the older one is 30 s old or a close
+    finishes; once more than half of `maxOpen` (rounded up) have hung in a row, only a finished
+    close resumes it, and one warning says so.
 - **Why:** The client ran out of local ports for new connections. Measured on PostgreSQL 16 for 80 s
   at 1000 requests a second over 50 tenants: with no minimum, 677 rebuilds a second, failures from
   42 s and 22,502 failed requests; at 100 ms, 215 a second, none failed, p50 18 ms, p95 178 ms; at
