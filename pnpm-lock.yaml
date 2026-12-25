@@ -2338,6 +2338,12 @@ importers:
       '@setu-ts/database-plugin':
         specifier: workspace:^
         version: link:../database-plugin
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../decorator-plugin
+      '@setu-ts/di-plugin':
+        specifier: workspace:^
+        version: link:../di-plugin
       '@setu-ts/events-plugin':
         specifier: workspace:^
         version: link:../events-plugin
@@ -2410,6 +2416,9 @@ importers:
       '@setu-ts/telemetry-plugin':
         specifier: workspace:^
         version: link:../telemetry-plugin
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../validation-plugin
       '@setu-ts/vector-store-plugin':
         specifier: workspace:^
         version: link:../vector-store-plugin

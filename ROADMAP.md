@@ -18723,13 +18723,16 @@ emulators and stand-ins (`smoke/V0140-NOT-COMPLETED.md` lists what that leaves u
 release and no rows held back. There are no outside users before the public announcement, and V14-11
 needs a change to the account directory interface.
 
+V14-178 (Medium) joined M152d on 2026-12-26: an outside review of the published `0.14.1` found it
+(`smoke/OUTSIDER-REVIEW-0140.md`). The counts above do not include it.
+
 **Split and order.** Four letters, each its own branch, worktree and session, and all four can run
 at the same time: no package source file belongs to two of them.
 
 - `fix/v14-smoke-fixes` merges first: it touches the same files. Then all four start from the same
   `develop`. None waits for another to start; only two small pieces, marked in the table below, come
   last.
-- `packages/cli` belongs to M152d alone, all 46 rows. Its commands share too many files (`add.ts`,
+- `packages/cli` belongs to M152d alone, all 47 rows. Its commands share too many files (`add.ts`,
   `project-files.ts`, `transport.ts`, the file writer) to be worked on by two sessions.
 - `packages/common` is split by file: each capability has its own, and the letter that owns the
   plugin owns that file. A shared file no capability owns, such as `errors/problem-types.ts` or the
@@ -18765,7 +18768,7 @@ A few rows need a small piece in another letter. The row is done when all its pi
 | **M152a** | design | Accounts, Tenants and Database   | 4    | 5      | 6   | 4     |
 | **M152b** | design | Messaging, Workers and Providers | 4    | 8      | 14  | 1     |
 | **M152c** | design | HTTP, Observability and Clients  | 2    | 8      | 12  | 4     |
-| **M152d** | fix    | CLI                              | 2    | 20     | 18  | 6     |
+| **M152d** | fix    | CLI                              | 2    | 21     | 18  | 6     |
 
 ### Milestone 152a: Accounts, Tenants and Database
 
@@ -18940,7 +18943,7 @@ schema leaves no wrong reference in the document, and Deno and Bun refuse a malf
 
 ### Milestone 152d: CLI
 
-**Kind:** fix. **Rows:** 46. **Packages:** `cli`, `full-stack-starter`, and the website's `llms.txt`
+**Kind:** fix. **Rows:** 47. **Packages:** `cli`, `full-stack-starter`, and the website's `llms.txt`
 builder. Ships in `0.15.0`.
 
 **Outcome.** Each `add` and `new` answer produces wiring that works or a refusal, and an interrupted
@@ -18983,6 +18986,8 @@ workspace commands work on what the CLI itself wrote.
 - **V14-140** — `setu adopt` leaves files the CLI wrote at the root.
 - **V14-141** — A Bun project adopted before its first `bun install` is recorded as Node.
 - **V14-142** — An adopted microservice cannot find a service added after it.
+- **V14-178** — A module generated with an optional field answers 500 once a database returns `null`
+  for it, after saving the record.
 - **V14-145** — `setu sync` recreates files for a member whose folder was removed.
 - **V14-146** — `workspace broker`, `workspace rpc` and `devtool enable` take no project lock.
 - **V14-123** — On a minimal project the transport guidance names the wrong things.

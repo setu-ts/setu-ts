@@ -40,9 +40,11 @@ import {
   testHarnessFor,
 } from './test-harness.ts';
 import {
+  clearedFieldExample,
   examplePayloadObject,
   fieldExampleValue,
-  fieldInterfaceMembers,
+  recordInterfaceMembers,
+  storedFieldType,
   type Field,
 } from '../utils/fields.ts';
 
@@ -83,7 +85,7 @@ function types(names: DerivedNames, fields?: readonly Field[]): string {
   const members =
     fields === undefined
       ? '  /** Display name. */\n  readonly name: string;'
-      : fieldInterfaceMembers(fields);
+      : recordInterfaceMembers(fields);
   return `/**
  * The ${names.kebab} module's data. Plain types: a page imports them with
  * \`import type\` through \`~kernel/modules/${names.kebab}/${names.kebab}.types.ts\`.
@@ -169,49 +171,49 @@ function parseBody(fields: readonly Field[], locals: ParseLocals): string {
   }
   for (const field of fields.filter((entry) => entry.optional)) {
     const f = field.name;
+    // `null` is an optional field that is not set, so a PATCH carrying it clears
+    // the stored value. A blank string is what a form sends for an emptied input:
+    // it clears in a PATCH too, and is absent on create. A value of another type
+    // is refused rather than dropped.
+    const clear = `else if (${partial}) ${input}.${f} = null;`;
+    lines.push(`      if (${raw}.${f} === null) {`);
+    lines.push(`        ${input}.${f} = null;`);
     if (field.type === 'string') {
-      // An absent, null or blank value is absent; a value of another type is
-      // refused rather than dropped.
-      lines.push(`      if (${raw}.${f} !== undefined && ${raw}.${f} !== null) {`);
+      lines.push(`      } else if (${raw}.${f} !== undefined) {`);
       lines.push(
         `        if (typeof ${raw}.${f} !== 'string') return 'Text is required for ${f}.';`,
       );
       lines.push(`        const ${f} = ${raw}.${f}.trim();`);
       lines.push(`        if (${f}.length > 0) ${input}.${f} = ${f};`);
-      lines.push(`      }`);
+      lines.push(`        ${clear}`);
     } else if (field.type === 'number') {
       // A JSON number is stored as itself; a string is trimmed before the
-      // emptiness test, like the required branch — whitespace is absent, not
+      // emptiness test, like the required branch, so whitespace is blank and not
       // the number 0.
-      lines.push(`      if (${raw}.${f} !== undefined && ${raw}.${f} !== null) {`);
-      lines.push(`        if (typeof ${raw}.${f} === 'number') {`);
+      lines.push(`      } else if (typeof ${raw}.${f} === 'number') {`);
       lines.push(
-        `          if (!Number.isFinite(${raw}.${f})) return 'A number is required for ${f}.';`,
+        `        if (!Number.isFinite(${raw}.${f})) return 'A number is required for ${f}.';`,
       );
-      lines.push(`          ${input}.${f} = ${raw}.${f};`);
-      lines.push(`        } else {`);
+      lines.push(`        ${input}.${f} = ${raw}.${f};`);
+      lines.push(`      } else if (${raw}.${f} !== undefined) {`);
       lines.push(
-        `          if (typeof ${raw}.${f} !== 'string') return 'A number is required for ${f}.';`,
+        `        if (typeof ${raw}.${f} !== 'string') return 'A number is required for ${f}.';`,
       );
-      lines.push(`          const ${text} = ${raw}.${f}.trim();`);
-      lines.push(`          if (${text} !== '') {`);
-      lines.push(`            const ${f} = Number(${text});`);
-      lines.push(
-        `            if (!Number.isFinite(${f})) return 'A number is required for ${f}.';`,
-      );
-      lines.push(`            ${input}.${f} = ${f};`);
-      lines.push(`          }`);
-      lines.push(`        }`);
-      lines.push(`      }`);
+      lines.push(`        const ${text} = ${raw}.${f}.trim();`);
+      lines.push(`        if (${text} !== '') {`);
+      lines.push(`          const ${f} = Number(${text});`);
+      lines.push(`          if (!Number.isFinite(${f})) return 'A number is required for ${f}.';`);
+      lines.push(`          ${input}.${f} = ${f};`);
+      lines.push(`        } ${clear}`);
     } else {
-      lines.push(
-        `      if (${raw}.${f} !== undefined && ${raw}.${f} !== null && ${raw}.${f} !== '') {`,
-      );
+      lines.push(`      } else if (${raw}.${f} === '') {`);
+      lines.push(`        if (${partial}) ${input}.${f} = null;`);
+      lines.push(`      } else if (${raw}.${f} !== undefined) {`);
       lines.push(`        const ${f} = ${booleanOf(`${raw}.${f}`)};`);
       lines.push(`        if (${f} === undefined) return 'A boolean is required for ${f}.';`);
       lines.push(`        ${input}.${f} = ${f};`);
-      lines.push(`      }`);
     }
+    lines.push(`      }`);
   }
   lines.push('      return undefined;');
   return lines.join('\n');
@@ -253,7 +255,9 @@ function service(names: DerivedNames, fields?: readonly Field[]): string {
   const parsePatchComment =
     fields === undefined
       ? 'The PATCH shape: an absent name patches nothing; a name present in the body is validated exactly like create.'
-      : 'The PATCH shape: validates only the fields the body carries; absent fields are left out.';
+      : fields.some((field) => field.optional)
+        ? 'The PATCH shape: validates only the fields the body carries; `null` or a blank value clears an optional one.'
+        : 'The PATCH shape: validates only the fields the body carries; absent fields are left out.';
   const firstString = fields?.find((field) => field.type === 'string');
   const listComment =
     fields === undefined
@@ -268,7 +272,7 @@ function service(names: DerivedNames, fields?: readonly Field[]): string {
   const fieldsType =
     fields === undefined
       ? '{ name?: string }'
-      : `{ ${fields.map((field) => `${field.name}?: ${field.type}`).join('; ')} }`;
+      : `{ ${fields.map((field) => `${field.name}?: ${storedFieldType(field)}`).join('; ')} }`;
   const parseImpl =
     fields === undefined
       ? reIndent(`      const name = typeof ${raw}.name === 'string' ? ${raw}.name.trim() : '';
@@ -1183,6 +1187,25 @@ function moduleTest(
     ${eq(`patched?.${t.first.name}`, `record.${t.first.name}`)}
   });
 `;
+    const clearable = clearedFieldExample(fields);
+    const clearTest =
+      clearable === undefined
+        ? ''
+        : `  it('clears an optional field with null and leaves an absent one alone', async () => {
+    const service = ${names.camel}Service(createTestContext());
+    const record = await service.create(${clearable.payload});
+    const absent = service.parsePatch({});
+    if (typeof absent === 'string') throw new Error(absent);
+    const kept = await service.update(record.id, absent);
+    ${eq(`kept?.${clearable.name}`, clearable.value)}
+    const parsed = service.parsePatch({ ${clearable.name}: null });
+    if (typeof parsed === 'string') throw new Error(parsed);
+    await service.update(record.id, parsed);
+    const read = await service.get(record.id);
+    ${eq('read?.id', 'record.id')}
+    ${eq(`read?.${clearable.name} ?? null`, 'null')}
+  });
+`;
     const invalid =
       t.strictMessage === undefined
         ? ''
@@ -1212,7 +1235,7 @@ ${invalid}  });
     ${eq(`patched?.${t.first.name}`, patchExpected)}
 ${others.map((field) => `    ${eq(`patched?.${field.name}`, `record.${field.name}`)}`).join('\n')}
   });
-${explicitFalseTest}});
+${explicitFalseTest}${clearTest}});
 `;
   }
   if (!e2e)

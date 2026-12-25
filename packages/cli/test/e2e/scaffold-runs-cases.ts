@@ -4501,7 +4501,7 @@ export default function IndexRoute() {
             'module',
             'products',
             '--fields',
-            'title:string,price:number',
+            'title:string,price:number,note:string?',
             '--dir',
             project,
           ]),
@@ -4510,8 +4510,10 @@ export default function IndexRoute() {
         try {
           const installed = await npmInstall(project, overlay);
           expect(installed.code, installed.output).toBe(0);
-          const built = await npmRun(project, 'build');
-          expect(built.code, built.output).toBe(0);
+          for (const task of ['check', 'test', 'build']) {
+            const result = await npmRun(project, task);
+            expect(result.code, result.output).toBe(0);
+          }
           const booted = await withNodeServer(project, async (origin) => {
             const created = await fetch(`${origin}/products`, {
               method: 'POST',
@@ -4521,12 +4523,27 @@ export default function IndexRoute() {
             const record: { id: string } = await created.json();
             const read = await fetch(`${origin}/products/${record.id}`);
             const reread: { title: string; price: number } = await read.json();
-            return { created: created.status, read: read.status, reread };
+            const patch = async (body: unknown) => {
+              const response = await fetch(`${origin}/products/${record.id}`, {
+                method: 'PATCH',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              return { status: response.status, note: (await response.json()).note };
+            };
+            const notes = [await patch({ note: 'Fragile' }), await patch({ price: 8 })];
+            notes.push(await patch({ note: null }));
+            return { created: created.status, read: read.status, reread, notes };
           });
           expect(booted.result.created, booted.output).toBe(201);
           expect(booted.result.read, booted.output).toBe(200);
           expect(booted.result.reread.title).toBe('Widget');
           expect(booted.result.reread.price).toBe(9);
+          expect(booted.result.notes, booted.output).toEqual([
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: null },
+          ]);
         } finally {
           await overlay.close();
         }
@@ -4541,7 +4558,7 @@ export default function IndexRoute() {
             'module',
             'books',
             '--fields',
-            'title:string,price:number',
+            'title:string,price:number,note:string?',
             '--page',
             '--api',
             '--dir',
@@ -4552,8 +4569,10 @@ export default function IndexRoute() {
         try {
           const installed = await npmInstall(project, overlay);
           expect(installed.code, installed.output).toBe(0);
-          const built = await npmRun(project, 'build');
-          expect(built.code, built.output).toBe(0);
+          for (const task of ['check', 'test', 'build']) {
+            const result = await npmRun(project, task);
+            expect(result.code, result.output).toBe(0);
+          }
           const cookiesOf = (response: Response): string =>
             response.headers
               .getSetCookie()
@@ -4587,12 +4606,31 @@ export default function IndexRoute() {
             const record: { id: string } = await created.json();
             const read = await fetch(`${origin}/api/books/${record.id}`, { headers: { cookie } });
             const reread: { title: string; price: number } = await read.json();
-            return { created: created.status, read: read.status, reread };
+            const patch = async (body: unknown) => {
+              const response = await fetch(`${origin}/api/books/${record.id}`, {
+                method: 'PATCH',
+                headers: { cookie, 'x-csrf-token': freshToken, 'content-type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              return { status: response.status, note: (await response.json()).note };
+            };
+            const notes = [await patch({ note: 'Fragile' }), await patch({ price: 8 })];
+            notes.push(await patch({ note: null }));
+            // The page still renders a record whose optional field was cleared.
+            const page = await fetch(`${origin}/books`, { headers: { cookie } });
+            const html = await page.text();
+            return { created: created.status, read: read.status, reread, notes, html };
           });
           expect(booted.result.created, booted.output).toBe(201);
           expect(booted.result.read, booted.output).toBe(200);
           expect(booted.result.reread.title).toBe('Widget');
           expect(booted.result.reread.price).toBe(9);
+          expect(booted.result.notes, booted.output).toEqual([
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: null },
+          ]);
+          expect(booted.result.html).toContain('Widget');
         } finally {
           await overlay.close();
         }

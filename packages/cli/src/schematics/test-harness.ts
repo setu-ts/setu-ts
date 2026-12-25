@@ -23,7 +23,12 @@
 
 import type { TargetRuntime } from '../constants.ts';
 import type { DerivedNames } from '../utils/names.ts';
-import { examplePayloadObject, fieldExampleValue, type Field } from '../utils/fields.ts';
+import {
+  clearedFieldExample,
+  examplePayloadObject,
+  fieldExampleValue,
+  type Field,
+} from '../utils/fields.ts';
 import { stringLiteral } from '../workspace/runtime-profile.ts';
 
 /** How a generated test reaches `describe`, `it` and `expect` on one runtime. */
@@ -301,7 +306,40 @@ export function renderModuleTest(
 ): string {
   const eq = (actual: string, expected: string): string => renderEquals(runtime, actual, expected);
   const example = moduleExample(fields, runtime);
+  const cleared = fields === undefined ? undefined : clearedFieldExample(fields);
+  const clearedType = cleared === undefined ? '' : `{ ${cleared.name}?: unknown }`;
   if (runtime === 'cloudflare-workers') {
+    const clearCase =
+      cleared === undefined
+        ? ''
+        : `  it('clears an optional field with null and leaves an absent one alone', async () => {
+    const server = await startTestServer();
+    try {
+      const send = (method: string, path: string, body: unknown) =>
+        fetch(server.baseUrl + path, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const created = await send('POST', '/${names.kebab}', ${cleared.payload});
+      ${eq('created.status', '201')}
+      const record: { id: string } = await created.json();
+      const kept = await send('PATCH', '/${names.kebab}/' + record.id, {});
+      ${eq('kept.status', '200')}
+      const unchanged: ${clearedType} = await kept.json();
+      ${eq(`unchanged.${cleared.name}`, cleared.value)}
+      const patched = await send('PATCH', '/${names.kebab}/' + record.id, { ${cleared.name}: null });
+      ${eq('patched.status', '200')}
+      await patched.text();
+      const read = await fetch(server.baseUrl + '/${names.kebab}/' + record.id);
+      ${eq('read.status', '200')}
+      const stored: ${clearedType} = await read.json();
+      ${eq(`stored.${cleared.name} ?? null`, 'null')}
+    } finally {
+      await server.stop();
+    }
+  });
+`;
     return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
 
@@ -328,9 +366,35 @@ describe('${names.kebab} module', () => {
       await server.stop();
     }
   });
-});
+${clearCase}});
 `;
   }
+  const clearCase =
+    cleared === undefined
+      ? ''
+      : `  it('clears an optional field with null and leaves an absent one alone', async () => {
+    const app = await createTestApplication();
+    try {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/${names.kebab}',
+        body: ${cleared.payload},
+      });
+      ${eq('created.statusCode', '201')}
+      const url = \`/${names.kebab}/\${created.json<{ id: string }>().id}\`;
+      const kept = await app.inject({ method: 'PATCH', url, body: {} });
+      ${eq('kept.statusCode', '200')}
+      ${eq(`kept.json<${clearedType}>().${cleared.name}`, cleared.value)}
+      const patched = await app.inject({ method: 'PATCH', url, body: { ${cleared.name}: null } });
+      ${eq('patched.statusCode', '200')}
+      const read = await app.inject({ method: 'GET', url });
+      ${eq('read.statusCode', '200')}
+      ${eq(`read.json<${clearedType}>().${cleared.name} ?? null`, 'null')}
+    } finally {
+      await app.stop();
+    }
+  });
+`;
   return `${testHarnessFor(runtime).imports}
 import { createTestApplication } from '../../../test/support/app.ts';
 
@@ -356,7 +420,7 @@ describe('${names.kebab} module', () => {
       await app.stop();
     }
   });
-});
+${clearCase}});
 `;
 }
 

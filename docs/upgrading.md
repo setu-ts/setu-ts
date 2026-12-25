@@ -171,6 +171,16 @@ allows it in `.gitignore` and, on Node and Deno, adds it to the generated test s
 files. On Workers it updates `test/support/server.ts` instead. A script or server you edited is
 named with what to add. A `.env.test` of your own is left alone.
 
+### Accept `null` in optional `--fields` fields
+
+**Who:** modules generated with an optional field (`note:string?`) before 0.15 (`@setu-ts/cli`).
+
+- **With a `<name>.schemas.ts`:** replace `.optional()` with `.nullish()` on those fields. Without
+  it the module answers `500` once a database returns `null` for one, after the record is saved.
+- **Full-stack:** nothing breaks, but a PATCH still ignores `null`. To let it clear a field,
+  generate the same module in a scratch project and copy its `<name>.types.ts` and the `_apply`
+  function of its `<name>.service.ts`.
+
 ### Repair the files `setu.E021` and `setu.E022` name
 
 **Who:** projects whose `src/controllers/index.ts` or a module's `index.ts` registers a `.routes.ts`

@@ -90,6 +90,9 @@ src/modules/index.ts              # CLI-owned; registerModules(router, services?
 - `--fields` names the record's fields instead of the default `name`. Types are `string`, `number`
   and `boolean`; a trailing `?` marks a field optional. Quote the list in a shell that globs `?`, as
   zsh does: `--fields 'title:string,note:string?'`.
+- An optional field may be missing or `null`, in a request and in a response, so the module fits a
+  SQL table whose empty columns read as `null`. A PATCH with `null` clears the field; a PATCH
+  without the field leaves it alone.
 - **The first module switches the project to modules.** Empty flat barrels are removed. The
   untouched greeting example moves into the module. Any other controllers or services under
   `src/controllers/` and `src/services/` make it refuse, unless you pass `--adopt-controllers`,
@@ -275,10 +278,10 @@ I/O itself, so `--dry-run` is exact.
   resolve it with `resolveRequestService`.
 - The module's `<name>.test.ts` drives the service through `createTestContext()` and boots no
   application: `parse` (and its refusals when a field is required), then create, get and list, and
-  with `--fields` `parsePatch` and `update`. Its e2e test creates a record with a signed-in session
-  and reads it back, and with `/api` routes checks that an anonymous session gets 401 on every
-  method. The e2e tests use `signedInSession()` and `anonymousSession()` from
-  `test/support/session.ts`.
+  with `--fields` `parsePatch` and `update`, `null` included when a field is optional. Its e2e test
+  creates a record with a signed-in session and reads it back, and with `/api` routes checks that an
+  anonymous session gets 401 on every method. The e2e tests use `signedInSession()` and
+  `anonymousSession()` from `test/support/session.ts`.
 - The page's e2e test signs in through `test/support/sign-in.ts`. The application owns that file:
   `setu` writes it once and never overwrites it, so change it when the app replaces the placeholder
   sign-in. `setu` refuses to overwrite a `test/support/pages.ts` or `session.ts` that does not start
@@ -437,13 +440,14 @@ module.
   is refused.
 - With `validation-plugin`, fields render into `Create<P>Body` (`string` →
   `z.string().min(1).max(200)`, `number` → `z.number()`, `boolean` → `z.boolean()`, optional appends
-  `.optional()`). Without it, a non-full-stack module has no schema and the fields shape only its
-  tests' example payload.
+  `.nullish()`, which accepts a missing value and `null`). Without it, a non-full-stack module has
+  no schema and the fields shape only its tests' example payload.
 - In full-stack, fields render into the module's `types`, its `parse` and `parsePatch` rules, the
-  page form and list, and the example payloads. A PATCH sets only the fields its body sends and
-  cannot clear an optional one: an empty or `null` value reads as absent. A wrong-typed value is
-  refused with the field's message, and a boolean takes only `true`, `false`, `'true'`, `'false'` or
-  a checkbox's `'on'`.
+  page form and list, and the example payloads. A PATCH sets only the fields its body sends: `null`
+  clears an optional field, and so does a blank value, which is what a form sends for an emptied
+  input. On create a blank optional value is left out. A wrong-typed value is refused with the
+  field's message, and a boolean takes only `true`, `false`, `'true'`, `'false'` or a checkbox's
+  `'on'`.
 - `--fields` is accepted by `g module`, `g job` and `g event-handler`, and refused on every other
   schematic.
 

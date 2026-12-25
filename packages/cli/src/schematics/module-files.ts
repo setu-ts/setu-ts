@@ -17,7 +17,13 @@ function cleanSource(source: string): string {
     .trimStart();
 }
 
-/** The Zod rule one `--fields` entry renders to; optional appends `.optional()`. */
+/**
+ * The Zod rule one `--fields` entry renders to.
+ *
+ * An optional field is `.nullish()`: the response schema extends the create body, and a store
+ * answers an unset field either by leaving the key out or, as SQL does, with `null`. In a request
+ * `null` stores an unset field, so a PATCH can clear it.
+ */
 function zodField(field: Field): string {
   const base =
     field.type === 'string'
@@ -25,7 +31,7 @@ function zodField(field: Field): string {
       : field.type === 'number'
         ? 'z.number()'
         : 'z.boolean()';
-  return `${field.name}: ${base}${field.optional ? '.optional()' : ''}`;
+  return `${field.name}: ${base}${field.optional ? '.nullish()' : ''}`;
 }
 
 /** Request and response shapes emitted only with validation installed. */

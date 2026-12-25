@@ -320,7 +320,11 @@ All notable changes to this project are documented here. The format follows
   commands that run, such as `deno run … npm:drizzle-kit@0.31 generate`; the bare ones were not
   found.
 - **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
-  service's command exits with an error, stops waiting, and exits with that service's code.
+  service's command exits with an error or cannot start, stops waiting, and exits with that
+  service's code.
+- **cli** (M152d) — An optional field of `setu generate module --fields` accepts `null` in a request
+  and a response. A database that returned `null` for one made the module answer `500` after saving,
+  and a PATCH could not clear it.
 
 ## [0.14.1] — 2026-12-24
 
