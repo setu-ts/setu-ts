@@ -46,6 +46,8 @@ const entryTask = (member) =>
 const started = new Set();
 const visiting = new Set();
 const children = [];
+// Set by the first member that fails. Nothing starts, and nothing is waited for, after it.
+let failed = false;
 
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -69,7 +71,7 @@ const shutdown = () => {
 
 async function waitForReady(member) {
   const deadline = performance.now() + 30_000;
-  while (performance.now() < deadline) {
+  while (!failed && performance.now() < deadline) {
     try {
       // Bounded, so a prerequisite that accepts the connection but never answers
       // cannot hold one probe past the deadline below.
@@ -82,11 +84,13 @@ async function waitForReady(member) {
     }
     await pause(100);
   }
+  // A member may have failed during the last pause, just as the deadline passed.
+  if (failed) return;
   throw new Error(`Dependency "${member.name}" did not become ready within 30 seconds.`);
 }
 
 async function start(member) {
-  if (started.has(member.name)) return;
+  if (failed || started.has(member.name)) return;
   if (visiting.has(member.name)) {
     throw new Error(`Dependency cycle includes "${member.name}".`);
   }
@@ -98,6 +102,7 @@ async function start(member) {
     }
     await start(dependency);
     await waitForReady(dependency);
+    if (failed) return;
   }
   visiting.delete(member.name);
   const child = spawn('npm', ['run', entryTask(member)], {
@@ -109,11 +114,12 @@ async function start(member) {
   children.push(child);
   started.add(member.name);
   child.once('exit', (code) => {
-    if (code !== 0) {
-      // A failed member breaks its dependents; keep that failure visible.
-      shutdown();
-      process.exitCode = code ?? 1;
-    }
+    // Only the first failure counts: the members `shutdown` stops exit too, and
+    // their codes must not replace the one that explains the run.
+    if (code === 0 || failed) return;
+    failed = true;
+    process.exitCode = code ?? 1;
+    shutdown();
   });
 }
 

@@ -135,6 +135,15 @@ spans also need the `instrumentations` option the command names. In a file you e
 driver modules it prints and register the hook only when `isMainThread` from `node:worker_threads`
 is true.
 
+### Copy the new `scripts/dev.mjs`
+
+**Who:** Node and Bun workspaces whose members have a `start:dev` script (`@setu-ts/cli`).
+
+No command rewrites this file. Run `setu new` with `--workspace` and the same `--runtime` in an
+empty folder, then copy its `scripts/dev.mjs` over yours. It stops on the first service whose
+command exits with an error. In watch mode a command can outlive a crash and wait for an edit, as
+`tsx watch` does; the runner then still waits for that service.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

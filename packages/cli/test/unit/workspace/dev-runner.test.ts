@@ -30,6 +30,21 @@ describe('workspaceDevRunner', () => {
     }
   });
 
+  it('checks for a failed member before a start, during a wait and before the readiness error', () => {
+    for (const runtime of ['node', 'bun'] as const) {
+      const { contents } = workspaceDevRunner(workspaceProfile(runtime));
+      expect(contents, runtime).toContain('if (failed || started.has(member.name)) return;');
+      expect(contents, runtime).toContain('while (!failed && performance.now() < deadline)');
+      expect(contents, runtime).toContain(
+        'await waitForReady(dependency);\n    if (failed) return;',
+      );
+      expect(contents, runtime).toMatch(
+        /if \(failed\) return;\n {2}throw new Error\(`Dependency "/,
+      );
+      expect(contents, runtime).toContain('if (code === 0 || failed) return;');
+    }
+  });
+
   // PR #450 CI: a member's server must not outlive the runner when the script
   // shell (Ubuntu's dash) does not forward the signal, so the npm and Bun
   // runners start each member in its own group and signal the group.

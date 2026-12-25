@@ -14350,10 +14350,11 @@ remove from it, and the managed root `.dockerignore` lists `apps/<member>/<path>
 `deno task dev` (or the Node/Bun equivalent) reads that dependency metadata at runtime. It starts a
 prerequisite first, waits until `http://127.0.0.1:<port>/ready` succeeds, then starts each
 dependent; it names a cycle or readiness timeout and terminates children on failure or shutdown.
-Compose renders the same names as `depends_on`, with `service_healthy` for a prerequisite that has
-health probes and `service_started` otherwise, and gives a member with health probes a
-`wget …/ready` healthcheck. A discovery map does not imply a startup dependency, so only services
-declared with `--depends-on` are gated.
+Once a member's command exits with an error, it starts nothing more, stops waiting, and exits with
+that member's code (on Node and Bun, `1` when a signal ended it). Compose renders the same names as
+`depends_on`, with `service_healthy` for a prerequisite that has health probes and `service_started`
+otherwise, and gives a member with health probes a `wget …/ready` healthcheck. A discovery map does
+not imply a startup dependency, so only services declared with `--depends-on` are gated.
 
 > **Each sibling's host is overridable** — `<MEMBER>_HOST` — and the fallback is the local address.
 > Both halves matter: `deno task dev` on one machine needs loopback, and inside a container loopback

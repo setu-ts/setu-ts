@@ -214,6 +214,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (M152d) — On Deno, `setu add database` writes the Drizzle or Prisma config and prints
   commands that run, such as `deno run … npm:drizzle-kit@0.31 generate`; the bare ones were not
   found.
+- **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
+  service's command exits with an error, stops waiting, and exits with that service's code.
 
 ## [0.14.1] — 2026-12-24
 
