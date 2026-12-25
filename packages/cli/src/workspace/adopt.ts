@@ -379,6 +379,11 @@ export async function planAdoption(
   const movesWithFolder =
     configuredPath?.includes('/') === true &&
     ADOPTED_DIRECTORIES.includes(configuredPath.split('/')[0] ?? '');
+  if (movesWithFolder && files.some((file) => file.from === configuredPath)) {
+    // The rule that hides it may be outside the project's own .gitignore files, such as in
+    // `.git/info/exclude`, and would name the old path.
+    ignoreRules.push(`/${configuredPath}`);
+  }
   if (configuredPath !== undefined && !movesWithFolder) {
     if (configuredPath.split('/').some(isToolFolder)) {
       // `.git` is a file in a linked worktree, and moving it ends the repository.
