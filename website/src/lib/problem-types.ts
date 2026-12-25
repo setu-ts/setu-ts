@@ -17,6 +17,14 @@ export interface ProblemType {
   readonly note?: string;
 }
 
+/** The database refused one call; what the request wrote before it may stay. */
+const REPEAT_AFTER_A_WAIT =
+  'An earlier write of this request may have been saved. Send it again after a short wait if the service says that is safe, or check the result first.';
+
+/** The outcome of a write is unknown. */
+const CHECK_FIRST =
+  'A write may have been saved. Check the result first, or send the request again if the service says that is safe.';
+
 /** Types with a meaning of their own, beyond their status. */
 export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
   {
@@ -45,15 +53,16 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     slug: 'write-conflict',
     title: 'Write Conflict',
     status: 409,
-    meaning: 'Another request changed the same data at the same time, so nothing was saved.',
-    action: 'Send the same request again after a short wait.',
+    meaning:
+      'Other work changed the same data at the same time, so the database refused this write.',
+    action: REPEAT_AFTER_A_WAIT,
   },
   {
     slug: 'lock-timeout',
     title: 'Lock Timeout',
     status: 409,
-    meaning: 'The data was locked by other work for too long, so nothing was saved.',
-    action: 'Send the same request again after a short wait.',
+    meaning: 'Other work held a lock on the data for too long, so the database refused this write.',
+    action: REPEAT_AFTER_A_WAIT,
   },
   {
     slug: 'version-conflict',
@@ -88,7 +97,7 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     title: 'Invalid Field Value',
     status: 400,
     meaning: 'The database refused a value for its type, format, length or range.',
-    action: 'Change the value. The same request fails again.',
+    action: 'Change the value; the same request fails again. If the value is right, report it.',
   },
   {
     slug: 'database-unavailable',
@@ -96,30 +105,28 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     status: 503,
     meaning: 'The service could not reach its database, or lost the connection to it.',
     action:
-      'Try again later. A write may have been saved, so repeat one only with an idempotency key or after a check.',
+      'Try again later. A write may have been saved, so check it before you repeat one, unless the service says a repeat is safe.',
   },
   {
     slug: 'database-pool-saturated',
     title: 'Database Pool Saturated',
     status: 503,
-    meaning: 'Every database connection was busy, so the request did nothing.',
-    action: 'Send the same request again after a short wait.',
+    meaning: 'No database connection was free when the request needed one.',
+    action: REPEAT_AFTER_A_WAIT,
   },
   {
     slug: 'database-timeout',
     title: 'Database Timeout',
     status: 504,
     meaning: 'The database did not answer in time.',
-    action:
-      'A write may have been saved. Check the result first, or repeat the request with its idempotency key.',
+    action: CHECK_FIRST,
   },
   {
     slug: 'database-connection-lost',
     title: 'Database Connection Lost',
     status: 504,
     meaning: 'The connection to the database closed before it answered.',
-    action:
-      'A write may have been saved. Check the result first, or repeat the request with its idempotency key.',
+    action: CHECK_FIRST,
   },
 ];
 
@@ -148,7 +155,7 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
   status(
     403,
     'Forbidden',
-    'The caller is known but may not do this.',
+    'The service refuses this request from this caller.',
     'Ask the owner of the service for access.',
   ),
   status(
@@ -167,7 +174,7 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
     408,
     'Request Timeout',
     'The request took too long to arrive or to finish.',
-    'Send it again, with an idempotency key if it writes data.',
+    'Send it again. If it writes data, check the result first, unless the service says a repeat is safe.',
   ),
   status(
     409,
@@ -192,7 +199,7 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
     422,
     'Unprocessable Entity',
     'The body was read, but its content is not acceptable.',
-    'Correct the content. An errors member, when present, names the fields.',
+    'Correct the content. An errors member, when present, names the fields. If the detail names an idempotency key, use a new key.',
   ),
   status(
     429,
@@ -222,13 +229,13 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
     502,
     'Bad Gateway',
     'Another service behind this one gave a bad answer.',
-    'Try again later, with an idempotency key if the request writes data.',
+    'Try again later. If the request writes data, check the result first, unless the service says a repeat is safe.',
   ),
   status(
     503,
     'Service Unavailable',
     'The service, or something it needs, is not available now.',
-    'Try again later, after the time in the Retry-After header when there is one.',
+    'Try again later, after the time in the Retry-After header when there is one. A write may have been saved, so check it before you repeat one.',
   ),
   status(
     504,
