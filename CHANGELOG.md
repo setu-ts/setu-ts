@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   `common` too.
 - **common** (M152c) — `@setu-ts/common/body-stream`, for a custom `IRequest`: `boundedBodyStream`
   with `BodyStreamOptions`, `asBodyReadFailure`, `bodyTakenError` and `isInProcessFormData`.
+- **openapi-plugin, sdk, kernel, common** (M152c) — Documents name the version header or media type
+  of each operation, and generated clients send it. `RouteInfo.versionSelector`, a
+  `RouteVersionSelector`, says where it is read.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
 - **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
   and its end as one `info`.

@@ -1209,6 +1209,7 @@ allowlist for baggage before forwarding it.
 | `ResponseSnapshotInit`                | type      |
 | `Result`                              | type      |
 | `RouteHandler`                        | type      |
+| `RouteVersionSelector`                | type      |
 | `RpcFetchHandler`                     | type      |
 | `RuntimePlatform`                     | type      |
 | `RuntimeSignal`                       | type      |

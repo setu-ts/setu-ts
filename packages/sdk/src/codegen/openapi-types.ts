@@ -77,6 +77,12 @@ export interface SdkOpenApiOperation {
   readonly parameters?: SdkOpenApiParameter[];
   readonly requestBody?: SdkOpenApiRequestBody;
   readonly responses?: Record<string, SdkOpenApiResponse>;
+  /**
+   * The `Accept` value the generated client sends, which selects the operation's API version.
+   *
+   * @since 0.15.0
+   */
+  readonly 'x-setu-accept'?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -104,6 +110,13 @@ export interface SdkOpenApiParameter {
    * @since 0.14.0
    */
   readonly 'x-setu-idempotency-key'?: boolean;
+  /**
+   * Marks the header that selects the operation's API version. With one allowed string value, the
+   * generated client sends it by itself.
+   *
+   * @since 0.15.0
+   */
+  readonly 'x-setu-api-version'?: boolean;
 }
 
 // ---------------------------------------------------------------------------

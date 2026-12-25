@@ -9,6 +9,7 @@
  * @module
  */
 import { parseAcceptHeader } from '@setu-ts/common';
+import type { RouteVersionSelector } from '@setu-ts/common';
 
 /**
  * How the application resolves a route's API version.
@@ -134,6 +135,27 @@ export function resolveVersioning(strategy: VersioningStrategy | undefined): Res
       const unreachable: never = strategy;
       throw new TypeError(`Unsupported versioning strategy: ${JSON.stringify(unreachable)}.`);
     }
+  }
+}
+
+/**
+ * Describes where a request carries its version, for tools that document the
+ * routes.
+ *
+ * @param versioning - The resolved configuration
+ * @returns The selector, or `undefined` when the path carries the version
+ * @since 0.15.0
+ */
+export function versionSelectorOf(
+  versioning: ResolvedVersioning,
+): RouteVersionSelector | undefined {
+  switch (versioning.strategy) {
+    case 'uri':
+      return undefined;
+    case 'header':
+      return { in: 'header', name: versioning.header };
+    case 'media-type':
+      return { in: 'media-type', parameter: versioning.parameter };
   }
 }
 

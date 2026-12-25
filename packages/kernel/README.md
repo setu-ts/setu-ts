@@ -192,7 +192,8 @@ Plugins can also resolve the registered method through `CAPABILITIES.ROUTE_URLS`
 
 The default URI strategy mounts a versioned route beneath its declared version. A route group's
 prefix goes before the version. Set `versioning` to the `header` or `media-type` strategy to keep
-the route path and select a version from the request.
+the route path and select a version from the request. `app.router.listRoutes()` then names that
+header or media-type parameter in `versionSelector`.
 
 Register a response schema provider when any route declares a parseable JSON response schema. The
 kernel compiles it at startup or when a route is registered after startup, then shapes JSON in

@@ -376,6 +376,7 @@ export type {
   IRouteUrls,
   MiddlewareOptions,
   RouteInfo,
+  RouteVersionSelector,
   DispatchOptions,
   StartOptions,
 } from './plugin.ts';

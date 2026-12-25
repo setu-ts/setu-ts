@@ -29,6 +29,7 @@ import {
   documentsBearerChallenge,
   PROBLEM_DETAILS_SCHEMA,
 } from './error-responses.ts';
+import { versionHeader, versionMediaTypes } from './version-selector.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 
 /**
@@ -256,6 +257,13 @@ export interface OpenApiOperation {
   /** Response codes. */
   readonly responses: Record<string, OpenApiResponse>;
   /**
+   * The `Accept` value that selects the operation's API version, when the
+   * application reads the version from a media-type parameter. OpenAPI ignores
+   * a header parameter named `Accept`, so the generated client reads this.
+   * @since 0.15.0
+   */
+  readonly 'x-setu-accept'?: string;
+  /**
    * Machine-readable vendor extension naming the schema nodes on THIS
    * operation the transformer could not represent (a zod `z.date()` field,
    * for example). Each entry names the operation (`at`) and why (`reason`).
@@ -304,6 +312,12 @@ export interface OpenApiParameter {
    * @since 0.14.0
    */
   readonly 'x-setu-idempotency-key'?: boolean;
+  /**
+   * Marks the header that selects the operation's API version. The generated
+   * client sends its one allowed value by itself.
+   * @since 0.15.0
+   */
+  readonly 'x-setu-api-version'?: boolean;
 }
 
 /**
@@ -757,6 +771,8 @@ export class OpenApiGenerator {
   readonly #operationDiagnostics: { at: string; reason: string }[] = [];
   /** The operationId of the operation currently being built. */
   #currentOperationId = '';
+  /** The API version of the document being built, for its version-neutral routes. */
+  #documentVersion: string | undefined;
   /** Reserved before a hoisted root descends into its children. */
   #pendingHoistName: string | undefined;
   /**
@@ -985,13 +1001,16 @@ export class OpenApiGenerator {
    * Generates an OpenAPI document from routes.
    *
    * @param routes - Array of route information
+   * @param apiVersion - The version the document describes; a version-neutral
+   *   route is documented under it when the path does not name the version
    * @returns The complete OpenAPI 3.1 document
    * @throws {OperationIdError} If an included declared id is blank or duplicated
    * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a route
    *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
    */
-  generate(routes: readonly RouteInfo[]): OpenApiDocument {
+  generate(routes: readonly RouteInfo[], apiVersion?: string): OpenApiDocument {
     this.#dropPreviousDocument();
+    this.#documentVersion = apiVersion;
     this.#generating = true;
     try {
       // Pass 1 counts how many sites reference each schema identity, INCLUDING
@@ -1123,6 +1142,19 @@ export class OpenApiGenerator {
 
     // Build parameters from params and query schemas
     const parameters = this.#buildParameters(route, schema, operationId);
+    // The operation's version, when the path does not name it. A neutral route
+    // takes the document's, so a `defaultVersion` cannot send it elsewhere.
+    const selector = route.versionSelector;
+    const version = route.definition.version ?? this.#documentVersion;
+    if (selector?.in === 'header' && version !== undefined) {
+      if (RESERVED_HEADER_NAMES.has(selector.name.toLowerCase())) {
+        this.#warn(
+          `The API version header '${selector.name}' is not in the document: OpenAPI 3.1 ` +
+            `requires tooling to ignore a parameter with that name. Generated clients cannot ` +
+            `select a version; read it from another header.`,
+        );
+      } else parameters.push(...versionHeader(selector.name, version, parameters));
+    }
 
     // Build request body from body schema
     let requestBody: OpenApiRequestBody | undefined;
@@ -1339,6 +1371,10 @@ export class OpenApiGenerator {
       };
     }
     this.#addDerivedErrorResponses(route, responses, generated);
+    const accept =
+      selector?.in === 'media-type' && version !== undefined
+        ? versionMediaTypes(selector, version, responses)
+        : undefined;
 
     return {
       operationId,
@@ -1349,6 +1385,7 @@ export class OpenApiGenerator {
       ...(parameters.length > 0 ? { parameters } : {}),
       ...(requestBody ? { requestBody } : {}),
       responses: sortResponses(responses),
+      ...(accept === undefined ? {} : { 'x-setu-accept': accept }),
       // Absent when empty, so a document full of representable schemas is
       // byte-identical with the pre-annotation output.
       ...(this.#operationDiagnostics.length > 0
@@ -1609,7 +1646,7 @@ export class OpenApiGenerator {
     route: RouteInfo,
     schema: RouteSchema | undefined,
     operationId: string,
-  ): readonly OpenApiParameter[] {
+  ): OpenApiParameter[] {
     const parameters: OpenApiParameter[] = [];
 
     // Extract path parameters from the path template

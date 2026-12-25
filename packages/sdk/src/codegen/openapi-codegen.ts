@@ -591,11 +591,13 @@ function splitParams(
   pathParams: SdkOpenApiParameter[];
   queryParams: SdkOpenApiParameter[];
   headerParams: SdkOpenApiParameter[];
+  fixedHeaders: [string, string][];
   idempotencyHeader: string | undefined;
 } {
   const pathParams: SdkOpenApiParameter[] = [];
   const queryParams: SdkOpenApiParameter[] = [];
   const headerParams: SdkOpenApiParameter[] = [];
+  const fixedHeaders: [string, string][] = [];
   let idempotencyHeader: string | undefined;
   for (const p of parameters) {
     if (p.in === 'cookie') {
@@ -629,10 +631,15 @@ function splitParams(
           continue;
         }
       }
+      const values = p['x-setu-api-version'] === true ? p.schema?.enum : undefined;
+      if (values?.length === 1 && typeof values[0] === 'string') {
+        fixedHeaders.push([p.name, values[0]]);
+        continue;
+      }
       headerParams.push(p);
     }
   }
-  return { pathParams, queryParams, headerParams, idempotencyHeader };
+  return { pathParams, queryParams, headerParams, fixedHeaders, idempotencyHeader };
 }
 
 /**
@@ -822,6 +829,8 @@ interface OpShape {
   readonly pathParams: RenderedParam[];
   readonly queryParams: RenderedParam[];
   readonly headerParams: RenderedParam[];
+  /** Headers every call sends with a value the document fixes, such as the API version. */
+  readonly fixedHeaders: readonly (readonly [string, string])[];
   readonly idempotencyHeader: string | undefined;
   readonly bodyType: string | undefined;
   readonly bodyRequired: boolean;
@@ -1163,6 +1172,12 @@ function buildOpShape(
     pathParams,
     queryParams,
     headerParams,
+    fixedHeaders: [
+      ...split.fixedHeaders,
+      ...(typeof entry.operation['x-setu-accept'] === 'string'
+        ? [['Accept', entry.operation['x-setu-accept']] as const]
+        : []),
+    ],
     idempotencyHeader: split.idempotencyHeader,
     bodyType: jsonParts ? `${bodyType} | globalThis.FormData` : bodyType,
     bodyRequired,
@@ -1660,12 +1675,21 @@ export function generateOpenApiClient(
       );
       L(`${i3}query: { ${qParts.join(', ')} },`);
     }
-    if (shape.headerParams.length) {
+    const fixed = shape.fixedHeaders.map(
+      ([name, value]) => `'${escapeSingleQuote(name)}': '${escapeSingleQuote(value)}'`,
+    );
+    if (shape.headerParams.length === 0) {
+      if (fixed.length > 0) L(`${i3}headers: { ${fixed.join(', ')} },`);
+    } else {
       // Built in an IIFE rather than an object literal so an omitted optional
       // header is absent entirely instead of present-and-`undefined`, and so a
       // non-string header value (an `integer` schema) is stringified.
       L(`${i3}headers: (() => {`);
-      L(`${i4}const headers: Record<string, string> = {};`);
+      L(
+        `${i4}const headers: Record<string, string> = {${
+          fixed.length === 0 ? '' : ` ${fixed.join(', ')} `
+        }};`,
+      );
       for (const p of shape.headerParams) {
         L(`${i4}if (${optsRef}.${p.name} !== undefined) {`);
         L(

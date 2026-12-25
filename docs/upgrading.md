@@ -61,6 +61,16 @@ On Bun a message over `WebSocketPlugin`'s `maxMessageBytes` is now refused by th
 on Node. The client still sees close code `1009`, but the route's `onClose` gets `1006` instead of
 `1009`. If you count oversized messages on that code, count `1006` closes as well.
 
+### Regenerate clients of versioned `openapi-plugin` documents (`RouteVersionSelector`)
+
+**Who:** applications whose `versioning` strategy is `header` or `media-type`, and that publish an
+OpenAPI document.
+
+- Regenerate each client. A generated `@setu-ts/sdk` client then sends its version by itself; until
+  then it reaches the default version, as before.
+- With another generator under `header`, pass the new required header parameter.
+- If your code reads the document under `media-type`, expect keys such as `application/json;v=2`.
+
 ### Set the `service.name` of your traces and metrics
 
 **Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set

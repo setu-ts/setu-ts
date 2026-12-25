@@ -245,9 +245,10 @@ A generated operation takes the same key per call in its trailing `request` para
 (`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })` — or without
 it, `api.createOrder({ body })`, because a generated client supplies a key when the caller does not.
 A document's required `x-setu-idempotency-key` header is not an `opts` field: the generated method
-passes `idempotencyHeader` with the header's wire name. The `idempotencyKey` and `signal` fields
-carry the same meaning as the same-named fields of `ClientRequest`, and the generated code forwards
-only those two fields.
+passes `idempotencyHeader` with the header's wire name. The API version of an operation is no
+argument either: the method sends the version header or `Accept` value the document names. The
+`idempotencyKey` and `signal` fields carry the same meaning as the same-named fields of
+`ClientRequest`, and the generated code forwards only those two fields.
 
 ### Circuit Breaker
 
