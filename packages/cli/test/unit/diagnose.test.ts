@@ -395,12 +395,14 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
       options,
     ).toEqual(unchecked);
   }
+  // The options of a starter's plugin list are not read, so its optional arms are unknown.
   expect(
     await check('...buildFullStackPlugins({ realtime: { sse: {} } })', [
       'full-stack-starter',
+      'cache-plugin',
       'sse-plugin',
     ]),
-  ).toEqual([]);
+  ).toMatchObject([{ uncheckedProviders: ['@setu-ts/sse-plugin'] }]);
   // A generated barrel nothing here calls is still named.
   expect(
     await check('CachePlugin()', ['cache-plugin'], { '/app/src/modules/index.ts': '' }),
