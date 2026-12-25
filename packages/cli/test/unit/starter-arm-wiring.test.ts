@@ -149,7 +149,7 @@ describe('starter arms in setu check', () => {
   });
 
   it('reads a hand-written starter call, and a call with no options sets nothing', async () => {
-    const rest = "import { createRestApp } from '@setu-ts/rest-starter';\n";
+    const rest = `import { createRestApp } from '@setu-ts/rest-starter';\n`;
     expect(
       await reported(`${rest}const app = createRestApp();`, ['database-plugin', 'di-plugin']),
     ).toEqual(['database-plugin', 'di-plugin']);

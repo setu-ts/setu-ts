@@ -298,7 +298,7 @@ it('M140b names the Workers refusal instead of an add command that would refuse'
   }
 });
 it('keeps functional jobs ungated without a queue-owning starter', async () => {
-  for (const config of ['', "import { createRestApp } from '@setu-ts/rest-starter';"]) {
+  for (const config of ['', `import { createRestApp } from '@setu-ts/rest-starter';`]) {
     const h = harness({ '/app/deno.json': manifest(), '/app/setu.config.ts': config });
     expect(await h.run(['job', 'email'])).toBe(0);
     expect(h.fs.read('/app/src/jobs/email.job.ts')).toContain('runEmailJob');

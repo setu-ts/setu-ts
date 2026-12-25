@@ -3802,7 +3802,7 @@ describe('runAddCommand', () => {
   // is a duplicate plugin name at boot.
   it('never inserts beside a starter import or a retargeted import map', async () => {
     const starter =
-      "import { buildRestPlugins } from '@setu-ts/rest-starter';\n" +
+      `import { buildRestPlugins } from '@setu-ts/rest-starter';\n` +
       CLASS_BASED_INGRESS_CONFIG.replace(
         'DecoratorPlugin({',
         '...buildRestPlugins(),\n      DecoratorPlugin({',
@@ -5891,7 +5891,7 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
 
 it('prints the auth arm on a hand-written REST starter config', async () => {
   const config =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     'export function createApp() {\n  return createRestApp({});\n}\n';
   const h = harness({ '/app/deno.json': DENO_MANIFEST, '/app/setu.config.ts': config });
   expect(await h.run(['auth'])).toBe(0);

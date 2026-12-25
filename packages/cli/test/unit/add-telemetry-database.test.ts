@@ -218,8 +218,7 @@ describe('setu add telemetry installs the project driver', () => {
         null,
         2,
       )}\n`,
-      '/work/svc/setu.config.ts':
-        "import { createRestAppFromConfig } from '@setu-ts/rest-starter';\nexport default createRestAppFromConfig({});\n",
+      '/work/svc/setu.config.ts': `import { createRestAppFromConfig } from '@setu-ts/rest-starter';\nexport default createRestAppFromConfig({});\n`,
     });
     const added = await h.run(['add', 'telemetry', '--dir', '/work/svc']);
     expect(added, h.errors.join('\n')).toBe(0);
@@ -294,8 +293,7 @@ describe('preload placement and re-run', () => {
         2,
       )}\n`,
       '/work/ws/apps/api/package.json': memberPkg({ pg: '^8.0.0' }),
-      '/work/ws/apps/api/setu.config.ts':
-        "import { createRestAppFromConfig } from '@setu-ts/rest-starter';\nexport default createRestAppFromConfig({});\n",
+      '/work/ws/apps/api/setu.config.ts': `import { createRestAppFromConfig } from '@setu-ts/rest-starter';\nexport default createRestAppFromConfig({});\n`,
     });
     expect(
       await h.run(['add', 'telemetry', '--dir', '/work/ws/apps/api']),
@@ -421,8 +419,7 @@ ${TELEMETRY_HOOK_MODULES.map((name) => `        '${name}',`).join('\n')}
         null,
         2,
       )}\n`,
-      '/work/svc/setu.config.ts':
-        "import { createRestAppFromConfig } from '@setu-ts/rest-starter';\nexport default createRestAppFromConfig({});\n",
+      '/work/svc/setu.config.ts': `import { createRestAppFromConfig } from '@setu-ts/rest-starter';\nexport default createRestAppFromConfig({});\n`,
     });
     const added = await h.run(['add', 'telemetry', '--dir', '/work/svc']);
     expect(added, h.errors.join('\n')).toBe(0);

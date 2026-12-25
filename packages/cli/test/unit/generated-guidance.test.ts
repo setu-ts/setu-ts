@@ -130,7 +130,7 @@ describe('generated code and guidance', () => {
     expect(
       await unregisteredPluginFindings(
         await parseConfigAst(
-          "import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});",
+          `import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});`,
         ),
         installed,
       ),

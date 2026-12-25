@@ -5,22 +5,26 @@
 // Without @opentelemetry/instrumentation installed this does nothing and the
 // application starts normally. `setu add telemetry` installs it.
 import { register } from 'node:module';
+import { isMainThread } from 'node:worker_threads';
 
-try {
-  register('@opentelemetry/instrumentation/hook.mjs', import.meta.url, {
-    data: {
-      include: [
-        'http',
-        'https',
-        'ioredis',
-        'redis',
-        '@redis/client',
-        '@node-redis/client',
-        'amqplib',
-        'kafkajs',
-      ],
-    },
-  });
-} catch {
-  // No instrumentation package: start without the hook.
+// Worker threads run this file too, and nothing there uses the hook.
+if (isMainThread) {
+  try {
+    register(import.meta.resolve('@opentelemetry/instrumentation/hook.mjs'), {
+      data: {
+        include: [
+          'http',
+          'https',
+          'ioredis',
+          'redis',
+          '@redis/client',
+          '@node-redis/client',
+          'amqplib',
+          'kafkajs',
+        ],
+      },
+    });
+  } catch {
+    // No instrumentation package: start without the hook.
+  }
 }

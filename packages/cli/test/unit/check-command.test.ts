@@ -116,7 +116,7 @@ it('fails E019 and silences it by bare id or config path', async () => {
       },
     }),
     '/app/setu.config.ts':
-      "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+      `import { createRestApp } from '@setu-ts/rest-starter';\n` +
       "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
       'const app = createRestApp({});\n' +
       'app.register(ConfigPlugin());',

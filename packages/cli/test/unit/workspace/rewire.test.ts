@@ -1831,7 +1831,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
       );
       await ws.write(
         'apps/orders/src/platform.ts',
-        "export { platformPlugins } from '@acme/platform';\n",
+        `export { platformPlugins } from '@acme/platform';\n`,
       );
       await ws.write('libs/platform/package.json', '{"name":"@acme/platform"}');
       const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
@@ -1847,7 +1847,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
       );
       await ws.write(
         'apps/orders/src/platform.ts',
-        "export { platformPlugins } from '@app/platform';\n",
+        `export { platformPlugins } from '@app/platform';\n`,
       );
       const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
       expect(result.code).toBe(1);
@@ -1863,7 +1863,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
       );
       await ws.write(
         'apps/orders/src/platform.ts',
-        "export { platformPlugins } from 'app/registry.ts';\n",
+        `export { platformPlugins } from 'app/registry.ts';\n`,
       );
       const manifest = JSON.parse(ws.read('apps/orders/deno.json')) as {
         imports?: Record<string, string>;
@@ -1900,7 +1900,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
       );
       await ws.write(
         'apps/orders/src/platform.ts',
-        "import { buildRestPlugins } from '@setu-ts/rest-starter';\n" +
+        `import { buildRestPlugins } from '@setu-ts/rest-starter';\n` +
           "import { discoveryOptions } from './discovery/services.ts';\n" +
           'export const platformPlugins = buildRestPlugins({ serviceDiscovery: discoveryOptions() });\n',
       );

@@ -205,8 +205,8 @@ describe('parseConfigAst createApp built by another module', () => {
 
   it.each([
     // The framework composes; the configuration is what calls it.
-    "import { createRestApp } from '@setu-ts/rest-starter';\nexport function createApp() { return createRestApp({}); }",
-    "import { createRestApp } from '@setu-ts/rest-starter';\nexport const createApp = createRestApp;",
+    `import { createRestApp } from '@setu-ts/rest-starter';\nexport function createApp() { return createRestApp({}); }`,
+    `import { createRestApp } from '@setu-ts/rest-starter';\nexport const createApp = createRestApp;`,
     // Used on the way, not returned.
     `${BUILD}export function createApp() { const app = createApplication(); build(app); return app; }`,
     `${BUILD}export function createApp() { const app = createApplication({ plugins: build() }); return app; }`,
