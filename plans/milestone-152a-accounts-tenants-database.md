@@ -58,6 +58,9 @@ unmet write concern each have a named answer.
 | Per-tenant pool under load       | probe on PostgreSQL 16, 2026-12-25                                                                                              | The figures in §3.12                                                                                                                                                                                                                               |
 | `Prisma P2025`                   | `prisma-adapter.ts:1168`, `:1191`; Prisma error reference                                                                       | Raised for a missing row and for a missing related record                                                                                                                                                                                          |
 | `drizzle-orm` exact pins         | `package.json:76`, `packages/{database,vector-store,idempotency}-plugin`, `apps/{data-retention,durable-agent,semantic-search}` | All `0.45.2`                                                                                                                                                                                                                                       |
+| Drizzle's dialect signal         | `drizzle-adapter.ts:402-407`, `query/json-path.ts:79`                                                                           | From the `dialect` option or the dialect class name; `undefined` in a minified bundle that sets neither; `sql` is optional on `DrizzleOperators`                                                                                                   |
+| Reason and problem type          | `errors.ts:837-870`, `common/src/errors/problem-types.ts`, `docs/problem-types.md`                                              | Each `DatabaseTimeoutError` reason selects its own type and served detail                                                                                                                                                                          |
+| Manifest generator               | `scripts/node-manifests.ts:138`, `:349`, `:361`                                                                                 | An `optional-peer` override needs a scanned import and copies one range to peer and dev; tools become dev dependencies only                                                                                                                        |
 | Real MySQL 8.4, REPEATABLE READ  | probe on `he-mysql`, 2026-12-25                                                                                                 | After another session's commit, a same-values `UPDATE` reports 1 row; a plain read-back returns the old row, `SELECT … FOR UPDATE` the new one                                                                                                     |
 | Real MySQL 8.4, collations       | probe on `he-mysql`, 2026-12-25                                                                                                 | `DELETE … WHERE tenant_id = 'ACME'` removes `acme`'s row; `utf8mb4_bin` still treats `'a '` and `'a'` as equal, `utf8mb4_0900_bin` does not                                                                                                        |
 
@@ -103,7 +106,13 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     logs its own fixed line, distinct from the refused-link line.
   - `AccountRecord` gains optional `claims`, handed with the id to the session stamp, so a stamp
     reader can find a per-tenant user. The service copies `claims` and `tenant` when it takes its
-    snapshot, and re-reads the account through `findById(id, scope)` before the second stamp read.
+    snapshot, and re-reads the account through `findById(id, scope)` before the second stamp read;
+    an account gone by then answers `invalid`.
+  - A record naming a tenant when the call passed none is the same configuration error, so a failed
+    resolution turned into `null` cannot reach a tenant's account.
+  - `resetPassword` and `verifyEmail` load the record before they check the signature. There, both
+    configuration errors answer `invalid` and log the fixed line, so the answer never says whether
+    an id exists.
 - **Why:** The directory cannot scope a lookup it is not told the tenant of, and an existing
   directory that ignores the new argument still compiles, so the service must check the answer.
 - **Test home:** `account-flows-tenant.test.ts` (includes a directory that ignores the scope and one
@@ -126,7 +135,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   `type`, `jti`, `iat`, `exp`, `nbf`, `aud`, `iss`) are dropped from the custom claims first, so a
   claim can never become a role, a scope, an actor or a lifetime. The docs list them and say they
   are dropped without an error. `amr` is not reserved: it is carried like any other claim, so
-  `requireMfa()` accepts the factor the application recorded on the principal.
+  `requireMfa()` accepts the factor the application recorded on the principal. The docs say that a
+  `resolvePrincipal` which rebuilds the principal must copy `amr`, or step-up routes refuse the
+  token after the first refresh.
 - **Why:** `JwtStrategy`, `jwt.tenantClaim` and `requireMfa()` read top-level members.
 - **Test home:** `refresh-token-service.test.ts`, `refresh-token-resolve-principal.test.ts` (its
   nested-claims assertion changes), `tenant-binding.test.ts`.
@@ -141,8 +152,14 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   size never grows with refreshes, and every operation is one Lua script on that one key. Lua never
   decodes the JSON, because `cjson` turns `[]` into `{}`.
   - `get`: no key is `null`, and the refresh is refused. An id the hash does not hold, in a family
-    it does, is a consumed token: it is returned as a revoked record, which is replay.
-  - `rotate`: only while the id is current, unrevoked and unexpired; current becomes previous.
+    it does, is a consumed token, which is replay: the answer is the current record with the
+    presented `jti` and `revoked: true`.
+  - `revoke(jti)`: sets the family flag when the id is current; any other id is already consumed,
+    and nothing changes.
+  - `rotate`: only while the id is current, unrevoked and unexpired; current becomes previous. A
+    refusal in an existing family always carries a non-null revoked record, so the service revokes
+    the family. When the presented id is `previous` and `current` already has this successor's id,
+    the answer is success: a Redis client resent a command whose reply was lost.
   - `revokeFamily`: sets the flag and returns the current and previous records, so their access
     tokens can be revoked. That is enough: an older ancestor's access token was revoked when it was
     rotated, and `refresh` throws before handing out the successor if that revocation failed. A
@@ -153,16 +170,20 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     as a relative time; expiry itself is compared with `runtime.now()`.
   - Every client rejection is `RefreshTokenStoreUnavailableError` (503) with fixed text. As with
     `RedisQuotaStore`, the application's client bounds its own commands. The principal must survive
-    JSON; one that does not is refused at `save`.
+    JSON (an `undefined` optional member is fine); `save` and `rotate` refuse one that does not,
+    before anything is consumed.
 - **`MemoryRefreshTokenStore`:** a map by id plus one entry per family holding the flag, the current
   and previous ids and a member count. `revokeFamily` sets the flag and touches those two records;
-  `get` answers revoked when the family is. The entry goes when its last member expires, through a
-  new optional delete callback on the shared `sweep-expired.ts`; the rate-limit and quota stores
-  pass none and are unchanged.
+  `get` answers revoked when the family is. One private method deletes a record and updates its
+  family's count, and every delete path uses it: `get`, `rotate`, `revokeFamily` and the sweep,
+  through a new optional delete callback on the shared `sweep-expired.ts`. The rate-limit and quota
+  stores pass none and are unchanged. The memory store keeps accepting several live ids in one
+  family with ids of any shape; refusing them is the Redis store's rule only.
 - **Contract:** the JSDoc of `RefreshTokenStore.revokeFamily` says which records must be returned.
   The docs state the two failure cases: a Redis failover may lose the last writes (a lost revocation
-  reopens the family until its next replay; a lost rotation refuses the token), and a lost reply
-  after `rotate` ends in a family revocation when the client retries.
+  reopens the family until its next replay; after a lost rotation the client's new token counts as
+  replay, the family is revoked and the newest access token lives to its own end), and a refresh
+  whose HTTP answer was lost ends in a family revocation when the client sends the old token again.
 - **Why:** One key per family cannot be half evicted, and constant size removes the stall. The
   atomic `rotate` is the part an application is most likely to get wrong.
 - **Test home:** `memory-refresh-token-store.test.ts`, `redis-refresh-token-store.test.ts`,
@@ -182,7 +203,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
 
 - **Decision:** Each listener function has its own bounded queue and one call in flight; the same
   function subscribed twice shares both.
-  - Sign-ins and sign-outs are delivered before queued failures; each class keeps its own order.
+  - Sign-ins and sign-outs are delivered before queued failures, but after ten in a row one queued
+    failure goes next, so an account signing in repeatedly cannot hide failed sign-ins. Each class
+    keeps its own order.
   - A listener still running past its limit is reported and only its own queue waits; nothing is
     skipped. One that never settles stops only its own queue. An event emitted before a listener
     unsubscribed is still delivered to it.
@@ -195,52 +218,72 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     audit entry's `timestamp` stays the time of recording, which `from`/`to` queries use;
     `occurredAt` is in its metadata, and the docs say so. Messaging's `occurredAt` is an ISO string;
     the JSDoc states the difference.
-  - Each emission hands one promise to `runtime.waitUntil`. `drain()` runs at `onStopping` and again
-    at `onShutdown`, each within `drainTimeoutMs`.
+  - Each emission hands one promise to `runtime.waitUntil`. It settles when every listener has had
+    the event or after `drainTimeoutMs`, so one hanging listener cannot hold every later Workers
+    invocation open.
+  - `drain()` runs at `onStopping` and again at `onShutdown`, each within `drainTimeoutMs`. What the
+    last one leaves is discarded with one `warn` giving the count, because the audit's storage is
+    closing.
+  - The source's runtime argument becomes required; it is internal, and the plugin always passes it.
 - **Why:** The audit must not wait behind an application listener, and a failure any anonymous
   client can produce must never cost a real sign-in.
-- **Test home:** `auth-events.test.ts` (six cases that assert the shared chain or skipping change),
+- **Test home:** `auth-events.test.ts` (the cases that assert the shared chain, skipping, the old
+  bound, one warning per run or a missing runtime change),
   `audit-plugin/test/integration/auto-record-auth.test.ts`; the smoke loss measurement is repeated.
 
 ### 3.7 Column isolation writes compare the tenant exactly (V14-168)
 
 - **Decision:** The tenant condition of `update`, `delete`, `updateWhere` and `deleteWhere` compares
-  the stored text byte for byte, inside the write itself. A mismatch answers as an unknown id.
-  - `DatabaseTenantDataStore` marks the tenant column on the precondition through a module-private
-    `WeakMap`, which no caller or JSON body can set. One internal helper wraps
-    `checkWritePrecondition` and carries the mark to the copy; the repository, the encryption
-    wrapper and the adapters use it. No public contract changes.
-  - **Drizzle:** beside the plain equality, which keeps index use, PostgreSQL adds
-    `col::text COLLATE "C" = $n`; MySQL adds
-    `CAST(CONVERT(col USING utf8mb4) AS BINARY) = CAST(CONVERT(? USING utf8mb4) AS BINARY)`; SQLite
-    adds `col COLLATE BINARY = ?`.
-  - **MongoDB:** the condition is `{ $eq: v, $regex: '\\A<escaped v>\\z' }`, because a collection
-    may have a case-insensitive default collation and a regular expression ignores it.
-  - **D1:** a string precondition always compares `COLLATE BINARY`; SQLite keeps its numeric
-    conversions there, so no mark has to cross packages.
-  - **Prisma,** whose filter cannot name a collation: on every connector except PostgreSQL and
-    CockroachDB, the write's own transaction first reads the row by key and compares with `===`. A
-    delete does the same. On PostgreSQL and CockroachDB equality is exact unless the column is
-    `citext` or has a nondeterministic collation, which the docs forbid for a tenant column.
-  - **Memory, DynamoDB, Cosmos DB, Bigtable:** already exact; the conformance table proves it.
-- **Why:** The check and the write are one statement, so there is no extra read that a replica could
-  answer late or that would decrypt the row, and no window between them. Each fragment was run
-  against its real database (§1).
-- **Left open:** on Prisma outside PostgreSQL, a row that changes owner between two ids the column
-  calls equal, inside the write's own transaction, after the read. The docs recommend a
-  case-sensitive collation without padding there.
+  the stored value exactly. A mismatch answers as an unknown id.
+- **Fails closed:** a data source reports through a module-private symbol that it can compare
+  exactly. The store reads that report for each entity, the way it resolves a column name today.
+  - **With the report,** the store marks the tenant column on the precondition through a
+    module-private `WeakMap`, which no caller or JSON body can set, and the comparison happens
+    inside the write.
+  - **Without it** (a custom adapter, D1, an application's own `IDatabaseService`, a Drizzle
+    instance whose dialect is unknown or that has no `sql`), the store reads the row and compares
+    with `===` before the conditional write, as its fallback without conditional writes already
+    does.
+- **Carrying the mark:** every place that copies a precondition uses one of two internal helpers.
+  One wraps `checkWritePrecondition` (repository and adapters); the other copies the mark to a new
+  object (the encryption wrapper's snapshot, its rewritten equalities and its pinned tenant). A
+  table test drives each path to each reporting adapter and fails when a mark is lost.
+- **Drizzle:** the value is bound with the column's own encoder. When the encoded value is a string,
+  a fragment is added beside the plain equality, which keeps index use: PostgreSQL
+  `col::text COLLATE "C" = $n`; MySQL
+  `CAST(CONVERT(col USING utf8mb4) AS BINARY) = CAST(CONVERT(? USING utf8mb4) AS BINARY)`; SQLite
+  `col COLLATE BINARY = ?`. For any other encoded type plain equality is already exact.
+- **MongoDB:** the condition is built after the id mapping. When the mapped value is still a string
+  and the field is not inside a compound `_id`, it is `{ $eq: v, $regex: '\A<escaped v>\z' }`,
+  because a collection may have a case-insensitive default collation and a regular expression
+  ignores it. A compound `_id` is compared by the store's own read first. The escape writes NUL as
+  `\x00`.
+- **Prisma,** whose filter cannot name a collation: on every connector except PostgreSQL and
+  CockroachDB, the write's own transaction first reads the row by key and compares with `===`, after
+  the relation-mode refusals. On PostgreSQL and CockroachDB equality is exact unless the column is
+  `citext` or has a nondeterministic collation, which the docs forbid for a tenant column.
+- **Memory, DynamoDB, Cosmos DB, Bigtable:** already exact; the conformance table proves it.
+- **Why:** Where the database can compare exactly, check and write are one statement: no extra read
+  that a replica could answer late or that would decrypt the row, and no window between them. Each
+  fragment was run against its real database (§1).
+- **Left open, and documented:** where the row is read first, a row that changes owner between two
+  ids the column calls equal, after the read. In an ambient MySQL transaction under REPEATABLE READ
+  the read answers from the snapshot, so a row committed later reads as unknown. On Prisma with
+  SQLite, reading first can end in `SQLITE_BUSY` beside another writer. A custom adapter over read
+  replicas must send its `findById` to the primary. The docs recommend a case-sensitive collation
+  without padding for the column.
 - **Test home:** `tenant-precondition.test.ts`, `store-conformance-mysql.test.ts`,
-  `tenant-precondition-postgres.test.ts`, `real-mongo-adapter.test.ts`, `d1-database.test.ts`,
-  `field-encryption.test.ts` (the mark survives the wrapper).
+  `tenant-precondition-postgres.test.ts`, `real-mongo-adapter.test.ts`, `field-encryption.test.ts`.
 
 ### 3.8 An unmet write concern or an interrupted write (V14-169)
 
 - **Decision:** An error named `MongoWriteConcernError`, checked before any code or label it
   carries, and MongoDB code `11601` classify as `timeout`: `DatabaseTimeoutError` (504) with a new
-  reason `unconfirmed` and its own log text, "The database did not confirm the call; the outcome is
-  unknown." The same two are mapped when `commit()` raises them; every other commit rule stays, and
-  `docs/database-errors-health.md` says so where it now says the commit label "always passes
-  through".
+  reason `unconfirmed`, its own log text ("The database did not confirm the call; the outcome is
+  unknown."), its own fixed served detail ("The database did not confirm the call.") and its own
+  problem type, `database-unconfirmed`, as each other reason has. The same two are mapped when
+  `commit()` raises them; every other commit rule stays, and `docs/database-errors-health.md` says
+  so where it now says the commit label "always passes through".
 - **Why:** Both can leave the write stored, which a 504 already tells the caller. The name comes
   first because code `10107` inside a write-concern error would otherwise answer 503 "not applied".
 - **Test home:** `classify-driver-error.test.ts`, `database-service-coverage.test.ts` (commit),
@@ -262,8 +305,13 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     key after a `P2025`; when the row exists, Prisma's own error is rethrown.
   - **Tenant store, schema and database arms:** answer `null`, as the column arm and
     `ITenantDataStore` already say. The conversion happens inside the schema arm's transaction
-    callback, so an ambient transaction it joined is not marked for rollback, and only for the error
-    the repository itself raised for this entity, not one from a data-change listener.
+    callback, so an ambient transaction it joined is not marked for rollback. It happens only when a
+    second read of the key is `null` too, so an identical error from a data-change listener keeps
+    its meaning.
+  - **Column arm:** a row deleted between its fallback read and the plain update answers `null` the
+    same way.
+  - `DatabaseNotificationStore` keeps its existence check beside the new class test, because a
+    custom adapter may still throw a plain `Error`.
 - **Why:** The same condition already answers 404 through `updateVersioned`.
 - **Test home:** `conditional-write-conformance.test.ts` (one table over the adapters),
   `d1-database.test.ts`, `tenant-database.test.ts`, `real-prisma-adapter.test.ts` (nested write).
@@ -280,36 +328,48 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
 ### 3.12 Per-tenant databases stay open for a minimum time (V14-52)
 
 - **Decision:** A new option `minOpenMs` (default 100, integer 0–2147483647, `0` restores immediate
-  closing) keeps a service open at least that long after it was built before it may be closed for
-  another tenant. It is refused without `databases`. `maxOpen` stays 16.
-  - An idle service that is too young does not free a slot and does not allow the documented
-    overshoot. One timer, armed for the earliest one while anyone waits or the pool is over its
-    bound, closes it when it is old enough and wakes the next waiter; `close()` clears it.
-  - Waiters are grouped by tenant and served in order of arrival. One group is woken at a time, and
-    only when a slot can be used or its tenant has been opened. A new tenant does not overtake them.
-  - Each `acquire` keeps its one deadline, `acquireTimeoutMs`. A `minOpenMs` at or above it is
-    allowed; new tenants may then get the 503 that names both bounds.
+  closing) keeps a service open at least that long after it was built, by `runtime.hrtime()`, before
+  it may be closed for another tenant. It is refused without `databases`. `maxOpen` stays 16.
+  - **Victim:** always the least recently used idle service, as today. If it is too young, the pool
+    waits for that one; it never closes a more recently used one instead.
+  - **Queue:** acquires that need a slot wait in one group per tenant, in order of arrival, and a
+    new tenant joins the end. One synchronous step serves it: while the first group may build (a
+    free slot, or the documented overshoot), start its build and hand the group that promise; then
+    close or await as many victims as the remaining groups need, arming one timer for a too-young
+    victim. The step runs after every lease, release, settled close, settled or failed build,
+    expired waiter and timer. The same step closes services over the bound after an overshoot.
+  - **Deadline:** each `acquire` keeps its one `acquireTimeoutMs` for the wait. A group whose
+    waiters have all expired leaves the queue; one whose build has started is served.
+  - **`close()`** rejects every waiter at once and clears the timer.
+  - A `minOpenMs` at or above `acquireTimeoutMs` is allowed; new tenants may then get the 503 that
+    names both bounds.
   - When more than `maxOpen` services were closed to make room within one minute, one `warn` for
     that minute names `maxOpen` and the count, never a tenant.
-- **Why:** PostgreSQL refused connections once rebuilds passed what the client's local ports allow.
-  Measured on PostgreSQL 16 for 80 s at 1000 requests a second over 50 tenants: with no minimum, 677
-  rebuilds a second, failures from 42 s and 22,502 failed requests; at 100 ms, 215 a second, none
-  failed, p50 18 ms, p95 178 ms; at 250 ms, 74 a second, none failed, p95 751 ms. At 50 ms none
-  failed, but a minute of it uses about 20,000 of 28,232 local ports.
-- **Latency:** the cure for a sustained rebuild rate is a larger `maxOpen`; the option only keeps
-  the database reachable until then. `docs/upgrading.md` states the added wait.
-- **Test home:** `tenant-database.test.ts` (quiet pool with a parked waiter, overshoot ageing,
-  fairness, shutdown with the timer armed, one warning a minute),
-  `tenant-database-postgres.test.ts`; the 80 s run is repeated on the built code.
+- **Why:** The client ran out of local ports for new connections. Measured on PostgreSQL 16 for 80 s
+  at 1000 requests a second over 50 tenants: with no minimum, 677 rebuilds a second, failures from
+  42 s and 22,502 failed requests; at 100 ms, 215 a second, none failed, p50 18 ms, p95 178 ms; at
+  250 ms, 74 a second, none failed, p95 751 ms. At 50 ms none failed, but a minute of it uses about
+  20,000 of 28,232 local ports. A simulation of the queue above, without a database, held rebuilds
+  at 162 a second at 100 ms, with p95 193 ms.
+- **Limits, documented:** the cure for a sustained rebuild rate is a larger `maxOpen`; the option
+  keeps the database reachable until then, at the price of the added wait. A busy tenant can still
+  lose its slot when every other service is in use or already closing. A build that fails frees its
+  slot at once, so a tenant database that refuses connections is retried on each request.
+- **Test home:** `tenant-database.test.ts` (quiet pool with a parked waiter, the last idle service
+  leased while one waits, expired and failed first groups, two slots at once, order of arrival, a
+  hot tenant, overshoot ageing, `close()` with waiters, one warning a minute),
+  `tenant-database-postgres.test.ts`; the 80 s run is repeated on the built code, uniform and with
+  one hot tenant.
 
 ### 3.13 Field keys are checked at start (V14-44)
 
 - **Decision:** `SecretsPlugin({ fieldKeys })` loads the keyring during `register`; a missing or
-  short key fails `start()` with an error naming the key id and the secret name, never the value,
-  and carrying the provider's error as `cause`. The `onClose` that disconnects the provider is
-  registered before the load, so a failed start leaves nothing open. For Vault, AWS, GCP and Azure
-  this is the first network call of `start()`: the provider's own `requestTimeoutMs` bounds it, and
-  `requestTimeoutMs: 0` leaves it unbounded. `docs/upgrading.md` says both.
+  short key fails `start()` with an error naming the key id (or "blind index" for that secret, which
+  has none) and the secret name, never the value, and carrying the provider's error as `cause`. The
+  `onClose` that disconnects the provider is registered before the load, so a failed start leaves
+  nothing open. For Vault, AWS, GCP and Azure this is the first network call of `start()`: the
+  provider's own `requestTimeoutMs` bounds it, and `requestTimeoutMs: 0` leaves it unbounded.
+  `docs/upgrading.md` says both.
 - **Why:** `SIGNING_SECRET` and `JWT_SECRET` already fail at start.
 - **Test home:** `field-keys.test.ts` (two first-use cases change), `field-keys-database.test.ts`.
 
@@ -318,18 +378,20 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
 - **Decision:** `FieldDecryptionError` gains `key`, the row's primary-key values, and its message
   includes them. `decryptRow` adds the key, because `FieldCipher.decrypt` never sees the row. A
   projection that decrypts also selects the key columns and drops them again, as it does for the
-  tenant column. In the message each value is escaped and cut to a fixed length with the helper of
-  `errors/diagnostic-name.ts`, so a stored key cannot forge a log line. The served 500 stays masked.
+  tenant column. In the message, numbers, bigints, dates and ObjectIds are first turned into text,
+  since the helper of `errors/diagnostic-name.ts` prints any non-string as its type. Each value is
+  then escaped and cut to a fixed length by that helper, which also learns to escape C1 controls,
+  U+2028 and U+2029, so a stored key cannot forge a log line. The served 500 stays masked.
 - **Why:** One bad row fails a whole list, and the log is the only place that can say which.
 - **Test home:** `field-encryption.test.ts`, `field-encryption-postgres.test.ts`.
 
 ### 3.15 A saturated pool says so (V13-50)
 
 - **Decision:** `DatabaseUnavailableError`'s message states the condition. For `pool-saturated`:
-  "The database connection pool had no free connection in time; nothing was sent." For
-  `unreachable`: "The database is temporarily unavailable or could not be reached." The second stays
-  general because it also covers a server's connection limit, throttling, and MongoDB and mariadb
-  pool waits. The log keeps one `error` line for each refused request.
+  "The database connection pool had no free connection; nothing was sent." For `unreachable`: "The
+  database is temporarily unavailable or could not be reached." The second stays general because it
+  also covers a server's connection limit, throttling, and MongoDB and mariadb pool waits. The log
+  keeps one `error` line for each refused request.
 - **Why:** The two readings then agree; each line is a request that failed.
 - **Test home:** `database-service-coverage.test.ts`, `pool-saturation-health.test.ts`.
 
@@ -345,15 +407,18 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   test alias run the Drizzle suites against 0.45.2 in `pnpm run check:compat`; the normal suites use
   the newest 0.45.
 - **Prisma:** `prisma@^7` and `@prisma/client@^7` become optional peers of `database-plugin`, so an
-  install beside Prisma 8 stops with npm's `ERESOLVE`. The README's setup names version 7 for
-  `prisma`, `@prisma/client` and the driver adapter, and says Prisma 8 is not supported.
+  install beside Prisma 8, or 6 and older, stops with npm's `ERESOLVE`. No source file imports them,
+  so `scripts/node-manifests.ts` gains an override kind that states a peer-only range; the floor
+  below joins its tool list. The README's setup names version 7 for `prisma`, `@prisma/client` and
+  the driver adapter, and says Prisma 8 is not supported.
 - **Why:** A caret range installs without `ERESOLVE`, and a stated range is useful only while
   something checks it. The wrong package in V14-177 is the `prisma` CLI, so a peer on the client
   alone would not catch it.
 - **One string outside this milestone's packages:**
   `packages/cli/src/templates/client-dependencies.ts:53` holds the Drizzle version a scaffold
-  installs, and `client-dependencies.test.ts` compares it with this range. It belongs to M152d, so
-  V14-176 is built last and waits for the owner's answer.
+  installs, and `client-dependencies.test.ts` compares it with this range. The coordinating session
+  agreed on 2026-12-25 that this milestone changes that one string, in the same commit as the rest
+  of V14-176. It is the only exception to "`packages/cli` belongs to M152d".
 - **Test home:** the Drizzle suites at both ends; npm install probes with packed tarballs.
 
 ### 3.17 Documentation rows (V14-5, V13-134, V13-183, V13-253)
@@ -385,13 +450,16 @@ state its tenant; `SecretsPlugin({ fieldKeys })` can fail `start()`, after its f
 authentication listeners run beside each other, a failure may arrive after a later sign-in, and
 nothing is skipped; `AuthenticationEvent.occurredAt` is required; a tenant write no longer matches
 an id that differs in case; mails sent before the upgrade are `invalid` once a tenant is passed; a
-new tenant can wait up to `minOpenMs` for a slot; `npm install` refuses Prisma 8 beside the plugin.
+new tenant can wait up to `minOpenMs` for a slot; `npm install` refuses Prisma 8, and 6 and older,
+beside the plugin; a write-concern error at commit is a `DatabaseTimeoutError` with the driver's
+error, and its retry label, in `cause`; a refresh token's id grows from 22 to 73 characters and
+contains a `.`, which a custom store's column must hold.
 
 | Exported symbol                     | Kind          | Consumer / real code path that READS it                                    |
 | ----------------------------------- | ------------- | -------------------------------------------------------------------------- |
 | `AccountFlowCallOptions` (common)   | type          | `IAccountFlows`'s four methods; the `accounts` example routes              |
 | `AccountScope` (auth-plugin)        | type          | `AccountDirectory` and `link`; the example directories                     |
-| `AuthEventOptions` (auth-plugin)    | type          | `SignInOptions.events`, read by `AuthEventSource`                          |
+| `AuthEventOptions` (auth-plugin)    | type          | `SignInConfig.events`, read by `AuthEventSource`                           |
 | `RedisRefreshTokenStore`            | class         | `RefreshTokenOptions.store`                                                |
 | `IRefreshTokenRedisClient`          | type          | `RedisRefreshTokenStore`'s constructor; `fromNodeRedis` clients satisfy it |
 | `RefreshTokenStoreUnavailableError` | class         | Thrown by the Redis store; `errorHandler` reads its 503 hint               |
@@ -411,66 +479,73 @@ new tenant can wait up to `minOpenMs` for a slot; `npm install` refuses Prisma 8
 | `signIn.events.drainTimeoutMs`    | `AuthEventSource.drain`                   | 1–2147483647; bound of each stop drain                                                 |
 | `AuthenticationEvent.occurredAt`  | `subscribeToAuthenticationEvents`         | Recorded in the audit entry's metadata                                                 |
 | `minOpenMs`                       | `TenantDatabases`                         | 0–2147483647, default 100; `0` restores immediate closing; refused without `databases` |
-| `DatabaseTimeoutError.reason`     | `errorHandler`'s log; application code    | Gains `'unconfirmed'` (§3.8)                                                           |
+| `DatabaseTimeoutError.reason`     | `errorHandler`'s log; application code    | Gains `'unconfirmed'`, served as `database-unconfirmed` (§3.8)                         |
 | `FieldDecryptionError.key`        | the error's own message; application logs | The key columns the wrapper resolved; required for encryption                          |
 
 ## 5. Implementation files
 
-| File                                                                                                               | Purpose                                  |
-| ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `packages/common/src/services/account-flows.ts`, `auth-events.ts`, `src/index.ts`                                  | §3.1, §3.6 contracts                     |
-| `packages/common/src/errors/entity-not-found.ts`                                                                   | §3.10, moved class                       |
-| `packages/auth-plugin/src/accounts/account-flows.ts`, `account-mail.ts`, `config.ts`                               | §3.1, §3.2                               |
-| `packages/auth-plugin/src/interfaces/index.ts`, `src/index.ts`, `src/errors.ts`                                    | Types, exports, the store's 503          |
-| `packages/auth-plugin/src/services/refresh-token-service.ts`                                                       | §3.3, §3.5                               |
-| `packages/auth-plugin/src/stores/refresh-token-store.ts`, `stores/sweep-expired.ts`                                | §3.4 index                               |
-| `packages/auth-plugin/src/services/refresh-family.ts`                                                              | §3.4, the id helper                      |
-| `packages/auth-plugin/src/stores/redis-refresh-token-store.ts`                                                     | §3.4 Redis store                         |
-| `packages/auth-plugin/src/events/auth-events.ts`, `events/listener-queue.ts`                                       | §3.6                                     |
-| `packages/auth-plugin/src/plugin/auth-plugin.ts`, `sign-in/config.ts`                                              | Wiring and validation of `signIn.events` |
-| `packages/audit-plugin/src/recording/auto-record.ts`                                                               | `occurredAt`                             |
-| `packages/database-plugin/src/tenancy/database-tenant-data-store.ts`, `tenant-databases.ts`                        | §3.7, §3.10, §3.12                       |
-| `packages/database-plugin/src/tenancy/exact-precondition.ts`                                                       | §3.7, the mark and the checking helper   |
-| `packages/database-plugin/src/repositories/base-repository.ts`, `versioned-write.ts`, `src/interfaces/index.ts`    | §3.7, §3.10                              |
-| `packages/database-plugin/src/notifications/database-notification-store.ts`                                        | §3.10, reads the missing-key error       |
-| `packages/common/src/services/database.ts`, `services/tenancy.ts`                                                  | §3.10, `@throws` text                    |
-| `packages/database-plugin/src/errors/classify.ts`, `src/errors.ts`, `src/index.ts`                                 | §3.8, §3.9, §3.10                        |
-| `packages/database-plugin/src/adapters/*/` data sources, `services/database-service.ts`                            | §3.10, §3.11, §3.15                      |
-| `packages/database-plugin/src/encryption/errors.ts`, `encrypting-data-source.ts`                                   | §3.14                                    |
-| `packages/cloudflare-plugin/src/database/d1-data-source.ts`, `d1-sql.ts`                                           | §3.7, §3.10                              |
-| `packages/secrets-plugin/src/services/field-keyring.ts`, `plugin/secrets-plugin.ts`                                | §3.13                                    |
-| `scripts/node-dependency-ranges.ts`, `scripts/codemods/node-test-config.ts`, the generated manifests and lockfiles | §3.16                                    |
-| `apps/accounts*`, `docs/`, READMEs, agent cards, `PUBLIC_API.md`, `CHANGELOG.md`, `upgrading.md`                   | Every row's documentation                |
+| File                                                                                                                                            | Purpose                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `packages/common/src/services/account-flows.ts`, `auth-events.ts`, `src/index.ts`                                                               | §3.1, §3.6 contracts                           |
+| `packages/common/src/errors/entity-not-found.ts`                                                                                                | §3.10, moved class                             |
+| `packages/auth-plugin/src/accounts/account-flows.ts`, `account-mail.ts`, `config.ts`                                                            | §3.1, §3.2                                     |
+| `packages/auth-plugin/src/interfaces/index.ts`, `src/index.ts`, `src/errors.ts`                                                                 | Types, exports, the store's 503                |
+| `packages/auth-plugin/src/services/refresh-token-service.ts`                                                                                    | §3.3, §3.5                                     |
+| `packages/auth-plugin/src/stores/refresh-token-store.ts`, `stores/sweep-expired.ts`                                                             | §3.4 index                                     |
+| `packages/auth-plugin/src/services/refresh-family.ts`                                                                                           | §3.4, the id helper                            |
+| `packages/auth-plugin/src/stores/redis-refresh-token-store.ts`                                                                                  | §3.4 Redis store                               |
+| `packages/auth-plugin/src/events/auth-events.ts`, `events/listener-queue.ts`                                                                    | §3.6                                           |
+| `packages/auth-plugin/src/plugin/auth-plugin.ts`, `sign-in/config.ts`                                                                           | Wiring and validation of `signIn.events`       |
+| `packages/audit-plugin/src/recording/auto-record.ts`                                                                                            | `occurredAt`                                   |
+| `packages/database-plugin/src/tenancy/database-tenant-data-store.ts`, `tenant-databases.ts`                                                     | §3.7, §3.10, §3.12                             |
+| `packages/database-plugin/src/tenancy/exact-precondition.ts`                                                                                    | §3.7, the report, the mark and the two helpers |
+| `packages/database-plugin/src/repositories/base-repository.ts`, `versioned-write.ts`, `src/interfaces/index.ts`                                 | §3.7, §3.10                                    |
+| `packages/database-plugin/src/notifications/database-notification-store.ts`                                                                     | §3.10, reads the missing-key error             |
+| `packages/common/src/services/database.ts`, `services/tenancy.ts`                                                                               | §3.10, `@throws` text                          |
+| `packages/common/src/errors/problem-types.ts`                                                                                                   | §3.8, the new type                             |
+| `packages/database-plugin/src/errors/classify.ts`, `src/errors.ts`, `src/index.ts`                                                              | §3.8, §3.9, §3.10                              |
+| `packages/database-plugin/src/adapters/*/` data sources, `services/database-service.ts`                                                         | §3.10, §3.11, §3.15                            |
+| `packages/database-plugin/src/encryption/errors.ts`, `encrypting-data-source.ts`                                                                | §3.14                                          |
+| `packages/cloudflare-plugin/src/database/d1-data-source.ts`                                                                                     | §3.10                                          |
+| `packages/secrets-plugin/src/services/field-keyring.ts`, `plugin/secrets-plugin.ts`                                                             | §3.13                                          |
+| `scripts/node-dependency-ranges.ts`, `scripts/node-manifests.ts`, `scripts/codemods/node-test-config.ts`, the generated manifests and lockfiles | §3.16                                          |
+| `apps/accounts*`, `docs/`, READMEs, agent cards, `PUBLIC_API.md`, `CHANGELOG.md`, `upgrading.md`                                                | Every row's documentation                      |
 
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
-| Test file                                                                                             | src covered                                   | Key assertions (and the signature each call type-checks against)                                                                                                |
-| ----------------------------------------------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auth-plugin/test/unit/account-flows-tenant.test.ts`                                                  | `accounts/account-flows.ts`, `config.ts`      | Same email in two tenants: a reset on `b` changes only `b`; an `a` token on `b`, and on none, is `invalid`; an omitted tenant beside multi-tenancy refuses      |
-| `auth-plugin/test/integration/account-flows-kernel.test.ts`                                           | the same, through a kernel app                | Two tenants resolved from the request, real multi-tenancy plugin                                                                                                |
-| `auth-plugin/test/unit/account-mail.test.ts`, `account-flows-config.test.ts`                          | `account-mail.ts`, `config.ts`                | `from` present on both send paths, absent key otherwise, refused values                                                                                         |
-| `auth-plugin/test/unit/refresh-token-service.test.ts`                                                 | `refresh-token-service.ts`                    | `exp` present by default; claims top level on issue and refresh; each reserved name as a claim changes nothing                                                  |
-| `auth-plugin/test/unit/memory-refresh-token-store.test.ts`                                            | `refresh-token-store.ts`                      | `revokeFamily` reads only its family's records (counted, not timed); the index is empty after expiry and sweep                                                  |
-| `auth-plugin/test/unit/redis-refresh-token-store.test.ts`, `integration/*.real.test.ts`               | `redis-refresh-token-store.ts`                | One contract table over both stores; two racing rotations have one winner; a rotation after revocation stores nothing; ioredis and node-redis                   |
-| `auth-plugin/test/unit/auth-events.test.ts`                                                           | `auth-events.ts`, `listener-queue.ts`         | A hanging listener does not delay another; a sign-in during a failure flood reaches a slow listener; drops, order, drain, options                               |
-| `audit-plugin/test/integration/auto-record-auth.test.ts`                                              | `auto-record.ts`                              | `occurredAt` in the metadata; `timestamp` is the recording time                                                                                                 |
-| `database-plugin/test/unit/database-tenant-data-store.test.ts`                                        | `database-tenant-data-store.ts`               | `null` for an unknown id in all three arms, inside an ambient transaction too, which still commits; a unit-of-work view                                         |
-| `database-plugin/test/unit/tenant-precondition.test.ts`                                               | `exact-precondition.ts`, `base-repository.ts` | The mark survives the repository, the encryption wrapper and stamps; a caller's object cannot carry one; each adapter's fragment                                |
-| `database-plugin/test/integration/tenant-precondition-postgres.test.ts`                               | `drizzle-adapter.ts`                          | `text`, `citext` and nondeterministic columns: four writes, case, accent and trailing-space variants                                                            |
-| `database-plugin/test/integration/store-conformance-mysql.test.ts`                                    | the same, on MySQL 8.4                        | `ACME` against `acme` on the default collation, Drizzle and Prisma                                                                                              |
-| `database-plugin/test/unit/tenant-database.test.ts`                                                   | `tenant-databases.ts`                         | Builds stay within `maxOpen` per `minOpenMs` outside overshoot; the cases of §3.12; deadline still honoured                                                     |
-| `database-plugin/test/unit/classify-driver-error.test.ts`                                             | `errors/classify.ts`                          | 1265; `MongoWriteConcernError` alone, with `10107` and with the commit label; 11601                                                                             |
-| `database-plugin/test/unit/conditional-write-conformance.test.ts`                                     | every adapter's data source                   | `update` on a missing key is `EntityNotFoundError`, with no id in the message                                                                                   |
-| `cloudflare-plugin/test/unit/d1-database.test.ts`                                                     | `d1-data-source.ts`                           | The same row, direct and in a transaction                                                                                                                       |
-| `database-plugin/test/integration/real-drizzle-mysql.test.ts`                                         | `drizzle-adapter.ts`                          | The REPEATABLE READ case of §1 returns the new row; `create` takes no lock                                                                                      |
-| `database-plugin/test/integration/field-encryption.test.ts`                                           | `encryption/*`                                | A tampered row is named, single and composite key, under a projection without the key; a key holding a newline stays on one line; the served body names nothing |
-| `database-plugin/test/unit/database-service-coverage.test.ts`                                         | `database-service.ts`                         | One message for each reason; the two §3.8 errors at commit, and every other commit rule unchanged                                                               |
-| `secrets-plugin/test/unit/field-keys.test.ts`                                                         | `field-keyring.ts`, `secrets-plugin.ts`       | Missing, short and present keys at `start()`; no value in the error                                                                                             |
-| `database-plugin/test/integration/real-mongo-adapter.test.ts`                                         | `mongo-data-source.ts`, `classify.ts`         | A case-insensitive collection refuses `ACME`, by index; an unsatisfiable write concern, direct and at commit                                                    |
-| `database-plugin/test/integration/real-prisma-adapter.test.ts`, `real-prisma-mysql.test.ts`           | `prisma-adapter.ts`                           | Missing key 404; a nested write's missing relation keeps its error; 1265; `ACME` against `acme`                                                                 |
-| `database-plugin/test/integration/tenant-database-postgres.test.ts`, `pool-saturation-health.test.ts` | `tenant-databases.ts`, `database-service.ts`  | Real reopen after ageing; the saturated message                                                                                                                 |
-| `secrets-plugin/test/integration/field-keys-database.test.ts`                                         | the same, with the database plugin            | A bad key stops `start()` and the provider is disconnected                                                                                                      |
-| `common/test/unit/entity-not-found.test.ts`                                                           | `errors/entity-not-found.ts`                  | 404 hint, name, entity                                                                                                                                          |
+| Test file                                                                                             | src covered                                   | Key assertions (and the signature each call type-checks against)                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth-plugin/test/unit/account-flows-tenant.test.ts`                                                  | `accounts/account-flows.ts`, `config.ts`      | Same email in two tenants: a reset on `b` changes only `b`; an `a` token on `b`, and on none, is `invalid`; an omitted tenant beside multi-tenancy refuses                                                                                                                                                                   |
+| `auth-plugin/test/integration/account-flows-kernel.test.ts`                                           | the same, through a kernel app                | Two tenants resolved from the request, real multi-tenancy plugin                                                                                                                                                                                                                                                             |
+| `auth-plugin/test/unit/account-mail.test.ts`, `account-flows-config.test.ts`                          | `account-mail.ts`, `config.ts`                | `from` present on both send paths, absent key otherwise, refused values                                                                                                                                                                                                                                                      |
+| `auth-plugin/test/unit/refresh-token-service.test.ts`                                                 | `refresh-token-service.ts`                    | `exp` present by default; claims top level on issue and refresh; each reserved name as a claim changes nothing                                                                                                                                                                                                               |
+| `auth-plugin/test/unit/memory-refresh-token-store.test.ts`                                            | `refresh-token-store.ts`                      | `revokeFamily` reads only its family's records (counted, not timed); the index is empty after expiry and sweep                                                                                                                                                                                                               |
+| `auth-plugin/test/unit/redis-refresh-token-store.test.ts`, `integration/*.real.test.ts`               | `redis-refresh-token-store.ts`                | One contract table over both stores; two racing rotations have one winner; a rotation after revocation stores nothing; ioredis and node-redis                                                                                                                                                                                |
+| `auth-plugin/test/unit/auth-events.test.ts`                                                           | `auth-events.ts`, `listener-queue.ts`         | A hanging listener does not delay another, nor hold `waitUntil` past its bound; a sign-in during a failure flood, and a failure during a sign-in flood, reach a slow listener; drops, order, drain, options                                                                                                                  |
+| `auth-plugin/test/unit/refresh-family.test.ts`, `sweep-expired.test.ts`                               | `refresh-family.ts`, `sweep-expired.ts`       | Ids with and without a `.`; the callback runs for each deletion, and stores without one behave as before                                                                                                                                                                                                                     |
+| `auth-plugin/test/unit/refresh-token-resolve-principal.test.ts`, `integration/tenant-binding.test.ts` | `refresh-token-service.ts`                    | Claims and `amr` at the top level after a refresh; `jwt.tenantClaim` accepts a refreshed token                                                                                                                                                                                                                               |
+| `auth-plugin/test/unit/auth-plugin-options.test.ts`                                                   | `auth-plugin.ts`, `sign-in/config.ts`         | Refused `signIn.events` values; the 503 hint of `errors.ts` is in the Redis store row                                                                                                                                                                                                                                        |
+| `common/test/unit/auth-events.test.ts`                                                                | `services/auth-events.ts`                     | The events it builds carry `occurredAt`                                                                                                                                                                                                                                                                                      |
+| `audit-plugin/test/integration/auto-record-auth.test.ts`                                              | `auto-record.ts`                              | `occurredAt` in the metadata; `timestamp` is the recording time                                                                                                                                                                                                                                                              |
+| `database-plugin/test/unit/database-tenant-data-store.test.ts`                                        | `database-tenant-data-store.ts`               | `null` for an unknown id in all three arms, inside an ambient transaction too, which still commits; a unit-of-work view                                                                                                                                                                                                      |
+| `database-plugin/test/unit/tenant-precondition.test.ts`                                               | `exact-precondition.ts`, `base-repository.ts` | The mark survives the repository, the encryption wrapper, stamps and a unit of work, for each reporting adapter; a caller's object cannot carry one; a source without the report (custom, unknown dialect, no `sql`) is read first and `ACME` refused; a custom column encoder; an id mapped to `ObjectId`; a compound `_id` |
+| `database-plugin/test/integration/tenant-precondition-postgres.test.ts`                               | `drizzle-adapter.ts`                          | `text`, `citext` and nondeterministic columns: four writes, case, accent and trailing-space variants                                                                                                                                                                                                                         |
+| `database-plugin/test/integration/store-conformance-mysql.test.ts`                                    | the same, on MySQL 8.4                        | `ACME` against `acme` on the default collation, Drizzle and Prisma                                                                                                                                                                                                                                                           |
+| `database-plugin/test/unit/tenant-database.test.ts`                                                   | `tenant-databases.ts`                         | Builds stay within `maxOpen` per `minOpenMs` outside overshoot; the cases of §3.12; deadline still honoured                                                                                                                                                                                                                  |
+| `database-plugin/test/unit/classify-driver-error.test.ts`                                             | `errors/classify.ts`                          | 1265; `MongoWriteConcernError` alone, with `10107` and with the commit label; 11601                                                                                                                                                                                                                                          |
+| `database-plugin/test/unit/conditional-write-conformance.test.ts`                                     | every adapter's data source                   | `update` on a missing key is `EntityNotFoundError`, with no id in the message                                                                                                                                                                                                                                                |
+| `cloudflare-plugin/test/unit/d1-database.test.ts`                                                     | `d1-data-source.ts`                           | The same row, direct and in a transaction                                                                                                                                                                                                                                                                                    |
+| `database-plugin/test/integration/real-drizzle-mysql.test.ts`                                         | `drizzle-adapter.ts`                          | The REPEATABLE READ case of §1 returns the new row; `create` takes no lock                                                                                                                                                                                                                                                   |
+| `database-plugin/test/integration/field-encryption.test.ts`                                           | `encryption/*`                                | A tampered row is named by a string, numeric and composite key, under a projection without the key; a key holding a newline stays on one line; the served body names nothing                                                                                                                                                 |
+| `database-plugin/test/unit/database-service-coverage.test.ts`                                         | `database-service.ts`                         | One message for each reason; the two §3.8 errors at commit, and every other commit rule unchanged                                                                                                                                                                                                                            |
+| `secrets-plugin/test/unit/field-keys.test.ts`                                                         | `field-keyring.ts`, `secrets-plugin.ts`       | Missing, short and present keys at `start()`; no value in the error                                                                                                                                                                                                                                                          |
+| `database-plugin/test/integration/real-mongo-adapter.test.ts`                                         | `mongo-data-source.ts`, `classify.ts`         | A case-insensitive collection refuses `ACME`, by index; an unsatisfiable write concern, direct and at commit                                                                                                                                                                                                                 |
+| `database-plugin/test/integration/real-prisma-adapter.test.ts`, `real-prisma-mysql.test.ts`           | `prisma-adapter.ts`                           | Missing key 404; a nested write's missing relation keeps its error; 1265; `ACME` against `acme`                                                                                                                                                                                                                              |
+| `database-plugin/test/integration/tenant-database-postgres.test.ts`, `pool-saturation-health.test.ts` | `tenant-databases.ts`, `database-service.ts`  | Real reopen after ageing; the saturated message                                                                                                                                                                                                                                                                              |
+| `secrets-plugin/test/integration/field-keys-database.test.ts`                                         | the same, with the database plugin            | A bad key stops `start()` and the provider is disconnected                                                                                                                                                                                                                                                                   |
+| `common/test/unit/problem-types.test.ts`, `database-plugin/test/fixtures/error-problems.ts`           | `problem-types.ts`, `errors.ts`               | The twelfth type, its title and detail, field by field                                                                                                                                                                                                                                                                       |
+| `test/unit/node-manifests.test.ts`                                                                    | `scripts/node-manifests.ts`                   | The peer-only override writes an optional peer and leaves the dev range alone                                                                                                                                                                                                                                                |
+| `common/test/unit/entity-not-found.test.ts`                                                           | `errors/entity-not-found.ts`                  | 404 hint, name, entity                                                                                                                                                                                                                                                                                                       |
 
 Each code row's test is run once against the unfixed source and must fail there. Tests that assert
 today's text or behaviour change with the row: the missing-key texts in the Cosmos, MongoDB,
@@ -542,7 +617,7 @@ by default.
 | S8  | Token material, principals or keys reach Redis key names, errors or logs           | Keys carry the namespace and random ids only; errors use fixed text (§3.4)                                                    |
 | S9  | A flood of failed sign-ins hides a real sign-in                                    | Separate queues; successes first; drops are warned (§3.6)                                                                     |
 | S10 | One account fills the sign-in class by signing in repeatedly                       | Accepted and documented, as today; its own rows name it                                                                       |
-| S11 | A tenant named `ACME` writes `acme`'s rows                                         | Exact comparison inside each write (§3.7)                                                                                     |
+| S11 | A tenant named `ACME` writes `acme`'s rows                                         | Exact comparison inside each write, or a read and `===` before it where the source cannot (§3.7)                              |
 | S12 | The answer to a foreign row differs from the answer to an unknown one              | Both `null` or `false`, on all three arms (§3.7, §3.10)                                                                       |
 | S13 | A 404 or its log line repeats a caller-chosen id                                   | The message names the entity only (§3.10)                                                                                     |
 | S14 | A decryption error exposes a stored value                                          | Key columns and reason only; the served body stays masked (§3.14)                                                             |
@@ -554,18 +629,21 @@ by default.
 | S20 | A Redis failover loses a revocation                                                | Accepted and documented; the next replay revokes again (§3.4)                                                                 |
 | S21 | A client names many tenant ids to fill the per-tenant pool                         | The `tenants` registry refuses unknown ones before the pool; waits are bounded; the docs tie the option to a registry (§3.12) |
 | S22 | A stored key with a newline forges a log line, or puts personal data in the log    | Escaped and cut (§3.14); the docs say that key values reach the log                                                           |
-| S23 | A caller forges or loses the exact-comparison mark                                 | Module-private `WeakMap`; a source without a conditional write still compares with `===` before writing (§3.7)                |
+| S23 | A caller forges or loses the exact-comparison mark                                 | Module-private `WeakMap`; a source that does not report exact comparison is read first (§3.7)                                 |
 | S24 | A tenant id closes the MongoDB regular expression early                            | Every metacharacter escaped, anchored with `\A` and `\z`, beside `$eq` (§3.7)                                                 |
+| S25 | A signed-in user hides failed sign-ins behind a stream of their own sign-ins       | One failure after ten successes (§3.6)                                                                                        |
+| S26 | A directory error answers differently for a known and an unknown id                | Redemption answers `invalid` and logs (§3.1)                                                                                  |
 
-**Obligations for the implementation audit.** Drive S1–S24 on the committed tree, each with a
+**Obligations for the implementation audit.** Drive S1–S26 on the committed tree, each with a
 positive control. Use a real MySQL default collation for S11, with case, accent and trailing-space
 variants, and the same on a collated MongoDB collection and a `citext` column; for S24 use ids
-holding `.`, `\z`, `|` and a newline. Race rotation against revocation on a real Redis (S6) and
-delete each key in turn (S7). Plant canaries in the token, principal, stored value and secret, and
-prove them absent from responses, errors, logs and Redis key names (S8, S13–S15). Compare the reset
-answer, and its timing, for a known and an unknown address with and without a tenant (S3). Hold
-every slot from many tenant ids and show that an open tenant is still served (S21). Remove each new
-control in turn and show that its probe fails.
+holding `.`, `\z`, `|`, a newline and NUL; repeat S11 with a custom adapter whose `=` ignores case.
+Race rotation against revocation on a real Redis (S6) and delete each key in turn (S7). Plant
+canaries in the token, principal, stored value and secret, and prove them absent from responses,
+errors, logs and Redis key names (S8, S13–S15). Compare the reset answer, and its timing, for a
+known and an unknown address with and without a tenant (S3). Hold every slot from many tenant ids
+and show that an open tenant is still served (S21). Remove each new control in turn and show that
+its probe fails.
 
 ## 9. Risks & mitigations
 
@@ -592,4 +670,5 @@ control in turn and show that its probe fails.
   while checking §3.7; reported, not part of these rows.
 - A token confined to an empty scope list loses the confinement when it is refreshed; reported.
 - `PROTOCOL_SEQUENCE_TIMEOUT` from mysql2 has no class in the classifier; documented only.
+- Prisma's `updateWhere` answers `null` for a nested write's missing related row, as today.
 - Closing any smoke row: each is re-run on the published `0.15.0`.
