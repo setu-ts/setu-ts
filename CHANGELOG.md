@@ -95,7 +95,8 @@ All notable changes to this project are documented here. The format follows
 - **queue-plugin** (M152b) — With `requestTimeoutMs: 0`, a shutdown no longer waits forever for SQS
   to answer about an unreadable message: each call ends after 10 seconds.
 - **queue-plugin** (M152b) — `RabbitMqQueue` waits at most 5 seconds for each close at shutdown and
-  before a reconnect, then ends a connection it opened. A lost connection could hold both forever.
+  before a reconnect, then ends a connection it opened. A lost connection could hold both forever. A
+  `connect()` that a `disconnect()` overtakes now rejects.
 - **queue-plugin** (M152b) — A user name and password in an SQS queue URL no longer reach the AWS
   SDK, which could print them.
 - **queue-plugin** (M152b) — `MemoryQueue.getDeadLetters` no longer stores an entry for a name it

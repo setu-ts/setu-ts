@@ -173,7 +173,7 @@ describe('RabbitMQ queue closes that are never answered', () => {
 
   it('opens one channel for overlapping connects', async () => {
     const connection = new Connection();
-    // Injected, because two imports at once can get past the module mock.
+    // Injected: through the mocked import this passed without the shared attempt.
     const queue = new RabbitMqQueue(runtime, {
       client: connection as unknown as IAmqpQueueConnection,
     });
@@ -197,6 +197,20 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(queue.isReady()).toBe(true);
     await queue.disconnect();
     expect(current.closes).toBe(1);
+  });
+
+  it('opens nothing for a connect() that a second disconnect() cancelled', async () => {
+    const first = new Connection(true);
+    factory.connect.mockResolvedValueOnce(first);
+    const queue = new RabbitMqQueue(runtime);
+    await queue.connect();
+    const closing = queue.disconnect();
+    const refused = expect(queue.connect()).rejects.toThrow('disconnected while it was connecting');
+    const closingAgain = queue.disconnect();
+    await runtime.advanceMs(10_200);
+    await Promise.all([closing, refused, closingAgain]);
+    expect(factory.connect).toHaveBeenCalledTimes(1);
+    expect(queue.isReady()).toBe(false);
   });
 
   it('keeps a newer connection when an abandoned one opens after it', async () => {
@@ -290,9 +304,19 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(factory.connect).toHaveBeenCalledTimes(2);
     await queue.disconnect();
     await queue.connect();
+    const declared = (): number =>
+      current.channels
+        .flatMap((channel) => channel.calls)
+        .filter((call) => call.method === 'assertQueue').length;
+    await queue.enqueue(job);
+    const before = declared();
+    expect(before).toBeGreaterThan(0);
     opening.resolve(late);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect([late.closes, current.closes]).toEqual([1, 0]);
+    // The queues the new connection declared are still known.
+    await queue.enqueue(job);
+    expect(declared()).toBe(before);
     // The new connection still reports its own loss.
     expect(current.listenerCount('error')).toBe(1);
     expect(await queue.isHealthy!()).toBe(true);

@@ -131,6 +131,11 @@ async function resolveClient(
   }
 }
 
+/** What a `connect()` that a `disconnect()` overtook rejects with. */
+function disconnectedWhileConnecting(): Error {
+  return new Error('RabbitMqQueue was disconnected while it was connecting');
+}
+
 /** Bound on one close, of a channel or of a connection, in ms. */
 const CLOSE_TIMEOUT_MS = 5_000;
 
@@ -672,12 +677,13 @@ export class RabbitMqQueue implements QueueAdapter {
 
   async #connect(overtaken: () => boolean): Promise<void> {
     if (this.#disconnecting !== undefined) await this.#disconnecting;
+    if (overtaken()) throw disconnectedWhileConnecting();
     if (this.#ready) return;
     const owned = this.#injectedClient === undefined;
     const opened = await resolveClient(this.#url, this.#injectedClient, this.#runtime);
     if (overtaken()) {
       await closeWithin(this.#runtime, null, owned ? opened : null);
-      throw new Error('RabbitMqQueue was disconnected while it was connecting');
+      throw disconnectedWhileConnecting();
     }
     this.#connection = opened;
     this.#supervisor = this.#createSupervisor();
@@ -699,7 +705,7 @@ export class RabbitMqQueue implements QueueAdapter {
     }
     if (overtaken()) {
       await closeWithin(this.#runtime, channel, owned ? opened : null);
-      throw new Error('RabbitMqQueue was disconnected while it was connecting');
+      throw disconnectedWhileConnecting();
     }
     this.#channel = channel;
     this.#ready = true;
@@ -842,7 +848,7 @@ export class RabbitMqQueue implements QueueAdapter {
       mode: 'drive',
       reconnect: () => this.#reconnect(overtaken),
       reassert: () => {
-        this.#forgetDeclarations();
+        if (!overtaken()) this.#forgetDeclarations();
         return Promise.resolve();
       },
       replay: () => Promise.resolve(),
