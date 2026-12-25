@@ -13704,11 +13704,12 @@ app.register(
   parameters with one warning per route through `onWarning` (0.14.0): per OpenAPI 3.1 such a
   parameter "SHALL be ignored" by tooling, and Swagger UI draws it but never sends it — the way out
   is a security scheme.
-- A path parameter that the `params` schema does not list, or gives a schema that accepts anything
-  (`z.any()`), is emitted as `{ type: 'string' }` rather than the empty schema, which OpenAPI reads
-  as "any type". Every path segment arrives as a string, so the empty form made Swagger UI render an
-  untyped box and client generators emit `unknown`. A `params` entry that restricts the value always
-  wins, per parameter.
+- A path parameter that the `params` schema does not list, or declares as a plain `z.any()` or
+  `z.unknown()`, is emitted as `{ type: 'string' }`, with its description if it has one, rather than
+  the empty schema, which OpenAPI reads as "any type". Every path segment arrives as a string, so
+  the empty form made Swagger UI render an untyped box and client generators emit `unknown`. An
+  entry that restricts the value is documented as declared. A `z.any()` with an id, or inside a
+  union, stays untyped.
 - The plugin's own `specEndpoint` and `endpoint` are never documented as operations — a spec that
   lists `/openapi.json` and `/docs` describes its own delivery mechanism, and those entries flow
   into every generated client. The routes are still served; only the document entries are omitted.

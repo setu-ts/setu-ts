@@ -68,9 +68,12 @@ All notable changes to this project are documented here. The format follows
   encoded in `ctx.request.path`, as on Bun.
 - **openapi-plugin** (M152c) — A document no longer holds a `$ref` to `#` when a schema that refers
   to itself is reached through a list or a second schema.
-- **openapi-plugin** (M152c) — An anonymous object or array schema is a component when two places
-  use it or it refers to itself, and inline otherwise, and a copy of a schema with an id no longer
-  gets a second component among request bodies, or among responses. Some component names change.
+- **openapi-plugin** (M152c) — An anonymous object or array schema is a component only when it is
+  used twice among request bodies, among responses or in one schema, or refers to itself. A copy of
+  a schema with an id no longer gets a second component among request bodies, or among responses.
+  Some names change.
+- **openapi-plugin** (M152c) — A path parameter declared as a plain `z.any()` or `z.unknown()` is
+  documented as a string.
 - **openapi-plugin** (M152c) — An object schema given as `params`, `query`, `headers` or an upload
   body keeps its fields in the document when it is a copy with an id of its own.
 - **openapi-plugin** (M152c) — An intersection given as `params`, `query`, `headers` or an upload

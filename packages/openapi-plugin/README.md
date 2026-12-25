@@ -457,7 +457,7 @@ content type — beside the files.
 
 OpenAPI lists parameters one by one. Each field of a `query` or `headers` schema becomes one, except
 the header names that OpenAPI reserves, and each path parameter takes the field of its name from the
-`params` schema, or is a string when there is none or it accepts anything.
+`params` schema, or is a string when there is none or it is a plain `z.any()`.
 
 An intersection is merged. A field is required when any part requires it, and must satisfy every
 part that defines it. Unknown fields are refused only when every part refuses them. What cannot be
