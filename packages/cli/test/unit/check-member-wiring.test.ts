@@ -141,6 +141,23 @@ describe('an adopted member', () => {
     expect(lines.join('\n')).not.toContain('ServiceDiscoveryPlugin');
   });
 
+  it.each([
+    ['an empty map', '{}', true],
+    ['a map of its own', "{ billing: [{ host: 'b', port: 1 }] }", false],
+  ])('is not offered a second discovery beside %s it registers', async (_, services, replaced) => {
+    const h = await adopted('full-stack', '--runtime', 'node');
+    await h.edit(
+      CONFIG,
+      (text) =>
+        "import { ServiceDiscoveryPlugin as Discovery } from '@setu-ts/service-discovery-plugin';\n" +
+        `${text}\nexport const own = Discovery({ provider: 'static', services: ${services} });\n`,
+    );
+    expect(await h.run(MEMBER, 'check')).toBe(0);
+    const lines = printed(h.out, /setu\.W009|src\/transport\/index\.ts, so/, '    ');
+    expect(lines).not.toContain('serviceDiscovery: discoveryOptions(),');
+    expect(lines.includes('Discovery(discoveryOptions()),')).toBe(replaced);
+  });
+
   it('is not told to move a broker of its own', async () => {
     const h = await adopted('microservice', '--broker', 'redis');
     // The workspace moves to another broker than the one the member registers.

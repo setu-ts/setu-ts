@@ -178,7 +178,8 @@ export function createKeyReader(
       pending = finish;
       signal?.addEventListener('abort', onAbort, { once: true });
       watch.touch(() => input.setRawMode?.(true));
-      input.resume();
+      // A terminal lost in that call has already ended the read, and paused its input.
+      if (pending === finish) input.resume();
     });
   };
   return { read: (signal) => watch.during(() => readKey(signal), null) };

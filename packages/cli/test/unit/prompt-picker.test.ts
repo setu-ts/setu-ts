@@ -328,6 +328,23 @@ describe('createKeyReader', () => {
 });
 
 describe('createPicker on a terminal that closes', () => {
+  it('leaves the input paused when it closes as raw mode starts', async () => {
+    const { input } = fakeInput();
+    let flowing = false;
+    Object.assign(input, {
+      resume: () => (flowing = true),
+      pause: () => (flowing = false),
+      setRawMode: () => {
+        throw new Error('EIO');
+      },
+    });
+    const interruption = new AbortController();
+    const watch = watchTerminal(input, new EventEmitter(), () => interruption.abort('SIGHUP'));
+    const reader = createKeyReader(input as never, () => {}, undefined, watch)!;
+    expect(await reader.read(interruption.signal)).toBeNull();
+    expect(flowing).toBe(false);
+  });
+
   /** How a closed terminal answers the next raw-mode change or write. */
   for (const failure of ['emitted', 'thrown'] as const)
     for (const part of ['setRawMode', 'write'] as const)

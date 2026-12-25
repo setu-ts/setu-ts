@@ -874,7 +874,13 @@ export function dockerignoreLineProblem(line: string): string | undefined {
   if (line.startsWith('#')) return 'is a comment';
   if (line.startsWith('/')) return 'is an absolute path';
   if (line.split('/').includes('..')) return 'leaves the folder it is written for';
+  if (namesOwnFolder(line)) return 'leaves out the whole member';
   return undefined;
+}
+
+/** Whether a rule is `.` in any spelling. Docker ignores one, but not once it has a prefix. */
+export function namesOwnFolder(line: string): boolean {
+  return line.split('/').every((segment) => segment === '' || segment === '.');
 }
 
 type DeployRead =

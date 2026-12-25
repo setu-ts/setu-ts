@@ -482,16 +482,37 @@ function readCapability(
   return readRegistration(source, only.argument, capability);
 }
 
-/** Reads the credentials file's path: the one literal, the default, or neither. */
+/**
+ * Reads the credentials file's path: the one literal, the default, or neither.
+ *
+ * Only an option written in a `SecretsPlugin` or starter call is known to be the
+ * application's. One written anywhere else may be passed to such a call or be another
+ * tool's, so on its own it makes the path unreadable rather than wrong.
+ */
 function readCredentials(program: AstNode): CredentialsFact {
+  const calls = [
+    { symbol: 'SecretsPlugin', pkg: 'secrets-plugin' },
+    ...STARTER_ARMS.map(({ symbol, pkg }) => ({ symbol, pkg })),
+  ].map(({ symbol, pkg }) => ({
+    symbol,
+    names: importedNames(program, symbol, `@setu-ts/${pkg}`),
+  }));
   const paths: (string | undefined)[] = [];
-  walk(program, (node) => {
+  let elsewhere = false;
+  walk(program, (node, ancestors) => {
     if (node.type !== 'ObjectProperty' || propertyName(node) !== 'credentialsFile') return;
+    const configured = ancestors.some((ancestor) =>
+      calls.some((call) => callsImported(ancestor, call.symbol, call.names)),
+    );
+    if (!configured) {
+      elsewhere = true;
+      return;
+    }
     const object = unwrap(node.value);
     const path = nodeList(object?.properties).find((entry) => propertyName(entry) === 'path');
     paths.push(path === undefined ? undefined : literalText(path.value));
   });
-  if (paths.length === 0) return { kind: 'default' };
+  if (paths.length === 0) return { kind: elsewhere ? 'unreadable' : 'default' };
   const [path] = paths;
   return paths.length === 1 && path !== undefined ? { kind: 'path', path } : { kind: 'unreadable' };
 }

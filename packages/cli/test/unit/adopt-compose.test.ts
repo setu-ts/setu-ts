@@ -199,8 +199,9 @@ describe("the project's own deployment files", () => {
 });
 
 describe('the credentials file', () => {
+  const SECRETS = "import { SecretsPlugin } from '@setu-ts/secrets-plugin';\n";
   const withPath = (path: string): string =>
-    `SecretsPlugin({ provider: 'credentials-file', options: { credentialsFile: { path: ${path} } } });\n`;
+    `${SECRETS}SecretsPlugin({ provider: 'credentials-file', options: { credentialsFile: { path: ${path} } } });\n`;
 
   it('moves from the path the configuration names', async () => {
     const { fs, out } = await adopt({
@@ -220,6 +221,34 @@ describe('the credentials file', () => {
     const { code, out } = await adopt({ [CONFIG]: withPath(path) });
     expect(code).toBe(0);
     expect(out).toContain(step);
+  });
+
+  it('is not taken from an option that belongs to something else', async () => {
+    const files = {
+      '/work/shop/secrets/prod.json': 'the app\n',
+      '/work/shop/vendor/credentials.json': 'a tool\n',
+    };
+    const vendor =
+      "export const tool = { credentialsFile: { path: 'vendor/credentials.json' } };\n";
+    const both = await adopt({ [CONFIG]: withPath("'secrets/prod.json'") + vendor, ...files });
+    expect(both.fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
+    expect(both.fs.read('/work/shop/vendor/credentials.json')).toBe('a tool\n');
+
+    // Alone it may still reach SecretsPlugin through a name, so nothing is guessed.
+    const alone = await adopt({ [CONFIG]: vendor, ...files });
+    expect(alone.fs.read('/work/shop/vendor/credentials.json')).toBe('a tool\n');
+    expect(alone.out).toContain('does not give credentialsFile.path in one literal');
+  });
+
+  it('is read from the option a starter takes', async () => {
+    const { fs } = await adopt({
+      [CONFIG]:
+        "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
+        "createFullStackAppFromConfig({ app: () => ({ secrets: { provider: 'credentials-file', " +
+        "options: { credentialsFile: { path: 'secrets/prod.json' } } } }) });\n",
+      '/work/shop/secrets/prod.json': 'the app\n',
+    });
+    expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
   });
 
   it('leaves an absolute path alone', async () => {
@@ -275,6 +304,12 @@ describe('the project’s .dockerignore', () => {
     ];
     const { fs } = await adopt(ignore(`\uFEFF${released.join('\n')}\n`));
     expect(manifestOf(fs).members[0]?.deploy).toBeUndefined();
+  });
+
+  it('drops a rule for the project itself, which Docker ignores', async () => {
+    const { code, fs } = await adopt(ignore('.\n./\n/\nsecrets/\n'));
+    expect(code).toBe(0);
+    expect(manifestOf(fs).members[0]?.deploy?.dockerignore).toEqual(['secrets/']);
   });
 
   it('leaves a dotenv file the manifest already records to that record', async () => {

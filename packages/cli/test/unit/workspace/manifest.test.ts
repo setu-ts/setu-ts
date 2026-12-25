@@ -835,6 +835,8 @@ describe('deploy settings', () => {
       ['../other/.env', 'leaves the folder it is written for'],
       ['a/../../b', 'leaves the folder it is written for'],
       ['/secrets', 'is an absolute path'],
+      ['.', 'leaves out the whole member'],
+      ['././', 'leaves out the whole member'],
       ['# note', 'is a comment'],
       ['', 'is empty or has spaces around it'],
       [' !dist', 'is empty or has spaces around it'],

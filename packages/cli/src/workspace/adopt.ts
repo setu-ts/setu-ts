@@ -48,7 +48,7 @@ import { ignoreRulesOf, ruleHidingFolder } from '../utils/git-ignore.ts';
 import { escapeName } from '../utils/names.ts';
 import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
 import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
-import { dockerignoreLineProblem } from './manifest.ts';
+import { dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
 
 /**
  * The files and directories a conversion relocates into the member.
@@ -722,6 +722,8 @@ async function projectDockerignoreLines(
     const line = raw.trim();
     if (line === '' || line.startsWith('#') || generated.has(line)) continue;
     const relative = line.replace(/^\/+/, '');
+    // Docker ignores this rule, so the project never had it.
+    if (namesOwnFolder(relative)) continue;
     if (envFilePaths.includes(relative) || lines.includes(relative)) continue;
     const problem = dockerignoreLineProblem(relative);
     if (problem !== undefined) {

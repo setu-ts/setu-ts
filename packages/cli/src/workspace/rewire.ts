@@ -255,7 +255,8 @@ export async function missingModuleCalls(
   const factoryOption =
     input.host === 'app-factory' &&
     (input.grpcTargets ?? []).length === 0 &&
-    strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') === false;
+    strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') === false &&
+    !registersDiscoveryItself(config);
   const local =
     importedLocal(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER) ??
     DISCOVERY_OPTIONS_EXPORT;
@@ -528,7 +529,10 @@ function missingCalls(
       DISCOVERY_OPTIONS_EXPORT;
     const optionsImport = valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER);
     if (factory) {
-      if (strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') !== true) {
+      if (
+        strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') !== true &&
+        !registersDiscoveryItself(config)
+      ) {
         discoveryLines.push(`serviceDiscovery: ${options}(),`);
         if (options === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)) {
           discoveryImports.push(optionsImport);
@@ -581,6 +585,19 @@ function missingCalls(
       ? `the \`serviceDiscovery\` option (\`${DISCOVERY_OPTIONS_EXPORT}()\` or a provider of its own)`
       : `\`${DISCOVERY_PLUGIN_SYMBOL}(…)\` (with \`${DISCOVERY_OPTIONS_EXPORT}()\` or a provider of its own)`,
   };
+}
+
+/**
+ * Whether a config calls `ServiceDiscoveryPlugin` itself, under any name it imports it by.
+ * A full-stack member that does must not also pass the starter's `serviceDiscovery` option:
+ * the option registers the same plugin, and a second one throws at startup.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @returns `true` when the call is there
+ */
+function registersDiscoveryItself(config: string | undefined): boolean {
+  const local = importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, `@setu-ts/${DISCOVERY_PACKAGE}`);
+  return local !== undefined && strictlyCalledOutsideImports(config ?? '', local) === true;
 }
 
 /**
