@@ -16,7 +16,8 @@ All notable changes to this project are documented here. The format follows
   request body under a bound. `RequestBodyTooLargeError` and `RequestBodyReadError` are exported by
   `common` too.
 - **common** (M152c) — `@setu-ts/common/body-stream`, for a custom `IRequest`: `boundedBodyStream`
-  with `BodyStreamOptions`, `asBodyReadFailure`, `bodyTakenError` and `isInProcessFormData`.
+  with `BodyStreamOptions`, `asBodyReadFailure`, `assertBodyChunk`, `bodyTakenError` and
+  `isInProcessFormData`.
 - **openapi-plugin, sdk, kernel, common** (M152c) — Documents name the version header or media type
   of each operation whose version is known, and generated clients send it, unless the route declares
   that header itself. `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it is read.

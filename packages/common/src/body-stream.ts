@@ -30,6 +30,12 @@ export interface BodyStreamOptions {
   readonly onEnd?: () => void;
 }
 
+/** Names a typed array's type, and gives `undefined` for anything else. */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Symbol.toStringTag,
+)!.get!;
+
 /**
  * Refuses a chunk of a request body that is not a `Uint8Array`. Only an
  * in-process request can hold one. A string has no byte length, so it would
@@ -40,10 +46,12 @@ export interface BodyStreamOptions {
  * @since 0.15.0
  */
 export function assertBodyChunk(chunk: unknown): asserts chunk is Uint8Array {
-  // The tag, not `instanceof`: a chunk may come from another realm.
-  const tag = Object.prototype.toString.call(chunk);
-  if (tag !== '[object Uint8Array]') {
-    throw new TypeError(`A request body stream must give Uint8Array chunks, got ${tag}.`);
+  // The built-in getter, not `instanceof`: a chunk may come from another realm.
+  const type: unknown = typedArrayName.call(chunk);
+  if (type !== 'Uint8Array') {
+    throw new TypeError(
+      `A request body stream must give Uint8Array chunks, got ${String(type ?? typeof chunk)}.`,
+    );
   }
 }
 
@@ -52,8 +60,8 @@ export function assertBodyChunk(chunk: unknown): asserts chunk is Uint8Array {
  * passed. Nothing is read ahead of the consumer.
  *
  * The stream errors with {@linkcode RequestBodyTooLargeError} past the bound
- * and {@linkcode RequestBodyReadError} when the source fails or gives a chunk
- * that is not bytes, and stops the source when it is refused or cancelled.
+ * and {@linkcode RequestBodyReadError} when the source fails or gives a chunk that is
+ * not a `Uint8Array`, and stops the source when it is refused or cancelled.
  *
  * @param source - The body: a stream, the bytes a buffered read returned, or
  *   `null` for no body

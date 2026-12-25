@@ -123,6 +123,7 @@ describe('boundedBodyStream', () => {
       7,
       null,
       { byteLength: 1 },
+      { [Symbol.toStringTag]: 'Uint8Array', byteLength: -100 },
       [1, 2],
       new ArrayBuffer(2),
       new Uint16Array(1),
