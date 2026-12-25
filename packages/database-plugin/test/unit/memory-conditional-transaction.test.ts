@@ -260,7 +260,8 @@ describe('memory transaction: conditional writes at the commit', () => {
   });
 
   it('frees the serializable slot of a refused commit', async () => {
-    const { adapter, stored } = await open();
+    const { adapter, stored, tx: first } = await open();
+    await first.rollback();
     const tx = await adapter.beginTransaction({ isolation: 'serializable' });
     await tx.createDataSource('Note').updateWhere!('n1', { tenant_id: 'a' }, { body: 'new' });
     await recreate(stored);

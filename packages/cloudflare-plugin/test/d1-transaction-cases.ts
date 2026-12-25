@@ -304,6 +304,7 @@ export const D1_TRANSACTION_CASES: Readonly<Record<string, (db: ID1Database) => 
           title: 'Write Conflict',
           status: 409,
           detail: 'The write conflicted with a concurrent transaction.',
+          instance: url,
         });
         expect((await db.prepare('SELECT * FROM tasks').all()).results, url).toEqual([THEIRS]);
       };

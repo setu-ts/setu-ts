@@ -71,7 +71,7 @@ describe('the statements a conditional write adds to the batch', () => {
       /primary key/i,
     );
     await expect(users.updateWhere!('a', { role: 'owner' }, { 'bad name': 'x' })).rejects.toThrow(
-      /not a valid SQL identifier/,
+      /no payload field "bad name"/,
     );
     expect(await users.updateWhere!('a', { role: 'other' }, { name: 'x' })).toBeNull();
     await tx.commit();
