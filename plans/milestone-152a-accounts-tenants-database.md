@@ -381,7 +381,12 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   - A `minOpenMs` at or above `acquireTimeoutMs` is allowed; new tenants may then get the 503 that
     names both bounds.
   - When more than `maxOpen` services were closed to make room within one minute, one `warn` for
-    that minute names `maxOpen` and the count, never a tenant.
+    that minute names `maxOpen` and the count, never a tenant. It is logged when the count passes
+    `maxOpen`, not at the end of the minute.
+  - **Two rules settled while building:** a slot whose owner expires passes straight to that
+    tenant's next waiter, and the waiter's own deadline timer does the reclaim, so the pool's one
+    timer is not needed for it. A close still running after 1 s no longer counts as a slot about to
+    come free, so another idle service is closed instead; the pool's timer is set for that too.
 - **Why:** The client ran out of local ports for new connections. Measured on PostgreSQL 16 for 80 s
   at 1000 requests a second over 50 tenants: with no minimum, 677 rebuilds a second, failures from
   42 s and 22,502 failed requests; at 100 ms, 215 a second, none failed, p50 18 ms, p95 178 ms; at
@@ -441,9 +446,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   its lockfile and `pnpm-lock.yaml` follow it. The example applications that pin `0.45.2` exactly
   move to the range too, except `apps/semantic-search`, whose pin a CLI test asserts, so that the
   workspace resolves one copy per version.
-- **The floor stays tested:** a dev dependency `drizzle-orm-floor` (`npm:drizzle-orm@0.45.2`) and a
-  test alias run the Drizzle suites against 0.45.2 in `pnpm run check:compat`; the normal suites use
-  the newest 0.45.
+- **The floor stays tested:** a dev dependency `drizzle-orm-floor` (`npm:drizzle-orm@0.45.2`, also
+  in `vector-store-plugin`) and a test alias run the Drizzle suites against 0.45.2 in
+  `pnpm run check:compat`; the normal suites use the newest 0.45.
 - **Prisma:** `prisma@^7` and `@prisma/client@^7` become optional peers of `database-plugin`, so an
   install beside Prisma 8, or 6 and older, stops with npm's `ERESOLVE`. No source file imports them,
   so `scripts/node-manifests.ts` gains an override kind that states a peer-only range; the floor
@@ -473,7 +478,8 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   columns, which for generated ids is not creation order, and that DynamoDB and Bigtable follow
   their own key order; order by a field you set.
 - **V13-253:** `docs/database-transactions.md` and the README say that Prisma on MySQL under
-  REPEATABLE READ can return the pre-write row from `update()`.
+  REPEATABLE READ can return the pre-write row from `update()`. Measured on MySQL 8.4: only when the
+  update writes the values another session just committed; with other values it returns the new row.
 - **Why:** Each is a statement a reader needs and cannot find today.
 - **Test home:** docs-claims pass; each measured cell cites its probe.
 
@@ -555,7 +561,7 @@ must hold.
 
 | Test file                                                                                             | src covered                                      | Key assertions (and the signature each call type-checks against)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auth-plugin/test/unit/account-flows-tenant.test.ts`                                                  | `accounts/account-flows.ts`, `config.ts`         | Same email in two tenants: a reset on `b` changes only `b`; an `a` token on `b`, and on none, is `invalid`; an omitted tenant beside multi-tenancy refuses                                                                                                                                                                                                                                                                                                                                                                                          |
+| `auth-plugin/test/integration/account-flows-tenant.test.ts`                                           | `accounts/account-flows.ts`, `config.ts`         | Same email in two tenants: a reset on `b` changes only `b`; an `a` token on `b`, and on none, is `invalid`; an omitted tenant beside multi-tenancy refuses                                                                                                                                                                                                                                                                                                                                                                                          |
 | `auth-plugin/test/integration/account-flows-kernel.test.ts`                                           | the same, through a kernel app                   | Two tenants resolved from the request, real multi-tenancy plugin                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `auth-plugin/test/unit/account-mail.test.ts`, `account-flows-config.test.ts`                          | `account-mail.ts`, `config.ts`                   | `from` present on both send paths, absent key otherwise, refused values                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `auth-plugin/test/unit/refresh-token-service.test.ts`                                                 | `refresh-token-service.ts`                       | `exp` present by default; claims top level on issue and refresh; each reserved name as a claim changes nothing                                                                                                                                                                                                                                                                                                                                                                                                                                      |
