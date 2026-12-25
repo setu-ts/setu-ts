@@ -27,6 +27,7 @@ const DUPLICATE_SIGNAL_WINDOW_MS = 100;
 import { createTerminalPrompter, type PickerTerminal } from './prompt.ts';
 import { createPicker } from './terminal-keys.ts';
 import { createLineReader } from './terminal-line.ts';
+import { watchTerminal } from './terminal-watch.ts';
 import { logicalCwdFor } from './utils/logical-cwd.ts';
 import { createCommandRunner, type CommandRunner } from './utils/run-command.ts';
 import { withRegularFileReads } from './utils/node-regular-file.ts';
@@ -130,6 +131,10 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
     runtime.onSignal?.(signal, () => {
       const now = runtime.hrtime();
       if (signal === lastSignal && now - lastAt < DUPLICATE_SIGNAL_WINDOW_MS) return;
+      // One closed terminal hangs up more than once — the kernel, the shell and
+      // the end of the input at a question — at no fixed interval, so a repeat
+      // never cuts the rollback short; another signal still does.
+      if (signal === 'SIGHUP' && interruption.signal.reason === 'SIGHUP') return;
       lastSignal = signal;
       lastAt = now;
       if (interruption.signal.aborted === true) {
@@ -211,15 +216,27 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
  * an event, never `process.kill`: a real signal terminates the process outright
  * on Windows, and on any platform where no handler was registered.
  *
- * @param onInterrupt - Replaces the event; for tests
+ * A terminal that closes at a question is delivered the same way, as `SIGHUP`:
+ * the run may see the end of its input before the real signal, or never see the
+ * signal at all.
+ *
+ * @param onInterrupt - Replaces the `SIGINT` event; for tests
+ * @param onHangup - Replaces the `SIGHUP` event; for tests
  * @since 0.14.1
  */
-export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProcess {
+export function nodeProcess(
+  onInterrupt: () => void = emitInterrupt,
+  onHangup: () => void = emitHangup,
+): MainProcess {
+  const terminal = process.stdin.isTTY === true;
+  // Only a terminal is watched: a pipe that ends is an answer that never came.
+  const watch = terminal ? watchTerminal(process.stdin, process.stdout, onHangup) : undefined;
   const reader = createLineReader({
     input: process.stdin,
     output: process.stdout,
-    terminal: process.stdin.isTTY === true,
+    terminal,
     onInterrupt,
+    ...(watch === undefined ? {} : { watch }),
   });
   // One reader owns stdin at a time: a picker read closes the line reader's
   // interface first, and the next text question opens a new one.
@@ -229,6 +246,7 @@ export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProces
     onInterrupt,
     process.env,
     () => reader.suspend(),
+    watch,
   );
   return {
     ...(picker === undefined ? {} : { picker }),
@@ -276,6 +294,11 @@ function nodeIsProcessAlive(pid: number): boolean {
  */
 export function emitInterrupt(): void {
   process.emit('SIGINT', 'SIGINT');
+}
+
+/** Delivers a closed terminal to this process's `SIGHUP` handlers, as an event. */
+function emitHangup(): void {
+  process.emit('SIGHUP', 'SIGHUP');
 }
 
 /** Whether nothing is listening on a loopback port, decided by binding it. */
