@@ -279,6 +279,44 @@ describe('update — the row disappears mid-operation', () => {
 });
 
 describe('update — a 404 that is not about the row', () => {
+  it.each([1002, 1003])('keeps substatus %s on every read and write', async (substatus) => {
+    const fault = Object.assign(new Error('x'), { code: 404, substatus });
+    const read = () => Promise.resolve({ statusCode: 404, substatus });
+    const refused = () => Promise.reject(fault);
+    const wide: Record<string, unknown> = {};
+    for (let i = 0; i <= MAX_PATCH_OPERATIONS; i++) wide[`f${i}`] = i;
+    let broken: Record<string, unknown> = { read };
+    const { client } = createFakeCosmosClient({
+      containers: {
+        Order: { partitionKeyPaths: ['/id'], documents: { 'o1|o1': { id: 'o1', total: 1 } } },
+      },
+    });
+    const real = client.database('db');
+    const database = {
+      ...real,
+      container: (name: string) => {
+        const container = real.container(name);
+        const item = (...args: Parameters<typeof container.item>) => ({
+          ...container.item(...args),
+          ...broken,
+        });
+        return { ...container, item };
+      },
+    } as typeof real;
+    const source = createCosmosDataSource({
+      database,
+      target: resolveCosmosTarget('Order', byId),
+      partitionKeys: new PartitionKeyResolver(database),
+    });
+    const expected = { code: 404, substatus };
+    await expect(source.findById('o1')).rejects.toMatchObject(expected);
+    await expect(source.update('o1', wide)).rejects.toMatchObject(expected);
+    broken = { delete: refused, replace: refused };
+    await expect(source.delete('o1')).rejects.toBe(fault);
+    await expect(source.updateWhere!('o1', { total: 1 }, { total: 2 })).rejects.toBe(fault);
+    await expect(source.deleteWhere!('o1', { total: 1 })).rejects.toBe(fault);
+  });
+
   it('keeps the fault of a deleted container or an unavailable session', async () => {
     const target = { entity: 'Order', container: 'Order' } as never;
     for (const [substatus, missing] of [

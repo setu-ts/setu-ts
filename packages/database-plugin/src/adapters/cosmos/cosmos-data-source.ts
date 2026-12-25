@@ -334,16 +334,25 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
   };
 
   /**
-   * Reads one document by address, answering `null` for a 404.
+   * Reads one document by address, answering `null` when it does not exist.
    *
    * @param address - The resolved address
    * @returns The raw document, or `null`
+   * @throws {Error} When the 404 is about the container or the read session
    */
   const readDocument = async (
     address: DocumentAddress,
   ): Promise<Record<string, unknown> | null> => {
     if (address.document !== undefined) return address.document;
     const response = await container().item(address.id, address.partitionKey).read();
+    // The SDK returns a 404 of a point read instead of throwing it.
+    const { substatus } = response;
+    if (response.statusCode === 404 && FAULT_SUBSTATUSES.has(substatus)) {
+      throw Object.assign(new Error(`Cosmos DB answered 404 with substatus ${substatus}.`), {
+        code: 404,
+        substatus,
+      });
+    }
     return response.resource ?? null;
   };
 
@@ -455,7 +464,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         const replaced = await item.replace(merged, options);
         return fromDocument(replaced.resource ?? merged, target);
       } catch (error) {
-        if (statusOf(error) === 404) return null;
+        if (isMissingItem(error)) return null;
         if (statusOf(error) !== 412) throw error;
       }
     }
@@ -620,7 +629,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       } catch (error) {
         // A missing document is a 404 THROW here, unlike the point read, which
         // returns. The contract answers `false` rather than propagating.
-        if (statusOf(error) === 404) return false;
+        if (isMissingItem(error)) return false;
         throw error;
       }
     },
@@ -841,17 +850,20 @@ export function statusOf(error: unknown): number | undefined {
 }
 
 /**
- * Whether a 404 is about the item. Cosmos also answers 404 with a non-zero
- * `substatus`, for example for a container that was deleted (1003) or a read
- * session a replica has not reached (1002); those are faults, not a missing row.
+ * The `substatus` of a 404 that is not about the item: a read session the
+ * replica has not reached (1002) and a container that does not exist (1003).
+ */
+const FAULT_SUBSTATUSES: ReadonlySet<unknown> = new Set([1002, 1003]);
+
+/**
+ * Whether a 404 is about the item, and not a fault that must reach the caller.
  *
  * @param error - The caught value
  * @returns `true` when the item does not exist
  */
 function isMissingItem(error: unknown): boolean {
   if (statusOf(error) !== 404) return false;
-  const { substatus } = error as { substatus?: unknown };
-  return substatus === undefined || substatus === 0;
+  return !FAULT_SUBSTATUSES.has((error as { substatus?: unknown }).substatus);
 }
 
 /**
