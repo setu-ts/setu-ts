@@ -85,6 +85,25 @@ describe.each(RUNTIMES)('connections during the drain on $name', (runtime) => {
     exchange.socket.destroy();
   });
 
+  it('closes the connection of a request refused for its host', async () => {
+    // `@hono/node-server` accepts this one, so the adapter is what refuses it.
+    const exchange = open(server.port, GET.replace('a.test', 'a.test,b.test'));
+    await until(exchange, '\r\n\r\n');
+    expect(exchange.reply()).toMatch(/^HTTP\/1\.1 400 /);
+    expect(exchange.reply()).toMatch(/\r\nconnection: close\r\n/i);
+    if (closesItself) await expect.poll(exchange.closed).toBe(true);
+    exchange.socket.destroy();
+  });
+
+  it('keeps the connection of a GET whose declared body is still arriving', async () => {
+    const head = GET.replace('\r\n\r\n', '\r\nContent-Length: 5\r\n\r\n');
+    const exchange = open(server.port, head);
+    await until(exchange, '\r\n\r\n');
+    expect(exchange.reply()).toMatch(/^HTTP\/1\.1 503 /);
+    if (closesItself) expect(exchange.reply()).not.toMatch(/\r\nconnection: close\r\n/i);
+    exchange.socket.destroy();
+  });
+
   it('answers a client whose declared body never comes', async () => {
     const exchange = open(server.port, POST('/x', 11, ''));
     expect(await until(exchange, '\r\n\r\n')).toBeLessThan(2_000);

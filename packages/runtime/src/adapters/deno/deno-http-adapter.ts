@@ -285,7 +285,11 @@ export class DenoHttpServerHandle {
       // client's `:scheme` or absolute-form target (V12-51); an in-process
       // `fetch` owns its URL. Deno writes no trailers, so none are offered.
       const refused = info === undefined ? undefined : refuseWebHost(request);
-      if (refused !== undefined) return refuseRequest(this.#reportError, refused);
+      if (refused !== undefined) {
+        const response = refuseRequest(this.#reportError, refused);
+        if (this.#draining) response.headers.set('connection', 'close');
+        return response;
+      }
       const frameworkRequest =
         info === undefined
           ? mapWebRequestToFrameworkRequest(request, this.#maxBodyBytes)

@@ -1,7 +1,8 @@
 /**
  * Child server for the drain: `POST /stop` starts the shutdown and holds it
  * open for some seconds, and `POST /late` answers during it with a stream that
- * reads the request body only once it is pulled. Argument: the port.
+ * reads the request body only once it is pulled. The body limit is below every
+ * body the tests send to `/x`. Argument: the port.
  *
  * @module
  */
@@ -19,7 +20,7 @@ const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(don
 let begin!: () => void;
 const stopping = new Promise<void>((resolve) => (begin = resolve));
 
-const app = createApplication({ plugins: [RuntimePlugin()] });
+const app = createApplication({ plugins: [RuntimePlugin({ maxBodyBytes: 5 })] });
 app.router.get('/x', (ctx) => ctx.response.text('ok'));
 app.router.post('/stop', async (ctx) => {
   begin();

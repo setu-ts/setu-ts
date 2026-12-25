@@ -26,7 +26,8 @@ import {
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
-import { closesWithResponse } from '../shared/drain-connection.ts';
+import { closesWithResponse, hasArrived } from '../shared/drain-connection.ts';
+import type { DrainedBody } from '../shared/drain-connection.ts';
 import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
@@ -294,7 +295,19 @@ export class BunHttpServerHandle {
       server: BunServer,
     ): Response | undefined | Promise<Response | undefined> => {
       const refused = refuseWebHost(request);
-      if (refused !== undefined) return refuseRequest(this.#reportError, refused);
+      // Bun gives a `GET` no body to read, so one that declares it is never seen to arrive.
+      const bodyOf = (received: () => boolean): DrainedBody => ({
+        transferEncoding: request.headers.get('transfer-encoding'),
+        contentLength: request.headers.get('content-length'),
+        received: () => request.method !== 'GET' && request.method !== 'HEAD' && received(),
+      });
+      if (refused !== undefined) {
+        const response = refuseRequest(this.#reportError, refused);
+        if (this.#draining && hasArrived(bodyOf(() => false))) {
+          response.headers.set('connection', 'close');
+        }
+        return response;
+      }
       // `Bun.serve` is configured without TLS here, so a served request is
       // `http` whatever its request line claims (V12-51).
       const frameworkRequest = mapWebRequestToFrameworkRequest(
@@ -336,11 +349,7 @@ export class BunHttpServerHandle {
         };
         if (!this.#draining) return respond(false);
         const closes = closesWithResponse(
-          {
-            transferEncoding: request.headers.get('transfer-encoding'),
-            contentLength: request.headers.get('content-length'),
-            received: () => bodyReceived(frameworkRequest),
-          },
+          bodyOf(() => bodyReceived(frameworkRequest)),
           frameworkRequest,
           snapshot,
         );

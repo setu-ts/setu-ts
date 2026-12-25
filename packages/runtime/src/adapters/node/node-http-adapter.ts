@@ -47,7 +47,8 @@ import {
   refuseRequest,
 } from '../shared/refused-request.ts';
 import { refuseNodeHost } from '../shared/host-header.ts';
-import { closesWithResponse } from '../shared/drain-connection.ts';
+import { closesWithResponse, hasArrived } from '../shared/drain-connection.ts';
+import type { DrainedBody } from '../shared/drain-connection.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
@@ -165,6 +166,13 @@ export interface NodeFetchEnv {
 export function isHttp2Stream(incoming: NodeFetchEnv['incoming']): boolean {
   return typeof incoming?.stream === 'object' && incoming.stream !== null;
 }
+
+/** The body of a request Node received, for the drain's rule. */
+const drainedBody = (incoming: NonNullable<NodeFetchEnv['incoming']>): DrainedBody => ({
+  transferEncoding: incoming.headers?.['transfer-encoding'],
+  contentLength: incoming.headers?.['content-length'],
+  received: () => incoming.complete === true,
+});
 
 /**
  * The fetch callback handed to {@linkcode NodeServeHost.serve}.
@@ -906,8 +914,14 @@ export class NodeHttpServerHandle {
     return (request: Request, env?: NodeFetchEnv): Response | Promise<Response> => {
       // Served requests only: an in-process `fetch` (no `env`) owns its URL
       // and has no connection to carry trailers.
-      const refused = env?.incoming === undefined ? undefined : refuseNodeHost(env.incoming);
-      if (refused !== undefined) return refuseRequest(this.#reportError, refused);
+      const incoming = env?.incoming;
+      const refused = incoming === undefined ? undefined : refuseNodeHost(incoming);
+      if (incoming !== undefined && refused !== undefined) {
+        const closes =
+          this.#draining && !isHttp2Stream(incoming) && hasArrived(drainedBody(incoming));
+        if (closes && env?.outgoing !== undefined) env.outgoing.shouldKeepAlive = false;
+        return refuseRequest(this.#reportError, refused);
+      }
       const frameworkRequest =
         env === undefined
           ? mapWebRequestToFrameworkRequest(request, this.#maxBodyBytes)
@@ -974,15 +988,7 @@ export class NodeHttpServerHandle {
     if (this.#draining && outgoing !== undefined && incoming !== undefined) {
       const closes = isHttp2Stream(incoming)
         ? false
-        : closesWithResponse(
-            {
-              transferEncoding: incoming.headers?.['transfer-encoding'],
-              contentLength: incoming.headers?.['content-length'],
-              received: () => incoming.complete === true,
-            },
-            frameworkRequest,
-            snapshot,
-          );
+        : closesWithResponse(drainedBody(incoming), frameworkRequest, snapshot);
       if (typeof closes !== 'boolean') {
         return closes.then((close) => {
           if (close) outgoing.shouldKeepAlive = false;

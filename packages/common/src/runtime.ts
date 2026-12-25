@@ -792,9 +792,11 @@ export interface IHttpAdapter {
    * The kernel calls it once, as `stop()` begins draining, before
    * {@linkcode IHttpAdapter.close}.
    *
-   * From then on every HTTP/1.1 response closes its connection, except where a
-   * request body is still arriving, so a client that keeps connections open
-   * moves on instead of collecting `503`s. The Node adapter also sends HTTP/2
+   * From then on an HTTP/1.1 response closes its connection, so a client that
+   * keeps connections open moves on instead of collecting `503`s. On Node and
+   * Bun the server closes it, except where a request body may still be
+   * arriving or, on Node, `@hono/node-server` refused the request itself; on
+   * Deno the response carries `Connection: close` and the client closes. The Node adapter also sends HTTP/2
    * `GOAWAY` on every open session (a client then opens new streams elsewhere;
    * a stream it opened after the `GOAWAY` is refused without being processed)
    * and closes idle HTTP/1.1 keep-alive connections. Bun serving HTTP/2 runs

@@ -37,10 +37,12 @@ const respond = (snapshot: ResponseSnapshot) => (): IResponse =>
 function reader(): { request: IRequest; settle: (error?: Error) => void; reads: () => number } {
   let reads = 0;
   let settle!: (error?: Error) => void;
-  const bytes = new Promise<Uint8Array>((resolve, reject) => {
-    settle = (error) => (error === undefined ? resolve(new Uint8Array(0)) : reject(error));
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      settle = (error) => (error === undefined ? controller.close() : controller.error(error));
+    },
   });
-  const request = { bytes: () => (reads++, bytes) } as unknown as IRequest;
+  const request = { bodyStream: () => (reads++, body) } as unknown as IRequest;
   return { request, settle, reads: () => reads };
 }
 
@@ -79,6 +81,16 @@ describe('closesWithResponse', () => {
     settle();
     expect(await closes).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the connection when that body was already taken', async () => {
+    const request = {
+      bodyStream: () => {
+        throw new TypeError('locked');
+      },
+    } as unknown as IRequest;
+    const body = { transferEncoding: undefined, contentLength: '5', received: () => false };
+    expect(await closesWithResponse(body, request, REFUSAL)).toBe(false);
   });
 
   it.each(['never comes', 'fails'])('keeps the connection when that body %s', async (how) => {
@@ -133,6 +145,14 @@ describe('the adapters', () => {
     expect(await connection(post())).toBeNull();
     adapter.setHandler(respond(REFUSAL));
     expect(await connection(post())).toBe('close');
+    // Bun has no body to read for a GET that declares one.
+    const declared = { 'content-length': '5' };
+    expect(await connection(new Request('http://a.test/', { headers: declared }))).toBeNull();
+    // A request refused for its host never reaches the handler.
+    const bad = { host: 'a/b' };
+    expect(await connection(new Request('http://a.test/', { headers: bad }))).toBe('close');
+    const arriving = { headers: { ...bad, ...declared } };
+    expect(await connection(new Request('http://a.test/', arriving))).toBeNull();
     expect(() => adapter.beginDrain({})).toThrow('Invalid server handle for BunHttpAdapter');
   });
 
@@ -141,13 +161,16 @@ describe('the adapters', () => {
     const adapter = new DenoHttpAdapter({
       serve: (options) => ((serve = options), { shutdown: () => Promise.resolve() }),
     });
-    const connection = async (): Promise<string | null> =>
-      (await serve.fetch(post(), {})).headers.get('connection');
+    const connection = async (request = post()): Promise<string | null> =>
+      (await serve.fetch(request, {})).headers.get('connection');
+    const bad = (): Request => new Request('http://a.test/', { headers: { host: 'a/b' } });
     adapter.setHandler(respond(ANSWER));
     const handle = await adapter.listen(0);
     expect(await connection()).toBeNull();
+    expect(await connection(bad())).toBeNull();
     adapter.beginDrain(handle);
     expect(await connection()).toBe('close');
+    expect(await connection(bad())).toBe('close');
     expect((await adapter.fetch(post())).headers.get('connection')).toBeNull();
     expect(() => adapter.beginDrain({})).toThrow('Invalid server handle for DenoHttpAdapter');
   });
@@ -181,5 +204,11 @@ describe('the adapters', () => {
       },
     };
     expect(await keepsAlive(REFUSAL, arrives)).toBe(false);
+    // A request refused for its host never reaches the handler.
+    const bad = { status: 400 } as ResponseSnapshot;
+    const rawHeaders = ['Host', 'a/b'];
+    expect(await keepsAlive(bad, { ...arrived, rawHeaders })).toBe(false);
+    expect(await keepsAlive(bad, { ...arriving, rawHeaders })).toBe(true);
+    expect(await keepsAlive(bad, { ...arrived, rawHeaders, stream: {} })).toBe(true);
   });
 });
