@@ -19,7 +19,8 @@ export interface NotificationMessage {
   readonly to: Readonly<Record<string, string>>;
   /**
    * Sender per channel. Only the email channel reads one: `email` replaces the
-   * mailer's default sender for this notification.
+   * mailer's default sender for this notification. It is exactly one address,
+   * with or without a display name.
    *
    * @since 0.15.0
    */

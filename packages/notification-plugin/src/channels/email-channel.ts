@@ -7,6 +7,23 @@
 import type { IMailer, NotificationMessage } from '@setu-ts/common';
 import type { NotificationChannel } from '../interfaces/index.ts';
 
+/** A control character (a line break and NUL included) or a Unicode line separator. */
+const CONTROL = /[\p{Cc}\u2028\u2029]/u;
+
+/** One bare address: no space, and none of the characters that separate or group addresses. */
+const ADDRESS = String.raw`[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+`;
+
+/** An address alone, or in angle brackets after an optional quoted or plain name. */
+const ONE_SENDER = new RegExp(
+  String.raw`^(?:${ADDRESS}|(?:"(?:[^"\\]|\\.)*"\s*|[^@<>()[\]\\,;:"]*)<${ADDRESS}>)$`,
+  'u',
+);
+
+/** Whether a sender is exactly one address, with or without a display name. */
+function isOneSender(from: string): boolean {
+  return !CONTROL.test(from) && ONE_SENDER.test(from.trim());
+}
+
 /**
  * `EmailChannel` dispatches notifications through the resolved `IMailer`.
  *
@@ -28,8 +45,9 @@ export class EmailChannel implements NotificationChannel {
    * `from.email` when given, otherwise the mailer's own default.
    *
    * @param notification - The notification to send
-   * @throws {Error} If `to.email` is absent, `from.email` is empty or contains a
-   *   line break, or the mailer rejects
+   * @throws {Error} If `to.email` is absent, `from.email` is not exactly one
+   *   address (with or without a display name) or holds a control character or
+   *   line separator, or the mailer rejects
    */
   async send(notification: NotificationMessage): Promise<void> {
     const email = notification.to.email;
@@ -37,10 +55,13 @@ export class EmailChannel implements NotificationChannel {
       throw new Error('Email channel requires "to.email"');
     }
     const from = notification.from?.email;
-    // The mailer checks only that a sender is a string, and a line break in one
-    // could add a mail header.
-    if (from !== undefined && (from.trim() === '' || /[\r\n]/.test(from))) {
-      throw new Error('Email channel requires "from.email" to be one address on one line');
+    // The mailer checks only that a sender is a string. A second address or a
+    // control character in one can change who the mail is sent from.
+    if (from !== undefined && !isOneSender(from)) {
+      throw new Error(
+        'Email channel requires "from.email" to be one address, such as a@example.com or ' +
+          '"Name" <a@example.com>, with no control character',
+      );
     }
     await this.mailer.send({
       ...(from !== undefined && { from }),

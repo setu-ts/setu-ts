@@ -97,10 +97,59 @@ describe('EmailChannel', () => {
     expect((await sent({}))[0]).not.toHaveProperty('from');
   });
 
-  it.each(['', '  ', 'a@x.com\nBcc: b@x.com', 'a@x.com\r'])(
-    'refuses the sender %j before the mailer sees it',
-    async (email) => {
-      await expect(sent({ email })).rejects.toThrow('Email channel requires "from.email"');
-    },
-  );
+  it.each([
+    'a@example.com',
+    ' a@example.com ',
+    'first.last+orders@mail.example.co.uk',
+    "o'brien_1=x@example.com",
+    'ordrer@blåbær.example',
+    '用户@例え.example',
+    '<a@example.com>',
+    'Shop <shop@example.com>',
+    "St. Mary's & Co - Orders <shop@example.com>",
+    'Zoë Müller <zoe@example.com>',
+    '山田 太郎 <taro@example.com>',
+    '"Doe, Jane" <jane@example.com>',
+    '"Doe, Jane"<jane@example.com>',
+    String.raw`"The \"Shop\": sales@home (EU)" <shop@example.com>`,
+  ])('passes the sender %j on as given', async (email) => {
+    expect((await sent({ email }))[0]!.from).toBe(email);
+  });
+
+  it.each([
+    '',
+    '  ',
+    'example.com',
+    '@example.com',
+    'a@',
+    'a@x.test, b@x.test',
+    'a@x.test; b@x.test',
+    'a@x.test b@x.test',
+    'A <a@x.test>, B <b@x.test>',
+    'A <a@x.test> <b@x.test>',
+    'a@x.test <b@x.test>',
+    '<a@x.test> b@x.test',
+    'A <a@x.test, b@x.test>',
+    'team: a@x.test, b@x.test;',
+    'Doe, Jane <jane@x.test>',
+    '"Jane <jane@x.test>',
+    'Jane" <jane@x.test>',
+    'Shop (EU) <a@x.test>',
+    'Jane <jane@x.test',
+    'a@x.test\nBcc: e@x.test',
+    'a@x.test\r\nBcc: e@x.test',
+    'a@x.test\r',
+    '\na@x.test',
+    'a@x.test\u0000Bcc: e@x.test',
+    'a@x.test\u000bBcc: e@x.test',
+    'a@x.test\u0085Bcc: e@x.test',
+    'a@x.test\u2028Bcc: e@x.test',
+    'a@x.test\u2029Bcc: e@x.test',
+    'a@x.test\u2028',
+    'Jane\u0000 <jane@x.test>',
+    '"Jane\nBcc: e@x.test" <jane@x.test>',
+    'Jane\u007f <jane@x.test>',
+  ])('refuses the sender %j before the mailer sees it', async (email) => {
+    await expect(sent({ email })).rejects.toThrow('Email channel requires "from.email"');
+  });
 });
