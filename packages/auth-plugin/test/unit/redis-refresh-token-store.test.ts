@@ -134,6 +134,20 @@ describe('RedisRefreshTokenStore', () => {
       }
     }
     calls.length = 0;
+    // What toJSON() adds would reach a later token without ever being in the first one.
+    class Promoted {
+      readonly id = 'u1';
+      toJSON() {
+        return { id: this.id, roles: ['admin'] };
+      }
+    }
+    class Renamed {
+      readonly id = 'u1';
+      readonly email = undefined;
+      toJSON() {
+        return { id: this.id, email: null };
+      }
+    }
     for (const [principal, message] of [
       [{ id: 'u1', claims: { at: new Date(0) } }, 'principal.claims.at does not survive'],
       [{ id: 'u1', claims: { map: new Map() } }, 'principal.claims.map does not survive'],
@@ -142,6 +156,8 @@ describe('RedisRefreshTokenStore', () => {
       [{ id: 'u1', roles: ['a', undefined] }, 'principal.roles[1] does not survive'],
       [{ id: 'u1', claims: { f: () => 1 } }, 'principal.claims.f does not survive'],
       [new User(), 'principal.roles does not survive'],
+      [new Promoted(), 'principal.roles does not survive'],
+      [new Renamed(), 'principal.email does not survive'],
       [{ id: 'u1', claims: { list: { toJSON: () => [] } } }, 'principal.claims.list.toJSON'],
       [{ id: 'u1', claims: { a: Object.assign([1], { toJSON: () => 'x' }) } }, 'claims.a does not'],
       [
@@ -159,14 +175,24 @@ describe('RedisRefreshTokenStore', () => {
     expect(calls).toEqual([]);
   });
 
-  it('accepts absent members, nested plain values and a class instance with own fields', async () => {
+  it('accepts absent members, nested plain values and a class instance that writes its own members', async () => {
     class Account {
       constructor(
         readonly id: string,
         readonly roles: string[],
       ) {}
     }
+    class Document {
+      readonly id = 'u1';
+      get roles(): string[] {
+        return ['admin'];
+      }
+      toJSON() {
+        return { id: this.id, roles: this.roles };
+      }
+    }
     for (const principal of [
+      new Document(),
       { id: 'u1', roles: undefined, claims: { a: [1, { b: null }], c: Object.create(null) } },
       new Account('u1', ['admin']),
     ]) {

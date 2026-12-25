@@ -354,11 +354,17 @@ function lostInJson(
     return undefined;
   }
   if (!isPrincipal && !isPlainObject(value)) return path;
-  const keys = new Set([...Object.keys(value), ...(isPrincipal ? PRINCIPAL_MEMBERS : [])]);
+  // A class's `toJSON()` can write what the value never had, so both sides are read.
+  const keys = new Set([
+    ...Object.keys(value),
+    ...Object.keys(stored),
+    ...(isPrincipal ? PRINCIPAL_MEMBERS : []),
+  ]);
   for (const key of keys) {
     const member = (value as Record<string, unknown>)[key];
-    if (member === undefined) continue;
-    const lost = lostInJson(member, (stored as Record<string, unknown>)[key], `${path}.${key}`);
+    const written = (stored as Record<string, unknown>)[key];
+    if (member === undefined && written === undefined) continue;
+    const lost = lostInJson(member, written, `${path}.${key}`);
     if (lost !== undefined) return lost;
   }
   return undefined;
