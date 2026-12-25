@@ -2257,7 +2257,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
     }
   });
 
-  it('fails before writing when a dotenv or Compose file cannot be read, and guesses no file for an unreadable config', async () => {
+  it('fails before writing when a dotenv file, the Compose file or the configuration cannot be read', async () => {
     const scaffold = async (): Promise<ReturnType<typeof harness>> => {
       const h = harness();
       expect(
@@ -2311,15 +2311,24 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
       'Cannot read docker/compose.yaml: Error: EACCES: permission denied',
     ]);
 
-    // A configuration that exists but cannot be read is not an absent one: no `.env` guess.
-    const config = await scaffold();
-    const env = config.read('/app/portal/.env');
-    denying(config, '/app/portal/setu.config.ts');
-    expect(await config.run(['queue', '--queue', 'redis', '--dir', '/app/portal'])).toBe(0);
-    expect(config.read('/app/portal/.env')).toBe(env);
-    expect(config.out.join('\n')).toContain(
-      'setu.config.ts could not be read; set REDIS_URL where the app reads it.',
-    );
+    // A configuration that exists but cannot be read is not an absent one: one
+    // package or several, the run stops before it writes anything.
+    for (const packages of [['queue', '--queue', 'redis'], ['cache', 'resilience'], ['mcp']]) {
+      const config = await scaffold();
+      const before = new Map(
+        ['.env', '.env.example', 'package.json'].map((file) => [
+          file,
+          config.read(`/app/portal/${file}`),
+        ]),
+      );
+      denying(config, '/app/portal/setu.config.ts');
+      expect(await config.run([...packages, '--dir', '/app/portal'])).toBe(1);
+      expect(config.err).toHaveLength(1);
+      expect(config.err[0]).toContain(
+        'Cannot read setu.config.ts: Error: EACCES: permission denied',
+      );
+      for (const [file, text] of before) expect(config.read(`/app/portal/${file}`)).toBe(text);
+    }
   });
 
   it('keeps the .env convention for a project with no configuration', async () => {

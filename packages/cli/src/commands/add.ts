@@ -78,7 +78,6 @@ import {
   resolveDir,
   writeFiles,
 } from '../utils/file-writer.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
 import {
   planAddEnvVariable,
   planIgnoreEntries,
@@ -4547,12 +4546,10 @@ async function addOne(
   }
   const searchDirs = await installSearchDirs(deps.fs, dir);
   const configPath = joinPath(dir, 'setu.config.ts');
-  let initialConfig: string | undefined;
-  try {
-    initialConfig = new TextDecoder().decode(await deps.fs.readFile(configPath));
-  } catch {
-    // A project may have no CLI-owned configuration.
-  }
+  // A project may have no configuration. One that exists and cannot be read stops
+  // the run before any write: what this package needs there would be a guess.
+  const initialConfig = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (initialConfig === null) return EXIT_ERROR;
   // The import lexer reads a setu.config.ts of at most CONFIG_LEXER_MAX_BYTES.
   // Refuse an oversized one up front, before any write, so the cap is the bound
   // every later reader of the config inherits rather than a shape that runs away.
@@ -4931,13 +4928,8 @@ async function addOne(
   // mistaken for a project without a configuration. The transactional decision
   // reads it too: a configured call already carrying `transactional` is the
   // developer's own and is left alone.
-  let configText: string | undefined;
-  let configUnreadable = false;
-  try {
-    configText = new TextDecoder().decode(await deps.fs.readFile(configPath));
-  } catch (cause) {
-    configUnreadable = !isMissingPath(cause);
-  }
+  const configText = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (configText === null) return EXIT_ERROR;
   // The config is read again here, and the wiring below is planned and written
   // from this snapshot, so the cap applies to it too: a file enlarged since the
   // first read is refused rather than read past the bound.
@@ -5598,9 +5590,7 @@ async function addOne(
     const declaration =
       configText !== undefined
         ? envFileDeclaration(configText)
-        : configUnreadable
-          ? ({ kind: 'unread' } as const)
-          : ({ kind: 'paths', paths: ['.env'] } as const);
+        : ({ kind: 'paths', paths: ['.env'] } as const);
     const envFile =
       declaration.kind === 'paths' ? declaration.paths[declaration.paths.length - 1] : undefined;
     const updated: string[] = [];
@@ -5645,9 +5635,7 @@ async function addOne(
       const reason =
         declaration.kind === 'absent'
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
-          : declaration.kind === 'unread'
-            ? `${CONFIG_MODULE} could not be read`
-            : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
+          : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
       deps.log(`  ${reason}; set ${variable} where the app reads it.`);
     }
     const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
