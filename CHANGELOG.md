@@ -282,7 +282,8 @@ All notable changes to this project are documented here. The format follows
   `k8s/`.
 - **cli** (M152d) — `setu adopt` keeps the project's `.dockerignore` rules working, those for a root
   `libs/` folder too (`libsDockerignore`). It copies no broker address that may hold a password, and
-  leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place.
+  leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place, unless a
+  folder around it moves.
 - **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
   backend or connection of its own; the queue stays there.
 - **cli** (M152d) — `setu generate module` with a name its template uses, such as `form`, `card` or
@@ -324,7 +325,7 @@ All notable changes to this project are documented here. The format follows
   found.
 - **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
   service's command exits with an error or cannot start, stops waiting, and exits with that
-  service's code, or `1` when it has none.
+  service's code, or `1` when it has none. Closing the terminal stops the services on every runtime.
 - **cli** (M152d) — An optional field of `setu generate module --fields` accepts `null` in a request
   and a response. A database that returned `null` for one made a module with schemas answer `500`
   after saving, and a PATCH could not clear it.

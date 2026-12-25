@@ -18,6 +18,9 @@ describe('a project rule rewritten for its libs/ folder', () => {
     ['libs/money/', ['money']],
     ['libs/**/*.key', ['**/*.key']],
     ['libs/mon**', ['mon**']],
+    ['libs/**.key', ['**/.key']],
+    ['*/**.ts', ['**/.ts']],
+    ['libs[^a]**.key', ['**/.key', '.key']],
     // The first segment is a pattern the folder matches.
     ['*/secret.key', ['secret.key']],
     ['*/*/secret.key', ['*/secret.key']],
@@ -99,6 +102,8 @@ describe('a rule that cannot be carried to another folder', () => {
     ['lib[^a]/x', false],
     ['lib[a-s]/**/*.key', false],
     ['\\Alibs/x', true],
+    ['libs*|secrets*', true],
+    ['lib{1}s/*', true],
     ['a\\^b', false],
     ['lib\\s/#x', false],
     ['**/*.key', false],

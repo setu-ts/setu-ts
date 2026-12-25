@@ -865,6 +865,9 @@ function readBoundedInteger(value: unknown, minimum: 0 | 1): number | undefined 
     : undefined;
 }
 
+/** The longest `.dockerignore` rule this CLI reads; no real path comes near it. */
+const MAX_IGNORE_RULE_LENGTH = 4096;
+
 /**
  * Why a recorded `.dockerignore` rule cannot be rendered at the workspace root.
  *
@@ -876,6 +879,10 @@ function readBoundedInteger(value: unknown, minimum: 0 | 1): number | undefined 
  * @returns What is wrong, or undefined when it can be rendered
  */
 export function dockerignoreLineProblem(line: string): string | undefined {
+  // Before any matching: the work of reading a rule grows faster than its length.
+  if (line.length > MAX_IGNORE_RULE_LENGTH) {
+    return `is longer than ${MAX_IGNORE_RULE_LENGTH} characters`;
+  }
   if (line.trim() === '' || line.trim() !== line) return 'is empty or has spaces around it';
   // eslint-disable-next-line no-control-regex -- a control character ends or forges a rule
   if (/[\u0000-\u001f\u007f]/.test(line)) return 'holds a control character';

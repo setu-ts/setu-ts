@@ -338,6 +338,16 @@ export async function planAdoption(
       continue;
     }
 
+    // A configured credentials FILE that is a folder is not one: moving it would take
+    // everything in it, a repository or installed packages included.
+    if (entry === credentials.path) {
+      notes.push(
+        `The credentials file "${escapeName(entry)}" is a folder, so it was not moved: ` +
+          `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} name the file.`,
+      );
+      continue;
+    }
+
     // A walk fails on an entry it cannot stat — a dangling symlink, which git
     // commits happily, or an unreadable directory. Reported as a refusal, not
     // left to escape as an uncaught error that prints the raw path.
@@ -366,7 +376,12 @@ export async function planAdoption(
   const ignoreRules: string[] = [];
   const configuredPath = configuredEnvFilePath(source);
   if (configuredPath !== undefined) {
-    if (configuredPath.includes('/')) {
+    if (isToolFolder(configuredPath)) {
+      // `.git` is a file in a linked worktree, and moving it ends the repository.
+      notes.push(
+        `The configured envFilePath "${escapeName(configuredPath)}" belongs to Git or a tool, so it was not moved.`,
+      );
+    } else if (configuredPath.includes('/')) {
       // A `.gitignore` pattern WITH a slash is anchored to its directory, so the
       // root rule would stop matching after the move. Left in place, with the step
       // named rather than silently unignored.
@@ -474,6 +489,12 @@ export async function planAdoption(
   // Stays at the root, where npm resolves it as shared packages and every image copies it.
   const libsPath = joinPath(project, LIBS_DIR);
   let ownLibs: boolean;
+  try {
+    // Behind a link the rules name the folder it points at, and none of them would name libs/.
+    if (ignored.lines.length > 0) await assertInsideProject(fs, project, libsPath);
+  } catch (cause) {
+    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+  }
   try {
     ownLibs = (await fs.stat(libsPath)).isDirectory;
   } catch (cause) {
@@ -737,6 +758,9 @@ type DockerignoreLines =
   | { readonly ok: true; readonly lines: readonly string[] }
   | { readonly ok: false; readonly message: string };
 
+/** Leaves out the examples that the root's ignore file keeps. */
+const EXAMPLE_RULE = '**/.env.example';
+
 /** The refusal for a line of the project's own that the root's ignore file cannot carry. */
 function dockerignoreLineRefusal(
   project: string,
@@ -746,7 +770,7 @@ function dockerignoreLineRefusal(
   return {
     ok: false,
     message:
-      `${escapeName(joinPath(project, DOCKERIGNORE))} has the line "${escapeName(line)}", which ${problem}. ` +
+      `${escapeName(joinPath(project, DOCKERIGNORE))} has the line "${escapeName(line.length > 200 ? `${line.slice(0, 200)}…` : line)}", which ${problem}. ` +
       `Docker reads only the workspace root's ${DOCKERIGNORE}, which this CLI writes, so adopt cannot carry that line there. ` +
       `Rewrite it as plain rules naming what to leave out, then run setu adopt again.`,
   };
@@ -787,8 +811,11 @@ async function projectDockerignoreLines(
     ),
   );
   const lines: string[] = [];
+  let leavesOutExample = false;
   for (const raw of (text ?? '').replace(/^\uFEFF/, '').split('\n')) {
     const line = raw.trim();
+    if (line === '**/.env.*') leavesOutExample = true;
+    if (line === '!**/.env.example') leavesOutExample = false;
     if (line === '' || line.startsWith('#') || generated.has(line)) continue;
     const relative = line.replace(/^\/+/, '');
     // Docker ignores this rule, so the project never had it.
@@ -802,6 +829,8 @@ async function projectDockerignoreLines(
     if (problem !== undefined) return dockerignoreLineRefusal(project, line, problem);
     lines.push(relative);
   }
+  // The root file keeps every `.env.example` for the image; this project did not.
+  if (leavesOutExample && !lines.includes(EXAMPLE_RULE)) lines.push(EXAMPLE_RULE);
   return { ok: true, lines };
 }
 

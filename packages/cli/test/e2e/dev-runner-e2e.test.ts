@@ -769,10 +769,13 @@ process.on('SIGTERM', async () => {
     },
   );
 
-  it.skipIf(!installed)(
-    'still stops every service on Ctrl-C while it waits for one, and exits 0',
+  it.skipIf(!installed).each([
+    ['Ctrl-C', 'SIGINT', 0],
+    ['a closed terminal', 'SIGHUP', 129],
+  ] as const)(
+    'stops every service on %s (%s) while it waits for one, and exits %i',
     { timeout: 60_000 },
-    async () => {
+    async (_name, signal, exitCode) => {
       const worker = await unusedPort();
       const launched = await launchMembers(runtime, [
         { name: 'api', port: await unusedPort(), body: `setInterval(() => {}, 1_000);` },
@@ -786,8 +789,8 @@ process.on('SIGTERM', async () => {
       ]);
       try {
         await eventually(() => marked('worker-listening'), 'The worker must start');
-        process.kill(launched.pid, 'SIGINT');
-        expect(await launched.status).toBe(0);
+        process.kill(launched.pid, signal);
+        expect(await launched.status).toBe(exitCode);
         expect(await marked('web-started')).toBe(false);
         expect(await listening(worker)).toBe(false);
       } finally {

@@ -21,8 +21,9 @@ export function leavesNothing(rule: string): boolean {
  *
  * Docker reads `^` as text in some rules and as an anchor in others, and a folder written before
  * the rule can change which. A slash inside a set or after a backslash hides where the first
- * folder ends, and an escaped letter other than `\d`, `\s` and `\w` can be an anchor, so
- * `rulesInsideLibs` could miss a rule that reaches `libs/`.
+ * folder ends, and an escaped letter other than `\d`, `\s` and `\w` can be an anchor. In a rule
+ * with a wildcard, `|`, `{` and `}` are operators to it. `rulesInsideLibs` could miss a rule that
+ * reaches `libs/` through any of these.
  *
  * @param rule - The rule, relative to the project
  * @returns Whether `setu adopt` has to refuse it
@@ -35,7 +36,7 @@ export function cannotBeCarried(rule: string): boolean {
         : /[^\W_dsw]|[*/]/.test(escaped);
     return unclear ? '^' : '';
   });
-  return outside.includes('^');
+  return /[\^|{}]/.test(outside);
 }
 
 /**
@@ -138,7 +139,10 @@ export function rulesInsideLibs(rule: string): readonly string[] {
     .filter((segment) => segment !== '' && segment !== '.')
     .join('/');
   // `**./x` can leave a `.` for a folder's name, which no file has and Docker would drop.
-  const found = inside(spelledForFolder(clean)).filter((line) => !line.split('/').includes('.'));
+  const found = inside(spelledForFolder(clean))
+    // `libs/**.key` is whole folders and then `.key`; cut off its folder, it would mean "ends with".
+    .map((line) => line.replace(/^\*\*(?=[^*/])/, '**/'))
+    .filter((line) => !line.split('/').includes('.'));
   if (found.includes('')) return [WHOLE_LIBS_RULE];
   return [...new Set(found)].map((line) =>
     // `libs/#x` is a rule, but on its own `#x` reads as a comment; Docker drops the `./`.

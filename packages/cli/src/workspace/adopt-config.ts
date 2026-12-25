@@ -754,7 +754,10 @@ export function planAdoptedBus(
       if (capability === deciding && own.endpoint.literal && !isPlainAddress(own.endpoint.literal))
         notes.push(
           `The address in ${CONFIG_MODULE} has more than a host, port and path, so it may hold a password and was not copied: ` +
-            'the service keeps its own, and the workspace runs its broker at the default address.',
+            (own.endpoint.variable !== undefined &&
+            own.endpoint.variable === spec.connection?.variable
+              ? `the service reads ${own.endpoint.variable} first, which the workspace's Compose and Kubernetes files set to the workspace's broker.`
+              : 'the service keeps its own, and the workspace runs its broker at the default address.'),
         );
       continue;
     }

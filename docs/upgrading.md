@@ -283,9 +283,9 @@ is true.
 **Who:** Node and Bun workspaces whose members have a `start:dev` script (`@setu-ts/cli`).
 
 No command rewrites this file. Run `setu new` with `--workspace` and the same `--runtime` in an
-empty folder, then copy its `scripts/dev.mjs` over yours. It stops on the first service whose
-command exits with an error or cannot start. In watch mode a command can outlive a crash and wait
-for an edit, as `tsx watch` does; the runner does not see that crash.
+empty folder, then copy its `scripts/dev.mjs` over yours. It stops when the terminal closes, and on
+the first service whose command exits with an error or cannot start. In watch mode a command can
+outlive a crash and wait for an edit, as `tsx watch` does; the runner does not see that crash.
 
 ## 0.14.1
 

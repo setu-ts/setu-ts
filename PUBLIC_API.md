@@ -14631,7 +14631,7 @@ folder around it moves.
 The workspace records the broker the project's `MessagingPlugin` (or, without messaging,
 `QueuePlugin`) names, or `memory` with the reason. A broker address that is more than a host, port
 and path may hold a password, so it is not recorded; a real run names the variable to set, or says
-that the service keeps its own. The project's `.dockerignore` rules become the member's
+which address the service uses. The project's `.dockerignore` rules become the member's
 `deploy.dockerignore`. Those that reach into the project's own `libs/` folder, which stays at the
 root, are also recorded as the manifest's `libsDockerignore` (since 0.15.0): rules relative to
 `libs/`, rendered into the root `.dockerignore`.

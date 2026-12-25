@@ -143,6 +143,11 @@ process.on('SIGTERM', () => {
   shutdown();
   process.exit();
 });
+// A closed terminal or a lost session, which does not reach the members: each has a group of its own.
+process.on('SIGHUP', () => {
+  shutdown();
+  process.exit(129);
+});
 
 try {
   for (const member of manifest.members) await start(member);

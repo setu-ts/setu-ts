@@ -276,6 +276,27 @@ describe('the credentials file', () => {
     expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
   });
 
+  it('is left in place when the path is a folder', async () => {
+    const { fs, out } = await adopt({
+      [CONFIG]: withPath("'vendor'"),
+      '/work/shop/vendor/x/.git/config': 'mine\n',
+    });
+    expect(fs.read('/work/shop/vendor/x/.git/config')).toBe('mine\n');
+    expect(out).toContain('The credentials file "vendor" is a folder, so it was not moved');
+  });
+
+  it.each(['.git', '.GIT', 'node_modules'])(
+    'leaves an envFilePath of %s in place',
+    async (name) => {
+      const { fs, out } = await adopt({
+        [CONFIG]: `export const config = { envFilePath: '${name}' };\n`,
+        [`/work/shop/${name}`]: 'gitdir: /elsewhere\n',
+      });
+      expect(fs.read(`/work/shop/${name}`)).toBe('gitdir: /elsewhere\n');
+      expect(out).toContain(`envFilePath "${name}" belongs to Git or a tool, so it was not moved`);
+    },
+  );
+
   it('moves with a folder that moves, whatever folder it is in', async () => {
     const path = 'src/node_modules/cred.json';
     const { fs, out } = await adopt({
@@ -474,6 +495,53 @@ describe('a rule for the libs/ folder that stays at the root', () => {
     expect(lines).toContain('apps/shop/**/*.key');
     expect(lines).toContain('libs/**/*.key');
     expect(lines).not.toContain('apps/shop/**.key');
+  });
+
+  it.each(['**l'.repeat(4000), '[^a]'.repeat(15_000)])(
+    'refuses an overlong rule before reading it',
+    async (rule) => {
+      const { code, fs, err } = await adopt(project(`${rule}\n`));
+      expect(code).toBe(1);
+      expect(err).toContain('is longer than 4096 characters');
+      expect(err.length).toBeLessThan(1000);
+      expect(fs.projectWrites).toEqual([]);
+    },
+  );
+
+  it('refuses a linked folder when there are rules to carry', async () => {
+    const linked = async (rules: string) => {
+      const fs = createFakeFs({ ...PROJECT, ...project(rules) });
+      const realPath = fs.realPath?.bind(fs);
+      fs.realPath = (path) =>
+        path === '/work/shop/libs'
+          ? Promise.resolve('/work/shop/packages')
+          : (realPath?.(path) ?? Promise.resolve(path));
+      const err = createRecorder();
+      const sinks = { log: () => {}, error: err.sink };
+      const code = await runAdoptCommand(parseArgs([]), { fs, cwd: '/work/shop', ...sinks });
+      return { code, fs, err: err.text() };
+    };
+    const refused = await linked('packages/secret.key\n');
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('/work/shop/libs resolves to /work/shop/packages');
+    expect(refused.fs.projectWrites).toEqual([]);
+    const plain = await linked('');
+    expect(plain.code, plain.err).toBe(0);
+  });
+
+  it.each([
+    ['**/.env.*\n', true],
+    ['!**/.env.example\n**/.env.*\n', true],
+    ['**/.env.*\n!**/.env.example\n', false],
+    ['*.key\n', false],
+  ])('keeps .env.example out only when %j did', async (rules, leftOut) => {
+    const { fs, code, err } = await adopt(project(rules));
+    expect(code, err).toBe(0);
+    const lines = fs.read('/work/shop/.dockerignore').split('\n');
+    for (const rule of ['apps/shop/**/.env.example', 'libs/**/.env.example']) {
+      expect(lines.includes(rule)).toBe(leftOut);
+      if (leftOut) expect(lines.indexOf(rule)).toBeGreaterThan(lines.indexOf('!**/.env.example'));
+    }
   });
 
   it('writes a manifest it can read back for a rule that needs `./`', async () => {
@@ -697,13 +765,28 @@ export const createApp = () =>
     expect(out).not.toContain('canary');
   });
 
+  it('says when a starter reads the variable the workspace sets', async () => {
+    const { fs, out } = await adopt({
+      '/work/shop/package.json': '{"dependencies":{"@setu-ts/microservice-starter":"^0.14.0"}}\n',
+      [CONFIG]: `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
+export const createApp = () => createMicroserviceApp({
+  messaging: { broker: 'redis-streams', url: process.env.REDIS_URL ?? 'redis://:canary@cache' },
+});
+`,
+    });
+    expect(out).toContain('was not copied: the service reads REDIS_URL first');
+    expect(out).not.toContain('canary');
+    expect(fs.read('/work/shop/docker/compose.yaml')).toContain("REDIS_URL: 'redis://redis:6379'");
+    expect(fs.read('/work/shop/k8s/members.yaml')).toContain('REDIS_URL');
+  });
+
   it('does not advise about the address of a starter queue on another backend', async () => {
     const { out } = await adopt({
       '/work/shop/package.json': '{"dependencies":{"@setu-ts/microservice-starter":"^0.14.0"}}\n',
       [CONFIG]: `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
 export const createApp = () => createMicroserviceApp({
   messaging: { broker: 'redis-streams', url: 'redis://cache:6379' },
-  queue: { backend: 'rabbitmq', url: 'amqp://ada:canary@rabbit:5672' },
+  queue: { adapter: 'rabbitmq', url: 'amqp://ada:canary@rabbit:5672' },
 });
 `,
     });

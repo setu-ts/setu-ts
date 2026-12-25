@@ -301,7 +301,7 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   RPC change leaves that queue where it is.
 - A broker address written in the config is recorded only when it is a plain host, port and path.
   With a user, a password or a query it is not copied into another file, and the run names the
-  variable to set, or says that the service keeps its own.
+  variable to set, or says which address the service uses.
 - The project's own Compose file moves with it, and the workspace's own takes the name
   `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
 - The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
@@ -312,7 +312,8 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
 - A `.dockerignore` with a `!` rule, a rule with `..`, or pattern syntax that cannot be carried to
   another folder (a `^` outside a set; a set that is empty or holds a slash, a backslash or a class
   such as `[:alpha:]`; a backslash before a slash, a star, or a letter or digit other than `d`, `s`
-  and `w`) is refused before the first move, and the line is named.
+  and `w`; a `|`, `{` or `}`) is refused before the first move, and the line is named. So is a
+  `libs/` that is a link, when the project has rules of its own.
 - When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
   project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the

@@ -189,13 +189,14 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     Docker's matching: a first segment that is a pattern, `**` at any depth, and a leading `**`
     before plain text, which means "ends with". A leading `**` before plain text means "ends with"
     only at the start of a rule, so `**.key` is rendered as `**/*.key` after `apps/<name>/` or
-    `libs/`. Both rewrites were compared with `docker build` on 67 chosen and about 1,600 random
-    rules; the last runs found no file that a rule had kept out. A rule that leaves nothing in the
-    folder is kept, with a note, because a library added later would be left out too. A rule whose
-    rewrite the manifest reader would refuse, or whose syntax changes meaning under a prefix (`^`
-    outside a set; an empty set or one with a slash, a backslash or a class; a backslash before a
-    slash, a star, or a letter or digit other than `d`, `s`, `w`), refuses the adoption before the
-    first move.
+    `libs/`. Both rewrites were compared with `docker build` on 67 chosen and about 2,200 random
+    rules. A rule that leaves nothing in the folder is kept, with a note, because a library added
+    later would be left out too. A rule whose rewrite the manifest reader would refuse, or whose
+    syntax changes meaning under a prefix (`^` outside a set; an empty set or one with a slash, a
+    backslash or a class; a backslash before a slash, a star, or a letter or digit other than `d`,
+    `s`, `w`; a `|`, `{` or `}`), refuses the adoption before the first move. So does one over 4,096
+    characters, and a linked `libs/`. A project whose own file leaves `.env.example` out keeps it
+    out.
   - A negated line of the project's own refuses the whole adoption before the first move and names
     the line: rendered at the root it could copy a secret into an image, and left out it would empty
     the image of a project that lists what to keep.
@@ -211,8 +212,8 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     option A). Anything else may be a credential, so the run names the variable to set and does not
     print the address. An allowed shape is stated rather than a list of credential names.
 - **Credentials file:** one configured under a `.git`, `.setu-ts` or `node_modules` folder, at any
-  depth and in any letter case, is not added to the files that move, so it stays unless a folder
-  around it moves, with a printed step (F3, option A).
+  depth and in any letter case, or that is itself a folder, is not added to the files that move, so
+  it stays unless a folder around it moves, with a printed step (F3, option A).
 - **Runtime:** `detectProjectRuntime` keeps its order; the start-script check is its last step
   before Node.
 - **Dry run:** it checks every destination inside `apps/<name>`.
@@ -678,7 +679,10 @@ for both"). It is no register row. Measured on the rendered `scripts/dev` with s
 - **A command that cannot start**, as when a member's folder is missing, has no exit event. Its
   `error` event takes the same path, with code 1; without a listener it ended the runner and left
   the started members running. On Deno `spawn` throws, which already stopped them.
-- **Deno:** no change. Its handler calls `Deno.exit` at once; a test proves it.
+- **Deno:** its handler already calls `Deno.exit` at once; a test proves it.
+- **Closed terminal:** `SIGHUP` stops the services too and exits 129. Each has its own process group
+  on Node and Bun, so the terminal's signal does not reach them (second audit, G6). A run under
+  `nohup` therefore ends with the terminal as well.
 - **Existing workspaces** keep their file, because no command rewrites it. The upgrade guide says to
   copy the new one from a fresh workspace of the same runtime, when members have `start:dev` (0.11).
 - **Tests** in `test/e2e/dev-runner-e2e.test.ts`, on Node, Bun where installed, and Deno: the three
