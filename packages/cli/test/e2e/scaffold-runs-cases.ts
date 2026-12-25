@@ -2366,12 +2366,10 @@ describe('the generated report job', () => {
           expect(toml).toContain('dead_letter_queue = "edge-jobs-dlq"');
           expect(toml).toContain('max_retries = 3');
           expect(toml).toContain('max_batch_size = 10');
-          // D10: the pinned workerd's own date, and the request-signal flag a
-          // date this side of 2026-11-17 needs spelled out.
-          expect(toml).toContain('compatibility_date = "2026-10-23"');
-          expect(toml).toContain(
-            'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
-          );
+          // The pinned workerd's own date, which turns the request signal on by
+          // default: naming its flag beside that date makes `wrangler dev` warn.
+          expect(toml).toContain('compatibility_date = "2026-12-07"');
+          expect(toml).toContain('compatibility_flags = ["nodejs_compat"]');
 
           // A second scaffold must not collide: every queue name carries its own
           // project's name.

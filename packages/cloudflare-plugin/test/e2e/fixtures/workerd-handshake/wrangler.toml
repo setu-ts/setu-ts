@@ -3,7 +3,7 @@
 # itself for the Worker-to-Worker case.
 name = "workerd-handshake"
 main = "index.ts"
-compatibility_date = "2026-10-23"
+compatibility_date = "2026-12-07"
 compatibility_flags = ["nodejs_compat"]
 
 [[services]]

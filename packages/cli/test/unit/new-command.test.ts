@@ -1437,10 +1437,8 @@ describe('runNewCommand', () => {
       await h.run(['app', '--runtime', 'cloudflare-workers']);
       const wrangler = h.fs.read('/work/app/wrangler.toml');
 
-      expect(wrangler).toContain('compatibility_date = "2026-10-23"');
-      expect(wrangler).toContain(
-        'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
-      );
+      expect(wrangler).toContain('compatibility_date = "2026-12-07"');
+      expect(wrangler).toContain('compatibility_flags = ["nodejs_compat"]');
     });
 
     it('shows where platform bindings are declared', async () => {

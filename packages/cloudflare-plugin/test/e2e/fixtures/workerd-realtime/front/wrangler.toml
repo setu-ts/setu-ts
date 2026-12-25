@@ -1,7 +1,7 @@
 # The primary configuration: the only Worker `wrangler dev` exposes.
 name = "front"
 main = "index.ts"
-compatibility_date = "2026-10-23"
+compatibility_date = "2026-12-07"
 compatibility_flags = ["nodejs_compat"]
 
 [[services]]

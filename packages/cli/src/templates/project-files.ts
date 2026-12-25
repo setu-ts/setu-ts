@@ -1855,10 +1855,10 @@ const NODE_RUNNER = 'tsx';
 const NODE_TYPES_RANGE = '^24.0.0';
 
 /** Wrangler minor tested by the generated Workers templates. */
-export const WRANGLER_PIN = '~4.153.0';
+export const WRANGLER_PIN = '~4.172.1';
 
 /** Compatibility date of the workerd version bundled with the Wrangler pin. */
-export const WORKERS_COMPATIBILITY_DATE = '2026-10-23';
+export const WORKERS_COMPATIBILITY_DATE = '2026-12-07';
 
 /**
  * npm packages a generated project needs because of its RUNTIME, not its
@@ -1893,8 +1893,8 @@ function runtimeDevDependencies(runtime: TargetRuntime): Readonly<Record<string,
   // already emitted and nothing consumed.
   //
   // `wrangler` and its types are pinned as a SET (TypeScript comes from the
-  // shared npm tooling, `npm-tooling.ts`), because they are not independent: every
-  // `wrangler` release declares a peer range on `@cloudflare/workers-types`
+  // shared npm tooling, `npm-tooling.ts`), because they are not independent: a
+  // `wrangler` release declares a peer range or a dependency on `@cloudflare/workers-types`
   // starting at its own bundled workerd date, and npm refuses an install whose
   // ranges do not intersect. `wrangler` moved that peer from `^4` to `^5` inside
   // its 4.x line (4.100.0 declares `^4.20260611.1`, 4.130.0 `^5.20260908.1`),
@@ -1905,9 +1905,9 @@ function runtimeDevDependencies(runtime: TargetRuntime): Readonly<Record<string,
   // a patch release keeps the peer major (its floor still moves, which the `^5`
   // range absorbs), while a minor that changes it is admitted only by bumping
   // this pin. The guarded `npm install` in `workers-install-e2e.test.ts` is what
-  // fails first when an upstream release breaks the set. 4.153 is the first
-  // minor whose miniflare pins undici 7.30.1 and sharp 0.35.5: 4.148's 7.29.1
-  // and 0.35.4 carry High advisories that land in every generated project.
+  // fails first when an upstream release breaks the set. 4.172.1's
+  // miniflare pins ws 8.23.1, undici 7.30.2 and sharp 0.35.5: older
+  // pins carry High advisories that land in every generated project.
   if (runtime === 'cloudflare-workers') {
     return {
       wrangler: WRANGLER_PIN,
@@ -2694,7 +2694,7 @@ describe('application composition', () => {
       contents: `name = "${projectName}"
 main = "src/index.ts"
 compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"
-compatibility_flags = ["nodejs_compat", "enable_request_signal"]
+compatibility_flags = ["nodejs_compat"]
 
 # Platform bindings reach the application through the \`env\` argument of the
 # \`fetch\` handler, which \`src/index.ts\` threads into \`${CONFIG_EXPORT}()\`.
