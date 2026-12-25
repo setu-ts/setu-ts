@@ -260,7 +260,9 @@ export interface IDataSource {
   /**
    * Update a row only while every precondition field equals its value.
    * Optional permanently: absence means this source cannot write conditionally.
-   * Deferred-write transaction sources omit this member.
+   * A transaction source that defers its writes checks the condition at the
+   * call and again at the commit, which throws `SerializationConflictError`
+   * and saves nothing when a row no longer matches.
    *
    * @param id - Primary key, conjoined with the precondition
    * @param where - Non-empty string/number equality map on stored values
@@ -276,7 +278,7 @@ export interface IDataSource {
   ): Promise<Record<string, unknown> | null>;
   /**
    * Delete a row only while every precondition field equals its value.
-   * Optional permanently; deferred-write transaction sources omit this member.
+   * Optional permanently; checked again at the commit, as `updateWhere` is.
    *
    * @param id - Primary key, conjoined with the precondition
    * @param where - Non-empty string/number equality map on stored values

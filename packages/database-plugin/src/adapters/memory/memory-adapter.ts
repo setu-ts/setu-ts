@@ -29,6 +29,7 @@ import type {
   PageResult,
   TransactionIsolationLevel,
   TransactionOptions,
+  WritePrecondition,
 } from '@setu-ts/common';
 import {
   checkWritePrecondition,
@@ -51,6 +52,7 @@ import {
 import { resolveKeyColumns } from '../../query/key-target.ts';
 import type { DataSource } from '../../repositories/base-repository.ts';
 import {
+  SerializationConflictError,
   UnsupportedIsolationLevelError,
   UnsupportedQueryFeatureError,
   UnsupportedRawQueryError,
@@ -77,20 +79,34 @@ interface EntityStore {
  *
  * - **Creates** are buffered in `creates` array.
  * - **Update shadows** (`shadows` Map) map primary-key → new row snapshot;
- *   reads see the shadow instead of the committed row.
- * - **Delete tombstones** (`tombstones` Set) mark primary-keys as deleted
+ *   reads see the shadow instead of the committed row. `written` holds only the
+ *   columns this transaction set.
+ * - **Delete tombstones** (`tombstones` Map) mark primary-keys as deleted
  *   within this transaction.
  *
- * `commit()` flushes all overlay data to the real stores (last-write-wins on
- * rows concurrently modified outside the transaction — acceptable for a test
- * adapter). `rollback()` discards the overlay entirely.
+ * Both keep in `expected` the condition values of `updateWhere` and
+ * `deleteWhere` that the stored row must still hold. `commit()` refuses the
+ * whole transaction when one no longer does. Otherwise it writes the changed columns, so two transactions
+ * that set the same column without a condition are last-write-wins.
+ * `rollback()` discards the overlay entirely.
  *
  * @internal
  */
 interface TxOverlay {
   creates: Array<{ entity: string; record: Record<string, unknown> }>;
-  shadows: Map<string, { entity: string; id: EntityKey; record: Record<string, unknown> }>;
-  tombstones: Map<string, { entity: string; id: EntityKey }>;
+  shadows: Map<string, OverlayRow & { record: Row; written: Row }>;
+  tombstones: Map<string, OverlayRow>;
+}
+
+/** One record of the store. */
+type Row = Record<string, unknown>;
+
+/** A stored row this transaction changes, and what it relies on. */
+interface OverlayRow {
+  readonly entity: string;
+  readonly id: EntityKey;
+  /** Values the stored row must hold at the commit; empty without a condition. */
+  readonly expected: Readonly<Row>;
 }
 
 /** One waiting transaction in the process-local admission queue. */
@@ -387,6 +403,25 @@ export class MemoryAdapter implements IDatabaseAdapter {
           throw new Error('Transaction already finalized');
         }
         assertActiveGeneration();
+        // A conditional write was checked against the row as it was then. The
+        // row may since have been changed, deleted, or re-created under the
+        // same key, by another tenant for example. Nothing has been written
+        // yet, so refusing here saves nothing of the transaction.
+        for (const row of [...overlay.shadows.values(), ...overlay.tombstones.values()]) {
+          if (Object.keys(row.expected).length === 0) continue;
+          const store = this.getStore(row.entity);
+          const index = findRecordIndex(store, row.id);
+          if (index === -1 || !matchesWhere(store.records[index], row.expected)) {
+            rolledBack = true;
+            releaseOnce();
+            return Promise.reject(
+              new SerializationConflictError(
+                `Entity '${row.entity}': a row changed after a conditional write of this ` +
+                  'transaction checked it; nothing of the transaction was saved.',
+              ),
+            );
+          }
+        }
         // A buffered create was checked against THIS transaction's view when it
         // was buffered; a row committed since — by another transaction or a
         // direct create — may now hold the same key. Re-check against the
@@ -415,7 +450,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
             const store = this.getStore(shadow.entity);
             const idx = findRecordIndex(store, shadow.id);
             if (idx !== -1) {
-              store.records[idx] = { ...shadow.record };
+              store.records[idx] = { ...store.records[idx], ...shadow.written };
             }
           }
           // Flush delete tombstones. The ORIGINAL key object is replayed, never
@@ -568,6 +603,77 @@ export class MemoryAdapter implements IDatabaseAdapter {
         .concat(overlay.creates.filter((c) => c.entity === entity).map((c) => c.record));
     };
 
+    /**
+     * What the stored row must still hold at the commit. A condition field is
+     * left out only when this transaction wrote it AND the stored row does not
+     * hold the value: the condition was then about the transaction's own write.
+     */
+    const expectedOf = (
+      key: string,
+      id: EntityKey,
+      where: WritePrecondition | undefined,
+    ): Readonly<Row> => {
+      const store = this.getStore(entity);
+      const stored = store.records[findRecordIndex(store, id)];
+      const shadow = overlay.shadows.get(key);
+      const kept = Object.entries(where ?? {}).filter(
+        ([field, value]) =>
+          stored?.[field] === value ||
+          shadow === undefined ||
+          !Object.hasOwn(shadow.written, field),
+      );
+      return { ...shadow?.expected, ...Object.fromEntries(kept) };
+    };
+
+    /** Buffers one update; `null` when no visible row has the key and matches `where`. */
+    const bufferUpdate = (
+      id: EntityKey,
+      data: Partial<Row>,
+      where?: WritePrecondition,
+    ): Row | null => {
+      const store = this.getStore(entity);
+      const effective = effectiveRecords();
+      const target = effective[findRecordIndexForRecords(effective, store, id)];
+      if (target === undefined || (where !== undefined && !matchesWhere(target, where)))
+        return null;
+      const changes = withoutKey(store, data);
+      const record = { ...target, ...changes };
+      const buffered = bufferedCreateIndex(id);
+      if (buffered !== -1) {
+        // A row this transaction created is edited in place, never shadowed.
+        overlay.creates[buffered] = { entity, record };
+      } else {
+        const key = overlayKey(entity, id, store.primaryKey);
+        overlay.shadows.set(key, {
+          entity,
+          id,
+          record,
+          expected: expectedOf(key, id, where),
+          written: { ...overlay.shadows.get(key)?.written, ...changes },
+        });
+      }
+      return { ...record };
+    };
+
+    /** Buffers one delete; `false` when no visible row has the key and matches `where`. */
+    const bufferDelete = (id: EntityKey, where?: WritePrecondition): boolean => {
+      const store = this.getStore(entity);
+      const effective = effectiveRecords();
+      const target = effective[findRecordIndexForRecords(effective, store, id)];
+      if (target === undefined || (where !== undefined && !matchesWhere(target, where)))
+        return false;
+      const buffered = bufferedCreateIndex(id);
+      if (buffered !== -1) {
+        // A row this transaction created is simply dropped from the buffer.
+        overlay.creates.splice(buffered, 1);
+        return true;
+      }
+      const key = overlayKey(entity, id, store.primaryKey);
+      overlay.tombstones.set(key, { entity, id, expected: expectedOf(key, id, where) });
+      overlay.shadows.delete(key);
+      return true;
+    };
+
     /** The index in `overlay.creates` of this entity's buffered row keyed `id`, or `-1`. */
     const bufferedCreateIndex = (id: EntityKey): number => {
       const store = this.getStore(entity);
@@ -637,46 +743,37 @@ export class MemoryAdapter implements IDatabaseAdapter {
         const store = this.getStore(entity);
         data = { ...data };
         assertPrimaryKeyUnchanged(entity, store.primaryKey, id, data);
-        // Find in effective records
-        const effective = effectiveRecords();
-        const targetIndex = findRecordIndexForRecords(effective, store, id);
-        if (targetIndex === -1) {
-          return Promise.reject(
-            new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity }),
-          );
+        const updated = bufferUpdate(id, data);
+        if (updated === null) {
+          throw new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
         }
-        const target = effective[targetIndex];
-        const newRecord = { ...target, ...withoutKey(store, data) };
-        const buffered = bufferedCreateIndex(id);
-        if (buffered !== -1) {
-          // A row this transaction created is edited in place, never shadowed.
-          overlay.creates[buffered] = { entity, record: newRecord };
-        } else {
-          overlay.shadows.set(overlayKey(entity, id, store.primaryKey), {
-            entity,
-            id,
-            record: newRecord,
-          });
-        }
-        return Promise.resolve({ ...newRecord });
+        return updated;
       },
 
       delete: (id) => {
         assertActiveGeneration();
-        const store = this.getStore(entity);
-        const effective = effectiveRecords();
-        const targetIndex = findRecordIndexForRecords(effective, store, id);
-        if (targetIndex === -1) return Promise.resolve(false);
-        const buffered = bufferedCreateIndex(id);
-        if (buffered !== -1) {
-          // A row this transaction created is simply dropped from the buffer.
-          overlay.creates.splice(buffered, 1);
-          return Promise.resolve(true);
+        return Promise.resolve(bufferDelete(id));
+      },
+
+      // eslint-disable-next-line require-await -- atomic memory mutation; errors must reject.
+      updateWhere: async (id, where, data) => {
+        const checked = checkWritePrecondition(where, data);
+        if (!checked.ok) {
+          throw new UnsupportedQueryFeatureError('write-precondition', 'memory', checked.problem);
         }
-        const key = overlayKey(entity, id, store.primaryKey);
-        overlay.shadows.delete(key);
-        overlay.tombstones.set(key, { entity, id });
-        return Promise.resolve(true);
+        assertActiveGeneration();
+        assertPrimaryKeyUnchanged(entity, this.getStore(entity).primaryKey, id, checked.data);
+        return bufferUpdate(id, checked.data, checked.where);
+      },
+
+      // eslint-disable-next-line require-await -- atomic memory mutation; errors must reject.
+      deleteWhere: async (id, where) => {
+        const checked = checkWritePrecondition(where);
+        if (!checked.ok) {
+          throw new UnsupportedQueryFeatureError('write-precondition', 'memory', checked.problem);
+        }
+        assertActiveGeneration();
+        return bufferDelete(id, checked.where);
       },
 
       count: (where, filter) => {

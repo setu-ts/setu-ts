@@ -161,7 +161,7 @@ describe('toBackendFault (M131a §3.6)', () => {
     const fault = toBackendFault(err('Error', 'The client is closed'), SOURCE);
     const hint = httpStatusHintOf(fault as Error);
     expect(hint?.status).toBe(503);
-    expect(hint?.detail).toBe('The request was not applied.');
+    expect(hint?.detail).toBe('The backend is unavailable.');
   });
 
   it('brands 504 with the "may have been applied" detail', () => {

@@ -975,7 +975,7 @@ describe('mysql2 pool refusals through the service', () => {
         expect(httpStatusHintOf(error)).toEqual({
           status: 503,
           title: 'Service Unavailable',
-          detail: 'The database connection pool is busy. The request was not applied.',
+          detail: 'The database connection pool is busy.',
           problem: {
             type: 'https://setu-ts.dev/errors/database-pool-saturated',
             title: 'Database Pool Saturated',

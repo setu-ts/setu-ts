@@ -164,23 +164,28 @@ MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapt
 the tenant column is then checked on the row that comes back.
 
 `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
-`deleteWhere`, which every built-in non-transactional data source offers. The write compares the
-stored tenant exactly, also on a column whose collation ignores case or trailing spaces, so `Acme`
-never changes a row of `acme`. On Prisma, D1 and a custom adapter, which cannot ask the database for
-an exact comparison, the store reads the row and compares the tenant first. Two limits follow there:
-a row that moves between two tenants the column calls equal, right after that read, can still be
-written; and a read replica that lags answers a new row as unknown.
+`deleteWhere`, which every built-in data source offers, inside a unit of work too. The write
+compares the stored tenant exactly, also on a column whose collation ignores case or trailing
+spaces, so `Acme` never changes a row of `acme`. On Prisma, D1 and a custom adapter, which cannot
+ask the database for an exact comparison, the store reads the row and compares the tenant first. Two
+limits follow there: a row that moves between two tenants the column calls equal, right after that
+read and before the write is checked, can still be written; and a read replica that lags answers a
+new row as unknown.
 
 Store tenant ids unchanged, and give the column a case-sensitive collation without padding where the
 database has one. A column encoder, an `ObjectId` mapping or a blind index's `normalize` that turns
 two ids into one stored value makes them one tenant.
 
-Without those two members the store reads the row's tenant and then writes by key alone. That covers
-a custom data source that lacks them, and D1 and the memory adapter inside a unit of work or for an
-entity with data-change listeners. If the row is deleted in between and another tenant's row takes
-its key, that row can be changed or deleted, and the call can still report success. Use keys that
-are never issued twice, such as UUIDs: SQLite and D1 reuse the key of a deleted last row unless the
-column is `AUTOINCREMENT`.
+Inside a unit of work on D1, the memory adapter, DynamoDB, Cosmos DB or Bigtable the write waits for
+the commit, which checks the tenant again. If the row is another tenant's by then, the commit throws
+`SerializationConflictError` (`409`) and nothing of the unit of work is saved. The same holds for a
+single write of an entity with data-change listeners.
+
+A custom data source without those two members is different: the store reads the row's tenant and
+then writes by key alone. If the row is deleted in between and another tenant's row takes its key,
+that row can be changed or deleted, and the call can still report success. Use keys that are never
+issued twice, such as UUIDs: SQLite and D1 reuse the key of a deleted last row unless the column is
+`AUTOINCREMENT`.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —

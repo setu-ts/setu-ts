@@ -2,6 +2,7 @@ import {
   InvalidFieldValueError,
   UnknownPayloadFieldError,
   EntityNotFoundError,
+  SerializationConflictError,
 } from '@setu-ts/common';
 /**
  * The two {@linkcode IDataSource} implementations over a D1 binding.
@@ -22,6 +23,7 @@ import type {
   IDataSource,
   NormalizedQuery,
   PageResult,
+  WritePrecondition,
 } from '@setu-ts/common';
 import {
   checkWritePrecondition,
@@ -39,10 +41,14 @@ import {
   buildDelete,
   buildDeleteWhere,
   buildInsert,
+  buildOwnWriteCheck,
   buildSelect,
   buildSelectById,
+  buildSelectWhere,
+  buildStoredRowCheck,
   buildUpdate,
   buildUpdateWhere,
+  D1_CHECK_PATH,
   D1_COUNT_ALIAS,
   D1_WRITE_REFUSED_DETAILS,
   d1CallerRefusal,
@@ -268,6 +274,26 @@ export function d1WriteRefusal(
   return write === undefined ? undefined : new InvalidFieldValueError(write.entity);
 }
 
+/**
+ * Map a failed `batch()` to the error the commit throws: a failed condition
+ * check is the 409 every adapter answers when a conditional write loses at the
+ * commit, and a refused payload is its named 400. Anything else is unchanged.
+ *
+ * @param error - The rejection D1 raised
+ * @param writes - The writes the batch carried
+ * @returns The error to throw
+ */
+export function d1CommitError(error: unknown, writes: readonly D1WriteContext[]): unknown {
+  if (error instanceof Error && error.message.includes(D1_CHECK_PATH)) {
+    return new SerializationConflictError(
+      'D1: a row changed after a conditional write of this transaction checked it; ' +
+        'nothing of the transaction was saved.',
+      { cause: error },
+    );
+  }
+  return d1WriteRefusal(error, writes) ?? error;
+}
+
 /** The refusal context of one write against `target`. */
 function writeContext(target: D1Target, data: Readonly<Record<string, unknown>>): D1WriteContext {
   return { entity: target.entity, table: target.table, keys: Object.keys(data) };
@@ -379,6 +405,7 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
  * @since 0.2.0
  */
 export class D1TransactionBuffer {
+  readonly #checks: D1Statement[] = [];
   readonly #statements: D1Statement[] = [];
   readonly #writes: D1WriteContext[] = [];
   #finalized = false;
@@ -394,6 +421,30 @@ export class D1TransactionBuffer {
     this.assertOpen();
     this.#statements.push(statement);
     if (write !== undefined) this.#writes.push(write);
+  }
+
+  /**
+   * Buffer one conditional write with its checks. `storedCheck` runs at the
+   * start of the batch, against the rows as they are stored then. `ownCheck`
+   * runs right before the write, and only when an earlier write of this
+   * transaction could have changed the row.
+   *
+   * @param write - The built write, carrying the condition itself
+   * @param storedCheck - Fails when the stored row no longer matches
+   * @param ownCheck - Fails when the row exists and no longer matches
+   * @param context - The payload it carries, for mapping a commit-time refusal
+   * @throws {Error} When the transaction has already been committed or rolled back
+   */
+  addConditional(
+    write: D1Statement,
+    storedCheck: D1Statement,
+    ownCheck: D1Statement,
+    context?: D1WriteContext,
+  ): void {
+    this.assertOpen();
+    this.#checks.push(storedCheck);
+    if (this.#statements.length > 0) this.#statements.push(ownCheck);
+    this.add(write, context);
   }
 
   /**
@@ -413,12 +464,13 @@ export class D1TransactionBuffer {
   }
 
   /**
-   * Hand over every buffered statement in insertion order.
+   * Hand over every buffered statement: the checks against the stored rows
+   * first, then the writes in insertion order.
    *
    * @returns The buffered statements
    */
   drain(): readonly D1Statement[] {
-    return [...this.#statements];
+    return [...this.#checks, ...this.#statements];
   }
 
   /**
@@ -432,6 +484,25 @@ export class D1TransactionBuffer {
 }
 
 /**
+ * The condition with each text value as the row stores it, so the check at the
+ * commit is exact even on a column whose collation ignores case. A value that
+ * is not text stays the caller's: D1 returns an integer above 2^53 rounded.
+ */
+function storedValues(
+  where: WritePrecondition,
+  row: Readonly<Record<string, unknown>>,
+): WritePrecondition {
+  // SQLite ignores ASCII case in a column name; the row carries the schema's.
+  const stored = new Map(Object.entries(row).map(([name, value]) => [name.toLowerCase(), value]));
+  return Object.fromEntries(
+    Object.entries(where).map(([field, value]) => {
+      const current = stored.get(field.toLowerCase());
+      return [field, typeof current === 'string' ? current : value];
+    }),
+  );
+}
+
+/**
  * Build a data source whose reads run immediately but whose writes are
  * buffered into `buffer` for the transaction's single `batch()`.
  *
@@ -440,6 +511,11 @@ export class D1TransactionBuffer {
  * their committed return contracts (`update` throws when the row is missing;
  * `delete` reports whether anything matched) — the value they report reflects
  * committed state at call time, consistent with every other read here.
+ *
+ * `updateWhere` and `deleteWhere` check their condition against the committed
+ * row at the call, where a miss buffers nothing, and again at the commit: a row
+ * that changed in between fails the whole `batch()` with
+ * `SerializationConflictError`.
  *
  * @param db - The D1 binding
  * @param target - The table and primary key this source addresses
@@ -523,6 +599,38 @@ export function createD1TransactionDataSource(
       const current = await committed.findById(id);
       if (current === null) return false;
       buffer.add(buildDelete(target, id));
+      return true;
+    },
+
+    async updateWhere(id, where, data) {
+      const checked = checkWritePrecondition(where, data);
+      if (!checked.ok) throw new CloudflareUnsupportedError(checked.problem);
+      const { where: condition, data: patch } = checked;
+      assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, patch);
+      buffer.assertOpen();
+      const current = await prepareStatement(db, buildSelectWhere(target, id, condition)).first();
+      if (current === null) return null;
+      buffer.addConditional(
+        buildUpdateWhere(target, id, condition, patch),
+        buildStoredRowCheck(target, id, storedValues(condition, current)),
+        buildOwnWriteCheck(target, id, condition),
+        writeContext(target, patch),
+      );
+      return { ...current, ...patch };
+    },
+
+    async deleteWhere(id, where) {
+      const checked = checkWritePrecondition(where);
+      if (!checked.ok) throw new CloudflareUnsupportedError(checked.problem);
+      const condition = checked.where;
+      buffer.assertOpen();
+      const current = await prepareStatement(db, buildSelectWhere(target, id, condition)).first();
+      if (current === null) return false;
+      buffer.addConditional(
+        buildDeleteWhere(target, id, condition),
+        buildStoredRowCheck(target, id, storedValues(condition, current)),
+        buildOwnWriteCheck(target, id, condition),
+      );
       return true;
     },
 

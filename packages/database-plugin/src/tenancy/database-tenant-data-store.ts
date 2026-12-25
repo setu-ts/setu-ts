@@ -49,12 +49,14 @@
  * case: Drizzle and MongoDB get an extra comparison in the same statement, and
  * the memory, DynamoDB, Cosmos DB and Bigtable sources compare exactly already.
  * For any other source the store first reads the row and compares its tenant;
- * a row that changes owner after that read, to an id the column calls equal,
- * can still be written.
+ * a row that changes owner after that read and before the write is checked, to
+ * an id the column calls equal, can still be written.
  *
- * Every built-in non-transactional data source supports them. A source lacking
- * the members, as the transactions of D1 and the memory adapter do, keeps the
- * ownership-read then key-write fallback: a delete-and-recreate under the same
+ * Every built-in data source supports them. Where a transaction defers its
+ * writes, the commit checks the tenant again and throws
+ * `SerializationConflictError` when the row is another tenant's by then. A
+ * custom source lacking the members keeps the ownership-read then key-write
+ * fallback: a delete-and-recreate under the same
  * key can then retarget the write to another tenant. Only a key that is never
  * issued twice avoids that: SQLite and D1 reuse a deleted last row's key
  * without `AUTOINCREMENT`. Both update paths check the returned tenant column

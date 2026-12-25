@@ -446,10 +446,13 @@ export function buildDelete(target: D1Target, id: EntityKey): D1Statement {
   return { sql, params };
 }
 
-/** Conjoins a validated predicate without replacing any key condition. */
-function withPrecondition(statement: D1Statement, where: WritePrecondition): D1Statement {
-  const params = [...statement.params];
-  const predicate = Object.entries(where)
+/** One equality per precondition field, appending each bound value to `params`. */
+function preconditionPredicate(
+  where: WritePrecondition,
+  params: unknown[],
+  collation: '' | ' COLLATE BINARY' = '',
+): string {
+  return Object.entries(where)
     .map(([field, value]) => {
       // Checked before quoting so the refusal names no caller-supplied field.
       if (!IDENTIFIER.test(field)) {
@@ -458,9 +461,15 @@ function withPrecondition(statement: D1Statement, where: WritePrecondition): D1S
         );
       }
       params.push(value);
-      return `${quoteIdentifier(field, 'write precondition column')} = ?${params.length}`;
+      return `${quoteIdentifier(field, 'write precondition column')} = ?${params.length}${collation}`;
     })
     .join(' AND ');
+}
+
+/** Conjoins a validated predicate without replacing any key condition. */
+function withPrecondition(statement: D1Statement, where: WritePrecondition): D1Statement {
+  const params = [...statement.params];
+  const predicate = preconditionPredicate(where, params);
   assertParamBudget(params, 'conditional write', true);
   return { sql: statement.sql.replace(' RETURNING ', ` AND ${predicate} RETURNING `), params };
 }
@@ -490,6 +499,100 @@ export function buildDeleteWhere(
   where: WritePrecondition,
 ): D1Statement {
   return withPrecondition(buildDelete(target, id), where);
+}
+
+/**
+ * Builds the SELECT of the row that carries the key AND every precondition
+ * value, compared by the database as the conditional write compares them.
+ * @internal
+ * @since 0.15.0
+ */
+export function buildSelectWhere(
+  target: D1Target,
+  id: EntityKey,
+  where: WritePrecondition,
+): D1Statement {
+  const params: unknown[] = [];
+  const key = buildCompositeKeyPredicate(target, id, params);
+  const predicate = preconditionPredicate(where, params);
+  assertParamBudget(params, 'conditional write', true);
+  return {
+    sql: `SELECT * FROM ${quoteIdentifier(target.table, 'table name')}${key} AND ${predicate} LIMIT 1`,
+    params,
+  };
+}
+
+/**
+ * The JSON path a failed condition check uses. A JSON path starts with `$`, so
+ * SQLite always refuses this one and quotes it in the error. That text is how
+ * a commit tells a failed check from an application's own SQL error: D1 errors
+ * carry no code.
+ * @internal
+ * @since 0.15.0
+ */
+export const D1_CHECK_PATH = 'setu:write-condition';
+
+/** The expression that fails the statement, and with it the whole `batch()`. */
+const FAIL = `json_extract('{}', '${D1_CHECK_PATH}')`;
+
+/**
+ * Builds the check that opens a transaction's `batch()`: it fails unless a
+ * stored row carries the key AND exactly the values in `stored`. A write that
+ * matches no row is not an error to SQLite, so the write alone cannot roll the
+ * batch back.
+ *
+ * @param target - The table the conditional write addresses
+ * @param id - The primary-key value
+ * @param stored - The condition's columns, with the values the call read
+ * @returns The statement and its parameters
+ * @internal
+ * @since 0.15.0
+ */
+export function buildStoredRowCheck(
+  target: D1Target,
+  id: EntityKey,
+  stored: WritePrecondition,
+): D1Statement {
+  const params: unknown[] = [];
+  const key = buildCompositeKeyPredicate(target, id, params);
+  const predicate = preconditionPredicate(stored, params, ' COLLATE BINARY');
+  assertParamBudget(params, 'conditional write', true);
+  return {
+    sql:
+      `SELECT CASE WHEN EXISTS (SELECT 1 FROM ${quoteIdentifier(target.table, 'table name')}` +
+      `${key} AND ${predicate}) THEN 1 ELSE ${FAIL} END`,
+    params,
+  };
+}
+
+/**
+ * Builds the check that goes right before a conditional write when the same
+ * batch holds an earlier write: it fails when the row exists and no longer
+ * matches, because that earlier write or a trigger changed it. A row that is
+ * gone passes, as after a foreign key's `ON DELETE CASCADE`.
+ *
+ * @param target - The table the conditional write addresses
+ * @param id - The primary-key value
+ * @param where - The write's own precondition
+ * @returns The statement and its parameters
+ * @internal
+ * @since 0.15.0
+ */
+export function buildOwnWriteCheck(
+  target: D1Target,
+  id: EntityKey,
+  where: WritePrecondition,
+): D1Statement {
+  const params: unknown[] = [];
+  const key = buildCompositeKeyPredicate(target, id, params);
+  const predicate = preconditionPredicate(where, params);
+  assertParamBudget(params, 'conditional write', true);
+  return {
+    sql:
+      `SELECT CASE WHEN EXISTS (SELECT 1 FROM ${quoteIdentifier(target.table, 'table name')}` +
+      `${key} AND (${predicate}) IS NOT TRUE) THEN ${FAIL} ELSE 1 END`,
+    params,
+  };
 }
 
 /** The column alias the count query projects into. */

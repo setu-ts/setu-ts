@@ -16,7 +16,7 @@ export const errorProblems = [
     'Conflict',
     'write-conflict',
     'Write Conflict',
-    'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
+    'The write conflicted with a concurrent transaction.',
   ],
   [
     new SerializationConflictError('private', { reason: 'lock-timeout' }),
@@ -24,7 +24,7 @@ export const errorProblems = [
     'Conflict',
     'lock-timeout',
     'Lock Timeout',
-    'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
+    'The write conflicted with a concurrent transaction.',
   ],
   [
     new VersionConflictError('private'),
@@ -72,7 +72,7 @@ export const errorProblems = [
     'Service Unavailable',
     'database-unavailable',
     'Database Unavailable',
-    'The database is temporarily unavailable. The request was not applied.',
+    'The database is temporarily unavailable.',
   ],
   [
     new DatabaseUnavailableError('private', { reason: 'pool-saturated' }),
@@ -80,7 +80,7 @@ export const errorProblems = [
     'Service Unavailable',
     'database-pool-saturated',
     'Database Pool Saturated',
-    'The database connection pool is busy. The request was not applied.',
+    'The database connection pool is busy.',
   ],
   [
     new DatabaseTimeoutError('private'),

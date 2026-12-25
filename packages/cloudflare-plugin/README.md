@@ -378,8 +378,8 @@ DatabasePlugin({
 
 **D1 has no interactive transaction.** It rejects `BEGIN TRANSACTION`, and `batch()` is its only
 unit of atomicity. `db.transaction(...)` therefore buffers every write and flushes it as one
-`batch()` at commit — atomic, and rolled back whole if any statement fails. Two consequences to plan
-around:
+`batch()` at commit — atomic, and rolled back whole if any statement fails. Three consequences to
+plan around:
 
 - **Reads inside a transaction do not see that transaction's own writes.** They run immediately
   against committed state. Read what you need first, then write.
@@ -387,6 +387,11 @@ around:
   a generated key back to a caller awaiting `create()` before the flush, so it throws rather than
   returning a row with a missing id. Outside a transaction `create()` uses `RETURNING *` and gives
   you the real persisted row, generated columns included.
+- **A conditional write is checked twice.** `updateWhere`, `deleteWhere`, the versioned writes and
+  the tenant store's writes check the committed row at the call, and the stored row again at the
+  commit. A row that changed in between fails the whole commit with `SerializationConflictError`
+  (`409`) from `@setu-ts/common`: run the transaction again. Make one versioned write per row and
+  transaction, because the second would be checked against the version before the first.
 
 Values are always bound; table and column names are validated and quoted, and any statement that
 would exceed D1's 100-bound-parameter limit is refused with an error naming the count rather than

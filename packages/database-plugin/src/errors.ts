@@ -696,67 +696,10 @@ const CONFLICT = { status: 409, title: 'Conflict' } as const;
 const UNAVAILABLE = { status: 503, title: 'Service Unavailable' } as const;
 
 /**
- * Thrown when the database rejected a write because a concurrent transaction
- * changed the same data (X38-1, M90f). The operation did **not** happen and
- * **may be retried**.
- *
- * The condition reaches the client as `409 Conflict` — the canonical
- * retryable-signal status — instead of the masked `500` that told a
- * well-behaved client to give up, silently dropping the write and making
- * optimistic concurrency unusable. The original driver error is preserved as
- * `cause`, so the operator's diagnostic still reaches the SQLSTATE (M90j
- * keeps that reachable), while the served `detail` is the fixed sentence
- * here — never the driver message, which on a pg error quotes the failing
- * statement (X12-3 stays closed).
- *
- * The `detail` is also the answer to "what would a caller have been relying
- * on before": a masked `500` carrying `Internal Server Error` and nothing
- * else, which is not a behaviour any caller can depend on.
- *
- * @example
- * ```typescript
- * import { SerializationConflictError } from '@setu-ts/database-plugin';
- * try {
- *   await db.transaction(async (uow) => {
- *     const row = await uow.getRepository('Account').findById(id);
- *     await uow.getRepository('Account').update(id, { balance: row.balance - 10 });
- *   });
- * } catch (err) {
- *   if (err instanceof SerializationConflictError) {
- *     // Retry: the transaction rolled back without applying.
- *   }
- * }
- * ```
- * @since 0.5.0
+ * The write-conflict refusal, shared with the D1 adapter of
+ * `@setu-ts/cloudflare-plugin`. @since 0.5.0
  */
-export class SerializationConflictError extends Error {
-  /** Discriminant for consumers that cannot use `instanceof` across realms. */
-  override readonly name = 'SerializationConflictError';
-
-  /** The server's refusal condition. See docs/problem-types.md. @since 0.14.0 */
-  readonly reason: 'write-conflict' | 'lock-timeout';
-
-  /**
-   * Creates the error. The `message` is the full diagnostic — safe to log,
-   * never to serve.
-   *
-   * @param message - The full diagnostic, safe to log
-   * @param options - The original driver error, preserved as `cause`
-   */
-  constructor(
-    message: string,
-    options?: { cause?: unknown; reason?: 'write-conflict' | 'lock-timeout' },
-  ) {
-    super(message, options);
-    this.reason = options?.reason ?? 'write-conflict';
-    withHttpStatusHint(this, {
-      ...CONFLICT,
-      problem: DATABASE_PROBLEM_TYPES[this.reason],
-      detail:
-        'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
-    });
-  }
-}
+export { SerializationConflictError } from '@setu-ts/common';
 
 /**
  * Thrown when the database, its connection pool, or its network is
@@ -815,8 +758,8 @@ export class DatabaseUnavailableError extends Error {
         ],
       detail:
         this.reason === 'pool-saturated'
-          ? 'The database connection pool is busy. The request was not applied.'
-          : 'The database is temporarily unavailable. The request was not applied.',
+          ? 'The database connection pool is busy.'
+          : 'The database is temporarily unavailable.',
     });
   }
 }

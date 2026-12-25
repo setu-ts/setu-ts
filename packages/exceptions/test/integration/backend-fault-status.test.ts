@@ -40,7 +40,7 @@ const TABLE: ReadonlyArray<{
     thrown: () => driverError('connect ECONNREFUSED 127.0.0.1:6379', 'ECONNREFUSED'),
     status: 503,
     title: 'Service Unavailable',
-    detail: 'The request was not applied.',
+    detail: 'The backend is unavailable.',
   },
   {
     label: 'a command with no answer',

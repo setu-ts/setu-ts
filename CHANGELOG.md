@@ -36,6 +36,9 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
   `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now exported
   by `@setu-ts/common`, not `@setu-ts/database-plugin`.
+- **common, database-plugin** (M152a) — The `detail` of `SerializationConflictError`,
+  `DatabaseUnavailableError` and `BackendUnavailableError` says only what failed, no longer that the
+  request was not applied or is safe to retry; status and problem type stay.
 - **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and a
   value that is empty or under one second throws; without it, access tokens never expired.
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
@@ -51,6 +54,11 @@ All notable changes to this project are documented here. The format follows
   pool was full or the database could not be reached; both read alike before.
 - **database-plugin** (M152a) — Under column isolation a write compares the tenant exactly, so
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
+- **cloudflare-plugin, database-plugin, common** (M152a) — `updateWhere` and `deleteWhere` work in
+  D1 and memory-adapter transactions. A row that is another tenant's by the commit is no longer
+  written: the commit throws `SerializationConflictError` (409) and saves nothing.
+- **database-plugin** (M152a) — A memory-adapter transaction writes only the columns it changed, so
+  it no longer undoes another request's change to the same row.
 - **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
   `null`, as column isolation does, instead of throwing.
 - **database-plugin** (M152a) — A Cosmos DB 404 with a non-zero substatus, such as a missing

@@ -15,6 +15,7 @@ import { BaseRepository } from '../../src/repositories/base-repository.ts';
 import {
   BigtableTransactionScopeError,
   CosmosTransactionScopeError,
+  SerializationConflictError,
   UnsupportedQueryFeatureError,
   VersionConflictError,
 } from '../../src/errors.ts';
@@ -30,10 +31,7 @@ import {
 } from '../fixtures/fake-drizzle-instance.ts';
 import { FakeMongoClient } from '../fixtures/fake-mongo-client.ts';
 import { DatabaseService } from '../../src/services/database-service.ts';
-import {
-  createD1TransactionDataSource,
-  D1TransactionBuffer,
-} from '../../../cloudflare-plugin/src/database/d1-data-source.ts';
+import { D1Adapter } from '../../../cloudflare-plugin/src/database/d1-adapter.ts';
 import { SqliteD1 } from '../../../cloudflare-plugin/test/d1-fakes.ts';
 
 class Repo extends BaseRepository<Record<string, unknown>> {
@@ -82,45 +80,6 @@ describe('conditional adapter native error paths', () => {
     expect(await source.findById('b')).toBeNull();
   });
 });
-// DynamoDB, Cosmos and Bigtable accept them: nosql-transactional-conditional.test.ts.
-describe('deferred transaction refuses conditional writes', () => {
-  const adapters = [{ name: 'memory', make: () => new MemoryAdapter() }];
-  for (const { name, make } of adapters) {
-    it(name, async () => {
-      const adapter = make();
-      await adapter.connect();
-      const tx = await adapter.beginTransaction();
-      try {
-        const source = tx.createDataSource('User');
-        expect(source.updateWhere).toBeUndefined();
-        expect(source.deleteWhere).toBeUndefined();
-        const repo = new Repo(source);
-        await expect(repo.updateWhere('a', { n: 1 }, { n: 2 })).rejects.toBeInstanceOf(
-          UnsupportedQueryFeatureError,
-        );
-        await expect(repo.deleteWhere('a', { n: 1 })).rejects.toMatchObject({
-          feature: 'conditional-write',
-        });
-      } finally {
-        await tx.rollback();
-        await adapter.disconnect();
-      }
-    });
-  }
-  it('d1', async () => {
-    const source = createD1TransactionDataSource(
-      new SqliteD1('CREATE TABLE users(id TEXT PRIMARY KEY)'),
-      { entity: 'users', table: 'users', primaryKey: ['id'] },
-      new D1TransactionBuffer(),
-    );
-    expect(source.updateWhere).toBeUndefined();
-    expect(source.deleteWhere).toBeUndefined();
-    await expect(new Repo(source).deleteWhere('a', { n: 1 })).rejects.toMatchObject({
-      feature: 'conditional-write',
-    });
-  });
-});
-
 describe('conditional writes conjoin key and predicate at every public data source', () => {
   for (const { name, make, unknown } of sources) {
     it(`${name}: matched, mismatched, missing and key-override rows`, async () => {
@@ -279,32 +238,16 @@ describe('updateVersioned / deleteVersioned at every public data source (M128)',
 });
 
 /**
- * Inside a transaction, the versioned write applies exactly where the
- * transaction-scoped source has conditional writes. The two sets are written
- * out, not derived from `sources`: a source moving between them, or a source
- * added to `sources` and to neither set, fails here, not in prose.
+ * What a second stale-version write to the same row in the same transaction gives. The SQL,
+ * MongoDB and memory sources read their own write and report the stale version; DynamoDB, Cosmos
+ * and Bigtable refuse a second conditional write to a row they already write in the unit of work.
+ * A D1 transaction reads committed rows, so there the call answers and the commit refuses.
  */
-const TRANSACTION_OUTCOMES: Readonly<Record<'applies' | 'refuses', readonly string[]>> = {
-  applies: [
-    'drizzle',
-    'drizzle-mysql',
-    'prisma',
-    'prisma-mysql',
-    'prisma-undetermined',
-    'mongodb',
-    'dynamodb',
-    'cosmos',
-    'bigtable',
-  ],
-  refuses: ['memory', 'd1'],
-};
-
-/**
- * What a second stale-version write to the same row in the same transaction gives. The SQL and
- * MongoDB sources read their own write and report the stale version; DynamoDB, Cosmos and
- * Bigtable refuse a second conditional write to a row they already write in the unit of work.
- */
-const STALE_IN_TRANSACTION: Readonly<Record<string, abstract new (...args: never[]) => Error>> = {
+const STALE_IN_TRANSACTION: Readonly<
+  Record<string, (abstract new (...args: never[]) => Error) | 'refused at commit'>
+> = {
+  memory: VersionConflictError,
+  d1: 'refused at commit',
   drizzle: VersionConflictError,
   'drizzle-mysql': VersionConflictError,
   prisma: VersionConflictError,
@@ -325,7 +268,7 @@ const EXCLUSIVE_CONDITIONAL_IN_TRANSACTION: readonly string[] = ['cosmos', 'bigt
 
 describe('exclusive conditional writes inside a transaction', () => {
   it("are reported exactly by the sources where a conditional write must be the row's only write", async () => {
-    const transactionSources = await applyingTransactionSources();
+    const transactionSources = await openTransactionSources();
     try {
       for (const [name, { source }] of Object.entries(transactionSources)) {
         expect(conditionalWritesExclusive(source), name).toBe(
@@ -339,32 +282,31 @@ describe('exclusive conditional writes inside a transaction', () => {
 });
 
 describe('updateVersioned inside a transaction (M128)', () => {
-  it('the two sets cover every adapter exactly once', () => {
-    const listed = [...TRANSACTION_OUTCOMES.applies, ...TRANSACTION_OUTCOMES.refuses];
-    expect(new Set(listed).size).toBe(listed.length);
-    expect([...listed].sort()).toEqual(sources.map((source) => source.name).sort());
-    for (const source of sources)
-      expect(source.transactionalConditional, source.name).toBe(
-        TRANSACTION_OUTCOMES.applies.includes(source.name) ? true : 'refused',
-      );
+  it('covers every adapter exactly once', () => {
     expect(Object.keys(STALE_IN_TRANSACTION).sort()).toEqual(
-      [...TRANSACTION_OUTCOMES.applies].sort(),
+      sources.map((source) => source.name).sort(),
     );
   });
 
-  it('applies on the transaction sources with conditional writes', async () => {
-    const transactionSources = await applyingTransactionSources();
+  it('applies on every transaction source', async () => {
+    const transactionSources = await openTransactionSources();
     expect(Object.keys(transactionSources).sort()).toEqual(
-      [...TRANSACTION_OUTCOMES.applies].sort(),
+      sources.map((source) => source.name).sort(),
     );
-    for (const [name, { source, done }] of Object.entries(transactionSources)) {
+    for (const [name, { source, commit, done }] of Object.entries(transactionSources)) {
       try {
         const repo = new Repo(source);
         await expect(updateVersioned(repo, 'a', 1, { name: 'new' }), name).resolves.toMatchObject({
           version: 2,
         });
+        const stale = STALE_IN_TRANSACTION[name]!;
+        if (stale === 'refused at commit') {
+          await updateVersioned(repo, 'a', 1, { name: 'x' });
+          await expect(commit(), name).rejects.toBeInstanceOf(SerializationConflictError);
+          continue;
+        }
         await expect(updateVersioned(repo, 'a', 1, { name: 'x' }), name).rejects.toBeInstanceOf(
-          STALE_IN_TRANSACTION[name]!,
+          stale,
         );
         if (name === 'dynamodb')
           await expect(updateVersioned(repo, 'a', 1, { name: 'x' }), name).rejects.toMatchObject({
@@ -375,35 +317,23 @@ describe('updateVersioned inside a transaction (M128)', () => {
       }
     }
   });
-
-  it('refuses on the buffered and deferred transaction sources with conditional-write', async () => {
-    const transactionSources = await refusingTransactionSources();
-    expect(Object.keys(transactionSources).sort()).toEqual(
-      [...TRANSACTION_OUTCOMES.refuses].sort(),
-    );
-    for (const [name, { source, done }] of Object.entries(transactionSources)) {
-      try {
-        const repo = new Repo(source);
-        await expect(updateVersioned(repo, 'a', 1, { name: 'x' }), name).rejects.toMatchObject({
-          feature: 'conditional-write',
-        });
-        await expect(deleteVersioned(repo, 'a', 1), name).rejects.toMatchObject({
-          feature: 'conditional-write',
-        });
-      } finally {
-        await done();
-      }
-    }
-  });
 });
 
-/** One transaction-scoped source per applying adapter, opened through the adapter itself. */
-async function applyingTransactionSources(): Promise<
-  Record<string, { source: import('@setu-ts/common').IDataSource; done: () => Promise<void> }>
-> {
+interface OpenTransaction {
+  readonly source: import('@setu-ts/common').IDataSource;
+  readonly commit: () => Promise<void>;
+  readonly done: () => Promise<void>;
+}
+
+/** One transaction-scoped source per adapter, opened through the adapter itself. */
+async function openTransactionSources(): Promise<Record<string, OpenTransaction>> {
   const prismaClient = createFakePrismaClient();
   const mysql = mysqlDrizzle();
   const adapters = {
+    memory: new MemoryAdapter(),
+    d1: new D1Adapter(
+      new SqliteD1('CREATE TABLE User(id TEXT PRIMARY KEY, name TEXT, version INTEGER)'),
+    ),
     'drizzle-mysql': new DrizzleAdapter({
       drizzleInstance: createDrizzleDatabase(mysql.db, (db, work) => db.transaction(work)),
       drizzleTables: { User: mysql.table },
@@ -439,54 +369,19 @@ async function applyingTransactionSources(): Promise<
       client: new FakeMongoClient(),
     }),
   };
-  const result: Record<
-    string,
-    { source: import('@setu-ts/common').IDataSource; done: () => Promise<void> }
-  > = {};
+  const result: Record<string, OpenTransaction> = {};
   for (const [name, adapter] of Object.entries(adapters)) {
     await adapter.connect();
     await adapter.createDataSource('User').create({ id: 'a', name: 'old', version: 1 });
     const tx = await adapter.beginTransaction();
     result[name] = {
       source: tx.createDataSource('User'),
+      commit: () => tx.commit(),
       done: async () => {
         await tx.rollback();
         await adapter.disconnect();
       },
     };
   }
-  return result;
-}
-
-/** One transaction-scoped source per refusing adapter, each with its teardown. */
-async function refusingTransactionSources(): Promise<
-  Record<string, { source: import('@setu-ts/common').IDataSource; done: () => Promise<void> }>
-> {
-  const result: Record<
-    string,
-    { source: import('@setu-ts/common').IDataSource; done: () => Promise<void> }
-  > = {};
-  const adapters = {
-    memory: new MemoryAdapter(),
-  };
-  for (const [name, adapter] of Object.entries(adapters)) {
-    await adapter.connect();
-    const tx = await adapter.beginTransaction();
-    result[name] = {
-      source: tx.createDataSource('User'),
-      done: async () => {
-        await tx.rollback();
-        await adapter.disconnect();
-      },
-    };
-  }
-  result['d1'] = {
-    source: createD1TransactionDataSource(
-      new SqliteD1('CREATE TABLE users(id TEXT PRIMARY KEY)'),
-      { entity: 'users', table: 'users', primaryKey: ['id'] },
-      new D1TransactionBuffer(),
-    ),
-    done: () => Promise.resolve(),
-  };
   return result;
 }

@@ -52,9 +52,9 @@ published transient, so a RabbitMQ restart emptied every group queue of the mess
 Publishes also go through a **confirm channel**: `publish()` resolves only once RabbitMQ has
 accepted the message, and rejects when it refuses it (or the channel closes first). A publish on a
 stopped broker is not a masked `500`: when nothing was sent, because the channel or the connection
-was gone, it rejects with `BackendUnavailableError` (`503`, "The request was not applied."). When
-the message was written but not confirmed, it rejects with `BackendOutcomeUnknownError` (`504`, it
-may be stored). A server that closes the channel for a protocol reason (`PRECONDITION_FAILED`,
+was gone, it rejects with `BackendUnavailableError` (`503`): the message was not sent. When the
+message was written but not confirmed, it rejects with `BackendOutcomeUnknownError` (`504`, it may
+be stored). A server that closes the channel for a protocol reason (`PRECONDITION_FAILED`,
 `ACCESS_REFUSED`, `NOT_FOUND`) in answer to the exchange declaration rejects the publish with that
 error unchanged. A close that answers a message is a `504` for every message waiting on its confirm,
 because RabbitMQ does not say which one it refused, and a `503` for one not sent yet. See
@@ -504,8 +504,8 @@ For a longer or unbounded wait on node-redis, raise that bound too:
 detail "The backend did not answer; the request may have been applied." On Redis Streams a driver
 failure is classified the same way. A refusal before any send — a refused or unresolvable
 connection, a closed or offline client, ioredis with its offline queue switched off — means the
-message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The request was
-not applied.".
+message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The backend is
+unavailable.".
 
 RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
 gone — the exchange declaration or the publish itself refused because the channel had closed — sent

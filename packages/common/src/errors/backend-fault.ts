@@ -60,8 +60,9 @@ export type BackendFault = BackendUnavailableError | BackendOutcomeUnknownError;
 /**
  * Thrown when a backend call was refused before it could be applied: the
  * connection was never established, the offline queue rejected the command, or
- * the client is closed. The request did **not** happen, so repeating it
- * unchanged is safe.
+ * the client is closed. This call did **not** happen, so repeating the call is
+ * safe. Work the same HTTP request did before it may have been saved, which is
+ * why the served `detail` promises nothing about the request.
  *
  * The response is `503 Service Unavailable` with a fixed `detail`; the driver
  * error is kept as `cause` for the log and never served.
@@ -104,7 +105,7 @@ export class BackendUnavailableError extends Error {
     withHttpStatusHint(this, {
       status: 503,
       title: 'Service Unavailable',
-      detail: 'The request was not applied.',
+      detail: 'The backend is unavailable.',
     });
   }
 }

@@ -600,6 +600,7 @@ allowlist for baggage before forwarding it.
 | `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
 | `ScheduledDeliveryUnsupportedError`   | class     |
+| `SerializationConflictError`          | class     |
 | `StorageObjectNotFoundError`          | class     |
 | `StorageOperationUnsupportedError`    | class     |
 | `UnknownPayloadFieldError`            | class     |

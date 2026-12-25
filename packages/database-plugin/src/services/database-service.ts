@@ -1439,10 +1439,9 @@ export class DatabaseService implements IDatabaseService {
               // An outer write on a watched entity runs through its own
               // transaction — or is refused with `OuterWriteInTransactionError`
               // inside an open transaction — so the write and its
-              // listeners are atomic. The transaction-scoped source may not
-              // support conditional writes (memory and D1 defer them); one
-              // that cannot gets the same named refusal the repository gives,
-              // never a raw TypeError.
+              // listeners are atomic. A custom adapter's transaction source may
+              // lack conditional writes; it gets the same named refusal the
+              // repository gives, never a raw TypeError.
               if (
                 hooks !== undefined &&
                 emit.kind === 'outer' &&

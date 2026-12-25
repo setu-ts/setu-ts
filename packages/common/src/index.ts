@@ -54,6 +54,7 @@ export { MalformedRequestBodyError } from './errors/malformed-body.ts';
 // Duplicate key — the 409 every database backend's unique-violation maps onto
 export { DuplicateKeyError } from './errors/duplicate-key.ts';
 export { EntityNotFoundError } from './errors/entity-not-found.ts';
+export { SerializationConflictError } from './errors/serialization-conflict.ts';
 export { PrimaryKeyChangeError, assertPrimaryKeyUnchanged } from './errors/primary-key-change.ts';
 export { UnknownPayloadFieldError } from './errors/unknown-payload-field.ts';
 export { InvalidFieldValueError } from './errors/invalid-field-value.ts';
@@ -992,7 +993,7 @@ export { checkWritePrecondition } from './services/write-precondition.ts';
 export { isConnectionFault, isConnectionFaultCode } from './errors/connection-fault.ts';
 
 /**
- * Backend-fault classification: whether a thrown driver error means the request
+ * Backend-fault classification: whether a thrown driver error means the call
  * was not applied (503) or may have been applied (504).
  */
 export {
