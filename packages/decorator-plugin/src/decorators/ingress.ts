@@ -326,7 +326,8 @@ export function SubscribeBatch(
  * the class, the method and the key, and `fanOut` together with `queue`
  * refuses with the `RangeError` `@Subscribe` throws for the same conflict. The
  * shape is declared in this package; it imports nothing from the messaging
- * plugin.
+ * plugin. The handler is called on the definition, so an instance of a class
+ * can be the definition.
  *
  * The method takes no arguments. One primary ingress per method, and no
  * ingress behaviours of its own: the broker's plugin-level pipeline already

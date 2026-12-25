@@ -56,7 +56,7 @@ class UnscopedAccountError extends AccountFlowConfigurationError {
   }
 }
 
-/** How long `stop` waits for detached deliveries. */
+/** How long each of the two waits of `stop` for detached deliveries may last. */
 export const DELIVERY_DRAIN_MS = 5000;
 
 /** What the service needs. */

@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { StaticPlugin } from '../../src/index.ts';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, ERROR_RESPONDER_STATE_KEY } from '@setu-ts/common';
+import type { ErrorResponderTarget, ErrorResponseInit } from '@setu-ts/common';
+import type { IStaticFiles } from '../../src/index.ts';
 import { StaticFilesService } from '../../src/services/static-files-service.ts';
 import { rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
@@ -36,6 +38,52 @@ describe('StaticPlugin integration', () => {
     expect(response.status).toBe(404);
 
     await app.stop();
+  });
+
+  it('refuses a missing file with the configured error body', async () => {
+    const problems = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        // Stands in for the exceptions package's error handler.
+        {
+          name: 'problem-details',
+          version: '1.0.0',
+          register(ctx) {
+            ctx.middleware.add(
+              async (request, next) => {
+                request.state.set(ERROR_RESPONDER_STATE_KEY, {
+                  respond: (target: ErrorResponderTarget, init: ErrorResponseInit) => {
+                    target.response
+                      .status(init.status)
+                      .header('content-type', 'application/problem+json')
+                      .send(new TextEncoder().encode(JSON.stringify({ title: init.title })));
+                  },
+                });
+                await next();
+              },
+              { priority: 1 },
+            );
+          },
+        },
+        StaticPlugin({ root: new URL('../../test/fixtures', import.meta.url).pathname }),
+      ],
+    });
+    problems.router.get('/by-hand/*', (ctx) =>
+      ctx.services.get<IStaticFiles>(CAPABILITIES.STATIC_FILES).serve(ctx),
+    );
+    await problems.start({ port: 0 });
+    try {
+      for (const prefix of ['', '/by-hand']) {
+        const response = await problems.fetch(new Request(`http://localhost${prefix}/missing.txt`));
+        expect([response.status, response.headers.get('content-type')]).toEqual([
+          404,
+          'application/problem+json',
+        ]);
+        expect(await response.json()).toEqual({ title: 'Not Found' });
+      }
+    } finally {
+      await problems.stop();
+    }
   });
 
   it('should serve HEAD with empty body', async () => {

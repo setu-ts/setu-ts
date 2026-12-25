@@ -3,7 +3,9 @@
 Each adapter supplies `IRuntimeServices.reportError`: one JSON line to stderr on Node, Bun and Deno,
 or the platform log channel on Workers. Serialization and write failures never escape. The kernel
 and `errorHandler` use it only without a registered logger, for unhandled errors and handled 5xx
-respectively; handled 4xx stays silent without a logger.
+respectively, and so do the HTTP adapters, for example for a
+[request refused before routing](#requests-refused-before-routing); handled 4xx stays silent without
+a logger.
 
 RuntimePlugin and runtime adapters providing `IRuntimeServices` for Node.js, Deno, Bun, and
 Cloudflare Workers.
@@ -82,15 +84,15 @@ RuntimePlugin({ platform: 'node' });
 
 <!-- version:history -->
 
-| Option         | Type                      | Default           | Description                                                                                                                                                                                                                                                                                                                                                         |
-| -------------- | ------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`     | `RuntimePlatform`         | `detectRuntime()` | Force a platform instead of auto-detecting.                                                                                                                                                                                                                                                                                                                         |
-| `env`          | `Record<string, unknown>` | —                 | Cloudflare Workers `env`. Only its **string** entries populate `runtime.env`.                                                                                                                                                                                                                                                                                       |
-| `waitUntil`    | `(promise) => void`       | —                 | Cloudflare Workers: `waitUntil` from `cloudflare:workers` (the module import, never one request's `ctx.waitUntil`). Becomes `runtime.waitUntil`, which keeps the kernel's `ctx.defer` cleanups alive after a client leaves, up to the platform's 30 s; `CloudflarePlugin` uses it when its own `waitUntil` is omitted. Ignored on Deno, Node and Bun. Since 0.14.0. |
-| `adapters`     | `RuntimeAdapterFactories` | —                 | Internal: override runtime adapter factories.                                                                                                                                                                                                                                                                                                                       |
-| `httpAdapters` | `HttpAdapterFactories`    | built-in four     | Internal: override HTTP adapter factories.                                                                                                                                                                                                                                                                                                                          |
-| `maxBodyBytes` | `number`                  | — (unbounded)     | Cap on the request-body read, enforced where the body is consumed. Does not bound `ctx.request.raw.body`.                                                                                                                                                                                                                                                           |
-| `http2`        | `true \| Http2TlsOptions` | — (HTTP/1.1)      | Serve HTTP/2 beside HTTP/1.1 on one port; see [HTTP/2](#http2).                                                                                                                                                                                                                                                                                                     |
+| Option         | Type                      | Default           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------- | ------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`     | `RuntimePlatform`         | `detectRuntime()` | Force a platform instead of auto-detecting.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `env`          | `Record<string, unknown>` | —                 | Cloudflare Workers `env`. Only its **string** entries populate `runtime.env`.                                                                                                                                                                                                                                                                                                                                                                                               |
+| `waitUntil`    | `(promise) => void`       | —                 | Cloudflare Workers: `waitUntil` from `cloudflare:workers` (the module import, never one request's `ctx.waitUntil`). Becomes `runtime.waitUntil`, which keeps the kernel's `ctx.defer` cleanups alive after a client leaves, up to the platform's 30 s; `CloudflarePlugin` uses it when its own `waitUntil` is omitted, and trace exports, mail events, auth events, password reset mails and stale cache refreshes use it too. Ignored on Deno, Node and Bun. Since 0.14.0. |
+| `adapters`     | `RuntimeAdapterFactories` | —                 | Internal: override runtime adapter factories.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `httpAdapters` | `HttpAdapterFactories`    | built-in four     | Internal: override HTTP adapter factories.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `maxBodyBytes` | `number`                  | — (unbounded)     | Cap on the request-body read, enforced where the body is consumed; `bodyStream({ maxBytes })` sets another for one read. Does not bound `ctx.request.raw.body`.                                                                                                                                                                                                                                                                                                             |
+| `http2`        | `true \| Http2TlsOptions` | — (HTTP/1.1)      | Serve HTTP/2 beside HTTP/1.1 on one port; see [HTTP/2](#http2).                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ### Bounding the request body
 
@@ -114,6 +116,24 @@ A body past the cap rejects with `RequestBodyTooLargeError`, branded with a `413
 so an application running `errorHandler` answers `413 Payload Too Large` in its configured format
 rather than a masked `500`. Without `errorHandler`, the kernel also honors this 4xx hint using its
 default response format and warns; only unhinted and 5xx-hinted failures keep its opaque 500.
+
+`ctx.request.bodyStream()` gives the body as a stream under the same cap, so a large upload can go
+to storage without being held in memory. `bodyStream({ maxBytes })` sets the bound of that one read
+instead: it may be above or below `maxBodyBytes`. Past the bound the stream errors with
+`RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and stored.
+
+```typescript
+import { CAPABILITIES, type IStorage } from '@setu-ts/common';
+
+app.router.post('/exports/:id', async (ctx) => {
+  const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
+  const upload = ctx.request.bodyStream!({ maxBytes: 200 * 1024 * 1024 });
+  await storage.putStream!(ctx.params['id']!, upload);
+  return ctx.response.status(204).send();
+});
+```
+
+Bun's own server refuses a body over 128 MiB, whatever `maxBytes` says.
 
 **`0` refuses every request that carries a body** — it does NOT disable the check, which is what `0`
 means for `maxDepth`/`maxNodes`/`maxBatchSize` elsewhere in this framework. Omitting the option is
@@ -192,11 +212,13 @@ request line, so `requestOriginOf` cannot be told a plain connection is secure.
 
 `HttpAdapterOptions` accepts `reportError?: (record: Readonly<Record<string, unknown>>) => void`
 (`@since 0.10.0`). `RuntimePlugin` supplies one resolved at CALL time: the registered logger's
-`error`, else `IRuntimeServices.reportError`, and a throwing logger never fails the report. The Node
-adapter calls it at most once per distinct message per handle when a server-side handshake fails —
-`ws` is missing or throws — before answering `500`; Deno, Workers and Bun ignore the option.
-Omitted, the refusal is silent as before. It also receives `warn` records, among them one for each
-request [Node refuses before routing](#requests-node-refuses-before-routing).
+`error` (`warn` for a record with `level: 'warn'`), else `IRuntimeServices.reportError`, and a
+logger that throws or rejects never fails the report. The Node adapter calls it at most once per
+distinct message per handle when a server-side handshake fails — `ws` is missing or throws — before
+answering `500`. Only Node reports handshakes. It also receives other records, such as a WebSocket
+message limit the platform cannot honour and, except on Workers, each
+[request refused before routing](#requests-refused-before-routing). Omitted, all of these are
+silent.
 
 `adapters` and `httpAdapters` are marked `@internal` — they exist so unit tests can run without OS
 permissions or real runtime globals, not as application configuration.
@@ -372,19 +394,28 @@ for the full API contract and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
 
-## Requests Node refuses before routing
+## Requests refused before routing
 
-On Node the server library refuses a request it cannot turn into a URL before any middleware runs,
-for example an encoded dot segment (`%2e`) or a backslash in the path, an unreadable `Host` header,
-or a target such as `OPTIONS *`. The answer is a fixed `400` `application/problem+json` document
-with `cache-control: no-store` and `x-content-type-options: nosniff`, and one `warn` line,
-`Request refused before routing`, gives the reason. Neither repeats anything from the request. Your
-middleware does not run for it, so the request logger, metrics, CORS and your own security headers
-do not cover it.
+Some requests are answered before any middleware runs, with a fixed `400` `application/problem+json`
+document (`cache-control: no-store`, `x-content-type-options: nosniff`) and one `warn` line,
+`Request refused before routing`, that gives the reason. Neither repeats anything from the request.
+Your request logger, metrics, CORS and security headers do not cover it.
 
-Two cases differ. A request Node's own HTTP parser refuses, such as HTTP/1.1 without a `Host`, still
-gets Node's empty `400` with no log line. A WebSocket upgrade with such a path or `Host` gets an
-empty `400` too, with no log line, and your upgrade handling does not run.
+**A bad host, on Node, Deno and Bun.** The host becomes the URL that guards, tenant resolvers and
+links read, so a request is refused when its `Host` header is empty, sent twice, or anything but a
+name or an address with an optional port: a path, a query, `user@`, a space, a comma, a `*`, a port
+over 65535 or an address such as `web.1`. The same rule holds for an HTTP/2 `:authority` and for an
+absolute request target (Bun ignores the host of such a target and uses `Host`). Bun also refuses an
+HTTP/1.0 request without `Host` this way. To accept only your own names, check the host in a
+middleware or at the proxy: any well-formed name passes here.
+
+**A target Node cannot turn into a URL,** such as an encoded dot segment (`%2e`), a backslash in the
+path, or `OPTIONS *`.
+
+Some refusals come from the server underneath, with an empty `400` and no log line: HTTP/1.1 without
+a `Host` on Node and Bun, two `Host` lines on Deno, and on Node an absolute target with a backslash
+in its host, or a WebSocket upgrade with a target it cannot read. Workers, `inject()` and in-process
+`fetch` do not go through this check.
 
 ## Bind failures and client body-read failures
 
@@ -398,14 +429,14 @@ obligation; its close-only handle does not let the adapter observe binding itsel
 serializer includes only the cause's class and fixed detail, never native request data. These client
 faults log at warn and do not increment the HTTP metrics 5xx errors counter.
 
-`RequestBodyTooLargeError(maxBodyBytes?: number)` carries status 413. A configured limit is kept in
-`maxBodyBytes`; a Bun native-size refusal with no framework cap uses `Infinity` for an unknown
-native bound and the generic detail `Request body exceeds the runtime maximum size.` Bun answers
-that client itself with an empty `413`, so the detail reaches the handler, logs and metrics but not
-the response body. Existing configured-cap detail is unchanged. Even without `errorHandler`, the
-kernel now serves 4xx hints with standard titles and explicit details at warn; unhinted and
-5xx-hinted failures retain its opaque 500/error fallback. The body cap's omission does not remove a
-native runtime's own limit.
+`RequestBodyTooLargeError(maxBodyBytes?: number, limitName?: string)` carries status 413. The limit
+that applied is kept in `maxBodyBytes` and named in the message; a Bun native-size refusal with no
+framework cap uses `Infinity` for an unknown native bound and the generic detail
+`Request body exceeds the runtime maximum size.` Bun answers that client itself with an empty `413`,
+so the detail reaches the handler, logs and metrics but not the response body. Existing
+configured-cap detail is unchanged. Even without `errorHandler`, the kernel now serves 4xx hints
+with standard titles and explicit details at warn; unhinted and 5xx-hinted failures retain its
+opaque 500/error fallback. The body cap's omission does not remove a native runtime's own limit.
 
 <!-- version:history -->
 
@@ -415,18 +446,28 @@ native runtime's own limit.
 | ----------------------------------------------- | ------------------------------------- | -------------------------------------------- | -------------------------------------------- |
 | Uncaught exception or rejection                 | `onFatalError` observes, crash kept   | `onFatalError` observes, crash kept          | `onFatalError` observes, crash kept          |
 | A pending timer and process exit (`unrefTimer`) | the handle's `unref()`                | the handle's `unref()`                       | the handle's `unref()`                       |
-| Drain start (`beginDrain`)                      | HTTP/2 `GOAWAY`, idle HTTP/1.1 closed | through the Node adapter when `http2` is set | none; stated once at `listen` with `http2`   |
+| Drain start (`beginDrain`)                      | HTTP/2 `GOAWAY`, idle HTTP/1.1 closed | through the Node adapter when `http2` is set | no `GOAWAY`; stated at `listen` with `http2` |
+| HTTP/1.1 connections during the drain (0.15.0)  | closed after the response             | closed after the response                    | `Connection: close` sent, the client closes  |
 | Refused WebSocket upgrade                       | the pipeline's response, whole        | the pipeline's response                      | the pipeline's response                      |
-| WebSocket per-message ceiling                   | none (the sink's limit)               | 16 MiB, reported once if the limit is higher | 64 MiB, reported once if the limit is higher |
+| WebSocket per-message ceiling                   | none (the sink's limit)               | none (`WebSocketPlugin`'s limit)             | 64 MiB, reported once if the limit is higher |
 | Quiet response stream                           | stays open                            | stays open (idle timeout off for streams)    | stays open                                   |
 | Response stream that fails                      | connection cut, nothing printed       | connection cut, nothing printed              | connection cut, nothing printed              |
+
+While the application drains, a client with a kept-alive connection is told to close it with its
+next response, so it moves to another instance instead of collecting `503`s. On Node and Bun a
+connection stays open where closing it could cost the client its response: when the body of its
+request may still be arriving, because nothing has read it to its end. Of a request refused with the
+drain's `503`, a declared body of at most 64 KiB is read for at most 250 ms, so that its connection
+can close too, except for a `GET` or `HEAD`, whose body is never read. On Node a request that
+`@hono/node-server` refuses itself may keep its connection.
 
 On Cloudflare Workers an invocation may end with its response, and work still pending is cancelled.
 `runtime.waitUntil` (present only when `RuntimePlugin({ waitUntil })` was given the module import)
 keeps the kernel's cleanups alive after the response: asynchronous `ctx.defer` cleanups when a
 client leaves mid-stream, a late `defer`, a handler still running after an early response, and the
 cleanups of a request whose error responder threw. Without it an asynchronous cleanup after a client
-leaves may be cut off. The platform caps that extra time at 30 seconds, the same as the kernel's 30
+leaves may be cut off, and so may trace exports, mail events, auth events, password reset mails and
+stale cache refreshes. The platform caps that extra time at 30 seconds, the same as the kernel's 30
 s warning for a `cancel()` that does not settle, so on Workers that warning may not fire first.
 
 A failed stream is logged once by the kernel, `Response stream failed`, through the application's

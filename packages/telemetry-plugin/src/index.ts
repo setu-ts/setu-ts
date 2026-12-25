@@ -17,6 +17,7 @@ export type {
   InstrumentationsConfig,
   SamplingConfig,
   SpanExporterKind,
+  BatchSpanProcessorConfig,
   SpanProcessorKind,
   TelemetryPluginOptions,
   TraceDiagnosticsOptions,

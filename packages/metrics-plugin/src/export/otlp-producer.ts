@@ -28,6 +28,8 @@
  */
 
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import type { ITelemetryService } from '@setu-ts/common';
+import { type ExportsMetrics, type PushReportEnvironment, reportPushes } from './push-report.ts';
 import type { MetricSnapshot } from '../interfaces/index.ts';
 
 /** The resolved `export.otlp` options. @internal */
@@ -38,12 +40,8 @@ export interface OtlpExportOptions {
   readonly headers?: Readonly<Record<string, string>>;
   /** The export interval in milliseconds: an integer from 1 to 2147483647 (default 60000). */
   readonly intervalMs?: number;
-  /**
-   * The `service.name` resource attribute. Defaults to `'hono-app'` — the
-   * telemetry plugin's own default — so one application's traces and metrics
-   * carry the same service name and stay correlated.
-   */
-  readonly serviceName?: string;
+  /** The `service.name` resource attribute, from {@linkcode resolveServiceName}. */
+  readonly serviceName: string;
 }
 
 /** The registry snapshot source, satisfied by `MetricsService`. @internal */
@@ -83,6 +81,8 @@ export interface SdkMetricsModule {
     readonly DELTA: 0;
     readonly CUMULATIVE: 1;
   };
+  /** Present from 2.x on, where the OTLP exporter reads it. */
+  AggregationType: unknown;
 }
 
 /** The loaded `@opentelemetry/exporter-metrics-otlp-http` surface. @internal */
@@ -96,13 +96,24 @@ export interface OtlpResourcesModule {
 }
 
 /**
- * The default `service.name`: the telemetry plugin's own default — its tracer
- * host falls back to the same name — so one application's traces and metrics
- * carry one service name and the exemplar→trace correlation stays joined.
+ * The `service.name` of the exported metrics: the option, else the name the
+ * telemetry service exports spans under, so that both signals join; else
+ * `OTEL_SERVICE_NAME`, else the OpenTelemetry fallback. An empty string names
+ * nothing, as an unset variable does.
  *
+ * @param option - `export.otlp.serviceName`
+ * @param telemetry - The telemetry service, when one is registered
+ * @param env - The runtime environment
+ * @returns The service name
  * @internal
  */
-const DEFAULT_SERVICE_NAME = 'hono-app';
+export function resolveServiceName(
+  option: string | undefined,
+  telemetry: Pick<ITelemetryService, 'serviceName'> | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  return option || telemetry?.serviceName || env.OTEL_SERVICE_NAME || 'unknown_service';
+}
 
 /**
  * The `MetricProducer` contract, structural like every optional-peer seam.
@@ -365,6 +376,7 @@ export async function createOtlpMetricsExport(
   options: OtlpExportOptions,
   startMs: number,
   readNowMs: () => number,
+  environment: PushReportEnvironment,
 ): Promise<OtlpMetricsExport> {
   let sdk: typeof import('@opentelemetry/sdk-metrics');
   try {
@@ -401,6 +413,15 @@ export async function createOtlpMetricsExport(
     sdk as unknown as SdkMetricsModule,
     exporterMod as unknown as OtlpMetricsExporterModule,
     resources as unknown as OtlpResourcesModule,
+    environment,
+  );
+}
+
+/** The error for a loaded 1.x package, naming the version to install. */
+function unsupportedSdkError(dependency: string): Error {
+  return new Error(
+    `MetricsPlugin: '${dependency}' resolved to version 1.x, which cannot export metrics. ` +
+      `Install '${dependency}@^3.1.2' where '@setu-ts/metrics-plugin' is installed.`,
   );
 }
 
@@ -408,6 +429,7 @@ export async function createOtlpMetricsExport(
  * The seam-isolated constructor: loaded modules in, export handle out. The
  * experimental `metricProducers` reader option is named HERE and nowhere else.
  *
+ * @throws {Error} When the loaded SDK is 1.x, naming the package and the version to install
  * @internal
  */
 export function buildOtlpMetricsExport(
@@ -417,7 +439,14 @@ export function buildOtlpMetricsExport(
   sdk: SdkMetricsModule,
   exporterMod: OtlpMetricsExporterModule,
   resources: OtlpResourcesModule,
+  environment: PushReportEnvironment,
 ): OtlpMetricsExport {
+  // The peer ranges admit 1.x so that a library hoisting it does not refuse
+  // the install; exporting needs 2.x or later.
+  if (sdk.AggregationType === undefined) throw unsupportedSdkError('@opentelemetry/sdk-metrics');
+  if (typeof resources.resourceFromAttributes !== 'function') {
+    throw unsupportedSdkError('@opentelemetry/resources');
+  }
   const producer = createRegistryMetricProducer(
     source,
     { dataPointType: sdk.DataPointType, temporality: sdk.AggregationTemporality },
@@ -427,6 +456,7 @@ export function buildOtlpMetricsExport(
     url: options.endpoint,
     ...(options.headers !== undefined ? { headers: { ...options.headers } } : {}),
   });
+  reportPushes(exporter as ExportsMetrics, options.endpoint, environment);
   const reader = new sdk.PeriodicExportingMetricReader({
     exporter,
     ...(options.intervalMs !== undefined ? { exportIntervalMillis: options.intervalMs } : {}),
@@ -434,7 +464,7 @@ export function buildOtlpMetricsExport(
   });
   const provider = new sdk.MeterProvider({
     resource: resources.resourceFromAttributes({
-      'service.name': options.serviceName ?? DEFAULT_SERVICE_NAME,
+      'service.name': options.serviceName,
     }),
     readers: [reader],
   });

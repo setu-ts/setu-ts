@@ -190,18 +190,27 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   refused stream (Node's stream error, connect-node's own reading of the reset code, or Bun's stream
   refused after `GOAWAY`; never an error a server sent, even one whose message names
   `REFUSED_STREAM`: that server ran its handler) or an `Unavailable` carrying response metadata
-  `x-setu-unprocessed: shutdown` gets this one resend. The marker comparison is exact and does not
-  depend on the wire flag. The kernel's pre-pipeline drain 503 carries it even with a custom error
-  responder. Over HTTP/2 a draining Setu server on Node refuses a new stream instead (its drain
-  `GOAWAY`), so the marked 503 reaches a client over HTTP/1.1 (`httpVersion: '1.1'` on `connect` or
-  `grpc-web`) or through a proxy that forwards the kernel's answer. Unmarked `Unavailable`, other
-  marker values, other codes and streaming calls are not resent. A second marked failure surfaces to
-  the caller. Retry setup races caller abort and the remaining deadline. Stopping before the resend
-  starts returns the original refusal, records no outcome for that unsent attempt, and cannot
-  dispatch through a late pick. A resend that starts returns its own outcome. The instance still
-  reports failure. The header is reserved: an application setting it on its own `Unavailable` claims
-  the request was not processed and gets one resend of that unary call. The kernel does not strip it
-  from application responses. The server's own post-`close()` 503 is unmarked.
+  `x-setu-unprocessed: shutdown` gets this one resend. With interceptors the rule covers every
+  request they make: see [outgoing interceptors](#decorated-rpcs-and-outgoing-interceptors). The
+  marker comparison is exact and does not depend on the wire flag. The kernel's pre-pipeline drain
+  503 carries it even with a custom error responder. Over HTTP/2 a draining Setu server on Node
+  refuses a new stream instead (its drain `GOAWAY`), so the marked 503 reaches a client over
+  HTTP/1.1 (`httpVersion: '1.1'` on `connect` or `grpc-web`) or through a proxy that forwards the
+  kernel's answer. An unmarked `Unavailable` from a server, other marker values, other codes and
+  streaming calls are not resent. A second marked failure surfaces to the caller. Retry setup races
+  caller abort and the remaining deadline. Stopping before the resend starts returns the original
+  refusal, records no outcome for that unsent attempt, and cannot dispatch through a late pick. A
+  resend that starts returns its own outcome. The instance still reports failure. The header is
+  reserved: an application setting it on its own `Unavailable` claims the request was not processed
+  and gets one resend of that unary call. The kernel does not strip it from application responses.
+  The server's own post-`close()` 503 is unmarked.
+- **An instance that cannot be reached.** A unary call for which no connection could be made (the
+  host refused it, the system reported a connect timeout, or the name did not resolve) gets the same
+  one resend on another pick: no server saw it. The rule for
+  [interceptors](#decorated-rpcs-and-outgoing-interceptors) applies here too. The instance still
+  reports failure. When the second pick cannot be reached either, the call fails as `Unavailable`,
+  `could not connect to "billing"`, with the system error as its `cause`. A connection lost after it
+  was made is not resent, nor is a call that the client library's own connect timeout ended.
 - **Caching.** The same arguments return the same client; each service definition keeps at most 256
   clients, the least recently used dropped first, so a target built from request data cannot grow
   the cache without bound.
@@ -334,6 +343,22 @@ are left to Connect's automatic `unimplemented` responder.
 | `GrpcHeaderListTooLargeError` | The `cause` of a call over both the peer's advertised header-list limit and 8 KiB, or over the client's 65536-octet threshold when no header-list limit was known when the call started and the stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it); carries `size` and `limit`; no report or resend. At or under 8 KiB, exceeding an advertised limit counts against the instance and is resent once |
 | `GrpcUnavailableError`        | **Deprecated — never thrown since M70a.** Retained as published surface only; gRPC dispatch no longer depends on any adapter capability, so `handleRequest` is always serviceable and `available` is always `true`                                                                                                                                                                                                                               |
 
+### What a failing handler logs
+
+A handler that throws is answered with Connect's masked error, and logged as `gRPC handler failed`
+with the procedure:
+
+| Level   | When                                                                                                                                                                                                            | Fields                    |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `warn`  | The handler threw a `ConnectError` with `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unauthenticated`, `ResourceExhausted`, `FailedPrecondition`, `Aborted` or `OutOfRange` | code, name and message    |
+| `warn`  | The client ended the call, by leaving or by its deadline, and the handler stopped because of it                                                                                                                 | name and message          |
+| `error` | Every other failure, also one after the client has left                                                                                                                                                         | the error, with its stack |
+
+The second row needs an error that names the cancellation. `context.signal.throwIfAborted()` throws
+one, and so do `fetch` and Node's own calls that take the signal. A library with an abort error of
+its own may use the same one for a lost connection, so it stays an `error`: rethrow
+`context.signal.reason` where you know the client left.
+
 ## Limitations
 
 - **Detection is prefix-only.** A request is RPC when its path starts with `basePath`. Content-type
@@ -434,12 +459,30 @@ Set `clientInterceptors` on the plugin for all targets. A target can configure i
 the selected local list. Define interceptor functions once and reuse their references so calls can
 reuse the client and transport.
 
-Interceptors run inside each attempt. A unary call the peer refused before processing is sent again
-at most once, so its interceptors can run twice for one call. On a refused HTTP/2 stream an
-interceptor sees connect-node's own error, usually `Internal`, because the plugin turns it into
-`Unavailable` after the interceptors have run, so only the caller sees `Unavailable`. To count or
-time a whole call, wrap the client method; do not read an interceptor's `Internal` as the server's
-answer.
+Interceptors run inside each attempt. A unary call the peer refused before processing, or whose peer
+could not be reached, is sent again at most once, so its interceptors can run twice for one call.
+When an interceptor makes several calls to `next` in one attempt, the attempt is sent again only if
+every one of them has ended unprocessed: refused, or never connected. If the attempt ends in such a
+failure and another of its requests may have run, or is still running, the caller gets `Unavailable`
+instead. To repeat a call that is safe to run twice, wrap the client method in resilience-plugin's
+`retry`, which repeats `Unavailable` by default. A request that an interceptor starts after the
+attempt was given up for the resend is not sent. Always pass the request's own `contextValues` on to
+`next`: a request with others is not counted, so the call can be sent again although that request
+ran.
+
+What an interceptor of a unary call throws after such a failure decides too. Rethrowing the error it
+caught sends the call again. An error of its own ends the attempt and reaches the caller, even with
+the caught one as its `cause` (one that is no `ConnectError` arrives as the `cause` of an `Unknown`
+one; an `AbortError` or `TimeoutError` arrives as `Canceled`, without a `cause`), so an interceptor
+that calls a fallback service must throw its own error when it gives up. `retry` repeats that error
+too, whatever its code, unless it is a `ConnectError` marked with
+`withRetryHint(error, { retryable: false })`. A streaming call is never sent again. When its HTTP/2
+stream is refused, its caller gets `Unavailable`. An interceptor's own error reaches the caller
+instead when it is `Unavailable` itself or does not have the refusal as its `cause`; otherwise it
+becomes the `cause` of that `Unavailable`. On a refused HTTP/2 stream an interceptor sees
+connect-node's own error, usually `Internal`, because the plugin turns it into `Unavailable` after
+the interceptors have run, so only the caller sees `Unavailable`. To count or time a whole call,
+wrap the client method; do not read an interceptor's `Internal` as the server's answer.
 
 ## Exports
 

@@ -8,6 +8,7 @@
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { SpanContext } from '@setu-ts/common';
 import type { TelemetryPluginOptions, TracerHost } from '../interfaces/index.ts';
+import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
 import { normalizeTraceFlags } from './trace-flags.ts';
 import {
   contextToTraceparent,
@@ -18,6 +19,12 @@ import { loadOtlpExporter } from '../exporters/otlp-exporter.ts';
 import { loadConsoleExporter } from '../exporters/console-exporter.ts';
 import { mysql2SpanProcessor } from '../instrumentation/mysql2-span-processor.ts';
 import { createSpanProcessor } from '../services/span-processor-factory.ts';
+import {
+  type ExportEnvironment,
+  type ExportsSpans,
+  reportExports,
+} from '../exporters/reporting-exporter.ts';
+import { requestFlushProcessor } from './request-flush-processor.ts';
 import { loadAsyncLocalStorageContextManager, registerContextManager } from './context-manager.ts';
 import type { ContextManagerOutcome } from './context-manager.ts';
 import type {
@@ -184,6 +191,13 @@ export interface BuildTracerHostOptions {
     readonly policy: CompiledTraceDiagnosticsPolicy;
     readonly collector: SpanObservationCollector;
   };
+  /**
+   * The application's clock, `waitUntil` and logger. When set, the OTLP
+   * exporter reports its outages, and spans outlive the response on Workers.
+   *
+   * @internal
+   */
+  environment?: ExportEnvironment;
 }
 
 /**
@@ -253,8 +267,16 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     ParentBasedSampler,
   } = sdkMod;
   const { resourceFromAttributes } = resourcesMod;
+  // The peer range admits 1.x so that a library hoisting it does not refuse the
+  // install; exporting needs 2.x or later.
+  if (typeof resourceFromAttributes !== 'function') {
+    throw new Error(
+      `TelemetryPlugin: '@opentelemetry/resources' resolved to version 1.x, which cannot export ` +
+        `traces. Install '@opentelemetry/resources@^3.1.2' where '@setu-ts/telemetry-plugin' is installed.`,
+    );
+  }
 
-  const { serviceName = 'hono-app', serviceVersion = '1.0.0' } = pluginOptions;
+  const { serviceName = UNKNOWN_SERVICE_NAME, serviceVersion = '1.0.0' } = pluginOptions;
 
   // Build resource
   const resourceAttrs: Record<string, string> = {
@@ -267,6 +289,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
 
   // Build exporter
   let exporter: unknown;
+  const processorKind = pluginOptions.spanProcessor ?? 'simple';
   const exporterKind = pluginOptions.exporter;
 
   if (exporterKind === 'otlp') {
@@ -290,6 +313,9 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
       exporterArgs.headers = pluginOptions.headers;
     }
     exporter = new OTLPTraceExporterCtor(exporterArgs);
+    if (opts.environment !== undefined) {
+      reportExports(exporter as ExportsSpans, endpoint, processorKind, opts.environment);
+    }
   } else if (exporterKind === 'console') {
     const ConsoleSpanExporter = opts.consoleExporterCtor;
     if (!ConsoleSpanExporter) {
@@ -323,10 +349,12 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
       : new ParentBasedSampler({ root: rootSampler });
 
   // Build span processor via factory
-  const processor = createSpanProcessor(pluginOptions.spanProcessor ?? 'simple', exporter, {
-    SimpleSpanProcessor,
-    BatchSpanProcessor,
-  } as never);
+  const processor = createSpanProcessor(
+    processorKind,
+    exporter,
+    { SimpleSpanProcessor, BatchSpanProcessor } as never,
+    pluginOptions.batch,
+  );
 
   const spanProcessors: unknown[] = [];
   const mysql2 = pluginOptions.instrumentations?.mysql2;
@@ -337,6 +365,13 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     spanProcessors.push(mysql2SpanProcessor(injected?.getConfig?.() ?? options?.config));
   }
   spanProcessors.push(processor);
+  // The simple processor exports each span as it ends, and every export is
+  // held; a batch would wait for its timer, which a Worker may never run.
+  if (processorKind === 'batch' && opts.environment?.runtime.waitUntil !== undefined) {
+    spanProcessors.push(
+      requestFlushProcessor(processor as { forceFlush(): Promise<void> }, opts.environment.runtime),
+    );
+  }
   if (opts.diagnostics !== undefined) {
     spanProcessors.push(
       new DiagnosticSpanProcessor(opts.diagnostics.policy, opts.diagnostics.collector),
@@ -525,6 +560,7 @@ export async function loadOtelTracerProvider(
   options: TelemetryPluginOptions,
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
+  environment?: ExportEnvironment,
 ): Promise<TracerHost> {
   // Validate options BEFORE lazy-loading (fail fast, avoid unnecessary imports)
   if (options.exporter === 'otlp' && !options.endpoint) {
@@ -607,6 +643,7 @@ export async function loadOtelTracerProvider(
     validated: true, // loadOtelTracerProvider already validated above
     contextActivation,
     ...(diagnostics === undefined ? {} : { diagnostics }),
+    ...(environment === undefined ? {} : { environment }),
   };
   if (otlpExporterCtor) {
     buildOpts.otlpExporterCtor = otlpExporterCtor;

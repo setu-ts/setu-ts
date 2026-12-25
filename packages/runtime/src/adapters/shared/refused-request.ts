@@ -1,16 +1,16 @@
 /**
- * The answer for a request `@hono/node-server` refuses before it builds a web
- * request, for example an encoded dot segment (`%2e`) or a backslash in the
- * path, or a `Host` header it cannot read. The framework's pipeline never sees
- * such a request, and the library's own answer is an empty `400` that nothing
- * logs.
+ * The answer for a request that is refused before it reaches the framework's
+ * pipeline: a host that is none, on Node, Deno and Bun, and on Node what
+ * `@hono/node-server` refuses itself, for example an encoded dot segment
+ * (`%2e`) or a backslash in the path. The library's own answer is an empty
+ * `400` that nothing logs.
  *
  * Internal: not exported from the package barrel.
  *
  * @module
  */
 
-/** The fixed problem document. The request is not available, so it reflects nothing. */
+/** The fixed problem document. It reflects nothing of the request. */
 const REFUSED_BODY = JSON.stringify({
   type: 'about:blank',
   title: 'Bad Request',
@@ -37,28 +37,51 @@ function reasonOf(error: Error): string {
     : error.message;
 }
 
+/** Receives one record for each refused request. */
+type Report = ((record: Readonly<Record<string, unknown>>) => void) | undefined;
+
 /**
- * Builds the handler that answers and reports a refused request.
+ * Reports a refused request and returns the parts of its answer, for a caller
+ * that writes to a raw socket.
+ *
+ * @param report - Receives the record
+ * @param reason - Why, quoting nothing of the request
+ * @returns The status, headers and body
+ * @since 0.15.0
+ */
+export function refusal(
+  report: Report,
+  reason: string,
+): { readonly status: 400; readonly headers: Headers; readonly body: string } {
+  try {
+    report?.({ level: 'warn', msg: 'Request refused before routing', statusCode: 400, reason });
+  } catch {
+    // Reporting must never change the refusal.
+  }
+  return { status: 400, headers: new Headers(REFUSED_HEADERS), body: REFUSED_BODY };
+}
+
+/**
+ * Reports a refused request and builds its answer.
+ *
+ * @param report - Receives the record
+ * @param reason - Why, quoting nothing of the request
+ * @returns The answer
+ * @since 0.15.0
+ */
+export function refuseRequest(report: Report, reason: string): Response {
+  const { body, ...init } = refusal(report, reason);
+  return new Response(body, init);
+}
+
+/**
+ * Builds the handler that answers and reports a request node-server refused.
  *
  * @param report - Receives one record for each refused request
  * @returns The handler
  */
-export function createRefusalHandler(
-  report: ((record: Readonly<Record<string, unknown>>) => void) | undefined,
-): (error: Error) => Response {
-  return (error) => {
-    try {
-      report?.({
-        level: 'warn',
-        msg: 'Request refused before routing',
-        statusCode: 400,
-        reason: reasonOf(error),
-      });
-    } catch {
-      // Reporting must never change the refusal.
-    }
-    return new Response(REFUSED_BODY, { status: 400, headers: { ...REFUSED_HEADERS } });
-  };
+export function createRefusalHandler(report: Report): (error: Error) => Response {
+  return (error) => refuseRequest(report, reasonOf(error));
 }
 
 /**

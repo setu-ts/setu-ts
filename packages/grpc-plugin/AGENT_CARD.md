@@ -36,7 +36,9 @@ export function registerRpcService(
 ## Behaviour the types do not show
 
 - Global client interceptors run first; call overrides replace target lists. Reuse interceptor
-  functions across calls. Register decorated services in the decorator plugin's `ingress`.
+  functions across calls. Pass `contextValues` on to `next`, and rethrow its error to keep the
+  resend; after calling a fallback, throw your own, or the call runs again. Register decorated
+  services in the decorator plugin's `ingress`.
 - `basePath` defaults to `/`; a prefix needs a matching client URL.
 - `reflection` and `health` default to `true`.
 - Native gRPC needs Node/Bun with `RuntimePlugin({ http2 })`; otherwise status 12. Connect and

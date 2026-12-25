@@ -18,7 +18,6 @@ Enterprise architecture without the weight. Runtime freedom without the chaos.
 [![Deno](https://img.shields.io/badge/Deno-supported-green.svg)](https://deno.land/)
 [![Bun](https://img.shields.io/badge/Bun-supported-green.svg)](https://bun.sh/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-supported-green.svg)](https://workers.cloudflare.com/)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
 </div>
 
@@ -442,10 +441,9 @@ Each package also carries its own README with options, semantics, and a worked e
 
 ## Contributing
 
-We welcome beta feedback, reproducible bug reports, documentation corrections, focused fixes, and
-plugins built on the capability model. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the channel
-to use, the maintainer-triaged pull-request flow, and the engineering requirements for accepted
-implementation work.
+Anyone can open an issue or start a discussion. Share bugs, feedback, ideas, and proposed patches
+there. Only repository collaborators can open pull requests. A maintainer makes accepted changes on
+a repository branch. See [CONTRIBUTING.md](CONTRIBUTING.md) for where to post.
 
 Please report security concerns privately through [SECURITY.md](SECURITY.md), and follow the
 [Code of Conduct](CODE_OF_CONDUCT.md) in every project space.

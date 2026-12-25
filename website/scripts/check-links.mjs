@@ -138,8 +138,8 @@ export async function checkLlmsLinks(dist) {
       continue;
     }
     // Link positions only, code excluded — the same thing the HTML gate reads via href
-    // attributes. An identifier quoted in code, such as the RFC 9457 type base
-    // `https://setu-ts.dev/errors` in problem-types.md, is not a link and must not resolve.
+    // attributes. An address quoted in code, such as `https://setu-ts.dev/errors/<slug>` in
+    // problem-types.md, is not a link, so it need not resolve.
     for (const href of markdownLinkTargets(content)) {
       if (href.startsWith(`${SITE_BASE}/`)) urls.add(href);
     }

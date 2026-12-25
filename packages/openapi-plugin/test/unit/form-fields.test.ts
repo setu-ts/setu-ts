@@ -2,13 +2,49 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import { withFormFileMetadata, withFormJsonMetadata } from '@setu-ts/common';
 import {
+  bodyShapesOf,
+  fileFieldsIn,
   fileMetadataOf,
   formFileFieldsOf,
   formJsonFieldsOf,
+  jsonFieldsIn,
 } from '../../src/generators/form-fields.ts';
+import { OpenApiGenerator } from '../../src/index.ts';
 
 const file = () => withFormFileMetadata(z.custom<unknown>(), { mimeTypes: ['image/*'] });
 const json = (schema: unknown) => withFormJsonMetadata(z.custom<unknown>(), { schema });
+
+describe('the fields of each part of a body', () => {
+  const names = (schema: unknown) => bodyShapesOf(schema).map((shape) => Object.keys(shape));
+  const a = z.object({ a: z.string() });
+
+  it('lists the parts in order, each once', () => {
+    const both = z.intersection(a, z.object({ b: z.string() }));
+    expect(names(z.intersection(both, a.describe('again')).optional())).toEqual([['a'], ['b']]);
+    expect(names(z.string())).toEqual([[]]);
+  });
+
+  it('reads the keys a record lists by name', () => {
+    const value = z.string();
+    enum Level {
+      Low = 1,
+    }
+    expect(names(z.record(z.enum(['x', 'y']), value))).toEqual([['x', 'y']]);
+    expect(names(z.partialRecord(z.enum(['x']).describe('keys'), value))).toEqual([['x']]);
+    expect(names(z.record(z.union([z.literal(['x', 'y']), z.enum(['z'])]), value))).toEqual([
+      ['x', 'y', 'z'],
+    ]);
+    expect(names(z.record(z.enum(Level), value))).toEqual([['1']]);
+    expect(names(z.record(z.string(), value))).toEqual([[]]);
+  });
+
+  it('finds the branded values of a record', () => {
+    const shapeOf = (value: z.ZodType) => bodyShapesOf(z.record(z.enum(['part']), value))[0]!;
+    expect([...fileFieldsIn(shapeOf(file()))]).toEqual([['part', { mimeTypes: ['image/*'] }]]);
+    expect([...jsonFieldsIn(shapeOf(json(z.string()))).keys()]).toEqual(['part']);
+    expect(jsonFieldsIn(shapeOf(z.string())).size).toBe(0);
+  });
+});
 
 describe('form field structural walk', () => {
   it('reads own brands and metadata clone parents but does not unwrap wrappers in fileMetadataOf', () => {
@@ -131,5 +167,69 @@ describe('form field structural walk', () => {
       expect(formJsonFieldsOf(input).size).toBe(0);
     }
     expect(formJsonFieldsOf(z.object({ plain: z.string() })).size).toBe(0);
+  });
+});
+
+describe('the annotations of a file field', () => {
+  const binary = {
+    type: 'string',
+    format: 'binary',
+    contentMediaType: 'application/octet-stream',
+  };
+  const documented = (field: z.ZodType) => {
+    const doc = new OpenApiGenerator({}).generate([
+      {
+        method: 'POST',
+        path: '/upload',
+        definition: {
+          handler: (ctx) => ctx.response.send(),
+          schema: { body: z.object({ field }) },
+        },
+      },
+    ]);
+    const content = doc.paths['/upload']?.post?.requestBody?.content;
+    return { schema: content?.['application/json']?.schema, components: doc.components?.schemas };
+  };
+
+  it.each([
+    ['description', { description: 'A portrait' }],
+    ['title', { title: 'Portrait' }],
+    ['examples', { examples: ['me.png'] }],
+    ['deprecated', { deprecated: true }],
+    ['an extension', { 'x-order': 2 }],
+  ])('writes %s', (_, meta) => {
+    expect(documented(file().meta(meta)).schema?.properties?.['field']).toEqual({
+      ...binary,
+      ...meta,
+    });
+  });
+
+  it.each([
+    ['type', { type: 'object' }],
+    ['format', { format: 'date' }],
+    ['contentMediaType', { contentMediaType: 'image/png' }],
+  ])('stays a binary string whatever its %s says', (_, meta) => {
+    const field = file().meta({ ...meta, title: 'Portrait' } as z.GlobalMeta);
+    expect(documented(field).schema?.properties?.['field']).toEqual({
+      ...binary,
+      title: 'Portrait',
+    });
+  });
+
+  it('names its component after the id and leaves the id out', () => {
+    expect(documented(file().meta({ id: 'Portrait', title: 'A' })).components).toEqual({
+      Portrait: { ...binary, title: 'A' },
+    });
+  });
+
+  it('merges the annotations of a copy, and drops a value JSON cannot carry', () => {
+    const field = file()
+      .meta({ title: 'Portrait', hint: () => 1 } as z.GlobalMeta)
+      .describe('A copy');
+    expect(documented(field).schema?.properties?.['field']).toEqual({
+      ...binary,
+      title: 'Portrait',
+      description: 'A copy',
+    });
   });
 });

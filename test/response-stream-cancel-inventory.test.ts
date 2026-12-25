@@ -83,6 +83,14 @@ const CONSTRUCTIONS: readonly Row[] = [
       'Data lane: cancel() awaits a store read that has no bound of its own; bound the store (pg query_timeout), as the database README documents',
   },
   {
+    // A request body, not a reply; a handler can send it back as one.
+    file: 'packages/common/src/body-stream.ts',
+    count: 1,
+    cancelSettles: 'as-its-source',
+    kind: 'forwards-cancel',
+    evidence: /else await reader\.cancel\(reason\);[\s\S]*cancel: stop,/,
+  },
+  {
     file: 'packages/graphql-plugin/src/transports/sse/graphql-sse-handler.ts',
     count: 1,
     cancelSettles: 'always',

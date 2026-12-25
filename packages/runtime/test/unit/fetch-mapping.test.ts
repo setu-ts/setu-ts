@@ -4,12 +4,12 @@
  * @module
  */
 
+import { RequestBodyTooLargeError } from '../../src/index.ts';
 import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
   mapWebRequestWithTarget,
   releasesOnRefusal,
-  RequestBodyTooLargeError,
 } from '../../src/adapters/shared/fetch-mapping.ts';
 import { CloudflareWorkersHttpAdapter } from '../../src/adapters/workers/cf-http-adapter.ts';
 import { createTestContext } from '@setu-ts/testing';
@@ -838,3 +838,27 @@ it.each([undefined, 100])(
     }
   },
 );
+
+it.each([
+  ['a string', 'x'.repeat(50)],
+  ['a view of another type', new Uint16Array(1)],
+])('refuses %s in a body under a cap, instead of reading on', async (_name, chunk) => {
+  const { RequestBodyReadError } = await import('../../src/index.ts');
+  let pulls = 0;
+  const body = new ReadableStream<unknown>(
+    {
+      pull(controller) {
+        controller.enqueue(pulls++ === 0 ? chunk : new Uint8Array(50));
+        if (pulls === 5) controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const raw = new Request('http://test/', { method: 'POST', body, duplex: 'half' } as RequestInit);
+  const error = await mapWebRequestToFrameworkRequest(raw, 10)
+    .bytes()
+    .catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(RequestBodyReadError);
+  expect((error as Error).cause).toBeInstanceOf(TypeError);
+  expect(pulls).toBe(1);
+});

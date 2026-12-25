@@ -15,7 +15,7 @@ import {
   HttpCollector,
   MIDDLEWARE_PRIORITY,
 } from '../collectors/http-collector.ts';
-import { createOtlpMetricsExport } from '../export/otlp-producer.ts';
+import { createOtlpMetricsExport, resolveServiceName } from '../export/otlp-producer.ts';
 import { acceptsOpenMetrics } from '../renderers/accepts-openmetrics.ts';
 import { OPENMETRICS_CONTENT_TYPE } from '../renderers/openmetrics-renderer.ts';
 import { VERSION } from '../version.ts';
@@ -69,6 +69,9 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
     name: 'metrics-plugin',
     version: VERSION,
     provides: [CAPABILITIES.METRICS],
+    // Telemetry registers first when present, whatever the order in the list:
+    // the OTLP export reads its service name.
+    optionalDependencies: [CAPABILITIES.TELEMETRY],
     priority: 100,
 
     async register(ctx) {
@@ -79,11 +82,9 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
       });
 
       // The telemetry capability resolves lazily, on the first observation
-      // after start — this plugin registers at the same priority band the
-      // telemetry plugin does, so ordering is not assumed. Absence is not
-      // fixed: until the capability appears the answer is re-checked on every
-      // observation, so a plugin that registers later still feeds the
-      // exemplars; an observation before it records none.
+      // after start: a plugin that registers the service without declaring it
+      // is not ordered before this one. Until the capability appears the
+      // answer is re-checked on every observation; one before it records none.
       if (exemplars) {
         let telemetry: ITelemetryService | undefined;
         // The CAPABILITY is found once and kept; the active span context is
@@ -170,10 +171,17 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
             endpoint: otlp.endpoint,
             ...(otlp.headers !== undefined ? { headers: otlp.headers } : {}),
             ...(intervalMs !== undefined ? { intervalMs } : {}),
-            ...(otlp.serviceName !== undefined ? { serviceName: otlp.serviceName } : {}),
+            serviceName: resolveServiceName(
+              otlp.serviceName,
+              ctx.services.has(CAPABILITIES.TELEMETRY)
+                ? ctx.services.get(CAPABILITIES.TELEMETRY)
+                : undefined,
+              ctx.runtime.env,
+            ),
           },
           startMs,
           () => ctx.runtime.now(),
+          { runtime: ctx.runtime, logger: () => ctx.logger },
         );
         ctx.lifecycle.onShutdown(async () => {
           await exportHandle.shutdown();

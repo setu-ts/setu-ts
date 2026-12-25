@@ -14,6 +14,7 @@ new_sqlite_classes = ["RealtimeHub"]
 
 [alias]
 "@setu-ts/common" = "../../../../../../common/src/index.ts"
+"@setu-ts/common/body-stream" = "../../../../../../common/src/body-stream.ts"
 "@setu-ts/kernel" = "../../../../../../kernel/src/index.ts"
 "@setu-ts/runtime" = "../../../../../../runtime/src/index.ts"
 "@setu-ts/sse-plugin" = "../../../../../../sse-plugin/src/index.ts"

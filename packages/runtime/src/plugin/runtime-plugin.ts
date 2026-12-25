@@ -14,7 +14,7 @@ import type {
   IPluginContext,
   RuntimePlatform,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, isPromiseLike, PLUGIN_PRIORITY } from '@setu-ts/common';
 
 import { createLocalDiagnosticsListenerFactory } from '../diagnostics/local-diagnostics-listener.ts';
 
@@ -113,6 +113,9 @@ export interface RuntimeOptions {
    * is no channel between them: `mapWebRequestToFrameworkRequest` receives a
    * `Request` and nothing else. Set both to the same value: a higher one here
    * admits an undeclared body larger than `maxBodySize`.
+   *
+   * `IRequest.bodyStream()` applies the same cap to a streamed read, and
+   * `bodyStream({ maxBytes })` replaces it for that one read.
    *
    * A body past the cap rejects with `RequestBodyTooLargeError`, branded with
    * a `413` status hint, so an application running `errorHandler` answers
@@ -273,11 +276,12 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
 
       // Last-resort reporter for a server-side fault an adapter cannot answer
       // with a response — a Node WebSocket handshake with `ws` absent or `ws`
-      // itself throwing — and for a request Node refuses before routing. Resolved at CALL time rather than registration time:
-      // this plugin registers first (HIGHEST priority), so a logger mounted
-      // later is the one that must see it, and before that the runtime's own
-      // stderr sink does. Guarded: reporting must never turn an already failing
-      // request into a crashed one.
+      // itself throwing — and for a request refused before routing on Node, Deno
+      // and Bun. Resolved at CALL time rather than registration time: this
+      // plugin registers first (HIGHEST priority), so a logger mounted later is
+      // the one that must see it, and before that the runtime's own stderr sink
+      // does. Guarded: reporting must never turn an already failing request into
+      // a crashed one.
       const reportError = (record: Readonly<Record<string, unknown>>): void => {
         try {
           if (ctx.services.has(CAPABILITIES.LOGGER)) {
@@ -289,8 +293,12 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
             const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
             // A statement (a ceiling the runtime cannot honour, no GOAWAY) is a
             // warning; anything else the adapter reports is a fault.
-            if (record['level'] === 'warn') logger.warn(String(record['msg']), metadata);
-            else logger.error(String(record['msg']), metadata);
+            const written: unknown =
+              record['level'] === 'warn'
+                ? logger.warn(String(record['msg']), metadata)
+                : logger.error(String(record['msg']), metadata);
+            // An `async` method that rejects would end the process.
+            if (isPromiseLike(written)) Promise.resolve(written).catch(() => {});
             return;
           }
           services.reportError?.(record);

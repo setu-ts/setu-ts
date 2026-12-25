@@ -382,11 +382,12 @@ app.register(DecoratorPlugin({ ingress: [Ingest] }));
 (`{ topic, handler, options? }`) or a factory `(services: IServiceRegistry) => definition` — for
 example the value of `onIntegrationEvent(...)`, whose inbox form binds the inbox store out of the
 registry. At `onInit` the plugin calls the method once, calls a factory return with the service
-registry, and passes the result to `broker.subscribe(topic, handler, options)`. The refusals that
-name the class and method: a return that is neither — a blank topic, a non-function handler,
-`undefined`, or `options` that is not shaped exactly like `SubscribeOptions` (`fanOut` is `true` or
-absent, `queue` a string or absent, and no other key — an unknown key is named in the refusal) — is
-a `TypeError`; `fanOut: true` together with `queue` is a `RangeError` carrying the same wording and
+registry, and passes the result to `broker.subscribe(topic, handler, options)`. The handler is
+called on the definition, so an instance of a class can be the definition. The refusals that name
+the class and method: a return that is neither — a blank topic, a non-function handler, `undefined`,
+or `options` that is not shaped exactly like `SubscribeOptions` (`fanOut` is `true` or absent,
+`queue` a string or absent, and no other key — an unknown key is named in the refusal) — is a
+`TypeError`; `fanOut: true` together with `queue` is a `RangeError` carrying the same wording and
 error class `@Subscribe` refuses in the pre-pass; a throw from the method, and a factory that throws
 or whose promise rejects, are `Error`s carrying the original as `cause`.
 
@@ -687,6 +688,13 @@ arguments — and the cache service's keys carry no tenant segment, so a tenant-
 tenant in its key. A hit returns the stored value without running the method body, so the key must
 include every identity the result depends on, and a per-caller check belongs before the cached call
 or in a route guard, never inside the cached method.
+
+**When an eviction fails.** The method's work is done, so `@CacheEvict` returns its result and logs
+one `warn` with the class, the method and the error's name and code, never the key. An old entry may
+be served until it expires. Under an outer `@Transactional` a failed eviction does not roll the
+write back, and the cache tries the delete again once the transaction ends. To fail the call
+instead, call the cache's `delete()` in the method, or `clear()` for `allEntries`. A `key` function
+that throws or returns no key still rejects.
 
 **Caching `key` parameters.** The `key` of `@Cacheable` and `@CacheEvict` must declare exactly the
 decorated method's parameters, in order, including ones it does not use. Leaving out a required

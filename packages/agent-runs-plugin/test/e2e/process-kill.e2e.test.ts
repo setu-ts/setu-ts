@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { spawn } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
 import { build } from 'esbuild';
-import { resolve } from 'node:path';
 import { agentRunPostgres } from '../../../database-plugin/test/fixtures/agent-run-postgres.ts';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 describe.skipIf(!process.env['AGENT_RUNS_PG_URL'])('process-kill recovery', () => {
@@ -23,11 +22,10 @@ describe.skipIf(!process.env['AGENT_RUNS_PG_URL'])('process-kill recovery', () =
           {
             name: 'source-workspace',
             setup(builder) {
-              builder.onResolve({ filter: /^@setu-ts\// }, (args) => ({
-                path: resolve('packages', args.path.slice('@setu-ts/'.length), 'src/index.ts'),
-              }));
               builder.onResolve({ filter: /^[^./]/ }, async (args) => {
                 if (args.pluginData === 'resolve-external') return;
+                // The tsconfig's `paths` lead to each package's source.
+                if (args.path.startsWith('@setu-ts/')) return;
                 if (args.path.startsWith('node:')) return { path: args.path, external: true };
                 const dependency = await builder.resolve(args.path, {
                   resolveDir: args.resolveDir,

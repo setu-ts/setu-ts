@@ -44,7 +44,7 @@
     "@setu-ts/common": "workspace:^"
   },
   "peerDependencies": {
-    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/api": ">=1.9.0 <1.11.0",
     "@opentelemetry/context-async-hooks": "^3.1.2",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
     "@opentelemetry/instrumentation-amqplib": "^0.73.1",
@@ -56,8 +56,8 @@
     "@opentelemetry/instrumentation-pg": "^0.79.1",
     "@opentelemetry/instrumentation-redis": "^0.74.1",
     "@opentelemetry/instrumentation-undici": "^0.36.1",
-    "@opentelemetry/resources": "^3.1.2",
-    "@opentelemetry/sdk-trace": "^3.1.2"
+    "@opentelemetry/resources": ">=1.30.0 <4.0.0",
+    "@opentelemetry/sdk-trace": ">=2.0.0 <4.0.0"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
@@ -127,6 +127,7 @@
     "mysql2": "^3.25.0",
     "redis": "6.x",
     "typescript": "6.0.3",
-    "vitest": "5.0.3"
+    "vitest": "5.0.3",
+    "wrangler": "~4.153.0"
   }
 }

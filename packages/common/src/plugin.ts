@@ -51,6 +51,26 @@ export interface IMiddlewareApi {
 }
 
 /**
+ * Where a request carries its API version when the path does not: a header, or
+ * a parameter of an `Accept` media type.
+ *
+ * @since 0.15.0
+ */
+export type RouteVersionSelector =
+  | {
+      /** The version is the value of a request header. */
+      readonly in: 'header';
+      /** The header name. */
+      readonly name: string;
+    }
+  | {
+      /** The version is a parameter of an `Accept` media type. */
+      readonly in: 'media-type';
+      /** The parameter name. */
+      readonly parameter: string;
+    };
+
+/**
  * Route information returned by {@linkcode IRouterApi.listRoutes}.
  *
  * @since 0.1.0
@@ -69,6 +89,12 @@ export interface RouteInfo {
   readonly owner?: string;
   /** The route definition including handler, middleware, and schema. */
   readonly definition: RouteDefinition;
+  /**
+   * Where the application reads the API version of a request, the same for
+   * every route. Absent when the version is part of the path.
+   * @since 0.15.0
+   */
+  readonly versionSelector?: RouteVersionSelector;
 }
 
 /**

@@ -72,6 +72,10 @@ const principles = [
       Hono's performance and runtime portability, with the enterprise capabilities you
       need — across Node.js, Deno, Bun, and Cloudflare Workers.
     </p>
+    <p class="hero-status">
+      <a href="/docs/versioning/">Pre-1.0</a> and in active development: a minor version can include
+      breaking changes. Maintained by <a href="https://github.com/dkpaul91">dkpaul91</a>.
+    </p>
     <div class="cta-row">
       <a class="button primary" href="/docs/getting-started/">Get started</a>
       <a class="button" href="/docs/">Documentation</a>
@@ -99,6 +103,17 @@ const principles = [
         ))
       }
     </ul>
+  </section>
+
+  <section class="landing-section" aria-labelledby="agents-heading">
+    <h2 id="agents-heading">Made for coding agents</h2>
+    <p>
+      <a href="/docs/cli-agents/"><code>setu agents</code></a> writes a brief that tells a coding
+      agent how your project is put together. You can also add it when you create a project with
+      <code>setu new my-app --agents</code>.
+      <a href="/docs/cli-check/"><code>setu check</code></a> says what is wired wrong and links to
+      the repair.
+    </p>
   </section>
 
   <section class="landing-section" aria-labelledby="capabilities-heading">
@@ -135,17 +150,16 @@ const principles = [
       </div>
       <pre class="code-editor-code"><code><span class="line"><span class="line-number">1</span><span class="syntax-keyword">import</span> &#123; <span class="syntax-function">createApplication</span> &#125; <span class="syntax-keyword">from</span> <span class="syntax-string">'@setu-ts/kernel'</span>;</span>
 <span class="line"><span class="line-number">2</span><span class="syntax-keyword">import</span> &#123; <span class="syntax-function">RuntimePlugin</span> &#125; <span class="syntax-keyword">from</span> <span class="syntax-string">'@setu-ts/runtime'</span>;</span>
-<span class="line"><span class="line-number">3</span><span class="syntax-keyword">import</span> &#123; <span class="syntax-function">LoggerPlugin</span> &#125; <span class="syntax-keyword">from</span> <span class="syntax-string">'@setu-ts/logger-plugin'</span>;</span>
-<span class="line"><span class="line-number">4</span></span>
-<span class="line"><span class="line-number">5</span><span class="syntax-keyword">const</span> <span class="syntax-variable">app</span> = <span class="syntax-function">createApplication</span>(&#123;</span>
-<span class="line"><span class="line-number">6</span>  plugins: [<span class="syntax-function">RuntimePlugin</span>(), <span class="syntax-function">LoggerPlugin</span>(&#123; level: <span class="syntax-string">'info'</span> &#125;)],</span>
-<span class="line"><span class="line-number">7</span>&#125;);</span>
-<span class="line"><span class="line-number">8</span></span>
-<span class="line"><span class="line-number">9</span>app.router.<span class="syntax-function">get</span>(<span class="syntax-string">'/'</span>, (ctx) =&gt; &#123;</span>
-<span class="line"><span class="line-number">10</span>  <span class="syntax-keyword">return</span> ctx.response.<span class="syntax-function">json</span>(&#123; message: <span class="syntax-string">'Hello, World!'</span> &#125;);</span>
-<span class="line"><span class="line-number">11</span>&#125;);</span>
-<span class="line"><span class="line-number">12</span></span>
-<span class="line"><span class="line-number">13</span><span class="syntax-keyword">await</span> app.<span class="syntax-function">start</span>(&#123; port: <span class="syntax-number">3000</span> &#125;);</span></code></pre>
+<span class="line"><span class="line-number">3</span></span>
+<span class="line"><span class="line-number">4</span><span class="syntax-keyword">const</span> <span class="syntax-variable">app</span> = <span class="syntax-function">createApplication</span>(&#123;</span>
+<span class="line"><span class="line-number">5</span>  plugins: [<span class="syntax-function">RuntimePlugin</span>()],</span>
+<span class="line"><span class="line-number">6</span>&#125;);</span>
+<span class="line"><span class="line-number">7</span></span>
+<span class="line"><span class="line-number">8</span>app.router.<span class="syntax-function">get</span>(<span class="syntax-string">'/'</span>, (ctx) =&gt; &#123;</span>
+<span class="line"><span class="line-number">9</span>  <span class="syntax-keyword">return</span> ctx.response.<span class="syntax-function">json</span>(&#123; message: <span class="syntax-string">'Hello, World!'</span> &#125;);</span>
+<span class="line"><span class="line-number">10</span>&#125;);</span>
+<span class="line"><span class="line-number">11</span></span>
+<span class="line"><span class="line-number">12</span><span class="syntax-keyword">await</span> app.<span class="syntax-function">start</span>(&#123; port: <span class="syntax-number">3000</span> &#125;);</span></code></pre>
     </div>
     <p>
       No decorators. No DI. No modules. Add capabilities as you need them — see

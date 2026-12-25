@@ -16,6 +16,7 @@ import type {
   RouteDefinition,
   RouteHandler,
   RouteInfo,
+  RouteVersionSelector,
 } from '@setu-ts/common';
 
 import {
@@ -25,7 +26,7 @@ import {
   withLeadingSlash,
 } from './route-matcher.ts';
 import { buildRouteUrl } from './route-urls.ts';
-import { isVersionId, joinVersionPath } from './versioning.ts';
+import { isVersionId, joinVersionPath, versionSelectorOf } from './versioning.ts';
 import type { ResolvedVersioning } from './versioning.ts';
 import type { ResponseShaper } from '../context/response.ts';
 
@@ -379,6 +380,9 @@ export class Router implements IRouterApi {
   readonly #routesByName = new Map<string, RouteEntry>();
   readonly #owner: () => string | undefined;
   readonly #versioning: ResolvedVersioning;
+
+  /** Where the request carries its version, for {@linkcode listRoutes}; absent under `'uri'`. */
+  readonly #versionSelector: RouteVersionSelector | undefined;
   #diagnosticsSink: ((event: RouteRegistrationEvent) => void) | undefined;
   /**
    * The startup compile step for routes registered AFTER start. `undefined`
@@ -392,6 +396,7 @@ export class Router implements IRouterApi {
   ) {
     this.#owner = owner;
     this.#versioning = versioning;
+    this.#versionSelector = versionSelectorOf(versioning);
   }
 
   /**
@@ -947,6 +952,7 @@ export class Router implements IRouterApi {
       path: entry.pattern,
       ...(entry.owner === undefined ? {} : { owner: entry.owner }),
       definition: entry.definition,
+      ...(this.#versionSelector === undefined ? {} : { versionSelector: this.#versionSelector }),
     }));
   }
 }

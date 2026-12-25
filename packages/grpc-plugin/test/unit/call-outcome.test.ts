@@ -14,6 +14,7 @@ import { loadConnectModule } from '../../src/transports/connect-loader.ts';
 import {
   callOutcome,
   GRPC_CODE,
+  isConnectFailure,
   isExcessiveLoadReset,
   isRefusedStream,
   retryableGrpcCode,
@@ -583,4 +584,36 @@ it('retains the HTTP fallback for unknown real Connect JSON error codes', () => 
     wire: valid.isWireError,
     raw: valid.rawMessage,
   });
+});
+
+const system = (syscall: string, code = 'ECONNREFUSED'): Error =>
+  Object.assign(new Error(`${syscall} ${code}`), { syscall, code });
+
+it.each([
+  ['a refused connect', system('connect'), true],
+  ['a connect that timed out', system('connect', 'ETIMEDOUT'), true],
+  ['a failed lookup', system('getaddrinfo', 'ENOTFOUND'), true],
+  ['one inside a Connect error', ConnectError.from(system('connect')), true],
+  ['one as the cause', new Error('outer', { cause: system('connect') }), true],
+  ['several refused addresses', new AggregateError([system('connect'), system('connect')]), true],
+  [
+    'several addresses, one lost later',
+    new AggregateError([system('connect'), system('read')]),
+    false,
+  ],
+  ['several addresses, one unknown', new AggregateError([system('connect'), null]), false],
+  ['no address', new AggregateError([]), false],
+  ['a connection lost while reading', system('read', 'ECONNRESET'), false],
+  ['a connection lost while writing', system('write', 'EPIPE'), false],
+  ['the code alone', Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), false],
+  ['a text', 'connect ECONNREFUSED', false],
+  ['nothing', undefined, false],
+])('reads %s as a connection that was never made: %#', (_name, error, expected) => {
+  expect(isConnectFailure(error)).toBe(expected);
+});
+
+it('stops looking for a refused connection five causes deep', () => {
+  const wrap = (depth: number): unknown =>
+    depth === 0 ? system('connect') : new Error('outer', { cause: wrap(depth - 1) });
+  expect([isConnectFailure(wrap(4)), isConnectFailure(wrap(5))]).toEqual([true, false]);
 });

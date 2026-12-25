@@ -21,6 +21,9 @@ import {
 } from '../shared/web-socket-transport.ts';
 import { BUN_WS_MAX_MESSAGE_BYTES } from '../shared/websocket-ceiling.ts';
 
+/** The largest `maxPayloadLength` Bun takes; it reads `0` as no messages at all. */
+const BUN_UNLIMITED_BYTES = 2 ** 32 - 1;
+
 /**
  * The per-socket data Bun carries from `server.upgrade()` through to every
  * socket handler.
@@ -91,12 +94,16 @@ export interface BunWebSocketHandlers {
  * One handler object serves every connection, which is exactly Bun's model —
  * per-connection state lives on `ws.data`, not in the handlers.
  *
+ * @param maxMessageBytes - The largest inbound message, `0` for unlimited;
+ *   16 MiB when absent
  * @returns The handler object to pass as `Bun.serve`'s `websocket` option
  * @since 0.2.0
  */
-export function createBunWebSocketHandlers(): BunWebSocketHandlers {
+export function createBunWebSocketHandlers(
+  maxMessageBytes: number = BUN_WS_MAX_MESSAGE_BYTES,
+): BunWebSocketHandlers {
   return {
-    maxPayloadLength: BUN_WS_MAX_MESSAGE_BYTES,
+    maxPayloadLength: maxMessageBytes === 0 ? BUN_UNLIMITED_BYTES : maxMessageBytes,
     open(ws: BunServerWebSocket): void {
       ws.data.sink.onOpen(createWebSocketTransport(ws));
     },

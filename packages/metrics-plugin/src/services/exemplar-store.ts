@@ -38,6 +38,12 @@ export interface ExemplarLookup {
   counter(name: string, seriesKey: string, value: number): void;
   /** Records the latest exemplar of one histogram bucket of a series. */
   histogram(name: string, seriesKey: string, bound: number, value: number): void;
+  /**
+   * Runs `record` with `context` as the span every observation in it belongs
+   * to, in place of the active one. For a caller that observes after the span
+   * has ended. `record` is synchronous, so no other observation sees it.
+   */
+  withContext(context: SpanContext, record: () => void): void;
   /** The latest exemplar of a counter series, for rendering. */
   counterFor(name: string, seriesKey: string): Exemplar | undefined;
   /** The latest exemplar of one histogram bucket, for rendering. */
@@ -54,6 +60,8 @@ export class ExemplarStore implements ExemplarLookup {
   readonly #histogram = new Map<string, Map<number, Exemplar>>();
   readonly #resolveService: () => ITelemetryService | undefined;
   #service: ITelemetryService | undefined;
+  /** The span the running {@linkcode withContext} call names. */
+  #context: SpanContext | undefined;
 
   /**
    * Creates the store.
@@ -76,11 +84,19 @@ export class ExemplarStore implements ExemplarLookup {
     return this.#service;
   }
 
-  /** The sampled active span context of the CURRENT observation. */
+  /** @inheritdoc */
+  withContext(context: SpanContext, record: () => void): void {
+    this.#context = context;
+    try {
+      record();
+    } finally {
+      this.#context = undefined;
+    }
+  }
+
+  /** The sampled span context of the CURRENT observation. */
   #sampled(): SpanContext | undefined {
-    const service = this.#capability();
-    if (service === undefined) return undefined;
-    const active = service.activeSpanContext?.();
+    const active = this.#context ?? this.#capability()?.activeSpanContext?.();
     if (active === undefined) return undefined;
     const flags = Number.parseInt(active.traceFlags, 16);
     return Number.isNaN(flags) || (flags & 1) === 0 ? undefined : active;

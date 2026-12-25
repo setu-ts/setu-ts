@@ -224,7 +224,7 @@ new `ws.room('lobby')` reach the same connections, once each.
 | `heartbeatMs`      | `number`                                                             | `0`         | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer at all. A value outside that range (or `NaN`) makes `WebSocketPlugin()` throw; a fractional value is accepted.                                                                                                                     |
 | `heartbeatPayload` | `string`                                                             | `'ping'`    | The text frame sent each tick. Read only when `heartbeatMs > 0`. An inbound text frame exactly equal to it, on a route that takes part in the heartbeat, is treated as the client's heartbeat reply: it counts as activity and is not passed to `onMessage` or ingress behaviours. An empty payload turns this off. |
 | `idleTimeoutMs`    | `number`                                                             | `0`         | Inbound silence after which a peer is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws.                                                                                                                                                                                                 |
-| `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message; `0` is unlimited. Oversized messages close with `1009`. Node enforces this while reading; Bun and Deno check after buffering.                                                                                                                                                              |
+| `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                                                                    |
 | `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                                                                                                                                                                      |
 | `routes`           | `readonly WebSocketRouteEntry[]`                                     | —           | Declarative exact-path routes. Each entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a registry factory resolved at `onInit`.                                                                                                                                                              |
 | `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —           | Plugin-level chain around raw and named message handlers. Raw frames use the route path and named events use `path#event`.                                                                                                                                                                                          |
@@ -370,6 +370,13 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   replica, register a backplane — see [Scaling beyond one replica](#scaling-beyond-one-replica).
 - **Handler errors never escape.** A throw or a rejected promise from any callback is routed to
   `onError` rather than becoming an unhandled rejection.
+- **A route with no `onError` logs its failures.** That includes every decorated gateway. An error
+  that maps to a 4xx status is a `warn`, any other an `error` with its stack; the line names the
+  route and the event, and carries the error's own message. Of the frame the plugin adds only its
+  event name, cut to a fixed length, but the message, and the stack of an `error`, are logged as
+  thrown and can quote the input: a `JSON.parse` error quotes the frame. A write to another
+  connection that has closed is a `warn`. Two kinds are logged at `debug` only, because any client
+  can cause them: a socket error, and a write to the handler's own connection after its client left.
 - **Backpressure is not managed for you.** `send` hands the frame to the platform socket. A slow
   consumer with a fast producer will buffer in the runtime; throttle at the application level.
 - **Shutdown.** `onClose` closes every live connection with `1001` (going away) and stops the
@@ -563,8 +570,8 @@ without an event table keep the raw message path.
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
 
-The message limit is enforced at the transport while reading on Node. Bun retains its per-server 16
-MB transport cap; Bun and Deno apply the plugin limit after buffering. Connection caps, idle
+The message limit is enforced at the transport while reading, on Node and Bun. Deno buffers a
+message, up to its own 64 MiB ceiling, before the plugin applies the limit. Connection caps, idle
 timeouts and application heartbeats remain off by default.
 
 ## Full API

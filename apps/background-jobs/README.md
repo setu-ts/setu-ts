@@ -23,13 +23,13 @@ one the app mints an id.
 
 ## What it shows
 
-- **Streamed uploads.** The handler hands the undisturbed request stream to `IStorage.putStream`;
-  nothing buffers the body before it reaches the storage provider (the memory provider is the one
-  that buffers, because memory is a byte store). The stream is bounded at 1 MiB by a counting
-  transform, and an upload past it answers `413` Problem Details with nothing stored: the raw
-  request stream is not covered by `RuntimePlugin`'s `maxBodyBytes`, and the memory provider would
-  otherwise buffer an unbounded body whole. The three query controls are validated before the body
-  is touched, so a refusal stores nothing either.
+- **Streamed uploads.** The handler hands `ctx.request.bodyStream({ maxBytes })` to
+  `IStorage.putStream`; nothing buffers the body before it reaches the storage provider (the memory
+  provider is the one that buffers, because memory is a byte store). The bound is 1 MiB, and an
+  upload past it answers `413` Problem Details with nothing stored. The route waits for the first
+  bytes, so a request without a body gets `400` and an object stored under the same key stays as it
+  was. The three query controls are validated before the body is touched, so a refusal stores
+  nothing either.
 - **Queue job controls.** `QueuePlugin({ adapter: 'memory' })` runs an `import` processor with
   `priority` and a per-job `timeoutMs`, a `limiter`, `onProgress` and `onCompleted`. The processor
   calls `job.updateProgress`, passes `job.signal` to its awaited work and returns `{ imported }`.

@@ -1025,6 +1025,19 @@ it('exports the breaker window from the barrel and the subpath as the same funct
   expect(common.createBreakerWindow(count, () => 0).recordFailure()).toBe(true);
 });
 
+it('keeps the body-stream helpers on their subpath', async () => {
+  const subpath = await import('@setu-ts/common/body-stream');
+  const helpers = [
+    'asBodyReadFailure',
+    'assertBodyChunk',
+    'bodyTakenError',
+    'boundedBodyStream',
+    'isInProcessFormData',
+  ];
+  expect(Object.keys(subpath).sort()).toEqual(helpers);
+  for (const helper of helpers) expect(common).not.toHaveProperty(helper);
+});
+
 it('serves the retry-delay schedule from the subpath and keeps fullJitterDelay on the barrel', async () => {
   const subpath = await import('@setu-ts/common/retry-delay');
   expect(Object.keys(subpath).sort()).toEqual(['retryDelayFor']);

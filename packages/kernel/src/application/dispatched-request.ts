@@ -1,5 +1,10 @@
 /** Web Request adaptation for in-process dispatch. @module */
 import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
+import {
+  bodyTakenError,
+  boundedBodyStream,
+  isInProcessFormData,
+} from '@setu-ts/common/body-stream';
 import type {
   DispatchOptions,
   FormBody,
@@ -24,6 +29,7 @@ export class DispatchedRequest implements IRequest {
   declare locale?: string;
   #bytes: Promise<Uint8Array> | undefined;
   #form: Promise<FormBody> | undefined;
+  #streamed = false;
 
   /** @param request - Native request to adapt
    * @param options - Reported peer and expected route supplied by the caller
@@ -43,8 +49,22 @@ export class DispatchedRequest implements IRequest {
     return new URL(this.url).pathname;
   }
   async bytes(): Promise<Uint8Array> {
+    if (this.#streamed) throw bodyTakenError();
     this.#bytes ??= this.raw.arrayBuffer().then((buffer) => new Uint8Array(buffer));
     return await this.#bytes;
+  }
+  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+  bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
+    if (this.#streamed) throw bodyTakenError();
+    const bound =
+      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
+    if (this.#bytes !== undefined) return boundedBodyStream(this.#bytes, bound);
+    const stream = boundedBodyStream(this.raw.body, {
+      ...bound,
+      release: isInProcessFormData(this.raw.headers.get('content-type')),
+    });
+    this.#streamed = true;
+    return stream;
   }
   async text(): Promise<string> {
     return new TextDecoder().decode(await this.bytes());

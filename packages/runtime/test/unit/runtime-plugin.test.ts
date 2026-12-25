@@ -6,6 +6,7 @@
  * @module
  */
 
+import process from 'node:process';
 import { RuntimePlugin } from '../../src/plugin/runtime-plugin.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
@@ -617,6 +618,24 @@ describe('runtime-plugin | reportError', () => {
 
     expect(() => captured.reportError!({ msg: 'WebSocket handshake failed' })).not.toThrow();
     expect(reported).toEqual([]);
+  });
+
+  it.each(['warn', 'error'] as const)('handles a logger whose %s rejects', async (level) => {
+    const { captured, ctx } = createReportingHarness(createFakeRuntimeServices('node'));
+    ctx.services.register(CAPABILITIES.LOGGER, {
+      ...recordingLogger([]),
+      [level]: () => Promise.reject(new Error('sink')),
+    });
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      captured.reportError!({ level, msg: 'Request refused before routing' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(unhandled).toEqual([]);
   });
 
   it('is silent when neither a logger nor a reportError sink exists', () => {

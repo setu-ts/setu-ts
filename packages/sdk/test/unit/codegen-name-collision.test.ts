@@ -207,3 +207,55 @@ describe('a hoisted alias yields to a claimed name instead of aborting (M99c V7-
     expect(generated).toBe(fixture);
   });
 });
+
+describe('two arguments of one operation that would share a name', () => {
+  const generate = (
+    parameters: readonly { name: string; in: 'query' | 'header' }[],
+    withBody = false,
+  ): string =>
+    generateOpenApiClient({
+      openapi: '3.1.0',
+      paths: {
+        '/items': {
+          post: {
+            operationId: 'addItem',
+            parameters: [...parameters],
+            ...(withBody
+              ? { requestBody: { content: { 'application/json': { schema: INLINE_SHAPE } } } }
+              : {}),
+            responses: { '204': { description: 'Done' } },
+          },
+        },
+      },
+    });
+
+  it.each([
+    [
+      [
+        { name: 'apiKey', in: 'query' },
+        { name: 'api-key', in: 'header' },
+      ],
+      false,
+      "the query parameter 'apiKey' and the header 'api-key' would both be the argument 'apiKey'",
+    ],
+    [
+      [
+        { name: 'sort-by', in: 'query' },
+        { name: 'sortBy', in: 'query' },
+      ],
+      false,
+      "the query parameter 'sort-by' and the query parameter 'sortBy' would both be",
+    ],
+    [
+      [{ name: 'body', in: 'header' }],
+      true,
+      "the body and the header 'body' would both be the argument 'body'",
+    ],
+  ] as const)('refuses them, naming both (%#)', (parameters, withBody, message) => {
+    expect(() => generate(parameters, withBody)).toThrow(message);
+  });
+
+  it('leaves a parameter named body alone in an operation without one', () => {
+    expect(generate([{ name: 'body', in: 'query' }])).toContain('  body?: string;');
+  });
+});

@@ -81,7 +81,7 @@ const READMES: Readonly<Record<string, number>> = {
   // and batch-recipe examples.
   'packages/queue-plugin/README.md': 16,
   // M149: +3 for the transfer-run, assertTransferList and task-module examples.
-  'packages/worker-pool-plugin/README.md': 7,
+  'packages/worker-pool-plugin/README.md': 8,
   // M98b: +1 for the development-only composition example, which must
   // really compile — it is the answer to "how do I keep this out of
   // production" and a broken one would be worse than none.
@@ -106,7 +106,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M147: +5 for signed values, signed links, the accounts option, the reset routes and remember-me.
   // Authentication events: +1 for the CAPABILITIES.AUTH_EVENTS subscribe example.
   // M143n: topic sections move to docs/auth-*.md, gated as guides.
-  'packages/auth-plugin/README.md': 9,
+  'packages/auth-plugin/README.md': 10,
   'packages/static-plugin/README.md': 3,
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
@@ -195,11 +195,11 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/metrics-plugin/README.md': 2,
   // +1 for the chosen-name-server resolver example.
   // M149: +1 for the transferable() task-module example.
-  'packages/runtime/README.md': 6,
+  'packages/runtime/README.md': 7,
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
   'packages/sdk/README.md': 16,
-  'packages/telemetry-plugin/README.md': 2,
+  'packages/telemetry-plugin/README.md': 3,
   // Recording fakes: +1 for the capability override example.
   'packages/testing/README.md': 11,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —
@@ -225,7 +225,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M149: +1 for the store-channel and inbox example.
   'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
-  'packages/openapi-plugin/README.md': 8,
+  'packages/openapi-plugin/README.md': 9,
   // M147: +2 for the credentials-file option and the editing script.
   'packages/secrets-plugin/README.md': 9,
   'packages/service-discovery-plugin/README.md': 6,

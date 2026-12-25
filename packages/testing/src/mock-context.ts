@@ -21,6 +21,7 @@ import {
   sealRequestIdentity,
 } from '@setu-ts/common';
 
+import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
 import { MockServiceRegistry } from './mock-registry.ts';
 
 // ---------------------------------------------------------------------------
@@ -171,6 +172,9 @@ class MockRequest implements IRequest {
   readonly #bodyBytes: Uint8Array | undefined;
   /** The memoized form read — the in-flight promise, never the resolved value. */
   #form: Promise<FormBody> | undefined;
+  // A stream takes the body, as it does on a served request.
+  #read = false;
+  #streamed = false;
 
   constructor(options: {
     method: string;
@@ -240,17 +244,38 @@ class MockRequest implements IRequest {
    * body keeps parsing as `{}`, exactly as before.
    */
   json<T = unknown>(): Promise<T> {
-    return Promise.resolve().then(
-      () => parseJsonBody(this.#bodyText === '' ? '{}' : this.#bodyText) as T,
-    );
+    return this.text().then((text) => parseJsonBody(text === '' ? '{}' : text) as T);
   }
 
   text(): Promise<string> {
-    return Promise.resolve(this.#bodyText);
+    return this.#take().then(() => this.#bodyText);
   }
 
   bytes(): Promise<Uint8Array> {
-    return Promise.resolve(this.#bodyBytes ?? new TextEncoder().encode(this.#bodyText));
+    return this.#take().then(() => this.#wireBytes());
+  }
+
+  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+  bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
+    if (this.#streamed) throw bodyTakenError();
+    const stream = boundedBodyStream(
+      Promise.resolve(this.#wireBytes()),
+      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' },
+    );
+    this.#streamed = !this.#read;
+    return stream;
+  }
+
+  /** The body as the bytes a client would have sent. */
+  #wireBytes(): Uint8Array {
+    return this.#bodyBytes ?? new TextEncoder().encode(this.#bodyText);
+  }
+
+  /** Marks a buffered read, refused once a stream has taken the body. */
+  #take(): Promise<void> {
+    if (this.#streamed) return Promise.reject(bodyTakenError());
+    this.#read = true;
+    return Promise.resolve();
   }
 
   /**

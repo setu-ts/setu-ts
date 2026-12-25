@@ -12,6 +12,7 @@ import type {
   IWebSocketTransport,
   WebSocketReadyState,
 } from '@setu-ts/common';
+import { ConnectionNotOpenError } from '../errors/connection-not-open.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 
 /**
@@ -122,7 +123,7 @@ export class WebSocketConnection implements IWebSocketConnection {
   /** The write itself: refused once closed, then handed to the transport. */
   #send(data: string | Uint8Array): void {
     if (!this.isOpen) {
-      throw new Error(`Cannot send on WebSocket connection ${this.#id}: it is not open`);
+      throw new ConnectionNotOpenError(this);
     }
     this.#transport.send(data);
   }

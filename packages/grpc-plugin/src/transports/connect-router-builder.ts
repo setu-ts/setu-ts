@@ -30,7 +30,8 @@ import type {
 } from '../interfaces/connect-runtime.ts';
 import type { EmbeddedDescriptors } from '../descriptors/embedded-descriptors.ts';
 import type { IHealthService, ILogger } from '@setu-ts/common';
-import { serializeError } from '@setu-ts/common';
+import { isPromiseLike, maskUrlUserinfo, serializeError } from '@setu-ts/common';
+import { grpcCodeName, isCallerFailure } from './failure-level.ts';
 
 /** Fully-qualified name of the built-in health service. */
 const HEALTH_SERVICE_NAME = 'grpc.health.v1.Health';
@@ -130,6 +131,7 @@ export function buildConnectRouter(options: BuildConnectRouterOptions): {
         definition,
         (entry.implementation ?? {}) as Record<string, unknown>,
         resolveLogger,
+        connectRuntime.errorCode,
       ),
     );
   }
@@ -181,8 +183,10 @@ export function buildConnectRouter(options: BuildConnectRouterOptions): {
 
 /**
  * Wraps a service implementation's procedures so a thrown handler error is
- * logged at `error` level — with the procedure name and a serialized error
- * (X7-5) — and then rethrown, leaving Connect's masked wire response unchanged.
+ * logged with the procedure name and then rethrown, leaving Connect's masked
+ * wire response unchanged. A server fault is an `error` with its stack (X7-5);
+ * a failure that is the caller's ({@linkcode isCallerFailure}) is a `warn` with
+ * the code and the message, as the HTTP error handler logs a 4xx.
  *
  * Procedures are resolved the same way Connect resolves them: by the service
  * descriptor's declared method names and a property lookup on the
@@ -204,12 +208,14 @@ export function buildConnectRouter(options: BuildConnectRouterOptions): {
  * @param definition - The service descriptor (declared method names + name)
  * @param implementation - The application's implementation object
  * @param resolveLogger - Resolves the logger at call time
+ * @param codeOf - Reads the code of a Connect error
  * @returns A wrapped implementation (the same object when there is no logger and nothing to wrap)
  */
 function withErrorLogging(
   definition: ServiceDescriptorLike,
   implementation: Record<string, unknown>,
   resolveLogger: (() => ILogger | undefined) | undefined,
+  codeOf: ConnectRuntime['errorCode'],
 ): Record<string, unknown> {
   // No logger → nothing to log → pass the implementation through untouched
   // (the same object), exactly as before the logging wrapper existed.
@@ -234,6 +240,7 @@ function withErrorLogging(
       key,
       (value as (...args: unknown[]) => unknown).bind(implementation),
       resolveLogger,
+      codeOf,
     );
     out ??= { ...implementation };
     out[key] = wrapped;
@@ -302,6 +309,7 @@ function guardProcedure(
   method: string,
   fn: (...args: unknown[]) => unknown,
   resolveLogger: () => ILogger | undefined,
+  codeOf: ConnectRuntime['errorCode'],
 ): (...args: unknown[]) => unknown {
   const procedure = `${typeName}/${method}`;
   // Logs the error (when a logger resolves) and rethrows it so the masked
@@ -314,14 +322,25 @@ function guardProcedure(
   // error. Without the guards, a logger failure would escape `reportAndRethrow`
   // before the `throw error`, and an outer interceptor would observe the logger
   // failure instead of the handler failure.
-  const reportAndRethrow = (error: unknown): never => {
+  const reportAndRethrow = (error: unknown, signal: AbortSignal | undefined): never => {
     try {
       const logger = resolveLogger();
       if (logger !== undefined) {
-        logger.error('gRPC handler failed', {
-          procedure,
-          ...serializeError(error),
-        });
+        const serialized = serializeError(error);
+        let written: unknown;
+        if (isCallerFailure(error, signal, codeOf)) {
+          const code = grpcCodeName(codeOf(error));
+          written = logger.warn('gRPC handler failed', {
+            procedure,
+            ...(code === undefined ? {} : { code }),
+            name: serialized.name,
+            message: maskUrlUserinfo(serialized.message),
+          });
+        } else {
+          written = logger.error('gRPC handler failed', { procedure, ...serialized });
+        }
+        // An `async` method that rejects would end the process.
+        if (isPromiseLike(written)) Promise.resolve(written).catch(() => {});
       }
     } catch {
       // The logger itself failed (or could not be resolved). No safe channel
@@ -331,11 +350,14 @@ function guardProcedure(
     throw error;
   };
   return (...args: unknown[]) => {
+    // Connect passes the call's context second, whatever the method's kind.
+    const signal = (args[1] as { readonly signal?: AbortSignal } | undefined)?.signal;
+    const fail = (error: unknown): never => reportAndRethrow(error, signal);
     let result: unknown;
     try {
       result = fn(...args);
     } catch (error) {
-      reportAndRethrow(error);
+      fail(error);
     }
     // The inspection below reads `result.then` and
     // `result[Symbol.asyncIterator]` — property accesses that can themselves
@@ -355,13 +377,13 @@ function guardProcedure(
         // re-review round 2, finding 2). `Promise.resolve` invokes the
         // thenable's `then` and yields a native promise, so the rejection
         // handler below is reached for native and custom thenables alike.
-        return Promise.resolve(result).catch((error) => reportAndRethrow(error));
+        return Promise.resolve(result).catch(fail);
       }
       if (isAsyncIterable(result)) {
-        return withErrorLoggingIterable(result, (error) => reportAndRethrow(error));
+        return withErrorLoggingIterable(result, fail);
       }
     } catch (error) {
-      reportAndRethrow(error);
+      fail(error);
     }
     return result;
   };

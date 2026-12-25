@@ -144,8 +144,9 @@ Database errors carry twelve distinct types under the same base: `write-conflict
 condition, not just the status. See
 [Database problem types](https://github.com/setu-ts/setu-ts/blob/main/docs/problem-types.md) for
 statuses and retry actions. `ERROR_TYPE_BASE` is defined in `@setu-ts/common` and re-exported here;
-its value remains `https://setu-ts.dev/errors`. A type URI is an identifier and need not resolve.
-The `default` format ignores problem metadata and carries no `type`.
+its value remains `https://setu-ts.dev/errors`. Each framework type has a page there that says what
+it means; a type URI of your own is an identifier and need not resolve. The `default` format ignores
+problem metadata and carries no `type`.
 
 ```json
 {

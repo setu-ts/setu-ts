@@ -10,11 +10,17 @@ import type {
   IHistogram,
   IRequestContext,
   IRuntimeServices,
+  ISpan,
   MetricOptions,
   NextFunction,
   PathPattern,
 } from '@setu-ts/common';
-import { createPathMatcher, ERROR_RESPONDER_STATE_KEY, fallbackErrorStatus } from '@setu-ts/common';
+import {
+  createPathMatcher,
+  ERROR_RESPONDER_STATE_KEY,
+  fallbackErrorStatus,
+  TELEMETRY_SPAN_KEY,
+} from '@setu-ts/common';
 import type { MetricsService } from '../services/metrics-service.ts';
 
 /** Case-sensitive known HTTP methods; keep traffic from creating arbitrary series. */
@@ -171,39 +177,41 @@ export class HttpCollector {
       // prediction under errorHandler, else the kernel's fallback rule (M131b).
       const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
       const code = responder?.statusFor?.(error) ?? fallbackErrorStatus(error);
-      const status = String(code);
-      const method = methodLabel(ctx.request.method);
-
-      if (code >= 500) this.#errorsCounter?.inc(1, { method, status });
-      this.#requestsCounter?.inc(1, { method, status });
-
-      const duration = (this.#runtime.hrtime() - start) / 1000;
-      this.#durationHistogram?.observe(duration, { method, status });
+      this.#record(ctx, start, code);
 
       // Rethrow to preserve error handling
       throw error;
     } finally {
       // Always record duration and request count for non-error paths
       if (!errorOccurred) {
-        // `snapshot().status` is a non-optional number (IResponse contract).
-        const status = ctx.response.snapshot().status.toString();
-        const method = methodLabel(ctx.request.method);
-
         // Decrement active requests
         this.#activeGauge?.dec(1);
 
-        const duration = (this.#runtime.hrtime() - start) / 1000;
-        this.#durationHistogram?.observe(duration, { method, status });
-        this.#requestsCounter?.inc(1, { method, status });
-
-        // Record errors for 5xx responses
-        if (parseInt(status, 10) >= 500) {
-          this.#errorsCounter?.inc(1, { method, status });
-        }
+        // `snapshot().status` is a non-optional number (IResponse contract).
+        this.#record(ctx, start, ctx.response.snapshot().status);
       } else {
         // Decrement active requests even on error
         this.#activeGauge?.dec(1);
       }
+    }
+  }
+  /** Records one finished request, with its own span as the exemplar. */
+  #record(ctx: IRequestContext, start: number, code: number): void {
+    const labels = { method: methodLabel(ctx.request.method), status: String(code) };
+    const duration = (this.#runtime.hrtime() - start) / 1000;
+    const record = (): void => {
+      this.#durationHistogram?.observe(duration, labels);
+      this.#requestsCounter?.inc(1, labels);
+      if (code >= 500) this.#errorsCounter?.inc(1, labels);
+    };
+    // The telemetry middleware runs inside this one, so its span has ended and
+    // nothing is active any more: the span it left on the request is read.
+    const exemplars = this.#metricsService.exemplars;
+    const span = exemplars && (ctx.state.get(TELEMETRY_SPAN_KEY) as ISpan | undefined);
+    if (exemplars === undefined || span === undefined) {
+      record();
+    } else {
+      exemplars.withContext(span.spanContext(), record);
     }
   }
 }

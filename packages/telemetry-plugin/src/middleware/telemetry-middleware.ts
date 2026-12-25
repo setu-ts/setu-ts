@@ -10,15 +10,22 @@
  */
 
 import type {
+  IErrorResponder,
   IRedactionService,
   IRequestContext,
+  ISpan,
   ITelemetryService,
   MiddlewareFunction,
   NextFunction,
   SpanAttributeValue,
   TelemetryContext,
 } from '@setu-ts/common';
-import { BAGGAGE_HEADER, parseBaggage } from '@setu-ts/common';
+import {
+  BAGGAGE_HEADER,
+  ERROR_RESPONDER_STATE_KEY,
+  fallbackErrorStatus,
+  parseBaggage,
+} from '@setu-ts/common';
 import type { TracerHost } from '../interfaces/index.ts';
 import { TELEMETRY_BAGGAGE_STATE_KEY, TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';
 import { contextToTraceparent } from '@setu-ts/common';
@@ -78,6 +85,20 @@ function parentContextOf(
     ...(extracted.tracestate !== undefined ? { tracestate: extracted.tracestate } : {}),
     ...(baggage !== undefined ? { baggage } : {}),
   };
+}
+
+/**
+ * Records the status a request is served with. The span is an error from 500
+ * up and `ok` below 400; a 4xx leaves it unset, because the caller was refused
+ * and the service did not fail (the OpenTelemetry HTTP rule for a server span).
+ */
+function recordStatus(span: ISpan, status: number): void {
+  span.setAttribute('http.status_code', status);
+  if (status >= 500) {
+    span.setStatus('error');
+  } else if (status < 400) {
+    span.setStatus('ok');
+  }
 }
 
 /**
@@ -146,6 +167,10 @@ export function telemetryMiddleware(
     // entries: whatever a tracer host extracted itself is never carried.
     const parentContext = parentContextOf(extractedContext, allowedBaggage);
 
+    // A thrown error served as a 4xx, held until the span has ended: letting
+    // it pass through withSpan would mark the span as an error.
+    let refusal: { readonly error: unknown } | undefined;
+
     // N4 fix: pass parentContext directly (no bridge).
     // Capture the span's context synchronously by returning it from withSpan.
     const spanContext = await service.withSpan(
@@ -187,6 +212,19 @@ export function telemetryMiddleware(
 
         try {
           await next();
+        } catch (error) {
+          // The status the client gets: the error handler's when one is
+          // installed, else the kernel's fallback rule. From 500 up, withSpan
+          // marks the span and records the exception, exactly once.
+          const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
+          const status = responder?.statusFor?.(error) ?? fallbackErrorStatus(error);
+          if (status >= 500) {
+            span.setAttribute('http.status_code', status);
+            throw error;
+          }
+          recordStatus(span, status);
+          refusal = { error };
+          return undefined;
         } finally {
           // The kernel sets `ctx.route` at route dispatch — the terminal of
           // the global pipeline, inside `next()` — so the template is
@@ -201,19 +239,7 @@ export function telemetryMiddleware(
           }
         }
 
-        // After next(), set the status code from the response snapshot.
-        // When next() throws, control propagates out of this callback to
-        // TelemetryService.withSpan, which owns the error path (setStatus
-        // 'error' + recordException + end) exactly once — so the status-code
-        // bookkeeping below is intentionally skipped on the throw path.
-        const snapshot = ctx.response.snapshot();
-        span.setAttribute('http.status_code', snapshot.status);
-
-        if (snapshot.status >= 400) {
-          span.setStatus('error');
-        } else {
-          span.setStatus('ok');
-        }
+        recordStatus(span, ctx.response.snapshot().status);
 
         // withSpan owns span.end() exactly once — no redundant end() here.
         // Return the span's context for response header injection.
@@ -221,6 +247,7 @@ export function telemetryMiddleware(
       },
       { kind: 'server', parentContext },
     );
+    if (refusal !== undefined) throw refusal.error;
 
     // A1 fix: reuse contextToTraceparent instead of hand-building the header.
     // This avoids the duplication that let F7 in (numeric traceFlags never

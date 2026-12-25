@@ -312,6 +312,7 @@ export type { UploadMetadata } from './form/upload-metadata.ts';
 // Unsupported form encoding (M94b) — the 415-branded rejection every
 // `IRequest.formData?()` producer rejects with
 export { UnsupportedFormEncodingError } from './errors/unsupported-form-encoding.ts';
+export { RequestBodyReadError, RequestBodyTooLargeError } from './errors/request-body.ts';
 
 // Runtime abstraction
 export { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from './unprocessed-response.ts';
@@ -377,6 +378,7 @@ export type {
   IRouteUrls,
   MiddlewareOptions,
   RouteInfo,
+  RouteVersionSelector,
   DispatchOptions,
   StartOptions,
 } from './plugin.ts';
@@ -737,6 +739,7 @@ export type {
   TelemetryContext,
 } from './services/telemetry.ts';
 export { TELEMETRY_CONTEXT_OPAQUE } from './services/telemetry.ts';
+export { TELEMETRY_SPAN_KEY } from './telemetry-span-key.ts';
 
 // Kernel diagnostics read contracts (M98a) — the pull-only DTO projection the
 // kernel's optional `IApplication.diagnostics` reader serves — plus the

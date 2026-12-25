@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { ISpan, ITelemetryService } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, TELEMETRY_SPAN_KEY } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
@@ -245,5 +245,80 @@ describe('exemplars — two spans, two observations, two distinct exemplars', ()
     );
 
     await app.stop();
+  });
+});
+
+describe('exemplars — the built-in HTTP metrics', () => {
+  // The telemetry middleware runs inside the collector, so its span has ended
+  // when the collector records and nothing is active any more.
+  async function scrape(
+    sampled: boolean,
+    path: string,
+  ): Promise<{ body: string; traceId: string }> {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MetricsPlugin({ exemplars: true }),
+        {
+          name: 'fake-telemetry',
+          version: '1.0.0',
+          register(ctx) {
+            const span = {
+              spanContext: () => (sampled ? SAMPLED : UNSAMPLED),
+            } as unknown as ISpan;
+            ctx.middleware.add(
+              async (c, next) => {
+                c.state.set(TELEMETRY_SPAN_KEY, span);
+                await next();
+              },
+              { priority: 30, name: 'telemetry-middleware' },
+            );
+            ctx.services.register<ITelemetryService>(
+              CAPABILITIES.TELEMETRY,
+              fakeTelemetry({ current: undefined }),
+            );
+          },
+        },
+      ],
+    });
+    app.router.get('/ok', (c) => c.response.text('done'));
+    app.router.get('/fault', () => {
+      throw new Error('fault');
+    });
+    await app.start();
+    try {
+      await app.inject({ method: 'GET', url: `http://localhost${path}` });
+      const metrics = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/metrics',
+        headers: { accept: OPENMETRICS_ACCEPT },
+      });
+      return { body: metrics.body ?? '', traceId: SAMPLED.traceId };
+    } finally {
+      await app.stop();
+    }
+  }
+
+  it('carry the trace of an answered request', async () => {
+    const { body, traceId } = await scrape(true, '/ok');
+    expect(body).toMatch(
+      new RegExp(`http_requests_total\\{[^}]*status="200"[^}]*\\} 1 # \\{trace_id="${traceId}"`),
+    );
+    expect(body).toMatch(
+      new RegExp(`http_request_duration_seconds_bucket\\{[^}]*\\} 1 # \\{trace_id="${traceId}"`),
+    );
+  });
+
+  it('carry the trace of a request that threw', async () => {
+    const { body, traceId } = await scrape(true, '/fault');
+    expect(body).toMatch(
+      new RegExp(`http_request_errors_total\\{[^}]*\\} 1 # \\{trace_id="${traceId}"`),
+    );
+  });
+
+  it('carry none for an unsampled request', async () => {
+    const { body } = await scrape(false, '/ok');
+    expect(body).toContain('http_requests_total{');
+    expect(body).not.toContain('trace_id');
   });
 });

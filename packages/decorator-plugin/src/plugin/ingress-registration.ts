@@ -1678,7 +1678,8 @@ export async function registerIngresses(
           );
           const subscription = await broker.subscribe(
             definition.topic,
-            definition.handler,
+            // Called on its definition: `handler` may be a method that reads `this`.
+            (message, metadata) => definition.handler(message, metadata),
             definition.options,
           );
           warnUnconfirmedFanOut(

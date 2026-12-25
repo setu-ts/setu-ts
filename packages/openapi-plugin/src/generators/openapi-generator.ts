@@ -13,6 +13,8 @@ import {
   validationMetadataOf,
 } from '@setu-ts/common';
 
+import { constrains, isObjectSchema, objectFieldsOf } from './object-fields.ts';
+import type { ObjectFields } from './object-fields.ts';
 import type { OpenApiSchemaObject } from '../transformers/zod-to-openapi.ts';
 import { isStructuralShape, ZodToOpenApi } from '../transformers/zod-to-openapi.ts';
 import type { SchemaIo } from '../transformers/zod-to-openapi.ts';
@@ -22,13 +24,26 @@ import {
   isRouteExcluded,
 } from './declared-operation-ids.ts';
 import { buildDocumentMetadata, validateDocumentMetadata } from './document-metadata.ts';
-import { fileMetadataOf, formFileFieldsOf, formJsonFieldsOf } from './form-fields.ts';
+import {
+  bodyShapesOf,
+  fileFieldsIn,
+  fileMetadataOf,
+  formFileFieldsOf,
+  formJsonFieldsOf,
+  jsonFieldsIn,
+} from './form-fields.ts';
 import {
   collectErrorFacts,
   deriveErrorStatuses,
   documentsBearerChallenge,
   PROBLEM_DETAILS_SCHEMA,
 } from './error-responses.ts';
+import {
+  apiKeyHeaderParameters,
+  RESERVED_HEADER_NAMES,
+  validateHeaderParameter,
+} from './security-header.ts';
+import { versionHeader, versionMediaTypes } from './version-selector.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 
 /**
@@ -57,19 +72,6 @@ export interface OpenApiTag {
 
 /** Prefix of a component reference in the generated document. */
 const COMPONENT_REF_PREFIX = '#/components/schemas/';
-
-/**
- * Header names a route's `headers` schema may not document as parameters
- * (M143l §3.16). Per OpenAPI 3.1 such a parameter "SHALL be ignored" by
- * tooling, and Swagger UI draws it but never sends it — so a hand-declared
- * one is dropped from the operation's parameters with a warning, and the way
- * out is a security scheme. Compared by lower-cased name.
- */
-const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
-  'authorization',
-  'accept',
-  'content-type',
-]);
 
 /**
  * The keywords of a declared upload body that the merged multipart body sets
@@ -117,14 +119,19 @@ function schemaPathName(path: readonly (string | number)[]): string {
 }
 
 /** Reads Zod's public metadata API without coupling the generator to Zod internals. */
-function schemaId(schema: unknown): string | undefined {
+function schemaMetadata(schema: unknown): Record<string, unknown> {
   try {
-    const candidate = schema as { meta?: () => { id?: unknown } | undefined } | null | undefined;
-    const id = typeof candidate?.meta === 'function' ? candidate.meta()?.id : undefined;
-    return typeof id === 'string' && id.length > 0 ? id : undefined;
+    const candidate = schema as { meta?: () => Record<string, unknown> | undefined } | null;
+    return (typeof candidate?.meta === 'function' ? candidate.meta() : undefined) ?? {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** The non-empty `id` a schema was given, if any. */
+function schemaId(schema: unknown): string | undefined {
+  const { id } = schemaMetadata(schema);
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
 
 /**
@@ -150,16 +157,19 @@ function toPascalCase(hint: string): string {
  * The binary file field both the `formFile()` path and the upload branch
  * document: a string in binary form, so the SDK codegen types it `Blob`.
  *
- * @param description - An optional description copied onto the field
+ * @param metadata - The field's own annotations (`title`, `description`, `examples`, …)
  * @returns The binary field schema
  */
-function binaryField(description: unknown): OpenApiSchemaObject {
-  return {
+function binaryField(metadata: Record<string, unknown> = {}): OpenApiSchemaObject {
+  const field: OpenApiSchemaObject = {
     type: 'string',
     format: 'binary',
     contentMediaType: 'application/octet-stream',
-    ...(typeof description === 'string' ? { description } : {}),
   };
+  // The document names the component, and the field stays a binary string.
+  const annotations = Object.entries(metadata).filter(([key]) => key !== 'id' && !(key in field));
+  // Copied through JSON, as zod copies the annotations of every other schema.
+  return { ...field, ...JSON.parse(JSON.stringify(Object.fromEntries(annotations))) };
 }
 
 /**
@@ -256,6 +266,13 @@ export interface OpenApiOperation {
   /** Response codes. */
   readonly responses: Record<string, OpenApiResponse>;
   /**
+   * The `Accept` value that selects the operation's API version, when the
+   * application reads the version from a media-type parameter. OpenAPI ignores
+   * a header parameter named `Accept`, so the generated client reads this.
+   * @since 0.15.0
+   */
+  readonly 'x-setu-accept'?: string;
+  /**
    * Machine-readable vendor extension naming the schema nodes on THIS
    * operation the transformer could not represent (a zod `z.date()` field,
    * for example). Each entry names the operation (`at`) and why (`reason`).
@@ -304,6 +321,12 @@ export interface OpenApiParameter {
    * @since 0.14.0
    */
   readonly 'x-setu-idempotency-key'?: boolean;
+  /**
+   * Marks the header that selects the operation's API version. The generated
+   * client sends its one allowed value by itself.
+   * @since 0.15.0
+   */
+  readonly 'x-setu-api-version'?: boolean;
 }
 
 /**
@@ -459,9 +482,15 @@ export interface OpenApiGeneratorOptions {
    *
    * A requirement declared on the route's own `schema.security` always wins.
    *
+   * `headerParameter: true` also lists the header of an API-key scheme as an
+   * optional parameter of each operation whose own requirement, derived or
+   * declared, names it, unless the route declares that header itself. It needs
+   * `scheme` to be `{ type: 'apiKey', in: 'header', name }`, with a name that
+   * OpenAPI does not reserve (`Accept`, `Content-Type`, `Authorization`).
+   *
    * @defaultValue undefined — nothing is derived
    */
-  readonly deriveSecurity?: { readonly scheme: string };
+  readonly deriveSecurity?: { readonly scheme: string; readonly headerParameter?: boolean };
   /**
    * Router paths to leave out of the generated document.
    *
@@ -713,8 +742,12 @@ export class OpenApiGenerator {
   #problemUsed = false;
   /** Whether a `generate` call is in flight; gates `#perDocComponents` recording. */
   #generating = false;
-  /** Guards hoisting reentrancy: the node being hoisted must transform normally. */
-  readonly #hoisting: Set<unknown>;
+  /** The components being built, by schema, so that a use inside one refers to it. */
+  readonly #hoisting: Map<unknown, string>;
+  /** The schema whose component is about to be built: it must transform normally. */
+  #entering: unknown = undefined;
+  /** Components referred to while they were built, which therefore must exist. */
+  readonly #selfReferenced = new Set<string>();
   /** `'count'` fills `#schemaCounts`; `'emit'` hoists anything counted twice or carrying an id. */
   #pass: 'count' | 'emit';
   /** Name hint for the schema currently being resolved, e.g. `PostOrdersBody`. */
@@ -757,6 +790,8 @@ export class OpenApiGenerator {
   readonly #operationDiagnostics: { at: string; reason: string }[] = [];
   /** The operationId of the operation currently being built. */
   #currentOperationId = '';
+  /** The API version of the document being built, for its version-neutral routes. */
+  #documentVersion: string | undefined;
   /** Reserved before a hoisted root descends into its children. */
   #pendingHoistName: string | undefined;
   /**
@@ -770,10 +805,11 @@ export class OpenApiGenerator {
    * Creates a new OpenAPI generator.
    *
    * @param options - Generator options
-   * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat or `errorSchema` is unknown
+   * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat, `errorSchema` is unknown, or `deriveSecurity.headerParameter` names a scheme without an API-key header
    */
   constructor(options: OpenApiGeneratorOptions) {
     validateDocumentMetadata(options);
+    validateHeaderParameter('The document', options.securitySchemes, options.deriveSecurity);
     this.#options = {
       title: options.title ?? 'API',
       version: options.version ?? '1.0.0',
@@ -817,9 +853,15 @@ export class OpenApiGenerator {
         hint: string,
         path: readonly (string | number)[] = [],
         root = false,
+        whole = false,
       ): string => {
         if (this.#pass === 'count') return `\u0000count:${hint}`;
-        if (root && this.#pendingHoistName !== undefined) return this.#pendingHoistName;
+        // A use inside the component being built already refers to it by that
+        // name, so a definition that the root adds something to needs another.
+        const pending = this.#pendingHoistName;
+        if (root && pending !== undefined && (whole || !this.#selfReferenced.has(pending))) {
+          return pending;
+        }
         const explicit = !root && !/^__schema\d+$/.test(hint) && isComponentName(hint);
         return explicit
           ? this.#claimIdName(hint)
@@ -843,12 +885,15 @@ export class OpenApiGenerator {
         }
       },
     };
-    this.#transformer = new ZodToOpenApi((schema, path) => this.#hook(schema, path), channels);
+    this.#transformer = new ZodToOpenApi((schema, path) => this.#hook(schema, path), {
+      ...channels,
+      isCounting: () => this.#pass === 'count',
+    });
     this.#parameterTransformer = new ZodToOpenApi(undefined, channels);
     this.#schemaMap = new Map();
     this.#componentSchemas = new Map();
     this.#schemaCounts = new Map();
-    this.#hoisting = new Set();
+    this.#hoisting = new Map();
     this.#pass = 'emit';
     this.#nameHint = 'Schema';
   }
@@ -953,6 +998,7 @@ export class OpenApiGenerator {
     this.#perDocComponents.clear();
     this.#schemaCounts.clear();
     this.#reservedNames.clear();
+    this.#selfReferenced.clear();
     this.#siteRootNames.clear();
   }
 
@@ -967,15 +1013,11 @@ export class OpenApiGenerator {
   addSchema(name: string, schema: unknown): void {
     this.#dropPreviousDocument();
     this.#registered.add(schema);
-    // Transformed under the reentrancy guard, so the hook does not answer this
-    // node with a `$ref` to the component it is in the middle of building.
-    this.#hoisting.add(schema);
     // A contributor registration names one component and says nothing about
     // which side uses it, so it keeps the output view it has always had. A
     // request site that reaches the same schema gets its own `<name>Input` twin
     // (`#sideSibling`) when the two views differ.
-    const transformed = this.#transformer.transform(schema, 'output');
-    this.#hoisting.delete(schema);
+    const transformed = this.#transformAs(name, schema, 'output');
     this.#schemaMap.set(schema, { output: name });
     this.#componentSchemas.set(name, transformed);
     this.#registeredNames.add(name);
@@ -985,13 +1027,16 @@ export class OpenApiGenerator {
    * Generates an OpenAPI document from routes.
    *
    * @param routes - Array of route information
+   * @param apiVersion - The version the document describes; a version-neutral
+   *   route is documented under it when the path does not name the version
    * @returns The complete OpenAPI 3.1 document
    * @throws {OperationIdError} If an included declared id is blank or duplicated
    * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a route
    *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
    */
-  generate(routes: readonly RouteInfo[]): OpenApiDocument {
+  generate(routes: readonly RouteInfo[], apiVersion?: string): OpenApiDocument {
     this.#dropPreviousDocument();
+    this.#documentVersion = apiVersion;
     this.#generating = true;
     try {
       // Pass 1 counts how many sites reference each schema identity, INCLUDING
@@ -1123,6 +1168,19 @@ export class OpenApiGenerator {
 
     // Build parameters from params and query schemas
     const parameters = this.#buildParameters(route, schema, operationId);
+    // The operation's version, when the path does not name it. A neutral route
+    // takes the document's, so a `defaultVersion` cannot send it elsewhere.
+    const selector = route.versionSelector;
+    const version = route.definition.version ?? this.#documentVersion;
+    if (selector?.in === 'header' && version !== undefined) {
+      if (RESERVED_HEADER_NAMES.has(selector.name.toLowerCase())) {
+        this.#warn(
+          `The API version header '${selector.name}' is not in the document: OpenAPI 3.1 ` +
+            `requires tooling to ignore a parameter with that name. Generated clients cannot ` +
+            `select a version; read it from another header.`,
+        );
+      } else parameters.push(...versionHeader(selector.name, version, parameters));
+    }
 
     // Build request body from body schema
     let requestBody: OpenApiRequestBody | undefined;
@@ -1143,7 +1201,7 @@ export class OpenApiGenerator {
       .filter((brand) => brand !== undefined);
     if (uploads.length > 0) {
       const fileFields = uploads.map((upload) => {
-        const binary: OpenApiSchemaObject = binaryField(undefined);
+        const binary: OpenApiSchemaObject = binaryField();
         // `maxFiles` exactly 1 means one file; unset (or more) means an array
         // (the middleware accepts any count when it is unset).
         const field: OpenApiSchemaObject =
@@ -1154,19 +1212,16 @@ export class OpenApiGenerator {
       // unless the declared body itself lists the field as required. The body
       // is written as ONE flat object, never `allOf`: the SDK codegen refuses
       // `allOf` in a multipart body, and two upload routes sharing a body
-      // schema must stay accepted. A body that is not a plain object (a union
-      // or a nullable object; an intersection of objects arrives flattened)
-      // cannot be merged flat — the file fields are documented alone and the
-      // generator warns once, naming the route and saying its body fields are
-      // not in the document. The warning is raised in the emit pass only: in
-      // the counting pass a body already seen resolves to a placeholder, which
-      // would read as "not a plain object" and stick through `#warn`'s dedupe.
-      const inline = resolved === undefined ? undefined : this.#unwrapComponentRef(resolved);
-      const plain =
-        inline !== undefined &&
-        (inline.type === 'object' || inline.properties !== undefined) &&
-        inline.$ref === undefined &&
-        inline.allOf === undefined;
+      // schema must stay accepted, so an intersection is merged. A body that is
+      // not a plain object (a union or a nullable object) cannot be: the file
+      // fields are documented alone. What cannot be merged of an intersection is
+      // left out. Either way the generator warns once, naming the route. It does
+      // so in the emit pass only: in the counting pass a body already seen
+      // resolves to a placeholder, which would read as "not a plain object" and
+      // stick through `#warn`'s dedupe.
+      const read = resolved === undefined ? undefined : this.#objectFields(resolved);
+      const inline = read?.schema;
+      const plain = inline !== undefined && isObjectSchema(inline);
       const properties: Record<string, OpenApiSchemaObject> = {};
       const required: string[] = [];
       if (plain && inline !== undefined) {
@@ -1177,6 +1232,11 @@ export class OpenApiGenerator {
           for (const key of inline.required) {
             if (typeof key === 'string') required.push(key);
           }
+        }
+        if (read?.complete === false && this.#pass === 'emit') {
+          this.#warn(
+            `${route.method} ${route.path}: something that a part of the declared body says could not be merged into one object, so it is not in the document.`,
+          );
         }
       } else if (inline !== undefined && this.#pass === 'emit') {
         this.#warn(
@@ -1223,17 +1283,17 @@ export class OpenApiGenerator {
       // upload fields' (a file field under an upload field's name is the
       // upload's own field, so the upload wins).
       if (schema?.body !== undefined) {
-        const declaredFiles = formFileFieldsOf(schema.body);
-        for (const [key, metadata] of declaredFiles) {
-          if (fileNames.has(key)) continue;
-          if (metadata.mimeTypes !== undefined) {
-            encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
+        // A field of a part that is left out is not in the document.
+        const documented = (key: string) => !fileNames.has(key) && Object.hasOwn(properties, key);
+        for (const shape of bodyShapesOf(schema.body)) {
+          for (const [key, metadata] of fileFieldsIn(shape)) {
+            if (documented(key) && metadata.mimeTypes !== undefined) {
+              encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
+            }
           }
-        }
-        const declaredJsons = formJsonFieldsOf(schema.body);
-        for (const key of declaredJsons.keys()) {
-          if (fileNames.has(key)) continue;
-          encoding[key] = { contentType: 'application/json' };
+          for (const key of jsonFieldsIn(shape).keys()) {
+            if (documented(key)) encoding[key] = { contentType: 'application/json' };
+          }
         }
       }
       // D19: a validation body brand without `forms: true` no longer changes
@@ -1339,6 +1399,26 @@ export class OpenApiGenerator {
       };
     }
     this.#addDerivedErrorResponses(route, responses, generated);
+    const accept =
+      selector?.in === 'media-type' && version !== undefined
+        ? versionMediaTypes(selector, version, responses, (status, type, kept) =>
+            this.#warn(
+              `${route.method} ${route.path}: response ${status} declares both '${type}' and ` +
+                `'${kept}', which are the same media type for this version; the document keeps ` +
+                `'${kept}'.`,
+            ),
+          )
+        : undefined;
+    // Precedence: a DECLARED requirement wins, then a DERIVED one, then
+    // nothing — which leaves the operation inheriting the document-level
+    // default. The declared test is deliberately `!== undefined` rather than
+    // a length check, because an empty array is the specification's way of
+    // marking an operation public and is what lets a route opt out.
+    const security = schema?.security ?? this.#deriveSecurity(route);
+    if (this.#options.deriveSecurity?.headerParameter === true && security !== undefined)
+      parameters.push(
+        ...apiKeyHeaderParameters(security, this.#options.securitySchemes, parameters),
+      );
 
     return {
       operationId,
@@ -1349,19 +1429,13 @@ export class OpenApiGenerator {
       ...(parameters.length > 0 ? { parameters } : {}),
       ...(requestBody ? { requestBody } : {}),
       responses: sortResponses(responses),
+      ...(accept === undefined ? {} : { 'x-setu-accept': accept }),
       // Absent when empty, so a document full of representable schemas is
       // byte-identical with the pre-annotation output.
       ...(this.#operationDiagnostics.length > 0
         ? { 'x-setu-unrepresentable': [...this.#operationDiagnostics] }
         : {}),
-      // Precedence: a DECLARED requirement wins, then a DERIVED one, then
-      // nothing — which leaves the operation inheriting the document-level
-      // default. The declared test is deliberately `!== undefined` rather than
-      // a length check, because an empty array is the specification's way of
-      // marking an operation public and is what lets a route opt out.
-      ...(schema?.security !== undefined
-        ? { security: schema.security }
-        : this.#deriveSecurity(route)),
+      ...(security === undefined ? {} : { security }),
     };
   }
 
@@ -1500,21 +1574,18 @@ export class OpenApiGenerator {
   /**
    * Derives an operation's security requirement from the guards on its route.
    *
-   * Returns a spreadable fragment rather than a value so the caller can splice
-   * it in without a second `undefined` check: `{}` contributes no `security`
-   * key at all, which is what lets the document-level default apply.
-   *
    * `authenticated: true` wins over `false` when both are present, because
    * that is what the middleware chain does — `publicRoute()` only calls
    * `next()`, so a route carrying it alongside `requireAuth()` still rejects
    * an anonymous caller.
    *
    * @param route - The route being documented
-   * @returns `{ security }` when a requirement was derived, else `{}`
+   * @returns The requirement, or `undefined` when no guard says anything, which
+   * leaves the document-level default to apply
    */
-  #deriveSecurity(route: RouteInfo): { security?: readonly SecurityRequirement[] } {
+  #deriveSecurity(route: RouteInfo): readonly SecurityRequirement[] | undefined {
     const derive = this.#options.deriveSecurity;
-    if (derive === undefined) return {};
+    if (derive === undefined) return undefined;
 
     let sawBrand = false;
     let authenticated = false;
@@ -1529,10 +1600,10 @@ export class OpenApiGenerator {
       }
     }
 
-    if (!sawBrand) return {};
+    if (!sawBrand) return undefined;
     // Sorted and unique so the document does not depend on guard order; an
     // authenticated route with no scope guard keeps the empty list.
-    return { security: authenticated ? [{ [derive.scheme]: [...scopes].sort() }] : [] };
+    return authenticated ? [{ [derive.scheme]: [...scopes].sort() }] : [];
   }
 
   /**
@@ -1609,7 +1680,7 @@ export class OpenApiGenerator {
     route: RouteInfo,
     schema: RouteSchema | undefined,
     operationId: string,
-  ): readonly OpenApiParameter[] {
+  ): OpenApiParameter[] {
     const parameters: OpenApiParameter[] = [];
 
     // Extract path parameters from the path template
@@ -1618,22 +1689,28 @@ export class OpenApiGenerator {
     // Hoist transform of params schema to avoid repeated transforms
     let paramsTransformed: Record<string, OpenApiSchemaObject> | undefined;
     if (schema?.params) {
-      const paramsObj = this.#unwrapComponentRef(
-        this.#transformParameterSchema(schema.params, `${operationId}Params`),
+      const paramsObj = this.#parameterFields(
+        route,
+        'params',
+        schema.params,
+        `${operationId}Params`,
       );
       paramsTransformed = paramsObj.properties ?? {};
     }
 
-    // Add path parameters. A path parameter with no entry in the route's
-    // `params` schema falls back to `{ type: 'string' }` rather than the empty
+    // Add path parameters. One that the route's `params` schema does not list,
+    // or gives no keyword that restricts it, is a string rather than the empty
     // schema, which OpenAPI reads as "any type": every path segment arrives as
     // a string, so an untyped parameter renders as `any` in Swagger UI and
     // generates an `unknown` argument in client codegen for no reason.
     for (const paramName of pathParams) {
-      const paramSchema =
-        paramsTransformed && paramName in paramsTransformed
+      const declared =
+        paramsTransformed !== undefined && Object.hasOwn(paramsTransformed, paramName)
           ? paramsTransformed[paramName]
-          : defaultPathParamSchema();
+          : {};
+      const paramSchema = constrains(declared)
+        ? declared
+        : { ...defaultPathParamSchema(), ...declared };
 
       parameters.push({
         name: paramName,
@@ -1645,9 +1722,7 @@ export class OpenApiGenerator {
 
     // Hoist transform of query schema to avoid repeated transforms
     if (schema?.query) {
-      const queryObj = this.#unwrapComponentRef(
-        this.#transformParameterSchema(schema.query, `${operationId}Query`),
-      );
+      const queryObj = this.#parameterFields(route, 'query', schema.query, `${operationId}Query`);
       const queryProps = queryObj.properties ?? {};
       const queryRequired = queryObj.required ?? [];
       for (const [name, propSchema] of Object.entries(queryProps)) {
@@ -1668,8 +1743,11 @@ export class OpenApiGenerator {
     // parameter no client can use — the way out is a security scheme. Each
     // route warns once, naming the route and the dropped names (M143l §3.16).
     if (schema?.headers) {
-      const headerObj = this.#unwrapComponentRef(
-        this.#transformParameterSchema(schema.headers, `${operationId}Headers`),
+      const headerObj = this.#parameterFields(
+        route,
+        'headers',
+        schema.headers,
+        `${operationId}Headers`,
       );
       const headerProps = headerObj.properties ?? {};
       const headerRequired = headerObj.required ?? [];
@@ -1999,8 +2077,9 @@ export class OpenApiGenerator {
    *
    * An anonymous schema referenced by two or more sites is hoisted to
    * `components/schemas` under its own Zod id, or its FIRST site's name plus
-   * the node's path inside that schema (never `Schema<n>`) and every one of those sites emits a `$ref`; one
-   * used exactly once is inlined. A schema with an id is a component at any
+   * the node's path inside that schema (never `Schema<n>`) and every one of
+   * those sites emits a `$ref`; one used exactly once is inlined, unless it
+   * refers to itself. A schema with an id is a component at any
    * count. Reuse is keyed on schema object IDENTITY, so two
    * structurally identical but separately constructed schemas are two schemas.
    * Only structural shapes are hoisted — see `isStructuralShape`. Parameter
@@ -2054,21 +2133,76 @@ export class OpenApiGenerator {
   }
 
   /**
-   * Follows ONE level of `#/components/schemas/<name>` indirection.
+   * Reads a schema's own fields, with its references followed and its
+   * intersections merged.
+   *
+   * @param schema - The transformed schema
+   * @returns The object's schema, and whether every part is in it
+   */
+  #objectFields(schema: OpenApiSchemaObject): ObjectFields {
+    return objectFieldsOf(schema, (reference) => this.#unwrapComponentRef(reference));
+  }
+
+  /**
+   * Reads the fields of a `params`, `query` or `headers` schema, and warns once
+   * about the ones it cannot read. OpenAPI lists parameters one by one, so a
+   * union has no form there.
+   *
+   * @param route - The route being documented
+   * @param site - Which schema it is
+   * @param schema - The declared schema
+   * @param nameHint - Name hint derived from the owning operation
+   * @returns The object schema that holds the fields
+   */
+  #parameterFields(
+    route: RouteInfo,
+    site: 'params' | 'query' | 'headers',
+    schema: unknown,
+    nameHint: string,
+  ): OpenApiSchemaObject {
+    const fields = this.#objectFields(this.#transformParameterSchema(schema, nameHint));
+    // As for an upload body: in the counting pass a schema already seen is a
+    // placeholder, which would read as no object.
+    if (this.#pass === 'emit') {
+      const where = `${route.method} ${route.path}: `;
+      if (constrains(fields.schema) && !isObjectSchema(fields.schema)) {
+        this.#warn(
+          `${where}the declared ${site} schema is not a plain object, so its fields are not in the document.`,
+        );
+      } else if (!fields.complete) {
+        this.#warn(
+          `${where}something that a part of the declared ${site} schema says could not be merged into one object, so it is not in the document.`,
+        );
+      }
+    }
+    return fields.schema;
+  }
+
+  /**
+   * Follows `#/components/schemas/<name>` references to the schema they end at,
+   * and keeps what each step adds beside its `$ref`.
    *
    * A RECURSIVE parameter-site schema triggers the transformer's root-cycle
    * force-hoist, which hands back a bare `$ref` instead of an object — reading
    * `.properties` off THAT would silently drop every parameter. The delivered
    * component carries the actual object shape, so dereference it before
-   * destructuring.
+   * destructuring. A copy with an id of its own (`Address.meta({ id: 'Shipping' })`)
+   * is a component that only refers to the next one.
    *
    * @param schema - The transformed schema
    * @returns The dereferenced component, or the input unchanged
    */
   #unwrapComponentRef(schema: OpenApiSchemaObject): OpenApiSchemaObject {
-    const ref = typeof schema.$ref === 'string' ? schema.$ref : undefined;
-    if (ref === undefined || !ref.startsWith(COMPONENT_REF_PREFIX)) return schema;
-    return this.#componentSchemas.get(ref.slice(COMPONENT_REF_PREFIX.length)) ?? schema;
+    let current = schema;
+    const seen = new Set<string>();
+    while (current.$ref?.startsWith(COMPONENT_REF_PREFIX) === true && !seen.has(current.$ref)) {
+      seen.add(current.$ref);
+      const { $ref, ...added } = current;
+      const target = this.#componentSchemas.get($ref.slice(COMPONENT_REF_PREFIX.length));
+      if (target === undefined) break;
+      current = { ...target, ...added };
+    }
+    return current;
   }
 
   /**
@@ -2104,6 +2238,25 @@ export class OpenApiGenerator {
   }
 
   /**
+   * Transforms a schema as the content of its component. The hook leaves the
+   * schema itself alone and answers every use inside it with the component.
+   *
+   * @param name - The component's name
+   * @param schema - The schema
+   * @param io - The side the component describes
+   * @returns The component's content
+   */
+  #transformAs(name: string, schema: unknown, io: SchemaIo): OpenApiSchemaObject {
+    this.#hoisting.set(schema, name);
+    this.#entering = schema;
+    try {
+      return this.#transformer.transform(schema, io);
+    } finally {
+      this.#hoisting.delete(schema);
+    }
+  }
+
+  /**
    * The per-node hook the deduplicating transformer consults.
    *
    * In the counting pass it records the identity and returns `undefined`, so
@@ -2119,12 +2272,18 @@ export class OpenApiGenerator {
    * @returns A `$ref`, or `undefined` to transform normally
    */
   #hook(schema: unknown, path: readonly (string | number)[] = []): OpenApiSchemaObject | undefined {
-    // The node currently BEING hoisted must transform normally, or it would
-    // answer itself with a `$ref` to the component it is building.
-    if (this.#hoisting.has(schema)) return undefined;
+    if (this.#entering === schema) {
+      this.#entering = undefined;
+      return undefined;
+    }
+    const building = this.#hoisting.get(schema);
+    if (building !== undefined) {
+      this.#selfReferenced.add(building);
+      return { $ref: `${COMPONENT_REF_PREFIX}${building}` };
+    }
 
     if (fileMetadataOf(schema) !== undefined) {
-      return binaryField((schema as { description?: unknown }).description);
+      return binaryField(schemaMetadata(schema));
     }
 
     // A `formJson` node is a `z.preprocess` over the inner schema, so its
@@ -2194,7 +2353,6 @@ export class OpenApiGenerator {
     const previousHint = this.#nameHint;
     this.#pendingHoistName = name;
     this.#nameHint = preferred;
-    this.#hoisting.add(schema);
     // `this.#io`, not the default: this is the component the hoisting site
     // will reference, so it must carry THAT site's side. Defaulting here gave
     // a hoisted request body the output shape while an inline one — the only
@@ -2202,9 +2360,8 @@ export class OpenApiGenerator {
     // reused request schema to surface.
     let transformed: OpenApiSchemaObject;
     try {
-      transformed = this.#recordHoistedRoot(schema, this.#transformer.transform(schema, this.#io));
+      transformed = this.#recordHoistedRoot(schema, this.#transformAs(name, schema, this.#io));
     } finally {
-      this.#hoisting.delete(schema);
       this.#pendingHoistName = previousName;
       this.#nameHint = previousHint;
     }
@@ -2213,7 +2370,13 @@ export class OpenApiGenerator {
     // is larger than the schema it replaces, and `components/schemas` is where
     // a reader looks for MODELS — a reused `z.string().uuid()` hoisted under a
     // name taken from whichever route happened to reach it first is noise.
-    if (!isStructuralShape(transformed)) {
+    // A schema with an id of its own keeps that name when all it holds is a
+    // reference to another component, as `Address.meta({ id: 'Shipping' })` does.
+    const isNamedReference =
+      id !== undefined &&
+      transformed.$ref !== undefined &&
+      transformed.$ref !== `${COMPONENT_REF_PREFIX}${name}`;
+    if (!isStructuralShape(transformed) && !isNamedReference && !this.#mustExist(name)) {
       if (!this.#componentSchemas.has(name)) this.#reservedNames.delete(name);
       return transformed;
     }
@@ -2221,6 +2384,11 @@ export class OpenApiGenerator {
     this.#schemaMap.set(schema, { ...this.#schemaMap.get(schema), [bucket]: name });
     this.#componentSchemas.set(name, transformed);
     return { $ref: `#/components/schemas/${name}` };
+  }
+
+  /** Whether a component that was not delivered yet is already referred to. */
+  #mustExist(name: string): boolean {
+    return this.#selfReferenced.has(name) && !this.#componentSchemas.has(name);
   }
 
   /**
@@ -2279,15 +2447,11 @@ export class OpenApiGenerator {
     // does, which suffixes when the preference is taken and consults the
     // reserved set as well as the delivered one.
     const name = this.#claimComponentName(`${registeredName}Input`);
-    // Transformed under the reentrancy guard for the same reason `addSchema`
-    // uses one: without it the hook answers this node with a `$ref` to the
-    // component it is in the middle of building. A parent may be mid-hoist, and
-    // the name waiting for it must not go to a definition of this schema.
+    // A parent may be mid-hoist, and the name waiting for it must not go to a
+    // definition of this schema.
     const pendingName = this.#pendingHoistName;
     this.#pendingHoistName = undefined;
-    this.#hoisting.add(schema);
-    const transformed = this.#transformer.transform(schema, this.#io);
-    this.#hoisting.delete(schema);
+    const transformed = this.#transformAs(name, schema, this.#io);
     this.#pendingHoistName = pendingName;
     this.#componentSchemas.set(name, transformed);
     // Recorded against the SCHEMA, so a second request site finds it by

@@ -95,6 +95,12 @@ const COMPONENT_REF_PREFIX = '#/components/schemas/';
 const LEGITIMATELY_EMPTY_TYPES: ReadonlySet<string> = new Set(['any', 'unknown']);
 
 /**
+ * The key under which a counting conversion marks each node with the schemas
+ * it was made from. A string, because zod serializes its result.
+ */
+const SOURCES_KEY = 'x-setu-sources';
+
+/**
  * JSON Schema annotation keywords — what `.describe()` and `.meta()` add to a
  * node without describing a value. A node carrying only these is as empty as
  * `{}` for the unrepresentable report.
@@ -198,6 +204,46 @@ function isCloneOf(clone: unknown, original: unknown): boolean {
     current = (current as Node)._zod?.parent;
   }
   return false;
+}
+
+/** The `id` a schema was registered under with `.meta({ id })`, if any. */
+function registeredId(zodSchema: unknown): unknown {
+  const meta = (zodSchema as { meta?: () => { id?: unknown } | undefined }).meta;
+  return typeof meta === 'function' ? meta.call(zodSchema)?.id : undefined;
+}
+
+/**
+ * Whether a schema is an unnamed copy (`.describe()`, `.refine()`, …) of one
+ * that carries an `id`.
+ *
+ * @param zodSchema - The schema to read
+ * @returns Whether an original of it is named and the schema itself is not
+ */
+function isUnnamedCopyOfNamed(zodSchema: unknown): boolean {
+  if (registeredId(zodSchema) !== undefined) return false;
+  type Node = { _zod?: { parent?: unknown } };
+  let original = (zodSchema as Node)._zod?.parent;
+  while (original !== undefined) {
+    if (registeredId(original) !== undefined) return true;
+    original = (original as Node)._zod?.parent;
+  }
+  return false;
+}
+
+/**
+ * The schemas held directly by a JSON-Schema node, in key order.
+ *
+ * @param node - The node to read; an array holds each of its items
+ * @returns The values in schema positions, without the node's `$defs`
+ */
+function childSchemas(node: Record<string, unknown>): unknown[] {
+  return Object.entries(node).flatMap(([key, value]) => {
+    if (key === '$defs') return [];
+    if (SUBSCHEMA_KEYWORDS.has(key) || SUBSCHEMA_LIST_KEYWORDS.has(key)) {
+      return Array.isArray(value) ? value : [value];
+    }
+    return SUBSCHEMA_MAP_KEYWORDS.has(key) && isSchemaMap(value) ? Object.values(value) : [];
+  });
 }
 
 /**
@@ -441,10 +487,14 @@ function inlineOnePass(
       // copied one, as before. An ASSERTION sibling beside `$ref` is applied
       // IN ADDITION to the referenced schema (JSON Schema 2020-12 §8.2.3.1),
       // so when one names a keyword the definition also carries, both are
-      // kept: the definition under `allOf` and the siblings beside it.
-      const conflicting = siblings.some(
-        ([key2]) => !ANNOTATION_KEYWORDS.has(key2) && Object.hasOwn(copy, key2),
-      );
+      // kept: the definition under `allOf` and the siblings beside it. A node that
+      // repeats every assertion of the definition, as a clone of a clone can,
+      // needs neither.
+      const assertions = Object.keys(copy).filter((key2) => !ANNOTATION_KEYWORDS.has(key2));
+      const beside = Object.fromEntries(siblings);
+      const conflicting =
+        assertions.some((key2) => Object.hasOwn(beside, key2)) &&
+        !assertions.every((key2) => JSON.stringify(beside[key2]) === JSON.stringify(copy[key2]));
       for (const key2 of Object.keys(record)) delete record[key2];
       if (conflicting) {
         for (const [key2, value] of siblings) record[key2] = value;
@@ -730,6 +780,86 @@ function setOwn(target: Record<string, unknown>, key: string, value: unknown): v
   });
 }
 
+/** One conversion whose nodes carry, under {@linkcode SOURCES_KEY}, the schemas they came from. */
+interface MarkedTree {
+  readonly root: Record<string, unknown>;
+  /** What the marks index: every schema of the conversion, and the path zod names for it. */
+  readonly sources: readonly { readonly schema: unknown; readonly path: string }[];
+}
+
+/**
+ * Converts `schema` and marks each node with the schemas it was made from.
+ *
+ * @param schema - The schema to convert
+ * @param io - Which side this site describes; see {@linkcode SchemaIo}
+ * @returns The marked tree, whose content is not meant for a document
+ */
+function markSources(schema: Zod4SchemaLike, io: SchemaIo): MarkedTree {
+  const sources: { schema: unknown; path: string }[] = [];
+  const root = schema.toJSONSchema({
+    reused: 'ref',
+    cycles: 'ref',
+    io,
+    unrepresentable: 'any',
+    override: (ctx: Zod4OverrideContext): void => {
+      sources.push({ schema: ctx.zodSchema, path: JSON.stringify(ctx.path) });
+      // A wrapper starts with the marks of the schema it holds; its own goes first.
+      const held = ctx.jsonSchema[SOURCES_KEY];
+      const inner = Array.isArray(held) ? held : [];
+      ctx.jsonSchema[SOURCES_KEY] = [sources.length - 1, ...inner];
+    },
+  });
+  return { root, sources };
+}
+
+/**
+ * Visits every use of every schema below the root, each parent before its
+ * children, and the children of one schema once. A schema met only as the
+ * original of a clone (`.describe()`, `.meta()`, a refinement) at the same
+ * position is not used there: the clone is. One with an id is, because it has a
+ * component whatever its uses, and the clone refers to it.
+ *
+ * @param tree - The marked conversion
+ * @param rootSchema - The converted schema, which is not a use of itself
+ * @param onUse - Told each schema and whether its node is an object or array
+ *   schema; `true` stops the walk below that node
+ */
+function walkUses(
+  { root, sources }: MarkedTree,
+  rootSchema: unknown,
+  onUse: (schema: unknown, isModel: boolean) => boolean,
+): void {
+  const definitions = isSchemaMap(root.$defs) ? root.$defs : {};
+  const visited = new Set<object>();
+  // `above`: the schemas met at this position before a `$ref` led here.
+  const visit = (node: unknown, above: readonly unknown[]): void => {
+    if (node === null || typeof node !== 'object') return;
+    const entries = node as Record<string, unknown>;
+    const isModel = isObjectOrArraySchema(entries);
+    const here = [...above];
+    let stopped = false;
+    for (const index of (entries[SOURCES_KEY] as number[] | undefined) ?? []) {
+      const schema = sources[index]?.schema;
+      const isUse =
+        schema !== rootSchema &&
+        (registeredId(schema) !== undefined || !here.some((other) => isCloneOf(other, schema)));
+      here.push(schema);
+      if (isUse && onUse(schema, isModel)) {
+        stopped = true;
+        break;
+      }
+    }
+    const first = !visited.has(node);
+    visited.add(node);
+    if (stopped || !first) return;
+    if (typeof entries.$ref === 'string' && entries.$ref.startsWith(DEFS_REF_PREFIX)) {
+      visit(definitions[entries.$ref.slice(DEFS_REF_PREFIX.length)], here);
+    }
+    childSchemas(entries).forEach((child) => visit(child, []));
+  };
+  visit(root, []);
+}
+
 /**
  * Converts a Zod schema to an OpenAPI 3.1 schema object.
  *
@@ -756,16 +886,22 @@ export class ZodToOpenApi {
    */
   readonly #channels:
     | {
-        /** Claims a unique component name for a surviving `$def`. */
+        /**
+         * Claims a unique component name for a surviving `$def`. `root`: the
+         * converted schema refers to it. `whole`: that schema adds nothing to it.
+         */
         readonly onDefinitionClaim?: (
           hint: string,
           path?: readonly (string | number)[],
           root?: boolean,
+          whole?: boolean,
         ) => string;
         /** Delivers an adapted `$def` under the name claimed for it. */
         readonly onDefinition?: (name: string, schema: OpenApiSchemaObject) => void;
         /** Reports a node that could not be represented (still emits `{}`). */
         readonly onUnrepresentable?: (diagnostic: { readonly reason: string }) => void;
+        /** Whether the hook only counts uses now, so that no output is needed. */
+        readonly isCounting?: () => boolean;
       }
     | undefined;
   /**
@@ -778,6 +914,8 @@ export class ZodToOpenApi {
   #zod4ConversionRoot: unknown = undefined;
   /** Nodes at each position, including wrappers and transparent parent clones. */
   #conversionNodes = new Map<string, unknown[]>();
+  /** The nodes some position of the current conversion uses, not only a clone of them. */
+  #usedNodes = new Set<unknown>();
   /**
    * What each node the hook replaced held before, and what each clone of one
    * kept, for the clones made from them.
@@ -803,9 +941,11 @@ export class ZodToOpenApi {
         hint: string,
         path?: readonly (string | number)[],
         root?: boolean,
+        whole?: boolean,
       ) => string;
       readonly onDefinition?: (name: string, schema: OpenApiSchemaObject) => void;
       readonly onUnrepresentable?: (diagnostic: { readonly reason: string }) => void;
+      readonly isCounting?: () => boolean;
     },
   ) {
     this.#onSchema = onSchema;
@@ -841,6 +981,10 @@ export class ZodToOpenApi {
     // Recognize schemas by the public conversion method.
     const candidate = schema as Partial<Zod4SchemaLike> | undefined | null;
     if (typeof candidate?.toJSONSchema === 'function') {
+      if (this.#onSchema !== undefined && this.#channels?.isCounting?.() === true) {
+        this.#countUses(candidate as Zod4SchemaLike, io, this.#onSchema);
+        return {};
+      }
       return this.#transformZod4(candidate as Zod4SchemaLike, io);
     }
 
@@ -866,28 +1010,29 @@ export class ZodToOpenApi {
   #transformZod4(schema: Zod4SchemaLike, io: SchemaIo): OpenApiSchemaObject {
     const previousRoot = this.#zod4ConversionRoot;
     const previousNodes = this.#conversionNodes;
+    const previousUsed = this.#usedNodes;
     const previousHeld = this.#heldNodes;
     const previousReported = this.#reportedPaths;
     this.#zod4ConversionRoot = schema;
     this.#conversionNodes = new Map();
+    this.#usedNodes = new Set();
     this.#heldNodes = new Map();
     this.#reportedPaths = new Set();
     try {
       if (this.#onSchema !== undefined) {
         // Transparent metadata clones share a public path with their parent.
-        // Only the outermost clone may claim the name at that path; a wrapper
-        // such as `.optional()` does not hide its inner schema from the hook.
-        schema.toJSONSchema({
-          reused: 'ref',
-          cycles: 'ref',
-          io,
-          unrepresentable: 'any',
-          override: (ctx: Zod4OverrideContext): void => {
-            const path = JSON.stringify(ctx.path);
-            const nodes = this.#conversionNodes.get(path) ?? [];
-            nodes.push(ctx.zodSchema);
-            this.#conversionNodes.set(path, nodes);
-          },
+        // The outermost clone claims the name at that path, unless the parent
+        // is used without the clone somewhere else; a wrapper such as
+        // `.optional()` does not hide its inner schema from the hook.
+        const marked = markSources(schema, io);
+        for (const { schema: node, path } of marked.sources) {
+          const nodes = this.#conversionNodes.get(path) ?? [];
+          nodes.push(node);
+          this.#conversionNodes.set(path, nodes);
+        }
+        walkUses(marked, schema, (used) => {
+          this.#usedNodes.add(used);
+          return false;
         });
       }
       const js = schema.toJSONSchema({
@@ -901,9 +1046,38 @@ export class ZodToOpenApi {
     } finally {
       this.#zod4ConversionRoot = previousRoot;
       this.#conversionNodes = previousNodes;
+      this.#usedNodes = previousUsed;
       this.#heldNodes = previousHeld;
       this.#reportedPaths = previousReported;
     }
+  }
+
+  /**
+   * Asks the hook once for every use of an object or array schema below
+   * `schema`, each parent before its children, and does not go below one the
+   * hook answers. A primitive or an enum is asked for once, whatever its uses.
+   *
+   * Zod itself visits children before their parent, and visits each only once.
+   * Asked from there, the hook would count the children of a schema that is
+   * already counted. So the finished tree is walked from its root instead; see
+   * {@linkcode walkUses}.
+   *
+   * @param schema - The schema being counted; `transform` has asked for it
+   * @param io - Which side this site describes; see {@linkcode SchemaIo}
+   * @param onSchema - The hook
+   */
+  #countUses(schema: Zod4SchemaLike, io: SchemaIo, onSchema: SchemaNodeHook): void {
+    const askedOnce = new Set<unknown>();
+    walkUses(markSources(schema, io), schema, (used, isModel) => {
+      // Counted once per conversion: a primitive or an enum, which stays inline
+      // within one, and a copy of a named schema, so that a copy which adds
+      // nothing of its own does not take the component from that name.
+      if (!isModel || isUnnamedCopyOfNamed(used)) {
+        if (askedOnce.has(used)) return false;
+        askedOnce.add(used);
+      }
+      return onSchema(used, []) !== undefined;
+    });
   }
 
   /** What the nearest original of a clone holds, among those that hold `key`. */
@@ -935,7 +1109,11 @@ export class ZodToOpenApi {
     // A metadata/refinement clone owns the representation at this path. Its
     // parent may still be empty before the clone's hook supplies a schema;
     // only the outermost node can decide whether the result is unrepresentable.
-    if (nodes?.some((node) => node !== ctx.zodSchema && isCloneOf(node, ctx.zodSchema))) return;
+    // Zod names one path per schema, so a parent that is also used on its own
+    // elsewhere still asks the hook: the clone then refers to its component.
+    const isCloned =
+      nodes?.some((node) => node !== ctx.zodSchema && isCloneOf(node, ctx.zodSchema)) === true;
+    if (isCloned && !this.#usedNodes.has(ctx.zodSchema)) return;
     const replacement = isConversionRoot ? undefined : this.#onSchema?.(ctx.zodSchema, ctx.path);
     if (replacement !== undefined) {
       this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
@@ -962,6 +1140,7 @@ export class ZodToOpenApi {
       }
       this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
     }
+    if (isCloned) return;
     // A clone (`.describe()`, `.meta()`, a refinement) carries only the
     // annotations it added over its original's empty node, so the check reads
     // the original's type and ignores annotation keywords. One report per
@@ -1166,46 +1345,39 @@ export class ZodToOpenApi {
     // become the component waiting for the site's name. The definition then is
     // claimed like an anonymous one, or the component would refer to itself.
     // Without a hook, or for a root that stays inline, no component is waiting.
-    // A root that refers to itself always becomes a component.
+    // A root that refers to itself, from its own tree or from a definition it
+    // reaches, always becomes a component.
     let sawRootCycle = false;
-    collectRefs(root, (ref) => {
-      if (ref === '#') sawRootCycle = true;
-    });
+    for (const node of [root, ...[...reachable].map((key) => defs[key])]) {
+      collectRefs(node, (ref) => {
+        if (ref === '#') sawRootCycle = true;
+      });
+    }
     const rootIsShape = this.#onSchema !== undefined && (sawRootCycle || isStructuralShape(root));
     for (const key of reachable) {
       if (aliases.has(key)) continue;
       const atRoot = root.$ref === DEFS_REF_PREFIX + key;
       const hint = atRoot && rootIsShape ? '__schema0' : key;
-      claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape));
+      const isWhole = Object.keys(root).length === 1;
+      claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape, isWhole));
     }
-    const refTargetFor = (key: string): string => {
-      const alias = aliases.get(key);
-      if (alias !== undefined) return alias;
-      return `${COMPONENT_REF_PREFIX}${claimed.get(key)}`;
+    // A root-cycle `'#'` pointer force-hoists the whole schema (R7): the name
+    // is claimed first, since the definitions can hold that pointer too, and
+    // the caller gets a `$ref` to the component instead.
+    const rootName = sawRootCycle ? claim('Schema', [], true, true) : undefined;
+    const targetOf = (ref: string): string => {
+      if (ref === '#' && rootName !== undefined) return `${COMPONENT_REF_PREFIX}${rootName}`;
+      if (!ref.startsWith(DEFS_REF_PREFIX)) return ref;
+      const key = ref.slice(DEFS_REF_PREFIX.length);
+      return aliases.get(key) ?? `${COMPONENT_REF_PREFIX}${claimed.get(key)}`;
     };
 
     // Deliver each surviving def with its internal pointers rewritten.
     for (const [key, name] of claimed) {
-      const adapted = mapRefs(defs[key], (ref) =>
-        ref.startsWith(DEFS_REF_PREFIX) ? refTargetFor(ref.slice(DEFS_REF_PREFIX.length)) : ref,
-      );
-      deliver(name, adapted as unknown as OpenApiSchemaObject);
+      deliver(name, mapRefs(defs[key], targetOf) as unknown as OpenApiSchemaObject);
     }
 
-    // Rewrite the main tree. A root-cycle `'#'` pointer force-hoists the whole
-    // schema (R7): claim the name first, rewrite the pointer, deliver the
-    // component and hand the caller a `$ref` instead.
-    const rootName = sawRootCycle ? claim('Schema', [], true) : undefined;
-
-    const mapped = mapRefs(root, (ref) => {
-      if (ref === '#' && rootName !== undefined) {
-        return `${COMPONENT_REF_PREFIX}${rootName}`;
-      }
-      if (ref.startsWith(DEFS_REF_PREFIX)) {
-        return refTargetFor(ref.slice(DEFS_REF_PREFIX.length));
-      }
-      return ref;
-    });
+    const mapped = mapRefs(root, targetOf);
 
     if (rootName !== undefined) {
       deliver(rootName, mapped as unknown as OpenApiSchemaObject);

@@ -1072,7 +1072,16 @@ here.
   happened, one event queue per listener, tenant writes compared exactly, conditional writes checked
   again at a memory or D1 commit, and error texts that say only what failed; security-audited) —
   complete (PR #654).
-- **Next milestone** — M152c and M152d, the rest of the `v0.14.0` smoke closeout.
+- **Milestone 152c** (`runtime`, `kernel`, `common`, `telemetry-plugin`, `metrics-plugin`,
+  `openapi-plugin`, `sdk`, `grpc-plugin`, `websocket-plugin`, `decorator-plugin`, `static-plugin`,
+  `testing` and the website — HTTP, observability and clients: OpenTelemetry peers that install
+  beside Bigtable and Sentry, spans handed to `waitUntil` on Workers, one `Host` rule on Node, Deno
+  and Bun, connections closed during the drain, `IRequest.bodyStream`, documents that name the API
+  version and generated clients that send it, recursive schemas that refer to their own component,
+  described copies that share their original's component, handler failures logged at the right
+  level, and a page per problem type; 26 V14/V13 rows, V14-87 closing with the preload M152d
+  generates; ships in `0.15.0`) — complete (PR pending).
+- **Next milestone** — M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)
 

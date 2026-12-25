@@ -345,7 +345,7 @@ export class OpenApiService implements IOpenApiService {
     const members = memberRoutes(allRoutes, def.prefixes, excludedPaths, excludedOwners);
     const routes = versionedRoutes(members, def.apiVersion);
     assertOneVersionPerOperation(routes, name);
-    const doc = generator.generate(routes);
+    const doc = generator.generate(routes, def.apiVersion);
     validateOperationSecurity(doc, name);
 
     if (members.length === 0) {

@@ -1,11 +1,13 @@
 # @setu-ts/common
 
 `IRuntimeServices.reportError?` is the optional last-resort JSON error sink used by the kernel and
-`errorHandler` when no logger is registered, and by `AuditPlugin` for a sign-in record its log
-storage lost. Implementations contain serialization and write failures. `IErrorResponder.statusFor?`
-purely predicts the owner's served status for a thrown value; request logging consumes it without
-reporting a clamp twice. A custom response hook can serve a different status, which the predictor
-does not reflect.
+`errorHandler` when no logger is registered, by `RuntimePlugin`'s HTTP adapters then too (a refused
+request, a failed WebSocket handshake), by `GraphqlPlugin` then too (a masked internal error, a
+failed subscription), and by `AuditPlugin` for a sign-in record its log storage lost.
+Implementations contain serialization and write failures. `IErrorResponder.statusFor?` purely
+predicts the owner's served status for a thrown value; request logging consumes it without reporting
+a clamp twice. A custom response hook can serve a different status, which the predictor does not
+reflect.
 
 Shared types, interfaces, and capability tokens for the Setu-TS framework.
 
@@ -597,6 +599,8 @@ allowlist for baggage before forwarding it.
 | `QueueRateLimitUnsupportedError`      | class     |
 | `QueueShutdownError`                  | class     |
 | `ReconnectSupervisor`                 | class     |
+| `RequestBodyReadError`                | class     |
+| `RequestBodyTooLargeError`            | class     |
 | `RequestServiceUnavailableError`      | class     |
 | `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
@@ -669,6 +673,7 @@ allowlist for baggage before forwarding it.
 | `SESSION_TENANT_BINDING_KEY`          | const     |
 | `SESSION_TENANT_BINDING_STATE_KEY`    | const     |
 | `TELEMETRY_CONTEXT_OPAQUE`            | const     |
+| `TELEMETRY_SPAN_KEY`                  | const     |
 | `TRACEPARENT_HEADER`                  | const     |
 | `TRACESTATE_HEADER`                   | const     |
 | `UNPROCESSED_HEADER`                  | const     |
@@ -1210,6 +1215,7 @@ allowlist for baggage before forwarding it.
 | `ResponseSnapshotInit`                | type      |
 | `Result`                              | type      |
 | `RouteHandler`                        | type      |
+| `RouteVersionSelector`                | type      |
 | `RpcFetchHandler`                     | type      |
 | `RuntimePlatform`                     | type      |
 | `RuntimeSignal`                       | type      |
@@ -1257,6 +1263,17 @@ allowlist for baggage before forwarding it.
 | `WebSocketUpgradeRouter`              | type      |
 | `WritePrecondition`                   | type      |
 | `WritePreconditionCheck`              | type      |
+
+### `@setu-ts/common/body-stream`
+
+| Export                | Kind      |
+| --------------------- | --------- |
+| `asBodyReadFailure`   | function  |
+| `assertBodyChunk`     | function  |
+| `bodyTakenError`      | function  |
+| `boundedBodyStream`   | function  |
+| `isInProcessFormData` | function  |
+| `BodyStreamOptions`   | interface |
 
 ### `@setu-ts/common/breaker-window`
 

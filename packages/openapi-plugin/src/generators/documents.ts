@@ -12,6 +12,7 @@
 import type { RouteInfo, SecurityRequirement } from '@setu-ts/common';
 import { isRouteExcluded } from './declared-operation-ids.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
+import { validateHeaderParameter } from './security-header.ts';
 import type { OpenApiDocument } from './openapi-generator.ts';
 
 /**
@@ -61,7 +62,7 @@ export interface OpenApiDocumentDefinition {
    * `false` turns derivation off for this document (the way out when the
    * plugin's derived scheme is not among this document's `securitySchemes`).
    */
-  readonly deriveSecurity?: { readonly scheme: string } | false;
+  readonly deriveSecurity?: { readonly scheme: string; readonly headerParameter?: boolean } | false;
 }
 
 /** The plugin-level security fields a named document inherits when it leaves them unset. */
@@ -71,7 +72,7 @@ export interface InheritedDocumentSecurity {
   /** The plugin's document-level security requirements. */
   readonly security?: readonly SecurityRequirement[];
   /** The plugin's guard-derived security scheme. */
-  readonly deriveSecurity?: { readonly scheme: string };
+  readonly deriveSecurity?: { readonly scheme: string; readonly headerParameter?: boolean };
 }
 
 /**
@@ -81,7 +82,8 @@ export interface InheritedDocumentSecurity {
  * document that declares its own `securitySchemes` but inherits `security` (or
  * `deriveSecurity`) can end up requiring a scheme it does not declare; such a
  * document has no Authorize entry for that requirement, and strict validators
- * and client generators reject it.
+ * and client generators reject it. `deriveSecurity.headerParameter` is held to
+ * its rule here as well, for the whole document and for each named one.
  *
  * @param documents - The named documents
  * @param inherited - The plugin-level fields a document inherits
@@ -93,6 +95,7 @@ export function validateDocumentSecurity(
   documents: Readonly<Record<string, OpenApiDocumentDefinition>>,
   inherited: InheritedDocumentSecurity,
 ): void {
+  validateHeaderParameter('The document', inherited.securitySchemes, inherited.deriveSecurity);
   for (const [name, def] of Object.entries(documents)) {
     const schemesOwn = def.securitySchemes !== undefined;
     const declared = Object.keys(def.securitySchemes ?? inherited.securitySchemes ?? {});
@@ -127,6 +130,11 @@ export function validateDocumentSecurity(
           `Declare the scheme, set the document's own security, or set deriveSecurity: false.`,
       );
     }
+    validateHeaderParameter(
+      `OpenAPI document ${JSON.stringify(name)}`,
+      def.securitySchemes ?? inherited.securitySchemes,
+      derive,
+    );
   }
 }
 

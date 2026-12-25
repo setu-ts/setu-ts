@@ -207,7 +207,9 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
       if (canUpgrade) {
         // Installed once at registration; the router itself reads the live
         // route table, so routes added later are picked up without reinstalling.
-        adapter.setUpgradeRouter?.(service.createUpgradeRouter());
+        adapter.setUpgradeRouter?.(service.createUpgradeRouter(), {
+          maxMessageBytes: resolved.maxMessageBytes,
+        });
       }
 
       ctx.health.register('websocket', (): Promise<HealthCheckResult> =>

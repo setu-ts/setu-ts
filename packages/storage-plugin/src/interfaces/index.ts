@@ -415,7 +415,9 @@ export interface UploadMiddlewareOptions {
    * the same form before this middleware ran (M94b), which is why this parse
    * is no longer necessarily the request's first. It does not cover
    * `ctx.request.raw.body`, the undisturbed web `Request` stream, which a
-   * handler can read without that bound.
+   * handler can read without that bound. For a streamed read with a bound use
+   * `ctx.request.bodyStream({ maxBytes })`; without `maxBytes` the runtime
+   * bound applies.
    *
    * @since 0.3.0
    */

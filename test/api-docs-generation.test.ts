@@ -640,11 +640,11 @@ error[private-type-ref]: public type references private type
       // create, M135 vector-store-plugin), runtime has 2 exports (./src/index.ts
       // + ./worker), cli has 3 exports (./src/index.ts + ./main + ./node-version),
       // localization-plugin has 2 (./src/index.ts + ./format, M103),
-      // validation-plugin has 2 (./src/index.ts + ./zod, M137c), common has 4
-      // (./src/index.ts + ./breaker-window + ./retry-delay + ./trace-headers), rest
+      // validation-plugin has 2 (./src/index.ts + ./zod, M137c), common has 5
+      // (./src/index.ts + ./body-stream + ./breaker-window + ./retry-delay + ./trace-headers), rest
       // have 1 each: 55 published packages + runtime + 2 cli + localization +
-      // validation + 3 common = 63
-      expect(result.targets).toHaveLength(63);
+      // validation + 4 common = 64
+      expect(result.targets).toHaveLength(64);
     });
 
     it('maps each target to its correct package name', async () => {

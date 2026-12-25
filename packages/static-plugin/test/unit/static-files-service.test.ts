@@ -36,14 +36,16 @@ describe('StaticFilesService', () => {
         this.statusCode = statusCode;
         return this;
       },
-      send() {
-        return undefined;
+      body: undefined as unknown,
+      json(body: unknown) {
+        this.body = body;
       },
     };
-    const result = service.serve({ response } as never);
+    const result = service.serve({ response, state: new Map() } as never);
     expect(result).toBeInstanceOf(Promise);
     await result;
     expect(response.statusCode).toBe(404);
+    expect(response.body).toEqual({ error: 'Not Found' });
   });
 
   it('should pass the real filesystem to the handler', () => {
@@ -78,13 +80,16 @@ it('delegates a missing file to the configured handler', async () => {
       this.statusCode = value;
       return this;
     },
-    send() {
-      return undefined;
+    body: undefined as unknown,
+    json(body: unknown) {
+      this.body = body;
     },
   };
   await service.serve({
+    state: new Map(),
     request: { path: '/missing.txt', method: 'GET', headers: new Headers() },
     response,
   } as never);
   expect(response.statusCode).toBe(404);
+  expect(response.body).toEqual({ error: 'Not Found' });
 });
