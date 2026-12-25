@@ -199,7 +199,7 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
     422,
     'Unprocessable Entity',
     'The body was read, but its content is not acceptable.',
-    'Correct the content. An errors member, when present, names the fields. If the detail names an idempotency key, use a new key.',
+    'Correct the content. An errors member, when present, names the fields. If the detail names an idempotency key, that key was used with other content: check what it saved, then use a new one.',
   ),
   status(
     429,
