@@ -19,11 +19,13 @@ export function createDefaultNotificationHttp(fetchImpl: typeof fetch = fetch): 
       url: string,
       body: string,
       headers: Record<string, string>,
+      options?: { readonly signal: AbortSignal },
     ): Promise<NotificationHttpResponse> {
       const response = await fetchImpl(url, {
         method: 'POST',
         headers,
         body,
+        ...(options === undefined ? {} : { signal: options.signal }),
       });
       const text = await response.text();
       return { ok: response.ok, status: response.status, text };

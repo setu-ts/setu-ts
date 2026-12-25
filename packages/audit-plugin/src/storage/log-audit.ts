@@ -28,7 +28,7 @@ export class LogAuditStorage implements IAuditStorage {
     this._level = options?.level ?? 'info';
   }
 
-  /** Initializes the logger from context when not injected. */
+  /** Sets the logger, replacing any earlier one. */
   setContextLogger(logger: ILogger): void {
     this._logger = logger;
   }
@@ -38,14 +38,18 @@ export class LogAuditStorage implements IAuditStorage {
     this._level = level;
   }
 
-  /** Routes the frozen record to `logger[level]('audit', record)`. */
-  append(entry: StoredAuditEntry): Promise<void> {
+  /**
+   * Routes the frozen record to `logger[level]('audit', record)`.
+   *
+   * Waits for what the method returns, so a logger that fails the write, by
+   * throwing or by rejecting, rejects this call.
+   */
+  async append(entry: StoredAuditEntry): Promise<void> {
     const meta: LogMetadata = entry as unknown as LogMetadata;
-    (this._logger![this._level] as (message: string, metadata?: LogMetadata) => void)(
+    await (this._logger![this._level] as (message: string, metadata?: LogMetadata) => unknown)(
       'audit',
       meta,
     );
-    return Promise.resolve();
   }
 
   /**

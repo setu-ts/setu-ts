@@ -270,6 +270,116 @@ describe('SQS consumer preparation', () => {
       await service.disconnect();
     },
   );
+  /** Failures of the redrive-policy read, and whether another try can succeed. */
+  const reads: readonly [string, () => Promise<never>, boolean][] = [
+    ['a lost connection', () => fail({ code: 'ECONNREFUSED' }), true],
+    ['an answered 503', () => fail({ $metadata: { httpStatusCode: 503 } }), true],
+    ['a throttle', () => fail({ name: 'ThrottlingException' }), true],
+    ['no answer within its bound', () => new Promise<never>(() => {}), true],
+    ['a refusal', () => fail({ name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }), false],
+  ];
+  function fail(members: object): Promise<never> {
+    return Promise.reject(Object.assign(new Error('read failed'), members));
+  }
+
+  it.each(reads)(
+    'with an explicit target, after %s: reads the policy again only when it can help',
+    async (_title, read, transient) => {
+      const getQueueAttributes = vi
+        .fn<() => Promise<Readonly<Record<string, string>>>>()
+        .mockImplementationOnce(read)
+        .mockImplementationOnce(read)
+        .mockResolvedValue({
+          RedrivePolicy: JSON.stringify({
+            deadLetterTargetArn: 'arn:aws:sqs:us-east-1:210987654321:dead',
+            maxReceiveCount: 3,
+          }),
+        });
+      const { queue, runtime, transport, logger } = await sqsHarness(
+        { requestTimeoutMs: 500, waitTimeSeconds: 0, visibilityTimeoutSeconds: 1 },
+        { getQueueAttributes },
+      );
+      await transport.send('source', envelope(7));
+      const reserve = async (): Promise<number | undefined> => {
+        const [job] = await queue.reserve('build', 1, runtime.now());
+        return job?.maxAttempts;
+      };
+      const pending = reserve();
+      await runtime.advanceMs(500);
+      expect(await pending).toBe(7);
+      expect(getQueueAttributes).toHaveBeenCalledTimes(1);
+
+      // The second read is due a second later and never delays its reserve.
+      await runtime.advanceMs(1000);
+      expect(await reserve()).toBe(7);
+      expect(getQueueAttributes).toHaveBeenCalledTimes(transient ? 2 : 1);
+      await runtime.advanceMs(1000);
+      expect(await reserve()).toBe(7);
+      expect(getQueueAttributes).toHaveBeenCalledTimes(transient ? 2 : 1);
+      await runtime.advanceMs(2000);
+      await reserve();
+      expect(getQueueAttributes).toHaveBeenCalledTimes(transient ? 3 : 1);
+      await runtime.advanceMs(1000);
+
+      expect(await reserve()).toBe(transient ? 2 : 7);
+      expect(
+        logger.warn.mock.calls.filter(([text]) => text.includes('cannot be detected')),
+      ).toHaveLength(1);
+      await runtime.advanceMs(60_000);
+      await reserve();
+      expect(getQueueAttributes).toHaveBeenCalledTimes(transient ? 3 : 1);
+      await queue.disconnect();
+      expect(runtime.timerCount).toBe(0);
+    },
+  );
+  it('applies a policy read that ends while the receive waits to that batch', async () => {
+    const getQueueAttributes = vi
+      .fn<() => Promise<Readonly<Record<string, string>>>>()
+      .mockImplementationOnce(() => fail({ code: 'ECONNREFUSED' }))
+      .mockResolvedValue({
+        RedrivePolicy: JSON.stringify({
+          deadLetterTargetArn: 'arn:aws:sqs:us-east-1:210987654321:dead',
+          maxReceiveCount: 3,
+        }),
+      });
+    const { queue, runtime, transport } = await sqsHarness({}, { getQueueAttributes });
+    await queue.prepareConsumer('build');
+    await runtime.advanceMs(1000);
+    await transport.send('source', envelope(7));
+    const receive = transport.receive.bind(transport);
+    vi.spyOn(transport, 'receive').mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => void runtime.setTimeout(resolve, 20));
+      return receive(...args);
+    });
+
+    const pending = queue.reserve('build', 1, runtime.now());
+    // The clock moves before anything else runs, so the timer must exist first.
+    await vi.waitFor(() => expect(transport.receive).toHaveBeenCalledOnce());
+    await runtime.advanceMs(20);
+
+    expect((await pending)[0]?.maxAttempts).toBe(2);
+    expect(getQueueAttributes).toHaveBeenCalledTimes(2);
+    await queue.disconnect();
+  });
+  it('drops a policy read still running when it disconnects', async () => {
+    const getQueueAttributes = vi
+      .fn<() => Promise<Readonly<Record<string, string>>>>()
+      .mockImplementationOnce(() => fail({ code: 'ECONNREFUSED' }))
+      .mockReturnValue(new Promise(() => {}));
+    const { queue, runtime, logger } = await sqsHarness({}, { getQueueAttributes });
+    await queue.reserve('build', 1, 0);
+    await runtime.advanceMs(1000);
+    await queue.reserve('build', 1, 0);
+    await runtime.advanceMs(5000);
+    // One read at a time, however long it takes.
+    await queue.reserve('build', 1, 0);
+    expect(getQueueAttributes).toHaveBeenCalledTimes(2);
+
+    await queue.disconnect();
+
+    expect(runtime.timerCount).toBe(0);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
   it('exports a stable missing-target error type', () => {
     expect(new SqsDeadLetterTargetMissingError('build', 'source').name).toBe(
       'SqsDeadLetterTargetMissingError',

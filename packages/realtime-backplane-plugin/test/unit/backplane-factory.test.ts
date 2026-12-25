@@ -121,7 +121,7 @@ it.each(['redis', 'messaging'] as const)(
     const options =
       transport === 'redis'
         ? { transport, client, subscriber: redisClient(), maxFrameAgeMs: 100 }
-        : { transport, maxFrameAgeMs: 100 };
+        : { transport, maxFrameAgeMs: 100, origin: 'köln\n1' };
     const backplane = createBackplane(options, registry, 'a', undefined, () => 50);
     await backplane.connect();
     await backplane.publish({ kind: 'ws-room', origin: 'a', name: 'n', data: 'd' });
@@ -129,6 +129,8 @@ it.each(['redis', 'messaging'] as const)(
       expect(publish).toHaveBeenCalledWith(
         'setu-ts.realtime',
         expect.objectContaining({ sentAtMs: 50 }),
+        // The generated id: a configured origin may be text a key refuses.
+        { orderingKey: 'a' },
       );
     else expect(JSON.parse(redisPublish.mock.calls[0]![1])).toHaveProperty('sentAtMs', 50);
     await backplane.close();

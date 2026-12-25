@@ -559,10 +559,11 @@ CREATE INDEX setu_outbox_relay ON setu_outbox (kind, status, position);
 CREATE INDEX setu_outbox_purge ON setu_outbox (kind, status, settledAt);
 ```
 
-MySQL takes the PostgreSQL columns with `VARCHAR(64)` for `id`, `kind`, `status` and `position` (an
-index needs a bounded key) and `TEXT` elsewhere; this repository has no MySQL backend, so that form
-is unverified. Keep `position` in a binary or `C` collation-equivalent ordering: it is fixed width
-with no separators, so a collation that ignores punctuation cannot reorder it.
+For MySQL, use the table in
+[Transactional outbox store](database-stores.md#transactional-outbox-store).
+
+Keep `position` in a binary or `C` collation-equivalent ordering: it is fixed width with no
+separators, so a collation that ignores punctuation cannot reorder it.
 
 The mappings for the other adapters:
 

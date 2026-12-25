@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { queuePath } from './adapters/sqs-layout.ts';
 
 /**
  * A settlement belongs to a delivery that no longer owns the job.
@@ -48,7 +49,7 @@ export class SqsDeadLetterTargetMissingError extends Error {
 
   /**
    * @param jobName - The consumed name
-   * @param queueUrl - Source queue URL
+   * @param queueUrl - Source queue URL; the message shows its path only
    * @param reason - Why no target could be proved (default `no-target`)
    * @param cause - The underlying read error, when one occurred
    * @returns The refusal error
@@ -62,13 +63,52 @@ export class SqsDeadLetterTargetMissingError extends Error {
     cause?: unknown,
   ) {
     super(
-      `SQS job "${jobName}" at "${queueUrl}" has no dead-letter target: ${TARGET_MISSING_TEXT[reason]}. ` +
+      `SQS job "${jobName}" at "${queuePath(queueUrl)}" has no dead-letter target: ${TARGET_MISSING_TEXT[reason]}. ` +
         `Add a deadLetterQueues entry, configure a redrive policy on the queue, or set deadLetterQueues: { '${jobName}': false } to discard exhausted jobs. ` +
         'Required IAM rights: sqs:GetQueueAttributes on the source, sqs:GetQueueUrl for a policy target, sqs:SendMessage on the target, and kms:GenerateDataKey and kms:Decrypt for a customer-managed encrypted target.',
       cause === undefined ? undefined : { cause },
     );
     this.name = 'SqsDeadLetterTargetMissingError';
     this.reason = reason;
+  }
+}
+
+/**
+ * RabbitMQ refused to declare a queue this plugin needs: one of that name exists
+ * with other settings, or the server's default queue type does not support them
+ * (`406`), or the user may not configure it (`403`). Not an outage, so repeating
+ * the call does not help. It stops the start for a processor in `processors`,
+ * and rejects `add()`. A processor registered while the application runs is
+ * reported and stays stopped until a restart.
+ *
+ * @since 0.15.0
+ */
+export class RabbitMqQueueRefusedError extends Error {
+  /** The RabbitMQ queue. */
+  readonly queue: string;
+  /** RabbitMQ's reply code, `403` or `406`. */
+  readonly code: number;
+
+  /**
+   * @param queue - The RabbitMQ queue
+   * @param code - RabbitMQ's reply code
+   * @param settings - The settings it was declared with, for the message
+   * @param cause - The driver's error
+   */
+  constructor(queue: string, code: number, settings: string, cause: unknown) {
+    super(
+      `RabbitMQ refused queue ${JSON.stringify(queue)} (${code}): ` +
+        (code === 403
+          ? 'the user lacks the permission to declare it.'
+          : `it exists with other settings than ${settings}, or the server's default queue type ` +
+            'does not support them. If it exists, delete it once it is empty and restart the ' +
+            'application, or use another prefix. If it does not, make classic the default queue ' +
+            'type of the virtual host.'),
+      { cause },
+    );
+    this.name = 'RabbitMqQueueRefusedError';
+    this.queue = queue;
+    this.code = code;
   }
 }
 

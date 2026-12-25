@@ -4,6 +4,8 @@
  * @module
  */
 
+import type { NotificationDeadline } from '../http/bounded-http.ts';
+import { boundedExchange, resolveNotificationDeadline } from '../http/bounded-http.ts';
 import { createDefaultNotificationHttp } from '../http/default-http.ts';
 import type { INotificationHttp } from '../interfaces/index.ts';
 import type { FcmProviderOptions, PushMessage, PushTransport } from '../interfaces/index.ts';
@@ -36,20 +38,24 @@ export class FcmProvider implements PushTransport {
   readonly #projectId: string;
   readonly #http: INotificationHttp;
   readonly #tokenSource: FcmTokenSource;
+  readonly #deadline: NotificationDeadline;
 
   /**
    * Creates an `FcmProvider`.
    *
    * @param options - Provider configuration
+   * @param timing - The runtime timer surface for the bound (ambient timers when absent)
    * @throws {Error} If `projectId` is missing, or — when no `tokenSource` is
    * supplied — if `clientEmail`, `privateKey`, or `runtime` is missing
+   * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
-  constructor(options: FcmProviderOptions) {
+  constructor(options: FcmProviderOptions, timing?: NotificationDeadline['timing']) {
     if (!options.projectId) {
       throw new Error('FcmProvider requires "projectId"');
     }
     this.#projectId = options.projectId;
     this.#http = options.http ?? createDefaultNotificationHttp();
+    this.#deadline = resolveNotificationDeadline(options.requestTimeoutMs, timing);
 
     if (options.tokenSource !== undefined) {
       this.#tokenSource = options.tokenSource;
@@ -70,6 +76,7 @@ export class FcmProvider implements PushTransport {
         privateKey: options.privateKey,
         runtime: options.runtime,
         http: this.#http,
+        deadline: this.#deadline,
       });
     }
   }
@@ -79,11 +86,12 @@ export class FcmProvider implements PushTransport {
    *
    * @param message - The push notification message
    * @throws {Error} If a token cannot be obtained, or the response is not OK
+   * @throws {BackendUnavailableError} If the message was not posted: Google could
+   *   not be reached, or the bound ended while the token was fetched
+   * @throws {BackendOutcomeUnknownError} If FCM did not answer within `requestTimeoutMs`
    * @since 0.1.0
    */
   async send(message: PushMessage): Promise<void> {
-    const token = await this.#tokenSource.getAccessToken();
-
     const notification: Record<string, unknown> = { body: message.body };
     if (message.title !== undefined) {
       notification.title = message.title;
@@ -92,12 +100,16 @@ export class FcmProvider implements PushTransport {
       message: { token: message.to, notification },
     });
 
-    const response = await this.#http.post(
-      `${FCM_V1_ENDPOINT}/${this.#projectId}/messages:send`,
-      body,
-      {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+    const response = await boundedExchange(
+      this.#deadline,
+      'notification-plugin (fcm): send',
+      this.#http,
+      async (post) => {
+        const token = await this.#tokenSource.getAccessToken();
+        return post(`${FCM_V1_ENDPOINT}/${this.#projectId}/messages:send`, body, {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        });
       },
     );
     if (!response.ok) {

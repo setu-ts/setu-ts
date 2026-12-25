@@ -117,8 +117,17 @@ Channels now fan out across every replica sharing that transport. Remove the plu
 returns to in-process, with no application change. `channel.size` stays local by design: it counts
 this replica's subscribers, because a cluster-wide count is inherently asynchronous and cannot
 satisfy the synchronous getter. A message a remote replica publishes that this replica refuses (an
-unencodable message) is dropped and logged at `warn` (`sse: refused backplane message`, with the
-channel and the reason, not the content); local members do not receive it.
+unencodable message) is dropped, and local members do not receive it. The plugin logs
+`sse: refused backplane message` at `warn` at most once a minute, with the channel, the reason and
+how many were refused since the last warning, never the content.
+
+**On Cloudflare Workers** use the Durable Object backplane of
+[`@setu-ts/cloudflare-plugin`](https://github.com/setu-ts/setu-ts/blob/main/packages/cloudflare-plugin/README.md).
+Each stream then holds its own socket to the hub, opened by the stream's own request. A stream whose
+socket cannot open, or is lost, stays open: the socket keeps reopening, backing off to 30 s, and
+frames published by other isolates meanwhile do not reach that stream. Keep `heartbeatMs` above `0`
+there: a departed client is noticed only when something is written to it, and until then its stream
+and hub socket stay open.
 
 When no backplane is registered this plugin logs one `info` line at startup stating the limitation.
 If you are running a single replica, that line is informational and safe to ignore — and if you have

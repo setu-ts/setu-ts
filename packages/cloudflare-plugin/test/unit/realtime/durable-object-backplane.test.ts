@@ -221,56 +221,14 @@ describe('DurableObjectBackplane.connect', () => {
   });
 });
 
-describe('DurableObjectBackplane.publish', () => {
-  it('opens the receiving socket and POSTs the serialized frame to the hub', async () => {
+describe('DurableObjectBackplane.connect after a lost socket', () => {
+  it.each(['close', 'error'] as const)('opens again after a %s event', async (event) => {
     const namespace = new ScriptedNamespace();
     const backplane = build(namespace);
-
-    await backplane.publish(FRAME);
-
-    expect(namespace.opens).toBe(1);
-    expect(namespace.posts).toEqual([JSON.stringify(FRAME)]);
-    // Nothing is sent on the socket: it is for receiving only.
-    expect(namespace.sockets[0]?.sent).toEqual([]);
-  });
-
-  it('never touches the socket, so a socket that throws on send is not retired', async () => {
-    // On workerd a send from a request that does not own the socket throws;
-    // the old send path retired and reopened the socket on every such publish.
-    const namespace = new ScriptedNamespace();
-    const logger = new RecordingLogger();
-    const backplane = build(namespace, () => logger);
     await backplane.connect();
-    namespace.sockets[0]!.failSend = true;
 
-    await backplane.publish(FRAME);
-    await backplane.publish(FRAME);
-
-    expect(namespace.opens).toBe(1);
-    expect(namespace.posts).toHaveLength(2);
-    expect(namespace.sockets[0]?.closed).toBe(false);
-    expect(logger.records).toEqual([]);
-  });
-
-  it('reopens the receiving socket after it reported itself closed', async () => {
-    const namespace = new ScriptedNamespace();
-    const backplane = build(namespace);
-    await backplane.publish(FRAME);
-
-    namespace.sockets[0]!.fire('close', { data: '' });
-    await backplane.publish(FRAME);
-
-    expect(namespace.opens).toBe(2);
-    expect(namespace.posts).toHaveLength(2);
-  });
-
-  it('reopens the receiving socket after it reported an error', async () => {
-    const namespace = new ScriptedNamespace();
-    const backplane = build(namespace);
-    await backplane.publish(FRAME);
-
-    namespace.sockets[0]!.fire('error', { data: '' });
-    await backplane.publish(FRAME);
+    namespace.sockets[0]!.fire(event, { data: '' });
+    await backplane.connect();
 
     expect(namespace.opens).toBe(2);
   });
@@ -278,17 +236,176 @@ describe('DurableObjectBackplane.publish', () => {
   it('a late close from a replaced socket does not retire the live one', async () => {
     const namespace = new ScriptedNamespace();
     const backplane = build(namespace);
-    await backplane.publish(FRAME);
+    await backplane.connect();
     const stale = namespace.sockets[0]!;
     stale.fire('close', { data: '' });
-    await backplane.publish(FRAME); // opens a second socket
+    await backplane.connect(); // opens a second socket
 
     // The stale socket's listener fires again — without the identity guard this
     // would retire the LIVE socket and force a needless third open.
     stale.fire('close', { data: '' });
-    await backplane.publish(FRAME);
+    await backplane.connect();
 
     expect(namespace.opens).toBe(2);
+  });
+});
+
+describe('DurableObjectBackplane.connect bound', () => {
+  /** A hub whose upgrades the test answers, and timers it fires. */
+  function pendingHub() {
+    const answers: ((client: FakeClientSocket) => void)[] = [];
+    const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
+    const held: Promise<unknown>[] = [];
+    const backplane = new DurableObjectBackplane(
+      {
+        idFromName: (name) => name,
+        get: () => ({
+          fetch: () =>
+            new Promise<Response>((resolve) => {
+              answers.push((client) => {
+                resolve({ status: 101, webSocket: client } as unknown as Response);
+              });
+            }),
+        }),
+      } as IDurableObjectNamespace,
+      {
+        origin: 'replica-a',
+        binding: 'REALTIME',
+        topic: 'realtime',
+        timers: {
+          setTimeout: (fn, ms) => timers[timers.push({ fn, ms, cleared: false }) - 1]!,
+          clearTimeout: (handle) => {
+            (handle as { cleared: boolean }).cleared = true;
+          },
+        },
+        waitUntil: (promise) => {
+          held.push(promise);
+        },
+      },
+    );
+    return { backplane, answers, timers, held };
+  }
+
+  it('rejects after 10 s, opens again on the next call, and closes a late socket', async () => {
+    const { backplane, answers, timers, held } = pendingHub();
+    const first = backplane.connect();
+    const refused = expect(first).rejects.toThrow('did not open within 10000 ms');
+    await setImmediate();
+    expect(timers.map((t) => t.ms)).toEqual([10_000]);
+
+    timers[0]!.fn();
+    await refused;
+    // The open itself and the bounded wait reached waitUntil. It must never see
+    // the rejection, and holds the open until its late socket is closed.
+    let opened = false;
+    void held[0]!.then(() => (opened = true));
+    await expect(held[1]).resolves.toBeUndefined();
+    expect(opened).toBe(false);
+
+    const second = backplane.connect();
+    await setImmediate();
+    expect(answers).toHaveLength(2);
+    const live = linkedPair().client;
+    answers[1]!(live);
+    await second;
+    const late = linkedPair().client;
+    answers[0]!(late);
+    await setImmediate();
+
+    expect([late.closed, live.closed, opened]).toEqual([true, false, true]);
+    expect(timers.every((t, i) => i === 0 || t.cleared)).toBe(true);
+  });
+
+  it('delivers nothing from a socket it could not close once a newer one is open', async () => {
+    const { backplane, answers } = pendingHub();
+    const received: RealtimeFrame[] = [];
+    const old = linkedPair().client;
+    const live = linkedPair().client;
+    // As workerd refuses to close a socket that another request opened.
+    old.close = () => {
+      throw new Error('Cannot perform I/O on behalf of a different request');
+    };
+    for (const [index, socket] of [old, live].entries()) {
+      if (index > 0) await backplane.close();
+      await backplane.subscribe((frame) => void received.push(frame));
+      const connecting = backplane.connect();
+      await setImmediate();
+      answers[index]!(socket);
+      await connecting;
+    }
+    // From another replica: this one's own frames are ignored on any socket.
+    const theirs = { ...FRAME, origin: 'replica-b' };
+    old.receive(JSON.stringify(theirs));
+    expect(received).toEqual([]);
+    live.receive(JSON.stringify(theirs));
+    expect(received).toEqual([theirs]);
+  });
+
+  it('rejects a call that joined an attempt another call gave up on', async () => {
+    const { backplane, answers, timers } = pendingHub();
+    const first = backplane.connect();
+    const joined = backplane.connect();
+    const refusals = Promise.all([
+      expect(first).rejects.toThrow('did not open'),
+      expect(joined).rejects.toThrow('did not open'),
+    ]);
+    await setImmediate();
+    expect(answers).toHaveLength(1);
+
+    timers[0]!.fn();
+    answers[0]!(linkedPair().client);
+
+    await refusals;
+  });
+});
+
+describe('DurableObjectBackplane.publish', () => {
+  it('POSTs the serialized frame to the hub and opens no socket', async () => {
+    const namespace = new ScriptedNamespace();
+    const backplane = build(namespace);
+
+    await backplane.publish(FRAME);
+    await backplane.publish(FRAME);
+
+    expect(namespace.opens).toBe(0);
+    expect(namespace.posts).toEqual([JSON.stringify(FRAME), JSON.stringify(FRAME)]);
+  });
+
+  it('is not held back by an open that never settles', async () => {
+    // On workerd an open dies with the request that started it: its promise
+    // stays pending, and publishing used to wait for it.
+    const posts: string[] = [];
+    const backplane = build({
+      idFromName: (name) => name,
+      get: () => ({
+        fetch: (_input: unknown, init?: RequestInit) => {
+          if (init?.method !== 'POST') return new Promise<Response>(() => {});
+          posts.push(String(init.body));
+          return Promise.resolve(new Response(null, { status: 204 }));
+        },
+      }),
+    } as IDurableObjectNamespace);
+    void backplane.connect();
+
+    await backplane.publish(FRAME);
+
+    expect(posts).toEqual([JSON.stringify(FRAME)]);
+  });
+
+  it('never touches the receiving socket, so one that throws on send is not retired', async () => {
+    const namespace = new ScriptedNamespace();
+    const logger = new RecordingLogger();
+    const backplane = build(namespace, () => logger);
+    await backplane.connect();
+    namespace.sockets[0]!.failSend = true;
+
+    await backplane.publish(FRAME);
+
+    expect(namespace.opens).toBe(1);
+    expect(namespace.posts).toHaveLength(1);
+    expect(namespace.sockets[0]?.sent).toEqual([]);
+    expect(namespace.sockets[0]?.closed).toBe(false);
+    expect(logger.records).toEqual([]);
   });
 
   it('logs a POST the hub refuses, never throwing', async () => {
@@ -302,25 +419,31 @@ describe('DurableObjectBackplane.publish', () => {
     expect(logger.records.map((r) => r.meta)).toEqual([{ topic: 'realtime', status: 413 }]);
   });
 
-  it('propagates a connect failure, since a caller cannot otherwise learn of it', async () => {
+  it('sends nothing after close(), until connect() is called again', async () => {
     const namespace = new ScriptedNamespace();
-    namespace.failNext = true;
+    const backplane = build(namespace);
 
-    await expect(build(namespace).publish(FRAME)).rejects.toThrow('durable object unreachable');
+    await backplane.close();
+    await backplane.publish(FRAME);
     expect(namespace.posts).toEqual([]);
+
+    await backplane.connect();
+    await backplane.publish(FRAME);
+    expect(namespace.posts).toHaveLength(1);
   });
 
-  it('sends nothing when a close raced the publish', async () => {
+  it('stays closed when close() lands while connect() is opening', async () => {
     const namespace = new ScriptedNamespace();
     const backplane = build(namespace);
     namespace.onOpen = () => {
       void backplane.close();
     };
 
+    await backplane.connect();
     await backplane.publish(FRAME);
 
+    expect(namespace.sockets[0]?.closed).toBe(true);
     expect(namespace.posts).toEqual([]);
-    expect(namespace.sockets[0]?.sent).toEqual([]);
   });
 });
 
@@ -511,10 +634,11 @@ describe('DurableObjectBackplane links and hub publish', () => {
     const got: RealtimeFrame[] = [];
     backplane.openConnectionLink('c1', (f) => got.push(f));
     await setImmediate();
+    const opening = held.length;
 
     await backplane.publishViaHub(FRAME);
 
-    expect(held).toHaveLength(1);
+    expect([opening, held.length]).toEqual([1, 2]);
     expect(got).toEqual([FRAME]);
   });
 

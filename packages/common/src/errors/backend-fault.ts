@@ -42,6 +42,9 @@
  * F2): a pgvector or Qdrant outage otherwise answered its first request with a
  * masked `500`.
  *
+ * Deno's `fetch` gives its cause no `code`, only the text of the step that
+ * failed; the three texts measured on Deno joined the table in M152b.
+ *
  * Only those measured shapes enter the table; anything unrecognised passes
  * through unchanged (the masked `500`), because an unrecognised fault is not
  * proven to be either safe.
@@ -181,6 +184,14 @@ const PG_UNAVAILABLE_MESSAGES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * What Deno's `fetch` says of a request that failed, in the message of its
+ * cause: `Connect` is before anything was sent, the other two are not.
+ */
+const DENO_CONNECT_FAILED = /^error sending request .*: client error \(Connect\)/s;
+const DENO_REQUEST_LOST =
+  /^error sending request .*: client error \(SendRequest\)|^Connection reset by peer \(os error \d+\)$/s;
+
+/**
  * Classifies one object in a thrown error's cause chain.
  *
  * A command timeout (`Command timed out`) and a lost connection (`ECONNRESET`,
@@ -214,6 +225,7 @@ function classify(entry: Record<string, unknown>): BackendFaultKind | undefined 
   // server that never answers (measured, M135).
   if (name === 'QdrantClientTimeoutError') return 'outcome-unknown';
   if (name === 'Error' && PG_OUTCOME_UNKNOWN_MESSAGES.has(message)) return 'outcome-unknown';
+  if (name === 'Error' && DENO_REQUEST_LOST.test(message)) return 'outcome-unknown';
   if (
     name === 'Error' &&
     (message === 'Connection is closed.' || message === 'Socket closed unexpectedly')
@@ -224,6 +236,7 @@ function classify(entry: Record<string, unknown>): BackendFaultKind | undefined 
   if (isConnectionFaultCode(entry.code) || isConnectionFaultCode(entry.errno)) return 'unavailable';
   if (code === 'UND_ERR_CONNECT_TIMEOUT') return 'unavailable';
   if (name === 'Error' && PG_UNAVAILABLE_MESSAGES.has(message)) return 'unavailable';
+  if (name === 'Error' && DENO_CONNECT_FAILED.test(message)) return 'unavailable';
   if (
     name === 'Error' &&
     (message === "Stream isn't writeable and enableOfflineQueue options is false" ||

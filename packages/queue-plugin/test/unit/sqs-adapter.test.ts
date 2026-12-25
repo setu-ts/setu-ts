@@ -59,15 +59,33 @@ describe('adaptSqsModule', () => {
           Body: 'body',
           ReceiptHandle: 'receipt',
           Attributes: { ApproximateReceiveCount: '2' },
+          MessageAttributes: {
+            'setu-spent-attempts': { DataType: 'Number', StringValue: '3' },
+            binary: { DataType: 'Binary' },
+          },
         },
+        { MessageId: 'plain', Body: 'body', ReceiptHandle: 'receipt' },
       ],
     };
     expect(await transport.receive('source', 1, 30)).toEqual([
-      { messageId: 'mid', body: 'body', receiptHandle: 'receipt', approximateReceiveCount: '2' },
+      {
+        messageId: 'mid',
+        body: 'body',
+        receiptHandle: 'receipt',
+        approximateReceiveCount: '2',
+        messageAttributes: { 'setu-spent-attempts': '3' },
+      },
+      {
+        messageId: 'plain',
+        body: 'body',
+        receiptHandle: 'receipt',
+        approximateReceiveCount: undefined,
+        messageAttributes: {},
+      },
     ]);
     expect(commands.at(-1)).toMatchObject({
       name: 'ReceiveMessageCommand',
-      input: { QueueUrl: 'source' },
+      input: { QueueUrl: 'source', MessageAttributeNames: ['setu-spent-attempts'] },
     });
     await transport.close();
   });

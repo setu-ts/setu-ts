@@ -67,6 +67,25 @@ capability throws during `register()`. See [Channels](#channels) for what each o
 
 \* optional.
 
+What each channel sends:
+
+| Channel | `subject`                                          | Sender                                            |
+| ------- | -------------------------------------------------- | ------------------------------------------------- |
+| `email` | the subject line                                   | `from.email`, else `MailPlugin`'s `defaults.from` |
+| `sms`   | not sent: SMS has no subject, only `body` goes out | the configured `options.from`                     |
+| `push`  | the title                                          | —                                                 |
+| `slack` | a bold first line                                  | —                                                 |
+| `store` | stored beside `body`                               | —                                                 |
+
+`from.email` is exactly one address: `shop@example.com`, `Shop <shop@example.com>`, or
+`"Doe, Jane" <jane@example.com>`. Put a name that contains any of `( ) < > [ ] : ; @ \ , "` in
+quotes. Anything else fails the email channel before it reaches the mailer: a second address, an
+empty value, an address over 254 characters, a misplaced dot, an invisible character in the address,
+a control character or a line separator. Write a domain that needs an invisible character, as some
+Persian ones do, in its `xn--` form. With SendGrid give the address alone: `MailPlugin` puts the
+whole sender in SendGrid's address field. To send from several addresses, call `mailer.send`
+yourself, which takes `from` as given.
+
 ## Store channel and inbox
 
 A `{ provider: 'store', store }` channel keeps each notification as a row for `to.user` instead of
@@ -134,6 +153,30 @@ On `slack` a non-empty `subject` leads the posted text in bold (`*subject*`, the
 next line); the subject is escaped (`&`, `<`, `>`), so it cannot mention a channel. The body is
 posted as given. The Slack wire shape is proved against an in-test capture server only; no live
 Slack workspace was used.
+
+## Time bound
+
+`twilio`, `fcm` and `slack` take `options.requestTimeoutMs` (default `15000`, `0` for none), a bound
+on one whole send, FCM's token refresh included. An expired send, or a connection lost after the
+message was posted, fails with `BackendOutcomeUnknownError`: the message may have gone out, so retry
+with care. A refused connection, or a bound that ended before the message was posted, fails with
+`BackendUnavailableError`. Neither error, nor its cause, carries the request URL, because a Slack
+webhook URL is a secret. The bound aborts the `signal` an injected `http` receives as the optional
+fourth argument of `post`, and holds even when `http` ignores it.
+
+`sendSettled` reports these errors per channel. `send` throws an `AggregateError`; with
+`errorHandler` from `@setu-ts/exceptions`, a route that does not catch it answers:
+
+| Channels                                                                                                                                                   | Answer       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| every one failed with `BackendUnavailableError`                                                                                                            | `503`        |
+| only outages failed, and one succeeded or failed with `BackendOutcomeUnknownError`                                                                         | `504`        |
+| any other failure, such as a missing address, an unknown channel name, an error answer from Twilio, FCM or Slack, or a database error in a `store` channel | masked `500` |
+
+A `503` means the notification was not sent; a `504` means it may have been, on some channels. The
+email channel follows the mail plugin's own table, where a temporary refusal by the provider (`429`,
+`503` or an SMTP `4xx`) also counts as an outage. Neither body names a channel or an error. To
+answer differently, or to retry only the channels that failed, use `sendSettled`.
 
 ## Semantics
 

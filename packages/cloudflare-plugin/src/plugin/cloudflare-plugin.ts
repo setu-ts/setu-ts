@@ -293,9 +293,10 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
           },
         );
         ctx.services.register<IRealtimeBackplane>(durableObjectArm.token, backplane);
-        // The socket is opened lazily on first publish, so there is nothing to
-        // connect here — but it must be closed, or a shutdown leaves a live
-        // WebSocket to the Durable Object with nothing holding a reference.
+        // Nothing to connect here: each client connection opens its own link,
+        // and only an application that subscribes itself calls `connect()`. It
+        // must be closed, or a shutdown leaves that application's WebSocket to
+        // the Durable Object open with nothing holding a reference.
         ctx.lifecycle.onShutdown(async () => {
           await backplane.close();
         });

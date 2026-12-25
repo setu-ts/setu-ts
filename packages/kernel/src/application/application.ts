@@ -74,6 +74,7 @@ import { LifecycleManager } from '../lifecycle/lifecycle-manager.ts';
 import { createRequestContext } from '../context/request-context.ts';
 import { keepAlive, runDeferred, wrapDeferredStream } from '../context/deferred.ts';
 import type { StallWatch } from '../context/deferred.ts';
+import { guardLogger } from '../context/guarded-logger.ts';
 import type { RequestContextHandle } from '../context/request-context.ts';
 import { DispatchedRequest } from './dispatched-request.ts';
 import { StartCancelledError } from './start-cancelled-error.ts';
@@ -798,7 +799,7 @@ class Application implements IKernelApplication {
   ): void {
     try {
       if (!this.#registry.has(CAPABILITIES.LOGGER)) return;
-      this.#registry.get<ILogger>(CAPABILITIES.LOGGER)[level](message, metadata);
+      guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER))[level](message, metadata);
     } catch {
       // See above.
     }
@@ -898,7 +899,7 @@ class Application implements IKernelApplication {
       signal: () => this.#startSignal(),
       runtime: () => registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
       config: () => registry.get<IConfig>(CAPABILITIES.CONFIG),
-      logger: () => registry.get<ILogger>(CAPABILITIES.LOGGER),
+      logger: () => guardLogger(registry.get<ILogger>(CAPABILITIES.LOGGER)),
       metadata: () => registry.get<IMetadataStore>(CAPABILITIES.METADATA_STORE),
       container: () => registry.get<IContainer>(CAPABILITIES.DI_CONTAINER),
     };
@@ -1062,7 +1063,7 @@ class Application implements IKernelApplication {
       ? registry.get<IResponseSchemaService>(CAPABILITIES.RESPONSE_SCHEMA)
       : undefined;
     const responseLogger = registry.has(CAPABILITIES.LOGGER)
-      ? registry.get<ILogger>(CAPABILITIES.LOGGER)
+      ? guardLogger(registry.get<ILogger>(CAPABILITIES.LOGGER))
       : undefined;
     // Registration after start() has always been allowed, so a route
     // registered from here on is compiled (and refused when it declares an
@@ -2994,7 +2995,7 @@ class Application implements IKernelApplication {
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
         return;
       }
-      const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       const err = cause instanceof Error ? cause : new Error(String(cause));
       logger.error('WebSocket upgrade router threw and was refused', {
         error: err.message,
@@ -3015,7 +3016,7 @@ class Application implements IKernelApplication {
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
         return;
       }
-      const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       const owner = plugin ?? 'the application';
       const message = `Capability '${token}' was ${
         kind === 'override' ? 'overridden' : 'unregistered'
@@ -3044,15 +3045,15 @@ class Application implements IKernelApplication {
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
         return;
       }
-      const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       const err = hookError instanceof Error ? hookError : new Error(String(hookError));
       logger.error('onError hook threw and was suppressed', {
         error: err.message,
         stack: err.stack,
       });
     } catch {
-      // The logger itself failed or none is resolvable — no safe channel
-      // remains without violating the no-console rule; degrade silently.
+      // The logger could not be resolved, or the error could not be read — no safe channel remains without
+      // violating the no-console rule; degrade silently.
     }
   }
 
@@ -3096,7 +3097,7 @@ class Application implements IKernelApplication {
         );
         return;
       }
-      const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       logger[level]('Unhandled request error', {
         ...serializeError(error),
         ...schemaFailureMetadata(error),
@@ -3135,7 +3136,7 @@ class Application implements IKernelApplication {
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
         return;
       }
-      const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       for (const { plugin, capability } of unsatisfied) {
         logger.warn(
           `Plugin '${plugin}' consumes capability '${capability}', but no registered plugin provides it. ` +
@@ -3144,8 +3145,8 @@ class Application implements IKernelApplication {
         );
       }
     } catch {
-      // The logger itself failed or none is resolvable — no safe channel
-      // remains without violating the no-console rule; degrade silently.
+      // The logger could not be resolved — no safe channel remains without
+      // violating the no-console rule; degrade silently.
     }
   }
 
@@ -3171,15 +3172,15 @@ class Application implements IKernelApplication {
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
         return;
       }
-      const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       if (port === 0) {
         logger.info('Server listening on an ephemeral port');
         return;
       }
       logger.info('Server listening', hostname === undefined ? { port } : { port, host: hostname });
     } catch {
-      // The logger itself failed or none is resolvable — no safe channel
-      // remains without violating the no-console rule; degrade silently.
+      // The logger could not be resolved — no safe channel remains without
+      // violating the no-console rule; degrade silently.
     }
   }
 

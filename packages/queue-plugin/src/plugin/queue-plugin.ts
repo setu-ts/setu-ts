@@ -9,7 +9,6 @@
 import type {
   HealthIndicatorFn,
   IIngressBehavior,
-  ILogger,
   IMetricsService,
   IPlugin,
   IPluginContext,
@@ -545,10 +544,10 @@ class BehaviorChainQueueService extends QueueService {
 function resolveLogger(
   ctx: IPluginContext,
 ): (QueueLogger & { warn: NonNullable<QueueLogger['warn']> }) | undefined {
-  if (!ctx.services.has(CAPABILITIES.LOGGER)) {
-    return undefined;
-  }
-  const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+  // `ctx.logger` is the kernel's guard. The registered logger itself could end
+  // the process: these calls drop the promise an `async` logger returns.
+  const logger = ctx.logger;
+  if (logger === undefined) return undefined;
   // M139f X88-9: `warn` and `info` too, so a loop outage starts at `warn` and
   // its recovery is logged at `info` instead of an `error` with no recovery.
   return {

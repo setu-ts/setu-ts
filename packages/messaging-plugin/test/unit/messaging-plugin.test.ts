@@ -28,6 +28,26 @@ import type { IPubSubTransport } from '../../src/brokers/pubsub-broker.ts';
 import { pubSubTransport, serviceBusTransport } from '../fixtures/cloud-transports.ts';
 
 describe('M113a plugin option forwarding', () => {
+  it('calls a declared handler on its own definition', async () => {
+    const h = createFakeContext();
+    const instance = new InMemoryBroker(h.ctx.runtime, new JsonSerializer());
+    const definition = {
+      topic: 'orders',
+      seen: [] as unknown[],
+      handler(message: unknown) {
+        this.seen.push(message);
+      },
+    };
+    try {
+      await MessagingPlugin({ broker: 'custom', instance, subscriptions: [definition] }).register(
+        h.ctx,
+      );
+      await instance.publish('orders', 1);
+      await vi.waitFor(() => expect(definition.seen).toEqual([1]));
+    } finally {
+      for (const close of h.onCloseHandlers) await close();
+    }
+  });
   it('keeps a declarative subscription active when its fan-out diagnostic sink throws', async () => {
     const h = createFakeContext();
     const warn = vi.fn(() => {

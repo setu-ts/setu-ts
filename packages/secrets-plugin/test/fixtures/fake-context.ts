@@ -131,6 +131,9 @@ export function createFakeContext(
     decorators: { register: (): void => {} },
     cli: { register: (): void => {} },
     runtime,
+    get logger(): unknown {
+      return registered.get(CAPABILITIES.LOGGER);
+    },
     app: null as unknown as IPluginContext['app'],
   } as unknown as IPluginContext;
 

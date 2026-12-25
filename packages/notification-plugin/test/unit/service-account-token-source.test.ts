@@ -5,8 +5,11 @@
  * @module
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
+import type { INotificationHttp } from '../../src/index.ts';
+import { FcmProvider } from '../../src/providers/fcm-provider.ts';
 import { ServiceAccountTokenSource } from '../../src/providers/token-source.ts';
 import { createFakeFcmHttp } from '../fixtures/fake-fcm-http.ts';
 
@@ -67,6 +70,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     expect(await source.getAccessToken()).toBe('test-token');
@@ -89,6 +93,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await source.getAccessToken();
@@ -126,6 +131,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await source.getAccessToken();
@@ -146,6 +152,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     const tokens = await Promise.all([
@@ -168,6 +175,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await expect(source.getAccessToken()).rejects.toThrow('503');
@@ -190,6 +198,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await source.getAccessToken();
@@ -212,6 +221,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await source.getAccessToken();
@@ -236,6 +246,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await expect(source.getAccessToken()).rejects.toThrow(
@@ -252,6 +263,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await expect(source.getAccessToken()).rejects.toThrow('non-JSON body');
@@ -266,6 +278,7 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: pem,
       runtime,
       http,
+      deadline: { timeoutMs: 0 },
     });
 
     await expect(source.getAccessToken()).rejects.toThrow('no access_token');
@@ -278,8 +291,59 @@ describe('ServiceAccountTokenSource', () => {
       privateKey: 'not a pem',
       runtime,
       http: createFakeFcmHttp(),
+      deadline: { timeoutMs: 0 },
     });
 
     await expect(source.getAccessToken()).rejects.toThrow('PEM must start with');
+  });
+
+  it('ends an exchange that never answers, for every sender, and starts a new one', async () => {
+    const { pem } = await generateKeyPair();
+    const { runtime } = createClockRuntime();
+    const answering = createFakeFcmHttp();
+    let silent = true;
+    const posted: string[] = [];
+    const http: INotificationHttp = {
+      post: (url, body, headers) => {
+        posted.push(url);
+        return silent ? new Promise(() => {}) : answering.post(url, body, headers);
+      },
+    };
+    const source = new ServiceAccountTokenSource({
+      clientEmail: 'fcm@project.iam.gserviceaccount.com',
+      privateKey: pem,
+      runtime,
+      http,
+      deadline: { timeoutMs: 200 },
+    });
+
+    const waiting = await Promise.allSettled([source.getAccessToken(), source.getAccessToken()]);
+    for (const { status, reason } of waiting as PromiseRejectedResult[]) {
+      expect(status).toBe('rejected');
+      expect(reason).toBeInstanceOf(BackendOutcomeUnknownError);
+    }
+    expect(posted).toHaveLength(1);
+
+    silent = false;
+    expect(await source.getAccessToken()).toBe('test-token');
+  });
+
+  it('makes a send unavailable, not unknown, when its exchange loses the connection', async () => {
+    const { pem } = await generateKeyPair();
+    const { runtime } = createClockRuntime();
+    const post = vi.fn(() =>
+      Promise.reject(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })),
+    );
+    const provider = new FcmProvider({
+      projectId: 'p',
+      clientEmail: 'fcm@project.iam.gserviceaccount.com',
+      privateKey: pem,
+      runtime,
+      http: { post },
+    });
+    await expect(provider.send({ to: 'device', body: 'hi' })).rejects.toBeInstanceOf(
+      BackendUnavailableError,
+    );
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

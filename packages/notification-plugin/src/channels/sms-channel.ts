@@ -24,7 +24,8 @@ export class SmsChannel implements NotificationChannel {
   }
 
   /**
-   * Extracts `to.phone` and sends via `SmsTransport`.
+   * Extracts `to.phone` and sends the body via `SmsTransport`. A `subject` is
+   * not sent: an SMS has none, and a longer text can cost another segment.
    *
    * @param notification - The notification to send
    * @throws {Error} If `to.phone` is absent or transport rejects

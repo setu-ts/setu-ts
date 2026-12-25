@@ -844,6 +844,44 @@ describe('ConnectionLink', () => {
     l.close();
   });
 
+  it('asks the request that opened the socket to close it when its own close fails', async () => {
+    // workerd: a close from another request throws, and only a continuation the
+    // opener registered runs in the opener's request.
+    const namespace = new FakeDurableObjectNamespace();
+    const a = link(namespace, () => {});
+    await setImmediate();
+    const socket = namespace.clients[0]!;
+    const close = socket.close.bind(socket);
+    let foreign = true;
+    socket.close = (code, reason) => {
+      if (foreign) throw new Error('Cannot perform I/O on behalf of a different request');
+      close(code, reason);
+    };
+
+    a.close();
+    expect(socket.closed).toBe(false);
+    foreign = false;
+    await setImmediate();
+
+    expect(socket.closed).toBe(true);
+    expect(namespace.state('chat').getWebSockets()).toHaveLength(0);
+  });
+
+  it('does not reopen when a timer it could not clear fires after close', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const timers = manualTimers();
+    timers.clearTimeout = () => {};
+    const a = link(namespace, () => {}, { timers });
+    await setImmediate();
+    namespace.clients[0]!.fire('close', { data: '' });
+    a.close();
+
+    timers.runNext();
+    await setImmediate();
+
+    expect(namespace.clients).toHaveLength(1);
+  });
+
   it('schedules nothing when the hub fails after the link was closed', async () => {
     const timers = manualTimers();
     let reject!: (error: unknown) => void;
@@ -914,7 +952,7 @@ describe('ConnectionLink', () => {
     expect(namespace.clients[0]?.closed).toBe(true);
   });
 
-  it('hands an open in flight to waitUntil when closed with nothing queued, and closes its socket', async () => {
+  it('hands each open to waitUntil when it starts, and closes a socket that arrives late', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];
     const early = new ConnectionLink({
@@ -929,8 +967,9 @@ describe('ConnectionLink', () => {
       },
     });
 
-    // Closed before its socket arrives: the close of that socket must outlive
-    // this connection's request, or the hub keeps it open.
+    // Before any close, which can come from another request: that request's
+    // waitUntil would not keep this one, and the hub would keep the socket.
+    expect(held).toHaveLength(1);
     early.close();
     expect(held).toHaveLength(1);
     await held[0];
@@ -939,7 +978,7 @@ describe('ConnectionLink', () => {
     expect(namespace.state('chat').getWebSockets()).toHaveLength(0);
   });
 
-  it('hands an early close flush to waitUntil, and warns when a failed first open is closed while waiting', async () => {
+  it('flushes an early close inside the open it handed over, and warns when a failed first open is closed while waiting', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];
     const quick = new ConnectionLink({

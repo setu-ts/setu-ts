@@ -164,6 +164,21 @@ describe('WorkersQueue.add', () => {
     expect(producer.sends).toHaveLength(0);
   });
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'refuses a delayMs of %s before an id is used or anything is sent',
+    async (delayMs) => {
+      const { queue, producer } = build();
+      const error: unknown = await queue.add('j', {}, { delayMs }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RangeError);
+      expect((error as Error).message).toBe(
+        'add(): options.delayMs must be a finite number of milliseconds',
+      );
+      expect(producer.sends).toEqual([]);
+      // The refused add used no id: the next one is the first.
+      expect(await queue.add('j', {})).toBe(await build().queue.add('j', {}));
+    },
+  );
+
   it('honours a configured maxDelaySeconds below the platform maximum', async () => {
     const producer = new FakeQueueProducer();
     const queue = new WorkersQueue(producer, new SequentialIds(), { maxDelaySeconds: 60 });

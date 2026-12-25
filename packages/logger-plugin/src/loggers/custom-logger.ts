@@ -1,4 +1,5 @@
 /** Internal adapter applying framework logging policy before a custom sink. */
+import { isPromiseLike } from '@setu-ts/common';
 import type { ILogger, IRedactionService, LogLevel, LogMetadata } from '@setu-ts/common';
 import { normalizeMetadata, UNSERIALIZABLE_METADATA } from './normalize-metadata.ts';
 
@@ -65,9 +66,9 @@ export class CustomLogger implements ILogger {
 
   /**
    * Never throws. Bindings that throw while being read are dropped; a sink whose
-   * `child()` throws is kept as is, without the new bindings, so redaction and
-   * level filtering still wrap every record. A throwing sink is reported once
-   * (once per root logger).
+   * `child()` throws or returns a promise is kept as is, without the new
+   * bindings, so redaction and level filtering still wrap every record. A
+   * failing sink is reported once (once per root logger).
    */
   child(bindings: LogMetadata): ILogger {
     let redacted: Readonly<Record<string, unknown>>;
@@ -79,6 +80,10 @@ export class CustomLogger implements ILogger {
     let inner: ILogger;
     try {
       inner = this.#inner.child(redacted);
+      if (isPromiseLike<unknown>(inner)) {
+        this.#watchSink(inner);
+        throw new TypeError('child() returned a promise');
+      }
     } catch (error) {
       this.#reportSinkFailure(error);
       inner = this.#inner;
@@ -90,7 +95,8 @@ export class CustomLogger implements ILogger {
    * Never throws, matching the console transport: a log call sits on request
    * paths, so a fault here must not become the request's fault. Metadata that
    * throws while being read is replaced by {@linkcode UNSERIALIZABLE_METADATA};
-   * a sink that throws loses the record, and the first such failure is reported.
+   * a sink that throws, or whose method returns a promise that rejects, loses the
+   * record, and the first such failure is reported.
    */
   #log(level: LogLevel, message: string, metadata?: LogMetadata): void {
     if (LEVEL_RANK[level] < LEVEL_RANK[this.level]) return;
@@ -104,7 +110,7 @@ export class CustomLogger implements ILogger {
       payload = { metadata: UNSERIALIZABLE_METADATA };
     }
     try {
-      this.#inner[level](message, payload);
+      this.#watchSink(this.#inner[level](message, payload) as unknown);
     } catch (error) {
       // The application's sink failed; the caller must not.
       this.#reportSinkFailure(error);
@@ -112,7 +118,17 @@ export class CustomLogger implements ILogger {
   }
 
   /**
-   * Writes ONE line to stderr the first time the sink throws, for this root and
+   * Handles a promise the sink returned: an `async` method fails by rejecting,
+   * and a rejection nobody handles ends a Node process.
+   */
+  #watchSink(result: unknown): void {
+    if (isPromiseLike(result)) {
+      Promise.resolve(result).catch((error: unknown) => this.#reportSinkFailure(error));
+    }
+  }
+
+  /**
+   * Writes ONE line to stderr the first time the sink fails, for this root and
    * all its children, naming only the error's class. The sink is the
    * application's only log output, so a silent drop would hide a broken logger
    * from every monitor; later failures stay silent, so a sink that is down

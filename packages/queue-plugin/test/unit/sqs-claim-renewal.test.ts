@@ -59,7 +59,7 @@ describe('SQS delivery leases', () => {
           : operation === 'ack'
             ? queue.ack('build', 'j1', first!.claimToken!)
             : operation === 'requeue'
-              ? queue.requeue('build', 'j1', 0, 1, first!.claimToken!)
+              ? queue.requeue('build', 'j1', 0, 2, first!.claimToken!)
               : queue.deadLetter('build', 'j1', 0, first!.claimToken!);
       // Allow the terminal forward to reach its delete.
       for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -74,6 +74,49 @@ describe('SQS delivery leases', () => {
       await queue.disconnect();
     }
   });
+  it('settles two messages with one job id apart, renewing each', async () => {
+    const { queue, runtime, transport } = await sqsHarness();
+    await transport.send('source', envelope());
+    await transport.send('source', envelope());
+    const [first, second] = await queue.reserve('build', 2, 0);
+    expect([first!.id, second!.id]).toEqual(['j1', 'j1']);
+
+    await runtime.advanceMs(1000);
+    for (const job of [first!, second!])
+      expect(await queue.claimRenewal.extend('build', 'j1', job.claimToken!)).toBe(true);
+    await queue.ack('build', 'j1', first!.claimToken!);
+    expect(transport.depth('source')).toBe(1);
+    await queue.ack('build', 'j1', second!.claimToken!);
+
+    expect(new Set(transport.deleted.map((d) => d.receiptHandle)).size).toBe(2);
+    expect(transport.depth('source')).toBe(0);
+    await queue.disconnect();
+  });
+  it.each([true, false])(
+    'drops the older claim of a redelivered message, message id given: %s',
+    async (named) => {
+      const { queue, transport } = await sqsHarness({ visibilityTimeoutSeconds: 60 });
+      const receipts = ['old', 'new'];
+      vi.spyOn(transport, 'receive').mockImplementation(() =>
+        Promise.resolve([
+          {
+            ...(named ? { messageId: 'm1' } : {}),
+            body: envelope(),
+            receiptHandle: receipts.shift()!,
+            approximateReceiveCount: '1',
+          },
+        ]),
+      );
+      const [first] = await queue.reserve('build', 1, 0);
+      const [second] = await queue.reserve('build', 1, 0);
+      await expect(queue.ack('build', 'j1', first!.claimToken!)).rejects.toThrow(
+        'queue job claim is stale',
+      );
+      await queue.ack('build', 'j1', second!.claimToken!);
+      expect(transport.deleted.map((d) => d.receiptHandle)).toEqual(['new']);
+      await queue.disconnect();
+    },
+  );
   it('caps renewal at twelve hours per receive, then resets on redelivery', async () => {
     const { queue, runtime, transport } = await sqsHarness({ visibilityTimeoutSeconds: 43_200 });
     await transport.send('source', envelope());
@@ -107,7 +150,7 @@ describe('SQS delivery leases', () => {
         kind === 'ack'
           ? queue.ack('build', id, token)
           : kind === 'requeue'
-            ? queue.requeue('build', id, 0, 1, token)
+            ? queue.requeue('build', id, 0, 2, token)
             : queue.deadLetter('build', id, 0, token);
       await expect(settle('missing', 'token')).rejects.toThrow('queue job claim is stale');
       await transport.send('source', envelope());
