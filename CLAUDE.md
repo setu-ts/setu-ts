@@ -1052,7 +1052,12 @@ here.
   `wrap` runs through the same chain; on a `fix/` branch) — complete (PR #631).
 - **Release `v0.14.0`** — cut 2026-12-20 (PR #636); 55 packages. From this release each cut deletes
   `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
-- **Next milestone** — not yet chosen.
+- **Milestone 152a** (`auth-plugin` + `audit-plugin` + `database-plugin` + `secrets-plugin` +
+  `cloudflare-plugin` + `vector-store-plugin` + `common` — accounts, tenants and database: account
+  flows bound to a tenant, refresh families in one record, audited sign-in outcomes, exact tenant
+  comparison inside the write, conditional writes checked again at a memory or D1 commit, and error
+  texts that say only what failed; security-audited) — complete (PR pending).
+- **Next milestone** — M152b, M152c and M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)
 
