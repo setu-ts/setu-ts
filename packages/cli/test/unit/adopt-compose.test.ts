@@ -285,7 +285,7 @@ describe('the credentials file', () => {
     expect(out).toContain('The credentials file "vendor" is a folder, so it was not moved');
   });
 
-  it.each(['.git', '.GIT', 'node_modules'])(
+  it.each(['.git', '.GIT', 'node_modules', '.git/config'])(
     'leaves an envFilePath of %s in place',
     async (name) => {
       const { fs, out } = await adopt({
@@ -507,6 +507,14 @@ describe('a rule for the libs/ folder that stays at the root', () => {
       expect(fs.projectWrites).toEqual([]);
     },
   );
+
+  it('refuses a short rule that would record too many', async () => {
+    const { code, fs, err } = await adopt(project(`${'**/'.repeat(1000)}x\n`));
+    expect(code).toBe(1);
+    expect(err).toContain('needs too many rules for libs/');
+    expect(fs.projectWrites).toEqual([]);
+    expect((await adopt(project(`${'**/'.repeat(20)}x\n`))).code).toBe(0);
+  });
 
   it('refuses a linked folder when there are rules to carry', async () => {
     const linked = async (rules: string) => {

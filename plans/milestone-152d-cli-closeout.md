@@ -195,8 +195,8 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     syntax changes meaning under a prefix (`^` outside a set; an empty set or one with a slash, a
     backslash or a class; a backslash before a slash, a star, or a letter or digit other than `d`,
     `s`, `w`; a `|`, `{` or `}`), refuses the adoption before the first move. So does one over 4,096
-    characters, and a linked `libs/`. A project whose own file leaves `.env.example` out keeps it
-    out.
+    characters, one that needs more than 64 KiB of rules for `libs/`, and a linked `libs/`. A
+    project whose own file leaves `.env.example` out keeps it out.
   - A negated line of the project's own refuses the whole adoption before the first move and names
     the line: rendered at the root it could copy a secret into an image, and left out it would empty
     the image of a project that lists what to keep.

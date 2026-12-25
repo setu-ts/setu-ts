@@ -376,7 +376,7 @@ export async function planAdoption(
   const ignoreRules: string[] = [];
   const configuredPath = configuredEnvFilePath(source);
   if (configuredPath !== undefined) {
-    if (isToolFolder(configuredPath)) {
+    if (configuredPath.split('/').some(isToolFolder)) {
       // `.git` is a file in a linked worktree, and moving it ends the repository.
       notes.push(
         `The configured envFilePath "${escapeName(configuredPath)}" belongs to Git or a tool, so it was not moved.`,
@@ -504,11 +504,17 @@ export async function planAdoption(
     ownLibs = false;
   }
   const libsDockerignore: string[] = [];
+  let recorded = 0;
   for (const line of ownLibs ? ignored.lines : []) {
     for (const rule of rulesInsideLibs(line)) {
       const problem = dockerignoreLineProblem(rule);
       if (problem !== undefined) return dockerignoreLineRefusal(project, line, problem);
-      if (!libsDockerignore.includes(rule)) libsDockerignore.push(rule);
+      if (libsDockerignore.includes(rule)) continue;
+      recorded += rule.length;
+      if (recorded > MAX_RECORDED_LIBS_RULES) {
+        return dockerignoreLineRefusal(project, line, `needs too many rules for ${LIBS_DIR}/`);
+      }
+      libsDockerignore.push(rule);
     }
   }
   const whole = libsDockerignore.filter(leavesNothing);
@@ -757,6 +763,12 @@ function isToolFolder(segment: string): boolean {
 type DockerignoreLines =
   | { readonly ok: true; readonly lines: readonly string[] }
   | { readonly ok: false; readonly message: string };
+
+/**
+ * The most text `libsDockerignore` may hold. Each `**` of a rule can add a rule nearly as long, and
+ * the manifest reader refuses a file over 1 MiB.
+ */
+const MAX_RECORDED_LIBS_RULES = 64 * 1024;
 
 /** Leaves out the examples that the root's ignore file keeps. */
 const EXAMPLE_RULE = '**/.env.example';
