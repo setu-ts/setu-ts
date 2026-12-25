@@ -291,6 +291,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       constructor(options: unknown) {
         captured.exporter = options;
       }
+      export(): void {}
     } as unknown as OtlpMetricsExporterModule['OTLPMetricExporter'],
   });
   const fakeResources: OtlpResourcesModule = {
@@ -305,6 +306,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
         sdk,
         fakeExporter({}),
         resources,
+        quiet,
       );
     // 1.x of `resources` has no `resourceFromAttributes`, 1.x of `sdk-metrics` no `AggregationType`.
     const oneDotX: Partial<SdkMetricsModule> = fakeSdk({});
@@ -317,6 +319,8 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
     );
   });
 
+  const quiet = { runtime: { hrtime: () => 0 }, logger: () => undefined };
+
   it('hands the producer to the reader under metricProducers, and the resource carries service.name', () => {
     const captured: { reader?: unknown; provider?: unknown; exporter?: unknown } = {};
     buildOtlpMetricsExport(
@@ -326,6 +330,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       fakeSdk(captured),
       fakeExporter(captured),
       fakeResources,
+      quiet,
     );
     expect(
       (captured.provider as { resource: Record<string, string> }).resource['service.name'],
@@ -363,6 +368,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       fakeSdk(captured),
       fakeExporter(captured),
       fakeResources,
+      quiet,
     );
     expect(captured.exporter).toEqual({
       url: 'http://collector:4318/v1/metrics',
@@ -389,7 +395,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
         try {
           let caught: unknown;
           try {
-            await createOtlpMetricsExport(source, options, 0, () => 0);
+            await createOtlpMetricsExport(source, options, 0, () => 0, quiet);
           } catch (error) {
             caught = error;
           }

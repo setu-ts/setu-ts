@@ -134,10 +134,11 @@ const DENO_TYPES_MEMBERS: readonly string[] = ['packages/runtime', 'packages/cli
  * Command-line tools a member's CI steps run with `pnpm exec`, pinned so the lockfile resolves
  * their whole graph. No import names them, so the scan cannot find them. `prisma` generates the
  * MySQL Prisma test client (`.github/workflows/ci.yml`); bump it with the `@prisma/client` version `pnpm-lock.yaml`
- * resolves, which no gate compares.
+ * resolves, which no gate compares. `wrangler` runs the telemetry plugin's workerd test.
  */
 const TOOL_DEV_DEPENDENCIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'packages/database-plugin': { prisma: '7.10.1' },
+  'packages/telemetry-plugin': { wrangler: EXTERNAL_RANGES.wrangler! },
 };
 
 /**

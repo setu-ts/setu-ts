@@ -274,6 +274,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             tracePolicy !== null && traceCollector !== null
               ? { policy: tracePolicy, collector: traceCollector }
               : undefined,
+            { runtime: ctx.runtime, logger: () => ctx.logger },
           );
         }
         // The one compiled filter, owned by the service: a host from the
@@ -476,9 +477,10 @@ async function loadOtelTracerProvider(
   options: TelemetryPluginOptions,
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
+  environment?: BuildTracerHostOptions['environment'],
 ): Promise<TracerHost> {
   const { loadOtelTracerProvider: loader } = await import('../tracing/tracer.ts');
-  return loader(options, reportActivation, diagnostics);
+  return loader(options, reportActivation, diagnostics, environment);
 }
 
 export { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';

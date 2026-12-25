@@ -72,6 +72,11 @@ else to `unknown_service`. A supplied `intervalMs` outside the integer range 1â€
 `@opentelemetry/resources@^3.1.2` and `@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The
 plugin flushes a final export during shutdown.
 
+A failed export is logged as one `warn`, with the collector's origin and the error's class and code,
+and one `info` once an export succeeds and none has failed for 60 seconds. The totals are
+cumulative, so the next successful export carries them. With the collector down, stopping waits up
+to 20 seconds; `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) shortens each of the two attempts.
+
 The optional peers also accept 1.30 and 2.x, so the plugin installs beside libraries that bring
 them, such as `@google-cloud/bigtable` 6. Exporting with 1.x loaded is refused at start with an
 error naming the package. When npm refuses to add this plugin to a project that already has such a

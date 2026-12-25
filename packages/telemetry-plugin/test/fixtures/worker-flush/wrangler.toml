@@ -1,0 +1,14 @@
+# A Setu app that exports its spans over OTLP from workerd. The test passes
+# ENDPOINT and PROCESSOR with `--var`.
+name = "worker-flush"
+main = "index.ts"
+compatibility_date = "2026-10-23"
+compatibility_flags = ["nodejs_compat"]
+
+[alias]
+"@setu-ts/common" = "../../../../common/src/index.ts"
+"@setu-ts/common/body-stream" = "../../../../common/src/body-stream.ts"
+"@setu-ts/kernel" = "../../../../kernel/src/index.ts"
+"@setu-ts/runtime" = "../../../../runtime/src/index.ts"
+"@setu-ts/logger-plugin" = "../../../../logger-plugin/src/index.ts"
+"@setu-ts/telemetry-plugin" = "../../../src/index.ts"

@@ -181,6 +181,7 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
           },
           startMs,
           () => ctx.runtime.now(),
+          { runtime: ctx.runtime, logger: () => ctx.logger },
         );
         ctx.lifecycle.onShutdown(async () => {
           await exportHandle.shutdown();

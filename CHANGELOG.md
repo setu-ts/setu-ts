@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 - **telemetry-plugin** (M152c) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
   processor's queue size, batch size and times.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
+- **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
+  and its end as one `info`.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
@@ -32,6 +34,8 @@ All notable changes to this project are documented here. The format follows
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   beside them; exporting with a 1.x SDK is refused at start by name.
 - **metrics-plugin** (M152c) — The built-in HTTP metrics carry exemplars.
+- **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
+  ends, given `RuntimePlugin({ waitUntil })`.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

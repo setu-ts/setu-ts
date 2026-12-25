@@ -19,6 +19,12 @@ import { loadOtlpExporter } from '../exporters/otlp-exporter.ts';
 import { loadConsoleExporter } from '../exporters/console-exporter.ts';
 import { mysql2SpanProcessor } from '../instrumentation/mysql2-span-processor.ts';
 import { createSpanProcessor } from '../services/span-processor-factory.ts';
+import {
+  type ExportEnvironment,
+  type ExportsSpans,
+  reportExports,
+} from '../exporters/reporting-exporter.ts';
+import { requestFlushProcessor } from './request-flush-processor.ts';
 import { loadAsyncLocalStorageContextManager, registerContextManager } from './context-manager.ts';
 import type { ContextManagerOutcome } from './context-manager.ts';
 import type {
@@ -185,6 +191,13 @@ export interface BuildTracerHostOptions {
     readonly policy: CompiledTraceDiagnosticsPolicy;
     readonly collector: SpanObservationCollector;
   };
+  /**
+   * The application's clock, `waitUntil` and logger. When set, the OTLP
+   * exporter reports its outages, and spans outlive the response on Workers.
+   *
+   * @internal
+   */
+  environment?: ExportEnvironment;
 }
 
 /**
@@ -300,6 +313,9 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
       exporterArgs.headers = pluginOptions.headers;
     }
     exporter = new OTLPTraceExporterCtor(exporterArgs);
+    if (opts.environment !== undefined) {
+      reportExports(exporter as ExportsSpans, endpoint, processorKind, opts.environment);
+    }
   } else if (exporterKind === 'console') {
     const ConsoleSpanExporter = opts.consoleExporterCtor;
     if (!ConsoleSpanExporter) {
@@ -349,6 +365,13 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     spanProcessors.push(mysql2SpanProcessor(injected?.getConfig?.() ?? options?.config));
   }
   spanProcessors.push(processor);
+  // The simple processor exports each span as it ends, and every export is
+  // held; a batch would wait for its timer, which a Worker may never run.
+  if (processorKind === 'batch' && opts.environment?.runtime.waitUntil !== undefined) {
+    spanProcessors.push(
+      requestFlushProcessor(processor as { forceFlush(): Promise<void> }, opts.environment.runtime),
+    );
+  }
   if (opts.diagnostics !== undefined) {
     spanProcessors.push(
       new DiagnosticSpanProcessor(opts.diagnostics.policy, opts.diagnostics.collector),
@@ -537,6 +560,7 @@ export async function loadOtelTracerProvider(
   options: TelemetryPluginOptions,
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
+  environment?: ExportEnvironment,
 ): Promise<TracerHost> {
   // Validate options BEFORE lazy-loading (fail fast, avoid unnecessary imports)
   if (options.exporter === 'otlp' && !options.endpoint) {
@@ -619,6 +643,7 @@ export async function loadOtelTracerProvider(
     validated: true, // loadOtelTracerProvider already validated above
     contextActivation,
     ...(diagnostics === undefined ? {} : { diagnostics }),
+    ...(environment === undefined ? {} : { environment }),
   };
   if (otlpExporterCtor) {
     buildOpts.otlpExporterCtor = otlpExporterCtor;

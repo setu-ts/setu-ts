@@ -29,6 +29,7 @@
 
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ITelemetryService } from '@setu-ts/common';
+import { type ExportsMetrics, type PushReportEnvironment, reportPushes } from './push-report.ts';
 import type { MetricSnapshot } from '../interfaces/index.ts';
 
 /** The resolved `export.otlp` options. @internal */
@@ -375,6 +376,7 @@ export async function createOtlpMetricsExport(
   options: OtlpExportOptions,
   startMs: number,
   readNowMs: () => number,
+  environment: PushReportEnvironment,
 ): Promise<OtlpMetricsExport> {
   let sdk: typeof import('@opentelemetry/sdk-metrics');
   try {
@@ -411,6 +413,7 @@ export async function createOtlpMetricsExport(
     sdk as unknown as SdkMetricsModule,
     exporterMod as unknown as OtlpMetricsExporterModule,
     resources as unknown as OtlpResourcesModule,
+    environment,
   );
 }
 
@@ -436,6 +439,7 @@ export function buildOtlpMetricsExport(
   sdk: SdkMetricsModule,
   exporterMod: OtlpMetricsExporterModule,
   resources: OtlpResourcesModule,
+  environment: PushReportEnvironment,
 ): OtlpMetricsExport {
   // The peer ranges admit 1.x so that a library hoisting it does not refuse
   // the install; exporting needs 2.x or later.
@@ -452,6 +456,7 @@ export function buildOtlpMetricsExport(
     url: options.endpoint,
     ...(options.headers !== undefined ? { headers: { ...options.headers } } : {}),
   });
+  reportPushes(exporter as ExportsMetrics, options.endpoint, environment);
   const reader = new sdk.PeriodicExportingMetricReader({
     exporter,
     ...(options.intervalMs !== undefined ? { exportIntervalMillis: options.intervalMs } : {}),
