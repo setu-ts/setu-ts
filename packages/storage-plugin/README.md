@@ -157,7 +157,9 @@ The effective parse bound is `min(maxSize * 2 + framing, maxBodyBytes)`. It boun
 per-part copies the parse makes, **not** the initial read. The body is read lazily by its first
 consumer, and `RuntimePlugin({ maxBodyBytes })` bounds that read for every framework body reader
 (`bytes()`, `text()`, `json()`, `formData()`); it does not bound `ctx.request.raw.body`, the
-undisturbed web `Request` stream, which a handler can read without that bound.
+undisturbed web `Request` stream, which a handler can read without that bound. Use
+`ctx.request.bodyStream({ maxBytes })` for a streamed read with a bound of its own; without
+`maxBytes` the `RuntimePlugin` bound applies, and with neither the read is unbounded.
 
 ## Object metadata
 
