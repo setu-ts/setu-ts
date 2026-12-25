@@ -383,8 +383,9 @@ named with what to add. A `.env.test` of your own is left alone.
 **Who:** projects whose `src/controllers/index.ts` or a module's `index.ts` registers a `.routes.ts`
 file, and class-based modules scaffolded before 0.11 (`@setu-ts/cli`).
 
-`setu sync` no longer drops their routes; it stops. For `setu.E021`, rename each `.routes.ts` file
-to `.controller.ts`. For `setu.E022`, delete the module's old `index.ts`. Then run `setu sync`.
+`setu sync` no longer drops their routes; it stops. A `.routes.ts` file outside the barrel's folder
+is not covered, so move it in first. For `setu.E021`, rename each `.routes.ts` file to
+`.controller.ts`. For `setu.E022`, delete the module's old `index.ts`. Then run `setu sync`.
 
 ### Register or rename your own `.subscription.ts` and `.responder.ts` files
 

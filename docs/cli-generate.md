@@ -403,9 +403,9 @@ module.
   unverifiable. Otherwise it is left unchanged, and one `Held src/modules/index.ts: …` line names
   each blocking path and says the new module is not active yet. The new module's own files are still
   written, and the refused paths print as `setu.E013` findings.
-- `src/controllers/index.ts` is held the same way while it still registers a `.routes.ts` file
-  (`setu.E021`: rename the file to `.controller.ts`), and so is a class module's `index.ts` in the
-  form written before 0.11 (`setu.E022`: delete it and run `setu sync`).
+- `src/controllers/index.ts` is held the same way while it still registers a `.routes.ts` file of
+  its folder (`setu.E021`: rename the file to `.controller.ts`), and so is a class module's
+  `index.ts` in the form written before 0.11 (`setu.E022`: delete it and run `setu sync`).
 - A module whose index lacks its registrar export stays listed when the barrel already imports that
   registrar, and is never newly added without it.
 - `setu generate --module` and `setu add view --module` refuse a module whose recognition is

@@ -52,7 +52,7 @@ export type LegacyRegistrationFinding = RetiredSuffixFinding | ModuleRegistrarFi
  * @param fs - The filesystem to read through
  * @param dir - The project root (absolute)
  * @param barrel - The barrel, relative to the root
- * @returns The finding, or undefined when a rewrite drops no such file
+ * @returns The finding, or undefined when none is found in the barrel's own folder
  */
 export async function findRetiredRegistrations(
   fs: IFileSystem,
@@ -61,8 +61,9 @@ export async function findRetiredRegistrations(
 ): Promise<RetiredSuffixFinding | undefined> {
   const read = await readBarrel(fs, dir, joinPath(dir, barrel));
   if (read.kind !== 'source') return undefined;
-  // Text the masker cannot classify is read as it is: an import in a comment may then hold
-  // the barrel, which costs a rename, where a missed one would cost its routes.
+  // Text the masker cannot classify is read as it is. An import in a comment or a template
+  // string may then hold the barrel until it is removed, and one with a comment before or
+  // inside it can be missed.
   const source = maskComments(read.source) ?? read.source;
   const code = maskSourceCode(read.source) ?? read.source;
   const home = barrel.slice(0, barrel.lastIndexOf('/'));
@@ -99,8 +100,9 @@ export async function findMissingModuleRegistrar(
   const read = await readBarrel(fs, dir, joinPath(dir, path));
   if (read.kind !== 'source' || read.source.startsWith(MODULE_INDEX_MARKER)) return undefined;
   const symbol = registerModuleSymbol(deriveNames(module));
-  // `export * from` may carry the registrar, and only the type checker can tell. Text the
-  // masker cannot classify counts only a line that starts with one, not a comment or string.
+  // `export * from` may carry the registrar, and only the type checker can tell. In text the
+  // masker cannot classify, only a line that starts with one counts, which leaves out most
+  // comments and strings.
   const code = maskSourceCode(read.source);
   const reexports =
     code === undefined
