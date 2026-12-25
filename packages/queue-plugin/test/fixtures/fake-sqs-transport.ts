@@ -25,6 +25,8 @@ interface FakeMessage {
   visibleAtMs: number;
   /** Delivery count, mirroring SQS `ApproximateReceiveCount`. */
   receiveCount: number;
+  /** The string values of the attributes it was sent with. */
+  attributes: Record<string, string>;
 }
 
 /**
@@ -83,6 +85,9 @@ export class FakeSqsTransport implements ISqsTransport {
       body,
       visibleAtMs: this.#now() + (delaySeconds ?? 0) * 1000,
       receiveCount: 0,
+      attributes: Object.fromEntries(
+        Object.entries(attributes ?? {}).map(([name, value]) => [name, value.StringValue]),
+      ),
     });
     this.#queues.set(queueUrl, queue);
     return Promise.resolve();
@@ -110,6 +115,10 @@ export class FakeSqsTransport implements ISqsTransport {
         receiptHandle: message.receiptHandle,
         body: message.body,
         approximateReceiveCount: String(message.receiveCount),
+        // The adapter asks for this attribute only, so SQS returns no other.
+        messageAttributes: Object.fromEntries(
+          Object.entries(message.attributes).filter(([name]) => name === 'setu-spent-attempts'),
+        ),
       });
     }
 

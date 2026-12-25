@@ -44,7 +44,7 @@ describe('SQS whole-second visibility budget', () => {
       await transport.send('source', envelope());
       const [job] = await queue.reserve('build', 1, 0);
       await runtime.advanceMs(elapsed);
-      await queue.requeue('build', 'j1', runtime.now() + 30_000, 1, job!.claimToken!);
+      await queue.requeue('build', 'j1', runtime.now() + 30_000, 2, job!.claimToken!);
       expect(transport.visibilityChanges.map((v) => v.seconds)).toEqual(
         elapsed === 43_190_100 ? [8] : [],
       );

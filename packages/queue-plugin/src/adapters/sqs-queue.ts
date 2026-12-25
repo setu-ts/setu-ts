@@ -46,6 +46,21 @@ const DEFAULT_VISIBILITY_TIMEOUT = 30;
 const SQS_PROBE_CALL_TIMEOUT_MS = 1500;
 const MAX_TIMER_MS = 2_147_483_647;
 
+/**
+ * Attempts a job had spent before this message was sent, on a job a shutdown
+ * returned. SQS counts receives and cannot take one back, so the job is sent
+ * again and this carries the count over. Not `setu-attempts`, which dead-letter
+ * forwards write: a job moved back from a dead-letter queue has its full budget.
+ */
+const SPENT_ATTEMPTS_ATTRIBUTE = 'setu-spent-attempts';
+const MAX_SPENT_ATTEMPTS = 1000;
+
+/** Bounds each call of an unspent return when `requestTimeoutMs` is 0: `disconnect()` waits for it. */
+const RESEND_TIMEOUT_MS = 10_000;
+
+/** Waits before each repeat of a redrive-policy read that failed; the last one repeats. */
+const POLICY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 10_000, 30_000];
+
 /** Internal SDK probe lane: ordinary attribute reads keep the application's retry policy. */
 const probeReaders = new WeakMap<ISqsTransport, NonNullable<ISqsTransport['getQueueAttributes']>>();
 
@@ -94,6 +109,13 @@ export interface SqsReceivedMessage {
   receiptHandle: string;
   /** Approximate receive count (system attribute). May be undefined if the attribute is not requested. */
   approximateReceiveCount: string | undefined;
+  /**
+   * The message's `setu-spent-attempts` attribute, by name: `{}` when the
+   * message carries none. Leave it out when the transport does not read message
+   * attributes; a job a shutdown interrupts then spends its attempt.
+   * @since 0.15.0
+   */
+  messageAttributes?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -265,7 +287,7 @@ export function adaptSqsModule(
           MaxNumberOfMessages: max,
           VisibilityTimeout: visibilitySeconds,
           ...(waitTimeSeconds === undefined ? {} : { WaitTimeSeconds: waitTimeSeconds }),
-          MessageAttributeNames: [],
+          MessageAttributeNames: [SPENT_ATTEMPTS_ATTRIBUTE],
           MessageSystemAttributeNames: ['ApproximateReceiveCount'],
         }),
         callOptions,
@@ -277,7 +299,7 @@ export function adaptSqsModule(
           Body?: string;
           MessageId?: string;
           ReceiptHandle?: string;
-          MessageAttributes?: Record<string, unknown>;
+          MessageAttributes?: Record<string, { StringValue?: string }>;
           MD5OfMessageBody?: string;
           Attributes?: Record<string, string>;
         };
@@ -286,6 +308,7 @@ export function adaptSqsModule(
           body: msg.Body ?? '',
           receiptHandle: msg.ReceiptHandle ?? '',
           approximateReceiveCount: msg.Attributes?.ApproximateReceiveCount,
+          messageAttributes: stringAttributes(msg.MessageAttributes),
         };
       });
     },
@@ -364,6 +387,10 @@ interface ReceiptEntry {
   readonly claimToken: string;
   readonly attempts: number;
   readonly messageId: string;
+  /** Identifies the message across its deliveries. */
+  readonly messageKey: string;
+  /** Whether the transport reports message attributes, so a resend's count is read back. */
+  readonly readsAttributes: boolean;
   /** Shared by renewed snapshots of this delivery, never by a redelivery. */
   readonly activity: {
     /** Owns the entire settle, including preparation and forwarding. */
@@ -404,7 +431,10 @@ export class SqsQueue implements QueueAdapter {
    * @since 0.1.0
    */
   isHealthy?: (probeTimeoutMs?: number) => Promise<boolean>;
-  #receipts: Map<string, ReceiptEntry>;
+  /** Live claims, one per delivery: two messages can carry one job id. */
+  readonly #receipts = new Map<string, ReceiptEntry>();
+  /** The current claim of each message, so a redelivery replaces the older one. */
+  readonly #currentClaims = new Map<string, string>();
   #recurring: Map<string, StoredRecurring>;
   #logger: { error: (msg: string) => void; warn: (msg: string) => void } | undefined;
   #defaultMaxAttempts: number;
@@ -412,6 +442,10 @@ export class SqsQueue implements QueueAdapter {
   #preparations = new Map<string, Promise<ISqsRedriveTarget>>();
   #connection = 0;
   readonly #retirements = new Set<Promise<void>>();
+  /** Jobs being returned unspent, awaited by `disconnect()` before the transport closes. */
+  readonly #unspentReturns = new Set<Promise<void>>();
+  /** Names whose redrive policy is still unread, and when to read it again. */
+  readonly #unreadPolicies = new Map<string, { failures: number; retryAt: number }>();
   #targets = new Map<string, ISqsRedriveTarget>();
   #clampWarned = new Set<string>();
   /**
@@ -492,7 +526,6 @@ export class SqsQueue implements QueueAdapter {
     this.#credentials = options.credentials;
     this.#endpoint = options.endpoint;
     this.#injectedClient = options.client;
-    this.#receipts = new Map();
     this.#recurring = new Map();
     this.#logger =
       logger === undefined
@@ -612,7 +645,9 @@ export class SqsQueue implements QueueAdapter {
     this.#redrive.close();
     await Promise.allSettled(this.#preparations.values());
     await Promise.allSettled(this.#retirements);
+    while (this.#unspentReturns.size > 0) await Promise.allSettled(this.#unspentReturns);
     this.#preparations.clear();
+    this.#unreadPolicies.clear();
     this.#targets.clear();
     this.#clampWarned.clear();
     if (this.#transport) {
@@ -620,6 +655,7 @@ export class SqsQueue implements QueueAdapter {
       this.#transport = null;
     }
     this.#receipts.clear();
+    this.#currentClaims.clear();
     this.#ready = false;
     delete this.isHealthy;
   }
@@ -696,6 +732,7 @@ export class SqsQueue implements QueueAdapter {
           if (!this.#ready || this.#connection !== connection)
             throw new Error('SqsQueue is not connected');
           this.#targets.set(name, target);
+          if (target.policyUnread === true) this.#schedulePolicyRead(name, 0);
           return target;
         });
       this.#preparations.set(name, preparation);
@@ -724,6 +761,7 @@ export class SqsQueue implements QueueAdapter {
     const transport = this.#transport;
     if (!this.#ready || !transport || this.#connection !== connection)
       throw new Error('SqsQueue is not connected');
+    this.#rereadPolicy(name, transport);
     const queueUrl = this.#getQueueUrl(name);
     const target = this.#targets.get(name)!;
     // A drain has started: open no new long poll.
@@ -764,9 +802,10 @@ export class SqsQueue implements QueueAdapter {
         continue;
       }
       const decoded = decodeSqsEnvelope(msg.body, name);
-      const attempts =
+      const receives =
         msg.approximateReceiveCount === undefined ? 1 : Number(msg.approximateReceiveCount);
-      const validCount = Number.isInteger(attempts) && attempts >= 1;
+      const validCount = Number.isInteger(receives) && receives >= 1;
+      const attempts = receives + spentAttempts(msg.messageAttributes);
       if (!decoded.ok || !validCount) {
         const reason = !decoded.ok ? decoded.reason : 'invalid ApproximateReceiveCount';
         const retirement = this.#retireUnreadable(name, msg, validCount ? attempts : 0, reason);
@@ -799,7 +838,7 @@ export class SqsQueue implements QueueAdapter {
         maxAttempts = budget;
       }
       const claimToken = this.#runtime.uuid();
-      this.#receipts.set(envelope.id, {
+      this.#hold(envelope.id, {
         name,
         receiptHandle: msg.receiptHandle,
         receivedAtMs,
@@ -808,6 +847,13 @@ export class SqsQueue implements QueueAdapter {
         claimToken,
         attempts,
         messageId: msg.messageId ?? 'unknown',
+        // A transport that gives no message id leaves the job id to go by.
+        messageKey: JSON.stringify([
+          name,
+          msg.messageId === undefined,
+          msg.messageId ?? envelope.id,
+        ]),
+        readsAttributes: msg.messageAttributes !== undefined,
         activity: { settlementInProgress: false, settling: false, renewal: undefined },
       });
       jobs.push({
@@ -839,27 +885,52 @@ export class SqsQueue implements QueueAdapter {
     });
   }
 
+  /**
+   * Makes a delivery available again. When `attempts` is not above the
+   * delivery's own count (a shutdown ended the attempt), the job is sent again
+   * with the attempts it had spent and the original is deleted, because SQS has
+   * already counted this receive.
+   */
   requeue(
     name: string,
     id: string,
     availableAtMs: number,
-    _attempts: number,
+    attempts: number,
     claimToken: string,
   ): Promise<void> {
-    return this.#settle(name, id, claimToken, async (entry, fence, transport) => {
-      await fence();
+    let unspent = false;
+    const settled = this.#settle(name, id, claimToken, async (entry, fence, transport) => {
+      unspent = attempts <= entry.attempts;
+      // A disconnect waits for an unspent return, so every call of it is bounded.
+      const timeoutMs = this.#requestTimeoutMs || (unspent ? RESEND_TIMEOUT_MS : 0);
+      if (
+        unspent &&
+        (await this.#returnUnspent(name, id, availableAtMs, entry, fence, transport, timeoutMs))
+      )
+        return;
+      // The connection may be closing by now; only the claim decides here.
+      if (!(await fence(!unspent))) throw new StaleClaimError();
       const seconds = Math.ceil(Math.max(0, availableAtMs - this.#runtime.now()) / 1000);
       const remaining = this.#remainingVisibility(entry);
       if (remaining >= 1)
-        await this.#call('change visibility', (abortSignal) =>
-          transport.changeVisibility(
-            this.#getQueueUrl(name),
-            entry.receiptHandle,
-            Math.min(seconds, remaining),
-            { abortSignal },
-          ),
+        await this.#call(
+          'change visibility',
+          (abortSignal) =>
+            transport.changeVisibility(
+              this.#getQueueUrl(name),
+              entry.receiptHandle,
+              Math.min(seconds, remaining),
+              { abortSignal },
+            ),
+          timeoutMs,
         );
     });
+    if (unspent) {
+      this.#unspentReturns.add(settled);
+      const done = (): void => void this.#unspentReturns.delete(settled);
+      settled.then(done, done);
+    }
+    return settled;
   }
 
   /**
@@ -899,6 +970,106 @@ export class SqsQueue implements QueueAdapter {
     );
   }
 
+  /**
+   * Sends the job again with the attempts it had spent, then deletes the
+   * original. A send that fails leaves the original to be released, which
+   * spends the attempt.
+   *
+   * @returns Whether the job was sent again
+   * @throws {Error} When the original cannot be deleted; it may then run twice
+   */
+  async #returnUnspent(
+    name: string,
+    id: string,
+    availableAtMs: number,
+    entry: ReceiptEntry,
+    fence: (recheck?: boolean) => Promise<boolean>,
+    transport: ISqsTransport,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const spent = (why: string): false => {
+      this.#logger?.warn(
+        `SQS "${name}" job ${logId(id)} was interrupted by shutdown and ${why}; it returns with this attempt counted`,
+      );
+      return false;
+    };
+    if (!entry.readsAttributes) return spent('the transport reports no message attributes');
+    const queueUrl = this.#getQueueUrl(name);
+    const delaySeconds = Math.min(
+      SQS_MAX_DELAY_SECONDS,
+      Math.ceil(Math.max(0, availableAtMs - this.#runtime.now()) / 1000),
+    );
+    try {
+      await this.#call(
+        'send',
+        (abortSignal) =>
+          transport.send(
+            queueUrl,
+            entry.body,
+            delaySeconds === 0 ? undefined : delaySeconds,
+            {
+              [SPENT_ATTEMPTS_ATTRIBUTE]: {
+                DataType: 'Number',
+                StringValue: String(entry.attempts - 1),
+              },
+            },
+            { abortSignal },
+          ),
+        timeoutMs,
+      );
+    } catch {
+      return spent('could not be sent again');
+    }
+    // The copy exists, so the original is deleted even if its claim just lapsed.
+    await fence(false);
+    await this.#call(
+      'delete',
+      (abortSignal) => transport.delete(queueUrl, entry.receiptHandle, { abortSignal }),
+      timeoutMs,
+    );
+    return true;
+  }
+
+  /** Repeats a redrive-policy read that failed, beside the reserve that calls this. */
+  #rereadPolicy(name: string, transport: ISqsTransport): void {
+    const unread = this.#unreadPolicies.get(name);
+    if (unread === undefined || this.#runtime.hrtime() < unread.retryAt) return;
+    // Not due again while this read runs; its end sets the next time.
+    unread.retryAt = Infinity;
+    const connection = this.#connection;
+    const read = this.#redrive
+      .resolve(
+        this.#runtime,
+        transport,
+        name,
+        this.#getQueueUrl(name),
+        this.#deadLetterQueues[name],
+        // The first failure warned; an outage must not warn at every retry.
+        () => {},
+        this.#requestTimeoutMs,
+      )
+      .then(
+        (target) => {
+          if (!this.#ready || this.#connection !== connection) return;
+          if (target.policyUnread === true) {
+            this.#schedulePolicyRead(name, unread.failures + 1);
+            return;
+          }
+          this.#unreadPolicies.delete(name);
+          this.#targets.set(name, target);
+        },
+        // Only a disconnect rejects a read that has an explicit target.
+        () => {},
+      );
+    this.#retirements.add(read);
+    void read.finally(() => this.#retirements.delete(read));
+  }
+
+  #schedulePolicyRead(name: string, failures: number): void {
+    const delay = POLICY_RETRY_DELAYS_MS[Math.min(failures, POLICY_RETRY_DELAYS_MS.length - 1)]!;
+    this.#unreadPolicies.set(name, { failures, retryAt: this.#runtime.hrtime() + delay });
+  }
+
   /** Owns one settle while allowing renewal until its final receipt operation takes the fence. */
   async #settle<T>(
     name: string,
@@ -928,7 +1099,7 @@ export class SqsQueue implements QueueAdapter {
         this.#claim(name, id, token);
         return true;
       }
-      const current = this.findReceiptEntry(id);
+      const current = this.#findReceipt(id, token);
       return current !== undefined && current.name === name && current.claimToken === token;
     };
     try {
@@ -1021,7 +1192,7 @@ export class SqsQueue implements QueueAdapter {
 
   async #extend(name: string, id: string, token: string): Promise<boolean> {
     const transport = this.#transport;
-    const entry = this.findReceiptEntry(id);
+    const entry = this.#findReceipt(id, token);
     if (!this.#ready || !transport || !entry || entry.name !== name || entry.claimToken !== token)
       return false;
     // Only the final receipt operation suppresses renewal, and only while the
@@ -1097,15 +1268,16 @@ export class SqsQueue implements QueueAdapter {
     } catch {
       return false;
     }
-    if (!this.#ready || this.#transport !== transport || this.#receipts.get(id) !== entry)
+    const key = receiptKey(id, entry.claimToken);
+    if (!this.#ready || this.#transport !== transport || this.#receipts.get(key) !== entry)
       return false;
-    this.#receipts.set(id, { ...entry, claimExpiresAtMs: now + seconds * 1000 });
+    this.#receipts.set(key, { ...entry, claimExpiresAtMs: now + seconds * 1000 });
     return true;
   }
 
   #claim(name: string, id: string, token: string): ReceiptEntry {
     this.#getQueueUrl(name);
-    const entry = this.findReceiptEntry(id);
+    const entry = this.#findReceipt(id, token);
     if (!entry || entry.name !== name || entry.claimToken !== token) throw new StaleClaimError();
     return entry;
   }
@@ -1131,7 +1303,25 @@ export class SqsQueue implements QueueAdapter {
   }
 
   #forget(id: string, entry: ReceiptEntry): void {
-    if (this.#receipts.get(id)?.claimToken === entry.claimToken) this.#receipts.delete(id);
+    this.#drop(receiptKey(id, entry.claimToken), entry);
+  }
+
+  #drop(key: string, entry: ReceiptEntry): void {
+    this.#receipts.delete(key);
+    if (this.#currentClaims.get(entry.messageKey) === key)
+      this.#currentClaims.delete(entry.messageKey);
+  }
+
+  /**
+   * Records a delivery's claim, dropping the claim of an earlier delivery of the
+   * same message. Another message with the same job id keeps its own claim.
+   */
+  #hold(id: string, entry: ReceiptEntry): void {
+    const key = receiptKey(id, entry.claimToken);
+    const previous = this.#currentClaims.get(entry.messageKey);
+    if (previous !== undefined) this.#receipts.delete(previous);
+    this.#currentClaims.set(entry.messageKey, key);
+    this.#receipts.set(key, entry);
   }
 
   storeRecurring(rec: StoredRecurring): Promise<void> {
@@ -1157,19 +1347,44 @@ export class SqsQueue implements QueueAdapter {
     return Promise.resolve();
   }
 
-  /** Find a receipt entry by stable job id. */
-  private findReceiptEntry(id: string): ReceiptEntry | undefined {
-    const entry = this.#receipts.get(id);
+  /** The live claim of one delivery. */
+  #findReceipt(id: string, token: string): ReceiptEntry | undefined {
+    const key = receiptKey(id, token);
+    const entry = this.#receipts.get(key);
     if (!entry) {
       return undefined;
     }
     // Sweep expired entries.
     if (entry.claimExpiresAtMs <= this.#runtime.now()) {
-      this.#receipts.delete(id);
+      this.#drop(key, entry);
       return undefined;
     }
     return entry;
   }
+}
+
+/** One delivery's key: the job id alone is not unique, since a sender chooses it. */
+function receiptKey(id: string, claimToken: string): string {
+  return JSON.stringify([id, claimToken]);
+}
+
+/** Keeps the string values of the SDK's message attributes. */
+function stringAttributes(
+  attributes: Readonly<Record<string, { StringValue?: string }>> | undefined,
+): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    Object.entries(attributes ?? {}).flatMap(([name, value]) =>
+      value.StringValue === undefined ? [] : [[name, value.StringValue]],
+    ),
+  );
+}
+
+/** Attempts spent before this message was sent; 0 for anything but a whole number in range. */
+function spentAttempts(attributes: Readonly<Record<string, string>> | undefined): number {
+  const raw = attributes?.[SPENT_ATTEMPTS_ATTRIBUTE];
+  if (raw === undefined || !/^\d{1,4}$/.test(raw)) return 0;
+  const spent = Number(raw);
+  return spent <= MAX_SPENT_ATTEMPTS ? spent : 0;
 }
 
 /**
