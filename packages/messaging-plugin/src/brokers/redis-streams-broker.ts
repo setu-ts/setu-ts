@@ -443,9 +443,8 @@ interface BatchConsumerLoopDeps {
  * entries delivered as one batch; entries beyond the attempt budget are
  * dead-lettered individually and never handed to the handler.
  *
- * BLOCK is capped by `maxWaitMs`, so a PARTIAL batch is delivered after the
- * wait — the bound `maxWaitMs` documents — instead of the longer poll
- * interval. The per-message loop's one-entry-at-a-time lease rule does not
+ * A batch is what one read returned, so a PARTIAL one is delivered as soon as
+ * the read answers. BLOCK is capped by `maxWaitMs`, the longest a read waits. The per-message loop's one-entry-at-a-time lease rule does not
  * apply here: batch consumption trades that tighter lease for the batch
  * delivery the caller asked for.
  */
@@ -1073,8 +1072,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   /**
    * Subscribes to a topic in batches through `XREADGROUP ... COUNT maxSize`
    * (M149 D8). One poll reads up to `maxSize` entries and delivers them as
-   * ONE batch; `maxWaitMs` caps the read's BLOCK so a partial batch is
-   * delivered after the wait. Settlement is per batch: a resolved handler
+   * ONE batch as soon as the read answers; `maxWaitMs` caps the read's BLOCK.
+   * Settlement is per batch: a resolved handler
    * ACKs every message, and a throw fails every message through the SAME
    * per-entry retry and dead-letter path a single message already fails
    * through (reclaim redelivers the retryable ones within the attempt
