@@ -1,7 +1,8 @@
 /**
  * The front Worker (framework-free): `wrangler dev` exposes only the first
  * configuration, so this one routes `/a/*` to Worker A, `/b/*` to Worker B,
- * `/hub-count` to the hub's fixture-only socket count, and `/hub-listen?topic=`
+ * `/hub-count` to the hub's fixture-only socket count, `/hub-drop` to closing
+ * every hub socket, and `/hub-listen?topic=`
  * to a socket of the topic's hub itself, which hears every frame it fans out. `/worker-to-worker`
  * opens a socket to Worker A's `/chat` the way one Worker calls another over a
  * service binding — `Upgrade` and `Connection`, no key — and answers the status.
@@ -47,6 +48,9 @@ export default {
     }
     if (url.pathname === '/hub-count') {
       return env.REALTIME.get(env.REALTIME.idFromName('chat')).fetch('https://hub/count');
+    }
+    if (url.pathname === '/hub-drop') {
+      return env.REALTIME.get(env.REALTIME.idFromName('chat')).fetch('https://hub/drop');
     }
     const [, target, ...rest] = url.pathname.split('/');
     const worker = target === 'a' ? env.A : target === 'b' ? env.B : undefined;

@@ -10,7 +10,7 @@ import type { IDurableObjectState, IDurableObjectWebSocket } from '@setu-ts/clou
 
 export { default } from '../app.ts';
 
-/** The topic's hub, with one fixture-only route that counts its sockets. */
+/** The topic's hub, with fixture-only routes that count its sockets and drop them. */
 export class RealtimeHub extends DurableObject {
   readonly #core: RealtimeBackplaneObjectCore;
 
@@ -20,8 +20,14 @@ export class RealtimeHub extends DurableObject {
   }
 
   fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname === '/count') {
+    const path = new URL(request.url).pathname;
+    if (path === '/count') {
       return Promise.resolve(new Response(String(this.ctx.getWebSockets().length)));
+    }
+    if (path === '/drop') {
+      const sockets = this.ctx.getWebSockets() as { close(code: number): void }[];
+      for (const socket of sockets) socket.close(1012);
+      return Promise.resolve(new Response(String(sockets.length)));
     }
     return this.#core.fetch(request);
   }

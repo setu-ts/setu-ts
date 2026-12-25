@@ -202,6 +202,18 @@ export class ChannelRegistry {
     this.#channels.get(name)?.channel.publishLocal(msg);
   }
 
+  /**
+   * Whether a connection is a member of a channel, without creating the channel.
+   *
+   * @param name - Channel name
+   * @param conn - The connection
+   * @returns `true` when it is a member
+   * @since 0.15.0
+   */
+  has(name: string, conn: ISseConnection): boolean {
+    return this.#channels.get(name)?.members.has(conn) === true;
+  }
+
   /** Total number of channels with members. */
   get size(): number {
     return this.#channels.size;

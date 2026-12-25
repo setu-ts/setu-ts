@@ -844,6 +844,44 @@ describe('ConnectionLink', () => {
     l.close();
   });
 
+  it('asks the request that opened the socket to close it when its own close fails', async () => {
+    // workerd: a close from another request throws, and only a continuation the
+    // opener registered runs in the opener's request.
+    const namespace = new FakeDurableObjectNamespace();
+    const a = link(namespace, () => {});
+    await setImmediate();
+    const socket = namespace.clients[0]!;
+    const close = socket.close.bind(socket);
+    let foreign = true;
+    socket.close = (code, reason) => {
+      if (foreign) throw new Error('Cannot perform I/O on behalf of a different request');
+      close(code, reason);
+    };
+
+    a.close();
+    expect(socket.closed).toBe(false);
+    foreign = false;
+    await setImmediate();
+
+    expect(socket.closed).toBe(true);
+    expect(namespace.state('chat').getWebSockets()).toHaveLength(0);
+  });
+
+  it('does not reopen when a timer it could not clear fires after close', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const timers = manualTimers();
+    timers.clearTimeout = () => {};
+    const a = link(namespace, () => {}, { timers });
+    await setImmediate();
+    namespace.clients[0]!.fire('close', { data: '' });
+    a.close();
+
+    timers.runNext();
+    await setImmediate();
+
+    expect(namespace.clients).toHaveLength(1);
+  });
+
   it('schedules nothing when the hub fails after the link was closed', async () => {
     const timers = manualTimers();
     let reject!: (error: unknown) => void;

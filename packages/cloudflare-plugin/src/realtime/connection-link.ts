@@ -131,6 +131,8 @@ export class ConnectionLink implements IRealtimeConnectionLink {
    */
   #firstOpenSettled = false;
   #timer: TimerHandle | undefined;
+  /** Asks the request that opened the live socket to close it. */
+  #signalOpener: (() => void) | undefined;
   #overflowReported = false;
 
   /**
@@ -232,7 +234,11 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     }
     const socket = this.#socket;
     this.#socket = undefined;
+    // From another request the close below throws in workerd, so the request
+    // that opened the socket is told as well; a second close is harmless.
     if (socket !== undefined) closeQuietly(socket);
+    this.#signalOpener?.();
+    this.#signalOpener = undefined;
   }
 
   /** One open attempt; failures and losses go through {@linkcode #lost}. */
@@ -299,6 +305,14 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     socket.addEventListener('close', dropped);
     socket.addEventListener('error', dropped);
     this.#socket = socket;
+    // Registered here, in the opener's request: workerd runs a promise's
+    // continuation in the request that registered it (compatibility date
+    // 2024-10-14 or later), whichever request resolves the promise.
+    const ended = Promise.withResolvers<void>();
+    void ended.promise.then(() => {
+      closeQuietly(socket);
+    });
+    this.#signalOpener = ended.resolve;
     this.#firstOpenSettled = true;
     this.#reopens = 0;
     if (this.#outageReported) {
@@ -415,9 +429,11 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     }
     const delay = reopenDelay(this.#reopens);
     this.#reopens++;
-    // close() clears this timer, so it only fires on a link still open.
     this.#timer = this.#options.timers.setTimeout(() => {
       this.#timer = undefined;
+      // close() clears this timer, except from another request, whose clear
+      // does not reach it on workerd.
+      if (this.#closed) return;
       this.#open();
     }, delay);
   }

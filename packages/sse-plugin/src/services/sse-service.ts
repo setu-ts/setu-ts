@@ -19,14 +19,19 @@ import type {
   SseChannel,
   SseMessage,
 } from '@setu-ts/common';
+import { hasConnectionLinks } from '@setu-ts/common';
 import type { SsePluginOptions } from '../interfaces/index.ts';
 import { SseConnection } from '../connection/sse-connection.ts';
 import { ChannelRegistry } from '../channels/channel-registry.ts';
 import { encodeSseMessage } from '../utils/sse-frame.ts';
+import { SseLinks } from './sse-links.ts';
 import {
   attachRealtimeObserver,
   realtimeObserverOf,
 } from '../diagnostics/realtime-observations.ts';
+
+/** The least time between two warnings about messages the hub sent and this service refused. */
+const REFUSED_WARN_INTERVAL_MS = 60_000;
 
 /**
  * Implements {@linkcode IService}.
@@ -50,6 +55,11 @@ export class SseService implements IService {
    * replica permanently deaf — see {@linkcode SseService.#openBackplane}.
    */
   #backplaneOpening = false;
+  /** One hub link per stream, for a backplane whose sockets belong to one request. */
+  readonly #links: SseLinks | undefined;
+  /** Refused messages since the last warning, and when that warning was made. */
+  #refused = 0;
+  #refusedWarnedAt: number | undefined;
 
   /**
    * @param options - Plugin options (heartbeatMs, retryMs); may be undefined
@@ -89,6 +99,17 @@ export class SseService implements IService {
     this.#runtime = runtime;
     this.#backplane = backplane;
     this.#logger = logger;
+    const linked = backplane !== undefined && hasConnectionLinks(backplane) ? backplane : undefined;
+    this.#links =
+      linked === undefined
+        ? undefined
+        : new SseLinks(
+            linked,
+            (conn, frame) => {
+              this.#deliverToStream(conn, frame);
+            },
+            logger,
+          );
     this.#registry = new ChannelRegistry(
       backplane === undefined
         ? undefined
@@ -105,7 +126,11 @@ export class SseService implements IService {
             // throw for the application that issued it. It is reported rather than
             // swallowed, because the degradation — local-only delivery — is
             // otherwise completely invisible to an operator.
-            void backplane.publish(frame).catch((error: unknown) => {
+            // A backplane with links publishes through its hub, which needs no
+            // socket and so works from any request.
+            const sent =
+              linked === undefined ? backplane.publish(frame) : linked.publishViaHub(frame);
+            void sent.catch((error: unknown) => {
               this.#logger?.warn('sse: backplane publish failed', {
                 channel: name,
                 error: error instanceof Error ? error.message : String(error),
@@ -127,24 +152,42 @@ export class SseService implements IService {
    * ignored: one backplane topic carries both SSE channels and WebSocket rooms,
    * and a channel may legitimately share a name with a room.
    *
-   * A frame whose message cannot be encoded is refused — logged at `warn`
-   * (the reason only, never the message content) and delivered to nobody.
+   * A frame whose message cannot be encoded is refused — logged at `warn` at
+   * most once a minute (a reason and a count, never the message content) and
+   * delivered to nobody.
    *
    * @param frame - The arriving frame
    * @since 0.2.0
    */
   deliverRemoteFrame(frame: RealtimeFrame): void {
+    const msg = this.#readFrame(frame);
+    if (msg !== undefined) this.#registry.deliverRemote(frame.name, msg);
+  }
+
+  /**
+   * Delivers a frame from a stream's own link to that stream, when it is a
+   * member of the channel. This isolate's own frames are dropped: a publish
+   * reaches this isolate's streams directly.
+   */
+  #deliverToStream(conn: ISseConnection, frame: RealtimeFrame): void {
+    if (!conn.isOpen || !this.#registry.has(frame.name, conn)) return;
+    const msg = this.#readFrame(frame);
+    if (msg !== undefined) conn.send(msg);
+  }
+
+  /** The message in a frame this service should deliver, or `undefined`. */
+  #readFrame(frame: RealtimeFrame): SseMessage | undefined {
     if (frame.kind !== 'sse-channel' || frame.origin === this.#backplane?.origin) {
-      return;
+      return undefined;
     }
     let msg: unknown;
     try {
       msg = JSON.parse(frame.data);
     } catch {
-      return;
+      return undefined;
     }
     if (typeof msg !== 'object' || msg === null || !('data' in msg)) {
-      return;
+      return undefined;
     }
     try {
       encodeSseMessage(msg as SseMessage);
@@ -152,17 +195,36 @@ export class SseService implements IService {
       // An arriving message that cannot be encoded is refused, not delivered:
       // the failure would surface as an unhandled throw inside a transport
       // callback. The reason is logged, never the message content.
-      try {
-        this.#logger?.warn('sse: refused backplane message', {
-          channel: frame.name,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      } catch {
-        // A throwing logger must not break the delivery path.
-      }
-      return;
+      this.#warnRefused(frame.name, error);
+      return undefined;
     }
-    this.#registry.deliverRemote(frame.name, msg as SseMessage);
+    return msg as SseMessage;
+  }
+
+  /**
+   * Warns at most once a minute, with the refusals since the last warning: one
+   * bad publisher would otherwise write a line per message, per stream.
+   */
+  #warnRefused(channel: string, error: unknown): void {
+    this.#refused++;
+    const now = this.#runtime.hrtime();
+    if (
+      this.#refusedWarnedAt !== undefined &&
+      now - this.#refusedWarnedAt < REFUSED_WARN_INTERVAL_MS
+    )
+      return;
+    const refused = this.#refused;
+    this.#refused = 0;
+    this.#refusedWarnedAt = now;
+    try {
+      this.#logger?.warn('sse: refused backplane message', {
+        channel,
+        reason: error instanceof Error ? error.message : String(error),
+        refused,
+      });
+    } catch {
+      // A throwing logger must not break the delivery path.
+    }
   }
 
   /** Open a new SSE connection for the given request context. */
@@ -170,9 +232,9 @@ export class SseService implements IService {
     // This replica is about to hold a subscriber that must RECEIVE
     // cross-replica publishes, so the transport has to be open — subscribing
     // alone does not open it. Done here rather than at `register()` because a
-    // Cloudflare Worker runs `register()` at module scope, where the platform
-    // prohibits the I/O a transport's `connect()` performs.
-    this.#openBackplane();
+    // transport may be unable to connect while the application starts. A
+    // backplane with links needs none: each stream opens its own below.
+    if (this.#links === undefined) this.#openBackplane();
 
     // M98l: an open is counted once the connection is registered; a
     // constructor that throws is counted as a failed open and rethrown
@@ -194,6 +256,9 @@ export class SseService implements IService {
       attachRealtimeObserver(conn, observer);
       observer.observe('open', true);
     }
+    // A stream with no link would miss everything published elsewhere, so it is
+    // closed and the client reconnects, as WebSocket rooms do.
+    if (this.#links?.open(conn) === false) conn.close();
     return conn;
   }
 
@@ -225,11 +290,9 @@ export class SseService implements IService {
    *
    * `IRealtimeBackplane.connect()` is contracted as idempotent, and a
    * subscriber cannot receive anything until it has been called — `subscribe()`
-   * only registers a handler. Until this existed the only caller was
-   * `RealtimeBackplanePlugin.register()`, so a transport whose provider could
-   * not connect at registration (a Cloudflare Durable Object, where
-   * `register()` runs at module scope and the platform forbids I/O there) left
-   * every listen-only replica silently receiving nothing.
+   * only registers a handler. A transport whose provider did not connect at
+   * registration would otherwise leave every listen-only replica silently
+   * receiving nothing. Not used with a backplane that gives each stream a link.
    *
    * Fire-and-forget: opening a stream must not wait on the transport. The flag
    * is cleared on failure so the next connection retries.
@@ -249,6 +312,7 @@ export class SseService implements IService {
 
   /** Internal callback invoked when a connection closes. */
   #onClosed(conn: SseConnection): void {
+    this.#links?.close(conn);
     this.#connections.delete(conn);
     this.#registry.removeFromAll(conn);
   }
