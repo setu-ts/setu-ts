@@ -675,6 +675,8 @@ refused provider answer has a bound and a named status.
 - **Decision:** exactly one address, bare or in angle brackets after an optional name. A name with
   any of `()<>[]:;@\,"` must be quoted. Control characters, U+2028 and U+2029 are refused. The error
   does not repeat the value.
+- **Address part:** no invisible character and no empty label (a leading, trailing or doubled dot),
+  also in its NFKC form, to which mail libraries rewrite a domain.
 - **Why:** Nodemailer sends `a@x.test, b@x.test` with two senders, and drops a NUL so that the text
   after it becomes the envelope sender.
 - **Way out:** `mailer.send` takes `from` as given.
@@ -684,6 +686,8 @@ refused provider answer has a bound and a named status.
 
 - **Decision:** with `storage: 'log'` the fixed warning also goes to `runtime.reportError`, because
   the logger that lost the record may lose the warning too. It carries the message alone.
+- **Not covered:** a logger that never settles. Nothing rejects, so nothing is reported here; later
+  sign-ins are skipped after 5 seconds, as documented.
 - **Test home:** `audit-plugin/test/integration/log-storage-failure.test.ts`.
 
 ## 4. Exported surface — every symbol names its consumer
@@ -879,7 +883,7 @@ published packages.
 | A duplicated Redis connection                                                           | It loses the original's credentials, TLS or database number                                             | It is made by the client's own `duplicate()` or the application's factory, never rebuilt from options                                                                                                                     | `redis-streams-reader.test.ts`            |
 | `ctx.logger`, the kernel's own lines and `SecretsPlugin`'s go through a wrapper (§3.28) | A line, its redaction or a child's bindings is lost, or a broken logger is hidden                       | Level, message, metadata and bindings pass through unchanged; the wrapper is outside `LoggerPlugin`'s redaction, which still runs; the kernel has no other channel for a broken logger, and already dropped its own lines | `guarded-logger.test.ts`                  |
 | A password in an SQS URL (§3.26)                                                        | It is printed by the SDK                                                                                | Removed before any command; the warning prints the rest                                                                                                                                                                   | `sqs-url-userinfo.test.ts`                |
-| A sign-in record the logger loses (§3.37)                                               | Failed sign-ins go unrecorded and nobody is told                                                        | The fixed warning also goes to the runtime's last-resort channel, without the user, the method or the error text                                                                                                          | `log-storage-failure.test.ts`             |
+| A sign-in record lost by a logger that throws or rejects (§3.37)                        | Failed sign-ins go unrecorded and nobody is told                                                        | The fixed warning also goes to the runtime's last-resort channel, without the user, the method or the error text                                                                                                          | `log-storage-failure.test.ts`             |
 
 No row changes authentication, authorization or tenancy.
 

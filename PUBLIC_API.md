@@ -16609,10 +16609,10 @@ document and `addSchema(name: string, schema: unknown): void` registers a named 
 `getDocument(name)` retrieves a named slice. The CLI reads it after app startup.
 `@setu-ts/openapi-plugin` retains its type re-export.
 
-| Runtime/error contract member                                                    | Consumer                                                              | Behavior                                                                                                                       |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `IRuntimeServices.reportError?(record: Readonly<Record<string, unknown>>): void` | Kernel unhandled errors and `errorHandler` 5xx, only without a logger | Last-resort JSON line to stderr (Workers platform log channel); serialization and write failures never throw                   |
-| `IErrorResponder.statusFor?(error: unknown): number`                             | Request logger                                                        | Pure prediction of the owner's served status rule; no clamp reporting; custom response-hook status overrides are not reflected |
+| Runtime/error contract member                                                    | Consumer                                                                                                                          | Behavior                                                                                                                       |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `IRuntimeServices.reportError?(record: Readonly<Record<string, unknown>>): void` | Kernel unhandled errors and `errorHandler` 5xx, only without a logger; `AuditPlugin`'s lost sign-in records with `storage: 'log'` | Last-resort JSON line to stderr (Workers platform log channel); serialization and write failures never throw                   |
+| `IErrorResponder.statusFor?(error: unknown): number`                             | Request logger                                                                                                                    | Pure prediction of the owner's served status rule; no clamp reporting; custom response-hook status overrides are not reflected |
 
 `isConnectionFault(error: unknown): boolean` walks up to five cause objects, stops at cycles, and
 recognises the eight node/net connection-fault codes plus measured ioredis 5 outage rejections and,
