@@ -44,9 +44,10 @@ response bodies — including one nested inside another — is hoisted into `com
 by `$ref` from each of those sites.
 
 Reuse means the **same schema object**, not an equal one: two separately constructed but
-structurally identical schemas are two schemas and each stays where it is. Without an id, only
-object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union that
-separate bodies or responses share stays inline, and so do primitives and nullable primitives,
+structurally identical schemas are two schemas and each stays where it is. A schema that only one
+other schema holds is used in one place, however many routes use that other schema. Without an id,
+only object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union
+that separate bodies or responses share stays inline, and so do primitives and nullable primitives,
 because a reused primitive is smaller inline than as a `$ref`. Parameter schemas are never hoisted,
 because a parameter list is built by destructuring the transformed object's `properties`, and a
 `$ref` has none.

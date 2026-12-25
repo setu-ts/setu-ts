@@ -71,6 +71,14 @@ OpenAPI document.
 - With another generator under `header`, pass the new required header parameter.
 - If your code reads the document under `media-type`, expect keys such as `application/json;v=2`.
 
+### Regenerate clients after the `openapi-plugin` component fixes
+
+**Who:** API clients generated from documents with shared or self-referring schemas.
+
+An anonymous object or array that two places use is now a component, one that a single place uses is
+inline, and a schema that refers to itself is written correctly. Regenerate the client, and rename
+the types your code imports. To keep a name fixed, give the schema `.meta({ id })`.
+
 ### Set the `service.name` of your traces and metrics
 
 **Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set

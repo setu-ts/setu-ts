@@ -859,7 +859,10 @@ export class OpenApiGenerator {
         }
       },
     };
-    this.#transformer = new ZodToOpenApi((schema, path) => this.#hook(schema, path), channels);
+    this.#transformer = new ZodToOpenApi((schema, path) => this.#hook(schema, path), {
+      ...channels,
+      isCounting: () => this.#pass === 'count',
+    });
     this.#parameterTransformer = new ZodToOpenApi(undefined, channels);
     this.#schemaMap = new Map();
     this.#componentSchemas = new Map();

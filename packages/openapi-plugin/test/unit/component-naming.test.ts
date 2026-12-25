@@ -653,3 +653,65 @@ describe('an id names its component however many sites reach the schema', () => 
     expect(bodyOf(doc, '/things')).toEqual({ $ref: '#/components/schemas/RegisteredInput' });
   });
 });
+
+describe('which anonymous schemas become components', () => {
+  const generate = (routes: RouteInfo[]) => new OpenApiGenerator({}).generate(routes);
+  const names = (doc: OpenApiDocument): string[] => Object.keys(doc.components?.schemas ?? {});
+  /** `Money`, used by an order and by its line; the order of the two fields differs. */
+  const shop = (moneyFirst: boolean) => {
+    const money = z.strictObject({ amount: z.number() });
+    const line = z.strictObject({ price: money });
+    const lines = z.array(line);
+    const order = moneyFirst
+      ? z.strictObject({ total: money, lines })
+      : z.strictObject({ lines, total: money });
+    return { money, line, order };
+  };
+
+  it.each([true, false])('shares a schema used by a parent and by its child, first=%s', (first) => {
+    const doc = generate([response('/order', shop(first).order)]);
+    expect(names(doc)).toHaveLength(1);
+    const [money] = names(doc);
+    expect(JSON.stringify(doc.paths).split(`"#/components/schemas/${money}"`)).toHaveLength(3);
+  });
+
+  it.each([true, false])('shares it when the child has a route of its own, first=%s', (first) => {
+    const { order, line } = shop(first);
+    const doc = generate([response('/order', order), response('/lines', z.array(line))]);
+    // The line is used by both routes, the money by the order and by the line.
+    expect(names(doc)).toHaveLength(2);
+    for (const name of names(doc))
+      expect(JSON.stringify(doc).split(`"#/components/schemas/${name}"`), name).toHaveLength(3);
+  });
+
+  it('keeps a child inline when only its shared parent uses it', () => {
+    const { line } = shop(true);
+    const doc = generate([response('/a', line), response('/b', line), response('/c', line)]);
+    expect(names(doc)).toEqual(['GetAResponse200']);
+  });
+
+  it('shares a schema that two responses wrap in optional()', () => {
+    const { line } = shop(true);
+    const doc = generate([response('/a', line.optional()), response('/b', line.optional())]);
+    expect(names(doc)).toEqual(['GetAResponse200']);
+  });
+
+  it.each([
+    ['refined', (named: ZodType) => named.refine(() => true)],
+    ['described', (named: ZodType) => named.describe('A copy')],
+    ['retitled', (named: ZodType) => named.meta({ title: 'A copy' })],
+  ])('keeps the name of a schema whose %s copy is used twice', (_, copy) => {
+    const named = z.strictObject({ amount: z.number() }).meta({ id: 'Money' });
+    const twice = copy(named);
+    const whole = z.strictObject({ from: twice, to: twice });
+    expect(names(generate([response('/a', whole)]))).toContain('Money');
+    const tree: ZodType = z.strictObject({
+      from: twice,
+      to: twice,
+      get next(): ZodType {
+        return tree.optional();
+      },
+    });
+    expect(names(generate([response('/a', tree)]))).toContain('Money');
+  });
+});

@@ -60,6 +60,8 @@ All notable changes to this project are documented here. The format follows
   buffered.
 - **openapi-plugin** (M152c) — A document no longer holds a `$ref` to `#` when a schema that refers
   to itself is reached through a list or a second schema.
+- **openapi-plugin** (M152c) — An anonymous object or array schema is a component when two places
+  use it and inline when one does. Some component names change.
 - **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
   responses that declare no schema.
 - **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
