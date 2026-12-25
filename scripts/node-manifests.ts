@@ -21,9 +21,10 @@
  *   - `src` imports `@setu-ts/<x>`            → `dependencies: workspace:^` + a project reference
  *   - `src` statically imports an external as a value → `dependencies`
  *   - `src` reaches an external only by dynamic `import()` or `import type`
- *     → optional `peerDependencies` (+ `peerDependenciesMeta`) AND an
- *     identical-range `devDependencies` mirror — required, not cosmetic: Deno
- *     ignores `peerDependencies` and types an unresolved optional peer as `any`
+ *     → optional `peerDependencies` (+ `peerDependenciesMeta`) AND a
+ *     `devDependencies` mirror, in the same range unless `PEER_RANGES` widens
+ *     the peer — required, not cosmetic: Deno ignores `peerDependencies` and
+ *     types an unresolved optional peer as `any`
  *   - imported by tests only                  → `devDependencies` (`workspace:^` or the table's range)
  *   - a `src`-level workspace cycle           → refused by name (tsc references must be acyclic)
  *

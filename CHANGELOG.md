@@ -74,9 +74,9 @@ All notable changes to this project are documented here. The format follows
 - **openapi-plugin** (M152c) — A document no longer holds a `$ref` to `#` when a schema that refers
   to itself is reached through a list or a second schema.
 - **openapi-plugin** (M152c) — An anonymous object or array schema is a component only when it is
-  used twice among request bodies, among responses or in one schema, or refers to itself. A copy of
-  a schema with an id no longer gets a second component among request bodies, or among responses.
-  Some names change.
+  used twice (in one schema, among request bodies, among responses, or across both when documented
+  alike) or refers to itself. A copy of a schema with an id no longer gets a second component among
+  request bodies, or among responses. Some names change.
 - **openapi-plugin** (M152c) — A path parameter declared as a plain `z.any()` or `z.unknown()` is
   documented as a string.
 - **openapi-plugin** (M152c) — An object schema given as `params`, `query`, `headers` or an upload

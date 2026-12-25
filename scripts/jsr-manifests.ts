@@ -173,9 +173,9 @@ const NOT_ONE_SPECIFIER_RANGE = /[<>=|\s]/;
  * The JSR import map for a member's dependencies and peer dependencies. A
  * dependency wins over a peer of the same name.
  *
- * A peer range that several majors satisfy cannot be written in an `npm:`
- * specifier, so the member's devDependency range is used for it: the versions
- * the repository builds and tests against.
+ * An `npm:` specifier cannot hold a peer range written with comparators,
+ * spaces or `||`, so the member's devDependency range is used for it: the
+ * versions the repository builds and tests against.
  *
  * @param dir - The member directory, for error messages
  * @param manifest - The member's package.json
@@ -205,7 +205,7 @@ export function jsrImports(
         if (built === undefined || built.includes(':') || NOT_ONE_SPECIFIER_RANGE.test(built)) {
           throw new JsrManifestError(
             dir,
-            `${name} has a range no npm: specifier can hold (${range}) and no devDependency range to use instead`,
+            `${name} has a range no npm: specifier can hold (${range}) and no usable devDependency range`,
           );
         }
         range = built;

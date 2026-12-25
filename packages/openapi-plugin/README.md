@@ -48,9 +48,10 @@ structurally identical schemas are two schemas and each stays where it is. A sch
 other schema holds is used in one place, however many routes use that other schema. Without an id,
 only object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union
 that separate bodies or responses share stays inline, and so do primitives and nullable primitives,
-because a reused primitive is smaller inline than as a `$ref`. Parameter schemas are never hoisted,
-because a parameter list is built by destructuring the transformed object's `properties`, and a
-`$ref` has none.
+because a reused primitive is smaller inline than as a `$ref`. A parameter schema itself is never
+hoisted, because a parameter list is built by destructuring the transformed object's `properties`,
+and a `$ref` has none. A schema inside one is a component when it has an id, is used twice in that
+parameter schema or refers to itself; uses elsewhere do not count.
 
 A route's schemas come from its declared `schema` field **or** are derived from the validation
 middleware guarding it, so a route already carrying `validateBody(...)` does not repeat itself.

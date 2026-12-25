@@ -80,10 +80,10 @@ intersection as `params`, `query`, `headers` or an upload body.
 
 Regenerate the client, then:
 
-- Rename imported types. An anonymous object or array is now a component only when it is used twice
-  among request bodies, among responses or in one schema, or refers to itself. Among request bodies,
-  and among responses, a copy of a schema with an id no longer gets a second component (`Address2`).
-  To keep a name fixed, give the schema `.meta({ id })`.
+- Rename imported types. An anonymous object or array is now a component only when used twice (in
+  one schema, among request bodies, among responses, or across both when documented alike) or
+  self-referring. Among request bodies, and among responses, a copy of a schema with an id gets no
+  second component (`Address2`). `.meta({ id })` keeps a name fixed.
 - Pass the new arguments and body fields. An intersection now lists its fields also when it, or a
   part, has an id, a description or a refinement.
 
