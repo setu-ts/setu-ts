@@ -127,20 +127,24 @@ refused provider answer has a bound and a named status.
     as "forever", is sent as 5000.
   - **Dead connection.** Nothing else travels on a reader, so a connection that dies silently would
     leave its read pending for good. Each read is bounded at its block time plus 5 s; past that, or
-    after any connection fault, the reader is force-closed and the next tick makes a new duplicate.
+    after any connection fault, the reader is force-closed and a later tick makes a new duplicate,
+    after a pause that grows from 100 ms to 2 s. The first read after a failure waits at most 100
+    ms, so a recovery shows soon.
   - **No `duplicate`.** The subscription reads on the main client without `BLOCK` on each
-    `pollIntervalMs` tick, and one `warn` per broker says why.
+    `pollIntervalMs` tick, and one `warn` per broker says why. Those reads have no bound of their
+    own, as today.
   - **Errors.** Each reader has an `error` listener that logs nothing; the main client's watch
     reports the outage. A subscription logs its first failed read and its recovery, not each tick;
-    the broker's logger gains optional `warn` and `info`, and `error` is used when they are absent.
-    While a reader's last read failed with a connection fault or passed its bound, `reachability()`
-    is `false`; a read the server refuses is only logged.
+    the broker's logger gains optional `warn` and `info`. A failure goes to `error` when `warn` is
+    absent, and a recovery is not logged without `info`. While a reader's last read failed with a
+    connection fault or passed its bound, `reachability()` is `false`; a read the server refuses is
+    only logged.
   - **Closing.** Unsubscribing and `disconnect` wait for the current read inside the existing drain
     bound, then close the reader with the broker's `quitOrForce`, or by force when a read is still
     pending, because `QUIT` would queue behind it. The reader is made after the last wait of
     `subscribe`, in the step that registers the subscription, and the group paths check the
     disconnecting state and the generation again right before it, as fan-out does. Its first read
-    opens a lazy client.
+    calls `connect()`, inside that read's bound.
   - **`fromNodeRedis`.** The adapter has `duplicate()` only when it was given a factory or a client
     that has one. It calls the factory again, or wraps the client's own duplicate with the same
     options, and refuses a factory that returns the client it returned before.

@@ -37,6 +37,11 @@ export type NodeRedisClientLike = {
   ): Promise<unknown>;
   /** Stops listening to a channel. */
   unsubscribe(channel: string): Promise<unknown>;
+  /**
+   * Creates another client with the same options, for a second connection.
+   * @since 0.15.0
+   */
+  duplicate?(): NodeRedisClientLike;
 };
 
 /**
@@ -46,6 +51,9 @@ export type NodeRedisClientLike = {
  * until the first command: an OpenTelemetry instrumentation patches
  * `@redis/client` as Node loads it, so a client created at module load, before
  * `TelemetryPlugin` registers, is never traced.
+ *
+ * A consumer that needs a second connection calls the factory again, so it must
+ * return a new client each time.
  * @since 0.11.0
  */
 export type NodeRedisClientFactory = () => NodeRedisClientLike | Promise<NodeRedisClientLike>;
@@ -72,6 +80,8 @@ export type NodeRedisAdapter = RedisAdapter;
  * Commands connect lazily and normalize RESP3 maps into ioredis's raw arrays.
  * Each call is bounded independently; a timed-out command may still run on Redis.
  * The bound must exceed a streams consumer's blocking read duration.
+ * The adapter has `duplicate()`, which streams subscriptions read on, when it
+ * was given a factory or a client that has `duplicate()` itself.
  *
  * @param client - An application-created single-node client (RESP3 or RESP2), or a
  * factory that creates one on the first connect (see {@link NodeRedisClientFactory})
@@ -94,6 +104,22 @@ export function fromNodeRedis(
   options: NodeRedisAdapterOptions = {},
 ): NodeRedisAdapter {
   return new RedisAdapter(client, options);
+}
+
+/** Refuses a client a factory has already returned: a second connection needs its own. */
+function freshClients(factory: NodeRedisClientFactory): NodeRedisClientFactory {
+  const issued = new WeakSet<NodeRedisClientLike>();
+  return async () => {
+    const client = await factory();
+    if (issued.has(client)) {
+      throw new TypeError(
+        'fromNodeRedis: the client factory returned the same client twice; it must create a new ' +
+          'client on each call, because each call is for another connection',
+      );
+    }
+    issued.add(client);
+    return client;
+  };
 }
 
 class RedisAdapter {
@@ -123,16 +149,34 @@ class RedisAdapter {
     for (const listener of this.#listeners) listener(channel, message);
   };
 
+  /**
+   * Wraps another connection to the same server with the same options. Absent
+   * when the client given to {@link fromNodeRedis} cannot make one.
+   * @returns A separate adapter, not connected yet
+   * @since 0.15.0
+   */
+  readonly duplicate?: () => NodeRedisAdapter;
+
   constructor(
     client: NodeRedisClientLike | NodeRedisClientFactory,
     options: NodeRedisAdapterOptions,
+    /** Set for a duplicate, whose factory already refuses a repeated client. */
+    factoryIsFresh = false,
   ) {
     this.#timeoutMs = options.commandTimeoutMs === undefined ? 15_000 : options.commandTimeoutMs;
     const refusal = deadlineRangeError('commandTimeoutMs', this.#timeoutMs);
     if (refusal !== null) throw refusal;
     this.#onError = options.onError;
-    if (typeof client === 'function') this.#factory = client;
-    else this.#adopt(client);
+    if (typeof client === 'function') {
+      const factory = factoryIsFresh ? client : freshClients(client);
+      this.#factory = factory;
+      this.duplicate = () => new RedisAdapter(factory, options, true);
+    } else {
+      this.#adopt(client);
+      if (typeof client.duplicate === 'function') {
+        this.duplicate = () => new RedisAdapter(client.duplicate!(), options);
+      }
+    }
   }
 
   /** Takes a created client: its error listener, then any listener registered before it existed. */
