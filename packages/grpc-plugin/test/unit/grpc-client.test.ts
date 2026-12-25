@@ -1358,6 +1358,25 @@ describe('refused streams (REFUSED_STREAM)', () => {
   });
 });
 
+it("keeps the error of a streaming call's own input that could not connect", async () => {
+  // What a request stream that reads a database throws when that is down.
+  const database = Object.assign(new Error('connect ECONNREFUSED db:5432'), {
+    syscall: 'connect',
+    code: 'ECONNREFUSED',
+  });
+  const outcomes = await Promise.all(
+    [callStream, call].map((send) => {
+      const { clients: c } = clients(
+        {},
+        fakeNode(() => Promise.reject(database)),
+      );
+      return send(c.client(BILLING, 'http://h:1')).catch((e: unknown) => e);
+    }),
+  );
+  expect(outcomes[0]).toBe(database);
+  expect(outcomes[1]).toEqual(prefixedUnavailable('could not connect to "http://h:1"'));
+});
+
 describe('review fixes (M139b)', () => {
   it('a discovery backend failure rejects as Unavailable, keeping the cause', async () => {
     const backend = new Error('consul: connection refused');

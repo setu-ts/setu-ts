@@ -7,8 +7,15 @@
 
 export type SiteSection = 'docs' | 'api' | 'examples';
 
-/** Docs-like pages outside `/docs/`: package pages and the rendered repository references. */
-const DOCS_PREFIXES = ['/docs', '/packages', '/architecture', '/public-api', '/changelog'];
+/** Docs-like pages outside `/docs/`: package pages, error types and the rendered repository references. */
+const DOCS_PREFIXES = [
+  '/docs',
+  '/packages',
+  '/errors',
+  '/architecture',
+  '/public-api',
+  '/changelog',
+];
 
 function under(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);

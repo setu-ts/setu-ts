@@ -144,6 +144,47 @@ describe('jsrImports', () => {
       'p: x has a protocol range JSR cannot map (file:../x)',
     );
   });
+
+  // Deno refuses each of these in an `npm:` specifier.
+  const REFUSED_RANGES = [
+    '>=1.30.0 <4.0.0',
+    '>=1.30.0',
+    '<4',
+    '^1.30.0 || ^2.0.0',
+    '1 - 3',
+    '=1.2.3',
+  ];
+  const ACCEPTED_RANGES = ['^3.1.2', '~1.10.0', '6.x', '^5', '0.45.2', '*'];
+
+  it('writes the devDependency range where a specifier cannot hold the peer range', () => {
+    for (const range of REFUSED_RANGES) {
+      expect(
+        jsrImports(
+          'p',
+          { peerDependencies: { x: range }, devDependencies: { x: '^3.1.2' } },
+          '1.0.0',
+        ),
+        range,
+      ).toEqual({ x: 'npm:x@^3.1.2' });
+    }
+    for (const range of ACCEPTED_RANGES) {
+      expect(
+        jsrImports('p', { peerDependencies: { x: range }, devDependencies: { x: '^9' } }, '1.0.0'),
+        range,
+      ).toEqual({ x: `npm:x@${range}` });
+    }
+  });
+
+  it('refuses such a range when no devDependency range can stand in for it', () => {
+    for (const devDependencies of [{}, { x: '>=2' }, { x: 'npm:y@^1' }]) {
+      expect(() =>
+        jsrImports('p', { peerDependencies: { x: '>=1 <3' }, devDependencies }, '1.0.0'),
+      ).toThrow('p: x has a range no npm: specifier can hold (>=1 <3)');
+    }
+    expect(() => jsrImports('p', { dependencies: { x: '>=1 <3' } }, '1.0.0')).toThrow(
+      'p: x has a range no npm: specifier can hold (>=1 <3)',
+    );
+  });
 });
 
 describe('jsrInclude, jsrCompilerOptions and jsrManifest', () => {
@@ -287,6 +328,9 @@ describe('generateJsrTree', () => {
       const manifest = JSON.parse(await readFile(join(out, dir, 'deno.json'), 'utf8'));
       expect(manifest.name).toBe(`@setu-ts/${dir.split('/').at(-1)!}`);
       expect(manifest.version).toBe('9.9.9');
+      for (const specifier of Object.values<string>(manifest.imports)) {
+        expect(specifier, dir).toMatch(/^(?:npm|jsr):[^\s<>=|]+$/);
+      }
     }
   }, 60_000);
 });

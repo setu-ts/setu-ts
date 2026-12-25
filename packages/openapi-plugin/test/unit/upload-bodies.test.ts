@@ -119,6 +119,23 @@ describe('an upload route is documented as multipart (§3.2)', () => {
     expect(media.schema.properties?.['file']).toEqual(array);
     expect(media.schema.required).toEqual(['title']);
   });
+
+  it('keeps the fields of a body that is a copy with an id of its own', () => {
+    const warnings: string[] = [];
+    const profile = z.object({ name: z.string() }).meta({ id: 'Profile' });
+    const body = profile.meta({ id: 'NewProfile', description: 'A new profile' });
+    const doc = new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([route('/a', body, [upload({ fieldname: 'file', maxBytes: 10 })])]);
+    const { schema } = doc.paths['/a']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(schema).toMatchObject({
+      description: 'A new profile',
+      properties: { name: { type: 'string' }, file: array },
+    });
+    expect(warnings).toEqual([]);
+  });
 });
 
 describe('upload routes: every upload middleware contributes (§3.2)', () => {

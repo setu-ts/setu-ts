@@ -60,6 +60,7 @@ ws.room('lobby').broadcastJson({ event: 'deployment', version: '1.2' });
 
 ## Other options
 
-- `maxMessageBytes` defaults to 1 MiB (0 off). Oversize closes 1009.
+- `maxMessageBytes` defaults to 1 MiB (0 off). Oversize closes 1009; on Node and Bun `onClose`
+  gets 1006.
 - `options.guards` vet upgrades; `protocols` selects a subprotocol.
 - `behaviors` wrap messages.

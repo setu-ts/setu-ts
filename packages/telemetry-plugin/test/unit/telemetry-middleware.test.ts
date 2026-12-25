@@ -7,7 +7,12 @@
 import { describe, expect, it } from 'vitest';
 import { telemetryMiddleware } from '../../src/middleware/telemetry-middleware.ts';
 import type { ISpan, ITelemetryService, NextFunction } from '@setu-ts/common';
-import { createRedactionService, TELEMETRY_CONTEXT_OPAQUE } from '@setu-ts/common';
+import {
+  createRedactionService,
+  ERROR_RESPONDER_STATE_KEY,
+  TELEMETRY_CONTEXT_OPAQUE,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import { TELEMETRY_SPAN_KEY } from '../../src/interfaces/index.ts';
 import { createFakeTracerHost } from '../fixtures/fake-tracer-host.ts';
 import { TelemetryService } from '../../src/services/telemetry-service.ts';
@@ -20,6 +25,7 @@ describe('telemetryMiddleware', () => {
     finalName: string;
     attributes: Record<string, unknown>;
     status: string | null;
+    exceptions: unknown[];
     ended: boolean;
   }
 
@@ -58,6 +64,7 @@ describe('telemetryMiddleware', () => {
         const fakeSpan: ISpan & {
           _attrs: Record<string, unknown>;
           _status: string | null;
+          _exceptions: unknown[];
           _ended: boolean;
           _traceId: string;
           _spanId: string;
@@ -66,6 +73,7 @@ describe('telemetryMiddleware', () => {
         } = {
           _attrs: {},
           _status: null,
+          _exceptions: [],
           _ended: false,
           _traceId: '1'.repeat(32),
           _spanId: '2'.repeat(16),
@@ -84,8 +92,8 @@ describe('telemetryMiddleware', () => {
           setStatus(status) {
             this._status = status;
           },
-          recordException(_error: Error) {
-            // no-op
+          recordException(error: Error) {
+            this._exceptions.push(error);
           },
           end() {
             this._ended = true;
@@ -127,6 +135,7 @@ describe('telemetryMiddleware', () => {
             finalName: fakeSpan._name,
             attributes: { ...fakeSpan._attrs },
             status: fakeSpan._status,
+            exceptions: fakeSpan._exceptions,
             ended: fakeSpan._ended,
           });
         }
@@ -456,16 +465,59 @@ describe('telemetryMiddleware', () => {
     expect(recordedSpans[0]!.attributes['http.status_code']).toBe(201);
   });
 
-  it('should set status error when http status >= 400', async () => {
-    const { service, recordedSpans } = createFakeService();
-    const tracerHost = createFakeTracerHost();
-    const middleware = telemetryMiddleware(service, tracerHost);
+  for (const [status, expected] of [
+    [399, 'ok'],
+    [400, null],
+    [404, null],
+    [499, null],
+    [500, 'error'],
+    [503, 'error'],
+  ] as const) {
+    it(`leaves the span ${expected ?? 'unset'} for an answered ${status}`, async () => {
+      const { service, recordedSpans } = createFakeService();
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
 
-    const ctx = createMockContext('GET', '/error', {}, 500);
-    await middleware(ctx as never, async () => {});
+      await middleware(createMockContext('GET', '/x', {}, status) as never, async () => {});
 
-    expect(recordedSpans[0]!.status).toBe('error');
-  });
+      expect(recordedSpans[0]!.status).toBe(expected);
+      expect(recordedSpans[0]!.attributes['http.status_code']).toBe(status);
+    });
+  }
+
+  const hinted = (status: number) =>
+    withHttpStatusHint(new Error('refused'), { status, title: 'Refused', detail: 'Refused.' });
+  for (const [label, error, responder, status, expected] of [
+    ['a hinted 409', hinted(409), undefined, 409, null],
+    ['a plain error', new Error('boom'), undefined, 500, 'error'],
+    ['a value that is not an Error', 'text', undefined, 500, 'error'],
+    ['the 503 of an error handler', hinted(503), { statusFor: () => 503 }, 503, 'error'],
+    ['the 404 of an error handler', new Error('gone'), { statusFor: () => 404 }, 404, null],
+  ] as const) {
+    it(`records the served status of ${label} that was thrown`, async () => {
+      const { service, recordedSpans } = createFakeService();
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
+      const ctx = createMockContext('GET', '/x');
+      if (responder !== undefined) ctx.state.set(ERROR_RESPONDER_STATE_KEY, responder);
+
+      await expect(
+        middleware(ctx as never, async () => {
+          ctx.route = '/x/:id';
+          throw error;
+        }),
+      ).rejects.toBe(error);
+
+      expect(recordedSpans).toHaveLength(1);
+      const span = recordedSpans[0]!;
+      expect(span.attributes['http.status_code']).toBe(status);
+      expect(span.status).toBe(expected);
+      // The exception goes with the error: a refused request is not one.
+      expect(span.exceptions).toEqual(
+        expected === 'error' && error instanceof Error ? [error] : [],
+      );
+      expect(span.finalName).toBe('GET /x/:id');
+      expect(span.ended).toBe(true);
+    });
+  }
 
   it('should set status ok when http status < 400', async () => {
     const { service, recordedSpans } = createFakeService();

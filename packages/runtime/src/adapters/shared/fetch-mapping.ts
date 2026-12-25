@@ -15,15 +15,21 @@
 
 import type { FormBody, HttpMethod, IRequest, ResponseSnapshot } from '@setu-ts/common';
 import { detectRuntime } from '../../detector/runtime-detector.ts';
+import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
 import {
-  installRequestIdentityGuard,
-  parseFormBody,
-  parseJsonBody,
-  withHttpStatusHint,
-} from '@setu-ts/common';
+  asBodyReadFailure,
+  assertBodyChunk,
+  bodyTakenError,
+  boundedBodyStream,
+  isInProcessFormData,
+} from '@setu-ts/common/body-stream';
+import { RequestBodyTooLargeError } from '@setu-ts/common';
 
 // Hoisted TextDecoder — avoids per-call allocation (A1 — no slice needed).
 const decoder = new TextDecoder();
+
+/** What `URL` may rewrite in a path: dot segments, a backslash, and the characters it encodes. */
+const REWRITTEN_BY_URL = /\/\.|%2e|[ \\"<>^`{}\u007f-\uffff]/i;
 
 /** Shared empty body — a bodyless request allocates nothing. */
 const EMPTY_BODY = new Uint8Array(0);
@@ -32,88 +38,6 @@ const EMPTY_BODY = new Uint8Array(0);
 // Testing the full address avoids per-request arrays, callbacks and match objects.
 const MAPPED_IPV4_PEER =
   /^::ffff:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})$/i;
-
-/**
- * Raised when a request body exceeds the configured
- * {@linkcode RuntimeOptions.maxBodyBytes} cap.
- *
- * Branded with a `413` {@linkcode withHttpStatusHint HTTP status hint}, so an
- * application running `errorHandler` answers `413 Content Too Large` in its
- * configured format rather than the masked `500` an unbranded throw from this
- * depth would produce. The brand's `detail` names the configured limit, or a
- * generic native limit when none is configured, and never the observed size: the observed size is only ever a lower bound (the read stops
- * at the cap), so reporting it would be misleading.
- *
- * @since 0.5.0
- */
-export class RequestBodyTooLargeError extends Error {
-  /** The configured cap in bytes, or Infinity when only a native limit is known. */
-  readonly maxBodyBytes: number;
-
-  /**
-   * Builds the refusal for a body that exceeded the configured cap.
-   *
-   * @param maxBodyBytes - The configured cap, or omitted for an unknown native limit
-   */
-  constructor(maxBodyBytes: number = Infinity) {
-    const detail =
-      maxBodyBytes === Infinity
-        ? 'Request body exceeds the runtime maximum size.'
-        : `Request body exceeds the maximum of ${maxBodyBytes} bytes.`;
-    super(
-      maxBodyBytes === Infinity
-        ? detail
-        : `Request body exceeds the configured maximum of ${maxBodyBytes} bytes ` +
-            '(RuntimePlugin({ maxBodyBytes }))',
-    );
-    this.name = 'RequestBodyTooLargeError';
-    this.maxBodyBytes = maxBodyBytes;
-    withHttpStatusHint(this, {
-      status: 413,
-      // `'Payload Too Large'` rather than RFC 9110's newer
-      // `'Content Too Large'`: it is what `@setu-ts/exceptions` maps 413 to,
-      // and what `requestSizeMiddleware` already reports for the same
-      // condition. A Problem Details formatter derives `title` from the status
-      // anyway, so a different string here would only make the two 413 sites
-      // disagree in the `'default'` format.
-      title: 'Payload Too Large',
-      detail,
-    });
-  }
-}
-
-/**
- * A native body read failed, usually because the peer closed the connection.
- * Carries a fixed, safe 400 status hint; native detail is retained only as cause.
- * The shared error serializer logs only the native cause's class and fixed detail.
- * @example
- * ```typescript
- * if (error instanceof RequestBodyReadError) recordClientReadFailure();
- * ```
- * @since 0.12.0
- */
-export class RequestBodyReadError extends Error {
-  /** @param cause - The native read failure, never included in the served detail */
-  constructor(cause: unknown) {
-    const detail = 'The request body could not be read; the client closed the connection.';
-    super(detail, { cause });
-    this.name = 'RequestBodyReadError';
-    // The shared error serializer logs only this cause's class (common's
-    // redact-cause brand); the native message may carry request data.
-    Object.defineProperty(this, Symbol.for('setu.serialize.redact-cause'), { value: true });
-    withHttpStatusHint(this, { status: 400, title: 'Bad Request', detail });
-  }
-}
-
-/** Preserves size refusals and normalizes runtime-specific read failures. */
-function bodyReadFailure(error: unknown, maxBodyBytes?: number): never {
-  if (error instanceof RequestBodyTooLargeError || error instanceof RequestBodyReadError)
-    throw error;
-  if (error instanceof Error && error.message === 'Request body exceeded maxRequestBodySize') {
-    throw new RequestBodyTooLargeError(maxBodyBytes);
-  }
-  throw new RequestBodyReadError(error);
-}
 
 /**
  * The framework request, as a class so that every accessor and body method
@@ -138,6 +62,8 @@ class FrameworkRequest implements IRequest {
   #json: Promise<unknown> | undefined;
   #form: Promise<FormBody> | undefined;
   #headers: Headers | undefined;
+  #received = false;
+  #streamed = false;
   readonly #maxBodyBytes: number | undefined;
 
   constructor(
@@ -192,6 +118,11 @@ class FrameworkRequest implements IRequest {
    */
   get raw(): Request {
     return this.#raw;
+  }
+
+  /** Whether one of this request's readers has read the body to its end. */
+  get received(): boolean {
+    return this.#received;
   }
 
   /**
@@ -271,8 +202,34 @@ class FrameworkRequest implements IRequest {
   }
 
   /**
-   * Resolves the body bytes, skipping the read entirely when the request cannot
-   * carry one.
+   * The body as a stream under a byte bound (see `IRequest.bodyStream`). The
+   * bound is `maxBytes`, else this server's `maxBodyBytes`.
+   *
+   * @param options - `maxBytes` replaces the server's bound for this read
+   * @returns The bounded stream
+   */
+  bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
+    if (this.#streamed) throw bodyTakenError();
+    const bound =
+      options?.maxBytes === undefined
+        ? this.#maxBodyBytes === undefined
+          ? {}
+          : { maxBytes: this.#maxBodyBytes }
+        : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
+    if (this.#body !== undefined) return boundedBodyStream(this.#body, bound);
+    const stream = boundedBodyStream(this.#bodyless() ? null : this.#raw.body, {
+      ...bound,
+      release: releasesOnRefusal(this.ip, this.#raw.headers.get('content-type')),
+      onEnd: () => {
+        this.#received = true;
+      },
+    });
+    this.#streamed = true;
+    return stream;
+  }
+
+  /**
+   * Whether the request cannot carry a body, so that no read is needed.
    *
    * The discriminator is the framing headers, NOT `raw.body === null`: reading
    * `.body` is not a cheap null check, because on Node it materializes the full
@@ -281,26 +238,43 @@ class FrameworkRequest implements IRequest {
    * GET that does carry a body must still be read, or the kernel's
    * upgrade-with-body refusal (M70a §3.6) silently stops working.
    */
-  #readBody(): Promise<Uint8Array> {
+  #bodyless(): boolean {
     // Read the framing headers off the NATIVE request, never `this.headers`:
     // the latter would take the lazy copy on every request and undo it.
     const native = this.#raw.headers;
-    const bodyless =
+    return (
       (this.method === 'GET' || this.method === 'HEAD') &&
       native.get('content-length') === null &&
-      native.get('transfer-encoding') === null;
-    if (bodyless) return Promise.resolve(EMPTY_BODY);
+      native.get('transfer-encoding') === null
+    );
+  }
+
+  /** Reads the whole body, under the server's bound. */
+  #readBody(): Promise<Uint8Array> {
+    if (this.#streamed) return Promise.reject(bodyTakenError());
+    if (this.#bodyless()) return Promise.resolve(EMPTY_BODY);
     if (this.#maxBodyBytes === undefined) {
       // Without a cap, arrayBuffer() is the cheapest read on every runtime.
       // Normalize its rejection without materializing the body stream.
       return this.#raw.arrayBuffer().then(
-        (buffer) => new Uint8Array(buffer),
-        (error: unknown) => bodyReadFailure(error),
+        (buffer) => {
+          this.#received = true;
+          return new Uint8Array(buffer);
+        },
+        (error: unknown) => {
+          throw asBodyReadFailure(error);
+        },
       );
     }
     const cancelOnRefusal = !releasesOnRefusal(this.ip, this.#raw.headers.get('content-type'));
-    return readBounded(this.#raw, this.#maxBodyBytes, cancelOnRefusal).catch((error: unknown) =>
-      bodyReadFailure(error, this.#maxBodyBytes),
+    return readBounded(this.#raw, this.#maxBodyBytes, cancelOnRefusal).then(
+      (body) => {
+        this.#received = true;
+        return body;
+      },
+      (error: unknown) => {
+        throw asBodyReadFailure(error, this.#maxBodyBytes);
+      },
     );
   }
 }
@@ -351,6 +325,7 @@ async function readBounded(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      assertBodyChunk(value);
       if (total + value.byteLength > maxBodyBytes) {
         throw new RequestBodyTooLargeError(maxBodyBytes);
       }
@@ -358,7 +333,7 @@ async function readBounded(
       chunks.push(value);
     }
   } catch (error) {
-    bodyReadFailure(error, maxBodyBytes);
+    throw asBodyReadFailure(error, maxBodyBytes);
   } finally {
     // Releasing the lock is not enough — the source stays open until the
     // stream is cancelled. `cancel()` rejects on an already-errored stream,
@@ -390,9 +365,6 @@ async function readBounded(
   return body;
 }
 
-/** Only undici's generated, unquoted FormData content type; media types are case-insensitive. */
-const UNDICI_FORM_DATA = /^multipart\/form-data; boundary=----formdata-undici-0\d{11}$/i;
-
 /**
  * Whether a capped read that refuses a body releases its reader instead of cancelling it.
  *
@@ -413,11 +385,7 @@ export function releasesOnRefusal(
   contentType: string | null,
   globals: typeof globalThis = globalThis,
 ): boolean {
-  return (
-    ip === undefined &&
-    UNDICI_FORM_DATA.test(contentType ?? '') &&
-    detectRuntime(globals) === 'node'
-  );
+  return ip === undefined && isInProcessFormData(contentType) && detectRuntime(globals) === 'node';
 }
 
 /**
@@ -427,32 +395,33 @@ export function releasesOnRefusal(
  * `new URL(u).pathname` was the last full URL parse left on the request path
  * (M87), and it is pure overhead for the overwhelming majority of traffic:
  * the only rewriting `URL` performs on a path is resolving dot-segments
- * (`/a/../b` becomes `/b`, `/a/./b` becomes `/a/b`) and turning backslashes
- * into forward slashes. It does NOT percent-decode and it does NOT collapse
+ * (`/a/../b` becomes `/b`, `/a/./b` becomes `/a/b`), turning backslashes into
+ * forward slashes, and encoding the characters a URL may not hold, such as
+ * `{` or `é`. It does NOT percent-decode and it does NOT collapse
  * empty segments — `/a%2Fb` and `//a` both survive verbatim.
  *
- * The slice is therefore returned as-is unless it contains `/.`, a backslash,
- * or a percent-encoded dot (`%2e`/`%2E`), where `URL` decides instead. The
- * encoded forms are load-bearing rather than defensive: WHATWG resolves
- * `%2e%2e` as a dot-segment, so `/%2e%2e/admin` normalizes to `/admin`, and a
- * guard testing only literal dots answered `/%2e%2e/admin` — a routing
- * divergence, found by probing this function against `URL` over a corpus
- * rather than by reading it. The authority scan stops at the first `/`, `?`
- * or `#` for the same reason: scanning for `/` alone let a slash inside a
- * query pose as the path.
+ * The slice is therefore returned as-is unless it contains `/.`, a backslash, a
+ * percent-encoded dot (`%2e`/`%2E`) or a character `URL` encodes in a path, where
+ * `URL` decides instead. Deno hands such a character over as sent. The encoded
+ * dots are load-bearing rather than defensive: WHATWG resolves `%2e%2e` as a
+ * dot-segment, so `/%2e%2e/admin` normalizes to `/admin`, and a guard testing
+ * only literal dots answered `/%2e%2e/admin` — a routing divergence, found by
+ * probing this function against `URL` over a corpus rather than by reading it.
+ * The authority scan stops at the first `/`, `?` or `#` for the same reason:
+ * scanning for `/` alone let a slash inside a query pose as the path.
  *
- * With those guards this equals `new URL(url).pathname` for every input,
- * which is what separates it from the string-slicing `getPath` Hono uses:
- * that one stops normalizing dot-segments, so `/foo/../admin` would cease to
- * resolve to `/admin` and would route somewhere else. Nothing here changes
- * routing.
+ * With those guards this equals `new URL(url).pathname` for every input but a raw
+ * control character, which no server passes on, which is what separates it from
+ * the string-slicing `getPath` Hono uses: that one stops normalizing
+ * dot-segments, so `/foo/../admin` would cease to resolve to `/admin` and would
+ * route somewhere else. Nothing here changes routing.
  *
  * An encoded dot-segment (`/a/..%2fb`) trips the guard and takes the fallback
  * although the answer is unchanged — a wasted parse on a rare input, never a
  * wrong result.
  *
  * @param url - An absolute request URL
- * @returns The path, identical to `new URL(url).pathname`
+ * @returns The path, as `new URL(url).pathname` gives it
  */
 export function extractPath(url: string): string {
   const schemeEnd = url.indexOf('://');
@@ -468,6 +437,10 @@ export function extractPath(url: string): string {
     if (code === 47) {
       start = i;
       break;
+    }
+    // `URL` reads a backslash (92) here as the '/' that starts the path.
+    if (code === 92) {
+      return new URL(url).pathname;
     }
     // '?' (63) or '#' (35) before any '/' means there is no path at all.
     if (code === 63 || code === 35) {
@@ -487,7 +460,7 @@ export function extractPath(url: string): string {
     }
   }
   const path = url.slice(start, end);
-  if (path.includes('/.') || path.includes('\\') || path.includes('%2e') || path.includes('%2E')) {
+  if (REWRITTEN_BY_URL.test(path)) {
     return new URL(url).pathname;
   }
   return path;
@@ -586,6 +559,18 @@ export function mapWebRequestWithTarget(raw: Request, url: string, peerAddress?:
     undefined,
     peerAddress,
   );
+}
+
+/**
+ * Whether the readers of a mapped request have read its body to the end. A
+ * read through `raw.body` is not seen.
+ *
+ * @param request - A request this module mapped
+ * @returns `true` once the whole body has been read
+ * @since 0.15.0
+ */
+export function bodyReceived(request: IRequest): boolean {
+  return request instanceof FrameworkRequest && request.received;
 }
 
 /** Normalizes socket peers without changing native IPv6 literals. */

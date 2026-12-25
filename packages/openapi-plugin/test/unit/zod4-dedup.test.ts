@@ -209,6 +209,210 @@ describe('OpenApiGenerator — zod v4 dedup', () => {
     });
   });
 
+  // Zod names one path per schema: the first use of `Address` below is through a
+  // described copy, which must not hide the later plain uses.
+  it.each(['Address', undefined])(
+    'gives a schema used beside its described copy one component (id %s)',
+    (id) => {
+      const plain = z4.object({ street: z4.string() });
+      const address = id === undefined ? plain : plain.meta({ id });
+      const order = z4.object({ shipTo: address.describe('Where it goes'), billTo: address });
+      const doc = generator().generate([
+        route('GET', '/orders', { response: { 200: order } }),
+        route('GET', '/orders/last', { response: { 200: order } }),
+        route('GET', '/address', { response: { 200: address } }),
+      ]);
+      const components = doc.components!.schemas!;
+      const copies = Object.entries(components).filter(([, s]) => s.properties?.street);
+      expect(copies).toHaveLength(1);
+      const $ref = `#/components/schemas/${copies[0]![0]}`;
+      if (id !== undefined) expect(copies[0]![0]).toBe(id);
+      expect(responseSchema(doc, '/address', '200')).toEqual({ $ref });
+      const [, parent] = Object.entries(components).find(([, s]) => s.properties?.shipTo)!;
+      expect(parent.properties).toEqual({
+        shipTo: { $ref, description: 'Where it goes' },
+        billTo: { $ref },
+      });
+    },
+  );
+
+  it('gives the schema a recursive parent holds, also as a described copy, one component', () => {
+    const address = z4.object({ street: z4.string() }).meta({ id: 'Address' });
+    const tree = z4.object({
+      home: address.describe('Home'),
+      get children() {
+        return z4.array(tree);
+      },
+    });
+    const doc = generator().generate([
+      route('GET', '/tree', { response: { 200: tree } }),
+      route('GET', '/address', { response: { 200: address } }),
+    ]);
+    expect(Object.keys(doc.components!.schemas!).sort()).toEqual(['Address', 'GetTreeResponse200']);
+    expect(doc.components!.schemas!.GetTreeResponse200!.properties!.home).toEqual({
+      $ref: '#/components/schemas/Address',
+      description: 'Home',
+    });
+  });
+
+  it.each([
+    ['a described copy', (tree: z4.ZodType) => tree.describe('Newest')],
+    ['a refined copy', (tree: z4.ZodType) => tree.refine(() => true)],
+    ['a copy of a copy', (tree: z4.ZodType) => tree.refine(() => true).describe('Newest')],
+  ])(
+    'gives a recursive schema with an id one component beside %s on another route',
+    (_, copyOf) => {
+      const tree = z4
+        .object({
+          value: z4.string(),
+          get children(): z4.ZodType {
+            return z4.array(tree);
+          },
+        })
+        .meta({ id: 'Tree' });
+      for (const lazy of [false, true]) {
+        const shape: z4.ZodType = lazy ? z4.lazy(() => tree) : tree;
+        const routes = [
+          route('GET', '/tree', { response: { 200: tree } }),
+          route('GET', '/tree/last', { response: { 200: copyOf(shape) } }),
+        ];
+        for (const order of [routes, [...routes].reverse()]) {
+          const doc = generator().generate(order);
+          const trees = Object.entries(doc.components!.schemas!).filter(([, s]) => s.properties);
+          expect(trees.map(([name]) => name)).toEqual(['Tree']);
+          const last = responseSchema(doc, '/tree/last', '200') as Record<string, unknown>;
+          expect(last.$ref).toBe('#/components/schemas/Tree');
+        }
+      }
+    },
+  );
+
+  it.each(['the copy first', 'its copy first'])(
+    'writes a copy and a copy of it as references to one component (%s)',
+    (order) => {
+      const address = z4.object({ street: z4.string() }).meta({ id: 'Address' });
+      const copy = address.describe('Ship');
+      const copied = copy.refine(() => true);
+      const shape = order === 'the copy first' ? { a: copy, b: copied } : { b: copied, a: copy };
+      const doc = generator().generate([
+        route('GET', '/orders', { response: { 200: z4.object(shape) } }),
+      ]);
+      expect(Object.keys(doc.components!.schemas!)).toEqual(['Address']);
+      const written = responseSchema(doc, '/orders', '200') as { properties: unknown };
+      const annotated = { $ref: '#/components/schemas/Address', description: 'Ship' };
+      expect(written.properties).toEqual({ a: annotated, b: annotated });
+    },
+  );
+
+  it('does not repeat an object under allOf for a copy of a copy', () => {
+    let next: z4.ZodType | undefined;
+    const node = z4.object({
+      value: z4.string(),
+      get next(): z4.ZodType {
+        return (next ??= node.describe('Next').optional());
+      },
+    });
+    const doc = generator().generate([
+      route('GET', '/a', { response: { 200: node } }),
+      route('GET', '/b', { response: { 200: node.refine(() => true).refine(() => true) } }),
+    ]);
+    expect(JSON.stringify(doc)).not.toContain('allOf');
+  });
+
+  it('gives an anonymous recursive schema one component beside its described copy', () => {
+    let next: z4.ZodType | undefined;
+    const node = z4.object({
+      value: z4.string(),
+      get next(): z4.ZodType {
+        return (next ??= node.optional());
+      },
+    });
+    const doc = generator().generate([
+      route('GET', '/a', { response: { 200: node } }),
+      route('GET', '/b', { response: { 200: node.describe('One') } }),
+      route('GET', '/c', { response: { 200: node } }),
+    ]);
+    expect(Object.keys(doc.components!.schemas!)).toEqual(['GetAResponse200']);
+  });
+
+  it('gives two schemas that refer to each other one component each', () => {
+    const optional = new Map<z4.ZodType, z4.ZodType>();
+    const optionalOf = (schema: z4.ZodType): z4.ZodType => {
+      const known = optional.get(schema) ?? schema.optional();
+      optional.set(schema, known);
+      return known;
+    };
+    const author: z4.ZodType = z4
+      .object({
+        get book() {
+          return optionalOf(book);
+        },
+      })
+      .meta({ id: 'Author' });
+    const book: z4.ZodType = z4
+      .object({
+        get author() {
+          return optionalOf(author);
+        },
+      })
+      .meta({ id: 'Book' });
+    const doc = generator().generate([
+      route('GET', '/authors', { response: { 200: author } }),
+      route('GET', '/books', { response: { 200: book } }),
+    ]);
+    expect(Object.keys(doc.components!.schemas!).sort()).toEqual(['Author', 'Book']);
+  });
+
+  it.each([
+    ['a limit', (list: z4.ZodArray) => list.min(1), { minItems: 1 }],
+    [
+      'a description',
+      (list: z4.ZodArray) => list.describe('Children'),
+      { description: 'Children' },
+    ],
+  ])('keeps %s that a copy adds when the copy contains itself', (_, copyOf, added) => {
+    const item = z4
+      .object({
+        name: z4.string(),
+        get children(): z4.ZodType {
+          return copy;
+        },
+      })
+      .meta({ id: 'Item' });
+    // Not a valid component name, so the list is named after its place.
+    const list = z4.array(item).meta({ id: 'Page<Item>' });
+    const copy: z4.ZodType = copyOf(list);
+    const doc = generator().generate([
+      route('GET', '/list', { response: { 200: list } }),
+      route('GET', '/copy', { response: { 200: copy } }),
+    ]);
+    const schemas = doc.components!.schemas!;
+    const children = schemas.Item!.properties!.children as { $ref: string };
+    const target = schemas[children.$ref.slice('#/components/schemas/'.length)];
+    expect(target).toMatchObject(added);
+  });
+
+  it('keeps the id that a copy of a named schema gets', () => {
+    const address = z4.object({ street: z4.string() }).meta({ id: 'Address' });
+    const shipping = address.meta({ id: 'Shipping' });
+    const doc = generator().generate([
+      route('GET', '/orders', { response: { 200: z4.object({ to: shipping, from: address }) } }),
+      route('GET', '/shipping', { response: { 200: shipping } }),
+    ]);
+    expect(doc.components!.schemas).toEqual({
+      Address: expect.objectContaining({ type: 'object' }),
+      Shipping: { $ref: '#/components/schemas/Address' },
+    });
+    expect(responseSchema(doc, '/shipping', '200')).toEqual({
+      $ref: '#/components/schemas/Shipping',
+    });
+    const order = responseSchema(doc, '/orders', '200') as { properties: unknown };
+    expect(order.properties).toEqual({
+      to: { $ref: '#/components/schemas/Shipping' },
+      from: { $ref: '#/components/schemas/Address' },
+    });
+  });
+
   it('drops a $def that a hook splice already turned into an alias', () => {
     // When the hook replaces a REUSED node, the splice lands INSIDE the
     // mechanical $def, turning it into a bare `$ref` to the hook's component.
@@ -552,6 +756,22 @@ describe('OpenApiGenerator — zod v4 parameter sites (review round 2)', () => {
       'children',
       'value',
     ]);
+  });
+
+  it.each([
+    ['params', 'path'],
+    ['query', 'query'],
+    ['headers', 'header'],
+  ])('keeps the fields of a %s schema that is a copy with an id of its own', (part, place) => {
+    const page = z4.object({ size: z4.string().max(3) }).meta({ id: 'Page' });
+    const doc = generator().generate([
+      route('GET', '/items/:size', { [part]: page.meta({ id: 'ItemPage' }) }),
+    ]);
+    const { parameters } = Object.values(doc.paths)[0]!.get!;
+    expect(parameters?.find((parameter) => parameter.in === place)).toMatchObject({
+      name: 'size',
+      schema: { type: 'string', maxLength: 3 },
+    });
   });
 
   it('dedups a recursive root reused across two routes into ONE hoisted component', () => {

@@ -291,10 +291,12 @@ outside the plugin, decides from `apiEndpoint` and `clientOptions` alone. Withou
 Google's default stays.
 
 **With `@setu-ts/telemetry-plugin`.** `@google-cloud/bigtable` 6 depends on
-`@opentelemetry/resources` 1, while the telemetry plugin needs `@opentelemetry/resources@^3.1.2`. No
-range in this package can reconcile the two, so an application that uses both lists
-`@opentelemetry/resources@^3.1.2` and the telemetry plugin's other OpenTelemetry peers in its own
-`package.json`; `setu new --template microservice` and `setu add` write them.
+`@opentelemetry/resources` 1. The telemetry and metrics plugins install beside it, except that npm
+can refuse to add or upgrade one in a project that already has Bigtable: run
+`npm install @opentelemetry/api@~1.10.0` first. Exporting needs a later version, so an application
+that exports lists `@opentelemetry/resources@^3.1.2` and the plugin's other OpenTelemetry peers in
+its own `package.json`; for the telemetry plugin `setu new --template microservice` and `setu add`
+write them.
 
 **The row key is composed from logical fields.** `rowKey: { fields, separator?, prefix? }` maps the
 repository's `EntityKey` onto the single string Bigtable addresses a row by. A single-field key

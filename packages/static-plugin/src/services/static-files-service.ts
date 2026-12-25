@@ -6,7 +6,7 @@
 
 import type { HandlerResult, IRequestContext } from '@setu-ts/common';
 import type { IStaticFiles, StaticPluginOptions } from '../interfaces/index.ts';
-import { createStaticHandler } from '../handler/static-handler.ts';
+import { createStaticHandler, refuse } from '../handler/static-handler.ts';
 
 /**
  * Static files service that serves files from a configured root directory.
@@ -50,7 +50,7 @@ export class StaticFilesService implements IStaticFiles {
    */
   serve(ctx: IRequestContext): Promise<HandlerResult> {
     if (!this.handler) {
-      return Promise.resolve(ctx.response.status(404).send());
+      return Promise.resolve(refuse(ctx, 404, 'Not Found'));
     }
     return Promise.resolve(this.handler(ctx));
   }

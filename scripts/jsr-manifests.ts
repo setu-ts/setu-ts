@@ -20,7 +20,8 @@
  * - `exports` mapped from package.json `exports` (`./dist/<p>.js` → `./src/<p>.ts`);
  * - `imports`: every `@setu-ts/*` dependency as `jsr:@setu-ts/<n>@^<version>`, every
  *   other dependency and peer dependency as `npm:<n>@<range>`, so a bare
- *   `await import('ioredis')` resolves on JSR as it does from npm;
+ *   `await import('ioredis')` resolves on JSR as it does from npm. A peer range
+ *   an `npm:` specifier cannot hold gives way to the member's devDependency range;
  * - `publish.include`: the package.json `files` entries other than `dist`.
  *
  * The root manifest's `compilerOptions` are read from `tsconfig.base.json`:
@@ -41,6 +42,7 @@ export interface SourceManifest {
   readonly files?: readonly string[];
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly peerDependencies?: Readonly<Record<string, string>>;
+  readonly devDependencies?: Readonly<Record<string, string>>;
 }
 
 /** A member's generated `deno.json`. */
@@ -161,8 +163,19 @@ export function jsrExports(dir: string, exportsField: unknown): string | Record<
 }
 
 /**
+ * What Deno refuses in the version of an `npm:` specifier: a comparator, a
+ * space (so also a hyphen range and two comparators) and `||`. `^3.1.2`,
+ * `~1.10.0`, `6.x` and `3` are accepted.
+ */
+const NOT_ONE_SPECIFIER_RANGE = /[<>=|\s]/;
+
+/**
  * The JSR import map for a member's dependencies and peer dependencies. A
  * dependency wins over a peer of the same name.
+ *
+ * An `npm:` specifier cannot hold a peer range written with comparators,
+ * spaces or `||`, so the member's devDependency range is used for it: the
+ * versions the repository builds and tests against.
  *
  * @param dir - The member directory, for error messages
  * @param manifest - The member's package.json
@@ -177,7 +190,7 @@ export function jsrImports(
   const ranges = { ...manifest.peerDependencies, ...manifest.dependencies };
   const imports: Record<string, string> = {};
   for (const name of Object.keys(ranges).sort()) {
-    const range = ranges[name]!;
+    let range = ranges[name]!;
     if (name.startsWith('@setu-ts/')) {
       if (!range.startsWith('workspace:')) {
         throw new JsrManifestError(dir, `${name} is not a workspace dependency (${range})`);
@@ -186,6 +199,16 @@ export function jsrImports(
     } else {
       if (range.includes(':')) {
         throw new JsrManifestError(dir, `${name} has a protocol range JSR cannot map (${range})`);
+      }
+      if (NOT_ONE_SPECIFIER_RANGE.test(range)) {
+        const built = manifest.devDependencies?.[name];
+        if (built === undefined || built.includes(':') || NOT_ONE_SPECIFIER_RANGE.test(built)) {
+          throw new JsrManifestError(
+            dir,
+            `${name} has a range no npm: specifier can hold (${range}) and no usable devDependency range`,
+          );
+        }
+        range = built;
       }
       imports[name] = `npm:${name}@${range}`;
     }

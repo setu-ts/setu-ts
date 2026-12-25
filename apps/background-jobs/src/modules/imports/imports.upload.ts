@@ -3,15 +3,15 @@
  *
  * @module
  */
-import type { IRuntimeServices } from '@setu-ts/common';
-import { badRequest, HttpError } from '@setu-ts/exceptions';
+import type { IRequest, IRuntimeServices } from '@setu-ts/common';
+import { badRequest } from '@setu-ts/exceptions';
 
 /**
  * The most bytes one upload may stream into storage.
  *
- * `ctx.request.raw.body` is the undisturbed request stream, which
- * `RuntimePlugin({ maxBodyBytes })` does not bound, and the memory provider
- * buffers whatever it is given - so the route has to bound the stream itself.
+ * The memory provider buffers whatever it is given, so the route sets its own
+ * bound with `bodyStream({ maxBytes })`. An upload route's limit is usually
+ * larger than the one `RuntimePlugin({ maxBodyBytes })` puts on JSON.
  */
 export const UPLOAD_LIMIT_BYTES = 1_048_576;
 
@@ -22,43 +22,48 @@ export const IMPORT_KEY_HEADER = 'x-import-key';
 const IMPORT_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** A bounded upload stream and the number of bytes that passed through it. */
-export interface LimitedUpload {
+export interface Upload {
   /** The stream to hand to storage. */
   readonly stream: ReadableStream<Uint8Array>;
-  /** Bytes read so far; final once the stream has been consumed. */
+  /** Bytes passed on so far; final once the stream has been consumed. */
   readonly bytes: () => number;
 }
 
 /**
- * Wraps an upload body in a counting transform that errors once more than
- * `limit` bytes have passed.
+ * Opens the request body as a stream of at most `limit` bytes.
  *
- * The error is an {@linkcode HttpError} with status 413, so the application's
- * error handler serves a 413 Problem Details response. A provider that
- * buffers (memory) stores nothing when the stream errors; a provider that
- * streams aborts its upload.
+ * It waits for the first bytes, so a request without a body is refused before
+ * storage is touched and an object stored under the same key stays as it was.
+ * Past the limit the stream errors and the client gets a 413: a provider that
+ * buffers (memory) then stores nothing, and one that streams aborts its upload.
  *
- * @param body - The raw request stream
+ * @param request - The upload request
  * @param limit - The byte ceiling
  * @returns The bounded stream and its counter
+ * @throws {HttpError} 400 when the request has no body
  */
-export function limitUpload(
-  body: ReadableStream<Uint8Array>,
-  limit = UPLOAD_LIMIT_BYTES,
-): LimitedUpload {
+export async function openUpload(request: IRequest, limit = UPLOAD_LIMIT_BYTES): Promise<Upload> {
+  const reader = request.bodyStream?.({ maxBytes: limit }).getReader();
+  let next = await reader?.read();
+  while (next?.done === false && next.value.byteLength === 0) next = await reader?.read();
+  if (reader === undefined || next === undefined || next.done) {
+    throw badRequest('POST /imports needs a request body.');
+  }
+  let first: Uint8Array | undefined = next.value;
   let count = 0;
-  const stream = body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller): void {
-        count += chunk.byteLength;
-        if (count > limit) {
-          controller.error(new HttpError(413, `The upload is larger than ${limit} bytes.`));
-          return;
-        }
-        controller.enqueue(chunk);
-      },
-    }),
-  );
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller): Promise<void> {
+      const chunk = first ?? (await reader.read()).value;
+      first = undefined;
+      if (chunk === undefined) {
+        controller.close();
+        return;
+      }
+      count += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
   return { stream, bytes: () => count };
 }
 

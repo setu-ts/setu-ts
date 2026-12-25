@@ -110,6 +110,41 @@ describe('TelemetryPlugin', () => {
     await expect(plugin.register(mock.ctx)).rejects.toThrow('endpoint');
   });
 
+  for (const [label, options, env, expected] of [
+    ['the option', { serviceName: 'orders' }, { OTEL_SERVICE_NAME: 'env' }, 'orders'],
+    ['OTEL_SERVICE_NAME', {}, { OTEL_SERVICE_NAME: 'env' }, 'env'],
+    ['an empty option as none', { serviceName: '' }, { OTEL_SERVICE_NAME: 'env' }, 'env'],
+    ['the OpenTelemetry fallback', {}, { OTEL_SERVICE_NAME: '' }, 'unknown_service'],
+  ] as const) {
+    for (const exporter of [undefined, 'console'] as const) {
+      it(`names the service after ${label} (${exporter ?? 'noop'})`, async () => {
+        const mock = createMockContext(env);
+        await TelemetryPlugin({
+          ...options,
+          ...(exporter === undefined ? {} : { exporter }),
+        }).register(mock.ctx);
+        expect(mock.service()?.serviceName).toBe(expected);
+        for (const stop of mock.shutdownHooks) await stop();
+      });
+    }
+  }
+
+  it("leaves the name of an application's own tracer provider out unless given", async () => {
+    for (const [options, expected] of [
+      [{}, undefined],
+      [{ serviceName: 'orders' }, 'orders'],
+    ] as const) {
+      const mock = createMockContext({ OTEL_SERVICE_NAME: 'env' });
+      await TelemetryPlugin({
+        ...options,
+        exporter: 'otlp',
+        tracerProviderFactory: () => Promise.resolve(createRecordingTracerHost()),
+      }).register(mock.ctx);
+      expect(mock.service()).toBeDefined();
+      expect(mock.service()?.serviceName).toBe(expected);
+    }
+  });
+
   it('should call tracerProviderFactory when provided (real mode)', async () => {
     let factoryCalled = false;
     const fakeHost = createFakeTracerHost();
@@ -863,9 +898,10 @@ interface MockResult {
   registeredTokens: string[];
   middlewareAdded: MockAdded[];
   shutdownHooks: Array<() => Promise<void>>;
+  service(): ITelemetryService | undefined;
 }
 
-function createMockContext(): MockResult {
+function createMockContext(env: Readonly<Record<string, string>> = {}): MockResult {
   const registeredTokens: string[] = [];
   const registeredServices = new Map<string, unknown>();
   const middlewareAdded: MockAdded[] = [];
@@ -945,7 +981,7 @@ function createMockContext(): MockResult {
       clearTimeout: () => {},
       setInterval: () => ({}) as never,
       clearInterval: () => {},
-      env: {},
+      env,
       exit: () => {
         throw new Error('exit');
       },
@@ -1019,6 +1055,7 @@ function createMockContext(): MockResult {
 
   return {
     ctx,
+    service: () => registeredServices.get(CAPABILITIES.TELEMETRY) as ITelemetryService | undefined,
     get registeredTokens() {
       return registeredTokens;
     },

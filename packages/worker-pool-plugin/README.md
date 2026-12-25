@@ -241,9 +241,31 @@ construction, naming the option and refused value.
 When the budget is full, a requester evicts another module's ready idle worker; otherwise it waits.
 Freed capacity is reserved for waiting modules, with modules that have queued tasks and no slots
 served first, then FIFO among equals. A busy module hands over a worker after a task settles if
-another module has no slot. Timeouts include time waiting for this budget. Rotation costs a worker
-spawn; size `maxWorkers` at least as large as the number of task modules active concurrently when
-that cost matters. Workers stay resident between bursts; there is no timed idle reaping.
+another module has no slot. Timeouts include time waiting for this budget. Workers stay resident
+between bursts; there is no timed idle reaping.
+
+**Avoid rotation.** Evicting a worker costs a new worker start. A pool without a `size` or
+`defaultPoolSize` may take as many workers as the machine has CPUs, so one busy module can use the
+whole budget and the others evict each other. Give every busy module a `size`, and keep their sum
+within `maxWorkers`:
+
+```typescript
+import { WorkerPoolPlugin } from '@setu-ts/worker-pool-plugin';
+
+const task = (name: string): string => new URL(`./tasks/${name}.task.ts`, import.meta.url).href;
+
+export const workers = WorkerPoolPlugin({
+  maxWorkers: 8,
+  pools: {
+    [task('resize')]: { size: 4 },
+    [task('hash')]: { size: 2 },
+    [task('parse')]: { size: 2 },
+  },
+});
+```
+
+Or set one size for all of them with `defaultPoolSize`, at most `maxWorkers` divided by the number
+of modules.
 
 **Timeouts are validated.** `taskTimeoutMs` (plugin-wide and per pool) and a per-call `timeoutMs`
 must be `0` (disabled) or a positive integer no greater than 2 147 483 647, the largest delay a

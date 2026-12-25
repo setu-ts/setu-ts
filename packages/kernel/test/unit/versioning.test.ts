@@ -7,6 +7,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { createApplication } from '../../src/index.ts';
 import {
   isVersionId,
   joinVersionPath,
@@ -167,5 +168,28 @@ describe('versionFromHeader', () => {
     ['value is trimmed', '  v2  ', 'v2'],
   ])('%s', (_name, value, expected) => {
     expect(versionFromHeader(value)).toBe(expected);
+  });
+});
+
+describe('where listRoutes() says the version is read', () => {
+  it.each([
+    ['no option', undefined, undefined],
+    ['uri', { strategy: 'uri' }, undefined],
+    ['header', { strategy: 'header', header: ' X-V ' }, { in: 'header', name: 'X-V' }],
+    [
+      'media-type',
+      { strategy: 'media-type', parameter: 'v', defaultVersion: '1' },
+      { in: 'media-type', parameter: 'v' },
+    ],
+  ] as const)('%s', (_name, versioning, expected) => {
+    const app = createApplication(versioning === undefined ? {} : { versioning });
+    app.router.get('/versioned', { version: '1', handler: (ctx) => ctx.response.json({}) });
+    app.router.group('/group', (group) => {
+      group.get('/neutral', (ctx) => ctx.response.json({}));
+    });
+    for (const route of app.router.listRoutes()) {
+      expect(route.versionSelector).toEqual(expected);
+      expect('versionSelector' in route).toBe(expected !== undefined);
+    }
   });
 });

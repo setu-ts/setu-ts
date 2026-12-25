@@ -23,12 +23,20 @@ import {
 } from '../fixtures/fake-runtime.ts';
 
 /** An adapter that records the router installed on it. */
-function createUpgradableAdapter(): IHttpAdapter & { router: WebSocketUpgradeRouter | null } {
+function createUpgradableAdapter(): IHttpAdapter & {
+  router: WebSocketUpgradeRouter | null;
+  limit: number | undefined;
+} {
   return {
     router: null,
+    limit: undefined,
     setHandler(_handler: (request: IRequest) => Promise<IResponse>): void {},
-    setUpgradeRouter(router: WebSocketUpgradeRouter): void {
+    setUpgradeRouter(
+      router: WebSocketUpgradeRouter,
+      options?: { readonly maxMessageBytes?: number },
+    ): void {
       this.router = router;
+      this.limit = options?.maxMessageBytes;
     },
     fetch: () => Promise.resolve(new Response(null)),
     listen: () => Promise.resolve({} as ServerHandle),
@@ -149,6 +157,18 @@ describe('WebSocketPlugin', () => {
     // reads the live table rather than a snapshot.
     const decision = await adapter.router!(upgradeRequest('http://localhost/ws'));
     expect(decision?.accept).toBe(true);
+  });
+
+  it.each([
+    [undefined, 1_048_576],
+    [0, 0],
+    [20_000_000, 20_000_000],
+  ])('hands the adapter the message limit %s as %i', async (maxMessageBytes, expected) => {
+    const adapter = createUpgradableAdapter();
+    await WebSocketPlugin(maxMessageBytes === undefined ? {} : { maxMessageBytes }).register(
+      createContext(adapter).ctx,
+    );
+    expect(adapter.limit).toBe(expected);
   });
 
   it('still registers on a legacy adapter but reports unavailable and fails route()', async () => {

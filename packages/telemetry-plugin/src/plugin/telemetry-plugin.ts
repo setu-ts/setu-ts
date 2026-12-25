@@ -33,6 +33,7 @@ import type {
   TelemetryPluginOptions,
   TracerHost,
 } from '../interfaces/index.ts';
+import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
 import { NoopTelemetryService, TelemetryService } from '../services/telemetry-service.ts';
 import { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';
 import { contextToTraceparent, extractContextFromHeaders } from '@setu-ts/common';
@@ -41,6 +42,7 @@ import {
   type InstrumentationReporter,
 } from '../instrumentation/instrumentation-registry.ts';
 import type { BuildTracerHostOptions, ContextActivationReporter } from '../tracing/tracer.ts';
+import { resolveBatchConfig } from '../services/span-processor-factory.ts';
 import {
   compileTraceDiagnosticsPolicy,
   createInactiveTraceSource,
@@ -196,6 +198,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
   const middlewareEnabled = options.middleware !== false;
   const queryParameters = options.queryParameters ?? 'omit';
   const redaction = resolveRedaction(options.redaction);
+  const batch = resolveBatchConfig(options);
   // The baggage allowlist is compiled ONCE at construction, so a broken
   // option refuses before any application exists. The SAME compiled filter
   // goes to the HTTP middleware and to the telemetry service, so inbound and
@@ -239,6 +242,9 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       let service: ITelemetryService;
       let tracerHost: TracerHost | undefined;
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
+      // An empty string names nothing, as an unset variable does.
+      const serviceName =
+        options.serviceName || ctx.runtime.env.OTEL_SERVICE_NAME || UNKNOWN_SERVICE_NAME;
       // M98g — which Node-only instrumentations actually enabled is learned
       // from the registry outcomes and read through this set at READ time
       // (the M52b capture-too-early lesson), never guessed at construction.
@@ -263,17 +269,26 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             traceCollector = new SpanObservationCollector(traceAvailability, ctx.runtime);
           }
           tracerHost = await loadOtelTracerProvider(
-            options,
+            { ...options, serviceName, ...(batch === undefined ? {} : { batch }) },
             createActivationReporter(ctx),
             tracePolicy !== null && traceCollector !== null
               ? { policy: tracePolicy, collector: traceCollector }
               : undefined,
+            { runtime: ctx.runtime, logger: () => ctx.logger },
           );
         }
         // The one compiled filter, owned by the service: a host from the
         // application's factory cannot see the plugin's options, and the
         // consumer hops must not depend on which host was built.
-        service = new TelemetryService(tracerHost, baggage?.allowlist);
+        // A host from that factory carries a resource the plugin cannot read, so
+        // the service then names itself only when the option does.
+        service = new TelemetryService(
+          tracerHost,
+          baggage?.allowlist,
+          options.tracerProviderFactory === undefined
+            ? serviceName
+            : options.serviceName || undefined,
+        );
 
         if (options.registerGlobal && tracerHost.otelProvider) {
           let api: typeof import('@opentelemetry/api');
@@ -326,7 +341,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         });
       } else {
         // Noop mode — instrumentations are a no-op (no exporter = no provider).
-        service = new NoopTelemetryService();
+        service = new NoopTelemetryService(serviceName);
       }
 
       // Register the service
@@ -462,9 +477,10 @@ async function loadOtelTracerProvider(
   options: TelemetryPluginOptions,
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
+  environment?: BuildTracerHostOptions['environment'],
 ): Promise<TracerHost> {
   const { loadOtelTracerProvider: loader } = await import('../tracing/tracer.ts');
-  return loader(options, reportActivation, diagnostics);
+  return loader(options, reportActivation, diagnostics, environment);
 }
 
 export { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';

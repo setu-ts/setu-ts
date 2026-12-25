@@ -65,11 +65,22 @@ HTTP series use only `method` and `status` labels. The case-sensitive known meth
 ## OTLP export and OpenMetrics scrapes
 
 Configure `export: { otlp: { endpoint, headers, intervalMs, serviceName } }` to push the registry
-over OTLP/HTTP. Only `endpoint` is required. The default interval is 60 seconds and `serviceName`
-defaults to `'hono-app'`. A supplied `intervalMs` outside the integer range 1–2147483647 ms raises
+over OTLP/HTTP. Only `endpoint` is required. The default interval is 60 seconds. `serviceName`
+defaults to the name `@setu-ts/telemetry-plugin` uses, without that plugin to `OTEL_SERVICE_NAME`,
+else to `unknown_service`. A supplied `intervalMs` outside the integer range 1–2147483647 ms raises
 `RangeError` at construction. Install `@opentelemetry/sdk-metrics@^3.1.2`,
 `@opentelemetry/resources@^3.1.2` and `@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The
 plugin flushes a final export during shutdown.
+
+A failed export is logged as one `warn`, with the collector's origin and the error's class and code,
+and one `info` once an export succeeds and none has failed for 60 seconds. The totals are
+cumulative, so the next successful export carries them. With the collector down, stopping waits up
+to 20 seconds; `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) shortens each of the two attempts.
+
+The optional peers also accept 1.30 and 2.x, so the plugin installs beside libraries that bring
+them, such as `@google-cloud/bigtable` 6. Exporting with 1.x loaded is refused at start with an
+error naming the package. When npm refuses to add or upgrade this plugin in a project that already
+has such a library, run `npm install @opentelemetry/api@~1.10.0` first.
 
 OTLP omits non-finite points. A non-finite observation that leaves a counter total or histogram
 aggregate non-finite keeps that series out of later OTLP exports. A gauge can reappear after a
@@ -80,8 +91,8 @@ exposition format. Rename a metric if either name collides.
 
 Request `application/openmetrics-text;version=1.0.0` to use OpenMetrics. Prometheus 0.0.4 text wins
 a quality tie. With `exemplars: true` and active sampled telemetry, counter samples and histogram
-buckets can include the latest observed trace and span id as an exemplar. Exemplars are exposed only
-in OpenMetrics scrapes.
+buckets can include the latest observed trace and span id as an exemplar, the built-in HTTP metrics
+included. Exemplars are exposed only in OpenMetrics scrapes.
 
 ## Exports
 

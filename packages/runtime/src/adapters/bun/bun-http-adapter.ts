@@ -21,10 +21,15 @@ import type {
 } from '@setu-ts/common';
 import { isPromiseLike, upgradeIntentOf } from '@setu-ts/common';
 import {
+  bodyReceived,
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
+import { closesWithResponse, hasArrived } from '../shared/drain-connection.ts';
+import type { DrainedBody } from '../shared/drain-connection.ts';
+import { refuseWebHost } from '../shared/host-header.ts';
+import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { BunSocketData, BunWebSocketHandlers } from './bun-ws-upgrader.ts';
@@ -155,9 +160,11 @@ export function abortSilentlyOnSourceError(
 export class BunHttpServerHandle {
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: BunServer | null = null;
+  #draining = false;
   readonly #upgrades = new UpgradeRouterStore();
   readonly #maxBodyBytes: number | undefined;
   readonly #ceiling: WebSocketCeilingReport;
+  #maxMessageBytes: number | undefined;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   /**
@@ -190,10 +197,21 @@ export class BunHttpServerHandle {
   }
 
   /**
-   * Stores the WebSocket upgrade router set by `setUpgradeRouter`.
+   * Stores the WebSocket upgrade router set by `setUpgradeRouter`, and the
+   * message limit that comes with it.
    */
-  setUpgradeRouter(router: WebSocketUpgradeRouter): void {
+  setUpgradeRouter(
+    router: WebSocketUpgradeRouter,
+    options?: { readonly maxMessageBytes?: number },
+  ): void {
     this.#upgrades.set(router);
+    this.#maxMessageBytes = options?.maxMessageBytes;
+    if (this.#maxMessageBytes !== undefined) this.#ceiling.honour(this.#maxMessageBytes);
+  }
+
+  /** The handlers and message limit for `Bun.serve`. */
+  webSocketHandlers(): BunWebSocketHandlers {
+    return createBunWebSocketHandlers(this.#maxMessageBytes);
   }
 
   /**
@@ -203,6 +221,11 @@ export class BunHttpServerHandle {
    */
   setRpcHandler(_handler: RpcFetchHandler): void {
     // No-op — the handler is no longer used (M70a).
+  }
+
+  /** Makes every later response close its connection. */
+  beginDrain(): void {
+    this.#draining = true;
   }
 
   /**
@@ -271,6 +294,21 @@ export class BunHttpServerHandle {
       request: Request,
       server: BunServer,
     ): Response | undefined | Promise<Response | undefined> => {
+      const refused = refuseWebHost(request);
+      // Bun gives some methods, such as `GET`, no body to read, so one they
+      // declare is never seen to arrive.
+      const bodyOf = (received: () => boolean): DrainedBody => ({
+        transferEncoding: request.headers.get('transfer-encoding'),
+        contentLength: request.headers.get('content-length'),
+        received: () => request.body !== null && received(),
+      });
+      if (refused !== undefined) {
+        const response = refuseRequest(this.#reportError, refused);
+        if (this.#draining && hasArrived(bodyOf(() => false))) {
+          response.headers.set('connection', 'close');
+        }
+        return response;
+      }
       // `Bun.serve` is configured without TLS here, so a served request is
       // `http` whatever its request line claims (V12-51).
       const frameworkRequest = mapWebRequestToFrameworkRequest(
@@ -285,17 +323,38 @@ export class BunHttpServerHandle {
       }
 
       // Check for upgrade intent written by the kernel terminal handler.
-      const finish = (frameworkResponse: IResponse): Response | undefined => {
+      const finish = (
+        frameworkResponse: IResponse,
+      ): Response | undefined | Promise<Response | undefined> => {
         const intent = upgradeIntentOf(frameworkRequest);
         if (intent !== undefined) {
           return this.#performBunUpgrade(request, server, intent);
         }
         const snapshot = frameworkResponse.snapshot();
-        if (!snapshot.streaming) return mapSnapshotToWebResponse(snapshot);
-        // A quiet stream (SSE between heartbeats) is not idle: Bun would close
-        // it after 10 s, while Node and Deno never close a response stream.
-        server.timeout?.(request, 0);
-        return mapSnapshotToWebResponse(snapshot, abortSilentlyOnSourceError(snapshot.body));
+        const respond = (closes: boolean): Response => {
+          let response: Response;
+          if (snapshot.streaming) {
+            // A quiet stream (SSE between heartbeats) is not idle: Bun would close
+            // it after 10 s, while Node and Deno never close a response stream.
+            server.timeout?.(request, 0);
+            response = mapSnapshotToWebResponse(
+              snapshot,
+              abortSilentlyOnSourceError(snapshot.body),
+            );
+          } else {
+            response = mapSnapshotToWebResponse(snapshot);
+          }
+          // Bun closes the socket itself once it has sent this header.
+          if (closes) response.headers.set('connection', 'close');
+          return response;
+        };
+        if (!this.#draining) return respond(false);
+        const closes = closesWithResponse(
+          bodyOf(() => bodyReceived(frameworkRequest)),
+          frameworkRequest,
+          snapshot,
+        );
+        return typeof closes === 'boolean' ? respond(closes) : closes.then(respond);
       };
 
       // Run the framework handler FIRST — middleware pipeline applies
@@ -381,8 +440,11 @@ export class BunHttpAdapter implements IHttpAdapter {
     this.#handle.setHandler(handler);
   }
 
-  setUpgradeRouter(router: WebSocketUpgradeRouter): void {
-    this.#handle.setUpgradeRouter(router);
+  setUpgradeRouter(
+    router: WebSocketUpgradeRouter,
+    options?: { readonly maxMessageBytes?: number },
+  ): void {
+    this.#handle.setUpgradeRouter(router, options);
   }
 
   setRpcHandler(handler: RpcFetchHandler): void {
@@ -399,11 +461,25 @@ export class BunHttpAdapter implements IHttpAdapter {
       port,
       ...(hostname !== undefined ? { hostname } : {}),
       fetch: this.#handle.createServeCallback(),
-      websocket: createBunWebSocketHandlers(),
+      websocket: this.#handle.webSocketHandlers(),
     });
 
     this.#handle.server = server;
     return this.#handle;
+  }
+
+  /**
+   * Starts the drain (see `IHttpAdapter.beginDrain`): every response from then
+   * on closes its connection, so a client opens its next one elsewhere.
+   *
+   * @param handle - The handle `listen` returned
+   * @since 0.15.0
+   */
+  beginDrain(handle: ServerHandle): void {
+    if (!isBunHttpServerHandle(handle)) {
+      throw new Error('Invalid server handle for BunHttpAdapter');
+    }
+    handle.beginDrain();
   }
 
   async close(handle: ServerHandle): Promise<void> {

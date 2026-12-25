@@ -39,17 +39,19 @@ recognized by its public `toJSONSchema` method. `pnpm run check:compat` exercise
   `{}` with the existing `not a recognized zod schema` diagnostic in `x-setu-unrepresentable`.
   Upgrade Zod to `>=4.6.6 <5` before regenerating documents.
 
-Zod schemas are transformed to OpenAPI schema objects, and a schema reused across request and
-response bodies — including one nested inside another — is hoisted into `components` and referenced
-by `$ref` from each of those sites.
+Zod schemas are transformed to OpenAPI schema objects, and a schema reused among request bodies,
+among responses, or across both when documented alike — including one nested inside another — is
+hoisted into `components` and referenced by `$ref` from each of those sites.
 
 Reuse means the **same schema object**, not an equal one: two separately constructed but
-structurally identical schemas are two schemas and each stays where it is. Without an id, only
-object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union that
-separate bodies or responses share stays inline, and so do primitives and nullable primitives,
-because a reused primitive is smaller inline than as a `$ref`. Parameter schemas are never hoisted,
-because a parameter list is built by destructuring the transformed object's `properties`, and a
-`$ref` has none.
+structurally identical schemas are two schemas and each stays where it is. A schema that only one
+other schema holds is used in one place, however many routes use that other schema. Without an id,
+only object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union
+that separate bodies or responses share stays inline, and so do primitives and nullable primitives,
+because a reused primitive is smaller inline than as a `$ref`. The fields of a parameter schema are
+listed one by one, so the schema itself is a component only when it refers to itself. A schema
+inside one is a component when it has an id, refers to itself, or is an object or array (or a union
+of them) used twice in that parameter schema; uses elsewhere do not count.
 
 A route's schemas come from its declared `schema` field **or** are derived from the validation
 middleware guarding it, so a route already carrying `validateBody(...)` does not repeat itself.
@@ -98,12 +100,13 @@ schema carrying an id is a component at any use count, a primitive included, whe
 schema used once would inline. The id names one component. A use that is documented separately gets
 a name of its own, either the next free one (`Order2`) or one from the place it is used
 (`PostOrdersBody`): the other form, when the request and response forms differ, as a plain
-`z.object`'s do (only the response form closes it to extra fields); a `.describe()`, `.meta()` or
-refined copy in another body or response than its original; a use in `params`, `query` or `headers`;
-and a use of a schema that an `addSchema` schema contains. The order of operations decides which use
-keeps the id. In bodies and responses, a schema registered with `addSchema` keeps the registered
-name instead of its id, and its request form, when it differs, is `<name>Input`; when it carries an
-id, each of those names is a `$ref` to an extra component such as `Schema`.
+`z.object`'s do (only the response form closes it to extra fields); a use in `params`, `query` or
+`headers`; and a use of a schema that an `addSchema` schema contains. The order of operations
+decides which use keeps the id. A `.describe()`, `.meta()` or refined copy of a schema with an id
+refers to the component of its original; a copy with an id of its own is a component too, which does
+the same. In bodies and responses, a schema registered with `addSchema` keeps the registered name
+instead of its id, and its request form, when it differs, is `<name>Input`; when it carries an id,
+each of those names is a `$ref` to an extra component such as `Schema`.
 
 <!-- version:history -->
 
@@ -174,7 +177,7 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `endpoint`             | `string`                         | `'/docs'`                             | Path for the Swagger UI page.                                |
 | `specEndpoint`         | `string`                         | `'/openapi.json'`                     | Path for the JSON spec.                                      |
 | `security`             | `readonly SecurityRequirement[]` | —                                     | Document-level requirement inherited by every operation.     |
-| `deriveSecurity`       | `{ scheme: string }`             | —                                     | Derive each operation's requirement from its route guards.   |
+| `deriveSecurity`       | `{ scheme, headerParameter? }`   | —                                     | Derive each operation's requirement from its route guards.   |
 | `exclude`              | `readonly string[]`              | —                                     | Router paths to omit; matches the resolved pattern.          |
 | `excludeOwners`        | `readonly string[]`              | `['health-plugin', 'metrics-plugin']` | Plugin names whose routes are omitted, by `RouteInfo.owner`. |
 | `deriveRequestSchemas` | `boolean`                        | `true`                                | Fill `requestBody`/`parameters` from validation middleware.  |
@@ -205,16 +208,17 @@ spec routes serve (a later `addSchema` invalidates them as today).
 
 `OpenApiDocumentDefinition` is
 `{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
-where `deriveSecurity` is `{ scheme }` or `false`. `prefixes` are the registered route patterns (as
-`listRoutes()` reports them) the document contains: a string prefix matches a registered pattern
-that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not
-`/api/v10`); a `RegExp` prefix matches with `test()`. Unset fields inherit the plugin's. A document
-whose effective `security` or `deriveSecurity` (its own, or inherited) names a scheme its effective
-`securitySchemes` does not declare is refused at construction (`OpenApiDocumentOptionsError`, reason
-`document-security`, naming the document, the scheme and the field it came through) — the rule the
-whole document is held to. `deriveSecurity: false` turns derivation off for one document, the way
-out when the plugin's derived scheme is not among the document's own `securitySchemes`. A document
-whose `prefixes` match no route is built empty and warned about once, through `onWarning`.
+where `deriveSecurity` is `{ scheme, headerParameter? }` or `false`. `prefixes` are the registered
+route patterns (as `listRoutes()` reports them) the document contains: a string prefix matches a
+registered pattern that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and
+`/api/v1/x`, not `/api/v10`); a `RegExp` prefix matches with `test()`. Unset fields inherit the
+plugin's. A document whose effective `security` or `deriveSecurity` (its own, or inherited) names a
+scheme its effective `securitySchemes` does not declare is refused at construction
+(`OpenApiDocumentOptionsError`, reason `document-security`, naming the document, the scheme and the
+field it came through) — the rule the whole document is held to. `deriveSecurity: false` turns
+derivation off for one document, the way out when the plugin's derived scheme is not among the
+document's own `securitySchemes`. A document whose `prefixes` match no route is built empty and
+warned about once, through `onWarning`.
 
 The Swagger UI lists the whole document first (primary) and each named one through `urls`.
 `SwaggerOptions.primary` names the document to load first (refused at construction when it names no
@@ -396,6 +400,7 @@ For a body validated by `validateBody(schema, { forms: true })` or
 - With a `formFile()` field or an array of them, only `multipart/form-data` is listed. A file is
   described as `{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`;
   an array contains those binary strings. `formFile` comes from `@setu-ts/validation-plugin/zod`.
+  Its `.describe()` and `.meta()` annotations, such as `title` and `examples`, are written too.
 - Each file field that sets `mimeTypes` gets an `encoding` entry whose `contentType` joins those
   types with `", "`. Fields without that option have no encoding entry.
 - A `formJson()` part carries an `encoding` entry (`contentType: 'application/json'`) — on the
@@ -439,14 +444,30 @@ unless the declared body lists it as required, and an `allowedMimeTypes` allow-l
 records as `mimeTypes`) becomes the field's `encoding` `contentType`. The declared body's properties
 are merged into one flat object, never `allOf`, so a body schema shared by several upload routes
 still generates a client; a component that inlining leaves unreferenced is not emitted. A body that
-is not a plain object (a union or a nullable object; an intersection of objects is merged with no
-warning) is documented by its file fields alone, with one `onWarning` naming the route. A validation
-body brand without `forms: true` keeps the document multipart and warns once, naming the route: that
-validator answers a multipart request `415` until `forms: true` is added.
+is not a plain object (a union or a nullable object) is documented by its file fields alone, with
+one `onWarning` naming the route. An intersection is merged as it is for
+[parameters](#parameters-from-a-schema). A validation body brand without `forms: true` keeps the
+document multipart and warns once, naming the route: that validator answers a multipart request
+`415` until `forms: true` is added.
 
 A route whose multipart body has a file field **and** a `formJson()` field generates a typed client:
 the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON
 content type — beside the files.
+
+## Parameters from a schema
+
+OpenAPI lists parameters one by one. Each field of a `query` or `headers` schema becomes one, except
+the header names that OpenAPI reserves, and each path parameter takes the field of its name from the
+`params` schema, or is a string when there is none or it is a plain `z.any()`.
+
+An intersection is merged. A field is required when any part requires it, and must satisfy every
+part that defines it. Unknown fields are refused only when every part refuses them. What cannot be
+merged, such as a union or a record whose keys follow a pattern, is left out, and `onWarning` names
+the route, once for each schema. The document then says less than the route checks.
+
+A schema that is not a plain object lists no fields, and `onWarning` names the route. An
+intersection with a union can be such a schema, because Zod may write the whole of it as a union.
+`z.any()` and `z.record()` list no fields either, without a warning.
 
 ## Derived error responses
 
@@ -620,6 +641,24 @@ expressed, since a requirement names a scheme and none can be inferred from `'ad
 scheme name is configured rather than inferred, because a guard cannot know what your document calls
 it.
 
+For an API key, `headerParameter: true` also lists the key's header as an optional parameter, so
+Swagger UI shows a field for it on each operation next to the Authorize button, and a generated
+client accepts it:
+
+```typescript
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
+
+OpenApiPlugin({
+  securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' } },
+  deriveSecurity: { scheme: 'apiKey', headerParameter: true },
+});
+```
+
+An operation gets the field for each API-key header scheme that its own requirement, derived or
+declared, names, and the route does not declare the header itself; one that only inherits the
+document's `security` does not. Startup refuses the option for any other kind of scheme, and for a
+header named `Accept`, `Content-Type` or `Authorization`, which OpenAPI tells tools to ignore.
+
 On a decorated controller, `@Public` produces the same empty `security` array, so the opt-out is
 available without writing a schema:
 
@@ -653,6 +692,22 @@ exclusions. A matching versioned route shadows a version-neutral route of the sa
 Neutral routes otherwise stay in the document. If two API versions would share an operation, filter
 each named document and set `specEndpoint: false` to serve just those documents. Plugin exclusions
 apply to every document.
+
+When the application's `versioning` strategy keeps the version out of the path, each operation whose
+version is known says how to select it:
+
+| Strategy     | In the document                                                                                                        |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `header`     | a required header parameter with the version as its only value, marked `x-setu-api-version: true`                      |
+| `media-type` | the version on every 2xx media type, such as `application/json;v=2`, and the `Accept` value to send in `x-setu-accept` |
+
+A client generated by `@setu-ts/sdk` sends both by itself; a version header that the route declares
+stays an argument. Other generators see a normal header parameter or response media type. They
+cannot see the version of an operation that only answers `204`, which has no media type: set
+`Accept` by hand there. A route that declares the version header itself keeps its own parameter, and
+a media type that already names this version is kept over the same type without it, with a warning.
+OpenAPI ignores a header parameter named `Accept`, `Content-Type` or `Authorization`, so a `header`
+strategy on one of those is not documented and the build warns.
 
 Read with `IOpenApiService.getDocument(name)` or serve the configured document endpoint. Without an
 explicit endpoint it is `/openapi/<name>.json`. From the local app, run

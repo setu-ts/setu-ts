@@ -21,9 +21,10 @@
  *   - `src` imports `@setu-ts/<x>`            → `dependencies: workspace:^` + a project reference
  *   - `src` statically imports an external as a value → `dependencies`
  *   - `src` reaches an external only by dynamic `import()` or `import type`
- *     → optional `peerDependencies` (+ `peerDependenciesMeta`) AND an
- *     identical-range `devDependencies` mirror — required, not cosmetic: Deno
- *     ignores `peerDependencies` and types an unresolved optional peer as `any`
+ *     → optional `peerDependencies` (+ `peerDependenciesMeta`) AND a
+ *     `devDependencies` mirror, in the same range unless `PEER_RANGES` widens
+ *     the peer — required, not cosmetic: Deno ignores `peerDependencies` and
+ *     types an unresolved optional peer as `any`
  *   - imported by tests only                  → `devDependencies` (`workspace:^` or the table's range)
  *   - a `src`-level workspace cycle           → refused by name (tsc references must be acyclic)
  *
@@ -54,6 +55,7 @@ import { PUBLISHED_PACKAGES } from './release-packages.ts';
 import { auditSideEffects, SIDE_EFFECT_MODULES } from './side-effects.ts';
 import {
   EXTERNAL_RANGES,
+  PEER_RANGES,
   type Override,
   OVERRIDES,
   WORKSPACE_SCOPE,
@@ -140,10 +142,11 @@ const DRIZZLE_FLOOR = 'npm:drizzle-orm@0.45.2';
  * Command-line tools a member's CI steps run with `pnpm exec`, pinned so the lockfile resolves
  * their whole graph. No import names them, so the scan cannot find them. `prisma` generates the
  * MySQL Prisma test client (`.github/workflows/ci.yml`); bump it with the `@prisma/client` version `pnpm-lock.yaml`
- * resolves, which no gate compares.
+ * resolves, which no gate compares. `wrangler` runs the telemetry plugin's workerd test.
  */
 const TOOL_DEV_DEPENDENCIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'packages/database-plugin': { prisma: '7.10.1', 'drizzle-orm-floor': DRIZZLE_FLOOR },
+  'packages/telemetry-plugin': { wrangler: EXTERNAL_RANGES.wrangler! },
   'packages/vector-store-plugin': { 'drizzle-orm-floor': DRIZZLE_FLOOR },
 };
 
@@ -296,7 +299,7 @@ export function classifyMember(
     if (edge.mode === 'value') {
       dependencies.set(packageName, range);
     } else if (!dependencies.has(packageName)) {
-      peerDependencies.set(packageName, range);
+      peerDependencies.set(packageName, PEER_RANGES[packageName] ?? range);
       devDependencies.set(packageName, range);
     }
   }
@@ -1139,6 +1142,7 @@ export function sourcePaths(prefix = './'): Record<string, string[]> {
     '@setu-ts/microservice-starter': ['./packages/starters/microservice-starter/src/index.ts'],
     '@setu-ts/full-stack-starter': ['./packages/starters/full-stack-starter/src/index.ts'],
     '@setu-ts/*': ['./packages/*/src/index.ts'],
+    '@setu-ts/common/body-stream': ['./packages/common/src/body-stream.ts'],
     '@setu-ts/common/breaker-window': ['./packages/common/src/services/breaker-window.ts'],
     '@setu-ts/common/retry-delay': ['./packages/common/src/services/retry-delay.ts'],
     '@setu-ts/common/trace-headers': ['./packages/common/src/trace-headers.ts'],

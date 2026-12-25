@@ -70,6 +70,28 @@ function unwrapDeclaredResponse(value: unknown): unknown | undefined {
 }
 
 /**
+ * Whether a declared response is a wrapper that names no schema at all, neither
+ * its own nor under a media type. There is nothing to enforce, so the start
+ * warning leaves it out.
+ *
+ * @param value - The declared response value
+ * @returns `true` for a description, headers or raw media types alone
+ */
+function declaresNoSchema(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || jsonSchemaOf(value) !== undefined) {
+    return false;
+  }
+  const wrapper = value as { schema?: unknown; content?: unknown };
+  if (wrapper.schema !== undefined) return false;
+  if (Object.hasOwn(value, 'content')) {
+    return Object.values(wrapper.content ?? {}).every(
+      (media) => (media as { schema?: unknown } | null)?.schema === undefined,
+    );
+  }
+  return Object.hasOwn(value, 'description') || Object.hasOwn(value, 'headers');
+}
+
+/**
  * Whether a candidate value exposes the validator's `safeParse` seam.
  *
  * Used only when no provider is registered, to decide between a start refusal
@@ -120,7 +142,7 @@ function buildShaper(
 /**
  * Compiles every declared response schema and installs a shaper per route.
  *
- * Documentation-only declarations are named in ONE `warn` line at the end,
+ * Schemas that only document are named in ONE `warn` line at the end,
  * listing `METHOD path status` entries (capped at the first 20 plus a count),
  * so a start log carries one row per concern rather than one per schema.
  *
@@ -146,7 +168,7 @@ export function prepareRouteResponseSchemas(
       const status = Number(key);
       const candidate = unwrapDeclaredResponse(value);
       if (candidate === undefined) {
-        unenforced.push({ route, status });
+        if (!declaresNoSchema(value)) unenforced.push({ route, status });
         continue;
       }
       if (service === undefined) {

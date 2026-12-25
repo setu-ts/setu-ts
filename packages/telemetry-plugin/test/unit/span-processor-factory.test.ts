@@ -5,7 +5,11 @@
  * @since 0.2.0
  */
 import { describe, expect, it } from 'vitest';
-import { createSpanProcessor } from '../../src/services/span-processor-factory.ts';
+import {
+  createSpanProcessor,
+  resolveBatchConfig,
+} from '../../src/services/span-processor-factory.ts';
+import { TelemetryPlugin } from '../../src/index.ts';
 
 describe('createSpanProcessor', () => {
   const fakeExporter = { export: (_span: unknown) => {}, shutdown: async () => {} };
@@ -50,5 +54,79 @@ describe('createSpanProcessor', () => {
     const mod = fakeSdkMod as Record<string, unknown>;
     expect(mod.SimpleSpanProcessor).toBeDefined();
     expect(mod.BatchSpanProcessor).toBeDefined();
+  });
+});
+
+describe('the batch option', () => {
+  const resolve = (batch: Record<string, number>) =>
+    resolveBatchConfig({ spanProcessor: 'batch', batch });
+
+  it('reaches the batch processor, and only that one', () => {
+    const seen: unknown[] = [];
+    const Recording = class {
+      constructor(options: unknown) {
+        seen.push(options);
+      }
+    };
+    const sdk = { SimpleSpanProcessor: Recording, BatchSpanProcessor: Recording };
+    const limits = { maxQueueSize: 100, exportTimeoutMillis: 5 };
+    createSpanProcessor('batch', 'exporter', sdk as never, limits);
+    createSpanProcessor('simple', 'exporter', sdk as never, limits);
+    expect(seen).toEqual([{ ...limits, exporter: 'exporter' }, { exporter: 'exporter' }]);
+  });
+
+  it('completes the batch size from the queue', () => {
+    expect(resolveBatchConfig({ spanProcessor: 'batch' })).toBeUndefined();
+    expect(resolve({})).toEqual({ maxQueueSize: 2048, maxExportBatchSize: 512 });
+    expect(resolve({ maxQueueSize: 100 })).toEqual({ maxQueueSize: 100, maxExportBatchSize: 100 });
+    expect(resolve({ scheduledDelayMillis: 2_147_483_647, exportTimeoutMillis: 1 })).toEqual({
+      maxQueueSize: 2048,
+      maxExportBatchSize: 512,
+      scheduledDelayMillis: 2_147_483_647,
+      exportTimeoutMillis: 1,
+    });
+  });
+
+  it('accepts a queue of 29 batches and refuses one of 30', () => {
+    expect(resolve({ maxQueueSize: 290, maxExportBatchSize: 10 })).toBeDefined();
+    expect(() => resolve({ maxQueueSize: 291, maxExportBatchSize: 10 })).toThrow(
+      /maxQueueSize' \(291\).*at least 11/,
+    );
+    expect(() => resolve({ maxQueueSize: 20_000 })).toThrow(/at least 690/);
+    expect(resolve({ maxQueueSize: 20_000, maxExportBatchSize: 690 })).toBeDefined();
+  });
+
+  for (const name of [
+    'maxQueueSize',
+    'maxExportBatchSize',
+    'scheduledDelayMillis',
+    'exportTimeoutMillis',
+  ]) {
+    it.each([0, -1, 1.5, NaN, Infinity])(`refuses ${name}: %s`, (value) => {
+      expect(() => resolve({ [name]: value })).toThrow(RangeError);
+      expect(() => resolve({ [name]: value })).toThrow(`'batch.${name}'`);
+    });
+  }
+
+  it('refuses a time no timer can keep, and a batch larger than its queue', () => {
+    expect(() => resolve({ scheduledDelayMillis: 2_147_483_648 })).toThrow('2147483647');
+    expect(() => resolve({ exportTimeoutMillis: 2_147_483_648 })).toThrow('2147483647');
+    expect(() => resolve({ maxQueueSize: 10, maxExportBatchSize: 11 })).toThrow('maxQueueSize');
+  });
+
+  it('is refused where nothing would read it', () => {
+    const batch = { maxQueueSize: 100 };
+    expect(() => TelemetryPlugin({ batch })).toThrow("needs spanProcessor: 'batch'");
+    expect(() => TelemetryPlugin({ batch, spanProcessor: 'simple' })).toThrow(
+      "needs spanProcessor: 'batch'",
+    );
+    expect(() =>
+      TelemetryPlugin({
+        batch,
+        spanProcessor: 'batch',
+        tracerProviderFactory: () => Promise.reject(new Error('unused')),
+      }),
+    ).toThrow('tracerProviderFactory');
+    expect(() => TelemetryPlugin({ batch, spanProcessor: 'batch' })).not.toThrow();
   });
 });

@@ -48,6 +48,8 @@ import {
   realtimeObserverOf,
 } from '../diagnostics/realtime-observations.ts';
 import { acknowledgementErrorFor, routeEventFrame } from '../events/event-dispatch.ts';
+import { MAX_LOGGED_EVENT_LENGTH, logHandlerFailure } from '../events/handler-failure.ts';
+import type { HandlerFailure } from '../events/handler-failure.ts';
 import { MASKED_ACK_ERROR, sendAck, sendAckError } from '../events/reply-frames.ts';
 import { RoomRegistry } from '../rooms/room-registry.ts';
 import { RequestBoundRooms } from '../rooms/request-bound-rooms.ts';
@@ -105,12 +107,6 @@ const MAX_MESSAGE_BYTES_LIMIT = 2 ** 31 - 1;
  * signed 32-bit delay and fires almost at once.
  */
 const MAX_TIMER_MS = 2_147_483_647;
-
-/**
- * How much of an untrusted event name a dropped-frame log keeps: the name is
- * attacker-chosen, and the log must not grow with it.
- */
-const MAX_LOGGED_EVENT_LENGTH = 64;
 
 /**
  * Applies defaults and rejects a configuration that cannot work.
@@ -883,12 +879,18 @@ export class WebSocketService implements IWebSocketService {
     let conn: WebSocketConnection | null = null;
 
     /**
-     * Hands an error to the route's `onError`. A reporter that itself fails is
+     * Hands an error to the route's `onError`, or logs it when the route has
+     * none — a decorated gateway never does. A reporter that itself fails is
      * swallowed deliberately: there is nowhere left to report it, and letting
      * it escape would break the socket's event dispatch.
      */
-    const report = (target: WebSocketConnection, err: unknown): void => {
+    const report = (
+      target: WebSocketConnection,
+      err: unknown,
+      source: Pick<HandlerFailure, 'event' | 'fromSocket'> = {},
+    ): void => {
       if (handlers.onError === undefined) {
+        logHandlerFailure(this.#logger, { ...source, error: err, connection: target });
         return;
       }
       try {
@@ -901,6 +903,17 @@ export class WebSocketService implements IWebSocketService {
         }
       } catch {
         // Deliberately swallowed — the error reporter itself failed.
+      }
+    };
+
+    /**
+     * Reports that the error reply to a failure could not be sent either. The
+     * failure itself is reported by the caller, so with no `onError` this adds
+     * no second log line.
+     */
+    const reportUnsentReply = (target: WebSocketConnection, err: unknown): void => {
+      if (handlers.onError !== undefined) {
+        report(target, err);
       }
     };
 
@@ -967,7 +980,7 @@ export class WebSocketService implements IWebSocketService {
      * behaviour's return value from becoming the processor's result.
      *
      * A frame with no `id` is fire-and-forget: its value is discarded and its
-     * throw reaches `onError` through `report`, as a fallback handler's does.
+     * throw goes through `report`, as a fallback handler's does.
      * A frame with an `id` is answered either way — with the masked error
      * reply, never with the thrown value's own text.
      */
@@ -1013,12 +1026,12 @@ export class WebSocketService implements IWebSocketService {
             // deadline for a reply that can never come, so the id is answered
             // with the masked failure. A socket that refused the first write
             // has nothing left to write to, and the report is the whole answer.
-            report(target, error);
+            report(target, error, { event: request.event });
             if (target.isOpen) {
               try {
                 sendAckError(target, request.id, MASKED_ACK_ERROR.status, MASKED_ACK_ERROR.title);
               } catch (replyError: unknown) {
-                report(target, replyError);
+                reportUnsentReply(target, replyError);
               }
             }
           }
@@ -1031,10 +1044,10 @@ export class WebSocketService implements IWebSocketService {
             } catch (sendError: unknown) {
               // The handler's failure is reported below either way; a reply
               // the socket refused is a second, separate fault.
-              report(target, sendError);
+              reportUnsentReply(target, sendError);
             }
           }
-          report(target, error);
+          report(target, error, { event: request.event });
         },
       );
     };
@@ -1172,7 +1185,7 @@ export class WebSocketService implements IWebSocketService {
                     try {
                       sendAckError(target, replyId, 404, 'Not Found');
                     } catch (error: unknown) {
-                      report(target, error);
+                      report(target, error, { event: request.event });
                     }
                     this.#logger?.debug('websocket: no handler for an event request', {
                       path: route.path,
@@ -1188,9 +1201,9 @@ export class WebSocketService implements IWebSocketService {
                     try {
                       sendAckError(target, replyId, body.status, body.title);
                     } catch (sendError: unknown) {
-                      report(target, sendError);
+                      reportUnsentReply(target, sendError);
                     }
-                    report(target, error);
+                    report(target, error, { event: request.event });
                   },
                 );
               });
@@ -1290,7 +1303,7 @@ export class WebSocketService implements IWebSocketService {
           return;
         }
         errored = true;
-        report(conn, error);
+        report(conn, error, { fromSocket: true });
       },
     };
   }

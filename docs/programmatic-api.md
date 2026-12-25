@@ -366,6 +366,7 @@ interface IRequest {
   json<T = unknown>(): Promise<T>;
   text(): Promise<string>;
   bytes(): Promise<Uint8Array>;
+  bodyStream?(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array>; // optional (0.15.0): bounded stream; an unread body can be taken once
   formData?(): Promise<FormBody>; // optional (M94b): both form encodings, shared parseFormBody
 }
 ```
@@ -567,8 +568,9 @@ interface GuardedFetchOptions {
 `reportError` is the optional last-resort error sink: one JSON line to stderr, or the platform log
 channel on Workers. Serialization and write failures never escape. The kernel uses it for unhandled
 errors and `errorHandler` for handled 5xx, only when no logger is registered; handled 4xx stays
-silent without a logger. `AuditPlugin` with `storage: 'log'` also reports a lost sign-in record
-there.
+silent without a logger. Without a logger `RuntimePlugin`'s HTTP adapters report there too, for
+example a request refused before routing, and `GraphqlPlugin` its masked internal errors and failed
+subscriptions. `AuditPlugin` with `storage: 'log'` reports a lost sign-in record there.
 
 `onSignal` registers a graceful-shutdown handler, so application code never needs a runtime's own
 signal API. It is **optional in two directions**, and both matter: Cloudflare Workers omits it

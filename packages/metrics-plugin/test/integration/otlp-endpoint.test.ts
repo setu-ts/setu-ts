@@ -216,6 +216,7 @@ describe('OTLP endpoint export', () => {
       },
       Date.now() - 5000,
       () => Date.now(),
+      { runtime: { hrtime: () => 0 }, logger: () => undefined },
     );
     // The provider's shutdown runs the final collect + export, then stops the
     // interval — the reader's own bounds apply.

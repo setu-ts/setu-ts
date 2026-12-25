@@ -379,7 +379,6 @@ describe('Deno adapter: M143i', () => {
       },
     });
     await expect(throwing.listen(0)).resolves.toBeDefined();
-    expect('beginDrain' in throwing).toBe(false);
   });
 
   it('reports the ceiling at the first handshake that asks for more', async () => {

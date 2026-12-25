@@ -40,7 +40,15 @@ import {
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
 import type { PEER_ADDRESS } from './node-peer.ts';
 import { peerAddressOf } from './node-peer.ts';
-import { createRefusalHandler, createServeErrorHandler } from './refused-request.ts';
+import {
+  createRefusalHandler,
+  createServeErrorHandler,
+  refusal,
+  refuseRequest,
+} from '../shared/refused-request.ts';
+import { refuseNodeHost } from '../shared/host-header.ts';
+import { closesWithResponse, hasArrived } from '../shared/drain-connection.ts';
+import type { DrainedBody } from '../shared/drain-connection.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
@@ -87,6 +95,12 @@ export interface NodeOutgoing {
    */
   destroy?(): void;
   /**
+   * Whether the connection stays open after this response. The adapter clears
+   * it during the drain, and Node then writes `Connection: close`.
+   * @since 0.15.0
+   */
+  shouldKeepAlive?: boolean;
+  /**
    * The HTTP/2 stream behind an `Http2ServerResponse`. A failed body resets
    * it with an error code: `destroy()` sends `RST_STREAM(NO_ERROR)`, which an
    * HTTP/2 client reads as a clean end of a truncated response.
@@ -123,6 +137,14 @@ export interface NodeFetchEnv {
   readonly incoming?: {
     readonly socket?: { readonly remoteAddress?: string | undefined };
     readonly httpVersion?: string;
+    /** Every header as received, for the one `Host` rule. */
+    readonly rawHeaders?: readonly string[];
+    /** The request-target. */
+    readonly url?: string | undefined;
+    /** Lowercase-keyed headers, for the framing of a body during the drain. */
+    readonly headers?: Readonly<Record<string, string | string[] | undefined>>;
+    /** Whether the whole request, body included, has arrived. */
+    readonly complete?: boolean;
     /** Present on `node:http2`'s compatibility request only: its stream. */
     readonly stream?: unknown;
     readonly [PEER_ADDRESS]?: string | undefined;
@@ -144,6 +166,13 @@ export interface NodeFetchEnv {
 export function isHttp2Stream(incoming: NodeFetchEnv['incoming']): boolean {
   return typeof incoming?.stream === 'object' && incoming.stream !== null;
 }
+
+/** The body of a request Node received, for the drain's rule. */
+const drainedBody = (incoming: NonNullable<NodeFetchEnv['incoming']>): DrainedBody => ({
+  transferEncoding: incoming.headers?.['transfer-encoding'],
+  contentLength: incoming.headers?.['content-length'],
+  received: () => incoming.complete === true,
+});
 
 /**
  * The fetch callback handed to {@linkcode NodeServeHost.serve}.
@@ -620,6 +649,7 @@ export class NodeHttpServerHandle {
   readonly #upgrades = new UpgradeRouterStore();
   readonly #coordinator: NodeUpgradeCoordinator;
   readonly #maxBodyBytes: number | undefined;
+  #draining = false;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
   /**
    * The listener's scheme: `https` only when this adapter terminates TLS. A
@@ -718,6 +748,12 @@ export class NodeHttpServerHandle {
     socket: RawUpgradeSocket,
     head: unknown,
   ): Promise<void> {
+    const refused = refuseNodeHost(incoming);
+    if (refused !== undefined) {
+      const answer = refusal(this.#reportError, refused);
+      writeRawUpgradeResponse(socket, { streaming: false, ...answer });
+      return;
+    }
     let request: Request;
     try {
       request = createUpgradeRequest(incoming);
@@ -815,6 +851,11 @@ export class NodeHttpServerHandle {
     }
   }
 
+  /** Makes every later HTTP/1.1 response close its connection. */
+  beginDrain(): void {
+    this.#draining = true;
+  }
+
   /** Shuts down the `ws` server, when one was ever created. */
   closeWebSocketServer(): void {
     this.#coordinator.close();
@@ -873,6 +914,14 @@ export class NodeHttpServerHandle {
     return (request: Request, env?: NodeFetchEnv): Response | Promise<Response> => {
       // Served requests only: an in-process `fetch` (no `env`) owns its URL
       // and has no connection to carry trailers.
+      const incoming = env?.incoming;
+      const refused = incoming === undefined ? undefined : refuseNodeHost(incoming);
+      if (incoming !== undefined && refused !== undefined) {
+        const closes =
+          this.#draining && !isHttp2Stream(incoming) && hasArrived(drainedBody(incoming));
+        if (closes && env?.outgoing !== undefined) env.outgoing.shouldKeepAlive = false;
+        return refuseRequest(this.#reportError, refused);
+      }
       const frameworkRequest =
         env === undefined
           ? mapWebRequestToFrameworkRequest(request, this.#maxBodyBytes)
@@ -934,6 +983,37 @@ export class NodeHttpServerHandle {
 
     const snapshot = frameworkResponse.snapshot();
     const outgoing = env?.outgoing;
+    // HTTP/2 clients were told by GOAWAY; an HTTP/1.1 connection must close.
+    const incoming = env?.incoming;
+    if (this.#draining && outgoing !== undefined && incoming !== undefined) {
+      const closes = isHttp2Stream(incoming)
+        ? false
+        : closesWithResponse(drainedBody(incoming), frameworkRequest, snapshot);
+      if (typeof closes !== 'boolean') {
+        return closes.then((close) => {
+          if (close) outgoing.shouldKeepAlive = false;
+          return this.#writeResponse(frameworkRequest, snapshot, outgoing);
+        });
+      }
+      if (closes) outgoing.shouldKeepAlive = false;
+    }
+    return this.#writeResponse(frameworkRequest, snapshot, outgoing);
+  }
+
+  /**
+   * Builds the web response for a snapshot, with its trailers and the
+   * connection cut where a streamed body fails.
+   *
+   * @param frameworkRequest - The normalized request
+   * @param snapshot - The framework response
+   * @param outgoing - The Node response, when served
+   * @returns The web response
+   */
+  #writeResponse(
+    frameworkRequest: IRequest,
+    snapshot: ResponseSnapshot,
+    outgoing: NodeOutgoing | undefined,
+  ): Response {
     if (outgoing !== undefined && lacksNativeContentType(snapshot)) {
       suppressDefaultContentType(outgoing);
     }
@@ -950,12 +1030,15 @@ export class NodeHttpServerHandle {
         body,
         snapshot.trailers,
         outgoing.addTrailers.bind(outgoing),
-        (error) =>
+        (error) => {
+          // A request that was aborted has nobody left to read the trailers.
+          if (frameworkRequest.signal?.aborted === true) return;
           this.#reportError?.({
             level: 'error',
             msg: 'Response trailers failed',
             ...serializeError(error),
-          }),
+          });
+        },
       );
     }
     const end = failedBodyEnd(outgoing);
@@ -1056,7 +1139,8 @@ export class NodeHttpAdapter implements IHttpAdapter {
 
   /**
    * Starts the drain (see `IHttpAdapter.beginDrain`): GOAWAY to every HTTP/2
-   * session, idle HTTP/1.1 keep-alive connections closed.
+   * session, idle HTTP/1.1 keep-alive connections closed, and every HTTP/1.1
+   * response from then on closes its connection.
    *
    * @param handle - The handle `listen` returned
    */
@@ -1066,6 +1150,7 @@ export class NodeHttpAdapter implements IHttpAdapter {
     }
     const server = handle.server;
     if (server === null) return;
+    handle.beginDrain();
     if (server.drain !== undefined) server.drain();
     else server.closeIdleConnections?.();
   }

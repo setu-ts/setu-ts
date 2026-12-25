@@ -708,7 +708,8 @@ export interface IRuntimeServices {
    * kernel hands it the `ctx.defer` cleanups that run after a response was
    * handed back (a client that left mid-stream, a late `defer`, a handler still
    * running after an early response); `@setu-ts/cloudflare-plugin` uses it when
-   * its own `waitUntil` option is omitted.
+   * its own `waitUntil` option is omitted, and plugins hand it work such as
+   * trace exports, mail events and stale cache refreshes.
    *
    * On Workers it is set only when the Worker entry passes `waitUntil` to
    * `RuntimePlugin`; pass the module import (`import { waitUntil } from
@@ -792,12 +793,16 @@ export interface IHttpAdapter {
    * The kernel calls it once, as `stop()` begins draining, before
    * {@linkcode IHttpAdapter.close}.
    *
-   * The Node adapter sends HTTP/2 `GOAWAY` on every open session (a client
-   * then opens new streams elsewhere; a stream it opened after the `GOAWAY`
-   * is refused without being processed) and closes idle HTTP/1.1
-   * keep-alive connections. Bun serving HTTP/2 runs on the Node adapter.
-   * Absent on Deno, whose `Deno.serve` gives no session control, and on
-   * Workers, which has no server to drain.
+   * From then on an HTTP/1.1 response closes its connection, so a client that
+   * keeps connections open moves on instead of collecting `503`s. On Node and
+   * Bun the server closes it, except where a request body may still be
+   * arriving or, on Node, `@hono/node-server` refused the request itself; on
+   * Deno the response carries `Connection: close` and the client closes. The Node adapter also sends HTTP/2
+   * `GOAWAY` on every open session (a client then opens new streams elsewhere;
+   * a stream it opened after the `GOAWAY` is refused without being processed)
+   * and closes idle HTTP/1.1 keep-alive connections. Bun serving HTTP/2 runs
+   * on the Node adapter. Deno gives no session control, so it sends no
+   * `GOAWAY`. Absent on Workers, which has no server to drain.
    *
    * @param handle - The server handle returned by `listen`
    * @since 0.14.0
@@ -824,9 +829,16 @@ export interface IHttpAdapter {
    * non-WebSocket traffic.
    *
    * @param router - Decides accept, reject, or fall-through per upgrade request
+   * @param options - `maxMessageBytes` (0.15.0) is the largest inbound message,
+   *   `0` for unlimited. Only an adapter whose server takes one limit at
+   *   `listen` reads it: Bun, where an absent value leaves 16 MiB. The others
+   *   read {@linkcode WebSocketEventSink.maxMessageBytes} per connection.
    * @since 0.2.0
    */
-  setUpgradeRouter?(router: WebSocketUpgradeRouter): void;
+  setUpgradeRouter?(
+    router: WebSocketUpgradeRouter,
+    options?: { readonly maxMessageBytes?: number },
+  ): void;
   /**
    * Installs a gRPC/Connect fetch handler.
    *

@@ -146,6 +146,10 @@ still checked). Raise it for uploads:
 createRestApp({ runtime: { maxBodyBytes: 10 * 1024 * 1024 } });
 ```
 
+One route can take more by streaming: `ctx.request.bodyStream({ maxBytes })` replaces the bound for
+that read. A larger **declared** body is still refused by `httpSecurity.requestSize`, so raise that
+too.
+
 The microservice and full-stack starters inherit this arm and default.
 
 The remaining seven are **gated arms** — supplying one registers a plugin that is otherwise absent,

@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { IApplication, RouteInfo } from '@setu-ts/common';
+import { z } from 'zod-v4';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
@@ -414,5 +415,164 @@ describe('a neutral route beside a versioned one', () => {
     expect(message).toContain('narrow its prefixes');
     expect(message).not.toContain('specEndpoint');
     expect(message).not.toContain('exclude');
+  });
+});
+
+describe('how a document says which version a call selects', () => {
+  const HEADER = { in: 'header', name: 'X-API-Version' } as const;
+  const MEDIA = { in: 'media-type', parameter: 'v' } as const;
+  const handler = (): never => {
+    throw new Error('not used');
+  };
+
+  /** The one operation of the document for version `1`, and the warnings of its build. */
+  function operationOf(
+    versionSelector: RouteInfo['versionSelector'],
+    definition: Partial<RouteInfo['definition']> = {},
+  ) {
+    const warnings: string[] = [];
+    const service = new OpenApiService({
+      app: appWith([
+        {
+          method: 'POST',
+          path: '/items',
+          definition: { handler, version: '1', ...definition },
+          ...(versionSelector === undefined ? {} : { versionSelector }),
+        },
+      ]),
+      documents: { v1: { prefixes: [/.*/], apiVersion: '1' } },
+      onWarning: (message) => warnings.push(message),
+    });
+    const document = service.getDocument('v1') as unknown as OpenApiDocument;
+    return { operation: document.paths['/items']!.post!, warnings, service };
+  }
+
+  it('leaves an operation alone when the path names the version', () => {
+    const { operation } = operationOf(undefined);
+    expect(operation.parameters).toBeUndefined();
+    expect(operation).not.toHaveProperty('x-setu-accept');
+    expect(operation.responses['200']).toEqual({ description: 'Successful response' });
+  });
+
+  it('documents the version header, in the whole document too', () => {
+    const parameter = {
+      name: 'X-API-Version',
+      in: 'header',
+      required: true,
+      description: 'Selects the API version of this operation.',
+      schema: { type: 'string', enum: ['1'] },
+      'x-setu-api-version': true,
+    };
+    const { operation, service, warnings } = operationOf(HEADER);
+    expect(operation.parameters).toEqual([parameter]);
+    expect(operation).not.toHaveProperty('x-setu-accept');
+    expect(warnings).toEqual([]);
+    const whole = service.getSpec() as unknown as OpenApiDocument;
+    expect(whole.paths['/items']!.post!.parameters).toEqual([parameter]);
+  });
+
+  it('gives a neutral route the document’s version, and none in the whole document', () => {
+    const neutral = operationOf(HEADER, { version: undefined } as never);
+    expect(neutral.operation.parameters).toMatchObject([{ schema: { enum: ['1'] } }]);
+    const whole = neutral.service.getSpec() as unknown as OpenApiDocument;
+    expect(whole.paths['/items']!.post!.parameters).toBeUndefined();
+  });
+
+  it('leaves the header to a route that declares it, whatever its case', () => {
+    const { operation } = operationOf(HEADER, {
+      schema: { headers: z.object({ 'x-api-version': z.string() }) },
+    });
+    expect(operation.parameters).toEqual([
+      { name: 'x-api-version', in: 'header', required: true, schema: { type: 'string' } },
+    ]);
+  });
+
+  it.each(['application/json;v=1', 'application/json; v=1', 'Application/JSON;V="1"'])(
+    'keeps %s, which names the version by hand, over its plain twin, and says so',
+    (type) => {
+      const byHand = z.object({ mine: z.string() });
+      const content = { 'application/json': { schema: z.object({}) }, [type]: { schema: byHand } };
+      const { operation, warnings } = operationOf(MEDIA, {
+        schema: { response: { 200: { content } } } as never,
+      });
+      const documented = operation.responses['200']!.content!;
+      expect(Object.keys(documented)).toEqual([type]);
+      expect(operation['x-setu-accept']).toBe(type);
+      expect(documented[type]!.schema!.properties).toHaveProperty('mine');
+      expect(warnings).toEqual([
+        `POST /items: response 200 declares both 'application/json' and '${type}', ` +
+          `which are the same media type for this version; the document keeps '${type}'.`,
+      ]);
+    },
+  );
+
+  it('knows the same media type whatever the order of its parameters', () => {
+    const content = { 'text/x;b=2;a=1': {}, 'text/x;v=1;a=1;b=2': {} };
+    const { operation, warnings } = operationOf(MEDIA, {
+      schema: { response: { 200: { content } } },
+    });
+    expect(Object.keys(operation.responses['200']!.content!)).toEqual(['text/x;v=1;a=1;b=2']);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('adds the version to a media type it cannot read', () => {
+    const { operation, warnings } = operationOf(MEDIA, {
+      schema: { response: { 200: { content: { json: {} } } } },
+    });
+    expect(Object.keys(operation.responses['200']!.content!)).toEqual(['json;v=1']);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each(['Accept', 'content-type', 'Authorization'])(
+    'warns once when the version header is %s, which OpenAPI ignores',
+    (name) => {
+      const { operation, warnings } = operationOf({ in: 'header', name });
+      expect(operation.parameters).toBeUndefined();
+      expect(warnings).toEqual([expect.stringContaining(`The API version header '${name}'`)]);
+    },
+  );
+
+  it.each<[string, Record<number, unknown> | undefined, Record<string, string[]>, string]>([
+    ['nothing declared', undefined, { 200: ['application/json;v=1'] }, '*/*;v=1'],
+    ['a 204', { 204: { description: 'Gone' } }, { 204: [] }, '*/*;v=1'],
+    ['a redirect', { 302: { description: 'Found' } }, { 302: [] }, '*/*;v=1'],
+    [
+      'a 201 without a schema beside a 409',
+      { 201: { description: 'Made' }, 409: z.object({ why: z.string() }) },
+      { 201: ['application/json;v=1'], 409: ['application/json'] },
+      '*/*;v=1',
+    ],
+    [
+      'two media types, and a second 2xx that repeats one',
+      {
+        200: { content: { 'application/pdf': {}, 'text/csv; charset=utf-8': {} } },
+        206: { content: { 'application/pdf': {} } },
+      },
+      {
+        200: ['application/pdf;v=1', 'text/csv; charset=utf-8;v=1'],
+        206: ['application/pdf;v=1'],
+      },
+      'application/pdf;v=1, text/csv; charset=utf-8;v=1',
+    ],
+    [
+      'a media type that names its version already',
+      { 200: { content: { 'application/json; V=9': {} } } },
+      { 200: ['application/json; V=9'] },
+      'application/json; V=9',
+    ],
+  ])('versions the media types of %s', (_name, response, content, accept) => {
+    const { operation } = operationOf(MEDIA, {
+      ...(response === undefined ? {} : { schema: { response } }),
+    });
+    expect(operation.parameters).toBeUndefined();
+    expect(operation['x-setu-accept']).toBe(accept);
+    expect(
+      Object.fromEntries(
+        Object.entries(operation.responses).map(([status, value]) => [
+          status,
+          Object.keys(value.content ?? {}),
+        ]),
+      ),
+    ).toEqual(content);
   });
 });

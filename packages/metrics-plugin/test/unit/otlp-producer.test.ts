@@ -14,6 +14,7 @@ import type { MetricSnapshot } from '../../src/interfaces/index.ts';
 import {
   buildOtlpMetricsExport,
   createRegistryMetricProducer,
+  resolveServiceName,
   translateSnapshots,
   type OtelEnums,
   type OtlpMetricsExporterModule,
@@ -250,10 +251,26 @@ describe('createRegistryMetricProducer', () => {
   });
 });
 
+describe('resolveServiceName', () => {
+  const env = { OTEL_SERVICE_NAME: 'env' };
+  it.each([
+    ['option', { serviceName: 'telemetry' }, env, 'option'],
+    [undefined, { serviceName: 'telemetry' }, env, 'telemetry'],
+    ['', { serviceName: 'telemetry' }, env, 'telemetry'],
+    [undefined, {}, env, 'env'],
+    [undefined, undefined, env, 'env'],
+    [undefined, undefined, { OTEL_SERVICE_NAME: '' }, 'unknown_service'],
+    [undefined, undefined, {}, 'unknown_service'],
+  ])('%s, %j, %j is %s', (option, telemetry, environment, expected) => {
+    expect(resolveServiceName(option, telemetry, environment)).toBe(expected);
+  });
+});
+
 describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
   const enums = {
     DataPointType: { HISTOGRAM: 0, EXPONENTIAL_HISTOGRAM: 1, GAUGE: 2, SUM: 3 } as const,
     AggregationTemporality: { DELTA: 0, CUMULATIVE: 1 } as const,
+    AggregationType: { DEFAULT: 0 },
   };
   const fakeSdk = (captured: { reader?: unknown; provider?: unknown }): SdkMetricsModule => ({
     ...enums,
@@ -274,40 +291,35 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       constructor(options: unknown) {
         captured.exporter = options;
       }
+      export(): void {}
     } as unknown as OtlpMetricsExporterModule['OTLPMetricExporter'],
   });
   const fakeResources: OtlpResourcesModule = {
     resourceFromAttributes: (attrs) => attrs,
   };
-  it('defaults serviceName to the telemetry plugin default, and the option wins', () => {
-    // No option: the telemetry plugin's own default, so one application's
-    // traces and metrics carry the same service.name.
-    const fallback: { provider?: unknown; reader?: unknown; exporter?: unknown } = {};
-    buildOtlpMetricsExport(
-      { snapshot: () => [] },
-      { endpoint: 'http://collector:4318/v1/metrics' },
-      { startMs: 0, readNowMs: () => 0 },
-      fakeSdk(fallback),
-      fakeExporter(fallback),
-      fakeResources,
+  it('refuses a 1.x SDK by package name, with the version to install', () => {
+    const build = (sdk: SdkMetricsModule, resources: OtlpResourcesModule) => () =>
+      buildOtlpMetricsExport(
+        { snapshot: () => [] },
+        { endpoint: 'http://collector:4318/v1/metrics', serviceName: 'orders' },
+        { startMs: 0, readNowMs: () => 0 },
+        sdk,
+        fakeExporter({}),
+        resources,
+        quiet,
+      );
+    // 1.x of `resources` has no `resourceFromAttributes`, 1.x of `sdk-metrics` no `AggregationType`.
+    const oneDotX: Partial<SdkMetricsModule> = fakeSdk({});
+    delete oneDotX.AggregationType;
+    expect(build(oneDotX as SdkMetricsModule, fakeResources)).toThrow(
+      /'@opentelemetry\/sdk-metrics'.*1\.x.*\^3\.1\.2/,
     );
-    expect(
-      (fallback.provider as { resource: Record<string, string> }).resource['service.name'],
-    ).toBe('hono-app');
-    // The option wins over the default.
-    const named: { provider?: unknown; reader?: unknown; exporter?: unknown } = {};
-    buildOtlpMetricsExport(
-      { snapshot: () => [] },
-      { endpoint: 'http://collector:4318/v1/metrics', serviceName: 'orders' },
-      { startMs: 0, readNowMs: () => 0 },
-      fakeSdk(named),
-      fakeExporter(named),
-      fakeResources,
-    );
-    expect((named.provider as { resource: Record<string, string> }).resource['service.name']).toBe(
-      'orders',
+    expect(build(fakeSdk({}), { Resource: class {} } as unknown as OtlpResourcesModule)).toThrow(
+      /'@opentelemetry\/resources'.*1\.x.*\^3\.1\.2/,
     );
   });
+
+  const quiet = { runtime: { hrtime: () => 0 }, logger: () => undefined };
 
   it('hands the producer to the reader under metricProducers, and the resource carries service.name', () => {
     const captured: { reader?: unknown; provider?: unknown; exporter?: unknown } = {};
@@ -318,6 +330,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       fakeSdk(captured),
       fakeExporter(captured),
       fakeResources,
+      quiet,
     );
     expect(
       (captured.provider as { resource: Record<string, string> }).resource['service.name'],
@@ -355,6 +368,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       fakeSdk(captured),
       fakeExporter(captured),
       fakeResources,
+      quiet,
     );
     expect(captured.exporter).toEqual({
       url: 'http://collector:4318/v1/metrics',
@@ -368,7 +382,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       const { vi } = await import('vitest');
       const { createOtlpMetricsExport } = await import('../../src/export/otlp-producer.ts');
       const source = { snapshot: () => [] };
-      const options = { endpoint: 'http://collector:4318/v1/metrics' };
+      const options = { endpoint: 'http://collector:4318/v1/metrics', serviceName: 'orders' };
 
       for (const specifier of [
         '@opentelemetry/sdk-metrics',
@@ -381,7 +395,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
         try {
           let caught: unknown;
           try {
-            await createOtlpMetricsExport(source, options, 0, () => 0);
+            await createOtlpMetricsExport(source, options, 0, () => 0, quiet);
           } catch (error) {
             caught = error;
           }

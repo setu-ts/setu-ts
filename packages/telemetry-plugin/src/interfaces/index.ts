@@ -12,15 +12,7 @@ import type {
   TelemetryContext,
 } from '@setu-ts/common';
 
-/**
- * The key used to store the active span on `ctx.state`.
- *
- * Downstream handlers and middleware can read the active span via
- * `ctx.state.get(TELEMETRY_SPAN_KEY)` and cast to {@linkcode ISpan}.
- *
- * @since 0.2.0
- */
-export const TELEMETRY_SPAN_KEY = 'telemetry-plugin:span';
+export { TELEMETRY_SPAN_KEY } from '@setu-ts/common';
 
 /**
  * The key used to store the request's allowlisted W3C baggage entries on
@@ -30,6 +22,14 @@ export const TELEMETRY_SPAN_KEY = 'telemetry-plugin:span';
  * @since 0.14.1
  */
 export const TELEMETRY_BAGGAGE_STATE_KEY = 'telemetry-plugin:baggage';
+
+/**
+ * The `service.name` of an application that names itself nowhere: the
+ * OpenTelemetry fallback.
+ *
+ * @internal
+ */
+export const UNKNOWN_SERVICE_NAME = 'unknown_service';
 
 /**
  * Which span exporter to use.
@@ -44,6 +44,27 @@ export type SpanExporterKind = 'otlp' | 'console';
  * @since 0.2.0
  */
 export type SpanProcessorKind = 'simple' | 'batch';
+
+/**
+ * Limits of the `'batch'` span processor. Each is a positive integer.
+ *
+ * @since 0.15.0
+ */
+export interface BatchSpanProcessorConfig {
+  /** Spans held at most; a span that ends while it is full is dropped (default 2048). */
+  readonly maxQueueSize?: number;
+  /**
+   * Spans in one export, at most `maxQueueSize` (default: the smaller of 512
+   * and `maxQueueSize`). `maxQueueSize` may hold at most 29 batches of this
+   * size: a flush sends them all at once, and the OTLP exporter drops what is
+   * past 30.
+   */
+  readonly maxExportBatchSize?: number;
+  /** How long a span waits for its batch to fill, in ms (default 5000). */
+  readonly scheduledDelayMillis?: number;
+  /** How long one export may take, in ms (default 30000). */
+  readonly exportTimeoutMillis?: number;
+}
 
 /**
  * The kind of instrumentation to enable.
@@ -194,7 +215,11 @@ export interface BaggageConfig {
  * @since 0.2.0
  */
 export interface TelemetryPluginOptions {
-  /** Service name reported to the exporter (required when exporter is configured). */
+  /**
+   * The `service.name` of the exported spans, which the metrics plugin's OTLP
+   * export uses too. Defaults to `OTEL_SERVICE_NAME` when that is set, else
+   * `unknown_service`.
+   */
   serviceName?: string;
   /** Service version (default: `'1.0.0'`). */
   serviceVersion?: string;
@@ -227,6 +252,13 @@ export interface TelemetryPluginOptions {
    * @since 0.2.0
    */
   spanProcessor?: SpanProcessorKind;
+  /**
+   * Limits of the batch processor. Refused without `spanProcessor: 'batch'`,
+   * and with `tracerProviderFactory`, whose host brings its own processors.
+   *
+   * @since 0.15.0
+   */
+  batch?: BatchSpanProcessorConfig;
   /**
    * Auto-instrumentation configuration.
    *

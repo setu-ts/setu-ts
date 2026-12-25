@@ -249,6 +249,31 @@ describe('Node adapter http2 seams', () => {
     expect(reports[0]).toMatchObject({ level: 'error', msg: 'Response trailers failed' });
   });
 
+  it('reports no failed trailers for a request that was aborted', async () => {
+    const reports: unknown[] = [];
+    const handle = new NodeHttpServerHandle(undefined, {
+      http2: { key: 'k', cert: 'c' },
+      reportError: (record) => void reports.push(record),
+    });
+    const client = new AbortController();
+    handle.setHandler(() => {
+      const { response } = createTestContext();
+      client.abort();
+      response.stream(new Response('body').body!, {
+        trailers: Promise.reject(new Error('call failed')),
+      });
+      return response;
+    });
+    const env = {
+      incoming: { httpVersion: '2.0', stream: {}, socket: { remoteAddress: '10.0.0.9' } },
+      outgoing: { writeHead: () => undefined, addTrailers: () => undefined },
+    };
+    const request = new Request('http://h/a', { signal: client.signal });
+    const response = await handle.createFetchHandler()(request, env);
+    await expect(response.text()).rejects.toThrow('call failed');
+    expect(reports).toEqual([]);
+  });
+
   it('an HTTP/1.1 request writes no trailers, even where the response could', async () => {
     const queued: unknown[] = [];
     const env = {

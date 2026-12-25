@@ -624,6 +624,23 @@ describe('OpenApiGenerator', () => {
   });
 
   describe('path parameter schemas', () => {
+    it('should type a path parameter its schema says nothing about as a string', () => {
+      const document = new OpenApiGenerator({ title: 'Test', version: '1.0.0' }).generate([
+        {
+          method: 'GET',
+          path: '/items/:id/:note',
+          definition: {
+            handler: (ctx) => ctx.response.json({}),
+            schema: { params: z.object({ id: z.any(), note: z.any().describe('A note') }) },
+          },
+        },
+      ]);
+      expect(document.paths['/items/{id}/{note}']!.get!.parameters!.map((p) => p.schema)).toEqual([
+        { type: 'string' },
+        { type: 'string', description: 'A note' },
+      ]);
+    });
+
     it('should type an undeclared path parameter as a string, not as any', () => {
       const generator = new OpenApiGenerator({ title: 'Test API', version: '1.0.0' });
 

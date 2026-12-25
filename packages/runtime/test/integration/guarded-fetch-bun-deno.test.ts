@@ -7,65 +7,23 @@
  *
  * @module
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import { describe, expect, it } from 'vitest';
+
+import { bundleWithSources, installed } from '../fixtures/bundle-sources.ts';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const source = fileURLToPath(new URL('../fixtures/guarded-fetch-probe.ts', import.meta.url));
 const fixture = resolve(root, '.tmp/runtime-edge-server/guarded-fetch-probe.mjs');
 
-/**
- * Bundles the fixture once: `@setu-ts/*` from each package's `src` (CI builds
- * no `dist`), other packages external at their resolved paths, so Bun and
- * Deno run one plain module.
- */
+/** Bundles the fixture once, so Bun and Deno run one plain module. */
 let bundled: Promise<unknown> | undefined;
 function bundleFixture(): Promise<unknown> {
-  bundled ??= mkdir(resolve(root, '.tmp/runtime-edge-server'), { recursive: true }).then(() =>
-    build({
-      entryPoints: [source],
-      outfile: fixture,
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      logLevel: 'silent',
-      tsconfig: resolve(root, 'tsconfig.check.json'),
-      plugins: [
-        {
-          name: 'source-workspace',
-          setup(builder) {
-            builder.onResolve({ filter: /^@setu-ts\// }, (args) => ({
-              path: resolve(root, 'packages', args.path.slice('@setu-ts/'.length), 'src/index.ts'),
-            }));
-            builder.onResolve({ filter: /^[^./]/ }, async (args) => {
-              if (args.pluginData === 'resolve-external') return undefined;
-              if (args.path.startsWith('node:')) return { path: args.path, external: true };
-              const dependency = await builder.resolve(args.path, {
-                resolveDir: args.resolveDir,
-                kind: args.kind,
-                pluginData: 'resolve-external',
-              });
-              // An optional peer that is not installed stays a bare import; the
-              // runtime's guarded loader reports it if it is ever reached.
-              if (dependency.errors.length > 0) return { path: args.path, external: true };
-              return { path: dependency.path, external: true };
-            });
-          },
-        },
-      ],
-    }),
-  );
+  bundled ??= bundleWithSources(source, fixture);
   return bundled;
-}
-
-/** Whether a binary runs here. */
-function installed(binary: string): boolean {
-  return spawnSync(binary, ['--version'], { encoding: 'utf8' }).status === 0;
 }
 
 // Set to run the public HTTPS control on each runtime too (see

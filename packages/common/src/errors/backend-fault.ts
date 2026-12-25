@@ -114,8 +114,8 @@ export class BackendUnavailableError extends Error {
 }
 
 /**
- * Thrown when a backend call was dispatched but its answer never came back
- * within the bound: the command may have reached the backend and been applied.
+ * Thrown when a backend call was dispatched but its answer never came back, or
+ * does not say whether the command was applied: it may have been.
  * Repeating it unchanged risks a duplicate, so the caller must use an
  * idempotency key.
  *

@@ -14,10 +14,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import {
-  mapWebRequestToFrameworkRequest,
-  RequestBodyTooLargeError,
-} from '../../src/adapters/shared/fetch-mapping.ts';
+import { RequestBodyTooLargeError } from '../../src/index.ts';
+import { mapWebRequestToFrameworkRequest } from '../../src/adapters/shared/fetch-mapping.ts';
 import { httpStatusHintOf } from '@setu-ts/common';
 
 /** A chunked-style request whose body arrives in `chunks`, with no length. */

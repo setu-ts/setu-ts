@@ -1431,12 +1431,12 @@ fans out into a batch consumer, a delayed reminder and the owner's notification 
 
 Everything runs in memory: `StoragePlugin` for the upload, `QueuePlugin({ adapter: 'memory' })` for
 the job, `MessagingPlugin` for the events and `NotificationPlugin` over a `store` channel for the
-inbox. `POST /imports` hands the undisturbed request stream to `putStream` under a counting
-transform bounded at 1 MiB — an upload past it answers 413 Problem Details with nothing stored —
-validates its query controls (`workMs`, `priority`, `timeoutMs`) before the body is touched, and
-enqueues the `import` job. `GET /jobs/:id` reads `getJob`, so the job is observable as `waiting`,
-`active` with progress, then `completed` with its result — or `failed` with `JobTimeoutError` past
-its `timeoutMs`. It answers only the owner who enqueued the job, through a marker the upload stores
+inbox. `POST /imports` hands `ctx.request.bodyStream({ maxBytes })`, bounded at 1 MiB, to
+`putStream` — an upload past it answers 413 Problem Details with nothing stored — validates its
+query controls (`workMs`, `priority`, `timeoutMs`) before the body is touched, and enqueues the
+`import` job. `GET /jobs/:id` reads `getJob`, so the job is observable as `waiting`, `active` with
+progress, then `completed` with its result — or `failed` with `JobTimeoutError` past its
+`timeoutMs`. It answers only the owner who enqueued the job, through a marker the upload stores
 beside it; any other caller with a valid `x-user` gets the same 404 as an unknown id.
 
 A finished import publishes `imports.completed` and a reminder held back with `delayMs`. The digest
@@ -1460,7 +1460,7 @@ pnpm --dir apps/background-jobs run smoke
 - [`src/modules/imports/imports.owners.ts`](../apps/background-jobs/src/modules/imports/imports.owners.ts)
   — the owner marker recorded at enqueue time and checked before a job record is served.
 - [`src/modules/imports/imports.upload.ts`](../apps/background-jobs/src/modules/imports/imports.upload.ts)
-  — the counting transform that bounds the request stream and the `x-import-key` naming rule.
+  — opens the bounded body stream, refuses an empty body, and holds the `x-import-key` naming rule.
 - [`src/modules/imports/imports.job.ts`](../apps/background-jobs/src/modules/imports/imports.job.ts)
   — the processor: progress on the runtime clock, `job.signal`, the timeout and limiter, and the
   completions it publishes.

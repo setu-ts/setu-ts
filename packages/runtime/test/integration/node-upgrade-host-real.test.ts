@@ -197,6 +197,11 @@ describe('the plain HTTP path and the upgrade path agree on Host', () => {
     { host: 'a b', accepted: false },
     { host: 'h:99999', accepted: false },
     { host: 'user@h', accepted: false },
+    // What the one rule adds: Node itself served these.
+    { host: 'a.test,b.test', accepted: false },
+    { host: 'web.1', accepted: false },
+    { host: 'a"b', accepted: false },
+    { host: '', accepted: false },
   ];
 
   for (const { host, accepted } of hosts) {
@@ -223,13 +228,26 @@ describe('the plain HTTP path and the upgrade path agree on Host', () => {
     expect(crashes).toEqual([]);
   });
 
-  it('refuses an upgrade with an empty Host, as the upgrade handler of @hono/node-server does', async () => {
-    // The plain path reads an empty Host as the listen hostname (here
-    // 127.0.0.1), and refuses it when the server listens on no hostname.
-    const viaUpgrade = await raw(port, upgrade(''));
-    expect(statusOf(viaUpgrade)).toBe(400);
+  it('refuses two Host lines on both, and answers the same document', async () => {
+    const two = (request: string): string => request.replace('\r\n', '\r\nHost: other\r\n');
+    const replies = [
+      await raw(port, two(plain('localhost'))),
+      await raw(port, two(upgrade('localhost'))),
+    ];
+    for (const reply of replies) {
+      expect(statusOf(reply)).toBe(400);
+      expect(reply.toLowerCase()).toContain('content-type: application/problem+json');
+      expect(reply).toContain('"title":"Bad Request"');
+    }
     expect(seen).toEqual([]);
     expect(crashes).toEqual([]);
+  });
+
+  it('refuses a bad Host beside a good absolute target on both', async () => {
+    const target = 'http://localhost/public';
+    expect(statusOf(await raw(port, plain('x/y', target)))).toBe(400);
+    expect(statusOf(await raw(port, upgrade('x/y', target)))).toBe(400);
+    expect(seen).toEqual([]);
   });
 });
 
@@ -268,7 +286,7 @@ describe('the URL the pipeline sees for an upgrade', () => {
     expect(crashes).toEqual([]);
   });
 
-  it('takes an absolute-form target as the URL and ignores Host (RFC 9112 §3.2.2)', async () => {
+  it('takes an absolute-form target as the URL instead of a valid Host (RFC 9112 §3.2.2)', async () => {
     await raw(port, withOrigin('http://other/x'));
     expect(urls).toEqual(['http://other/x']);
     expect(crashes).toEqual([]);

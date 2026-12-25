@@ -72,7 +72,7 @@ describe('createStaticHandler', () => {
       services: { get: () => {} },
       params: {},
       query: new URLSearchParams(),
-      state: {},
+      state: new Map<string, unknown>(),
       startTime: [0, 0] as [number, number],
       signal: new AbortController().signal,
       request: {
@@ -103,6 +103,11 @@ describe('createStaticHandler', () => {
         },
         send(body?: Uint8Array | ReadableStream<Uint8Array>) {
           this._body = body ?? new Uint8Array();
+          return this;
+        },
+        json(body: unknown) {
+          this._headers.set('Content-Type', 'application/json');
+          this._body = new TextEncoder().encode(JSON.stringify(body));
           return this;
         },
         stream(body: ReadableStream<Uint8Array>) {
@@ -156,10 +161,12 @@ describe('createStaticHandler', () => {
     }) as RouteHandler;
 
     ctx.request.path = '/missing.txt';
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Not Found',
+    });
   });
 
   it('should return 404 for path traversal', async () => {
@@ -173,10 +180,12 @@ describe('createStaticHandler', () => {
     }) as RouteHandler;
 
     ctx.request.path = '/../etc/passwd';
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Not Found',
+    });
   });
 
   it('should return 416 for an unsatisfiable range', async () => {
@@ -363,10 +372,12 @@ describe('createStaticHandler', () => {
 
     // Invalid UTF-8 sequence that decodeURIComponent will reject
     ctx.request.path = '/%FF';
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(400);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Bad Request',
+    });
   });
 
   it('should serve fallback when file is missing and Accept includes text/html', async () => {
@@ -404,10 +415,12 @@ describe('createStaticHandler', () => {
     ctx.response._headers.set('Vary', 'Origin');
     ctx.request.path = '/missing.html';
     ctx.request.headers.set('Accept', 'application/json');
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Not Found',
+    });
     expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept');
   });
 
@@ -427,10 +440,12 @@ describe('createStaticHandler', () => {
 
     ctx.request.path = '/missing.html';
     ctx.request.headers.set('Accept', accept);
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Not Found',
+    });
   });
 
   it('should serve fallback for HEAD request with text/html Accept', async () => {
@@ -467,10 +482,12 @@ describe('createStaticHandler', () => {
     }) as RouteHandler;
 
     ctx.request.path = '/test.txt';
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Not Found',
+    });
   });
 
   it('should return 200 with ETag and Last-Modified when mtime is present', async () => {
@@ -813,10 +830,12 @@ describe('createStaticHandler', () => {
 
     // /assetstest.txt should NOT match /assets prefix
     ctx.request.path = '/assetstest.txt';
-    const result = await handler(ctx as never);
+    await handler(ctx as never);
 
-    expect(result).toBeDefined();
     expect(ctx.response._status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(ctx.response._body as Uint8Array))).toEqual({
+      error: 'Not Found',
+    });
   });
 
   it('should serve file under exact prefix match', async () => {

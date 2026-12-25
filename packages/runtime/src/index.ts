@@ -13,7 +13,7 @@ export { RuntimePlugin } from './plugin/runtime-plugin.ts';
 export type { HttpAdapterFactories, RuntimeOptions } from './plugin/runtime-plugin.ts';
 export type { HttpAdapterOptions, Http2TlsOptions } from './adapters/shared/adapter-options.ts';
 // Raised by the bounded body read `RuntimeOptions.maxBodyBytes` arms.
-export { RequestBodyReadError, RequestBodyTooLargeError } from './adapters/shared/fetch-mapping.ts';
+export { RequestBodyReadError, RequestBodyTooLargeError } from '@setu-ts/common';
 
 // Runtime detection
 export { detectRuntime } from './detector/runtime-detector.ts';

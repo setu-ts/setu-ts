@@ -14,9 +14,12 @@
  *
  * @module
  */
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
+import { ConnectError } from '@connectrpc/connect';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { GRPC_CODE } from '../../src/client/call-outcome.ts';
 import { GrpcPlugin } from '../../src/plugin/grpc-plugin.ts';
 import { loadConnectModule } from '../../src/transports/connect-loader.ts';
 import {
@@ -36,12 +39,15 @@ async function reviveEchoService(): Promise<GrpcServiceDefinition> {
   return runtime.getService(registry, 'example.EchoService') as GrpcServiceDefinition;
 }
 
-/** A capturing logger that records `error` calls. */
+interface Line {
+  message: string;
+  metadata?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** A capturing logger that records `error` and `warn` calls. */
 function makeCapturingLogger() {
-  const errors: {
-    message: string;
-    metadata?: Readonly<Record<string, unknown>> | undefined;
-  }[] = [];
+  const errors: Line[] = [];
+  const warnings: Line[] = [];
   const logger: ILogger = {
     level: 'error',
     fatal(message, metadata) {
@@ -50,7 +56,9 @@ function makeCapturingLogger() {
     error(message, metadata) {
       errors.push({ message, metadata });
     },
-    warn() {},
+    warn(message, metadata) {
+      warnings.push({ message, metadata });
+    },
     info() {},
     debug() {},
     trace() {},
@@ -58,7 +66,7 @@ function makeCapturingLogger() {
       return logger;
     },
   };
-  return { logger, errors };
+  return { logger, errors, warnings };
 }
 
 /** Registers the capturing logger as a plugin that provides CAPABILITIES.LOGGER. */
@@ -113,6 +121,39 @@ describe('GrpcPluginOptions.interceptors (M70f §3.7)', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it.each([
+    ['warn', new ConnectError('no such item', GRPC_CODE.NotFound)],
+    ['error', new Error('blew up')],
+  ] as const)('handles a logger whose %s rejects', async (level, failure) => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        loggerPlugin({
+          ...makeCapturingLogger().logger,
+          [level]: () => Promise.reject(new Error('sink')),
+        }),
+        GrpcPlugin(),
+      ],
+    });
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    await app.start({ port: 0 });
+    process.on('unhandledRejection', record);
+    try {
+      app.services.get<IGrpcService>(CAPABILITIES.GRPC).addService(await reviveEchoService(), {
+        echo: () => {
+          throw failure;
+        },
+      });
+      expect((await driveEcho(app)).status).not.toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off('unhandledRejection', record);
+      await app.stop();
+    }
+    expect(unhandled).toEqual([]);
   });
 
   it('runs an application interceptor supplied through the option', async () => {
@@ -186,6 +227,71 @@ describe('GrpcPluginOptions.interceptors (M70f §3.7)', () => {
       // interceptors, to Connect router construction.
       expect(captured[0]).toHaveProperty('interceptors');
       expect(captured[0].interceptors).toEqual([marker]);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('the level of a handler failure', () => {
+  const CALLER = [
+    'Canceled',
+    'InvalidArgument',
+    'NotFound',
+    'AlreadyExists',
+    'PermissionDenied',
+    'Unauthenticated',
+    'ResourceExhausted',
+    'FailedPrecondition',
+    'Aborted',
+    'OutOfRange',
+  ];
+  const SERVER = [
+    'Unknown',
+    'DeadlineExceeded',
+    'Unimplemented',
+    'Internal',
+    'Unavailable',
+    'DataLoss',
+  ];
+
+  it('covers every gRPC code', () => {
+    expect([...CALLER, ...SERVER].sort()).toEqual(Object.keys(GRPC_CODE).sort());
+  });
+
+  it.each([
+    ...CALLER.map((name) => [name, 'warn'] as const),
+    ...SERVER.map((name) => [name, 'error'] as const),
+  ])('logs %s at %s', async (name, level) => {
+    const { logger, errors, warnings } = makeCapturingLogger();
+    const app = createApplication({
+      plugins: [RuntimePlugin(), loggerPlugin(logger), GrpcPlugin()],
+    });
+    await app.start({ port: 0 });
+    try {
+      app.services.get<IGrpcService>(CAPABILITIES.GRPC).addService(await reviveEchoService(), {
+        echo: () => {
+          throw new ConnectError(
+            'refused by redis://user:hunter2@cache',
+            GRPC_CODE[name as keyof typeof GRPC_CODE],
+          );
+        },
+      });
+      expect((await driveEcho(app)).status).not.toBe(200);
+      expect([warnings.length, errors.length]).toEqual(level === 'warn' ? [1, 0] : [0, 1]);
+      if (level === 'warn') {
+        expect(warnings[0]).toEqual({
+          message: 'gRPC handler failed',
+          metadata: {
+            procedure: 'example.EchoService/echo',
+            code: name,
+            name: 'ConnectError',
+            message: expect.stringContaining('refused by redis://***@cache') as string,
+          },
+        });
+      } else {
+        expect(errors[0]?.metadata).toHaveProperty('stack');
+      }
     } finally {
       await app.stop();
     }

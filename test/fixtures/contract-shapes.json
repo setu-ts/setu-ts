@@ -3,6 +3,13 @@
     "members": [
       {
         "kind": "method",
+        "name": "bodyStream",
+        "readonly": false,
+        "optional": true,
+        "signature": "bodyStream?(options?:{ readonly maxBytes?: number; }):ReadableStream<Uint8Array>"
+      },
+      {
+        "kind": "method",
         "name": "bytes",
         "readonly": false,
         "optional": false,

@@ -585,10 +585,11 @@ The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each publi
 `src/` and its other package.json `files` into `.tmp/jsr/`, which git ignores, and writes a
 `deno.json` there from package.json: `exports` mapped from `dist/*.js` to `src/*.ts`, every
 `@setu-ts/*` dependency as a `jsr:` range on the release version, and every other dependency and
-peer dependency as an `npm:` range. The root `.tmp/jsr/deno.json` lists them as a workspace with the
-subset of `tsconfig.base.json`'s compiler options that a type check shares (with `deno.ns` added to
-`lib`), so Deno's publish-time type check agrees with the repository's. Nothing is committed:
-package.json stays the one source of names, exports and ranges.
+peer dependency as an `npm:` range. Deno refuses a range such as `>=1.30.0 <4.0.0` there, so a peer
+with one gets its devDependency range instead. The root `.tmp/jsr/deno.json` lists them as a
+workspace with the subset of `tsconfig.base.json`'s compiler options that a type check shares (with
+`deno.ns` added to `lib`), so Deno's publish-time type check agrees with the repository's. Nothing
+is committed: package.json stays the one source of names, exports and ranges.
 
 `scripts/jsr-publish.ts <version>` publishes one package at a time in dependency order, because JSR
 refuses a package whose `jsr:` dependency version does not exist yet. Before each publish it reads

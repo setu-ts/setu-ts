@@ -120,6 +120,96 @@ mailed before the upgrade are `invalid` once a tenant is passed.
 
 Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
 
+### Add `telemetry-plugin` or `metrics-plugin` beside an existing Bigtable or Sentry
+
+**Who:** projects that add `@setu-ts/telemetry-plugin` or `@setu-ts/metrics-plugin`, or upgrade to
+0.15.0, with `@google-cloud/bigtable` 6 or `@sentry/node` 10 already installed.
+
+npm can still refuse that order. Run `npm install @opentelemetry/api@~1.10.0` first.
+
+### Handle a failed `@CacheEvict` yourself if a stale entry is not acceptable
+
+**Who:** applications that rely on the call failing when the cache is down
+(`@setu-ts/decorator-plugin`).
+
+A failed eviction now logs a `warn` and the call succeeds. To keep the error, replace the decorator
+with a call to the cache's `delete()` in the method, or `clear()` for `allEntries`.
+
+### Alert on 5xx server spans of `telemetry-plugin`, not on 4xx
+
+**Who:** applications with alerts or dashboards on failed server spans
+(`@setu-ts/telemetry-plugin`).
+
+A 4xx no longer marks the span as an error. To count client errors, filter on `http.status_code`.
+
+### Watch `warn` for gRPC errors that callers cause
+
+**Who:** applications with alerts on `gRPC handler failed` at `error` (`@setu-ts/grpc-plugin`).
+
+Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are now logged at
+`warn`. `error` is left for faults of the server.
+
+### Rethrow a refused (`Unavailable`) gRPC call in client interceptors
+
+**Who:** applications whose gRPC client interceptors wrap errors or call `next` more than once
+(`@setu-ts/grpc-plugin`).
+
+- To keep the automatic resend of a unary call, rethrow the error `next` rejected with. An error of
+  your own now reaches the caller, even when its `cause` is the refusal.
+- After calling a fallback service, throw your own error: rethrowing sends the call again.
+- When an attempt ends in a refusal and another of its requests may have run, the caller now gets
+  `Unavailable`. When the call is safe to repeat, wrap the client method in resilience-plugin's
+  `retry`.
+
+### Send one valid `Host` header
+
+**Who:** clients, probes and proxies that send an empty, repeated or malformed one
+(`@setu-ts/runtime`).
+
+Such a request now gets a `400` on Node, Deno and Bun. Send a name or address with an optional port.
+
+### Expect a different close code for a message over `maxMessageBytes` on Bun
+
+On Bun a message over `WebSocketPlugin`'s `maxMessageBytes` is now refused by the server itself, as
+on Node. The client still sees close code `1009`, but the route's `onClose` gets `1006` instead of
+`1009`. If you count oversized messages on that code, count `1006` closes as well.
+
+### Regenerate clients of versioned `openapi-plugin` documents (`RouteVersionSelector`)
+
+**Who:** applications whose `versioning` strategy is `header` or `media-type`, and that publish an
+OpenAPI document.
+
+- Regenerate each client. A generated `@setu-ts/sdk` client then sends its version by itself, unless
+  your route declares the version header, which stays an argument. Until then it reaches the default
+  version, as before.
+- With another generator under `header`, pass the new required header parameter. It is absent when
+  your route declares that header itself, and when the header is `Accept`, `Content-Type` or
+  `Authorization`.
+- If your code reads the document under `media-type`, expect keys such as `application/json;v=2`.
+
+### Regenerate clients after the `openapi-plugin` component fixes
+
+**Who:** API clients generated from documents with shared or self-referring schemas, or with an
+intersection as `params`, `query`, `headers` or an upload body.
+
+Regenerate the client, then:
+
+- Rename imported types. An anonymous object or array is now a component only when used twice (in
+  one schema, among request bodies, among responses, or across both when documented alike) or
+  self-referring. Among request bodies, and among responses, a copy of a schema with an id gets no
+  second component (`Address2`). `.meta({ id })` keeps a name fixed.
+- Pass the new arguments and body fields. An intersection now lists its fields also when it, or a
+  part, has an id, a description or a refinement.
+
+### Set the `service.name` of your traces and metrics
+
+**Who:** applications that export traces without `serviceName`, or metrics without
+`export.otlp.serviceName` (`@setu-ts/telemetry-plugin`, `@setu-ts/metrics-plugin`).
+
+The name was `hono-app`. Traces now take `OTEL_SERVICE_NAME`, else `unknown_service`; metrics take
+the telemetry plugin's name first. Set the name you want, and update dashboards that filter on
+`hono-app`.
+
 ### Read a logger's own extra members from the registry, not `ctx.logger`
 
 **Who:** plugins that use extra members of `ctx.logger` or of its `child()`, compare the object,

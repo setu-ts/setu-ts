@@ -17,6 +17,7 @@
  */
 import type { FormBody, HttpMethod, IPrincipal, IRequest, ITenant } from '@setu-ts/common';
 import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
+import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
 
 import type { InjectRequest } from './application.ts';
 
@@ -161,6 +162,9 @@ export class InjectedRequest implements IRequest {
   // injected body trigger one parse, and a body that is not a form keeps
   // rejecting identically on a retry.
   #form: Promise<FormBody> | undefined;
+  // A stream takes the body, as it does on a served request.
+  #read = false;
+  #streamed = false;
 
   /**
    * @param method - The request method
@@ -203,20 +207,38 @@ export class InjectedRequest implements IRequest {
     // same failure the served path produces. The empty-body arm keeps its
     // `{}` default — an in-process inject that sent no body is not a
     // malformed body.
-    const bodyBytes = this.#bodyBytes;
-    return Promise.resolve().then(
-      () =>
+    return this.#take().then(
+      (bodyBytes) =>
         parseJsonBody(bodyBytes === undefined ? '{}' : new TextDecoder().decode(bodyBytes)) as T,
     );
   }
 
   text(): Promise<string> {
-    const bodyBytes = this.#bodyBytes;
-    return Promise.resolve(bodyBytes === undefined ? '' : new TextDecoder().decode(bodyBytes));
+    return this.#take().then((bodyBytes) =>
+      bodyBytes === undefined ? '' : new TextDecoder().decode(bodyBytes),
+    );
   }
 
   bytes(): Promise<Uint8Array> {
-    return Promise.resolve(this.#bodyBytes ?? new Uint8Array(0));
+    return this.#take().then((bodyBytes) => bodyBytes ?? new Uint8Array(0));
+  }
+
+  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+  bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
+    if (this.#streamed) throw bodyTakenError();
+    const stream = boundedBodyStream(
+      Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)),
+      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' },
+    );
+    this.#streamed = !this.#read;
+    return stream;
+  }
+
+  /** The body for a buffered read, refused once a stream has taken it. */
+  #take(): Promise<Uint8Array | undefined> {
+    if (this.#streamed) return Promise.reject(bodyTakenError());
+    this.#read = true;
+    return Promise.resolve(this.#bodyBytes);
   }
 
   formData(): Promise<FormBody> {
@@ -227,8 +249,8 @@ export class InjectedRequest implements IRequest {
     // injected multipart in those shapes must supply its own — exactly
     // what a served request requires. A `Blob` supplies it from `.type`
     // (M99c), as the platform does.
-    this.#form ??= Promise.resolve().then(() =>
-      parseFormBody(this.#bodyBytes ?? new Uint8Array(0), this.headers.get('content-type')),
+    this.#form ??= this.bytes().then((bodyBytes) =>
+      parseFormBody(bodyBytes, this.headers.get('content-type')),
     );
     return this.#form;
   }

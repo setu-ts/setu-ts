@@ -1912,6 +1912,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
             ? ctx.services.get<object>(token)
             : ctx.container?.resolve<unknown>(token),
         onBound: (target: Constructor): void => noteBoundClass(ctx, boundWalk, target),
+        logger: () => ctx.logger,
       };
       // Pre-registered tokens that could not resolve on the eager probe.
       const deferredBindings: DeferredBinding[] = [];
