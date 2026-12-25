@@ -398,12 +398,13 @@ reported. Set the option on the starter call and delete the standalone factory c
 ### setu.W001
 
 Rewrite the named construct so the config classifies — a dynamic `import()` becomes a static import,
-a config that re-exports `createApp` from another module defines and calls it in `setu.config.ts`
-instead, and a refusal the check names is rewritten into plain `name: value` wiring.
+a config that takes `createApp` from another module, or returns what that module built, composes the
+application in `setu.config.ts` instead, and a refusal the check names is rewritten into plain
+`name: value` wiring.
 
 What `setu check` saw: one warning on `setu.config.ts`, either
-`setu.config.ts has <reason> at line <line>; …` — after a re-exported `createApp`, it also names the
-installed providers the check could not look at — or
+`setu.config.ts has <reason> at line <line>; …` — when another module composes the application, it
+also names the installed providers the check could not look at — or
 ``could not classify setu.config.ts at line <line> (`<reason>`); setu check cannot tell whether it registers <symbols>``.
 The check cannot tell whether the config registers the named symbols, so it reports the warning
 instead of guessing.
@@ -411,8 +412,14 @@ instead of guessing.
 Constructs that stop classification include the guarded names (`Object`, `globalThis`, `eval`,
 `Function`, `require` and their list-mates), a computed member access whose key is not a string or
 number literal, any `import(`, an import from anything but a relative path or a `@setu-ts/*`
-package, and source the parser cannot read. After a re-exported `createApp`, setu.W006 and setu.E019
-are not checked for that config.
+package, and source the parser cannot read.
+
+Another module composes the application when `setu.config.ts` re-exports `createApp`, exports an
+imported function under that name or as the default, or returns the result of calling one; an import
+from `@setu-ts/*` never counts. setu.E006 and setu.W006 are then not reported, because what this
+file lacks may be there. setu.E019 is still reported for a plugin this file registers itself. A
+default export alone also needs a named one: the commands that load the project read only
+`createApp`.
 
 `Object` stops classification wherever it appears in code, `Object.freeze({ … })` included:
 reflection can change what an object holds without the source showing it, so the check does not try

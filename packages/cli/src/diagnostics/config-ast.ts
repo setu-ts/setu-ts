@@ -4,13 +4,16 @@ import type { ParserOptions, ParseResult } from '@babel/parser';
 import { isRecognizedSpecifier, UNDECIDABLE_IDENTIFIERS } from '../devtool/sources.ts';
 import {
   identifierName,
+  isFunctionNode,
   isNode,
   lineOf,
   nodeList,
   stringLiteral,
   stringValue,
+  unwrapValue,
   type AstNode,
 } from './ast.ts';
+import { findDelegatedCreateApp, type DelegatedCreateApp } from './delegated-create-app.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** The Babel surface this module uses; tests may inject it at the loader seam. */
@@ -180,6 +183,8 @@ export interface ConfigAst {
   readonly sessionOptions: SessionOptionsFact;
   readonly undecidable?: ConfigUndecidable;
   readonly reexportedCreateApp?: ReexportedCreateApp;
+  /** Another project module that builds the application `createApp` returns. */
+  readonly delegatedCreateApp?: DelegatedCreateApp;
 }
 
 /** Mutable byte accounting shared by every parser call in one diagnosis. */
@@ -402,14 +407,6 @@ function importedFactory(callee: unknown, state: WalkState): ImportedFactory | u
   const factory = identifierName(callee.property);
   const pkg = namespace === undefined ? undefined : state.namespaceImports.get(namespace);
   return pkg === undefined || factory === undefined ? undefined : { pkg, factory };
-}
-
-function isFunctionNode(node: AstNode): boolean {
-  return (
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'FunctionExpression' ||
-    node.type === 'ArrowFunctionExpression'
-  );
 }
 
 function startOf(node: AstNode): number {
@@ -799,32 +796,6 @@ function nameFromObjectFact(object: ObjectFact | undefined): PluginNameFact {
   if (value === undefined) return { kind: 'absent' };
   const literal = stringValue(value);
   return literal === undefined ? { kind: 'opaque' } : { kind: 'literal', value: literal };
-}
-
-/** Wrappers that leave a value as it is: `x as T`, `x satisfies T`, `x!`, `(x)`, `<T>x`. */
-const VALUE_WRAPPERS: ReadonlySet<string> = new Set([
-  'TSAsExpression',
-  'TSSatisfiesExpression',
-  'TSNonNullExpression',
-  'TSTypeAssertion',
-  'ParenthesizedExpression',
-]);
-
-/**
- * The expression a type or non-null wrapper annotates, unwrapped to the
- * innermost expression.
- *
- * @param node - The node to unwrap
- * @returns The innermost expression, or `undefined` when a wrapper holds no node
- */
-function unwrapValue(node: AstNode | undefined): AstNode | undefined {
-  let current = node;
-  while (isNode(current) && VALUE_WRAPPERS.has(current.type)) {
-    const inner = current.expression;
-    if (!isNode(inner)) return undefined;
-    current = inner;
-  }
-  return current;
 }
 
 /**
@@ -1271,6 +1242,8 @@ export async function parseConfigAst(
     if (!isNode(program)) throw new Error('Babel returned no program AST');
     walkNode(program, ROOT_CONTEXT, state);
     const reexportedCreateApp = findReexportedCreateApp(program);
+    const delegatedCreateApp =
+      reexportedCreateApp === undefined ? findDelegatedCreateApp(program) : undefined;
     const authSignedValues = authSignedValuesFact(state);
     const cloudflareMessaging = cloudflareMessagingOption(state);
     return {
@@ -1292,6 +1265,7 @@ export async function parseConfigAst(
         ? {}
         : { undecidable: { reason: state.stop.reason, line: state.stop.line } }),
       ...(reexportedCreateApp === undefined ? {} : { reexportedCreateApp }),
+      ...(delegatedCreateApp === undefined ? {} : { delegatedCreateApp }),
     };
   } catch (error) {
     if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;

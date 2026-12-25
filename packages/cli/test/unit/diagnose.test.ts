@@ -304,6 +304,36 @@ it('collapses all createApp re-export spellings into one located W001', async ()
   }
 });
 
+it('reports what a createApp built elsewhere hides, and still what it holds', async () => {
+  const fs = createFakeFs({
+    '/app/package.json': '{}',
+    '/app/setu.config.ts':
+      "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
+      "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+      "import { build } from './src/app.ts';\n" +
+      'export async function createApp() {\n' +
+      '  const app = await build(createFullStackAppFromConfig(() => ({ cache: {} })));\n' +
+      '  app.register(CachePlugin());\n' +
+      '  return app;\n' +
+      '}\n',
+    '/app/src/modules/index.ts': '',
+  });
+  const { findings } = await diagnoseProject(fs, '/app', new Set(['view-plugin', 'cache-plugin']));
+  const ids = findings.map(findingId);
+  expect(ids.filter((id) => id === 'setu.W001')).toHaveLength(1);
+  expect(ids).not.toContain('setu.E006');
+  expect(ids).not.toContain('setu.W006');
+  // Found in the text itself, so it stays.
+  expect(ids).toContain('setu.E019');
+  const printed: string[] = [];
+  renderCheckFindings(findings, (text) => printed.push(text));
+  expect(printed.join('\n')).toContain(
+    'setu.config.ts has a createApp that returns build() from ./src/app.ts at line 5; ' +
+      'setu check cannot tell whether it registers registerModules, and ' +
+      'setu check cannot check installed providers @setu-ts/view-plugin.',
+  );
+});
+
 it('keeps a local createApp and unrelated re-export on the normal wiring path', async () => {
   const local = createFakeFs({
     '/app/package.json': '{}',

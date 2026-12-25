@@ -58,6 +58,7 @@ import { memberTransportModule } from '../workspace/rewire.ts';
 import { TRANSPORT_MODULE } from '../workspace/transport-module.ts';
 import { findUnlistedRegistrars } from './unlisted-registrars.ts';
 import {
+  composedElsewhere,
   duplicatePluginFindings,
   installedProviderPackages,
   unregisteredPluginFindings,
@@ -788,14 +789,19 @@ export async function diagnoseProject(
   for (const path of pages.unreadable) findings.push({ kind: 'page-unreadable', path });
   // M142 §3.12: a page writes through its action, not through the app's own /api.
   for (const call of pages.fetches) findings.push({ kind: 'page-fetches-own-api', ...call });
-  const reexportedCreateApp = configAst.reexportedCreateApp;
-  if (configRead.kind === 'source' && reexportedCreateApp === undefined) {
+  const elsewhere = composedElsewhere(configAst);
+  if (configRead.kind === 'source') {
     for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);
     for (const finding of unregisteredPluginFindings(configAst, installed)) findings.push(finding);
   }
   const starter = composingStarter(config);
-  if (reexportedCreateApp !== undefined) {
-    const uncheckedProviders = installedProviderPackages(installed);
+  if (elsewhere !== undefined) {
+    // One this config registers itself is checked; the rest may be registered over there.
+    const uncheckedProviders = installedProviderPackages(installed).filter(
+      (name) =>
+        elsewhere.whole ||
+        !configAst.factoryCalls.some((call) => call.registered && `@setu-ts/${call.pkg}` === name),
+    );
     const collapse = (group: Finding[], always: boolean): void => {
       const wiring = group.filter((finding) => finding.kind === 'unwired');
       if (!always && wiring.length === 0) return;
@@ -811,10 +817,7 @@ export async function diagnoseProject(
         ].sort(),
         site: 'config',
         outcome: 'unclassifiable',
-        stop: {
-          reason: `re-exported createApp from ${reexportedCreateApp.specifier}`,
-          line: reexportedCreateApp.line,
-        },
+        stop: { reason: elsewhere.reason, line: elsewhere.line },
         uncheckedProviders,
       });
     };

@@ -14,6 +14,7 @@ import {
 import type { Finding } from './diagnose.ts';
 import { MESSAGE_HANDLERS_EXPORT, MESSAGING_BARREL } from '../seams/messaging.ts';
 import type { ConfigAst } from './config-ast.ts';
+import type { DelegatedCreateApp } from './delegated-create-app.ts';
 import { withoutImports } from './modules.ts';
 
 /** Tests a value reference in code outside import declarations. */
@@ -124,9 +125,24 @@ export function wiringFinding(
   };
 }
 
+/**
+ * The other project module that composes the application, when the configuration does
+ * not do it alone: a re-exported `createApp`, an alias of an import, or a function
+ * returning what an imported call built. What such a configuration lacks may be there.
+ */
+export function composedElsewhere(ast: ConfigAst): DelegatedCreateApp | undefined {
+  const reexported = ast.reexportedCreateApp;
+  if (reexported === undefined) return ast.delegatedCreateApp;
+  return {
+    reason: `re-exported createApp from ${reexported.specifier}`,
+    line: reexported.line,
+    whole: true,
+  };
+}
+
 /** Finds hand registrations that duplicate a plugin a starter already registers. */
 export function duplicatePluginFindings(ast: ConfigAst): Finding[] {
-  if (ast.undecidable !== undefined || ast.reexportedCreateApp !== undefined) return [];
+  if (ast.undecidable !== undefined || composedElsewhere(ast)?.whole === true) return [];
   const starter = ast.starterCalls.length === 1 ? ast.starterCalls[0] : undefined;
   if (starter === undefined || !starter.optionsKnown) return [];
   const definition = STARTER_ARMS.find(({ symbol }) => symbol === starter.symbol);
@@ -170,7 +186,7 @@ export function unregisteredPluginFindings(
   ast: ConfigAst,
   installed: ReadonlySet<string>,
 ): Finding[] {
-  if (ast.undecidable !== undefined || ast.reexportedCreateApp !== undefined) return [];
+  if (ast.undecidable !== undefined || composedElsewhere(ast) !== undefined) return [];
   const starter = ast.starterCalls.length === 1 ? ast.starterCalls[0] : undefined;
   const definition = STARTER_ARMS.find(({ symbol }) => symbol === starter?.symbol);
   const candidates = new Map([...ZERO_CONFIG_WIRINGS, ...CONFIGURED_PROVIDERS]);

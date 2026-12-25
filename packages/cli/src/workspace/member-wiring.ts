@@ -12,6 +12,7 @@ import type { ICliFileSystem } from '../utils/file-writer.ts';
 import { joinPath } from '../utils/file-writer.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
 import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
+import { composedElsewhere } from '../diagnostics/wiring.ts';
 import { lexImportSpecifiers } from '../utils/import-specifiers.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { omittedCapabilities, readAdoptedConfig } from './adopt-config.ts';
@@ -56,7 +57,7 @@ export async function findUnwiredMember(
   const read = await readBarrel(fs, dir, joinPath(dir, 'setu.config.ts'));
   if (read.kind !== 'source') return undefined;
   const ast = await parseConfigAst(read.source);
-  if (ast.undecidable !== undefined || ast.reexportedCreateApp !== undefined) return undefined;
+  if (ast.undecidable !== undefined || composedElsewhere(ast) !== undefined) return undefined;
   if (!ast.calls.has('createApplication') && ast.starterCalls.length === 0) return undefined;
   const imports = lexImportSpecifiers(read.source);
   if (imports.kind !== 'ok') return undefined;

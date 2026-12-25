@@ -11,6 +11,7 @@ import { MESSAGING_BARREL, MESSAGING_BARREL_MARKER } from '../seams/messaging.ts
 import { joinPath, type ICliFileSystem } from '../utils/file-writer.ts';
 import { readBarrel } from './barrel-drift.ts';
 import { parseConfigAst, type ConfigAst } from './config-ast.ts';
+import { composedElsewhere } from './wiring.ts';
 
 /** The packages whose presence makes the configuration, not the manifest, decide. */
 const CONFIGURED_SOURCES = ['microservice-starter', 'full-stack-starter', 'cloudflare-plugin'];
@@ -67,7 +68,7 @@ export async function readMessagingHost(
       ownsBarrel,
     };
   const unread =
-    ast === undefined || ast.undecidable !== undefined || ast.reexportedCreateApp !== undefined;
+    ast === undefined || ast.undecidable !== undefined || composedElsewhere(ast) !== undefined;
   if (unread && CONFIGURED_SOURCES.some((pkg) => installed.has(pkg)))
     return { state: 'unreadable', starter: false, ownsBarrel };
   const served = ast?.workers !== true && installed.has('messaging-plugin');
