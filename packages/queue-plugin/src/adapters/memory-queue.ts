@@ -6,7 +6,8 @@
  * @module
  */
 
-import type { JobProgress, JobState, JobStateRecord } from '@setu-ts/common';
+import type { JobProgress, JobStateRecord } from '@setu-ts/common';
+import { JobRecords, ReadyJobs } from './memory-job-store.ts';
 import type { QueueAdapter, QueueDepths, ReserveOptions } from './queue-adapter.ts';
 import type { MemoryQueueOptions, StoredJob, StoredRecurring } from '../interfaces/index.ts';
 import {
@@ -15,22 +16,6 @@ import {
   DEFAULT_RETAIN_FAILED_MS,
   type QueueResultsOptions,
 } from '../state/job-record.ts';
-
-/**
- * One job's stored record, as the Memory adapter holds it before it is read
- * back through `getJob`.
- */
-interface MemoryRecord {
-  id: string;
-  name: string;
-  state: JobState;
-  attempts: number;
-  progressJson: string | undefined;
-  resultJson: string | undefined;
-  failureName: string | undefined;
-  enqueuedAtMs: number;
-  finishedAtMs: number | undefined;
-}
 
 /**
  * In-memory queue adapter implementation.
@@ -48,8 +33,8 @@ interface MemoryRecord {
  */
 export class MemoryQueue implements QueueAdapter {
   #connected = false;
-  // Per-name: ready jobs sorted by priority (larger first), then availability
-  #ready: Map<string, StoredJob[]>;
+  // Per-name: waiting jobs
+  #ready: Map<string, ReadyJobs>;
   // Per-name: processing jobs (reserved but not acked/dead-lettered)
   #processing: Map<string, Map<string, StoredJob>>;
   // Per-name: dead-lettered jobs
@@ -57,8 +42,8 @@ export class MemoryQueue implements QueueAdapter {
   // Recurring jobs
   #recurringDue: StoredRecurring[];
   #recurringJobs: Map<string, StoredRecurring>;
-  // Per-name: stored job records, insertion ordered
-  readonly #records = new Map<string, Map<string, MemoryRecord>>();
+  // Per-name: stored job records
+  readonly #records = new Map<string, JobRecords>();
   readonly #now: (() => number) | undefined;
   readonly #results: Required<QueueResultsOptions> | false;
 
@@ -133,7 +118,7 @@ export class MemoryQueue implements QueueAdapter {
    */
   depths(name: string): Promise<QueueDepths> {
     return Promise.resolve({
-      ready: this.#ready.get(name)?.length ?? 0,
+      ready: this.#ready.get(name)?.size ?? 0,
       processing: this.#processing.get(name)?.size ?? 0,
       dead: this.#dead.get(name)?.length ?? 0,
     });
@@ -145,14 +130,8 @@ export class MemoryQueue implements QueueAdapter {
       throw new Error('MemoryQueue is not connected');
     }
 
-    const ready = this.#getOrCreateReady(job.name);
-    ready.push({ ...job });
-    // Priority orders jobs that are due: larger first, then earlier
-    // availability (plan M149 D4).
-    ready.sort(
-      (a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.availableAtMs - b.availableAtMs,
-    );
-    this.#recordEnqueued(job);
+    this.#getOrCreateReady(job.name).add({ ...job });
+    this.#recordsOf(job.name)?.added(job);
   }
 
   // eslint-disable-next-line require-await
@@ -166,27 +145,17 @@ export class MemoryQueue implements QueueAdapter {
       throw new Error('MemoryQueue is not connected');
     }
 
-    const ready = this.#getOrCreateReady(name);
+    // Priority first, then availability (plan M149 D4). The service enforces a
+    // registered limiter before calling, so the limiter option needs nothing here.
+    const due = this.#getOrCreateReady(name).take(limit, nowMs);
     const processing = this.#getOrCreateProcessing(name);
-
-    // Find due jobs and move them to processing, in ready order — priority
-    // first, then availability. The service enforces a registered limiter
-    // before calling, so the limiter option needs nothing here.
-    const due: StoredJob<T>[] = [];
-    const remaining: StoredJob<T>[] = [];
-
-    for (const job of ready) {
-      if (job.availableAtMs <= nowMs && due.length < limit) {
-        due.push(job as StoredJob<T>);
-        processing.set(job.id, { ...job });
-      } else {
-        remaining.push(job as StoredJob<T>);
-      }
+    for (const job of due) {
+      processing.set(job.id, { ...job });
+      const record = this.#recordsOf(name)?.get(job.id);
+      if (record === undefined) continue;
+      record.state = 'active';
+      record.attempts = Math.max(record.attempts, 1);
     }
-
-    // Update ready list
-    this.#setReady(name, remaining);
-    for (const job of due) this.#recordReserved(name, job.id);
     return due as readonly StoredJob<T>[];
   }
 
@@ -204,11 +173,11 @@ export class MemoryQueue implements QueueAdapter {
 
     const processing = this.#getOrCreateProcessing(name);
     processing.delete(id);
-    this.#recordFinished(name, id, 'completed', resultJson, failureName);
+    this.#recordsOf(name)?.finished(id, 'completed', resultJson, failureName);
   }
 
   // eslint-disable-next-line require-await
-  async requeue<T>(
+  async requeue(
     name: string,
     id: string,
     availableAtMs: number,
@@ -227,16 +196,13 @@ export class MemoryQueue implements QueueAdapter {
     }
 
     processing.delete(id);
-    this.#recordRequeued(name, id, attempts);
+    const record = this.#recordsOf(name)?.get(id);
+    if (record !== undefined) {
+      record.state = 'delayed';
+      record.attempts = attempts;
+    }
 
-    // Update job
-    const updated = { ...job, availableAtMs, attempts } as StoredJob<T>;
-
-    const ready = this.#getOrCreateReady(name);
-    ready.push(updated);
-    ready.sort(
-      (a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.availableAtMs - b.availableAtMs,
-    );
+    this.#getOrCreateReady(name).add({ ...job, availableAtMs, attempts });
   }
 
   // eslint-disable-next-line require-await
@@ -260,7 +226,7 @@ export class MemoryQueue implements QueueAdapter {
     }
 
     processing.delete(id);
-    this.#recordFinished(name, id, 'failed', undefined, failureName ?? 'Error');
+    this.#recordsOf(name)?.finished(id, 'failed', undefined, failureName ?? 'Error');
 
     const dead = this.#getOrCreateDead(name);
     dead.push({ ...job });
@@ -287,8 +253,7 @@ export class MemoryQueue implements QueueAdapter {
     _claimToken: string,
     progressJson: string,
   ): Promise<void> {
-    if (this.#results === false) return;
-    const record = this.#records.get(name)?.get(id);
+    const record = this.#recordsOf(name)?.get(id);
     if (record === undefined || record.finishedAtMs !== undefined) return;
     record.progressJson = progressJson;
   }
@@ -305,14 +270,8 @@ export class MemoryQueue implements QueueAdapter {
    */
   // eslint-disable-next-line require-await
   async getJobRecord(name: string, id: string): Promise<JobStateRecord | null> {
-    if (this.#results === false) return null;
-    const records = this.#records.get(name);
-    const record = records?.get(id);
+    const record = this.#recordsOf(name)?.get(id);
     if (record === undefined) return null;
-    if (!this.#retained(record)) {
-      records!.delete(id);
-      return null;
-    }
     return {
       id: record.id,
       name: record.name,
@@ -393,15 +352,11 @@ export class MemoryQueue implements QueueAdapter {
     return [...dead] as readonly StoredJob<T>[];
   }
 
-  #getOrCreateReady(name: string): StoredJob[] {
+  #getOrCreateReady(name: string): ReadyJobs {
     if (!this.#ready.has(name)) {
-      this.#ready.set(name, []);
+      this.#ready.set(name, new ReadyJobs());
     }
     return this.#ready.get(name)!;
-  }
-
-  #setReady(name: string, jobs: StoredJob[]): void {
-    this.#ready.set(name, jobs);
   }
 
   #getOrCreateProcessing(name: string): Map<string, StoredJob> {
@@ -418,108 +373,14 @@ export class MemoryQueue implements QueueAdapter {
     return this.#dead.get(name)!;
   }
 
-  /** The record map for a name, created on first use; `undefined` when off. */
-  #recordMap(name: string): Map<string, MemoryRecord> | undefined {
+  /** The records of a name, created on first use; `undefined` when none are kept. */
+  #recordsOf(name: string): JobRecords | undefined {
     if (this.#results === false || this.#now === undefined) return undefined;
-    const records = this.#records.get(name);
-    if (records !== undefined) return records;
-    const created = new Map<string, MemoryRecord>();
-    this.#records.set(name, created);
-    return created;
-  }
-
-  #recordEnqueued<T>(job: StoredJob<T>): void {
-    const records = this.#recordMap(job.name);
-    const clock = this.#now;
-    if (records === undefined || clock === undefined) return;
-    const nowMs = clock();
-    records.set(job.id, {
-      id: job.id,
-      name: job.name,
-      state: job.availableAtMs > nowMs ? 'delayed' : 'waiting',
-      attempts: 0,
-      progressJson: undefined,
-      resultJson: undefined,
-      failureName: undefined,
-      enqueuedAtMs: nowMs,
-      finishedAtMs: undefined,
-    });
-  }
-
-  #recordReserved(name: string, id: string): void {
-    const record = this.#recordPeek(name)?.get(id);
-    if (record === undefined) return;
-    record.state = 'active';
-    record.attempts = Math.max(record.attempts, 1);
-  }
-
-  #recordRequeued(name: string, id: string, attempts: number): void {
-    const record = this.#recordPeek(name)?.get(id);
-    if (record === undefined) return;
-    record.state = 'delayed';
-    record.attempts = attempts;
-  }
-
-  /** Finishes a record and applies the finished-record bounds. */
-  #recordFinished(
-    name: string,
-    id: string,
-    state: Extract<JobState, 'completed' | 'failed'>,
-    resultJson: string | undefined,
-    failureName: string | undefined,
-  ): void {
-    const records = this.#recordMap(name);
-    const clock = this.#now;
-    if (records === undefined || clock === undefined) return;
-    const nowMs = clock();
-    const record = records.get(id);
-    if (record !== undefined) {
-      record.state = state;
-      record.resultJson = resultJson;
-      record.failureName = failureName;
-      record.finishedAtMs = nowMs;
+    let records = this.#records.get(name);
+    if (records === undefined) {
+      records = new JobRecords(this.#results, this.#now);
+      this.#records.set(name, records);
     }
-    if (this.#results === false) return;
-    this.#dropRetired(records, nowMs);
-    this.#trimFinished(records, this.#results.maxRecords);
-  }
-
-  /** The per-name record map without creating one, or `undefined` when off. */
-  #recordPeek(name: string): Map<string, MemoryRecord> | undefined {
-    if (this.#results === false || this.#now === undefined) return undefined;
-    return this.#records.get(name);
-  }
-
-  /** Whether a finished record is still within its retention. */
-  #retained(record: MemoryRecord): boolean {
-    if (this.#results === false) return true;
-    const clock = this.#now;
-    if (clock === undefined || record.finishedAtMs === undefined) return true;
-    const retainMs =
-      record.state === 'completed' ? this.#results.retainCompletedMs : this.#results.retainFailedMs;
-    return clock() - record.finishedAtMs < retainMs;
-  }
-
-  /** Drops finished records whose retention has elapsed. */
-  #dropRetired(records: Map<string, MemoryRecord>, nowMs: number): void {
-    if (this.#results === false) return;
-    for (const [id, record] of records) {
-      if (record.finishedAtMs === undefined) continue;
-      const retainMs =
-        record.state === 'completed'
-          ? this.#results.retainCompletedMs
-          : this.#results.retainFailedMs;
-      if (nowMs - record.finishedAtMs >= retainMs) records.delete(id);
-    }
-  }
-
-  /** Keeps at most `maxRecords` finished records per name, oldest first out. */
-  #trimFinished(records: Map<string, MemoryRecord>, maxRecords: number): void {
-    const finished = [...records.values()].filter((record) => record.finishedAtMs !== undefined);
-    if (finished.length <= maxRecords) return;
-    finished.sort((a, b) => (a.finishedAtMs ?? 0) - (b.finishedAtMs ?? 0));
-    for (const record of finished.slice(0, finished.length - maxRecords)) {
-      records.delete(record.id);
-    }
+    return records;
   }
 }
