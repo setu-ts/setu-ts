@@ -18,7 +18,7 @@ import { conditionalContract } from '../fixtures/conditional-contract.ts';
 import { MongoClient } from 'mongodb';
 import { MongoAdapter } from '../../src/adapters/mongo/mongo-adapter.ts';
 import type { IMongoDatabase } from '../../src/adapters/mongo/mongo-client-types.ts';
-import { DatabaseService } from '../../src/index.ts';
+import { DatabaseService, DatabaseTenantDataStore } from '../../src/index.ts';
 import { classifyDriverError } from '../../src/errors/classify.ts';
 import { SerializationConflictError } from '../../src/errors.ts';
 import { DuplicateKeyError, PrimaryKeyChangeError } from '@setu-ts/common';
@@ -883,3 +883,105 @@ it('M119e stores and returns unknown payload fields on MongoDB', { skip: skipRea
     await adapter.disconnect();
   }
 });
+
+it(
+  'a collection that ignores case: a tenant whose id differs in case only writes nothing',
+  { skip: skipReal },
+  async () => {
+    const client = new MongoClient(url);
+    await client.connect();
+    const db = client.db('setu_tenant_exact');
+    const suffixed = (name: string): string => `${name}_${crypto.randomUUID().replaceAll('-', '')}`;
+    const flat = suffixed('flat');
+    const compound = suffixed('compound');
+    try {
+      for (const name of [flat, compound]) {
+        await db.createCollection(name, { collation: { locale: 'en', strength: 2 } });
+      }
+      const adapter = new MongoAdapter({
+        url,
+        database: 'setu_tenant_exact',
+        collections: {
+          Flat: { collection: flat, primaryKey: 'id' },
+          Compound: {
+            collection: compound,
+            primaryKey: ['tenant_id', 'id'],
+            idType: 'compound',
+          },
+        },
+      });
+      await adapter.connect();
+      const service = new DatabaseService(
+        adapter,
+        (entity) => adapter.createDataSource(entity),
+        'mongodb',
+      );
+      try {
+        const store = new DatabaseTenantDataStore(service);
+        for (const owner of ['Acme', 'A.c*me(1)\\z', 'a\0B']) {
+          const other = owner.toLowerCase();
+          for (const [entity, id] of [
+            ['Flat', '1'],
+            ['Compound', { tenant_id: owner, id: '1' }],
+          ] as const) {
+            const repo = service.getRepository<Record<string, unknown>, typeof id>(entity);
+            await repo.create({ id: '1', tenant_id: owner, name: 'old', version: 1 });
+            // The collection itself calls the two ids equal.
+            if (entity === 'Flat') {
+              expect(await repo.count({ where: { tenant_id: other } })).toBe(1);
+            }
+            expect(await store.update(other, entity, id, { name: 'stolen' })).toBeNull();
+            expect(await store.delete(other, entity, id)).toBe(false);
+            expect(
+              await store.updateWhere(other, entity, id, { version: 1 }, { name: 'stolen' }),
+            ).toBeNull();
+            expect(await store.deleteWhere(other, entity, id, { version: 1 })).toBe(false);
+            expect(await repo.findById(id)).toMatchObject({ name: 'old' });
+            expect(await store.update(owner, entity, id, { name: 'new' })).toMatchObject({
+              name: 'new',
+            });
+            expect(await store.deleteWhere(owner, entity, id, { version: 1 })).toBe(true);
+          }
+        }
+      } finally {
+        await adapter.disconnect();
+      }
+    } finally {
+      for (const name of [flat, compound]) await db.collection(name).drop();
+      await client.close();
+    }
+  },
+);
+
+it(
+  'a write concern the replica set cannot meet answers 504 unconfirmed, and the write is stored',
+  { skip: skipTx },
+  async () => {
+    const adapter = new MongoAdapter({
+      // One node cannot acknowledge for three.
+      url: `${url}&w=3&wtimeoutMS=200`,
+      database: 'setu_unconfirmed',
+      collections: {
+        Row: { collection: `rows_${crypto.randomUUID().replaceAll('-', '')}`, primaryKey: 'id' },
+      },
+    });
+    await adapter.connect();
+    const service = new DatabaseService(
+      adapter,
+      (entity) => adapter.createDataSource(entity),
+      'mongodb',
+    );
+    try {
+      const repo = service.getRepository<Record<string, unknown>>('Row');
+      const unconfirmed = { name: 'DatabaseTimeoutError', reason: 'unconfirmed' };
+      await expect(repo.create({ id: 'direct' })).rejects.toMatchObject(unconfirmed);
+      expect(await repo.findById('direct')).toMatchObject({ id: 'direct' });
+      await expect(
+        service.transaction((uow) => uow.getRepository('Row').create({ id: 'commit' } as never)),
+      ).rejects.toMatchObject(unconfirmed);
+      expect(await repo.findById('commit')).toMatchObject({ id: 'commit' });
+    } finally {
+      await service.close();
+    }
+  },
+);

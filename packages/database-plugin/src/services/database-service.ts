@@ -325,6 +325,36 @@ export function adapterInfoOf(
   return ADAPTER_TYPES.get(service);
 }
 
+/** The service that opened each unit of work. */
+const UNIT_OF_WORK_SERVICES = new WeakMap<object, IDatabaseService>();
+
+/**
+ * Reports the adapter whose data sources serve the repositories of `target`.
+ *
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @param target - The service itself, or a unit of work
+ * @param service - The service the caller was built with
+ * @returns The adapter, or `undefined` when nothing guarantees it: an
+ *   application's own service, a proxied one, an overridden `getRepository`,
+ *   or a unit of work `service` did not open
+ */
+export function repositoryAdapterOf(
+  target: object,
+  service: IDatabaseService,
+): { readonly type: DatabaseAdapterType; readonly adapter: IDatabaseAdapter } | undefined {
+  if (service.getRepository !== DatabaseService.prototype.getRepository) return undefined;
+  if (
+    target !== service &&
+    (UNIT_OF_WORK_SERVICES.get(target) !== service ||
+      (target as IUnitOfWork).getRepository !== UnitOfWork.prototype.getRepository)
+  ) {
+    return undefined;
+  }
+  return ADAPTER_TYPES.get(service);
+}
+
 /**
  * Builds the {@linkcode DuplicateKeyError} for a classified driver error,
  * naming the entity when the interception site knows it.
@@ -908,6 +938,7 @@ export class DatabaseService implements IDatabaseService {
       this._adapterType,
     );
     SCOPED_SOURCES.set(uow, registry);
+    UNIT_OF_WORK_SERVICES.set(uow, this);
     // The unit of work a nested call joins, installed in the ambient
     // context for the duration of `work` and everything it schedules.
     const state: TxState = {

@@ -16,6 +16,7 @@ import {
 import type { IRepository } from '../interfaces/index.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
 import { UnsupportedQueryFeatureError } from '../errors.ts';
+import { unwrapExactText, wrapExactText } from '../tenancy/exact-text.ts';
 
 /**
  * The data-access seam adapter-specific implementations provide, keeping
@@ -123,7 +124,8 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
     where: WritePrecondition,
     data: Partial<Entity>,
   ): Promise<Entity | null> {
-    const checked = checkWritePrecondition(where, data);
+    const plain = unwrapExactText(where);
+    const checked = checkWritePrecondition(plain.where, data);
     if (!checked.ok) {
       throw new UnsupportedQueryFeatureError(
         'write-precondition',
@@ -131,7 +133,7 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
         checked.problem,
       );
     }
-    where = checked.where;
+    where = wrapExactText(checked.where, plain.exact);
     if (this._dataSource.updateWhere === undefined) {
       throw new UnsupportedQueryFeatureError(
         'conditional-write',
@@ -153,7 +155,8 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
    * @since 0.9.0
    */
   async deleteWhere(id: Id, where: WritePrecondition): Promise<boolean> {
-    const checked = checkWritePrecondition(where);
+    const plain = unwrapExactText(where);
+    const checked = checkWritePrecondition(plain.where);
     if (!checked.ok) {
       throw new UnsupportedQueryFeatureError(
         'write-precondition',
@@ -161,7 +164,7 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
         checked.problem,
       );
     }
-    where = checked.where;
+    where = wrapExactText(checked.where, plain.exact);
     if (this._dataSource.deleteWhere === undefined) {
       throw new UnsupportedQueryFeatureError(
         'conditional-write',

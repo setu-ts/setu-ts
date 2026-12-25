@@ -24,6 +24,7 @@ import type {
 } from '@setu-ts/common';
 
 import { UnsupportedRelationModeError } from '../errors.ts';
+import { unwrapExactText, wrapExactText } from '../tenancy/exact-text.ts';
 import type { EncryptedFieldOperation } from './errors.ts';
 import {
   EncryptedFieldQueryError,
@@ -251,6 +252,10 @@ export function encryptingDataSource(
     }
     return out;
   };
+
+  /** The columns {@linkcode rewriteEqualities} puts these fields' values in. */
+  const storedNames = (names: readonly string[]): string[] =>
+    names.map((name) => fields.get(name)?.blindColumn ?? name);
 
   const headOf = (field: string | readonly string[]): { head: string; nested: boolean } => {
     const path = typeof field === 'string' ? field.split('.') : field;
@@ -501,7 +506,8 @@ export function encryptingDataSource(
             // Each caller object is read once: a getter cannot show one
             // tenant to the checks and another to the write.
             const id = snapshotKey(idInput);
-            const where = snapshot(whereInput) as WritePrecondition;
+            const plain = unwrapExactText(snapshot(whereInput));
+            const where = plain.where as WritePrecondition;
             checkKey(id);
             const data = snapshot(input);
             // A condition naming one tenant and data naming another would
@@ -550,7 +556,7 @@ export function encryptingDataSource(
             const encrypted = await encryptData(data, tenant);
             const condition: WritePrecondition =
               pinned === undefined
-                ? rewritten
+                ? wrapExactText(rewritten, storedNames(plain.exact))
                 : { ...rewritten, [tenantColumn!]: pinned as string | number };
             const row = await updateWhereImpl(id, condition, encrypted);
             return row === null ? null : decryptRow(row);
@@ -561,7 +567,8 @@ export function encryptingDataSource(
       : {
           async deleteWhere(idInput: EntityKey, whereInput: WritePrecondition): Promise<boolean> {
             const id = snapshotKey(idInput);
-            const where = snapshot(whereInput) as WritePrecondition;
+            const plain = unwrapExactText(snapshot(whereInput));
+            const where = plain.where as WritePrecondition;
             checkKey(id);
             const known = tenantColumn === undefined ? undefined : where[tenantColumn];
             const preconditionTenant = hasEncryptedField(where)
@@ -574,7 +581,7 @@ export function encryptingDataSource(
               'precondition',
               () => preconditionTenant,
             )) as WritePrecondition;
-            return deleteWhereImpl(id, rewritten);
+            return deleteWhereImpl(id, wrapExactText(rewritten, storedNames(plain.exact)));
           },
         }),
   };

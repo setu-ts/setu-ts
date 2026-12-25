@@ -35,6 +35,7 @@ import {
 } from './mongo-client.ts';
 import { createMongoDataSource, MongoTransaction } from './mongo-data-source.ts';
 import { resolveMongoTarget } from './mongo-mapping.ts';
+import { declareExactText } from '../../tenancy/exact-text.ts';
 import type { IMongoClient, IMongoSession } from './mongo-client-types.ts';
 import type { MongoTarget } from './mongo-mapping.ts';
 
@@ -93,6 +94,7 @@ export class MongoAdapter implements IDatabaseAdapter {
     if (options.client === undefined && options.url === undefined) {
       throw new Error('MongoAdapter requires either options.client or options.url');
     }
+    declareExactText(this);
     this.#options = options;
     this.#databaseName = options.database ?? '';
     this.#mapping = options.collections ?? undefined;

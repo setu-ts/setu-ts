@@ -45,6 +45,13 @@
  * the same unit of work throws `TenantSchemaConflictError` and runs nothing.
  *
  * **Conditional writes guard the tenant column at write time (column arm).**
+ * The tenant is compared exactly, also on a column or collection that ignores
+ * case: Drizzle and MongoDB get an extra comparison in the same statement, and
+ * the memory, DynamoDB, Cosmos DB and Bigtable sources compare exactly already.
+ * For any other source the store first reads the row and compares its tenant;
+ * a row that changes owner after that read, to an id the column calls equal,
+ * can still be written.
+ *
  * Every built-in non-transactional data source supports them. A source lacking
  * the members keeps the ownership-read then key-write fallback: a
  * delete-and-recreate under the same caller-supplied key can then retarget the
@@ -85,10 +92,11 @@ import {
 import { CAPABILITIES, checkWritePrecondition, EntityNotFoundError } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
-import { adapterInfoOf } from '../services/database-service.ts';
+import { adapterInfoOf, repositoryAdapterOf } from '../services/database-service.ts';
+import { ExactText, matchesExactText } from './exact-text.ts';
 import { DataChangeHooks } from '../services/data-change-hooks.ts';
 import type { IDatabaseService } from '../interfaces/index.ts';
-import type { DatabasePluginOptions } from '../interfaces/index.ts';
+import type { DatabaseAdapterType, DatabasePluginOptions } from '../interfaces/index.ts';
 
 /** The runtime timer's largest delay, and so the largest `acquireTimeoutMs`. */
 const MAX_ACQUIRE_TIMEOUT_MS = 2_147_483_647;
@@ -255,6 +263,14 @@ function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
     }
   }
 }
+
+/** Adapters that compare a precondition's text exactly without being asked. */
+const EXACT_ADAPTERS: ReadonlySet<DatabaseAdapterType> = new Set([
+  'memory',
+  'dynamodb',
+  'cosmos',
+  'bigtable',
+] as const);
 
 /** The default tenant column, when neither the option nor a strategy names one. */
 const DEFAULT_TENANT_COLUMN = 'tenant_id';
@@ -694,13 +710,22 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     if (Object.keys(stripped).length === 0) {
       return (await this.#ownedRow(tenantId, entity, id as EntityKey)) as unknown as E | null;
     }
-    const result = await conditionalUpdate(repo, id as EntityKey, { [col]: tenantId }, stripped);
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return null;
+    const result = await conditionalUpdate(
+      repo,
+      id as EntityKey,
+      { [col]: tenant.value },
+      stripped,
+    );
     if (result.outcome === 'not-matched') return null;
     let updated: Record<string, unknown> | null;
     if (result.outcome === 'unsupported') {
-      const existing = await this.#ownedRow(tenantId, entity, id as EntityKey);
-      if (existing === null) return null;
-      updated = await repo.update(id as EntityKey, stripped);
+      if (!tenant.read && (await this.#ownedRow(tenantId, entity, id as EntityKey)) === null) {
+        return null;
+      }
+      updated = await updateOrNull(repo, id as EntityKey, stripped);
+      if (updated === null) return null;
     } else {
       updated = result.row;
     }
@@ -721,13 +746,39 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       return this.#isolatedRun(tenantId, entity, isolation, (repo) => repo.delete(id as EntityKey));
     }
     const repo = this.#repo(entity);
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return false;
     const result = await conditionalDelete(repo, id as EntityKey, {
-      [this.#column(entity)]: tenantId,
+      [this.#column(entity)]: tenant.value,
     });
     if (result.outcome !== 'unsupported') return result.outcome === 'applied';
-    const existing = await this.#ownedRow(tenantId, entity, id as EntityKey);
-    if (existing === null) return false;
+    if (!tenant.read && (await this.#ownedRow(tenantId, entity, id as EntityKey)) === null) {
+      return false;
+    }
     return this.#repo(entity).delete(id as EntityKey);
+  }
+
+  /**
+   * The tenant condition of a write, compared by its exact characters.
+   *
+   * @returns The value for the precondition and whether the row was read to
+   *   check it here, or `null` when that read found no row of this tenant
+   */
+  async #writeTenant(
+    tenantId: string,
+    entity: string,
+    id: EntityKey,
+  ): Promise<{ readonly value: string; readonly read: boolean } | null> {
+    const info = repositoryAdapterOf(this.#unitOfWork ?? this.#service, this.#service);
+    if (info !== undefined && matchesExactText(info.adapter)) {
+      // Only the data sources that know the class accept it; others refuse it by name.
+      return { value: new ExactText(tenantId) as unknown as string, read: false };
+    }
+    if (info !== undefined && EXACT_ADAPTERS.has(info.type)) {
+      return { value: tenantId, read: false };
+    }
+    const owned = await this.#ownedRow(tenantId, entity, id);
+    return owned === null ? null : { value: tenantId, read: true };
   }
 
   /**
@@ -767,9 +818,11 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     );
     const repo = this.#repo(entity);
     if (repo.updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return null;
     const updated = await repo.updateWhere(
       id as EntityKey,
-      { ...checked, [col]: tenantId },
+      { ...checked, [col]: tenant.value },
       stripped,
     );
     if (updated === null) return null;
@@ -804,7 +857,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     const { col, where: checked } = this.#precondition(entity, where);
     const repo = this.#repo(entity);
     if (repo.deleteWhere === undefined) throw conditionalWriteRefusal('deleteWhere');
-    return await repo.deleteWhere(id as EntityKey, { ...checked, [col]: tenantId });
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return false;
+    return await repo.deleteWhere(id as EntityKey, { ...checked, [col]: tenant.value });
   }
 
   /**

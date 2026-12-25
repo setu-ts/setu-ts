@@ -162,12 +162,22 @@ MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapt
 the tenant column is then checked on the row that comes back.
 
 `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
-`deleteWhere`, which every built-in non-transactional data source offers. A custom data source
-without them falls back to an ownership read followed by a key-addressed write: if the row is
-deleted and a row from another tenant is created under the same caller-supplied key in between, the
-write lands on that row (a `delete` still reports `true`; an `update` refuses to return the foreign
-row, but has already written it). Generated keys never reuse a key, so let the backend generate
-them, or implement the two members.
+`deleteWhere`, which every built-in non-transactional data source offers. The write compares the
+stored tenant exactly, also on a column whose collation ignores case or trailing spaces, so `Acme`
+never changes a row of `acme`. On Prisma, D1 and a custom adapter, which cannot ask the database for
+an exact comparison, the store reads the row and compares the tenant first. Two limits follow there:
+a row that moves between two tenants the column calls equal, right after that read, can still be
+written; and a read replica that lags answers a new row as unknown.
+
+Store tenant ids unchanged, and give the column a case-sensitive collation without padding where the
+database has one. A column encoder, an `ObjectId` mapping or a blind index's `normalize` that turns
+two ids into one stored value makes them one tenant.
+
+A custom data source without them falls back to an ownership read followed by a key-addressed write:
+if the row is deleted and a row from another tenant is created under the same caller-supplied key in
+between, the write lands on that row (a `delete` still reports `true`; an `update` refuses to return
+the foreign row, but has already written it). Generated keys never reuse a key, so let the backend
+generate them, or implement the two members.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —

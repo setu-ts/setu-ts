@@ -263,7 +263,7 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
     }
   });
   for (const column of ['tenant_id', 'org_id']) {
-    it(`conditional writes forward the ${column} predicate, strip its payload and avoid a pre-read`, async () => {
+    it(`conditional writes forward the ${column} predicate and strip its payload, after reading the owner`, async () => {
       const { store, repo } = storeWith([{ id: '1', [column]: 'a', name: 'old' }], column);
       const fake = repo();
       const conditional: IRepository<Record<string, unknown>, EntityKey> = fake;
@@ -289,6 +289,8 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
         { name: 'new', [column]: 'a' },
       );
       expect(fake.calls).toEqual([
+        // A hand-written service says nothing about how its column compares text.
+        { method: 'findById', arg: '1' },
         {
           method: 'updateWhere',
           arg: { id: '1', where: { [column]: 'a' }, data: { name: 'new' } },
@@ -297,7 +299,7 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
       expect(await store.update('b', 'Patient', '1', { name: 'bad' })).toBeNull();
       expect(await store.delete('b', 'Patient', '1')).toBe(false);
       expect(await store.delete('a', 'Patient', '1')).toBe(true);
-      expect(fake.calls.some((call) => call.method === 'findById')).toBe(false);
+      expect(fake.calls.filter((call) => call.method !== 'findById')).toHaveLength(2);
     });
   }
   it('findAll conjoins the tenant column to where', async () => {
