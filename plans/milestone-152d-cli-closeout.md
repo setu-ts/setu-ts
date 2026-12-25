@@ -603,8 +603,10 @@ then "Yes, include it" for Drizzle).
   Deno config parses the dotenv files itself and fills only what is unset. The shell's
   `DATABASE_URL` wins there as it does on Node and Bun.
 - **Kept configs and formatting:** the write grant names the `out` folder a kept config sets, and
-  stays open when the folder cannot be read. The folder joins `fmt.exclude`, as it joins
-  `.prettierignore` elsewhere.
+  stays open when the folder cannot be read. A folder that is known and inside the project joins
+  `fmt.exclude`. Node and Bun put the default `drizzle/` in `.prettierignore`, as before.
+- **Left as it is:** drizzle-kit loads `./.env` itself before it reads the config, on every runtime,
+  so with several dotenv files that one wins; `docs/cli-add.md` says so.
 - **Permissions**, measured with prompts off: drizzle-kit needs
   `--allow-env --allow-read --allow-sys`, plus `--allow-write=drizzle` to generate and `--allow-net`
   (PostgreSQL) or `--allow-ffi` (SQLite) to migrate. Prisma downloads and starts a native engine, so

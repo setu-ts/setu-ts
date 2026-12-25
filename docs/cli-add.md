@@ -295,7 +295,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   (`generate`, `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job
   that only generates need not set it.
 - A SQLite database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/`
-  output to `.prettierignore`, or to `fmt.exclude` in `deno.json`.
+  output to `.prettierignore`. On Deno it is added to `fmt.exclude` in `deno.json` instead, under
+  the name a kept config gives it.
+- With several dotenv files, `drizzle-kit` reads `.env` first by itself, so a `DATABASE_URL` there
+  wins over one in the other files.
 - Without `--type`, a project that already has Drizzle or Prisma keeps it.
 - The generated `drizzle.config.ts` stops a connecting command that runs without `DATABASE_URL` and
   names the variable.
