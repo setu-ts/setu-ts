@@ -38,7 +38,7 @@ function setu(
       fileURLToPath(new URL('../../src/bin.ts', import.meta.url)),
       ...args,
     ],
-    { cwd, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
   );
   let stderr = '';
   child.stderr.on('data', (chunk) => (stderr += chunk));
