@@ -18702,7 +18702,7 @@ changed file at the 90% per-file bar; `release:publish --dry-run` and `release:v
 ## Milestone 152: The `v0.14.0` Smoke Closeout
 
 **Source:** the full `0.14.0` smoke programme of 2026-12-22 to 24, recorded in `smoke/DEFECTS.md` as
-V14-1 … V14-175: the row re-run (`smoke/V0140-OVERLAY.md`), Parts 27 and 28
+V14-1 … V14-177: the row re-run (`smoke/V0140-OVERLAY.md`), Parts 27 and 28
 (`smoke/X124-X131-FINDINGS.md`, `smoke/X132-X138-FINDINGS.md`), the re-drive of every retained
 exercise (`smoke/V0140-REDRIVE.md`, `smoke/X112-X115-0140-FINDINGS.md`), Parts 24 to 26 with the
 retries, two rows found during the `0.14.1` hotfix and two by the review of the open fixes
@@ -18710,9 +18710,9 @@ retries, two rows found during the `0.14.1` hotfix and two by the review of the 
 because npm refused one of the 55 packages, so **it closes no row**: each is re-run on published
 packages.
 
-Of the 175 rows, two were withdrawn, two were fixed by #640, and 68 are already handled: one in the
+Of the 177 rows, two were withdrawn, two were fixed by #640, and 68 are already handled: one in the
 published `0.14.1`, one on `develop` by #646, and 66 on `fix/v14-smoke-fixes`, which merges before
-this milestone starts. That leaves **103 rows (12 High, 41 Medium, 50 Low)**. Fifteen older rows,
+this milestone starts. That leaves **105 rows (12 High, 42 Medium, 51 Low)**. Fifteen older rows,
 V12 and V13, that are still open or partly fixed join them, listed by what is left of each.
 
 **What to expect when this milestone ships.** `0.15.0`, with no High row open. It gives no proof on
@@ -18762,16 +18762,16 @@ A few rows need a small piece in another letter. The row is done when all its pi
 
 | Letter    | Kind   | Shape                            | High | Medium | Low | Older |
 | --------- | ------ | -------------------------------- | ---- | ------ | --- | ----- |
-| **M152a** | design | Accounts, Tenants and Database   | 4    | 5      | 6   | 4     |
+| **M152a** | design | Accounts, Tenants and Database   | 4    | 6      | 7   | 4     |
 | **M152b** | design | Messaging, Workers and Providers | 4    | 8      | 14  | 1     |
 | **M152c** | design | HTTP, Observability and Clients  | 2    | 8      | 12  | 4     |
 | **M152d** | fix    | CLI                              | 2    | 20     | 18  | 6     |
 
 ### Milestone 152a: Accounts, Tenants and Database
 
-**Kind:** design. **Rows:** 19. **Packages:** `auth-plugin`, `audit-plugin`, `database-plugin`,
-`secrets-plugin`, and the D1 data source in `cloudflare-plugin`. Ships in `0.15.0`.
-**Security-audited** before it merges.
+**Kind:** design. **Rows:** 21. **Packages:** `auth-plugin`, `audit-plugin`, `database-plugin`,
+`secrets-plugin`, the D1 data source in `cloudflare-plugin`, and `vector-store-plugin`'s Drizzle
+range. Ships in `0.15.0`. **Security-audited** before it merges.
 
 **Outcome.** A password reset, a verification and an access token are bound to their tenant and end
 on time. Replaying an old refresh token does not stall the process. A sign-in flood cannot push
@@ -18788,6 +18788,9 @@ have a named answer, and the docs match the adapters on MySQL.
 - V14-14: the option names, which M152b reuses for the mail event source.
 - V14-169: 504 "may have been applied" for an unmet write concern and an interrupted write.
 - V14-77: what `update()` on a missing key answers.
+- V14-176 (decided 2026-12-24): the Drizzle peer range is `^0.45.2`, tested at both ends; Drizzle
+  1.0 is out of scope. The scaffold's own version is M152d's.
+- V14-177: whether `@prisma/client` becomes an optional peer.
 
 **The rows:**
 
@@ -18810,6 +18813,9 @@ have a named answer, and the docs match the adapters on MySQL.
 - **V14-47** — `FieldDecryptionError` names no row.
 - **V14-44** — A missing or short `fieldKeys` key is noticed only on first use.
 - **V14-5** — The mysql2 escaping note is stale.
+- **V14-176** — The exact `drizzle-orm` peer version makes npm refuse an install beside a newer
+  0.45.
+- **V14-177** — The Prisma setup does not name version 7, so a reader installs Prisma 8.
 - **V13-50** — A refused pool acquire is still logged at `error` as "temporarily unavailable", once
   per request.
 - **V13-134** — The "Bounding a call" table marks its mysql2 row unverified and has no row for the
@@ -19346,7 +19352,7 @@ workspace commands work on what the CLI itself wrote.
 | 149       | ✅     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ✅     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
 | 151       | ✅     | runtime + common + cli + apps/webhooks — outbound requests to user-supplied URLs, and webhooks                                                                                                                                                                                            |
-| 152a      | ⬜     | auth, audit, database, secrets, cloudflare (D1) — Accounts, Tenants and Database; 19 rows (security-audited)                                                                                                                                                                              |
+| 152a      | ⬜     | auth, audit, database, secrets, cloudflare (D1) — Accounts, Tenants and Database; 21 rows (security-audited)                                                                                                                                                                              |
 | 152b      | ⬜     | queue, messaging, realtime-backplane, sse, cloudflare, storage, mail, notification — Messaging, Workers and Providers; 27 rows                                                                                                                                                            |
 | 152c      | ⬜     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
 | 152d      | ⬜     | cli, full-stack-starter, website — CLI; 46 rows                                                                                                                                                                                                                                           |
