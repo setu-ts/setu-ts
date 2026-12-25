@@ -900,7 +900,7 @@ describe('setu add backend guidance', () => {
     expect(wrapped.indexOf('## Run')).toBeGreaterThan(wrapped.indexOf('- `/assets`'));
   });
 
-  it('adds the local services section for Mailpit and Qdrant, and no test override on full-stack', async () => {
+  it('adds the local services section for Mailpit and Qdrant, and the test override on full-stack too', async () => {
     for (const [args, service] of [
       [['add', 'mail', '--provider', 'smtp'], 'mailpit'],
       [['add', 'vector-store', '--adapter', 'qdrant'], 'qdrant'],
@@ -922,7 +922,7 @@ describe('setu add backend guidance', () => {
       0,
     );
     expect(fullStack.out.text()).toContain('Local mail goes to Mailpit');
-    expect(fullStack.out.text()).not.toContain('createTestApp');
+    expect(fullStack.out.text()).toContain("without: ['mail-plugin']");
   });
 
   it('writes the Mailpit README claims only when the smtp registration was written', async () => {

@@ -1,6 +1,7 @@
 /**
  * Tests for the mail registration `setu add mail` writes: the sender every
- * provider carries, and the calls it recognises as its own on a re-run.
+ * provider carries, the calls it recognises as its own on a re-run, and the
+ * edit that keeps a project's tests off the provider.
  *
  * @module
  */
@@ -154,5 +155,37 @@ describe('a mail registration the developer wrote', () => {
     expect(text.includes('has no sender')).toBe(reported);
     expect(p.read('.env').includes('MAIL_FROM')).toBe(reported);
     if (reported) expect(text).toContain(SENDER);
+  });
+});
+
+describe('keeping tests off the provider', () => {
+  const OVERRIDE =
+    "createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin({ defaults: { from: 'no-reply@example.com' } })] })";
+
+  for (const template of ['rest', 'full-stack']) {
+    it(`prints the SES credentials and the test edit on ${template}`, async () => {
+      const p = await project(template);
+      const { text } = await p.add('--provider', 'ses');
+      expect(p.fs.has('/work/shop/test/support/app.ts')).toBe(true);
+      expect(text).toContain('SES needs AWS credentials and a region');
+      expect(text).toContain(OVERRIDE);
+    });
+  }
+
+  it('prints neither when the SES call was not written', async () => {
+    const workers = await project('rest', 'cloudflare-workers');
+    const printed = (await workers.add('--provider', 'ses')).text;
+    expect(printed).toContain("MailPlugin({ provider: 'ses'");
+    expect(printed).not.toContain('createTestApp');
+
+    const p = await project();
+    await p.register("MailPlugin({ provider: 'log', defaults: { from: 'shop@example.com' } })");
+    expect((await p.add('--provider', 'ses')).text).not.toContain('SES needs AWS credentials');
+  });
+
+  it('prints no edit on a full-stack project that has no test support file', async () => {
+    const p = await project('full-stack');
+    await p.fs.rm('/work/shop/test/support/app.ts');
+    expect((await p.add('--provider', 'ses')).text).not.toContain('createTestApp');
   });
 });

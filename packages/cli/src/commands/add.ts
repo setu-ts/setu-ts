@@ -99,6 +99,7 @@ import {
   renderLocalTransportSection,
   resolveHost,
 } from '../templates/project-files.ts';
+import { APP_SUPPORT_PATH } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
@@ -5570,6 +5571,12 @@ async function addOne(
     }
   }
 
+  // Every template but the full-stack one has always had the file; a full-stack
+  // project has it since its generated tests build the application through it.
+  const testsBuildThroughSupport =
+    !installedAfter.has('react-router-plugin') ||
+    (await readExistingText(deps.fs, joinPath(dir, APP_SUPPORT_PATH))) !== undefined;
+
   if (selected?.connection !== undefined) {
     const { variable, localDefault } = selected.connection;
     // The dotenv pair `setu new --broker` writes, appended here only where the
@@ -5685,7 +5692,7 @@ async function addOne(
             : `  After adding that service, start ${label}: ${start}`,
         );
       }
-      if (!installedAfter.has('react-router-plugin')) {
+      if (testsBuildThroughSupport) {
         const factory = ZERO_CONFIG_WIRINGS.get(bare)!.symbol;
         deps.log(
           `  To keep generated tests offline, edit the call in test/support/app.ts, the one place every generated in-process test builds the application:`,
@@ -5750,7 +5757,14 @@ async function addOne(
       )
         return EXIT_ERROR;
     }
-    if (backendArm === 'smtp' && !installedAfter.has('react-router-plugin')) {
+    if (configWired && backendArm === 'ses')
+      deps.log(
+        '  SES needs AWS credentials and a region where the app runs: AWS_REGION with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a profile, or a role, and MAIL_FROM verified in SES. Until it has them every send fails, and the mail health indicator and /health report down.',
+      );
+    if (
+      testsBuildThroughSupport &&
+      (backendArm === 'smtp' || (configWired && backendArm === 'ses'))
+    ) {
       deps.log(
         '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
       );
