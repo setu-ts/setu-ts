@@ -1058,6 +1058,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   /** Ends each pending `maxDeliveryCount` read at once; `disconnect` calls them. */
   readonly #inspections = new Map<TimerHandle, () => void>();
   #generation = 0;
+  /** True from the start of `disconnect()` until the next `connect()`. */
+  #disconnecting = false;
   #transport: IServiceBusTransport | null = null;
   #ready = false;
   #subscriptions: Map<string, HeldSubscription>;
@@ -1228,6 +1230,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   async connect(): Promise<void> {
     if (this.#ready) return;
+    this.#disconnecting = false;
 
     assertNotCloudflareWorkers(this.#runtime, 'Azure Service Bus', '@azure/service-bus');
 
@@ -1262,6 +1265,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#disconnecting = true;
     this.#generation++;
     await this.#rr.close({ retireBoundMs: SERVICE_BUS_RECOVERY_CALL_MS });
 
@@ -1543,6 +1547,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     const independent = wantsFanOut(options);
     const transport = this.#transport;
     if (transport === null) throw new Error('ServiceBusBroker is not connected');
+    // The transport is still set while `disconnect()` closes what it has seen;
+    // nothing would close a subscription opened now.
+    if (this.#disconnecting) throw new Error('ServiceBusBroker disconnected while subscribing');
     const generation = this.#generation;
     const subscriptionId = this.#runtime.uuid();
     let queue = independent
@@ -2151,7 +2158,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
    * @throws {RangeError} As a rejected promise when the batch bounds are out
    *   of range, before anything subscribes
    * @throws {Error} As a rejected promise when the injected transport has no
-   *   batch receiver
+   *   batch receiver, or the broker is not connected or disconnects before
+   *   the receiver is open
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -2163,7 +2171,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     const independent = wantsFanOut(options);
     const transport = this.#transport;
     if (transport === null) throw new Error('ServiceBusBroker is not connected');
-    if (transport.openBatch === undefined) {
+    if (this.#disconnecting) throw new Error('ServiceBusBroker disconnected while subscribing');
+    const openBatch = transport.openBatch?.bind(transport);
+    if (openBatch === undefined) {
       throw new Error(
         'ServiceBusBroker batch consumption requires a transport implementing openBatch; the injected transport does not provide one',
       );
@@ -2188,37 +2198,54 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     // teardown exactly as `subscribe` cancels its holds.
     const batchHolds = new Set<() => Promise<void>>();
     let budget = this.#retry.maxAttempts;
-    if (independent) {
-      try {
-        await transport.createSubscription(topic, queue, {
-          autoDeleteOnIdleMs: SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS,
-        });
-      } catch (error) {
-        if (!(error instanceof SubscriptionNameExistsError)) throw error;
-        if (ended || generation !== this.#generation)
-          throw new Error('ServiceBusBroker disconnected while subscribing', { cause: error });
-        queue = fanOutName(this.#defaultQueue, this.#runtime.uuid(), true);
-        await transport.createSubscription(topic, queue, {
-          autoDeleteOnIdleMs: SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS,
-        });
+    const deleteCreated = async (): Promise<void> => {
+      if (!created) return;
+      created = false;
+      // Best effort: the subscription also deletes itself after 5 idle
+      // minutes, so a failed delete never stops the close.
+      await transport.deleteSubscription(topic, queue).catch((error: unknown) => {
+        if (alreadyGone(error)) return;
+        warnOnce(
+          'delete',
+          `Service Bus fan-out subscription ${JSON.stringify(queue)} was not deleted (${errorName(error)}); it is removed after 5 idle minutes`,
+        );
+      });
+    };
+    const open = async (): Promise<IServiceBusBatchReceiver> => {
+      if (independent) {
+        try {
+          await transport.createSubscription(topic, queue, {
+            autoDeleteOnIdleMs: SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS,
+          });
+        } catch (error) {
+          if (!(error instanceof SubscriptionNameExistsError)) throw error;
+          if (!active())
+            throw new Error('ServiceBusBroker disconnected while subscribing', { cause: error });
+          queue = fanOutName(this.#defaultQueue, this.#runtime.uuid(), true);
+          await transport.createSubscription(topic, queue, {
+            autoDeleteOnIdleMs: SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS,
+          });
+        }
+        created = true;
       }
-      created = true;
-    }
-    if (ended || generation !== this.#generation)
-      throw new Error('ServiceBusBroker disconnected while subscribing');
-    if (this.#retry.retry && transport.getSubscription !== undefined) {
-      budget = await this.#inspectedBudget(transport, topic, queue, warnOnce);
-    }
-    if (ended || generation !== this.#generation)
-      throw new Error('ServiceBusBroker disconnected while subscribing');
-    const receiver = await transport.openBatch(topic, queue);
-    if (!active()) {
-      await receiver.close().catch(() => {});
-      if (independent && created) {
-        await transport.deleteSubscription(topic, queue).catch(() => {});
+      if (!active()) throw new Error('ServiceBusBroker disconnected while subscribing');
+      if (this.#retry.retry && transport.getSubscription !== undefined) {
+        budget = await this.#inspectedBudget(transport, topic, queue, warnOnce);
       }
-      throw new Error('ServiceBusBroker disconnected while subscribing');
-    }
+      if (!active()) throw new Error('ServiceBusBroker disconnected while subscribing');
+      const opened = await openBatch(topic, queue);
+      if (!active()) {
+        await opened.close().catch(() => {});
+        throw new Error('ServiceBusBroker disconnected while subscribing');
+      }
+      return opened;
+    };
+    // Nothing else owns a subscription this call created until it returns, so
+    // a call that ends early, for whatever reason, deletes it.
+    const receiver = await open().catch(async (error: unknown) => {
+      await deleteCreated();
+      throw error;
+    });
     let closing: Promise<void> | undefined;
     // Releases the consume loop's recovery wait, when one is pending.
     let cancelPause: (() => void) | undefined;
@@ -2234,17 +2261,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         try {
           await receiver.close();
         } finally {
-          if (created) {
-            // Best effort: the subscription also deletes itself after 5 idle
-            // minutes, so a failed delete never stops the close.
-            await transport.deleteSubscription(topic, queue).catch((error: unknown) => {
-              if (alreadyGone(error)) return;
-              warnOnce(
-                'delete',
-                `Service Bus fan-out subscription ${JSON.stringify(queue)} was not deleted (${errorName(error)}); it is removed after 5 idle minutes`,
-              );
-            });
-          }
+          await deleteCreated();
         }
       })().finally(() => {
         this.#subscriptions.delete(subscriptionId);
