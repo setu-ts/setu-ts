@@ -217,31 +217,67 @@ export async function memberTransportModule(
 }
 
 /**
- * The transport-module lines a member's config is missing, computed by the same
- * `missingCalls` the refusal uses, never a second copy of it.
+ * The lines a member's config is missing to call its CLI-owned modules.
  *
- * Read by `adopt`, which prints them once, so the lines an adopted member is
- * told to add are the lines a later switch would ask for.
+ * The transport half comes from the same `missingCalls` the refusal uses, so
+ * the lines a member is told to add are the lines a later switch would ask for.
+ * The discovery half is what a generated member has: a full-stack member passes
+ * `serviceDiscovery`, and the microservice template's empty static map is
+ * replaced, because a second `ServiceDiscoveryPlugin` throws at startup.
+ *
+ * Read by `adopt`, which prints them once, and by `setu check` (setu.W009).
  *
  * @param fs - The filesystem
  * @param dir - The workspace root (absolute)
  * @param manifest - The workspace manifest
  * @param member - The member to check
- * @param omitted - Capabilities whose line would change the backend they run on
- * @returns The lines to add, in order
+ * @param options - The capabilities whose line would change the backend they run
+ * on, with the reason, and whether the config still registers the empty static map
+ * @returns The lines to add, in order, comments included
  */
 export async function missingModuleCalls(
   fs: IFileSystem,
   dir: string,
   manifest: WorkspaceManifest,
   member: WorkspaceMember,
-  omitted: ReadonlySet<BusCapability> = new Set(),
+  options: {
+    readonly omitted: ReadonlyMap<BusCapability, string>;
+    readonly emptyStaticDiscovery: boolean;
+  },
 ): Promise<readonly string[]> {
   const context = await memberContext(fs, dir, member);
   const config = await readText(fs, joinPath(dir, context.root, CONFIG_FILE));
   const input = moduleInput(manifest, context);
   const reach = await discoveryReach(fs, dir, joinPath(dir, context.root), config, input);
-  return missingCalls(config, input, reach, omitted).lines;
+  const { lines } = missingCalls(config, input, reach, new Set(options.omitted.keys()));
+  // `missingCalls` already asks a full-stack member with gRPC targets for its option.
+  const factoryOption =
+    input.host === 'app-factory' &&
+    (input.grpcTargets ?? []).length === 0 &&
+    strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') === false;
+  const local =
+    importedLocal(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER) ??
+    DISCOVERY_OPTIONS_EXPORT;
+  const discovery = factoryOption
+    ? [`serviceDiscovery: ${local}(),`]
+    : options.emptyStaticDiscovery
+      ? [
+          `// replace the empty static map: ${DISCOVERY_PLUGIN_SYMBOL}({ provider: 'static', services: {} })`,
+          `${importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, `@setu-ts/${DISCOVERY_PACKAGE}`) ?? DISCOVERY_PLUGIN_SYMBOL}(${local}()),`,
+        ]
+      : [];
+  return [
+    ...(discovery.length > 0 && local === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)
+      ? [valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER)]
+      : []),
+    ...lines,
+    ...discovery,
+    ...(lines.length === 0
+      ? []
+      : [...options.omitted].map(
+          ([capability, reason]) => `// ${capability}: keep its own options; ${reason}.`,
+        )),
+  ];
 }
 
 /**

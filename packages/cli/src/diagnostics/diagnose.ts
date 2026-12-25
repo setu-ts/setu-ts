@@ -33,6 +33,7 @@ import {
 import { legacyRegistrarNotice, readLegacyHttpFiles } from '../utils/legacy-layout.ts';
 import { joinPath, type ICliFileSystem } from '../utils/file-writer.ts';
 import { shareImportOrigins } from '../utils/import-origins.ts';
+import type { MemberUnwiredFinding } from '../workspace/member-wiring.ts';
 import { diagnoseBarrels, readBarrel, type UnreadableReason } from './barrel-drift.ts';
 import { moduleActive, moduleDeclarationFindings, moduleSymbol } from './modules.ts';
 import {
@@ -196,6 +197,7 @@ export type Finding =
       readonly kind: 'agent-brief-stale';
       readonly path: string;
     }
+  | MemberUnwiredFinding
   | { readonly kind: 'silence-unmatched'; readonly entry: string };
 
 /**

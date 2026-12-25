@@ -134,6 +134,12 @@ export interface ConfigAst {
    */
   readonly cloudflareMessaging: boolean;
   /**
+   * Whether a `ServiceDiscoveryPlugin` call's argument is the microservice
+   * template's own literal: `provider: 'static'` with an empty `services` map,
+   * and nothing else.
+   */
+  readonly emptyStaticDiscovery: boolean;
+  /**
    * Whether the configuration's auth registration already sets `signedValues`.
    * Only a direct, inline registration is read: the starter's `auth` arm (an
    * object literal in the starter call), an element of a `plugins: [ … ]` list,
@@ -1105,6 +1111,27 @@ function hasCloudflareMessaging(state: WalkState): boolean {
   });
 }
 
+/**
+ * Whether a `ServiceDiscoveryPlugin` call still passes the template's empty
+ * static map. A map the project filled in is its own and does not count.
+ */
+function hasEmptyStaticDiscovery(state: WalkState): boolean {
+  return state.pendingFactoryCalls.some((call) => {
+    if (call.pkg !== 'service-discovery-plugin' || call.factory !== 'ServiceDiscoveryPlugin')
+      return false;
+    const options =
+      call.argument === undefined ? undefined : state.objects.get(startOf(call.argument));
+    if (options === undefined || !options.complete || options.properties.size !== 2) return false;
+    const provider = options.properties.get('provider');
+    const services = options.properties.get('services');
+    return (
+      stringLiteral(provider)?.value === 'static' &&
+      services?.type === 'ObjectExpression' &&
+      nodeList(services.properties).length === 0
+    );
+  });
+}
+
 function finalizeStarterCalls(state: WalkState): StarterCallFact[] {
   return state.pendingStarterCalls.map((call) => {
     const object =
@@ -1168,6 +1195,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     starterOwnedPackages: new Set(),
     workers: false,
     cloudflareMessaging: false,
+    emptyStaticDiscovery: false,
     authSignedValues: 'unknown',
     authSignedValuesSource: 'unconfirmed',
     sessionOptions: unknownSessionOptions('unconfirmed'),
@@ -1236,6 +1264,7 @@ export async function parseConfigAst(
       starterOwnedPackages: state.starterOwnedPackages,
       workers: state.workers,
       cloudflareMessaging: hasCloudflareMessaging(state),
+      emptyStaticDiscovery: hasEmptyStaticDiscovery(state),
       authSignedValues: authSignedValues.state,
       authSignedValuesSource: authSignedValues.source,
       sessionOptions: sessionOptionsFact(state),

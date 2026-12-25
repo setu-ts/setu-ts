@@ -2488,7 +2488,7 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     const h = harness(NODE_PROJECT);
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const output = h.out.text();
-    const header = 'Before a broker or RPC switch, add to apps/web/setu.config.ts:';
+    const header = 'Add to apps/web/setu.config.ts; a broker or RPC switch refuses until then:';
     expect(output.split(header)).toHaveLength(2);
     const section = output.slice(output.indexOf(header));
     expect(section).toContain(
@@ -2496,6 +2496,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     );
     expect(section).toContain('RuntimePlugin({ ...runtimeOptions(), <its existing options> }),');
     expect(section).toContain('...transportPlugins(),  // in the plugins array');
+    // This project registers no discovery, so there is no call to replace.
+    expect(section).not.toContain('discoveryOptions');
   });
 
   it('prints the app-factory missing lines for a full-stack project', async () => {
@@ -2508,7 +2510,7 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     });
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const output = h.out.text();
-    const header = 'Before a broker or RPC switch, add to apps/web/setu.config.ts:';
+    const header = 'Add to apps/web/setu.config.ts; a broker or RPC switch refuses until then:';
     expect(output.split(header)).toHaveLength(2);
     const section = output.slice(output.indexOf(header));
     expect(section).toContain('runtime: runtimeOptions(),');
@@ -2516,6 +2518,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     expect(section).toContain('queue: { ...queueOptions(config) },');
     expect(section).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
     expect(section).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(section).toContain('serviceDiscovery: discoveryOptions(),');
+    expect(section).toContain("import { discoveryOptions } from './src/discovery/services.ts';");
   });
 
   it('does not edit the project config', async () => {

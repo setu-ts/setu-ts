@@ -493,6 +493,42 @@ function lostOptions(
 }
 
 /**
+ * The capabilities whose transport line would move them to another backend.
+ *
+ * @param parser - The parser the configuration was read with
+ * @param config - What the configuration says
+ * @param installed - The bare `@setu-ts` packages the project declares
+ * @param spec - The broker the workspace records
+ * @returns Each capability to leave on its own call, with the reason
+ */
+export function omittedCapabilities(
+  parser: ConfigParser,
+  config: AdoptedConfig,
+  installed: ReadonlySet<string>,
+  spec: BrokerSpec,
+): ReadonlyMap<BusCapability, string> {
+  const starter = installed.has('full-stack-starter');
+  const omitted = new Map<BusCapability, string>();
+  for (const capability of ['messaging', 'queue'] as const) {
+    if (!starter && !installed.has(`${capability}-plugin`)) continue;
+    const own = config[capability];
+    const { backend: generated } = renderedArm(parser, spec, capability);
+    if (own.kind === 'undecided') {
+      omitted.set(capability, `${own.reason}, and the transport module would use ${generated}`);
+      continue;
+    }
+    // A starter registers both capabilities itself, in memory unless told otherwise.
+    const backend = own.kind === 'named' ? own.backend : starter ? 'memory' : undefined;
+    if (backend !== undefined && backend !== generated)
+      omitted.set(
+        capability,
+        `the ${capability === 'queue' ? 'queue' : 'broker'} is ${escapeName(backend)}, and the transport module would use ${generated}`,
+      );
+  }
+  return omitted;
+}
+
+/**
  * Decides the bus an adopted project's manifest records, and what to say about it.
  *
  * Messaging decides the broker, because it is what members share; the queue
@@ -551,31 +587,14 @@ export function planAdoptedBus(
     }
   }
 
-  const omitted = new Map<BusCapability, string>();
   const spec = brokerSpec(broker, redisClient);
+  const omitted = omittedCapabilities(parser, config, installed, spec);
   for (const capability of ['messaging', 'queue'] as const) {
     const own = config[capability];
-    if (!present[capability]) continue;
+    if (!present[capability] || omitted.has(capability) || own.kind !== 'named') continue;
     const { symbol: factory } = CAPABILITY_CALLS[capability];
-    const rendered = renderedArm(parser, spec, capability);
-    if (own.kind === 'undecided') {
-      omitted.set(
-        capability,
-        `${own.reason}, and the transport module would use ${rendered.backend}`,
-      );
-      continue;
-    }
-    // A starter registers both capabilities itself, in memory unless told otherwise.
-    const backend = own.kind === 'named' ? own.backend : starter ? 'memory' : undefined;
-    if (backend !== undefined && backend !== rendered.backend) {
-      omitted.set(
-        capability,
-        `the ${capability === 'queue' ? 'queue' : 'broker'} is ${escapeName(backend)}, and the transport module would use ${rendered.backend}`,
-      );
-      continue;
-    }
-    if (own.kind !== 'named') continue;
-    const lost = lostOptions(own, rendered);
+    const { backend } = own;
+    const lost = lostOptions(own, renderedArm(parser, spec, capability));
     if (lost.length > 0) {
       notes.push(
         `The transport module does not pass ${lost.map((name) => escapeName(name)).join(', ')}: keep ${lost.length === 1 ? 'it' : 'them'} after its spread, as in ${factory}({ ...${capability === 'messaging' ? 'messagingOptions' : 'queueOptions'}(${starter ? 'config' : ''}), <your options> }).`,

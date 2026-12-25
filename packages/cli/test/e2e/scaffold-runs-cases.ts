@@ -3824,15 +3824,15 @@ export default function RenderSyncSuspenseRoute() {
           });
           expect(adopted, adoptOutput.join('\n')).toBe(0);
 
-          // The printed lines under "Before a broker or RPC switch, add to …": two-space
+          // The printed lines under "Add to …; a broker or RPC switch refuses until then": two-space
           // indent, the import first, then the per-call shapes. A dry-run or success log
           // must carry the import and at least three of them; a member rendered without
           // them fails the refusal, never the CLI.
           const printed = adoptOutput
             .filter((line) => line.startsWith('  ') && !line.startsWith('    '))
             .map((line) => line.slice(2));
-          const importLine = printed.find((line) => line.startsWith('import '));
-          expect(importLine).toBeDefined();
+          const importLines = printed.filter((line) => line.startsWith('import '));
+          expect(importLines).toHaveLength(2);
           // Every call-site edit applied below must be one adopt printed: a user
           // follows the output, so an edit it stops printing must fail here.
           expect(printed, adoptOutput.join('\n')).toEqual(
@@ -3841,6 +3841,7 @@ export default function RenderSyncSuspenseRoute() {
               'MessagingPlugin(messagingOptions()),',
               'QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),',
               '...transportPlugins(),  // in the plugins array',
+              'ServiceDiscoveryPlugin(discoveryOptions()),',
             ]),
           );
 
@@ -3849,7 +3850,7 @@ export default function RenderSyncSuspenseRoute() {
           let config = await nodeFs.readFile(configPath, 'utf8');
           const anchor = config.lastIndexOf('import { errorHandler }');
           expect(anchor).toBeGreaterThan(-1);
-          config = config.slice(0, anchor) + `${importLine}\n` + config.slice(anchor);
+          config = config.slice(0, anchor) + `${importLines.join('\n')}\n` + config.slice(anchor);
           config = config.replace(
             '      RuntimePlugin({ maxBodyBytes: 1_048_576 }),',
             '      RuntimePlugin({ ...runtimeOptions(), maxBodyBytes: 1_048_576 }),',
@@ -3865,6 +3866,10 @@ export default function RenderSyncSuspenseRoute() {
           config = config.replace(
             '      ...GENERATED_PLUGINS,',
             '      ...transportPlugins(),  // in the plugins array\n      ...GENERATED_PLUGINS,',
+          );
+          config = config.replace(
+            "ServiceDiscoveryPlugin({ provider: 'static', services: {} })",
+            'ServiceDiscoveryPlugin(discoveryOptions())',
           );
           expect(
             config,
@@ -3898,6 +3903,7 @@ export default function RenderSyncSuspenseRoute() {
           });
           expect(checked, checkOutput.join('\n')).toBe(0);
           expect(checkOutput.join('\n')).not.toContain('W006');
+          expect(checkOutput.join('\n')).not.toContain('W009');
 
           const overlay = await startOverlay();
           try {

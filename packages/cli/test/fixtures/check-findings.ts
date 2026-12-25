@@ -120,4 +120,11 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     path: 'src/modules/orders/index.ts',
     symbol: 'registerOrdersModule',
   },
+  {
+    kind: 'member-unwired',
+    path: 'setu.config.ts',
+    transport: true,
+    discovery: true,
+    lines: ['...transportPlugins(),  // in the plugins array'],
+  },
 ];

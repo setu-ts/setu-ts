@@ -12,12 +12,15 @@ import {
 import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import {
   manifestProblemDetail,
+  MEMBERS_DIR,
   readWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifestProblem,
 } from '../workspace/manifest.ts';
 import { EXIT_ERROR, EXIT_OK, VERSION } from '../constants.ts';
+import { findUnwiredMember } from '../workspace/member-wiring.ts';
 import { escapeName } from '../utils/names.ts';
+import { memberPath } from '../utils/member-path.ts';
 import { isFileSystemFailure, isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { diagnoseProject, type Finding } from '../diagnostics/diagnose.ts';
@@ -381,7 +384,18 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
       // An unreadable AGENTS.md is refused by name and fails the run; the rest
       // of the project is still checked, as for a member whose .env is a link.
       if (brief.refusal !== undefined) deps.error(brief.refusal);
-      const findings = [...diagnosis.findings, ...brief.findings];
+      const entry = workspace?.manifest.members.find(
+        ({ name }) => memberPath(joinPath(workspace.root, MEMBERS_DIR, name)) === memberPath(dir),
+      );
+      const unwired =
+        workspace === undefined || entry === undefined
+          ? undefined
+          : await findUnwiredMember(deps.fs, dir, workspace.root, workspace.manifest, entry);
+      const findings = [
+        ...diagnosis.findings,
+        ...(unwired === undefined ? [] : [unwired]),
+        ...brief.findings,
+      ];
       const result =
         args.flags['no-silence'] === true
           ? { findings, silenced: 0 }

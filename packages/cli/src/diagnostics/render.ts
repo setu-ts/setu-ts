@@ -300,6 +300,16 @@ function lines(finding: Finding): readonly string[] {
         `${escapeName(f.path)} does not export ${escapeName(f.symbol)}, which src/modules/index.ts imports from it.`,
         '  Delete that index and run `setu sync` to write it again; code that imported anything else from it imports those files instead.',
       ];
+    case 'member-unwired':
+      return [
+        f.transport
+          ? `${f.path} uses nothing from src/transport/index.ts, so \`setu workspace broker\` and \`setu workspace rpc\` refuse; add:`
+          : `${f.path} still registers an empty static service map, so this member finds no other member; change:`,
+        ...(f.transport && f.discovery
+          ? ['  Its static service map is empty too, so this member finds no other member.']
+          : []),
+        ...f.lines.map((line) => `    ${line}`),
+      ];
     case 'agent-brief-stale':
       return [
         `${escapeName(f.path)} holds a stale setu agents section; this CLI renders different content.`,

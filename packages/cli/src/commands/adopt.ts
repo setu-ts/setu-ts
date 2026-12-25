@@ -1380,19 +1380,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     // The lines the config is missing to call the transport module, printed once
     // — after a successful conversion, like the other post-success notes, and
     // never written into the config: adopt writes no source.
-    const missing = await missingModuleCalls(
-      deps.fs,
-      project,
-      manifest,
-      manifest.members[0]!,
-      new Set(bus.omitted.keys()),
-    );
+    const missing = await missingModuleCalls(deps.fs, project, manifest, manifest.members[0]!, {
+      omitted: bus.omitted,
+      emptyStaticDiscovery: plan.emptyStaticDiscovery,
+    });
     if (missing.length > 0) {
       deps.log('');
-      deps.log(`Before a broker or RPC switch, add to ${joinPath(memberRoot, CONFIG_MODULE)}:`);
+      deps.log(
+        `Add to ${joinPath(memberRoot, CONFIG_MODULE)}; a broker or RPC switch refuses until then:`,
+      );
       for (const line of missing) deps.log(`  ${line}`);
-      for (const [capability, reason] of bus.omitted)
-        deps.log(`  // ${capability}: keep its own options; ${reason}.`);
     }
     deps.log('');
     deps.log('Next:');

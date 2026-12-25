@@ -27,7 +27,7 @@
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import { CONFIG_MODULE } from '../constants.ts';
-import { loadConfigParser } from '../diagnostics/config-ast.ts';
+import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
 import { configuredEnvFilePath, isCoveredDotenvName } from '../templates/env-file.ts';
 import {
   configNamesEnvTest,
@@ -210,6 +210,8 @@ export type AdoptPlan =
       readonly envFilePath?: string;
       /** What the configuration registers, read before it moves. */
       readonly config: AdoptedConfig;
+      /** Whether it still registers the microservice template's empty static map. */
+      readonly emptyStaticDiscovery: boolean;
       /** The `.dockerignore` lines the project added, relative to the member. */
       readonly dockerignore: readonly string[];
       /** The credentials file's top-level folder, pruned once it is empty. */
@@ -295,6 +297,7 @@ export async function planAdoption(
     source = '';
   }
   const config = readAdoptedConfig(await loadConfigParser(), source);
+  const { emptyStaticDiscovery } = await parseConfigAst(source);
   const credentials = credentialsEntry(config, memberRoot);
   if (credentials.note !== undefined) notes.push(credentials.note);
   const entries =
@@ -446,6 +449,7 @@ export async function planAdoption(
     ok: true,
     files,
     config,
+    emptyStaticDiscovery,
     dockerignore: ignored.lines,
     ...(credentials.path?.includes('/') === true
       ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }

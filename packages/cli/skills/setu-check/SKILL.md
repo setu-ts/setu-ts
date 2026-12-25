@@ -470,6 +470,24 @@ exempt, its helpers work without the plugin. A workspace member's transport modu
 `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for
 `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm.
 
+### setu.W009
+
+Add the lines the finding prints to the member's `setu.config.ts`.
+
+What `setu check` saw: a workspace member whose configuration does not use the modules the CLI
+writes for it. `setu adopt` leaves the configuration alone and prints these lines once; a member
+made before 0.12 lacks them too, so run `setu sync` first if `src/transport/index.ts` is missing.
+
+- Without the transport lines, `setu workspace broker` and `setu workspace rpc` refuse for the whole
+  workspace.
+- An empty static service map means this member finds no other member. Replace that
+  `ServiceDiscoveryPlugin` call rather than adding a second one: a second registration stops the
+  application at startup.
+- The printed calls stand for calls you already have. Merge each into the existing one and keep its
+  other options.
+
+A comment line that says to keep a capability's own options means the member uses another backend
+than the workspace; leave that call as it is.
 
 ## Pages under `app/`
 

@@ -208,5 +208,12 @@
     "trigger": "An `AGENTS.md` holds a `setu agents` section that differs from what this CLI renders; run `setu agents` to rewrite it. A difference only in the heading's version stamp passes. Checked only when the brief's markers are present; the workspace root's own brief only when the run targets the root",
     "repair": "Run `setu agents` to rewrite the brief.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw008"
+  },
+  {
+    "id": "setu.W009",
+    "severity": "warning",
+    "trigger": "In a workspace member, `setu.config.ts` imports nothing from `src/transport/index.ts`, or still registers the microservice template's empty static service map; the finding prints the lines to add, as `setu adopt` does. Nothing is reported for a configuration that cannot be classified, that takes `createApp` from another module, or that calls neither `createApplication` nor a starter",
+    "repair": "Add the lines the finding prints to the member's `setu.config.ts`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw009"
   }
 ]
