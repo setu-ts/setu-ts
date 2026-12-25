@@ -325,7 +325,8 @@ All notable changes to this project are documented here. The format follows
   found.
 - **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
   service's command exits with an error or cannot start, stops waiting, and exits with that
-  service's code, or `1` when it has none. Closing the terminal stops the services on every runtime.
+  service's code, or `1` when it has none. Closing the terminal stops the services on every runtime,
+  under `nohup` too.
 - **cli** (M152d) — An optional field of `setu generate module --fields` accepts `null` in a request
   and a response. A database that returned `null` for one made a module with schemas answer `500`
   after saving, and a PATCH could not clear it.
