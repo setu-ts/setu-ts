@@ -1055,7 +1055,7 @@ here.
 - **JSR mirror** (`.github/workflows/` + `scripts/` + `runtime` + docs — every release also
   published to JSR by a `jsr` job beside npm's, staged from package.json, a PR dry-run gate and a
   manual backfill for a failed JSR job; off-roadmap, `chore/` approved 2026-12-22) — complete (PR
-  pending).
+  #650).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

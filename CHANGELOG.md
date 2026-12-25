@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **every package** (PR pending) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
+- **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
   independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
   whose JSR job failed ([The JSR mirror](docs/releasing.md#the-jsr-mirror)).
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
@@ -24,10 +24,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **cli** (PR pending) — The refusal for a Deno project importing the framework from JSR says to
-  import the same version from npm with `nodeModulesDir: "auto"`, instead of sending every such
-  project to the 0.9.0 upgrade step.
-- **runtime** (PR pending) — The Node adapter's and worker port's types also check under Deno's Node
+- **cli** (#650) — The refusal for a Deno project importing the framework from JSR says to import
+  the same version from npm with `nodeModulesDir: "auto"`, instead of sending every such project to
+  the 0.9.0 upgrade step.
+- **runtime** (#650) — The Node adapter's and worker port's types also check under Deno's Node
   types, which JSR's publish-time type check uses.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
