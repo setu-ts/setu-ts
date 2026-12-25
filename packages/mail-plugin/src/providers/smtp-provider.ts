@@ -11,6 +11,7 @@ import { OptionalDependencyUnavailableError, withDeadline } from '@setu-ts/commo
 import type { ISmtpTransport, MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { hasMethods } from './shape.ts';
 import { toBase64 } from './encoding.ts';
+import { toSmtpError } from './bounded-send.ts';
 
 /** Methods an injected transport facade must expose. */
 const REQUIRED_METHODS = ['sendMail'] as const;
@@ -515,14 +516,15 @@ export class SmtpProvider implements MailProvider {
 
   /**
    * M70c: installs `isHealthy` from the transport's `verify()` when present;
-   * leaves it absent (unknown) otherwise.
+   * leaves it absent (unknown) otherwise. It tries the addresses `send` would,
+   * so a mail server that `send` can reach is not reported as down.
    */
   #installProbe(): void {
     const transport = this.#transport;
     if (transport !== null && typeof transport.verify === 'function') {
       this.isHealthy = async (): Promise<boolean> => {
         try {
-          await this.#useTransport((current) => current.verify!());
+          await this.#onAnyAddress((current) => current.verify!());
           return true;
         } catch {
           return false;
@@ -555,24 +557,44 @@ export class SmtpProvider implements MailProvider {
    * Sends a message over SMTP.
    *
    * @param message - The outgoing mail
-   * @throws {Error} If the provider is not connected or the transport rejects
+   * @throws {Error} If the provider is not connected or the server refuses the mail
+   * @throws {BackendUnavailableError} When no command was sent (the connection
+   *   was refused, the host is unknown, the server never greeted), or on a `4yz`
+   *   reply
+   * @throws {BackendOutcomeUnknownError} When the connection was lost or stalled
+   *   after that: the server may have accepted the mail
    */
   async send(message: OutgoingMail): Promise<void> {
     const mail = toNodemailerMessage(message);
+    try {
+      await this.#onAnyAddress((transport) => transport.sendMail(mail));
+    } catch (error) {
+      throw toSmtpError(error, isPreCommandFailure(error));
+    }
+  }
+
+  /**
+   * Runs one operation, a send or a health probe, on the first resolved address
+   * that takes it.
+   *
+   * @param run - The operation, given the transport to use
+   * @throws The last address's failure, or the first one that is not a failed connection
+   */
+  async #onAnyAddress(run: (transport: ISmtpTransport) => Promise<unknown>): Promise<void> {
     // Under `dnsTtlMs` a connection that fails before any command is tried on
     // the next resolved address (RFC 5321 §5.1), each address at most once and
     // at most `SMTP_MAX_ADDRESS_TRIES` in all; the last failure is the answer.
     const tried = new Set<string>();
     let lastError: unknown;
-    // Each round either sends or moves to an untried address; the bound only
-    // stops a pathological race between sends from looping.
+    // Each round either runs or moves to an untried address; the bound only
+    // stops a pathological race between calls from looping.
     for (let round = 0; round < SMTP_MAX_ADDRESS_TRIES * 2; round++) {
       let used: ISmtpTransport | undefined;
       let stale = false;
       try {
         // A retry runs on the address `#failover` chose, with no refresh: a
-        // fresh answer (or another send) could otherwise put it back on one
-        // this send already tried.
+        // fresh answer (or another call) could otherwise put it back on one
+        // this call already tried.
         await this.#useTransport((transport) => {
           used = transport;
           const address = this.#addressOf.get(transport);
@@ -580,7 +602,7 @@ export class SmtpProvider implements MailProvider {
             stale = true;
             return Promise.resolve();
           }
-          return transport.sendMail(mail);
+          return run(transport);
         }, tried.size === 0);
         if (!stale) return;
       } catch (error) {

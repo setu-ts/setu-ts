@@ -139,7 +139,8 @@ describe('Mail delivery during application stop', () => {
     },
   );
 
-  it('finishes stopping at the drain bound with a listener still hung', async () => {
+  // One bound before the kernel waits for requests, and one after.
+  it('finishes stopping after two drain bounds with a listener still hung', async () => {
     const app = createApplication({
       plugins: [RuntimePlugin(), MailPlugin({ defaults: { from: 'sender@example.com' } })],
     });
@@ -154,7 +155,7 @@ describe('Mail delivery during application stop', () => {
       const stopping = app.stop().then(() => {
         stopped = true;
       });
-      await vi.advanceTimersByTimeAsync(4999);
+      await vi.advanceTimersByTimeAsync(9_999);
       expect(listener).toHaveBeenCalledTimes(1);
       expect(stopped).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
