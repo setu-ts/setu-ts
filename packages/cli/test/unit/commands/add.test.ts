@@ -1777,7 +1777,7 @@ export function createApp(): IKernelApplication {
     );
     expect(out).not.toContain('already passes these options');
     expect(h.read('/app/setu.config.ts').replace(/\s+/g, ' ')).toContain(
-      "const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379', };",
+      "const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' };",
     );
   });
   // PR #519 review: an existing Compose file is never rewritten, and a selected service it
@@ -5578,9 +5578,8 @@ describe('starter handler-arm wiring', () => {
     await h.fs.writeFile(path, new TextEncoder().encode(source));
     expect(await h.run(['events', '--dir', '/app/shop'])).toBe(0);
     expect(h.read(path)).toContain(
-      'events: {\n          custom: { handlers: EVENT_HANDLERS },\n          handlers: EVENT_HANDLERS,',
+      'events: {\n        custom: { handlers: EVENT_HANDLERS },\n        handlers: EVENT_HANDLERS,',
     );
-    expect(h.read(path)).toContain('custom: { handlers: EVENT_HANDLERS }');
   });
   it('reuses an existing complete named barrel import while adding the absent arm', async () => {
     const h = await fullStack();
@@ -5870,7 +5869,7 @@ describe('the complete registrations are written', () => {
     harness({ '/app/package.json': '{}', '/app/setu.config.ts': config });
   const withCall = (config: string, symbol: string, pkg: string, call: string): string =>
     config
-      .replace('...(devtool?.plugins ?? []),', `      ${call},\n      ...(devtool?.plugins ?? []),`)
+      .replace('...(devtool?.plugins ?? []),', `${call},\n      ...(devtool?.plugins ?? []),`)
       .replace(
         "import { createApplication } from '@setu-ts/kernel';",
         `import { createApplication } from '@setu-ts/kernel';\nimport { ${symbol} } from '@setu-ts/${pkg}';`,
@@ -6684,6 +6683,7 @@ describe('the complete registrations are written', () => {
         "          host: process.env.SMTP_HOST || '127.0.0.1',",
         "          port: Number(process.env.SMTP_PORT || '1025'),",
         '        },',
+        "        defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' },",
         '      })',
       ].join('\n'),
     );
@@ -8783,16 +8783,8 @@ export function createApp() {
     }
   });
 
-  it('takes --signed-values as a plain flag, refuses a value for it, and still asks yes/no', async () => {
-    for (const argv of [
-      ['auth', '--signed-values=maybe'],
-      ['auth', '--signed-values=yes'],
-    ]) {
-      const h = project();
-      expect(await h.run(argv), argv.join(' ')).toBe(2);
-      expect(h.err.join('\n')).toContain('--signed-values');
-      expect(h.fs.projectWrites).toEqual([]);
-    }
+  // The dispatcher refuses `--signed-values=yes`: test/unit/flags.test.ts covers every plain flag.
+  it('takes --signed-values as a plain flag and still asks yes/no', async () => {
     const help = project();
     expect(await help.run(['--help'])).toBe(0);
     const text = help.out.join('\n');

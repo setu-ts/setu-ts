@@ -90,7 +90,7 @@ describe('a value on a flag that takes none', () => {
     const h = harness();
     expect(await h.run(['new', 'shop', '--template', 'rest', '--dry-run='])).toBe(0);
     expect(h.fs.writes).toEqual([]);
-    expect(await h.run(['new', 'shop', '--dry-rnu=true'])).toBe(2);
+    expect(await h.run(['new', 'shop', '--dryrun=true'])).toBe(2);
     expect(h.err.lines.join('\n')).toContain('--dry-run');
     expect(h.err.lines.join('\n')).not.toContain('takes no value');
     expect(await h.run(['new', 'shop', '--di=container'])).toBe(2);

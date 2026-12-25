@@ -172,12 +172,13 @@ describe('a generated member and a standalone project', () => {
     'draws no warning from %s',
     async (template) => {
       const h = harness();
-      expect(await h.run('/work', 'new', 'solo', '--template', template)).toBe(0);
+      const chosen = template === 'minimal' ? [] : ['--template', template];
+      expect(await h.run('/work', 'new', 'solo', ...chosen)).toBe(0);
       await h.run('/work/solo', 'check');
       expect(h.out.join('\n')).not.toContain('setu.W009');
 
       expect(await h.run('/work', 'new', 'acme', '--workspace')).toBe(0);
-      expect(await h.run('/work/acme', 'g', 'app', 'one', '--template', template)).toBe(0);
+      expect(await h.run('/work/acme', 'g', 'app', 'one', ...chosen)).toBe(0);
       expect(await h.run('/work/acme', 'check'), h.out.join('\n')).toBe(0);
       expect(h.out.join('\n')).not.toContain('setu.W009');
     },

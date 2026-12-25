@@ -251,10 +251,10 @@ export function registerOrdersRoutes(router: IRouterApi): void {
   void [router, ${names}];
 }
 `;
-    // One line at 88 columns; the longer specifier takes it past 100.
+    // One line at 100 columns; the longer specifier takes it past 100.
     await fs.writeFile(
       '/work/shop/src/controllers/orders.controller.ts',
-      encoder.encode(controller.replace('order-helpers', 'common-customer-order-helpers')),
+      encoder.encode(controller.replace('order-helpers', 'customer-order-helpers')),
     );
     await fs.writeFile(
       '/work/shop/src/controllers/refunds.controller.ts',

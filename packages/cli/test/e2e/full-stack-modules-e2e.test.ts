@@ -104,7 +104,7 @@ it(
       // (1, X91-2) The generated module tests pass with no hand edit: they sign a
       // session and send its CSRF token.
       // A fresh clone has no dotenv file: the committed `.env.test` stands in.
-      await nodeFs.rm(`${project}/.env`);
+      await nodeFs.rename(`${project}/.env`, `${project}/.env.local`);
       const unit = await npmRun(project, 'test');
       expect(unit.code, unit.output).toBe(0);
       process.stdout.write(
@@ -122,6 +122,8 @@ it(
           .join('\n')}\n`,
       );
 
+      // The server itself takes no test secrets: it needs the project's own file.
+      await nodeFs.rename(`${project}/.env.local`, `${project}/.env`);
       const { result, output: serverOutput } = await withNodeServer(project, async (origin) => {
         const summary = await fetch(`${origin}/api/notes/summary`);
         expect(summary.status).toBe(200);

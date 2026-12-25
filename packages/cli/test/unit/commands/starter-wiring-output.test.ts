@@ -132,16 +132,10 @@ for (const semicolon of [';', '']) {
       new TextEncoder().encode(h.base.replace(LAST_IMPORT, multiline)),
     );
     expect(await h.add(['events'])).toBe(0);
-    const formattedBase = h.base.replace(
-      LAST_IMPORT,
-      "import { GENERATED_PLUGINS, GENERATED_PLUGINS as other } from './src/plugins/index.ts';",
-    );
-    // Expected output is authored independently of the editor and of its formatter.
-    const wanted = formattedBase
-      .replace(
-        "from './src/plugins/index.ts';",
-        "from './src/plugins/index.ts';\nimport { EVENT_HANDLERS } from './src/events/index.ts';",
-      )
+    // Expected output is authored independently of the editor. The import is not in
+    // the project's own format, so the file keeps the layout it was given.
+    const wanted = h.base
+      .replace(LAST_IMPORT, `${multiline}\nimport { EVENT_HANDLERS } from './src/events/index.ts';`)
       .replace(
         '      return {\n',
         '      return {\n        events: { handlers: EVENT_HANDLERS },\n',

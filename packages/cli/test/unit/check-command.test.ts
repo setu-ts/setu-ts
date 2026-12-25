@@ -475,6 +475,9 @@ it('renders each stable id with its severity and strict counts', () => {
     'src/controllers/legacy.ts is not a `.controller.ts` file, so no barrel lists it; rename it to `legacy.controller.ts`, the file name its export registerLegacyRoutes matches.',
     'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
     'AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+    'src/controllers/index.ts registers src/controllers/billing.routes.ts, and setu no longer lists `.routes.ts` files: rewriting it would drop its routes.',
+    'src/modules/orders/index.ts does not export registerOrdersModule, which src/modules/index.ts imports from it.',
+    'setu.config.ts uses nothing from src/transport/index.ts, so `setu workspace broker` and `setu workspace rpc` refuse; add:',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {
