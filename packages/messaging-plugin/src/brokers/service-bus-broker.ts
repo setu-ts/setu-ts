@@ -162,6 +162,19 @@ export interface IServiceBusReceiver {
     maxMessageCount: number,
     options?: { maxWaitTimeInMs?: number },
   ): Promise<unknown[]>;
+  /**
+   * Reads messages without locking or changing them. Optional: without it, an
+   * outage a consumer saw is not checked through its receiver.
+   * @param maxMessageCount - The most messages to read
+   * @param options - Aborts the read
+   * @returns The messages, possibly none
+   * @throws On a failed read
+   * @since 0.15.0
+   */
+  peekMessages?(
+    maxMessageCount: number,
+    options?: { abortSignal?: AbortSignal },
+  ): Promise<unknown[]>;
   close(): Promise<void>;
 }
 
@@ -352,6 +365,15 @@ export interface IServiceBusTransport {
 export interface IServiceBusSubscription {
   /** Close the receiver. */
   close(): Promise<void>;
+  /**
+   * Checks that the subscription can be read, without receiving or changing a
+   * message.
+   * @param options - Aborts the check
+   * @returns Resolves when Service Bus answered, also with no message waiting
+   * @throws When it did not answer
+   * @since 0.15.0
+   */
+  peek?(options?: { abortSignal?: AbortSignal }): Promise<void>;
 }
 
 /**
@@ -411,6 +433,8 @@ export interface IServiceBusBatchReceiver {
   receive(maxMessages: number, maxWaitMs: number): Promise<IServiceBusBatchMessage[]>;
   /** Close the receiver. */
   close(): Promise<void>;
+  /** As {@linkcode IServiceBusSubscription.peek}. */
+  peek?(options?: { abortSignal?: AbortSignal }): Promise<void>;
 }
 
 /**
@@ -667,6 +691,22 @@ async function closeReceiver(entry: OpenReceiver): Promise<void> {
   }
 }
 
+/** The `peek` of a receiver whose SDK has one; the peeked message goes no further. */
+function peekOf(receiver: IServiceBusReceiver): Pick<IServiceBusSubscription, 'peek'> {
+  if (receiver.peekMessages === undefined) return {};
+  return {
+    peek: async (options) => {
+      await receiver.peekMessages!(1, options);
+    },
+  };
+}
+
+/** One subscription the broker holds, and its receiver while it has one. */
+interface HeldSubscription {
+  readonly close: () => Promise<void>;
+  readonly receiver: () => Pick<IServiceBusSubscription, 'peek'> | undefined;
+}
+
 /**
  * Lazily load the Azure Service Bus SDK.
  *
@@ -857,6 +897,7 @@ export function adaptServiceBusModule(
 
       let closed = false;
       return {
+        ...peekOf(receiver),
         close: async () => {
           if (closed) return;
           closed = true;
@@ -881,6 +922,7 @@ export function adaptServiceBusModule(
       });
       let closed = false;
       return {
+        ...peekOf(receiver),
         receive: async (maxMessages: number, maxWaitMs: number) => {
           if (receiver.receiveMessages === undefined) {
             throw new Error(
@@ -1018,7 +1060,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #generation = 0;
   #transport: IServiceBusTransport | null = null;
   #ready = false;
-  #subscriptions: Map<string, IServiceBusSubscription>;
+  #subscriptions: Map<string, HeldSubscription>;
   #rr: RequestReplyCore;
   #replyInbox: { invalidate(): void } | null = null;
   #retryOptions: ServiceBusRetryOptions | undefined;
@@ -1039,6 +1081,11 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #probe: (() => Promise<boolean | undefined>) | null = null;
   /** The uncached management-probe operation, used to invalidate stale probe results after an outage. */
   #probeSource: (() => Promise<boolean | undefined>) | null = null;
+  /**
+   * Checks an outage through a subscription, for a service that publishes
+   * nothing and whose management endpoint cannot answer. One per outage.
+   */
+  #peekProbe: (() => Promise<boolean | undefined>) | null = null;
   /**
    * How long a positive data-plane outcome stays authoritative (M99a).
    * A negative outcome stays authoritative until a successful publish, a delivery or a
@@ -1240,6 +1287,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       // answers `undefined` — not known down (M70c), never stale `true`.
       this.#probe = null;
       this.#probeSource = null;
+      this.#peekProbe = null;
       // The evidence window shares the probe's fate (M95b): a surviving
       // outcome would serve stale `true` for a client that no longer exists.
       this.#evidence = null;
@@ -1266,7 +1314,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
    *
    * A retained negative outcome returns `false` WITHOUT waiting for the
    * management probe (V8-1): the probe is started in the background, and only
-   * when it settles `true` does it clear the outcome — so the NEXT read, not
+   * when it settles `true` — or, failing that, when one of the broker's open
+   * subscriptions can be peeked — is the outcome cleared, so the NEXT read, not
    * this one, answers through the probe again. Awaiting it here was a race the
    * caller lost: the `messaging` indicator bounds this call with the same 2 s
    * the probe is bounded with, so a probe that could not reach the namespace
@@ -1290,21 +1339,18 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       return evidence;
     }
     const probe = this.#probe;
-    if (probe === null) {
-      return evidence;
-    }
     if (evidence === false) {
       this.#clearNegativeOutcomeInBackground(probe);
       return false;
     }
-    return await probe();
+    return probe === null ? undefined : await probe();
   }
 
   /**
-   * Starts the management probe without awaiting it, clearing the retained
-   * negative outcome only if the probe answers `true`.
+   * Starts the management probe without awaiting it, then the peek if that did
+   * not answer `true`, clearing the retained negative outcome only if one did.
    *
-   * The probe is the cached, coalesced one, so repeated reads during an
+   * Each probe is the cached, coalesced one, so repeated reads during an
    * outage share one in-flight probe rather than stacking them, and it never
    * rejects. The clear is skipped when the probe is no longer current: a
    * `disconnect()` drops it, and every newly recorded failure rebuilds it —
@@ -1312,21 +1358,45 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
    * The evidence record must also still be current, preserving newer publish
    * or delivery evidence even when the probe itself has not changed.
    */
-  #clearNegativeOutcomeInBackground(probe: () => Promise<boolean | undefined>): void {
+  #clearNegativeOutcomeInBackground(probe: (() => Promise<boolean | undefined>) | null): void {
     const negative = this.#evidence;
-    void probe().then((reachable) => {
-      if (reachable === true && this.#probe === probe && this.#evidence === negative) {
+    const peek = this.#peekProbe;
+    void (async () => {
+      const reachable = (await probe?.()) === true || (await peek?.()) === true;
+      if (reachable && this.#probe === probe && this.#evidence === negative) {
         this.#evidence = null;
       }
-    });
+    })();
   }
 
   /** Creates one bounded, cached management-plane probe from the current transport. */
   #createManagementProbe(): (() => Promise<boolean | undefined>) | null {
-    const source = this.#probeSource;
-    if (source === null) {
-      return null;
-    }
+    return this.#probeSource === null ? null : this.#createProbe(this.#probeSource);
+  }
+
+  /**
+   * Creates one bounded, cached probe that peeks the subscription that saw the
+   * outage, or any open one when that is gone. Without one it cannot answer.
+   */
+  #createPeekProbe(subscriptionId: string | undefined): () => Promise<boolean | undefined> {
+    return this.#createProbe(async () => {
+      const held = [...this.#subscriptions.values()];
+      const own =
+        subscriptionId === undefined ? undefined : this.#subscriptions.get(subscriptionId);
+      const receiver = [own, ...held]
+        .map((subscription) => subscription?.receiver())
+        .find((candidate) => candidate?.peek !== undefined);
+      if (receiver === undefined) return undefined;
+      await withDeadline((abortSignal) => receiver.peek!({ abortSignal }), {
+        timeoutMs: PROBE_TIMEOUT_MS,
+        onTimeout: () => new Error('Service Bus did not answer a peek'),
+        timing: resolveProbeTiming(this.#runtime),
+      });
+      return true;
+    });
+  }
+
+  #createProbe(source: () => Promise<boolean | undefined>): () => Promise<boolean | undefined> {
     return createCachedProbe<boolean | undefined>({
       probe: source,
       // A probe that times out or rejects has not reached the namespace, so
@@ -1370,13 +1440,14 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
    * Records a send outcome, a receive outage or a delivered message. Publish
    * failures before entering the transport carry no data-plane evidence.
    */
-  #recordDataPlaneOutcome(reachable: boolean): void {
+  #recordDataPlaneOutcome(reachable: boolean, subscriptionId?: string): void {
     this.#evidence = { at: this.#runtime.hrtime(), reachable };
     if (!reachable) {
       // A positive cached management answer from before the data-plane outage
       // cannot contradict the outage. Rebuild the cache so the next check
       // asks the management plane anew.
       this.#probe = this.#createManagementProbe();
+      this.#peekProbe = this.#createPeekProbe(subscriptionId);
     }
   }
 
@@ -1555,7 +1626,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       });
       return closing;
     };
-    this.#subscriptions.set(subscriptionId, { close });
+    this.#subscriptions.set(subscriptionId, { close, receiver: () => current });
     let budget = this.#retry.maxAttempts;
     const warnOnce = (kind: string, message: string): void => {
       const key = kind + ':' + topic + '/' + queue;
@@ -1612,7 +1683,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
             if (!receiverCurrent()) return;
             if (independent && source === 'receive' && isServiceBusEntityMissing(error))
               recoverReceiver(receiver);
-            else this.#onReceiveError(error, source);
+            else this.#onReceiveError(error, source, subscriptionId);
           },
         },
       );
@@ -1873,8 +1944,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     return markFanOut({ unsubscribe: close }, independent);
   }
 
-  #onReceiveError(error: unknown, source: string): void {
-    if (source === 'receive' && isServiceBusOutage(error)) this.#recordDataPlaneOutcome(false);
+  #onReceiveError(error: unknown, source: string, subscriptionId?: string): void {
+    if (source === 'receive' && isServiceBusOutage(error))
+      this.#recordDataPlaneOutcome(false, subscriptionId);
   }
 
   #write(message: string, level: 'warn' | 'error' = 'warn'): void {
@@ -2179,7 +2251,10 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       });
       return closing;
     };
-    this.#subscriptions.set(subscriptionId, { close });
+    this.#subscriptions.set(subscriptionId, {
+      close,
+      receiver: () => (ended ? undefined : receiver),
+    });
 
     /**
      * The ONE per-delivery failure path of this subscription: log (once per
@@ -2354,7 +2429,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
           return;
         } catch (error) {
           if (!active()) return;
-          this.#onReceiveError(error, 'receive');
+          this.#onReceiveError(error, 'receive', subscriptionId);
           this.#write(
             `Service Bus batch receive failed (${errorName(error)}); retrying in ${SERVICE_BUS_RECOVERY_RETRY_MS}ms`,
             'error',

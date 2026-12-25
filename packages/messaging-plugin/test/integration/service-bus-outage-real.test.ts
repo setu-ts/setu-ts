@@ -52,6 +52,9 @@ import { createNodeRuntimeServices } from '@setu-ts/runtime';
 
 const connectionString = process.env['SERVICEBUS_CONNECTION_STRING'];
 const skipReal = connectionString === undefined;
+/** The emulator container this suite stops and starts, and the subscription its topic has. */
+const container = process.env['SERVICE_BUS_EMULATOR_CONTAINER'] ?? 'he-sb';
+const subscription = 'consumers';
 
 /** Probe backend support before making a claim about the reply inbox lifetime. */
 async function supportsIdleLifetime(
@@ -321,9 +324,7 @@ describe(
   },
   () => {
     it('publish → 200; stop → publish rejects → 503 at +0/+3/+7 s; restart → publish → 200', async () => {
-      // he-sb is the emulator container the documented run command names; its
-      // AMQP port is published on 5673 (5672 is RabbitMQ's).
-      const containerId = (await docker(['ps', '-q', '--filter', 'name=he-sb'])).trim();
+      const containerId = (await docker(['ps', '-q', '--filter', `name=${container}`])).trim();
       expect(containerId).not.toBe('');
 
       const app = createApplication({
@@ -403,5 +404,46 @@ describe(
         await app.stop().catch(() => {});
       }
     });
+
+    it('a service that only consumes: stop → 503; restart → 200 with nothing published', async () => {
+      const containerId = (await docker(['ps', '-q', '--filter', `name=${container}`])).trim();
+      expect(containerId).not.toBe('');
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          HealthPlugin({ details: true }),
+          MessagingPlugin({
+            broker: 'service-bus',
+            connectionString: connectionString ?? '',
+            retryOptions: { maxRetries: 0 },
+            subscriptions: [
+              { topic: 'orders-roundtrip', handler: () => {}, options: { queue: subscription } },
+            ],
+          }),
+        ],
+      });
+      const readyBecomes = async (expected: number): Promise<void> => {
+        const end = performance.now() + 90_000;
+        let status = 0;
+        while (status !== expected && performance.now() < end) {
+          await wait(500);
+          const response = await app.fetch(new Request('http://localhost/ready'));
+          await response.body?.cancel();
+          status = response.status;
+        }
+        expect(status).toBe(expected);
+      };
+      await app.start();
+      try {
+        await readyBecomes(200);
+        await docker(['stop', containerId]);
+        await readyBecomes(503);
+        await docker(['start', containerId]);
+        await readyBecomes(200);
+      } finally {
+        await runProcess('docker', { args: ['start', containerId] });
+        await app.stop().catch(() => {});
+      }
+    }, 300_000);
   },
 );
