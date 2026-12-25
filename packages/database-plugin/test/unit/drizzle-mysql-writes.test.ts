@@ -33,6 +33,54 @@ describe('Drizzle MySQL affected-row writes', () => {
       expect(fixture.transactions).toBe(5);
     });
   }
+  for (const [mysqlProxy, locks] of [
+    [false, ['update', 'updateWhere']],
+    [true, []],
+  ] as const) {
+    it(`reads an update back ${mysqlProxy ? 'without a lock through the proxy' : 'with a lock, and a create without one'}`, async () => {
+      const fixture = mysqlDrizzle();
+      const locked: string[] = [];
+      let running = '';
+      const { select } = fixture.db;
+      fixture.db.select = (fields) => {
+        const builder = select(fields);
+        return {
+          ...builder,
+          from: (table) => {
+            const from = builder.from(table);
+            return {
+              ...from,
+              where: (predicate) =>
+                Object.assign(from.where(predicate), {
+                  for: (strength: 'update') => {
+                    expect(strength).toBe('update');
+                    locked.push(running);
+                    return from.where(predicate);
+                  },
+                }),
+            };
+          },
+        } as ReturnType<typeof select>;
+      };
+      const source = createDrizzleDataSource(
+        fixture.db,
+        'user',
+        { user: fixture.table },
+        { ...operators, mysqlProxy },
+      );
+      running = 'create';
+      await source.create({ id: 'a', name: 'old' });
+      running = 'update';
+      expect(await source.update('a', { name: 'new' })).toMatchObject({ name: 'new' });
+      running = 'updateWhere';
+      expect(await source.updateWhere!('a', { name: 'new' }, { name: 'x' })).toMatchObject({
+        name: 'x',
+      });
+      running = 'findById';
+      await source.findById('a');
+      expect(locked).toEqual(locks);
+    });
+  }
   it('names the MySQL read-back when a create finds no row after its insert', async () => {
     const fixture = mysqlDrizzle();
     // A read-back that finds nothing: on the transactional path the stored key differs from the

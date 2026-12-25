@@ -109,6 +109,33 @@ describe('Drizzle real MySQL repository', { skip: !process.env['MYSQL_URL'] }, (
   });
 });
 
+it(
+  "an update that changes nothing still answers another transaction's committed row",
+  { skip: !process.env['MYSQL_URL'] },
+  async () => {
+    const h = await mysqlHarness('drizzle');
+    try {
+      const repo = h.database.getRepository<Record<string, unknown>>('Row');
+      for (const id of ['plain', 'where']) {
+        await repo.create({ id, name: 'same', version: 1, balance: 100 });
+      }
+      await h.database.transaction(async (uow) => {
+        const rows = uow.getRepository<Record<string, unknown>>('Row');
+        // The first read fixes this transaction's snapshot at 100.
+        expect(await rows.findById('plain')).toMatchObject({ balance: 100 });
+        await h.pool.query('UPDATE `rows` SET balance = 250');
+        const committed = { name: 'same', balance: 250 };
+        expect(await rows.update('plain', { name: 'same' })).toMatchObject(committed);
+        expect(await rows.updateWhere!('where', { version: 1 }, { name: 'same' })).toMatchObject(
+          committed,
+        );
+      });
+    } finally {
+      await h.dispose();
+    }
+  },
+);
+
 describe('Drizzle real MySQL withReplicas()', { skip: !process.env['MYSQL_URL'] }, () => {
   it('reads the replica too: a replica session under NO_BACKSLASH_ESCAPES refuses connect by name', async () => {
     const { drizzle } = await import('drizzle-orm/mysql2');

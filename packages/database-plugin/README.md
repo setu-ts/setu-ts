@@ -398,7 +398,10 @@ MySQL has no `RETURNING`, so a write builder without `returning()` takes the aff
   sent, with `UnsupportedQueryFeatureError('create')`: the database fills the key and the driver
   cannot report it.
 - The write and its read-back run in one Drizzle `transaction()` on one connection (directly on the
-  transaction inside a unit of work), so the row read back is the one this write produced.
+  transaction inside a unit of work), so the row read back is the one this write produced. The
+  read-back of `update` and `updateWhere` is `SELECT … FOR UPDATE`: it returns the newest committed
+  values of a row this transaction already holds locked, also when the update changes nothing. A
+  `create` reads its own row back without a lock.
 - The count is read from mysql2's `[ResultSetHeader, FieldPacket[]]` result, or a bare
   `{ affectedRows }`. A driver reporting anything else is refused by name with
   `UnsupportedQueryFeatureError('write')`, never guessed.

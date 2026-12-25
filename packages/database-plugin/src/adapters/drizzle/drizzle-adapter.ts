@@ -158,6 +158,8 @@ type DrizzleSelectQuery = PromiseLike<Record<string, unknown>[]> & {
   orderBy(...expressions: unknown[]): DrizzleSelectQuery;
   limit(value: number | SQL): DrizzleSelectQuery;
   offset(value: number): DrizzleSelectQuery;
+  /** MySQL and PostgreSQL row locking; absent on SQLite. */
+  for?(strength: 'update'): DrizzleSelectQuery;
 };
 
 type DrizzleInsert = {
@@ -980,15 +982,22 @@ function createDrizzleDataSourceInner(
   const readBack = async (
     db: DrizzleInstance,
     id: import('@setu-ts/common').EntityKey,
+    latest = false,
   ): Promise<Record<string, unknown> | null> => {
     const values = keyValues(id, keyColumns, `read-back on '${entity}'`);
     const predicates = keyColumns.map((column, index) =>
       operators.eq(columnFor(drizzleTable, entity, column), values[index]),
     );
-    const rows = await db
+    const query = db
       .select()
       .from(drizzleTable)
       .where(operators.and(...predicates));
+    // MySQL's snapshot still shows the old row after a write that changed no
+    // value. A locking read returns the latest one, which this transaction
+    // already holds. The proxy has no transaction for a lock to live in.
+    const rows = await (latest && operators.mysqlProxy !== true && query.for !== undefined
+      ? query.for('update')
+      : query);
     return rows[0] ?? null;
   };
   const write = async (
@@ -1003,7 +1012,7 @@ function createDrizzleDataSourceInner(
       const count = affectedRowsOf(await (make(db) as unknown), entity, operation);
       if (operation === 'delete') return count > 0 ? [{}] : [];
       if (conditional && count === 0) return [];
-      const row = await readBack(db, id);
+      const row = await readBack(db, id, true);
       return row === null ? [] : [row];
     };
     return operation === 'delete' ? await run(instance) : await pair(run);

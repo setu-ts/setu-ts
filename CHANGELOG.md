@@ -45,6 +45,8 @@ All notable changes to this project are documented here. The format follows
   applied or a 500.
 - **database-plugin** (M152a) — A value too long for a MySQL column answers 400 through Prisma also
   where MySQL reports it as truncated data (1265), for example an unknown `ENUM` value.
+- **database-plugin** (M152a) — On MySQL through Drizzle, `update()` returns the row's newest
+  committed values also when another transaction changed it first.
 - **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
   one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a
