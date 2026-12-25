@@ -139,6 +139,7 @@ describe('setu add database without --type', () => {
     ["out: '/abs/db'", '--allow-write=/abs/db', []],
     ["out: '.'", '--allow-write=.', []],
     ["...shared, schema: './schema.ts'", '--allow-write', []],
+    ["__proto__: shared, schema: './schema.ts'", '--allow-write', []],
     // A folder this cannot read is not guessed: the grant stays open rather than wrong.
     ["out: ['a', 'b'].join('/')", '--allow-write', []],
     ["out: './my migrations'", '--allow-write', []],

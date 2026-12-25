@@ -263,12 +263,12 @@ export async function existingDrizzleDialect(
 
 /**
  * The folder drizzle-kit writes migrations to: the one a kept `drizzle.config.ts` names, or
- * the one the CLI's own config does.
+ * `drizzle`, which is the tool's default and the one the CLI's own config names.
  *
  * @param fs - The filesystem to read through
  * @param dir - The project directory
- * @returns The folder without a trailing slash, or `undefined` when a kept config names none
- *   this can read, or one a shell would not take as a plain word
+ * @returns The folder without a trailing slash, or `undefined` when a kept config cannot be
+ *   read, or names a folder a shell would not take as a plain word
  */
 export async function drizzleOutput(fs: IFileSystem, dir: string): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
@@ -308,7 +308,7 @@ async function configString(
 /**
  * The string literal an object literal gives one name, when every property is
  * a plain, non-computed `name: value` pair and exactly one has that name. A
- * spread, a computed or quoted key, a method or getter may set the name
+ * spread, a computed or quoted key, a method, getter or `__proto__` may set the name
  * itself, so a literal holding one gives none. `absent` answers for a literal
  * that plainly does not set the name.
  */
@@ -318,7 +318,7 @@ function literalString(object: AstNode, name: string, absent?: string): string |
     if (property.type !== 'ObjectProperty' || field(property, 'computed') === true)
       return undefined;
     const key = identifierName(field(property, 'key'));
-    if (key === undefined) return undefined;
+    if (key === undefined || key === '__proto__') return undefined;
     if (key === name) values.push(field(property, 'value'));
   }
   if (values.length === 0) return absent;
