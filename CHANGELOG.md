@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
   independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
-  whose JSR job failed ([The JSR mirror](docs/releasing.md#the-jsr-mirror)).
+  whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
