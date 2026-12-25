@@ -624,11 +624,11 @@ export class SqsQueue implements QueueAdapter {
 
   /**
    * Aborts every in-flight long poll and answers later reserves with no jobs
-   * until the next `connect()`, so a stopping consumer neither waits out an
-   * idle `waitTimeSeconds` nor receives a message after intake stopped. A
-   * message whose receive is aborted mid-response becomes visible again after
-   * the visibility timeout, as on `disconnect()`. `QueueService` calls it when
-   * its shutdown drain starts; an application has no reason to call it.
+   * until the next `connect()`, so a stopping consumer does not wait out an
+   * idle `waitTimeSeconds`. An abort cannot recall a message SQS is already
+   * handing over: it becomes visible again after the visibility timeout, and
+   * the receive counts, as on `disconnect()`. `QueueService` calls it when its
+   * shutdown drain starts; an application has no reason to call it.
    *
    * @since 0.14.0
    */

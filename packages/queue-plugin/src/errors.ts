@@ -73,6 +73,41 @@ export class SqsDeadLetterTargetMissingError extends Error {
 }
 
 /**
+ * RabbitMQ refused to declare a queue this plugin needs: one of that name exists
+ * with other settings (`406`), or the user may not configure it (`403`). Not an
+ * outage, so repeating the call does not help. It stops the start for a
+ * processor in `processors`, and rejects `add()`.
+ *
+ * @since 0.15.0
+ */
+export class RabbitMqQueueRefusedError extends Error {
+  /** The RabbitMQ queue. */
+  readonly queue: string;
+  /** RabbitMQ's reply code, `403` or `406`. */
+  readonly code: number;
+
+  /**
+   * @param queue - The RabbitMQ queue
+   * @param code - RabbitMQ's reply code
+   * @param settings - The settings it was declared with, for the message
+   * @param cause - The driver's error
+   */
+  constructor(queue: string, code: number, settings: string, cause: unknown) {
+    super(
+      `RabbitMQ refused queue ${JSON.stringify(queue)} (${code}): ` +
+        (code === 403
+          ? 'the user lacks the permission to declare it.'
+          : `it exists with other settings than ${settings}. Delete it once it is empty, ` +
+            'so that it is created again, or use another prefix.'),
+      { cause },
+    );
+    this.name = 'RabbitMqQueueRefusedError';
+    this.queue = queue;
+    this.code = code;
+  }
+}
+
+/**
  * Thrown by a queue backend's `connect()` when the runtime platform is
  * Cloudflare Workers and the SDK cannot function. The throw fails
  * `app.start()` at the earliest possible point.

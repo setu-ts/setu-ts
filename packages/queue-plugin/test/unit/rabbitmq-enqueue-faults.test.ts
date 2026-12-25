@@ -38,7 +38,8 @@ describe('RabbitMQ enqueue faults', () => {
         expect(error).toMatchObject({
           source: 'queue-plugin: rabbitmq enqueue',
           cause: {
-            message: `RabbitMQ could not declare queue ${JSON.stringify(physicalQueue)} before enqueue`,
+            message:
+              'RabbitMQ could not declare the queues of "he.queue.build.ready" before enqueue',
           },
         });
         expect(((error as Error).cause as Error).cause).toBe(driverError);

@@ -13,7 +13,7 @@
  */
 
 import { Buffer } from 'node:buffer';
-import { StaleClaimError } from '../errors.ts';
+import { RabbitMqQueueRefusedError, StaleClaimError } from '../errors.ts';
 import type { QueueAdapter } from './queue-adapter.ts';
 import type {
   IAmqpQueueChannel,
@@ -30,6 +30,7 @@ import {
   deadlineRangeError,
   describeError,
   ReconnectSupervisor,
+  resolveProbeTiming,
   withDeadline,
 } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
@@ -100,6 +101,9 @@ async function resolveClient(
   // opens after it is closed at once, since the supervisor has moved on.
   const attempt = amqplib.connect(url, {
     timeout: CONNECT_TIMEOUT_MS,
+    // Without it the socket holds a small frame back until the previous one is
+    // acknowledged, up to 40 ms, on every enqueue and settle.
+    noDelay: true,
   }) as unknown as Promise<IAmqpQueueConnection>;
   let expired = false;
   try {
@@ -201,7 +205,7 @@ export function resolvePublishTimeoutMs(value: number | undefined): number {
  * relies on `publishTimeoutMs` alone to settle a confirm that never arrives.
  */
 interface CloseObservable {
-  on(event: 'close', listener: () => void): unknown;
+  on(event: 'close' | 'error', listener: () => void): unknown;
   off(event: 'close', listener: () => void): unknown;
 }
 
@@ -311,6 +315,18 @@ function fitsAmqpShortString(value: string): boolean {
   return new TextEncoder().encode(value).length <= 255;
 }
 
+/** AMQP's class id of the queue methods. */
+const AMQP_QUEUE_CLASS = 50;
+
+/**
+ * RabbitMQ's reply code when it refused a queue declaration for its settings
+ * (`406`) or for missing permission (`403`); `null` for any other failure.
+ */
+function refusalCode(error: unknown): number | null {
+  const { code, classId } = (error ?? {}) as { code?: unknown; classId?: unknown };
+  return classId === AMQP_QUEUE_CLASS && (code === 403 || code === 406) ? code : null;
+}
+
 /** The highest job priority the queue declares and forwards (plan M149 D4). */
 export const RABBITMQ_MAX_PRIORITY = 9;
 
@@ -373,8 +389,10 @@ export class RabbitMqQueue implements QueueAdapter {
   >;
   // Recurring jobs (in-memory, non-durable)
   #recurringJobs: Map<string, StoredRecurring>;
-  // Track asserted queues to avoid redundant asserts
-  #asserted: Set<string>;
+  /** Job names whose queues this connection has declared. */
+  #asserted = new Set<string>();
+  /** Declarations not answered yet, by job name. */
+  #declaring = new Map<string, Promise<void>>();
 
   /**
    * Creates a new RabbitMQ queue adapter.
@@ -399,7 +417,6 @@ export class RabbitMqQueue implements QueueAdapter {
     this.#reportWarning = options?.reportWarning;
     this.#processing = new Map();
     this.#recurringJobs = new Map();
-    this.#asserted = new Set();
     this.#supervisor = this.#createSupervisor();
   }
 
@@ -444,10 +461,37 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   /**
-   * Assert the per-name queues (ready, delay, dead) lazily and idempotently.
+   * Declares a consumed name's queues before the first poll, so a queue RabbitMQ
+   * refuses stops the start instead of failing every poll.
+   *
+   * @param name - The job name
+   * @throws {RabbitMqQueueRefusedError} When RabbitMQ refuses one
+   * @throws {BackendUnavailableError} When it could not be asked
+   * @internal
+   */
+  async prepareConsumer(name: string): Promise<void> {
+    const source = 'queue-plugin: rabbitmq declare';
+    try {
+      await withDeadline(() => this.#assertQueues(name), {
+        timeoutMs: this.#publishTimeoutMs,
+        onTimeout: () =>
+          new Error(
+            `RabbitMQ did not answer within ${this.#publishTimeoutMs} ms (publishTimeoutMs)`,
+          ),
+        timing: resolveProbeTiming(this.#runtime),
+      });
+    } catch (error) {
+      if (error instanceof RabbitMqQueueRefusedError || error instanceof RangeError) throw error;
+      throw new BackendUnavailableError(source, { cause: error });
+    }
+  }
+
+  /**
+   * Declares a name's queues once per connection. Callers at the same time share
+   * one declaration.
    */
   async #assertQueues(name: string, operation?: RabbitPublishOperation): Promise<void> {
-    if (!this.#channel) {
+    if (!this.#channel || !this.#connection) {
       throw new Error('RabbitMqQueue is not connected');
     }
 
@@ -456,46 +500,77 @@ export class RabbitMqQueue implements QueueAdapter {
     // channel's RPC slot waiting forever.
     const problem = this.jobNameProblem(name);
     if (problem !== null) throw new RangeError(problem);
-    const readyQ = this.#readyQueue(name);
-    const delayQ = this.#delayQueue(name);
-    const deadQ = this.#deadQueue(name);
+    const asserted = this.#asserted;
+    if (asserted.has(name)) return;
+    let declaration = this.#declaring.get(name);
+    if (declaration === undefined) {
+      const declaring = this.#declaring;
+      const pending = this.#declareQueues(this.#connection, name)
+        .then(() => void asserted.add(name))
+        .finally(() => declaring.delete(name));
+      declaring.set(name, pending);
+      declaration = pending;
+    }
+    try {
+      await declaration;
+    } catch (cause) {
+      if (operation === undefined || cause instanceof RabbitMqQueueRefusedError) throw cause;
+      throw new BackendUnavailableError(this.#publishSource(operation), {
+        cause: new Error(
+          `RabbitMQ could not declare the queues of ${JSON.stringify(this.#readyQueue(name))} before ${operation}`,
+          { cause },
+        ),
+      });
+    }
+  }
 
-    // Assert all three queues if not already done
-    for (const q of [readyQ, delayQ, deadQ]) {
-      if (!this.#asserted.has(q)) {
-        try {
-          if (q === delayQ) {
-            // Delay queue with DLX → ready
-            await this.#channel.assertQueue(q, {
-              durable: true,
-              deadLetterExchange: '',
-              deadLetterRoutingKey: readyQ,
-            });
-          } else if (q === readyQ) {
-            // Ready queue: durable, and a priority queue — RabbitMQ's native
-            // direction is larger-is-higher, matching `AddJobOptions.priority`
-            // (plan M149 D4). An existing non-priority `.ready` queue fails
-            // this redeclare (PRECONDITION_FAILED); the upgrade step is to
-            // delete it.
-            await this.#channel.assertQueue(q, {
-              durable: true,
-              maxPriority: RABBITMQ_MAX_PRIORITY,
-            });
-          } else {
-            // Dead queue: durable only
-            await this.#channel.assertQueue(q, { durable: true });
-          }
-        } catch (cause) {
-          if (operation === undefined) throw cause;
-          throw new BackendUnavailableError(this.#publishSource(operation), {
-            cause: new Error(
-              `RabbitMQ could not declare queue ${JSON.stringify(q)} before ${operation}`,
-              { cause },
-            ),
-          });
-        }
-        this.#asserted.add(q);
+  /**
+   * Declares the three queues of a name, on a channel of its own: RabbitMQ
+   * closes the channel a refused declaration came on.
+   */
+  async #declareQueues(connection: IAmqpQueueConnection, name: string): Promise<void> {
+    const ready = this.#readyQueue(name);
+    const channel = await connection.createChannel();
+    // amqplib throws an 'error' nothing listens to. The declaration carries it.
+    (channel as Partial<Pick<CloseObservable, 'on'>>).on?.('error', () => {});
+    try {
+      // Ready: a priority queue. RabbitMQ's own direction is larger is higher,
+      // as `AddJobOptions.priority` (plan M149 D4).
+      await this.#declareQueue(
+        channel,
+        ready,
+        { durable: true, maxPriority: RABBITMQ_MAX_PRIORITY },
+        `durable and x-max-priority ${RABBITMQ_MAX_PRIORITY}, which queues made before 0.14.0 lack`,
+      );
+      // Delay: an expired message goes back to the ready queue.
+      await this.#declareQueue(
+        channel,
+        this.#delayQueue(name),
+        { durable: true, deadLetterExchange: '', deadLetterRoutingKey: ready },
+        `durable and dead-lettering to ${JSON.stringify(ready)}`,
+      );
+      await this.#declareQueue(channel, this.#deadQueue(name), { durable: true }, 'durable');
+    } finally {
+      try {
+        await channel.close();
+      } catch {
+        // A refusal has closed it already.
       }
+    }
+  }
+
+  async #declareQueue(
+    channel: IAmqpQueueChannel,
+    queue: string,
+    options: Record<string, unknown>,
+    settings: string,
+  ): Promise<void> {
+    try {
+      await channel.assertQueue(queue, options);
+    } catch (error) {
+      const code = refusalCode(error);
+      if (code === null) throw error;
+      throw new RabbitMqQueueRefusedError(queue, code, settings, error);
     }
   }
 
@@ -619,7 +694,8 @@ export class RabbitMqQueue implements QueueAdapter {
         } catch (error) {
           if (
             error instanceof BackendUnavailableError ||
-            error instanceof BackendOutcomeUnknownError
+            error instanceof BackendOutcomeUnknownError ||
+            error instanceof RabbitMqQueueRefusedError
           )
             throw error;
           throw new BackendUnavailableError(source, { cause: publishCause(queue, error) });
@@ -652,7 +728,7 @@ export class RabbitMqQueue implements QueueAdapter {
       mode: 'drive',
       reconnect: () => this.#reconnect(),
       reassert: () => {
-        this.#asserted.clear();
+        this.#forgetDeclarations();
         return Promise.resolve();
       },
       replay: () => Promise.resolve(),
@@ -668,6 +744,12 @@ export class RabbitMqQueue implements QueueAdapter {
         };
       },
     });
+  }
+
+  /** New collections, so an old connection's late answer changes nothing. */
+  #forgetDeclarations(): void {
+    this.#asserted = new Set();
+    this.#declaring = new Map();
   }
 
   /** Attach before channel creation so a socket error always has a listener. */
@@ -741,7 +823,7 @@ export class RabbitMqQueue implements QueueAdapter {
     // Clear processing state
     this.#processing.clear();
     // Clear asserted queues so they are re-asserted on next connect
-    this.#asserted.clear();
+    this.#forgetDeclarations();
     delete this.isHealthy;
     // Close channel. Best-effort: after a backend outage amqplib has already
     // torn the channel down, so `close()` throws `IllegalOperationError:

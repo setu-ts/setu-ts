@@ -10,6 +10,7 @@
 import {
   type AddJobOptions,
   createCachedProbe,
+  BackendUnavailableError,
   describeError,
   toBackendFault,
   type HealthCheckResult,
@@ -572,8 +573,8 @@ export class QueueService implements IQueue {
     }
     this.#intakeStopped = true;
     // A blocking reserve (SQS's long poll) is cancelled, not waited out: an idle
-    // poll would hold the drain to its bound and could take a job after intake
-    // stopped (M143v review, D17). A throwing adapter costs only the abort.
+    // poll would hold the drain to its bound (M143v review, D17). A throwing
+    // adapter costs only the abort.
     try {
       this.#adapter.abortReserves?.();
     } catch (error) {
@@ -798,12 +799,13 @@ export class QueueService implements IQueue {
 
   #transientPreparation(error: unknown): boolean {
     return (
-      error instanceof SqsDeadLetterTargetMissingError &&
-      (error.reason === 'attributes-unavailable' || error.reason === 'target-unresolvable')
+      error instanceof BackendUnavailableError ||
+      (error instanceof SqsDeadLetterTargetMissingError &&
+        (error.reason === 'attributes-unavailable' || error.reason === 'target-unresolvable'))
     );
   }
 
-  /** Refuses definite failures; transient failures back off without polling SQS. */
+  /** Refuses definite failures; transient failures back off without polling. */
   #preparationFailed(name: string, error: unknown): void {
     if (this.#transientPreparation(error)) {
       const now = this.#runtime.hrtime();
@@ -816,7 +818,12 @@ export class QueueService implements IQueue {
     } else this.#preparationRefused.add(name);
     // Once per name AND reason: a changed transient reason, or a transient
     // failure followed by a definite refusal, is reported again.
-    const reason = error instanceof SqsDeadLetterTargetMissingError ? error.reason : 'other';
+    const reason =
+      error instanceof SqsDeadLetterTargetMissingError
+        ? error.reason
+        : error instanceof BackendUnavailableError
+          ? 'unavailable'
+          : 'other';
     const key = reason + ':' + name;
     if (!this.#preparationReported.has(key)) {
       this.#preparationReported.add(key);
