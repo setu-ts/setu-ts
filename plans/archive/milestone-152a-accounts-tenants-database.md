@@ -453,9 +453,9 @@ built in its own commit. V14-176 was decided by the maintainer directly on 2026-
   its lockfile and `pnpm-lock.yaml` follow it. The example applications that pin `0.45.2` exactly
   move to the range too, except `apps/semantic-search`, whose pin a CLI test asserts, so that the
   workspace resolves one copy per version.
-- **The floor stays tested:** a dev dependency `drizzle-orm-floor` (`npm:drizzle-orm@0.45.2`, also
-  in `vector-store-plugin`) and a test alias run the Drizzle suites against 0.45.2 in
-  `pnpm run check:compat`; the normal suites use the newest 0.45.
+- **The floor stays tested:** a dev dependency `drizzle-orm-floor` (an npm alias of
+  `drizzle-orm@0.45.2`, also in `vector-store-plugin`) and a test alias run the Drizzle suites
+  against 0.45.2 in `pnpm run check:compat`; the normal suites use the newest 0.45.
 - **Prisma:** `prisma@^7` and `@prisma/client@^7` become optional peers of `database-plugin`, so an
   install beside Prisma 8, or 6 and older, stops with npm's `ERESOLVE`. No source file imports them,
   so `scripts/node-manifests.ts` gains an override kind that states a peer-only range; the floor
