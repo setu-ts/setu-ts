@@ -12873,7 +12873,9 @@ The plugin registers `telemetryMiddleware` at priority 30 by default. It:
    `<METHOD> {route template}` (the rename runs on the throw path too, before the span ends). A
    request answered before dispatch (a 404, or a later global middleware responding) gets no
    `http.route` and keeps the bare-method name, the OpenTelemetry HTTP semantic-conventions fallback
-5. Injects `traceparent` into the response headers
+5. Sets the span status: `error` from 500 up, unset for a 4xx, `ok` below 400. A thrown error counts
+   by the status it is served with; only a 5xx is recorded as an exception
+6. Injects `traceparent` into the response headers
 
 Downstream handlers can read the active span via:
 

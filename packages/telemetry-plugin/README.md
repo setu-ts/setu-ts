@@ -250,6 +250,13 @@ implementation has no `updateName` (the optional `ISpan` member) keeps its start
 applied to the `http.method` key this plugin still emits: an unknown method is recorded as `_OTHER`,
 and its raw value, cut to its first 64 characters, as `http.request.method_original`.
 
+## Server span status
+
+A server span is marked `error` from status 500 up. A 4xx leaves the status unset, because the
+server did its job, and anything below 400 is `ok`. A thrown error counts by the status it is served
+with, which `http.status_code` records too; only one served as 5xx is recorded as an exception on
+the span.
+
 ## Multiple backends
 
 The plugin exports to **one** endpoint. To fan a single trace stream out to several vendors, point

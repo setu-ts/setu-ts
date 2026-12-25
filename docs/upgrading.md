@@ -26,6 +26,13 @@ Read `host` instead of `hostname`; `hostname` is now only the logger's machine n
 npm can still refuse that one order. Run `npm install @opentelemetry/api@~1.10.0`, then install the
 plugin.
 
+### Alert on 5xx server spans of `telemetry-plugin`, not on 4xx
+
+**Who:** applications with alerts or dashboards on failed server spans
+(`@setu-ts/telemetry-plugin`).
+
+A 4xx no longer marks the span as an error. To count client errors, filter on `http.status_code`.
+
 ### `setu check` reports a logger nothing registers
 
 **Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).
