@@ -1166,11 +1166,14 @@ export class ZodToOpenApi {
     // become the component waiting for the site's name. The definition then is
     // claimed like an anonymous one, or the component would refer to itself.
     // Without a hook, or for a root that stays inline, no component is waiting.
-    // A root that refers to itself always becomes a component.
+    // A root that refers to itself, from its own tree or from a definition it
+    // reaches, always becomes a component.
     let sawRootCycle = false;
-    collectRefs(root, (ref) => {
-      if (ref === '#') sawRootCycle = true;
-    });
+    for (const node of [root, ...[...reachable].map((key) => defs[key])]) {
+      collectRefs(node, (ref) => {
+        if (ref === '#') sawRootCycle = true;
+      });
+    }
     const rootIsShape = this.#onSchema !== undefined && (sawRootCycle || isStructuralShape(root));
     for (const key of reachable) {
       if (aliases.has(key)) continue;
@@ -1178,34 +1181,23 @@ export class ZodToOpenApi {
       const hint = atRoot && rootIsShape ? '__schema0' : key;
       claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape));
     }
-    const refTargetFor = (key: string): string => {
-      const alias = aliases.get(key);
-      if (alias !== undefined) return alias;
-      return `${COMPONENT_REF_PREFIX}${claimed.get(key)}`;
+    // A root-cycle `'#'` pointer force-hoists the whole schema (R7): the name
+    // is claimed first, since the definitions can hold that pointer too, and
+    // the caller gets a `$ref` to the component instead.
+    const rootName = sawRootCycle ? claim('Schema', [], true) : undefined;
+    const targetOf = (ref: string): string => {
+      if (ref === '#' && rootName !== undefined) return `${COMPONENT_REF_PREFIX}${rootName}`;
+      if (!ref.startsWith(DEFS_REF_PREFIX)) return ref;
+      const key = ref.slice(DEFS_REF_PREFIX.length);
+      return aliases.get(key) ?? `${COMPONENT_REF_PREFIX}${claimed.get(key)}`;
     };
 
     // Deliver each surviving def with its internal pointers rewritten.
     for (const [key, name] of claimed) {
-      const adapted = mapRefs(defs[key], (ref) =>
-        ref.startsWith(DEFS_REF_PREFIX) ? refTargetFor(ref.slice(DEFS_REF_PREFIX.length)) : ref,
-      );
-      deliver(name, adapted as unknown as OpenApiSchemaObject);
+      deliver(name, mapRefs(defs[key], targetOf) as unknown as OpenApiSchemaObject);
     }
 
-    // Rewrite the main tree. A root-cycle `'#'` pointer force-hoists the whole
-    // schema (R7): claim the name first, rewrite the pointer, deliver the
-    // component and hand the caller a `$ref` instead.
-    const rootName = sawRootCycle ? claim('Schema', [], true) : undefined;
-
-    const mapped = mapRefs(root, (ref) => {
-      if (ref === '#' && rootName !== undefined) {
-        return `${COMPONENT_REF_PREFIX}${rootName}`;
-      }
-      if (ref.startsWith(DEFS_REF_PREFIX)) {
-        return refTargetFor(ref.slice(DEFS_REF_PREFIX.length));
-      }
-      return ref;
-    });
+    const mapped = mapRefs(root, targetOf);
 
     if (rootName !== undefined) {
       deliver(rootName, mapped as unknown as OpenApiSchemaObject);
