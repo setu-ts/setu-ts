@@ -821,8 +821,25 @@ export class DatabaseUnavailableError extends Error {
   }
 }
 
+/** What each {@linkcode DatabaseTimeoutError} reason serves. */
+const TIMEOUT_PROBLEMS = {
+  bound: {
+    problem: DATABASE_PROBLEM_TYPES['database-timeout'],
+    detail: 'The database did not answer in time.',
+  },
+  'connection-lost': {
+    problem: DATABASE_PROBLEM_TYPES['database-connection-lost'],
+    detail: 'The database connection closed before the call completed.',
+  },
+  unconfirmed: {
+    problem: DATABASE_PROBLEM_TYPES['database-unconfirmed'],
+    detail: 'The database did not confirm the call.',
+  },
+} as const;
+
 /**
- * The database did not answer within the driver's call bound (`504`).
+ * The database did not answer within the driver's call bound, or did not
+ * confirm the call (`504`).
  * The outcome of a write is **unknown**: the statement may have run.
  * Any retry must be idempotent. The scrubbed driver error is retained as cause.
  *
@@ -838,8 +855,13 @@ export class DatabaseTimeoutError extends Error {
   /** Stable error discriminant. */
   override readonly name = 'DatabaseTimeoutError';
 
-  /** The unanswered-call condition. See docs/problem-types.md. @since 0.14.0 */
-  readonly reason: 'bound' | 'connection-lost';
+  /**
+   * The unanswered-call condition. `'unconfirmed'` (since 0.15.0): MongoDB did
+   * not meet the write concern, or interrupted the call. See
+   * docs/problem-types.md.
+   * @since 0.14.0
+   */
+  readonly reason: 'bound' | 'connection-lost' | 'unconfirmed';
 
   /**
    * @param message - The diagnostic, never served
@@ -847,21 +869,14 @@ export class DatabaseTimeoutError extends Error {
    */
   constructor(
     message: string,
-    options?: { cause?: unknown; reason?: 'bound' | 'connection-lost' },
+    options?: { cause?: unknown; reason?: 'bound' | 'connection-lost' | 'unconfirmed' },
   ) {
     super(message, options);
     this.reason = options?.reason ?? 'bound';
     withHttpStatusHint(this, {
       status: 504,
       title: 'Gateway Timeout',
-      problem:
-        DATABASE_PROBLEM_TYPES[
-          this.reason === 'connection-lost' ? 'database-connection-lost' : 'database-timeout'
-        ],
-      detail:
-        this.reason === 'connection-lost'
-          ? 'The database connection closed before the call completed.'
-          : 'The database did not answer in time.',
+      ...TIMEOUT_PROBLEMS[this.reason],
     });
   }
 }

@@ -40,6 +40,9 @@ All notable changes to this project are documented here. The format follows
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
 - **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
   `null`, as column isolation does, instead of throwing.
+- **database-plugin, common** (M152a) — A MongoDB write whose write concern was not met, or that a
+  server shutdown interrupted, answers 504 `database-unconfirmed`, not a 503 saying it was not
+  applied or a 500.
 - **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
   one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a

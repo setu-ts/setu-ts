@@ -49,6 +49,11 @@ export const DATABASE_PROBLEM_TYPES: {
     readonly type: `${typeof ERROR_TYPE_BASE}/database-connection-lost`;
     readonly title: 'Database Connection Lost';
   };
+  /** @since 0.15.0 */
+  readonly 'database-unconfirmed': {
+    readonly type: `${typeof ERROR_TYPE_BASE}/database-unconfirmed`;
+    readonly title: 'Database Unconfirmed';
+  };
 } = Object.freeze({
   'write-conflict': Object.freeze({
     type: `${ERROR_TYPE_BASE}/write-conflict`,
@@ -90,5 +95,9 @@ export const DATABASE_PROBLEM_TYPES: {
   'database-connection-lost': Object.freeze({
     type: `${ERROR_TYPE_BASE}/database-connection-lost`,
     title: 'Database Connection Lost',
+  }),
+  'database-unconfirmed': Object.freeze({
+    type: `${ERROR_TYPE_BASE}/database-unconfirmed`,
+    title: 'Database Unconfirmed',
   }),
 });

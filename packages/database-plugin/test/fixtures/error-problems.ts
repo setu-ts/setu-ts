@@ -98,4 +98,12 @@ export const errorProblems = [
     'Database Connection Lost',
     'The database connection closed before the call completed.',
   ],
+  [
+    new DatabaseTimeoutError('private', { reason: 'unconfirmed' }),
+    504,
+    'Gateway Timeout',
+    'database-unconfirmed',
+    'Database Unconfirmed',
+    'The database did not confirm the call.',
+  ],
 ] as const;

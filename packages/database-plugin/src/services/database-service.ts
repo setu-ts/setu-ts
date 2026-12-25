@@ -183,6 +183,7 @@ import {
   isConnectionLostMidCall,
   isLockTimeout,
   isPoolAcquireTimeout,
+  isUnconfirmedCall,
   hasUnknownCommitResult,
 } from '../errors/classify.ts';
 import { refusalErrorOf } from '../errors/refusal.ts';
@@ -256,6 +257,7 @@ function classifiedOrOriginal(
   const kind = classifyDriverError(error, adapterType, site);
   const refused = entity === undefined ? undefined : refusalErrorOf(error, entity);
   const lost = kind === 'timeout' && isConnectionLostMidCall(error, adapterType, site);
+  const unconfirmed = kind === 'timeout' && isUnconfirmedCall(error, adapterType, site);
   const lock = kind === 'conflict' && isLockTimeout(error, adapterType, site);
   const saturated = kind === 'unavailable' && isPoolAcquireTimeout(error, site);
   error = scrubDriverError(error);
@@ -268,6 +270,12 @@ function classifiedOrOriginal(
     });
   }
   if (kind === 'timeout') {
+    if (unconfirmed) {
+      return new DatabaseTimeoutError(
+        'The database did not confirm the call; the outcome is unknown.',
+        { cause: error, reason: 'unconfirmed' },
+      );
+    }
     // M139f V12-50: a connection lost under a statement is also outcome-unknown
     // (504), but no bound fired, so the log must not say one did.
     if (lost) {
@@ -377,12 +385,15 @@ function duplicateKeyError(cause: unknown, entity: string | undefined): Duplicat
  * duplicate key, conflict, FK or NOT NULL verdict is the server's own refusal,
  * and the backends that detect it at commit (D1's atomic `batch()`, a Cosmos
  * transactional batch, the memory and Bigtable deferred writes) apply nothing
- * when they refuse.
+ * when they refuse. A MongoDB commit the server applied without meeting the
+ * write concern, or interrupted, is the one unknown outcome mapped here: its
+ * `504` says exactly that.
  */
 function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterType): unknown {
   // Classify the raw driver error, then scrub it: a commit rejection can
   // carry a Drizzle statement's bound values just as a repository call can.
   const kind = classifyDriverError(error, adapterType);
+  if (isUnconfirmedCall(error, adapterType)) return classifiedOrOriginal(error, adapterType);
   if (
     !hasUnknownCommitResult(error) &&
     (kind === 'duplicate' || kind === 'conflict' || kind === 'foreign-key' || kind === 'not-null')

@@ -170,6 +170,9 @@ const MARIADB_SOCKET_CLOSED = '45009';
 /** MongoDB `NotWritablePrimary`: the server refused the write. */
 const MONGO_NOT_WRITABLE_PRIMARY = 10107;
 
+/** MongoDB `Interrupted`: an operator or the server stopped the operation. */
+const MONGO_INTERRUPTED = 11601;
+
 /**
  * A driver refuses a statement on a connection that already failed: node-postgres's two messages,
  * and mysql2's closed-connection message.
@@ -241,6 +244,9 @@ export function classifyDriverError(
   } catch {
     return null;
   }
+  // First of all: the code inside a write-concern error describes the concern,
+  // so `10107` there would read as "not applied" for a write that was.
+  if (isUnconfirmedCall(error, adapterType, site)) return 'timeout';
   const candidates = membersAtSite(error, site);
 
   // A code or label supplied by a driver is more authoritative than a
@@ -408,6 +414,29 @@ export function isConnectionLostMidCall(
       (name === 'TimeoutError' && (code === 'ECONNRESET' || code === 'EPIPE')) ||
       (namespace === 'mysql-adapter' && code === MARIADB_SOCKET_CLOSED) ||
       classifyPgConnectionLoss(message, hasStringCode) === 'timeout',
+  );
+}
+
+/**
+ * Whether MongoDB left a call unconfirmed: it applied a write without meeting
+ * the write concern (`MongoWriteConcernError`), or interrupted the call
+ * (`11601`). A write may be stored either way.
+ *
+ * Internal.
+ *
+ * @param error - The thrown value
+ * @param adapterType - The adapter that threw; the number is read only for MongoDB
+ * @returns `true` when the outcome is unknown for one of these two reasons
+ */
+export function isUnconfirmedCall(
+  error: unknown,
+  adapterType?: DatabaseAdapterType,
+  site?: 'transaction-work',
+): boolean {
+  return membersAtSite(error, site).some(
+    ({ code, names }) =>
+      names?.includes('MongoWriteConcernError') === true ||
+      (adapterType === 'mongodb' && code === MONGO_INTERRUPTED),
   );
 }
 

@@ -7,7 +7,7 @@ problem metadata.
 
 The base is `https://setu-ts.dev/errors`, exported as `ERROR_TYPE_BASE` from `@setu-ts/common`. Each
 slug below identifies `https://setu-ts.dev/errors/<slug>`. A type URI is an identifier; it need not
-resolve to a web page. `DATABASE_PROBLEM_TYPES` holds the eleven entries and their titles. The table
+resolve to a web page. `DATABASE_PROBLEM_TYPES` holds the twelve entries and their titles. The table
 and each entry are frozen at runtime.
 
 | Slug / Problem Details title                          | Status | Class and reason                                         | Meaning and client action                                                                                                                                                                                             |
@@ -23,6 +23,7 @@ and each entry are frozen at runtime.
 | `database-pool-saturated` / Database Pool Saturated   | 503    | `DatabaseUnavailableError`, `reason: 'pool-saturated'`   | pg-pool timed out waiting for a client, mysql2's pool refused (`POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT`), or the per-tenant pool's bounded acquire wait ran out. The request was not applied. Back off, then retry as is. |
 | `database-timeout` / Database Timeout                 | 504    | `DatabaseTimeoutError`, `reason: 'bound'`                | A driver or SDK call timed out. A write may have run. Its outcome is unknown: retry only idempotently or reconcile the stored result first.                                                                           |
 | `database-connection-lost` / Database Connection Lost | 504    | `DatabaseTimeoutError`, `reason: 'connection-lost'`      | The connection closed before the call completed. The write outcome is unknown: retry only idempotently or reconcile it first.                                                                                         |
+| `database-unconfirmed` / Database Unconfirmed         | 504    | `DatabaseTimeoutError`, `reason: 'unconfirmed'`          | MongoDB did not meet the write concern, or interrupted the call. The write may already be stored: read it back or retry only idempotently. Since 0.15.0.                                                              |
 
 `DuplicateKeyError` and `InvalidFieldValueError` come from `@setu-ts/common`. The other classes come
 from `@setu-ts/database-plugin`. The `reason` fields are on errors in application code; they select

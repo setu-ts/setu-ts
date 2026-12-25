@@ -20,6 +20,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
 Change the import. `update()` of a missing record now throws this error, a 404, on every adapter;
 the tenant store answers `null` for it under every isolation strategy.
 
+### Handle `database-unconfirmed` like a timeout
+
+**Who:** MongoDB applications that retry on a 503, or list the database problem types.
+
+A write whose write concern was not met now answers 504 with the type `database-unconfirmed`: it may
+have been stored, so check before you repeat it.
+
 ### Read `occurredAt` from authentication events
 
 **Who:** applications that subscribe to `CAPABILITIES.AUTH_EVENTS`, or build an

@@ -154,6 +154,27 @@ describe('transaction work classification', () => {
       ),
     ).rejects.toBeInstanceOf(SerializationConflictError);
   });
+  for (const error of [
+    { name: 'MongoWriteConcernError', code: 64 },
+    { name: 'MongoWriteConcernError', errorLabels: ['UnknownTransactionCommitResult'] },
+    { name: 'MongoServerError', code: 11601 },
+  ]) {
+    it(`a MongoDB commit nobody confirmed answers 504: ${JSON.stringify(error)}`, async () => {
+      const thrown = await service(error, 'mongodb')
+        .transaction(() => Promise.resolve())
+        .catch((value: unknown) => value);
+      expect(thrown).toMatchObject({
+        name: 'DatabaseTimeoutError',
+        reason: 'unconfirmed',
+        message: 'The database did not confirm the call; the outcome is unknown.',
+      });
+      expect(httpStatusHintOf(thrown)).toMatchObject({
+        status: 504,
+        detail: 'The database did not confirm the call.',
+        problem: { type: 'https://setu-ts.dev/errors/database-unconfirmed' },
+      });
+    });
+  }
   it('a Bigtable commit ABORTED is a verdict while UNAVAILABLE has an unknown outcome', async () => {
     await expect(
       service({ code: 10 }, 'bigtable').transaction(() => Promise.resolve()),

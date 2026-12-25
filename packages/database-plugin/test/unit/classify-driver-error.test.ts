@@ -21,6 +21,7 @@ import {
   isLockTimeout,
   refusedInputOf,
   isValueTypeRefusal,
+  isUnconfirmedCall,
 } from '../../src/errors/classify.ts';
 import {
   DatabaseTimeoutError,
@@ -215,6 +216,45 @@ describe('driver condition signals', () => {
       expect(isValueTypeRefusal({ code })).toBe(false);
       expect(refusedInputOf({ code })).toBeNull();
     }
+  });
+});
+
+describe('MongoDB calls the server did not confirm', () => {
+  // A write-concern error names what went wrong with the CONCERN; the write is stored.
+  for (const code of [64, 79, 100, 10107, 11000, 11601, undefined]) {
+    it(`a write-concern error with code ${code} is unconfirmed, whatever the code means alone`, async () => {
+      const { MongoWriteConcernError } = await import('mongodb');
+      const real = new MongoWriteConcernError({
+        writeConcernError: { ...(code === undefined ? {} : { code }), errmsg: 'x' },
+        ok: 1,
+      } as never);
+      expect(real.name).toBe('MongoWriteConcernError');
+      real.addErrorLabel('TransientTransactionError');
+      for (const error of [real, new Error('wrapped', { cause: real })]) {
+        expect(classifyDriverError(error, 'mongodb')).toBe('timeout');
+        expect(isUnconfirmedCall(error, 'mongodb')).toBe(true);
+      }
+      expect(classifyDriverError(real, 'mongodb', 'transaction-work')).toBe('timeout');
+    });
+  }
+
+  it('reads Interrupted (11601) only under the mongodb adapter', () => {
+    expect(classifyDriverError({ code: 11601 }, 'mongodb')).toBe('timeout');
+    for (const adapter of [undefined, 'cosmos', 'bigtable', 'drizzle'] as const) {
+      expect(classifyDriverError({ code: 11601 }, adapter)).toBeNull();
+    }
+  });
+
+  it('leaves every other timeout, and an already classified error, alone', () => {
+    for (const error of [{ name: 'MongoNetworkTimeoutError' }, { code: 'P1008' }, null, 'x']) {
+      expect(isUnconfirmedCall(error, 'mongodb')).toBe(false);
+    }
+    expect(
+      classifyDriverError(
+        new DatabaseTimeoutError('x', { cause: { name: 'MongoWriteConcernError' } }),
+        'mongodb',
+      ),
+    ).toBeNull();
   });
 });
 
