@@ -17057,6 +17057,9 @@ Contract notes:
 
 - `IPluginContext.runtime` is **non-optional**: a runtime provider is mandatory and registers first,
   so every plugin may rely on it (ARCHITECTURE.md §7).
+- `IPluginContext.logger?: ILogger` (guarded since 0.15.0) is a wrapper around the registered
+  logger: a log method or `child()` that throws or rejects does not reach the plugin. It has only
+  `ILogger`'s members; `services.get(CAPABILITIES.LOGGER)` returns the registered object itself.
 - `IPluginContext.signal?: AbortSignal` (0.14.0) aborts when `stop()` is called before `start()`
   finishes; the kernel always sets it. A plugin that waits at startup passes it to that wait.
 - `IPluginContext.options` is **gone** (0.14.0): the context carries no options of its own. A plugin

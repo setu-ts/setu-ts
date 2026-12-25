@@ -65,8 +65,14 @@ All notable changes to this project are documented here. The format follows
   created.
 - **messaging-plugin** (M152b) — A logger that throws or rejects no longer stops a broker's
   dead-lettering, recovery or shutdown, or ends the process. This covers a logger registered or
-  passed in by hand. `LoggerPlugin` already catches a throw from the one it is given, but not yet a
-  rejection.
+  passed in by hand.
+- **kernel, secrets-plugin, logger-plugin, common** (M152b) — A logger that throws or rejects no
+  longer stops `start()` or ends the process through the kernel's own lines, `ctx.logger`,
+  `SecretsPlugin`, `LoggerPlugin`'s custom transport or a connection-error report. `ctx.logger` is
+  now a guard around the registered logger
+  ([upgrade step](docs/upgrading.md#read-members-beyond-ilogger-from-the-registry-not-ctxlogger)).
+- **messaging-plugin** (M152b) — `RedisStreamsBroker.disconnect()` always ends closed, so the broker
+  can connect again after a `QUIT` that failed. The failure is still thrown.
 - **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
   hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
 - **sse-plugin** (M152b) — Refused backplane messages are logged at most once a minute, with a
@@ -76,8 +82,8 @@ All notable changes to this project are documented here. The format follows
 - **queue-plugin** (M152b) — A shutdown aborts running jobs one second before `drainTimeoutMs` ends,
   so they can still be requeued
   ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-before-draintimeoutms-ends)).
-- **queue-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite number, such as `NaN`
-  ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
+- **queue-plugin, cloudflare-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite
+  number, such as `NaN` ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
 - **queue-plugin** (M152b) — A worker takes the next job as soon as a slot is free, instead of one
   job per poll interval.
 - **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, which needs
@@ -88,6 +94,12 @@ All notable changes to this project are documented here. The format follows
   first was refused with `StaleClaimError` and delivered again.
 - **queue-plugin** (M152b) — With `requestTimeoutMs: 0`, a shutdown no longer waits forever for SQS
   to answer about an unreadable message: each call ends after 10 seconds.
+- **queue-plugin** (M152b) — `RabbitMqQueue` waits at most 5 seconds for each close at shutdown and
+  before a reconnect, then ends the connection. A lost connection could hold both forever.
+- **queue-plugin** (M152b) — A user name and password in an SQS queue URL no longer reach the AWS
+  SDK, which could print them.
+- **queue-plugin** (M152b) — `MemoryQueue.getDeadLetters` no longer stores an entry for a name it
+  does not know.
 - **queue-plugin** (M152b) — Redis runs jobs added in the same millisecond in order, and the memory
   queue stays fast with a large backlog.
 - **storage-plugin** (M152b) — A Google Cloud Storage (`gcs`) download that answers late no longer

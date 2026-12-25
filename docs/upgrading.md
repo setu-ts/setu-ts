@@ -18,6 +18,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
 
+### Read members beyond `ILogger` from the registry, not `ctx.logger`
+
+**Who:** plugins that use a registered logger's own extra members, or compare the object
+(`@setu-ts/kernel`).
+
+`ctx.logger` in `register()` is now a guard with only `ILogger`'s members. Read the logger itself
+with `ctx.services.get(CAPABILITIES.LOGGER)`.
+
 ### `setu check` reports a logger nothing registers
 
 **Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).
@@ -122,7 +130,8 @@ A publish no longer opens the socket. Call `connect()` from the request that sub
 
 ### Omit `delayMs` instead of passing `NaN`
 
-**Who:** callers of `add()` that compute `delayMs` (`@setu-ts/queue-plugin`).
+**Who:** callers of `add()` that compute `delayMs` (`@setu-ts/queue-plugin`,
+`@setu-ts/cloudflare-plugin`).
 
 A `delayMs` that is not a finite number (`NaN`, `Infinity`, or `null` from JavaScript) now throws a
 `RangeError`. Omit it to run the job at once.

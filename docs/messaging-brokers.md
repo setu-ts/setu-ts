@@ -841,6 +841,14 @@ later is still closed. Transient receive errors retain the inbox, and clean shut
 it. `MessagingNotSupportedError` is also still exported but **deprecated** — it existed for the
 Kafka broker's former refusal and no broker throws it now.
 
+## Closing and connecting again
+
+`MessagingPlugin` connects its broker at startup and closes it at shutdown. If you call the broker
+yourself, wait for `disconnect()` before you call `connect()` again. A broker that is still closing
+can count as connected: `connect()` then returns at once, and the broker is closed when
+`disconnect()` finishes. This holds for every built-in broker that keeps a connection, and for the
+in-memory one.
+
 ## Writing a custom broker
 
 `CustomMessagingOptions.instance` accepts `ICustomMessageBroker`, extending `IMessageBroker` with
