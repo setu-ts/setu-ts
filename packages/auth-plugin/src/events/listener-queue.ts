@@ -11,8 +11,8 @@
  *
  * Where the runtime has `waitUntil`, an event is given up 25 s after its
  * `emit()`, because its request has ended by then: a waiting one is dropped, and
- * a running one gives up its turn. That is the only
- * case in which two calls of one listener can overlap.
+ * a running one gives up its turn. That is the only case in which two calls of
+ * one listener can overlap.
  *
  * Internal — not exported from the package barrel.
  *

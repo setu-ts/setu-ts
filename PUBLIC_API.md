@@ -4154,11 +4154,11 @@ event with a counted `warn`), `listenerTimeoutMs` (5000; a call past it is repor
 minute, not cancelled, and nothing is skipped) and `drainTimeoutMs` (5000; each of the drains in
 `onStopping` and `onShutdown`, the last of which discards what is left with one counted `warn`). On
 a runtime with `waitUntil`, an event undelivered 25 s after `emit` is dropped and counted, and a
-call running then gives up its turn once another event needs it, so two calls can overlap. A
-listener throw or rejection logs one fixed `warn`. A failure event NEVER carries the submitted
-identifier or secret; `userId` appears only when the server knew the identity independently of the
-submission (the signed-in principal, a stored credential's owner, a pending record's principal).
-`tenantId` rides along when multi-tenancy resolved one. Which path emits which event:
+call running then gives up its turn, so two calls can overlap. A listener throw or rejection logs
+one fixed `warn`. A failure event NEVER carries the submitted identifier or secret; `userId` appears
+only when the server knew the identity independently of the submission (the signed-in principal, a
+stored credential's owner, a pending record's principal). `tenantId` rides along when multi-tenancy
+resolved one. Which path emits which event:
 
 | Method     | Emission paths                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
