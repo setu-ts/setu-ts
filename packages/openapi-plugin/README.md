@@ -397,6 +397,7 @@ For a body validated by `validateBody(schema, { forms: true })` or
 - With a `formFile()` field or an array of them, only `multipart/form-data` is listed. A file is
   described as `{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`;
   an array contains those binary strings. `formFile` comes from `@setu-ts/validation-plugin/zod`.
+  Its `.describe()` and `.meta()` annotations, such as `title` and `examples`, are written too.
 - Each file field that sets `mimeTypes` gets an `encoding` entry whose `contentType` joins those
   types with `", "`. Fields without that option have no encoding entry.
 - A `formJson()` part carries an `encoding` entry (`contentType: 'application/json'`) — on the

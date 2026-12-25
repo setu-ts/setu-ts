@@ -118,14 +118,19 @@ function schemaPathName(path: readonly (string | number)[]): string {
 }
 
 /** Reads Zod's public metadata API without coupling the generator to Zod internals. */
-function schemaId(schema: unknown): string | undefined {
+function schemaMetadata(schema: unknown): Record<string, unknown> {
   try {
-    const candidate = schema as { meta?: () => { id?: unknown } | undefined } | null | undefined;
-    const id = typeof candidate?.meta === 'function' ? candidate.meta()?.id : undefined;
-    return typeof id === 'string' && id.length > 0 ? id : undefined;
+    const candidate = schema as { meta?: () => Record<string, unknown> | undefined } | null;
+    return (typeof candidate?.meta === 'function' ? candidate.meta() : undefined) ?? {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** The non-empty `id` a schema was given, if any. */
+function schemaId(schema: unknown): string | undefined {
+  const { id } = schemaMetadata(schema);
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
 
 /**
@@ -151,16 +156,19 @@ function toPascalCase(hint: string): string {
  * The binary file field both the `formFile()` path and the upload branch
  * document: a string in binary form, so the SDK codegen types it `Blob`.
  *
- * @param description - An optional description copied onto the field
+ * @param metadata - The field's own annotations (`title`, `description`, `examples`, …)
  * @returns The binary field schema
  */
-function binaryField(description: unknown): OpenApiSchemaObject {
-  return {
+function binaryField(metadata: Record<string, unknown> = {}): OpenApiSchemaObject {
+  const field: OpenApiSchemaObject = {
     type: 'string',
     format: 'binary',
     contentMediaType: 'application/octet-stream',
-    ...(typeof description === 'string' ? { description } : {}),
   };
+  // The document names the component, and the field stays a binary string.
+  const annotations = Object.entries(metadata).filter(([key]) => key !== 'id' && !(key in field));
+  // Copied through JSON, as zod copies the annotations of every other schema.
+  return { ...field, ...JSON.parse(JSON.stringify(Object.fromEntries(annotations))) };
 }
 
 /**
@@ -1178,7 +1186,7 @@ export class OpenApiGenerator {
       .filter((brand) => brand !== undefined);
     if (uploads.length > 0) {
       const fileFields = uploads.map((upload) => {
-        const binary: OpenApiSchemaObject = binaryField(undefined);
+        const binary: OpenApiSchemaObject = binaryField();
         // `maxFiles` exactly 1 means one file; unset (or more) means an array
         // (the middleware accepts any count when it is unset).
         const field: OpenApiSchemaObject =
@@ -2164,7 +2172,7 @@ export class OpenApiGenerator {
     if (this.#hoisting.has(schema)) return undefined;
 
     if (fileMetadataOf(schema) !== undefined) {
-      return binaryField((schema as { description?: unknown }).description);
+      return binaryField(schemaMetadata(schema));
     }
 
     // A `formJson` node is a `z.preprocess` over the inner schema, so its
