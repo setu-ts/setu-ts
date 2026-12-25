@@ -597,6 +597,7 @@ describe('the ignore rules of files that move', () => {
     ['/*\n!/apps/**\n', '/*'],
     ['/*\n!/apps/*\n', '/*'],
     ['/apps/*\n!/apps/\n', '/apps/*'],
+    [`${'/'.repeat(200_000)}a\n`, undefined],
     ['shop\n', 'shop'],
   ])('names the rule of %j that hides the moved project: %s', async (rules, rule) => {
     const { out } = await adopt({ '/work/shop/.gitignore': rules });

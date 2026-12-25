@@ -37,12 +37,16 @@ function readSet(
   for (let first = true; first || pattern[at] !== ']'; first = false) {
     if (at >= pattern.length) return undefined;
     if (pattern.startsWith('[:', at)) {
-      const close = pattern.indexOf(':]', at + 2);
-      const named = close < 0 ? undefined : NAMED_SETS.get(pattern.slice(at + 2, close));
-      if (named === undefined) return undefined;
-      tests.push((char) => named.test(char));
-      at = close + 2;
-      continue;
+      const close = pattern.indexOf(']', at + 2);
+      if (close < 0) return undefined;
+      // Without its second colon it is no name, and `[` is a member like any other.
+      if (close > at + 2 && pattern[close - 1] === ':') {
+        const named = NAMED_SETS.get(pattern.slice(at + 2, close - 1));
+        if (named === undefined) return undefined;
+        tests.push((char) => named.test(char));
+        at = close + 1;
+        continue;
+      }
     }
     if (pattern[at] === '\\') at++;
     const low = pattern[at];
@@ -53,7 +57,8 @@ function readSet(
       const high = pattern[at];
       if (high === undefined) return undefined;
       at++;
-      tests.push((char) => char >= low && char <= high);
+      // Git tries the first character by itself, so a reversed range still holds it.
+      tests.push((char) => char === low || (char >= low && char <= high));
     } else tests.push((char) => char === low);
   }
   return { piece: (char) => tests.some((test) => test(char)) !== negated, end: at };
@@ -65,8 +70,10 @@ function segmentsOf(pattern: string): readonly (readonly Piece[])[] | undefined 
   for (let at = 0; at < pattern.length; at++) {
     const char = pattern[at]!;
     const segment = segments.at(-1)!;
-    if (char === '/') segments.push([]);
-    else if (char === '*') segment.push('star');
+    if (char === '/' || (char === '\\' && pattern[at + 1] === '/')) {
+      segments.push([]);
+      if (char === '\\') at++;
+    } else if (char === '*') segment.push('star');
     else if (char === '?') segment.push(() => true);
     else if (char === '[') {
       const set = readSet(pattern, at);

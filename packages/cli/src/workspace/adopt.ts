@@ -529,7 +529,7 @@ async function carriedIgnoreRules(
   const folders = new Set(moved.map((file) => file.split('/')[0]));
   const reachesAMove = lines.some((line) => {
     const pattern = line.replace(/^!/, '').trimEnd();
-    if (!pattern.replace(/\/+$/, '').includes('/')) return false;
+    if (!/\/[^/]/.test(pattern)) return false;
     const [first = ''] = pattern.replace(/^\//, '').split('/');
     return first !== '**' && (folders.has(first) || /[*?[\\]/.test(first));
   });
