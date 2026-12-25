@@ -121,8 +121,8 @@ On Node and Bun, Drizzle adds `db:generate` and `db:migrate` with drizzle-kit an
 `drizzle.config.ts`; Prisma adds `db:generate`, `db:migrate` and `db:deploy` with Prisma 7 and
 `prisma.config.ts`. You write the schema yourself, at `src/database/schema.ts` or
 `prisma/schema.prisma`; see the
-[database setup](../packages/database-plugin/README.md#prisma-7-setup). Deno prints the commands;
-Workers adds no schema scripts.
+[database setup](../packages/database-plugin/README.md#prisma-7-setup). Deno prints the commands,
+Prisma's with the version of the tool to run; Workers adds no schema scripts.
 
 These are schema migrations. Data migrations come from `setu g migration` and live in
 `src/migrations/run.ts`.
@@ -165,8 +165,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 
 ### What is recorded and written
 
-- Only plugin peers are recorded. App-owned clients such as `pg`, `@prisma/client` and
-  `@prisma/adapter-pg` appear in the install guidance. Every printed registration names its imports.
+- Only plugin peers are recorded. App-owned clients such as `pg`, `@prisma/client@7` and
+  `@prisma/adapter-pg@7` appear in the install guidance. Every printed registration names its
+  imports.
 - `AuthPlugin` is written only when the dotenv file holds one `JWT_SECRET` of at least 32 bytes with
   no `${` (and, off Node, no `$`). Otherwise the call is printed with the reason.
 - `smtp`'s Mailpit runs in `docker/compose.yaml` with `SMTP_PORT=1025`, and `smtp` also gets the

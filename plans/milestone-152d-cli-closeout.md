@@ -586,6 +586,22 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   `absoluteSiteUrl`. `llms-full.txt` stays as it is.
 - **Why:** the brief's Rule 0 sends agents to that file.
 
+### 3.20 Two approved extras
+
+Found while building, no register row; the user approved both on 2026-12-25 ("Fix all seven").
+
+- **Prisma's install line** names `@prisma/client@7 @prisma/adapter-pg@7`, from `prismaSpec` in
+  `commands/add-database.ts`, which reads the major the scripts pin (`CLIENT_RANGES.prisma`). The
+  "App-owned clients" line and the `--dialect` refusals use it too. The tool's latest is 8.0.1, and
+  nothing installs it on Deno, so the commands printed there become
+  `deno run -A npm:prisma@7 generate`, `… migrate dev` and `… migrate deploy`.
+- **Output that closes early:** `nodeProcess` in `main.ts` listens for errors on stdout and stderr.
+  It drops `EPIPE`, and `EIO` on a stream that is a terminal, because a closed window reports that
+  one and the cancelled run must still end with 129. Any other error is thrown. A terminal run's
+  stdout stays with `watchTerminal`. `npm create @setu-ts` shares the host, so it gains the same.
+- **Tests:** `test/e2e/closed-output-e2e.test.ts`, `terminal-close-e2e.test.ts`,
+  `process-boundary.test.ts`, `add-database-default.test.ts`.
+
 ## 4. Exported surface — every symbol names its consumer
 
 **Breaking for implementors:** none. Behaviour changes for CLI users ship in minor 0.15.0.

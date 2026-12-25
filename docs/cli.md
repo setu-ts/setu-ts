@@ -87,6 +87,9 @@ The rules for each flag are on its command's page and under [Details](#details).
 | `143` | Interrupted by SIGTERM; rolled back as for `130`                                                        |
 | `129` | Interrupted by SIGHUP; rolled back as for `130`                                                         |
 
+Output nobody reads to the end, as in `setu adopt | head -1`, changes neither the work nor the exit
+code. Any other failure to write output, such as a full disk, ends the command.
+
 ## Not yet supported
 
 - **A general `--starter` flag.** `full-stack` composes through `@setu-ts/full-stack-starter`, but

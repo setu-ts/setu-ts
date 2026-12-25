@@ -207,6 +207,10 @@ All notable changes to this project are documented here. The format follows
   dotenv file the project has, and `drizzle.config.ts` names `DATABASE_URL` when it is unset.
 - **cli** (M152d) — The agent brief and the CLI guide say how one feature module calls another in
   each project style.
+- **cli** (M152d) — `setu` finishes its work and keeps its exit code when nothing reads its output,
+  as in `setu adopt | head -1`; it stopped partway through before.
+- **cli** (M152d) — `setu add database --type prisma` prints its install line with version 7 of the
+  Prisma packages, and its Deno commands as `deno run -A npm:prisma@7 …`.
 
 ## [0.14.1] — 2026-12-24
 
