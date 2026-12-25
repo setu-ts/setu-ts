@@ -432,7 +432,10 @@ describe('the process boundary of packages/cli/src', () => {
   });
 
   it('delivers a terminal that closes at a question as one SIGHUP event', async () => {
-    const streams = { stdin: process.stdin, stdout: process.stdout };
+    const streams = {
+      stdin: Object.getOwnPropertyDescriptor(process, 'stdin')!,
+      stdout: Object.getOwnPropertyDescriptor(process, 'stdout')!,
+    };
     const terminal = () =>
       Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, columns: 80 });
     const input = terminal();
@@ -455,8 +458,8 @@ describe('the process boundary of packages/cli/src', () => {
       host.dispose?.();
       expect(await answer).toBeNull();
     } finally {
-      replace('stdin', streams.stdin);
-      replace('stdout', streams.stdout);
+      Object.defineProperty(process, 'stdin', streams.stdin);
+      Object.defineProperty(process, 'stdout', streams.stdout);
       process.off('SIGHUP', handler);
     }
   });

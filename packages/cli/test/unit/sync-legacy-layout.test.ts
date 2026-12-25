@@ -168,20 +168,28 @@ describe('a barrel that registers a .routes.ts file', () => {
   });
 });
 
-describe('a barrel whose imports setu does not follow', () => {
-  it.each([
-    ['holds a template string', `${FLAT_BARREL}export const kind = \`flat\`;\n`],
-    [
-      'imports from outside its folder',
-      FLAT_BARREL.replace("'./billing.routes.ts'", "'./../billing.routes.ts'"),
-    ],
-  ])('reports no .routes.ts file when it %s', async (_, barrel) => {
+describe('a barrel that setu cannot read exactly', () => {
+  it('keeps the routes of a barrel that holds a template string', async () => {
     const app = await shop('rest');
+    const barrel = `${FLAT_BARREL}export const kind = \`flat\`;\n`;
     await app.put('src/controllers/billing.routes.ts', registrar('Billing'));
-    await app.put('src/billing.routes.ts', registrar('Billing'));
     await app.put('src/controllers/index.ts', barrel);
     app.out.length = 0;
+    expect(await app.run('sync')).toBe(1);
+    expect(app.out.join('\n')).toContain('setu.E021');
+    expect(app.fs.read('/work/shop/src/controllers/index.ts')).toBe(barrel);
+  });
+
+  it('names no rename for a file outside its folder, which the rename would not list', async () => {
+    const app = await shop('rest');
+    await app.put('src/billing.routes.ts', registrar('Billing'));
+    await app.put(
+      'src/controllers/index.ts',
+      FLAT_BARREL.replace("'./billing.routes.ts'", "'./../billing.routes.ts'"),
+    );
+    app.out.length = 0;
     await app.run('check');
+    expect(app.out.join('\n')).toContain('setu.E003');
     expect(app.out.join('\n')).not.toContain('setu.E021');
   });
 });
@@ -222,11 +230,16 @@ describe('a class-based module index without its registrar', () => {
     }
   });
 
-  it('is found in an index that holds a template string', async () => {
+  it.each([
+    ['', 'nothing else'],
+    ["// export * from './registration.ts';\n", 'a commented re-export'],
+    ["/**\n * export * from './registration.ts';\n */\n", 'a re-export in its JSDoc'],
+    ['const text = "export * from \'./registration.ts\'";\n', 'a quoted re-export'],
+  ])('is found in an index with a template string and %j (%s)', async (line) => {
     const app = await classBased();
     await app.put(
       'src/modules/orders/index.ts',
-      `${CLASS_INDEX}export const table = \`orders\`;\n`,
+      `${CLASS_INDEX}${line}export const table = \`orders\`;\n`,
     );
     app.out.length = 0;
     expect(await app.run('check')).toBe(1);
