@@ -1384,7 +1384,7 @@ describe('M139d add request and backend contracts', () => {
   it('prints Deno schema scripts without writing them; mongodb has none', async () => {
     const h = harness({ '/app/deno.json': '{}' });
     expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
-    expect(h.out.join('\n')).toContain('db:generate: drizzle-kit generate');
+    expect(h.out.join('\n')).toMatch(/^db:generate: deno run .* npm:drizzle-kit@[\d.]+ generate$/m);
     expect(h.read('/app/deno.json')).not.toContain('db:generate');
     const mongo = harness({ '/app/package.json': '{}' });
     expect(await mongo.run(['database', '--type', 'mongodb'])).toBe(0);

@@ -152,7 +152,8 @@ describe('setu add database without --type', () => {
       (JSON.parse(p.fs.read('/work/svc/deno.json')) as { fmt?: { exclude?: string[] } }).fmt
         ?.exclude ?? [];
     const before = excluded();
-    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    const add = ['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'];
+    expect(await p.run(add), p.err.join('\n')).toBe(0);
     expect(p.out).toContain(
       `db:generate: deno run --allow-env --allow-read --allow-sys ${grant} npm:drizzle-kit@0.31 generate`,
     );
@@ -198,7 +199,7 @@ describe('setu add database without --type', () => {
     for (const argv of [
       ['add', 'database', '--type', 'prisma', '--dry-run'],
       ['add', 'database', '--type', 'prisma'],
-      ['add', 'database', 'cors', '--type', 'prisma'],
+      ['add', 'database', 'cache', '--type', 'prisma'],
     ]) {
       const p = await project({}, {}, { runtime });
       expect(await p.run([...argv, '--yes']), p.err.join('\n')).toBe(0);
