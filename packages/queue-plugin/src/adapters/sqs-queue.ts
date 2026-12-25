@@ -401,6 +401,18 @@ interface ReceiptEntry {
   };
 }
 
+/** Stops claim renewal for the final receipt operation; see `#settle`. */
+type SettleFence = (recheck?: boolean, renewalMs?: number) => Promise<boolean>;
+
+/** Runs a log call; a logger that throws must not fail queue work. */
+function writeLine(write: () => void): void {
+  try {
+    write();
+  } catch {
+    // Nothing to tell it to.
+  }
+}
+
 /**
  * SQS queue adapter.
  *
@@ -531,8 +543,8 @@ export class SqsQueue implements QueueAdapter {
       logger === undefined
         ? undefined
         : {
-            error: (message) => logger.error(message),
-            warn: (message) => (logger.warn ?? logger.error).call(logger, message),
+            error: (message) => writeLine(() => logger.error(message)),
+            warn: (message) => writeLine(() => (logger.warn ?? logger.error).call(logger, message)),
           };
   }
 
@@ -763,7 +775,6 @@ export class SqsQueue implements QueueAdapter {
       throw new Error('SqsQueue is not connected');
     this.#rereadPolicy(name, transport);
     const queueUrl = this.#getQueueUrl(name);
-    const target = this.#targets.get(name)!;
     // A drain has started: open no new long poll.
     if (this.#reservesAborted) return [];
     const receivedAtMs = this.#runtime.now();
@@ -792,6 +803,8 @@ export class SqsQueue implements QueueAdapter {
     }
     if (!this.#ready || this.#connection !== connection)
       throw new Error('SqsQueue is not connected');
+    // Read after the receive: a policy read may have ended while it waited.
+    const target = this.#targets.get(name)!;
     // Waiting for a long poll is not time spent handling its returned delivery.
     // Keep the request start only for the conservative twelve-hour ceiling.
     const claimExpiresAtMs = this.#runtime.now() + this.#visibilityTimeoutSeconds * 1000;
@@ -909,7 +922,7 @@ export class SqsQueue implements QueueAdapter {
       )
         return;
       // The connection may be closing by now; only the claim decides here.
-      if (!(await fence(!unspent))) throw new StaleClaimError();
+      if (!(await fence(!unspent, timeoutMs))) throw new StaleClaimError();
       const seconds = Math.ceil(Math.max(0, availableAtMs - this.#runtime.now()) / 1000);
       const remaining = this.#remainingVisibility(entry);
       if (remaining >= 1)
@@ -983,7 +996,7 @@ export class SqsQueue implements QueueAdapter {
     id: string,
     availableAtMs: number,
     entry: ReceiptEntry,
-    fence: (recheck?: boolean) => Promise<boolean>,
+    fence: SettleFence,
     transport: ISqsTransport,
     timeoutMs: number,
   ): Promise<boolean> {
@@ -994,6 +1007,9 @@ export class SqsQueue implements QueueAdapter {
       return false;
     };
     if (!entry.readsAttributes) return spent('the transport reports no message attributes');
+    // The next reserve would ignore the count and start the job over.
+    if (entry.attempts - 1 > MAX_SPENT_ATTEMPTS)
+      return spent(`has already spent more than ${MAX_SPENT_ATTEMPTS} attempts`);
     const queueUrl = this.#getQueueUrl(name);
     const delaySeconds = Math.min(
       SQS_MAX_DELAY_SECONDS,
@@ -1022,7 +1038,7 @@ export class SqsQueue implements QueueAdapter {
       return spent('could not be sent again');
     }
     // The copy exists, so the original is deleted even if its claim just lapsed.
-    await fence(false);
+    await fence(false, timeoutMs);
     await this.#call(
       'delete',
       (abortSignal) => transport.delete(queueUrl, entry.receiptHandle, { abortSignal }),
@@ -1076,11 +1092,7 @@ export class SqsQueue implements QueueAdapter {
     name: string,
     id: string,
     token: string,
-    call: (
-      entry: ReceiptEntry,
-      fence: (recheck?: boolean) => Promise<boolean>,
-      transport: ISqsTransport,
-    ) => Promise<T>,
+    call: (entry: ReceiptEntry, fence: SettleFence, transport: ISqsTransport) => Promise<T>,
   ): Promise<T> {
     const transport = this.#transport;
     if (!transport) throw new Error('SqsQueue is not connected');
@@ -1092,10 +1104,18 @@ export class SqsQueue implements QueueAdapter {
     // copy is already in the target, so the delete is always attempted. A stale
     // receipt handle makes SQS skip it harmlessly; refusing here would leave the
     // source to be delivered and forwarded again.
+    // `renewalMs` bounds the wait for a renewal in flight; 0 waits for its end.
     // Resolves whether this delivery still owns the claim.
-    const fence = async (recheck = true): Promise<boolean> => {
+    const fence: SettleFence = async (recheck = true, renewalMs = 0) => {
       activity.settling = true;
-      if (activity.renewal !== undefined) await activity.renewal;
+      const { renewal } = activity;
+      if (renewal !== undefined) {
+        await withDeadline(() => renewal, {
+          timeoutMs: renewalMs,
+          onTimeout: () => new Error('SQS claim renewal is still unanswered'),
+          timing: resolveProbeTiming(this.#runtime),
+        }).catch(() => {});
+      }
       if (recheck) {
         this.#claim(name, id, token);
         return true;
@@ -1121,7 +1141,7 @@ export class SqsQueue implements QueueAdapter {
     attempts: number,
     reason: 'attempts-exhausted' | 'abandoned' | 'unreadable',
     id = messageId,
-    fence?: (recheck?: boolean) => Promise<boolean>,
+    fence?: SettleFence,
   ): Promise<void | 'discarded'> {
     // reserve already prepared unreadable work; claimed settles keep renewing
     // while their own preparation completes.

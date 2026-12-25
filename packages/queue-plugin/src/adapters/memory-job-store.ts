@@ -104,6 +104,8 @@ export interface MemoryRecord {
   failureName: string | undefined;
   readonly enqueuedAtMs: number;
   finishedAtMs: number | undefined;
+  /** Its place among the finished records: two can finish in one millisecond. */
+  finishOrder: number | undefined;
 }
 
 type FinishedState = Extract<JobState, 'completed' | 'failed'>;
@@ -118,6 +120,7 @@ export class JobRecords {
   };
   readonly #bounds: Required<QueueResultsOptions>;
   readonly #now: () => number;
+  #finishes = 0;
 
   /**
    * @param bounds - How many finished records to keep, and how long
@@ -142,6 +145,7 @@ export class JobRecords {
       failureName: undefined,
       enqueuedAtMs: nowMs,
       finishedAtMs: undefined,
+      finishOrder: undefined,
     });
   }
 
@@ -174,7 +178,8 @@ export class JobRecords {
     const record = this.#byId.get(id);
     if (record !== undefined) {
       this.#drop(id);
-      Object.assign(record, { state, resultJson, failureName, finishedAtMs: nowMs });
+      const finishOrder = this.#finishes++;
+      Object.assign(record, { state, resultJson, failureName, finishedAtMs: nowMs, finishOrder });
       this.#byId.set(id, record);
       this.#finished[state].set(id, record);
     }
@@ -187,7 +192,7 @@ export class JobRecords {
     }
     while (completed.size + failed.size > this.#bounds.maxRecords) {
       const [a, b] = [completed, failed].map((records) => records.values().next().value);
-      const oldest = b === undefined || (a !== undefined && a.finishedAtMs! <= b.finishedAtMs!);
+      const oldest = b === undefined || (a !== undefined && a.finishOrder! < b.finishOrder!);
       this.#drop((oldest ? a : b)!.id);
     }
   }

@@ -332,6 +332,33 @@ describe('SQS consumer preparation', () => {
       expect(runtime.timerCount).toBe(0);
     },
   );
+  it('applies a policy read that ends while the receive waits to that batch', async () => {
+    const getQueueAttributes = vi
+      .fn<() => Promise<Readonly<Record<string, string>>>>()
+      .mockImplementationOnce(() => fail({ code: 'ECONNREFUSED' }))
+      .mockResolvedValue({
+        RedrivePolicy: JSON.stringify({
+          deadLetterTargetArn: 'arn:aws:sqs:us-east-1:210987654321:dead',
+          maxReceiveCount: 3,
+        }),
+      });
+    const { queue, runtime, transport } = await sqsHarness({}, { getQueueAttributes });
+    await queue.prepareConsumer('build');
+    await runtime.advanceMs(1000);
+    await transport.send('source', envelope(7));
+    const receive = transport.receive.bind(transport);
+    vi.spyOn(transport, 'receive').mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => void runtime.setTimeout(resolve, 20));
+      return receive(...args);
+    });
+
+    const pending = queue.reserve('build', 1, runtime.now());
+    await runtime.advanceMs(20);
+
+    expect((await pending)[0]?.maxAttempts).toBe(2);
+    expect(getQueueAttributes).toHaveBeenCalledTimes(2);
+    await queue.disconnect();
+  });
   it('drops a policy read still running when it disconnects', async () => {
     const getQueueAttributes = vi
       .fn<() => Promise<Readonly<Record<string, string>>>>()

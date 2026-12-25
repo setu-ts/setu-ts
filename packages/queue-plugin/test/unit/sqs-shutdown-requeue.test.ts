@@ -100,6 +100,48 @@ describe('SQS requeue after a shutdown', () => {
     await h.queue.disconnect();
   });
 
+  it.each([
+    [1001, '1000'],
+    [1002, undefined],
+  ])(
+    'at attempt %i sends a copy only when the next receive can read its count',
+    async (at, sent) => {
+      const h = await harness();
+      await h.transport.send('source', envelope(2000), undefined, spentOf('1000'));
+      let job = await claim(h);
+      while (job.attempts < at) {
+        await h.queue.requeue('build', 'j1', h.runtime.now(), job.attempts + 1, job.claimToken!);
+        job = await claim(h);
+      }
+      expect(job.attempts).toBe(at);
+
+      await h.queue.requeue('build', 'j1', h.runtime.now(), job.attempts, job.claimToken!);
+
+      expect(h.transport.sent).toHaveLength(sent === undefined ? 1 : 2);
+      if (sent !== undefined) expect(h.transport.sent.at(-1)?.attributes).toEqual(spentOf(sent));
+      // Without a copy this delivery counts; the attempts never start over.
+      expect((await claim(h)).attempts).toBe(sent === undefined ? at + 1 : at);
+      expect(h.logger.warn).toHaveBeenCalledTimes(sent === undefined ? 1 : 0);
+      await h.queue.disconnect();
+    },
+  );
+
+  it('still releases the original when the logger throws', async () => {
+    const h = await harness();
+    await h.transport.send('source', envelope());
+    const job = await claim(h);
+    vi.spyOn(h.transport, 'send').mockRejectedValue(new Error('throttled'));
+    h.logger.warn.mockImplementation(() => {
+      throw new Error('log sink is down');
+    });
+
+    await h.queue.requeue('build', 'j1', h.runtime.now(), 1, job.claimToken!);
+
+    expect(h.logger.warn).toHaveBeenCalledOnce();
+    expect(h.transport.visibilityChanges.map((v) => v.seconds)).toEqual([0]);
+    await h.queue.disconnect();
+  });
+
   it.each(['rejects', 'never answers'])(
     'releases the original and says so when the send %s',
     async (how) => {
@@ -200,6 +242,35 @@ describe('SQS requeue after a shutdown', () => {
     expect(signals[0]?.aborted).toBe(true);
     // The fallback release still went out before the transport closed.
     expect(h.transport.visibilityChanges.map((v) => v.seconds)).toEqual([0]);
+  });
+});
+
+describe('a claim renewal that is never answered, with the request bound at 0', () => {
+  it.each([
+    ['the copy is sent', true, 10_000],
+    ['the copy cannot be sent either', false, 20_000],
+  ])('holds a disconnect no longer than its bounds: %s', async (_name, sends, endsAfter) => {
+    const h = await harness({ requestTimeoutMs: 0, visibilityTimeoutSeconds: 60 });
+    await h.transport.send('source', envelope());
+    const job = await claim(h);
+    const change = vi
+      .spyOn(h.transport, 'changeVisibility')
+      .mockReturnValueOnce(new Promise<void>(() => {}));
+    void h.queue.claimRenewal.extend('build', 'j1', job.claimToken!);
+    if (!sends) vi.spyOn(h.transport, 'send').mockReturnValue(new Promise<void>(() => {}));
+
+    const settled = h.queue.requeue('build', 'j1', h.runtime.now(), 1, job.claimToken!);
+    const closing = h.queue.disconnect();
+    await h.runtime.advanceMs(endsAfter - 100);
+    expect(h.transport.closed).toBe(false);
+    await h.runtime.advanceMs(100);
+    await settled;
+    await closing;
+
+    expect(h.transport.closed).toBe(true);
+    expect(h.transport.deleted).toHaveLength(sends ? 1 : 0);
+    expect(change).toHaveBeenCalledTimes(sends ? 1 : 2);
+    expect(h.runtime.timerCount).toBe(0);
   });
 });
 

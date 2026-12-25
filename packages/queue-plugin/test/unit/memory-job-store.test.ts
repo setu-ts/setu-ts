@@ -126,6 +126,18 @@ describe('job records', () => {
     expect(kept()).toEqual(['c', 'd', 'open']);
   });
 
+  it.each([
+    ['failed', 'completed'],
+    ['completed', 'failed'],
+  ] as const)('drop the one that finished first in one millisecond: %s, then %s', (one, two) => {
+    const { store } = records({ maxRecords: 1 });
+    for (const id of ['second', 'first']) store.added(job(id));
+    store.finished('first', one, undefined, undefined);
+    store.finished('second', two, undefined, undefined);
+    expect(store.get('first')).toBeUndefined();
+    expect(store.get('second')).toMatchObject({ state: two });
+  });
+
   it('start again for an id added again, and ignore one never added', () => {
     const { store } = records({ maxRecords: 1 });
     store.added(job('a'));

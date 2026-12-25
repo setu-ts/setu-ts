@@ -151,7 +151,7 @@ export class MemoryQueue implements QueueAdapter {
     const processing = this.#getOrCreateProcessing(name);
     for (const job of due) {
       processing.set(job.id, { ...job });
-      const record = this.#recordsOf(name)?.get(job.id);
+      const record = this.#records.get(name)?.get(job.id);
       if (record === undefined) continue;
       record.state = 'active';
       record.attempts = Math.max(record.attempts, 1);
@@ -196,7 +196,7 @@ export class MemoryQueue implements QueueAdapter {
     }
 
     processing.delete(id);
-    const record = this.#recordsOf(name)?.get(id);
+    const record = this.#records.get(name)?.get(id);
     if (record !== undefined) {
       record.state = 'delayed';
       record.attempts = attempts;
@@ -253,7 +253,7 @@ export class MemoryQueue implements QueueAdapter {
     _claimToken: string,
     progressJson: string,
   ): Promise<void> {
-    const record = this.#recordsOf(name)?.get(id);
+    const record = this.#records.get(name)?.get(id);
     if (record === undefined || record.finishedAtMs !== undefined) return;
     record.progressJson = progressJson;
   }
@@ -270,7 +270,7 @@ export class MemoryQueue implements QueueAdapter {
    */
   // eslint-disable-next-line require-await
   async getJobRecord(name: string, id: string): Promise<JobStateRecord | null> {
-    const record = this.#recordsOf(name)?.get(id);
+    const record = this.#records.get(name)?.get(id);
     if (record === undefined) return null;
     return {
       id: record.id,
