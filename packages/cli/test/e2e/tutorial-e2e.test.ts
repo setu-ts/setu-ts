@@ -203,10 +203,13 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
       DEVELOPMENT,
     );
 
+    const localDatabase = await readFile(join(project, 'local.db'));
     for (const script of ['test', 'test:e2e', 'check', 'lint', 'format:check']) {
       const result = await npmRun(project, script);
       expect(result.code, `${script}\n${result.output}`).toBe(0);
     }
+    // The tests use their own database, never the reader's bookmarks.
+    expect(localDatabase.equals(await readFile(join(project, 'local.db')))).toBe(true);
 
     const config = join(project, 'setu.config.ts');
     const source = await readFile(config, 'utf8');

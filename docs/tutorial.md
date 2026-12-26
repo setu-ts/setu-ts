@@ -90,11 +90,12 @@ that reads and writes rows for one kind of record.
 import { createClient } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
 import { createDrizzleDatabase } from '@setu-ts/database-plugin';
+import { createRuntimeServices } from '@setu-ts/runtime';
 import { bookmarks, users } from './schema.ts';
 
-export const database = drizzle(
-  createClient({ url: process.env['DATABASE_URL'] ?? 'file:./local.db' }),
-);
+const { env } = createRuntimeServices();
+
+export const database = drizzle(createClient({ url: env.DATABASE_URL || 'file:./local.db' }));
 export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
 export const drizzleTables = { Bookmark: bookmarks, User: users };
 ```
@@ -403,30 +404,27 @@ import { requireAuth } from '@setu-ts/auth-plugin';
 
 ## Sign in inside the tests
 
-Give each test process its own SQLite file and run the same migrations on it. This keeps tests away
-from your local bookmarks and keeps the in-process tests and HTTP tests from writing to the same
-database. The support file sets the URL before the app imports its database client.
+Tests read `.env.test` after `.env`. Point the database URL there at `:memory:`, so each test
+process gets its own empty SQLite database and your local bookmarks stay untouched. A `DATABASE_URL`
+set in your shell wins over both files, so unset it before you run the tests.
+
+```bash
+printf 'DATABASE_URL=:memory:\n' >> .env.test
+```
+
+Create a helper that runs your migrations on that database.
 
 ```typescript
 // test/support/database.ts
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-
-const directory = mkdtempSync(join(tmpdir(), 'bookmarks-'));
-process.env['DATABASE_URL'] = pathToFileURL(join(directory, 'test.db')).href;
-process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+import { migrate } from 'drizzle-orm/libsql/migrator';
+import { database } from '../../src/database/client.ts';
 
 export async function migrateTestDatabase(): Promise<void> {
-  const { migrate } = await import('drizzle-orm/libsql/migrator');
-  const { database } = await import('../../src/database/client.ts');
   await migrate(database, { migrationsFolder: 'drizzle' });
 }
 ```
 
-Import the migration helper first in both generated support files and call it before building the
-app.
+Import the helper in both generated support files and call it before building the app.
 
 ```text
 // test/support/app.ts
