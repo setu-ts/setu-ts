@@ -30,6 +30,11 @@ import {
   shardCommands,
 } from './lib/local-ci-plan.ts';
 import type { IBackend, Shard } from './lib/local-ci-plan.ts';
+import {
+  prepareRegistryCache,
+  registryCacheArgs,
+  registryCacheDirectory,
+} from './lib/registry-cache.ts';
 
 async function main(): Promise<void> {
   const root = resolve(import.meta.dirname, '..');
@@ -253,6 +258,7 @@ async function main(): Promise<void> {
         ...cliReportMounts(directory, root, shard),
         '-v',
         `${gitCommon}:${gitCommon}:ro`,
+        ...registryCacheArgs(registryCache),
         '-v',
         '/var/run/docker.sock:/var/run/docker.sock',
         '-w',
@@ -302,6 +308,10 @@ async function main(): Promise<void> {
     };
   }
 
+  // Created here as the host user: Docker would create a missing mount source as root.
+  const registryCache = await prepareRegistryCache(registryCacheDirectory(), (message) =>
+    console.error(message),
+  );
   await mkdir(directory, { recursive: true });
   console.log(`Local CI run ${id}; logs: ${directory}`);
   let sampler: Promise<void> | undefined;

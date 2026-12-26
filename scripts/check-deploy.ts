@@ -31,6 +31,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run as runProcess } from './lib/run.ts';
+import { registryCacheDirectory } from './lib/registry-cache.ts';
 import { startRegistryOverlay } from './registry-overlay.ts';
 import {
   appendFile,
@@ -1330,7 +1331,10 @@ async function checkGenerated(): Promise<CheckOutcome> {
     // Inside the `try`: packing the tree can fail (no `pnpm install`, a build error), and that
     // must report as this mode failing — with the temp workspace removed — not escape the run.
     try {
-      overlay = await startRegistryOverlay({ root: process.cwd() });
+      overlay = await startRegistryOverlay({
+        root: process.cwd(),
+        cacheDirectory: registryCacheDirectory(),
+      });
     } catch (cause) {
       console.error(
         `  ✗ the local registry overlay did not start (run \`pnpm install\` first): ${
@@ -1821,7 +1825,10 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
   let overlay: Awaited<ReturnType<typeof startRegistryOverlay>> | undefined;
   try {
     try {
-      overlay = await startRegistryOverlay({ root: process.cwd() });
+      overlay = await startRegistryOverlay({
+        root: process.cwd(),
+        cacheDirectory: registryCacheDirectory(),
+      });
     } catch (cause) {
       console.error(
         `  ✗ the local registry overlay did not start (run \`pnpm install\` first): ${
