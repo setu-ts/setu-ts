@@ -11,6 +11,7 @@
  */
 
 import {
+  checkValueCount,
   checkedReads,
   checkExpandedPathLists,
   PRISMA_RESERVED_NAME,
@@ -22,6 +23,7 @@ import {
   DECIMAL_TEXT,
   planCacheWarning,
   staysInPlan,
+  hasFourDigitYear,
   valueForm,
 } from './prisma-forms.ts';
 import {
@@ -175,9 +177,8 @@ function relationModeRefusalFor(
  * @internal
  */
 export function relationModeOf(client: unknown): string | undefined {
-  const config = (client as { _engineConfig?: unknown } | null | undefined)?._engineConfig;
-  const schema = (config as { inlineSchema?: unknown } | null | undefined)?.inlineSchema;
-  if (typeof schema !== 'string') return undefined;
+  const schema = inlineSchemaOf(client);
+  if (schema === undefined) return undefined;
   let inDatasource = false;
   let found = false;
   let mode: string | undefined;
@@ -208,6 +209,29 @@ export function relationModeOf(client: unknown): string | undefined {
   if (!found) return undefined;
   // On MongoDB Prisma allows only "prisma" emulation, so that is its default.
   return mode ?? (provider === 'mongodb' ? 'prisma' : 'foreignKeys');
+}
+
+/** The schema text a generated client carries, or `undefined` when it shows none. */
+function inlineSchemaOf(client: unknown): string | undefined {
+  const config = (client as { _engineConfig?: unknown } | null | undefined)?._engineConfig;
+  const schema = (config as { inlineSchema?: unknown } | null | undefined)?.inlineSchema;
+  return typeof schema === 'string' ? schema : undefined;
+}
+
+/**
+ * Whether the schema declares `field` of `model` as `Json[]`. Prisma's own field
+ * references name the type `Json` for a list too. A schema that cannot be read
+ * declares none.
+ */
+function isJsonList(client: unknown, model: unknown, field: string): boolean {
+  let open = false;
+  for (const line of inlineSchemaOf(client)?.split('\n') ?? []) {
+    const [, name, type] = /^\s*(\w+)\s+(\w+\s*\[|\w+)/.exec(line) ?? [];
+    if (!open) open = (name === 'model' || name === 'view') && type === model;
+    else if (/^\s*\}/.test(line)) return false;
+    else if (name === field) return /^Json\s*\[$/.test(type!);
+  }
+  return false;
 }
 
 /**
@@ -1532,11 +1556,11 @@ function createPrismaDataSourceInner(
       ),
 
     async create(data) {
-      return await delegate.create({ data: checkedData(entity, delegate.fields, data) });
+      return await delegate.create({ data: checkedData(client, entity, delegate.fields, data) });
     },
 
     async update(id, data) {
-      data = checkedData(entity, delegate.fields, withoutKeyColumns(id, data));
+      data = checkedData(client, entity, delegate.fields, withoutKeyColumns(id, data));
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(
           'composite-key',
@@ -1603,7 +1627,7 @@ function createPrismaDataSourceInner(
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'prisma', checked.problem);
       }
-      data = checkedData(entity, delegate.fields, withoutKeyColumns(id, checked.data));
+      data = checkedData(client, entity, delegate.fields, withoutKeyColumns(id, checked.data));
       const condition = preconditionOf(checked.where);
       try {
         if (conditionalPath === 'count') {
@@ -1675,11 +1699,16 @@ function createPrismaDataSourceInner(
   });
 }
 
-/** Prisma's own references to a model's fields; `typeName` is the field's type in the schema. */
-type PrismaFields = Readonly<Record<string, { readonly typeName?: unknown } | undefined>>;
+/** Prisma's own references to a model's fields, with the type of each in the schema. */
+type PrismaFields = Readonly<
+  Record<string, { readonly modelName?: unknown; readonly typeName?: unknown } | undefined>
+>;
 
 /** The digits a `Decimal` may have on either side of the point; few columns are declared to take more. */
 const MAX_DECIMAL_DIGITS = 1_000;
+
+/** The most values in one condition, and the most members in the lists of one write. */
+const MAX_PRISMA_VALUES = 10_000;
 
 /** Whether `text` is a decimal of at most {@linkcode MAX_DECIMAL_DIGITS} on either side of the point. */
 function isBoundedDecimal(text: string): boolean {
@@ -1692,6 +1721,18 @@ function isBoundedDecimal(text: string): boolean {
     whole.replaceAll('_', '').length + Number(exponent) <= MAX_DECIMAL_DIGITS &&
     fraction.length - Number(exponent) <= MAX_DECIMAL_DIGITS
   );
+}
+
+/** Whether `value` is a `Date`, of another realm too, as Prisma tells. */
+function isDate(value: unknown): value is Date {
+  return Object.prototype.toString.call(value) === '[object Date]';
+}
+
+/** Why Prisma is not sent `value` as a time, or `undefined` when it is or is no `Date`. */
+function timeMisfit(value: unknown): string | undefined {
+  return isDate(value) && !hasFourDigitYear(value.getTime())
+    ? 'takes a time in the years 0000 to 9999.'
+    : undefined;
 }
 
 /** Whether `value` has the shape Prisma reads as a decimal. */
@@ -1724,7 +1765,8 @@ function digitMisfit(value: unknown): string | undefined {
 /**
  * Why `field` cannot hold `value`, or `undefined` when it can or Prisma answers
  * by itself. An `Int` takes no fraction, which Prisma would drop. A `Decimal`
- * takes a bounded number of digits, because Prisma writes out every one.
+ * takes a bounded number of digits, because Prisma writes out every one. A
+ * `Date` has a year of four digits.
  */
 function misfitOf(
   fields: PrismaFields | undefined,
@@ -1733,7 +1775,7 @@ function misfitOf(
 ): string | undefined {
   const type = field === undefined ? undefined : fields?.[field]?.typeName;
   if (type === 'Decimal' || (type !== 'Int' && isDecimal(value))) return digitMisfit(value);
-  if (type !== 'Int') return undefined;
+  if (type !== 'Int') return timeMisfit(value);
   const whole =
     typeof value === 'number'
       ? Number.isInteger(value)
@@ -1827,11 +1869,14 @@ function checkedValue(
 
 /**
  * A copy of the own fields of a write's data, checked at every depth for what
- * Prisma cannot take as data: an object with the name Prisma reserves, and a
- * decimal with too many digits. Text is read as a decimal only below a `Decimal`
- * field of this model; the fields of a related model are not known here.
+ * Prisma cannot take as data: an object with the name Prisma reserves, a
+ * decimal with too many digits, a `Date` whose year does not have four digits,
+ * and lists with too many members together. Text is read as a decimal only below
+ * a `Decimal` field of this model; the fields of a related model are not known
+ * here. JSON data is one value: its own lists and dates are not looked at.
  */
 function checkedData(
+  client: unknown,
   entity: string,
   fields: PrismaFields | undefined,
   data: Readonly<Record<string, unknown>>,
@@ -1840,8 +1885,12 @@ function checkedData(
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return data;
   const copy = { ...data };
   assertUnreserved(entity, copy);
+  let members = 0;
+  const jsonMembers: [field: string, count: number][] = [];
   for (const [field, value] of Object.entries(copy)) {
     const decimal = fields?.[field]?.typeName === 'Decimal';
+    const json = fields?.[field]?.typeName === 'Json';
+    if (json) jsonMembers.push([field, outerMembers(value)]);
     const open: unknown[] = [value];
     const seen = new Set<unknown>();
     while (open.length > 0) {
@@ -1853,6 +1902,11 @@ function checkedData(
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
       if (seen.has(one) || ArrayBuffer.isView(one)) continue;
       seen.add(one);
+      if (!json && Array.isArray(one)) {
+        members += one.length;
+        if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
+      }
+      if (!json) refuseMisfit(entity, field, timeMisfit(one));
       const { toJSON } = one as { toJSON?: unknown };
       if (typeof toJSON === 'function') {
         if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
@@ -1864,7 +1918,31 @@ function checkedData(
     }
     copy[field] = dataForm(fields?.[field]?.typeName, value);
   }
+  // The schema is read only when the lists of JSON decide.
+  if (jsonMembers.reduce((sum, [, count]) => sum + count, members) > MAX_PRISMA_VALUES) {
+    for (const [field, count] of jsonMembers) {
+      if (isJsonList(client, fields?.[field]?.modelName, field)) members += count;
+    }
+    if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
+  }
   return copy;
+}
+
+/** The members a list field is given: those of `value`, or of the lists of its operations. */
+function outerMembers(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value !== 'object' || value === null) return 0;
+  return Object.values(value).reduce<number>(
+    (sum, one) => sum + (Array.isArray(one) ? one.length : 0),
+    0,
+  );
+}
+
+/** Refuses data whose lists hold more members than one write takes. */
+function refuseLongLists(entity: string): never {
+  throw new InvalidFieldValueError(entity, {
+    cause: new Error(`The lists in one write hold at most ${MAX_PRISMA_VALUES} members together.`),
+  });
 }
 
 /** Refuses an object with the name Prisma keeps for its own arguments. */
@@ -1889,7 +1967,7 @@ function prismaValue(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const { toJSON, _getName, modelName, typeName } = value as Record<string, unknown>;
   if (
-    Object.prototype.toString.call(value) === '[object Date]' ||
+    isDate(value) ||
     ArrayBuffer.isView(value) ||
     // A Decimal, `Prisma.DbNull` and its like, and a `prisma.model.fields` reference.
     isDecimal(value) ||
@@ -1920,6 +1998,7 @@ function prismaWhere(
   filter?: FilterExpression,
 ): Record<string, unknown> | undefined {
   const { fields } = model.delegate;
+  checkValueCount(where, filter, MAX_PRISMA_VALUES);
   const entries = Object.entries(where).map(([field, value]) => [
     field,
     conditionValue(model.entity, fields, field, value),

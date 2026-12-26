@@ -572,7 +572,8 @@ export class UnsupportedQueryFeatureError extends Error {
  * detail, because the value usually comes from the request. The message names
  * the option and the rule, never the field or the value. Drizzle on
  * PostgreSQL, CockroachDB and MySQL, and Prisma, also raise it for a condition
- * with too many values; on Prisma, earlier reads of the same call may have run.
+ * with too many values; on Prisma for SQLite and SQL Server, earlier reads of
+ * the same call may have run.
  *
  * @example
  * ```typescript

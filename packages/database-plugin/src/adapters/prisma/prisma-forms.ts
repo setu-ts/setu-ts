@@ -22,6 +22,16 @@ export const DECIMAL_TEXT: RegExp = /^([-+]?)(\d[\d_]*)?(?:\.(\d*))?(?:e([-+]?\d
 const FIRST_TIME = Date.parse('0000-01-01T00:00:00.000Z');
 const LAST_TIME = Date.parse('9999-12-31T23:59:59.999Z');
 
+/**
+ * Whether the year of `time` in UTC has four digits.
+ *
+ * @param time - Milliseconds since 1970; `NaN` names no year
+ * @returns `true` for a time in the years 0000 to 9999
+ */
+export function hasFourDigitYear(time: number): boolean {
+  return time >= FIRST_TIME && time <= LAST_TIME;
+}
+
 /** The operations of Prisma on one field in the data of a write. */
 const FIELD_OPERATIONS: ReadonlySet<string> = new Set([
   'set',
@@ -119,7 +129,7 @@ function timeForm(text: string): Date | string {
   const start = Date.parse(`${day}T${minute}${zone}`);
   if (Number.isNaN(start) || minute!.startsWith('24')) return text;
   const time = start + Number(second) * 1000 + Number(fraction.slice(0, 3).padEnd(3, '0'));
-  return time < FIRST_TIME || time > LAST_TIME ? text : new Date(time);
+  return hasFourDigitYear(time) ? new Date(time) : text;
 }
 
 /** The `bigint` that `text` names, or `text` when a `BigInt` field cannot hold it. */

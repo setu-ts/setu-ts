@@ -456,19 +456,22 @@ const MAX_VALUES = 65_000;
 
 /** The refusal for a condition with too many values. */
 export function tooManyValues(): InvalidQueryError {
-  return new InvalidQueryError('The query holds more values than the database takes at once.');
+  return new InvalidQueryError('The query holds more values than the adapter takes at once.');
 }
 
 /**
- * Refuses a condition with more values than PostgreSQL or MySQL is sent.
+ * Refuses a condition with more values than the adapter sends.
  *
  * @param where - The checked equality map
  * @param filter - The checked filter
+ * @param most - The values the two may hold together; by default what one
+ *   PostgreSQL or MySQL statement takes
  * @throws {InvalidQueryError} When the two hold too many values
  */
 export function checkValueCount(
   where: Record<string, unknown>,
   filter: FilterExpression | undefined,
+  most: number = MAX_VALUES,
 ): void {
   const count = (node: FilterExpression): number => {
     if (node.type !== 'comparison')
@@ -478,5 +481,5 @@ export function checkValueCount(
     return path + (node.operator === 'in' ? node.value.length : 1);
   };
   const total = Object.keys(where).length + (filter === undefined ? 0 : count(filter));
-  if (total > MAX_VALUES) throw tooManyValues();
+  if (total > most) throw tooManyValues();
 }

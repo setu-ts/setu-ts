@@ -8,7 +8,11 @@ import { PRISMA_RESERVED_NAME } from '../../src/query/query-input.ts';
 
 const EVERY_ROW: NormalizedQuery = { where: {}, orderBy: {}, limit: -1, offset: 0, select: [] };
 
-function setup(keys: readonly string[] = ['id'], fields?: Record<string, { typeName: string }>) {
+function setup(
+  keys: readonly string[] = ['id'],
+  fields?: Record<string, { typeName: string; modelName?: string }>,
+  schema?: string,
+) {
   const wheres: unknown[] = [];
   const created: unknown[] = [];
   const read = <T>(result: T) =>
@@ -32,7 +36,10 @@ function setup(keys: readonly string[] = ['id'], fields?: Record<string, { typeN
     wheres,
     created,
     source: createPrismaDataSource(
-      { row } as never,
+      {
+        row,
+        ...(schema === undefined ? {} : { _engineConfig: { inlineSchema: schema } }),
+      } as never,
       'Row',
       'postgresql',
       keys,
@@ -440,7 +447,24 @@ it('sends a write condition in the type of its field', async () => {
 });
 
 describe('the data of a write through Prisma', () => {
-  const fields = { n: { typeName: 'Decimal' }, i: { typeName: 'Int' }, js: { typeName: 'Json' } };
+  const fields = {
+    n: { typeName: 'Decimal' },
+    i: { typeName: 'Int' },
+    js: { typeName: 'Json', modelName: 'Row' },
+  };
+  // Prisma names the type of a list as that of one value, so only the schema tells them apart.
+  const JSON_LIST = { list: { typeName: 'Json', modelName: 'Row' } };
+  const SCHEMA = `model Other {
+  id   Int  @id
+  list Json
+}
+
+model Row {
+  id   Int    @id
+  js   Json   @default("{}") // Json[] is another type
+  list Json[]
+}
+`;
   const reserved = (values: unknown) => ({ [PRISMA_RESERVED_NAME]: true, values });
   const inherited = (own: object, prototype: object) =>
     Object.assign(Object.create(prototype), own) as Record<string, unknown>;
@@ -467,6 +491,60 @@ describe('the data of a write through Prisma', () => {
     expect([f.created, f.wheres]).toEqual([[], []]);
   });
 
+  it.each<[string, string, (count: number) => Record<string, unknown>]>([
+    ['a list', 'n', (count) => ({ n: Array(count).fill('1') })],
+    ['an operation', 'n', (count) => ({ n: { set: Array(count).fill('1') } })],
+    ['a list of JSON', 'list', (count) => ({ list: Array(count).fill([1, 2]) })],
+    ['a push of JSON', 'list', (count) => ({ list: { push: Array(count).fill([1, 2]) } })],
+    ['related records', 'owner', (count) => ({ owner: { create: Array(count).fill({}) } })],
+    ['two fields', 'n', (count) => ({ n: Array(count - 1).fill('1'), i: [1] })],
+  ])('takes 10,000 members in the lists of one write: %s', async (_label, field, data) => {
+    const f = setup(['id'], { ...fields, ...JSON_LIST }, SCHEMA);
+    await f.source.create(data(10_000));
+    expect(Object.keys(f.created[0] as object)).toContain(field);
+    for (const run of [
+      () => f.source.create(data(10_001)),
+      () => f.source.update('1', data(10_001)),
+      () => f.source.updateWhere!('1', { t: 1 }, data(10_001)),
+    ]) {
+      await expect(run()).rejects.toBeInstanceOf(InvalidFieldValueError);
+    }
+    expect(f.created).toHaveLength(1);
+  });
+
+  it('takes the lists and the dates inside JSON as one value', async () => {
+    const long = Array(20_000).fill(new Date(8.64e15));
+    for (const schema of [
+      SCHEMA,
+      SCHEMA.replace('model Row', 'view Row'),
+      undefined,
+      'model Row {',
+    ]) {
+      const f = setup(['id'], { ...fields, ...JSON_LIST }, schema);
+      await f.source.create({ js: long, list: [long] });
+      await f.source.create({ js: { set: long }, list: [{ a: long }] });
+      await f.source.create({ js: 'text' });
+      expect(f.created).toHaveLength(3);
+    }
+  });
+
+  it('counts the lists of JSON of the model only', async () => {
+    const long = { list: Array(10_001).fill(1) };
+    const other = setup(
+      ['id'],
+      { ...fields, list: { typeName: 'Json', modelName: 'Other' } },
+      SCHEMA,
+    );
+    await other.source.create(long);
+    expect(other.created).toHaveLength(1);
+    const view = setup(
+      ['id'],
+      { ...fields, ...JSON_LIST },
+      SCHEMA.replace('model Row', 'view Row'),
+    );
+    await expect(view.source.create(long)).rejects.toBeInstanceOf(InvalidFieldValueError);
+  });
+
   it('sends the own fields of a create, and JSON as it is', async () => {
     const f = setup(['id'], fields);
     const cyclic: Record<string, unknown> = { a: 1 };
@@ -478,6 +556,58 @@ describe('the data of a write through Prisma', () => {
     expect('n' in (f.created[0] as object)).toBe(false);
     expect((f.created[0] as { js: unknown }).js).toBe(js);
     expect(Object.keys(f.created[1] as object)).toEqual(['js', 'i']);
+  });
+});
+
+describe('the values and times of a Prisma condition', () => {
+  const list = (length: number): FilterComparison => ({
+    type: 'comparison',
+    field: 'name',
+    operator: 'in',
+    value: Array.from({ length }, (_, index) => String(index)),
+  });
+
+  it('takes 10,000 values in where and filter together', async () => {
+    const { source, wheres } = setup();
+    await source.count({ t: 1 }, list(9_999));
+    expect(wheres).toHaveLength(1);
+    const query = { ...EVERY_ROW, limit: 1, where: { t: 1 }, filter: list(10_000) };
+    for (const run of [
+      () => source.count(query.where, query.filter),
+      () => source.findAll(query),
+      () => source.findPage!(query),
+    ]) {
+      await expect(Promise.resolve().then<unknown>(run)).rejects.toMatchObject({
+        name: 'InvalidQueryError',
+      });
+    }
+    expect(wheres).toHaveLength(1);
+  });
+
+  it('takes a Date of the years 0000 to 9999', async () => {
+    const f = setup(['id'], { at: { typeName: 'DateTime' }, name: { typeName: 'String' } });
+    const [first, last] = ['0000-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z'].map(Date.parse);
+    for (const time of [first, last]) {
+      await f.source.create({ at: new Date(time) });
+      await f.source.count({ at: new Date(time) });
+    }
+    expect([f.created.length, f.wheres.length]).toEqual([2, 2]);
+    for (const at of [new Date(first - 1), new Date(last + 1)]) {
+      for (const run of [
+        () => f.source.create({ at }),
+        () => f.source.update('1', { at: { set: at } }),
+        () => f.source.create({ owner: { create: { at } } }),
+        () => f.source.findById(at as never),
+        () => f.source.count({ at }),
+        () => f.source.count({ name: at }),
+        () => f.source.count({}, { type: 'comparison', field: 'at', operator: 'in', value: [at] }),
+      ]) {
+        await expect(Promise.resolve().then<unknown>(run)).rejects.toBeInstanceOf(
+          InvalidFieldValueError,
+        );
+      }
+    }
+    expect([f.created.length, f.wheres.length]).toEqual([2, 2]);
   });
 });
 
