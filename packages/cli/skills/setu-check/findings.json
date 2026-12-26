@@ -215,5 +215,12 @@
     "trigger": "In a workspace member, `setu.config.ts` imports nothing from `src/transport/index.ts`, or still registers the microservice template's empty static service map; the finding prints what to change, as `setu adopt` does. Nothing is reported for a configuration that cannot be classified, that takes `createApp` from another module, or that calls neither `createApplication` nor a starter",
     "repair": "Make the changes the finding prints in the member's `setu.config.ts`.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw009"
+  },
+  {
+    "id": "setu.W010",
+    "severity": "warning",
+    "trigger": "A route file (`.tsx`, `.ts`, `.jsx`, `.js`) directly in `app/routes/`, or in a folder below it, that no `flatRoutes` call of `app/routes.ts` covers and that the file does not name; `app/routes.ts` reads only the folders its `flatRoutes` calls name, so the file never becomes a route. Nothing is reported when the answer is not certain: a `flatRoutes` call without a literal `rootDirectory`, a route helper with a computed file, a call or an import this check does not know, a syntax error, a missing file, or a symbolic link. Type declarations and `.test`/`.spec` files are left out. Move it into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`",
+    "repair": "Move the file into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw010"
   }
 ]

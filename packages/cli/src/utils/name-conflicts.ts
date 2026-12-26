@@ -23,7 +23,11 @@
  */
 import type { SeamArtifacts } from '../seams/seam-spec.ts';
 import { artifactNames } from './artifact-path.ts';
-import { findPluginIndicatorClaim, findPluginNameClaim } from './plugin-claims.ts';
+import {
+  findPluginIndicatorClaim,
+  findPluginNameClaim,
+  findPluginPageClaim,
+} from './plugin-claims.ts';
 
 /** One reason two artifacts cannot share a name, and the artifacts that share it. */
 interface ConflictGroup {
@@ -105,6 +109,7 @@ export interface NameConflict {
  * @param artifacts - Artifact names already present, by schematic name
  * @param modules - Domain module names already present
  * @param module - Feature scope, when the supplied artifacts are module-local
+ * @param withPage - Whether this `module` run writes a page at `/<name>`
  * @returns The conflict, or `undefined` when the name is free
  */
 export function findNameConflict(
@@ -114,6 +119,7 @@ export function findNameConflict(
   artifacts: SeamArtifacts,
   modules: readonly string[],
   module?: string,
+  withPage?: boolean,
 ): NameConflict | undefined {
   const family = ['route', 'sse'].includes(schematic) ? 'controller' : schematic;
   const requested = schematic === 'route' ? 'controller' : schematic;
@@ -144,6 +150,17 @@ export function findNameConflict(
         remedy: `remove @setu-ts/${claimant} from the project`,
       };
     }
+  }
+
+  if (schematic === 'module' && withPage === true) {
+    const claim = findPluginPageClaim(kebab, plugins);
+    if (claim !== undefined)
+      return {
+        claimedBy: claim.claimedBy,
+        resource: `the page path /${kebab}`,
+        consequence: 'a plugin already serves that path, so the generated page would never open',
+        remedy: claim.remedy,
+      };
   }
 
   if (schematic === 'plugin') {

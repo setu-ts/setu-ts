@@ -26,6 +26,7 @@ import {
   APPLICATION_CLAIMS,
   PLUGIN_CLAIMS,
   PLUGIN_HEALTH_INDICATORS,
+  PLUGIN_PAGE_SEGMENTS,
 } from '../packages/cli/src/utils/plugin-claims.ts';
 import { CAPABILITIES } from '../packages/common/src/tokens.ts';
 
@@ -317,6 +318,84 @@ async function claimsOf(pkg: string, problems: string[]): Promise<string[]> {
 async function pluginPackages(): Promise<string[]> {
   return (await readdir('packages')).filter((name) => name.endsWith('-plugin')).sort();
 }
+
+/** The first segment of a default path literal, as the page table spells it. */
+function firstSegment(literal: string): string {
+  return literal.slice(1).split('/')[0]!;
+}
+
+/** Reads one default path out of a plugin source, failing when it moved. */
+function defaultPath(source: string, pattern: RegExp, file: string): string {
+  const match = pattern.exec(source);
+  if (match === null || match[1] === undefined)
+    throw new Error(`${file}: default path pattern ${pattern} no longer matches`);
+  return match[1];
+}
+
+describe('CLI page-segment claim table', () => {
+  it('matches the default paths in the plugins’ sources', async () => {
+    const health = await readFile('packages/health-plugin/src/plugin/health-plugin.ts', 'utf8');
+    const metrics = await readFile('packages/metrics-plugin/src/plugin/metrics-plugin.ts', 'utf8');
+    const openapi = await readFile('packages/openapi-plugin/src/plugin/openapi-plugin.ts', 'utf8');
+    const graphql = await readFile('packages/graphql-plugin/src/plugin/graphql-plugin.ts', 'utf8');
+    const mcp = await readFile('packages/mcp-plugin/src/options.ts', 'utf8');
+    const reactRouter = await readFile(
+      'packages/react-router-plugin/src/plugin/react-router-plugin.ts',
+      'utf8',
+    );
+    const manifest = await readFile(
+      'packages/react-router-plugin/src/policies/page-route-matcher.ts',
+      'utf8',
+    );
+    const devEntry = await readFile('packages/cli/src/templates/full-stack-build-files.ts', 'utf8');
+    const moduleBase = await readFile('packages/cli/src/schematics/module-route-base.ts', 'utf8');
+    const derived: Record<string, readonly string[]> = {
+      'health-plugin': ['health', 'live', 'ready'].map((key) =>
+        firstSegment(
+          defaultPath(health, new RegExp(`^\\s*${key}: '([^']+)'`, 'm'), 'health-plugin.ts'),
+        ),
+      ),
+      'metrics-plugin': [
+        firstSegment(
+          defaultPath(metrics, /options\?\.endpoint \?\? '([^']+)'/, 'metrics-plugin.ts'),
+        ),
+      ],
+      'openapi-plugin': [
+        firstSegment(defaultPath(openapi, /endpoint = '([^']+)'/, 'openapi-plugin.ts')),
+        firstSegment(defaultPath(openapi, /specEndpoint = '([^']+)'/, 'openapi-plugin.ts')),
+      ],
+      'graphql-plugin': [
+        firstSegment(defaultPath(graphql, /options\.path \?\? '([^']+)'/, 'graphql-plugin.ts')),
+      ],
+      'mcp-plugin': [
+        firstSegment(
+          defaultPath(mcp, /options\.path === undefined \? '([^']+)'/, 'mcp options.ts'),
+        ),
+      ],
+      'react-router-plugin': [
+        firstSegment(
+          defaultPath(
+            reactRouter,
+            /DEFAULT_ASSET_URL_PREFIX = '([^']+)'/,
+            'react-router-plugin.ts',
+          ),
+        ),
+        firstSegment(defaultPath(manifest, /manifestPath \|\| '([^']+)'/, 'page-route-matcher.ts')),
+        firstSegment(
+          defaultPath(devEntry, /^const BASE = '([^']+)'/m, 'full-stack-build-files.ts'),
+        ),
+        firstSegment(defaultPath(moduleBase, /\? '([^']+)' : ''/, 'module-route-base.ts')),
+      ],
+    };
+    const listed = Object.fromEntries(
+      [...PLUGIN_PAGE_SEGMENTS].map(([pkg, segments]) => [pkg, [...segments].sort()]),
+    );
+    const expected = Object.fromEntries(
+      Object.entries(derived).map(([pkg, segments]) => [pkg, [...segments].sort()]),
+    );
+    expect(listed).toEqual(expected);
+  });
+});
 
 describe('CLI plugin-name claim table', () => {
   it('lists exactly the names and capabilities each plugin package claims', async () => {

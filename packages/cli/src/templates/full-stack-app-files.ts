@@ -989,7 +989,10 @@ token and its \`/api/<name>\` routes or a page action. \`src/modules/products/\`
 service per request (\`requestService\`), so a page and the API share one instance within a request.
 
 Pages live in \`app/\`: \`routes/\`, \`components/\`, client-safe \`lib/\` and server-only \`server/\` (the
-session, the CSRF token, the signed-in user and the \`requireUser\` guard). A loader reaches a
+session, the CSRF token, the signed-in user and the \`requireUser\` guard). \`app/routes/_app/\` holds
+signed-in pages, wrapped by the app layout, and \`app/routes/_auth/\` holds unauthenticated pages,
+wrapped by the login layout. \`app/routes.ts\` reads only those two folders, so a route file placed
+directly in \`app/routes/\` never becomes a route. A loader reaches a
 module's service in one line:
 
 \`\`\`ts

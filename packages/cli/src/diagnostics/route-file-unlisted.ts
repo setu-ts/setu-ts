@@ -1,0 +1,325 @@
+/**
+ * `setu.W010` route-file-unlisted: a route file under `app/routes/` that
+ * `app/routes.ts` never reads.
+ *
+ * `app/routes.ts` reads only the folders its `flatRoutes` calls name, so a
+ * file directly in `app/routes/` is silently ignored. The scan reads the
+ * route configuration with the package's parser and walks `app/routes/`
+ * once. A file whose name the configuration spells out as text, in a route
+ * helper or a plain route object, counts as read. Whenever the answer is not
+ * certain it reports nothing rather than guess: a `flatRoutes` call without a
+ * literal `rootDirectory`, a route helper with a computed file, a call to
+ * anything else, an import from another module, a syntax error, a missing or
+ * linked `app/routes.ts`, or a link in the walk.
+ *
+ * @module
+ */
+import type { IFileSystem } from '@setu-ts/common';
+import {
+  loadConfigParser,
+  parseFile,
+  reserveConfigParseBytes,
+  type ConfigParseBudget,
+} from './config-ast.ts';
+import { field, identifierName, isNode, nodeList, stringValue, type AstNode } from './ast.ts';
+import { readBarrel } from './barrel-drift.ts';
+import { joinPath } from '../utils/file-writer.ts';
+import { memberPath } from '../utils/member-path.ts';
+import { isMissingPath } from '../utils/filesystem-errors.ts';
+
+/** Route files the walk considers, by extension. */
+const ROUTE_FILE = /\.(?:tsx|ts|jsx|js)$/;
+
+/** Files with a route file's extension that nobody means as a page. */
+const NOT_A_PAGE = /\.(?:d|test|spec)\.(?:tsx|ts|jsx|js)$/;
+
+/**
+ * React Router's route helpers and the argument each reads its file from:
+ * `route(path, file)`, `layout(file)`, `index(file)`. `prefix(path, routes)`
+ * names no file itself.
+ */
+const ROUTE_HELPERS: ReadonlyMap<string, number | undefined> = new Map([
+  ['route', 1],
+  ['layout', 0],
+  ['index', 0],
+  ['prefix', undefined],
+]);
+
+/** The modules whose exports this scan understands. */
+const ROUTE_MODULES: ReadonlySet<string> = new Set([
+  '@react-router/dev/routes',
+  '@react-router/fs-routes',
+]);
+
+/** Directories below `app/routes/` the walk descends into. */
+const MAX_ROUTE_DEPTH = 32;
+
+/** What `app/routes.ts` provably covers. */
+interface RouteCoverage {
+  coversAll: boolean;
+  readonly prefixes: string[];
+  readonly named: Set<string>;
+  uncertain: boolean;
+}
+
+/**
+ * The string a node spells literally: a string literal, or a template
+ * literal with no substitutions.
+ *
+ * @param node - A parsed node
+ * @returns The literal value, or `undefined` when the node is computed
+ */
+function literalString(node: AstNode | undefined): string | undefined {
+  if (node === undefined) return undefined;
+  const value = stringValue(node);
+  if (value !== undefined) return value;
+  if (node.type !== 'TemplateLiteral') return undefined;
+  if (nodeList(field(node, 'expressions')).length > 0) return undefined;
+  const quasis = nodeList(field(node, 'quasis'));
+  const cooked = field(quasis[0], 'value');
+  return typeof cooked === 'object' && cooked !== null && 'cooked' in cooked
+    ? typeof cooked.cooked === 'string'
+      ? cooked.cooked
+      : undefined
+    : undefined;
+}
+
+/**
+ * Normalizes a `rootDirectory` value to a path below `app/`, dropping a
+ * leading `./` and any trailing slash.
+ *
+ * @param value - The literal `rootDirectory` value
+ * @returns The normalized path, or `undefined` when it climbs or is absolute
+ */
+function normalizeBelowApp(value: string): string | undefined {
+  let normalized = value;
+  while (normalized.startsWith('./')) normalized = normalized.slice(2);
+  normalized = normalized.replace(/\/+$/, '');
+  if (normalized.startsWith('/') || normalized.split('/').includes('..')) return undefined;
+  return normalized;
+}
+
+/**
+ * Records one `flatRoutes` call's coverage.
+ *
+ * @param node - The call expression
+ * @param coverage - The coverage being collected
+ */
+function readFlatRoutes(node: AstNode, coverage: RouteCoverage): void {
+  const args = nodeList(field(node, 'arguments'));
+  if (args.length === 0) {
+    coverage.coversAll = true;
+    return;
+  }
+  const first = args[0];
+  if (first?.type !== 'ObjectExpression') {
+    coverage.uncertain = true;
+    return;
+  }
+  const properties = nodeList(field(first, 'properties'));
+  if (properties.some((property) => property.type === 'SpreadElement')) {
+    coverage.uncertain = true;
+    return;
+  }
+  const rootDirectory = properties.find(
+    (property) =>
+      property.type === 'ObjectProperty' &&
+      field(property, 'computed') !== true &&
+      identifierName(field(property, 'key')) === 'rootDirectory',
+  );
+  if (rootDirectory === undefined) {
+    coverage.uncertain = true;
+    return;
+  }
+  const valueNode = field(rootDirectory, 'value');
+  const value = literalString(isNode(valueNode) ? valueNode : undefined);
+  const normalized = value === undefined ? undefined : normalizeBelowApp(value);
+  if (normalized === undefined) {
+    coverage.uncertain = true;
+    return;
+  }
+  coverage.prefixes.push(normalized === '' ? 'app/' : `app/${normalized}/`);
+}
+
+/**
+ * Records one call: `flatRoutes`, a route helper, or something this scan
+ * does not understand, which makes the answer uncertain.
+ *
+ * @param node - The call expression
+ * @param coverage - The coverage being collected
+ */
+function readCall(node: AstNode, coverage: RouteCoverage): void {
+  const callee = identifierName(field(node, 'callee'));
+  if (callee === 'flatRoutes') return readFlatRoutes(node, coverage);
+  if (callee === undefined || !ROUTE_HELPERS.has(callee)) {
+    coverage.uncertain = true;
+    return;
+  }
+  const position = ROUTE_HELPERS.get(callee);
+  if (position === undefined) return;
+  if (literalString(nodeList(field(node, 'arguments'))[position]) === undefined)
+    coverage.uncertain = true;
+}
+
+/**
+ * Whether a statement brings in values from a module this scan does not
+ * understand: routes imported from another file cannot be listed here.
+ *
+ * @param node - A parsed node
+ * @returns Whether the node is such an import or re-export
+ */
+function readsAnotherModule(node: AstNode): boolean {
+  if (!/^(?:Import|ExportNamed|ExportAll)Declaration$/.test(node.type)) return false;
+  if (field(node, 'importKind') === 'type' || field(node, 'exportKind') === 'type') return false;
+  const source = field(node, 'source');
+  const value = isNode(source) ? stringValue(source) : undefined;
+  return value !== undefined && !ROUTE_MODULES.has(value);
+}
+
+/** Collects what the parsed program covers, and whether that is certain. */
+function collectCoverage(program: AstNode): RouteCoverage {
+  const coverage: RouteCoverage = {
+    coversAll: false,
+    prefixes: [],
+    named: new Set(),
+    uncertain: false,
+  };
+  const seen = new Set<object>();
+  const visit = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
+    }
+    if (isNode(value)) {
+      if (value.type === 'CallExpression') readCall(value, coverage);
+      if (readsAnotherModule(value)) coverage.uncertain = true;
+      const text = literalString(value);
+      const named = text === undefined ? undefined : normalizeBelowApp(text);
+      if (named !== undefined) coverage.named.add(`app/${named}`);
+      for (const [key, child] of Object.entries(value))
+        if (key !== 'loc' && key !== 'range' && key !== 'start' && key !== 'end') visit(child);
+    }
+  };
+  visit(program);
+  return coverage;
+}
+
+/**
+ * Whether a walked path is the path it was reached by, through `realPath`:
+ * a link in any component resolves elsewhere and makes the answer uncertain.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param dir - The project root
+ * @param relative - The project-relative path, starting with `app/`
+ * @param realRoot - The canonical project root, when `realPath` resolved one
+ * @returns Whether the path is itself, or `undefined` when it cannot be told
+ */
+async function isItself(
+  fs: IFileSystem,
+  dir: string,
+  relative: string,
+  realRoot: string | undefined,
+): Promise<boolean | undefined> {
+  if (fs.realPath === undefined || realRoot === undefined) return undefined;
+  let real: string;
+  try {
+    real = memberPath(await fs.realPath(joinPath(dir, relative)));
+  } catch {
+    return false;
+  }
+  return real === memberPath(`${realRoot}/${relative}`);
+}
+
+/**
+ * Walks `app/routes/`, collecting route files. A link, an unreadable entry
+ * or a walk past the depth bound makes the answer uncertain.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root
+ * @param realRoot - The canonical project root, when `realPath` resolved one
+ * @param prefix - The directory as walked, starting with `app/routes`
+ * @param depth - Directories below `app/routes/`
+ * @param files - The route files collected so far
+ * @returns Whether the walk is certain
+ */
+async function walkRouteFiles(
+  fs: IFileSystem,
+  dir: string,
+  realRoot: string | undefined,
+  prefix: string,
+  depth: number,
+  files: string[],
+): Promise<boolean> {
+  if ((await isItself(fs, dir, prefix, realRoot)) === false) return false;
+  let entries: readonly string[];
+  try {
+    entries = await fs.readdir(joinPath(dir, prefix));
+  } catch (cause) {
+    return isMissingPath(cause) ? true : false;
+  }
+  for (const entry of [...entries].sort()) {
+    const relative = `${prefix}/${entry}`;
+    let stat: Awaited<ReturnType<IFileSystem['stat']>>;
+    try {
+      stat = await fs.stat(joinPath(dir, relative));
+    } catch {
+      return false;
+    }
+    if (stat.isDirectory) {
+      if (depth >= MAX_ROUTE_DEPTH) return false;
+      if (!(await walkRouteFiles(fs, dir, realRoot, relative, depth + 1, files))) return false;
+    } else if (stat.isFile && ROUTE_FILE.test(entry) && !NOT_A_PAGE.test(entry)) {
+      if ((await isItself(fs, dir, relative, realRoot)) === false) return false;
+      files.push(relative);
+    }
+  }
+  return true;
+}
+
+/**
+ * Finds route files under `app/routes/` that `app/routes.ts` does not cover.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root
+ * @param parseBudget - The diagnosis-wide parser budget, when one is shared
+ * @returns The uncovered route files, sorted, or nothing when uncertain
+ */
+export async function findUnlistedRouteFiles(
+  fs: IFileSystem,
+  dir: string,
+  parseBudget?: ConfigParseBudget,
+): Promise<readonly string[]> {
+  const read = await readBarrel(fs, dir, joinPath(dir, 'app/routes.ts'));
+  if (read.kind !== 'source') return [];
+  if (parseBudget !== undefined && !reserveConfigParseBytes(parseBudget, read.source)) return [];
+  let parsed: ReturnType<typeof parseFile>;
+  try {
+    const parser = await loadConfigParser();
+    parsed = parseFile(parser, read.source);
+  } catch {
+    return [];
+  }
+  if (parsed === undefined) return [];
+  const coverage = collectCoverage(parsed.program);
+  if (coverage.uncertain || coverage.coversAll) return [];
+  let realRoot: string | undefined;
+  if (fs.realPath !== undefined) {
+    try {
+      realRoot = memberPath(await fs.realPath(dir));
+    } catch {
+      return [];
+    }
+  }
+  const files: string[] = [];
+  if (!(await walkRouteFiles(fs, dir, realRoot, 'app/routes', 0, files))) return [];
+  return files
+    .filter(
+      (path) =>
+        !coverage.named.has(path) &&
+        !coverage.named.has(path.replace(ROUTE_FILE, '')) &&
+        !coverage.prefixes.some((prefix) => path.startsWith(prefix)),
+    )
+    .sort();
+}

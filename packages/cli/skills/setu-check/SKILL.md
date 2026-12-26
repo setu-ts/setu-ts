@@ -1,6 +1,6 @@
 ---
 name: setu-check
-description: Map a `setu check` finding id (`setu.E001`…`setu.W009`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
+description: Map a `setu check` finding id (`setu.E001`…`setu.W010`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
 ---
 
 # Repairing `setu check` findings
@@ -545,6 +545,18 @@ The fetch is a string or template literal starting `/api/` — bare, or through 
 or `self` — in a module under `app/`, except `.server` files and `.server/` directories.
 
 The deliberate case silences per page: `{ "id": "setu.W007", "path": "<the page's path>" }`.
+
+### setu.W010
+
+Move the file into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`.
+
+What `setu check` saw: `<path> is not read by app/routes.ts, so it never becomes a route.`
+`app/routes.ts` reads only the folders its `flatRoutes` calls name, so a file directly in
+`app/routes/` or in a folder below it that no `flatRoutes` call covers and that no route helper
+names is ignored. Nothing is reported when the answer is not certain: a `flatRoutes` call without a
+literal `rootDirectory`, a route helper with a computed file, a call or an import this check does
+not know (routes kept in another file, `relative()`), a syntax error, a missing file, or a symbolic
+link. Type declarations and `.test`/`.spec` files are left out.
 
 ## Project layout
 
