@@ -582,16 +582,19 @@ describe('RefreshTokenService', () => {
       const second = await service.refresh(first.refreshToken);
       const firstJti = (await jwt.verify<{ jti: string }>(first.refreshToken)).jti;
       const revokeFamily = store.revokeFamily.bind(store);
-      vi.spyOn(store, 'revokeFamily').mockImplementation(async (jti) =>
-        (await revokeFamily(jti)).map((record) =>
-          record.jti === firstJti
-            ? ({ ...record, accessTokenExpiresAt: null } as unknown as RefreshTokenRecord)
-            : record,
-        ),
-      );
+      const damaged = vi
+        .spyOn(store, 'revokeFamily')
+        .mockImplementation(async (jti) =>
+          (await revokeFamily(jti)).map((record) =>
+            record.jti === firstJti
+              ? ({ ...record, accessTokenExpiresAt: null } as unknown as RefreshTokenRecord)
+              : record,
+          ),
+        );
       await expect(service.revoke(second!.refreshToken)).rejects.toThrow('finite number');
       const secondAccess = (await jwt.verify<{ jti: string }>(second!.accessToken)).jti;
       expect(await accessTokenRevocationStore!.isRevoked(secondAccess)).toBe(true);
+      damaged.mockRestore();
       expect(await service.refresh(second!.refreshToken)).toBeNull();
     });
 
