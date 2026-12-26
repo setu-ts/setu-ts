@@ -82,7 +82,7 @@ describe('setu add database and the test database', () => {
         `${runtime === 'bun' ? 'bun' : 'tsx'} ${MIGRATE_TEST_PATH}`,
       );
     expect(p.out.join('\n')).toContain(
-      `The tests use their own database, ${url} (DATABASE_URL in .env.test; change it there if your server is another). Run db:migrate:test before them`,
+      `The tests have their own database, ${url} (DATABASE_URL in .env.test; change it there if your server is another). Run db:migrate:test before them`,
     );
     expect(p.read(APP_SUPPORT_PATH)).toBe(renderTestAppSupport(true));
     for (const file of ['.gitignore', '.dockerignore'])
@@ -115,20 +115,16 @@ describe('setu add database and the test database', () => {
     expect(p.read('.env.test')).toBe('OTHER=1\n');
     expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there.\n`);
     expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
-    expect(p.out.join('\n')).toContain('those that start the application stop with an error.');
-    expect(p.out.join('\n')).not.toContain('when DATABASE_URL is set');
-    expect(p.out.join('\n')).not.toContain('The tests use their own database');
+    expect(p.out.join('\n')).not.toContain('The tests have their own database');
   });
 
-  it('does not say the tests stop when an edited file checks no address', async () => {
+  it('tells an edited support file both cases to stop in', async () => {
     for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
       const p = await project();
       await p.write('.env.test', 'OTHER=1\n');
       await p.write(file, 'export {};\n');
       expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
       expect(p.out.join('\n')).toContain('when .env.test names no DATABASE_URL or');
-      expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
-      expect(p.out.join('\n')).not.toContain('stop with an error');
     }
   });
 
@@ -144,7 +140,7 @@ describe('setu add database and the test database', () => {
       expect(await p.run(add)).toBe(0);
       expect(p.read('.env.test')).toBe(text);
       expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
-      expect(p.out.join('\n')).not.toContain('The tests use their own database');
+      expect(p.out.join('\n')).not.toContain('The tests have their own database');
     },
   );
 

@@ -6356,7 +6356,6 @@ async function addOne(
       });
       if (testValues === undefined) return EXIT_ERROR;
       // Both files that start the application for tests check the address first.
-      let stops = ': those that start the application stop with an error';
       for (const [file, written, checked] of [
         [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
         [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer(runtime)],
@@ -6375,12 +6374,10 @@ async function addOne(
         );
         if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text)))
           edits.push({ path, contents: checked });
-        else {
-          stops = '';
+        else
           deps.log(
             `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when .env.test names no DATABASE_URL or process.env.DATABASE_URL is another address.`,
           );
-        }
       }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
       if ((await readExistingText(deps.fs, migratePath)) === undefined) {
@@ -6394,9 +6391,9 @@ async function addOne(
       deps.log(
         !testAddress
           ? configText !== undefined && configNamesEnvTest(configText)
-            ? `  The tests have no database of their own while setu.config.ts names .env.test${stops}.`
-            : `  The tests have no database of their own until .env.test names one as DATABASE_URL${stops}. Then run db:migrate:test before them, and again after every new migration.`
-          : `  The tests use their own database, ${
+            ? '  The tests have no database of their own while setu.config.ts names .env.test.'
+            : '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
+          : `  The tests have their own database, ${
               // A project's own address may hold a real password.
               testAddress === testUrl
                 ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
