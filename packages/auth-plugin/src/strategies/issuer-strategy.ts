@@ -24,6 +24,7 @@ import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.t
 import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
 import { checkedSnapshot } from '../utils/principal.ts';
+import { tenantClaimMatches } from '../utils/tenant-claim.ts';
 import { bearerTokenOf } from './bearer-token.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
@@ -172,16 +173,12 @@ export class IssuerStrategy implements IAuthStrategy {
         return null;
       }
       const tenantClaim = binding.issuer.tenantClaim;
-      if (tenantClaim !== undefined) {
-        const tenant = outcome.claims[tenantClaim];
-        if (
-          request.tenant === undefined
-            ? Object.hasOwn(outcome.claims, tenantClaim)
-            : typeof tenant !== 'string' || tenant !== request.tenant.id
-        ) {
-          this.#report(binding.issuer.name, 'tenant-mismatch');
-          return null;
-        }
+      if (
+        tenantClaim !== undefined &&
+        !tenantClaimMatches(outcome.claims, tenantClaim, request.tenant)
+      ) {
+        this.#report(binding.issuer.name, 'tenant-mismatch');
+        return null;
       }
       const source = `issuers['${binding.issuer.name}'].toPrincipal`;
       // The copy's members are read from the object itself: a mapper may return a

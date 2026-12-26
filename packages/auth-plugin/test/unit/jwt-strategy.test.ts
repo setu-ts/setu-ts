@@ -255,6 +255,7 @@ describe('M139a JWT boundaries', () => {
     ['globex', 'acme', false],
     [undefined, 'acme', false],
     [42, 'acme', false],
+    [42, '42', true],
     [null, 'acme', false],
     ['', 'acme', false],
     [undefined, undefined, true],

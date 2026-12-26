@@ -337,6 +337,7 @@ describe('M139a issuer tenant binding', () => {
     ['globex', 'acme', false],
     [undefined, 'acme', false],
     [42, 'acme', false],
+    [42, '42', true],
     [null, 'acme', false],
     [undefined, undefined, true],
     ['acme', undefined, false],

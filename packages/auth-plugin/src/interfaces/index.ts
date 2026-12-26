@@ -32,7 +32,8 @@ import type { ISamlRequestStore } from '../stores/saml-request-store.ts';
 export interface JwtOptions {
   /**
    * Verified claim bound to the request tenant. With no tenant, a token carrying
-   * this claim is refused. Absent, tenant binding is disabled.
+   * this claim is refused. A whole number counts as its decimal text. Absent,
+   * tenant binding is disabled.
    * @since 0.13.0
    */
   readonly tenantClaim?: string;
@@ -203,7 +204,8 @@ export type IssuerKeySource = { readonly jwksUri: string } | { readonly discover
 export interface TrustedIssuer {
   /**
    * Verified claim bound to the request tenant. With no tenant, a token carrying
-   * this claim is refused. Absent, tenant binding is disabled.
+   * this claim is refused. A whole number counts as its decimal text. Absent,
+   * tenant binding is disabled.
    * @since 0.13.0
    */
   readonly tenantClaim?: string;

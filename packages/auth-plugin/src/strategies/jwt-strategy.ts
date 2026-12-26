@@ -10,6 +10,7 @@ import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import { runAuthCheck } from '../utils/auth-check.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { tenantClaimMatches } from '../utils/tenant-claim.ts';
 
 /**
  * JWT strategy options.
@@ -106,15 +107,11 @@ export class JwtStrategy implements IAuthStrategy {
     if (typeof id !== 'string' || id.length === 0) {
       return null;
     }
-    if (this.tenantClaim !== undefined) {
-      const tenant = payload[this.tenantClaim];
-      if (
-        request.tenant === undefined
-          ? Object.hasOwn(payload, this.tenantClaim)
-          : typeof tenant !== 'string' || tenant !== request.tenant.id
-      ) {
-        return null;
-      }
+    if (
+      this.tenantClaim !== undefined &&
+      !tenantClaimMatches(payload, this.tenantClaim, request.tenant)
+    ) {
+      return null;
     }
     const roles = this.getArrayClaim(payload, 'roles');
     const permissions = this.getArrayClaim(payload, 'permissions');
