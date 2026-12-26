@@ -214,3 +214,14 @@ export const REFUSED_QUERIES: readonly (readonly [string, Partial<NormalizedQuer
   ...REFUSED_SELECTS.map(([label, select]) => [`select: ${label}`, { select }] as const),
   ...REFUSED_LIMITS.map((limit) => [`limit: ${String(limit)}`, { limit }] as const),
 ] as unknown as readonly (readonly [string, Partial<NormalizedQuery>])[];
+
+/** Data of a write that is not an object of fields. */
+export const REFUSED_DATA: readonly (readonly [string, unknown])[] = [
+  ['text', 'name'],
+  ['empty text', ''],
+  ['a list', [0, 1]],
+  ['a list of records', [{ name: 'x' }]],
+  ['bytes', new Uint8Array(2)],
+  ['null', null],
+  ['a number', 1],
+];

@@ -86,6 +86,7 @@ export const D1_WRITE_REFUSED_DETAILS = {
   empty: 'The write has no fields.',
   tooManyFields: 'The write has too many fields.',
   missingKey: 'The write has no value for its key.',
+  notFields: 'The write is not an object of fields.',
 } as const;
 
 /**
@@ -101,6 +102,28 @@ export const D1_WRITE_REFUSED_DETAILS = {
  */
 export function d1CallerRefusal<T extends Error>(error: T, detail: string): T {
   return withHttpStatusHint(error, { status: 400, title: 'Bad Request', detail });
+}
+
+/**
+ * Refuses data of a write that is not an object of fields: text and a list have
+ * a name for each character or member.
+ *
+ * @param data - What `create` or `update` received
+ * @throws {CloudflareUnsupportedError} When it is text, a list, a buffer or no object (400)
+ * @internal
+ */
+export function assertD1WriteData(data: unknown): void {
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    Array.isArray(data) ||
+    ArrayBuffer.isView(data)
+  ) {
+    throw d1CallerRefusal(
+      new CloudflareUnsupportedError('D1: the data of a write must be an object of fields.'),
+      D1_WRITE_REFUSED_DETAILS.notFields,
+    );
+  }
 }
 
 /** A statement plus the values to bind into it, in positional order. */

@@ -7,6 +7,7 @@
 import { EntityNotFoundError } from '@setu-ts/common';
 import type { WritePrecondition } from '@setu-ts/common';
 import { UnsupportedQueryFeatureError, VersionConflictError } from '../errors.ts';
+import { checkWriteData } from '../query/query-input.ts';
 
 /** The adapter named by this package's own caller-input refusals. */
 const ADAPTER = 'database-plugin';
@@ -76,6 +77,7 @@ export interface VersionedWriteOptions {
  * @returns The updated record, carrying the new version
  * @throws {UnsupportedQueryFeatureError} `'write-precondition'` (400) for an invalid version or
  *   payload; `'conditional-write'` (501) when the repository has no conditional update
+ * @throws {InvalidQueryError} When `data` is not an object of fields (400)
  * @throws {TypeError} When `options.field` is empty (a configuration fault)
  * @throws {VersionConflictError} When the record exists at another version (409)
  * @throws {EntityNotFoundError} When the record does not exist (404)
@@ -94,6 +96,7 @@ export async function updateVersioned<E, Id>(
 ): Promise<E> {
   const field = checkedField(options);
   checkVersion(expectedVersion);
+  checkWriteData(data);
   if (Object.hasOwn(data, field)) {
     throw new UnsupportedQueryFeatureError(
       'write-precondition',

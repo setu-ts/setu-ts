@@ -1,6 +1,6 @@
 /** DynamoDB implementation of the per-entity IDataSource port. @module */
 
-import { checkedReads } from '../../query/query-input.ts';
+import { checkedSource } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   InvalidFieldValueError,
@@ -208,7 +208,7 @@ export function createDynamoDataSource(
     }
     throw error;
   };
-  return checkedReads({
+  return checkedSource({
     [KEY_COLUMNS]: target.keyColumns,
     getLastAccessPath: (): string | undefined => lastAccessPath,
     async findAll(query): Promise<Record<string, unknown>[]> {

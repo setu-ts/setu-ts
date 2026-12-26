@@ -1,4 +1,4 @@
-import { checkedReads, isWellFormedText } from '../../query/query-input.ts';
+import { checkedSource, isWellFormedText } from '../../query/query-input.ts';
 import { CONDITIONAL_WRITES_EXCLUSIVE, KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { SerializationConflictError } from '../../errors.ts';
 /**
@@ -483,7 +483,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
     );
   };
 
-  return checkedReads({
+  return checkedSource({
     // A declared partition-key field is part of a document's address too:
     // encrypted, every update naming it would change the partition key.
     [KEY_COLUMNS]: [

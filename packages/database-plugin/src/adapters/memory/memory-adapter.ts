@@ -13,7 +13,7 @@
  * @module
  */
 
-import { checkedReads } from '../../query/query-input.ts';
+import { checkedSource } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -709,7 +709,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
       );
     };
 
-    return checkedReads({
+    return checkedSource({
       [KEY_COLUMNS]: this.getStore(entity).primaryKey,
       findAll: (query) => {
         let results = effectiveRecords();
@@ -841,7 +841,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
    */
   createDataSource(entity: string, primaryKey: string | readonly string[] = 'id'): DataSource {
     const store = this.getStore(entity, primaryKey); // Ensure the store (and its key) exists.
-    return checkedReads({
+    return checkedSource({
       [KEY_COLUMNS]: store.primaryKey,
       findAll: (query) => this.queryEntities(entity, query),
       findById: (id) => this.findEntityById(entity, id),

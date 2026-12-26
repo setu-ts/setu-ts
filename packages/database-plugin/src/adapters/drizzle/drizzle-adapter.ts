@@ -8,7 +8,7 @@
  * @module
  */
 
-import { checkedReads, checkValueCount } from '../../query/query-input.ts';
+import { checkedSource, checkValueCount } from '../../query/query-input.ts';
 import { declareExactText, unwrapExactText } from '../../tenancy/exact-text.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
@@ -1056,7 +1056,7 @@ function createDrizzleDataSourceInner(
     return operation === 'delete' ? await run(instance) : await pair(run);
   };
 
-  return checkedReads({
+  return checkedSource({
     [KEY_COLUMNS]: keyColumns,
     [FIELD_FOR_COLUMN]: (name: string) => fieldForColumn(drizzleTable, name),
     async findById(id) {
@@ -1301,7 +1301,7 @@ function isDrizzleCursorTime(kind: DrizzleCursorTime, text: string): boolean {
       if (parts === null) return false;
       const [, year, month, day] = parts.map(Number);
       const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-      return year >= 1000 && month >= 1 && month <= 12 && day >= 1 && day <= lastDay;
+      return month >= 1 && month <= 12 && day >= 1 && day <= lastDay;
     }
   }
 }

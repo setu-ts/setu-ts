@@ -12,7 +12,7 @@
 
 import {
   checkValueCount,
-  checkedReads,
+  checkedSource,
   checkExpandedPathLists,
   PRISMA_RESERVED_NAME,
   isWellFormedText,
@@ -1508,7 +1508,7 @@ function createPrismaDataSourceInner(
       : await client.$transaction(run, { maxWait: 2000, timeout: transactionTimeout });
   };
 
-  return checkedReads({
+  return checkedSource({
     [KEY_COLUMNS]: keyColumns,
     async findById(id) {
       if (typeof id === 'object' && compoundKeyField === undefined) {

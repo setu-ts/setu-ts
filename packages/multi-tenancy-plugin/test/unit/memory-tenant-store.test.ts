@@ -309,6 +309,27 @@ describe('memory tenant store conditional writes (M128)', () => {
     expect(await store.findById('a', 'Doc', 'd1')).toMatchObject({ version: 1 });
   });
 
+  it.each([
+    ['text', 'name'],
+    ['a list', [0, 1]],
+    ['bytes', new Uint8Array(2)],
+    ['null', null],
+  ])('refuses %s as the data of a write with a 400', async (_label, data) => {
+    const store = new MemoryTenantDataStore();
+    await store.create('a', 'Doc', { id: 'd1', version: 1 });
+    for (const call of [
+      store.create('a', 'Doc', data as never),
+      store.update('a', 'Doc', 'd1', data as never),
+    ]) {
+      const error = await call.then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(httpStatusHintOf(error)?.status).toBe(400);
+    }
+    expect(await store.find('a', 'Doc', {})).toEqual([{ id: 'd1', version: 1 }]);
+  });
+
   it('accepts any key under a strategy without a tenant column', async () => {
     const store = new MemoryTenantDataStore();
     store.useIsolation(new SchemaPerTenant());

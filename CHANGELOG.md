@@ -155,6 +155,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin, cloudflare-plugin, multi-tenancy-plugin** (PR pending) — `create` and `update`
+  take an object of fields. Text, a list, bytes and `null` are refused with a 400.
 - **database-plugin** (PR pending) — A statement the database cancelled (PostgreSQL `57014`, MySQL
   `3024`) answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).

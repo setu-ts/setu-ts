@@ -95,6 +95,7 @@ import {
 } from '../errors.ts';
 import { CAPABILITIES, checkWritePrecondition, EntityNotFoundError } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
+import { checkWriteData } from '../query/query-input.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
 import { adapterInfoOf, repositoryAdapterOf } from '../services/database-service.ts';
 import { ExactText, matchesExactText } from './exact-text.ts';
@@ -684,6 +685,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     entity: string,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E> {
+    checkWriteData(data);
     const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
@@ -705,6 +707,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     id: Id,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    checkWriteData(data);
     const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(

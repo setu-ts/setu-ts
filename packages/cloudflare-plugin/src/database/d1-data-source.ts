@@ -51,6 +51,7 @@ import {
   buildUpdateWhere,
   D1_CHECK_PATH,
   D1_COUNT_ALIAS,
+  assertD1WriteData,
   D1_WRITE_REFUSED_DETAILS,
   assertD1Limit,
   d1CallerRefusal,
@@ -314,6 +315,7 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
     },
 
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
+      assertD1WriteData(data);
       const row = await refusedD1Write(target, data, () =>
         prepareStatement(db, buildInsert(target, data)).first(),
       );
@@ -330,6 +332,7 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
       id: EntityKey,
       data: Partial<Record<string, unknown>>,
     ): Promise<Record<string, unknown>> {
+      assertD1WriteData(data);
       data = { ...data };
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       const row = await refusedD1Write(target, data, () =>
@@ -528,6 +531,7 @@ export function createD1TransactionDataSource(
     // eslint-disable-next-line require-await -- must reject, not throw synchronously
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
       buffer.assertOpen();
+      assertD1WriteData(data);
       // A deferred INSERT cannot report a generated key back to a caller that
       // awaits create() before the flush. Rather than return a row whose id is
       // missing, or invent a client-side value that would be the wrong type for
@@ -563,6 +567,7 @@ export function createD1TransactionDataSource(
       id: EntityKey,
       data: Partial<Record<string, unknown>>,
     ): Promise<Record<string, unknown>> {
+      assertD1WriteData(data);
       data = { ...data };
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       buffer.assertOpen();

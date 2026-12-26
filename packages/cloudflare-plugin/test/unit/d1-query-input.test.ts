@@ -5,9 +5,14 @@
 import { describe, expect, it } from 'vitest';
 import { httpStatusHintOf, InvalidCursorError } from '@setu-ts/common';
 import type { NormalizedQuery } from '@setu-ts/common';
-import { createD1DataSource } from '../../src/database/d1-data-source.ts';
+import {
+  createD1DataSource,
+  createD1TransactionDataSource,
+  D1TransactionBuffer,
+} from '../../src/database/d1-data-source.ts';
 import { buildSelect } from '../../src/database/d1-sql.ts';
 import { CloudflareUnsupportedError } from '../../src/index.ts';
+import type { ID1Database } from '../../src/index.ts';
 import { SqliteD1 } from '../d1-fakes.ts';
 
 const EVERY_ROW: NormalizedQuery = { where: {}, orderBy: {}, limit: -1, offset: 0, select: [] };
@@ -112,5 +117,35 @@ describe('D1 read options', () => {
     const source = await seeded();
     const query = { ...EVERY_ROW, filter: { ...comparison, ...part } } as NormalizedQuery;
     await expect(source.findAll(query)).rejects.toBeInstanceOf(CloudflareUnsupportedError);
+  });
+
+  it.each([
+    ['text', 'name'],
+    ['a list', [0, 1]],
+    ['bytes', new Uint8Array(2)],
+    ['null', null],
+  ])('refuses %s as the data of a write with a 400, before any statement', async (_label, data) => {
+    const refused = {
+      prepare: () => {
+        throw new Error('a statement was prepared');
+      },
+    } as unknown as ID1Database;
+    const target = { entity: 'users', table: 'users', primaryKey: ['id'] };
+    for (const source of [
+      createD1DataSource(refused, target),
+      createD1TransactionDataSource(refused, target, new D1TransactionBuffer()),
+    ]) {
+      for (const call of [source.create(data as never), source.update('a', data as never)]) {
+        const error = await call.then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+        expect(error).toBeInstanceOf(CloudflareUnsupportedError);
+        expect(httpStatusHintOf(error)).toMatchObject({
+          status: 400,
+          detail: 'The write is not an object of fields.',
+        });
+      }
+    }
   });
 });

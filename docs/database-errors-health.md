@@ -187,6 +187,9 @@ still bypasses this classifier. Inside transaction work the database-specific ru
 
 ## What a refused query returns to the client
 
+`create` and `update` take an object of fields. Text, a list, bytes and `null`, such as a request
+body passed on without validation, are refused with `InvalidQueryError` (400).
+
 A query option that no adapter accepts is refused with `InvalidQueryError`, answered
 **`400 Bad Request`** with the fixed detail `The query options are not valid.`, before any query
 runs and on every adapter:

@@ -564,16 +564,19 @@ export class UnsupportedQueryFeatureError extends Error {
  * A query option that no adapter accepts: a `where` value that is not plain, an
  * unknown filter operator, a sort direction other than `'asc'` or `'desc'`, a
  * limit that is not a whole number, a field name that is empty, begins with
- * `$` or is a reserved name such as `__proto__`, over 1,000 fields in a `where`, a sort or a projection, a filter over
- * 50 levels, 1,000 conditions or 10,000 path names, or a record key that is not text, a finite number or a record, or that has a member `where`
- * would refuse, except `undefined`.
+ * `$` or is a reserved name such as `__proto__`, over 1,000 fields in a
+ * `where`, a sort or a projection, a filter over 50 levels, 1,000 conditions or
+ * 10,000 path names, a record key that is not text, a finite number or a
+ * record, or that has a member `where` would refuse, except `undefined`, or
+ * data of a `create` or `update` that is not an object of fields.
  *
  * It is raised before any query runs and answers `400 Bad Request` with a fixed
- * detail, because the value usually comes from the request. The message names
- * the option and the rule, never the field or the value. Drizzle on
- * PostgreSQL, CockroachDB and MySQL, and Prisma, also raise it for a condition
- * with too many values; on Prisma for SQLite and SQL Server, earlier reads of
- * the same call may have run.
+ * detail, one for query options and keys and one for the data of a write,
+ * because the value usually comes from the request. The message names the
+ * option and the rule, never the field or the value. Drizzle on PostgreSQL,
+ * CockroachDB and MySQL, and Prisma, also raise it for a condition with too
+ * many values; on Prisma for SQLite and SQL Server, earlier reads of the same
+ * call may have run.
  *
  * @example
  * ```typescript

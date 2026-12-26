@@ -12,7 +12,7 @@
  * @module
  */
 
-import { checkedReads } from '../../query/query-input.ts';
+import { checkedSource } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -207,7 +207,7 @@ export function createMongoDataSource(
     return Promise.resolve(filter);
   };
 
-  return checkedReads({
+  return checkedSource({
     [KEY_COLUMNS]: target.primaryKey,
     findAll: async (query: NormalizedQuery): Promise<Record<string, unknown>[]> => {
       const { filter: translatedFilter, options: findOptions } = translateQuery(

@@ -25,7 +25,7 @@ import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
 import { FieldEncryptionConfigError } from '../encryption/errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
 import { stampWriteData, type WriteStamps } from './write-stamps.ts';
-import { tooManyValues } from '../query/query-input.ts';
+import { checkWriteData, tooManyValues } from '../query/query-input.ts';
 
 /**
  * The field-level encryption a {@linkcode DatabaseService} applies: the
@@ -1604,6 +1604,7 @@ export class DatabaseService implements IDatabaseService {
         }
       },
       async create(data) {
+        checkWriteData(data);
         // An outer write on a watched entity runs through its own
         // transaction — or is refused with `OuterWriteInTransactionError`
         // inside an open transaction — so the write and its listeners
@@ -1633,6 +1634,7 @@ export class DatabaseService implements IDatabaseService {
         return result;
       },
       async update(id, data) {
+        checkWriteData(data);
         if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity, entityKey)) {
           return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
             (await scopedDataSourceOf(uow, entity)).update(id, data),

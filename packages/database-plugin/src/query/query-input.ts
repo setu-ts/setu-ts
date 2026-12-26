@@ -21,6 +21,7 @@ import type {
   NormalizedQuery,
   OrderDirection,
 } from '@setu-ts/common';
+import { withHttpStatusHint } from '@setu-ts/common';
 import { InvalidQueryError } from '../errors.ts';
 
 /** The levels a filter may nest. Prisma refuses a query nested about 60 groups deep. */
@@ -403,6 +404,27 @@ function refuseKeyValue(): never {
   throw new InvalidQueryError(`A record key takes plain values only: ${VALUE_RULE}.`);
 }
 
+/**
+ * Refuses data of a write that is not an object of fields. Text and a list have
+ * a name for each character or member, so a copy of one would name them all.
+ *
+ * @param data - What `create` or `update` received
+ * @throws {InvalidQueryError} When it is text, a list, a buffer or no object
+ */
+export function checkWriteData(data: unknown): void {
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    Array.isArray(data) ||
+    ArrayBuffer.isView(data)
+  ) {
+    throw withHttpStatusHint(
+      new InvalidQueryError('The data of a write must be an object of fields.'),
+      { status: 400, title: 'Bad Request', detail: 'The write is not an object of fields.' },
+    );
+  }
+}
+
 /** Checks a query a data source received; `smallest` is the method's least limit. */
 function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
   // Read by name, so a query whose options are inherited keeps them.
@@ -420,19 +442,21 @@ function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
 }
 
 /**
- * Puts the check in front of a data source's reads, so a caller that holds the
- * source itself — a custom repository, an exported factory — meets the same
- * rules as a repository. A limit of `0` is answered here with no rows,
- * without asking the database.
+ * Puts the check in front of a data source's reads and of its `create` and
+ * `update`, so a caller that holds the source itself — a custom repository, an
+ * exported factory — meets the same rules as a repository. A limit of `0` is
+ * answered here with no rows, without asking the database.
  *
  * @typeParam S - The data source's own type, so members an adapter adds are kept
  * @param source - The data source an adapter built
- * @returns The same object, with its reads checked
+ * @returns The same object, with its calls checked
  */
-export function checkedReads<S extends IDataSource>(source: S): S {
+export function checkedSource<S extends IDataSource>(source: S): S {
   const findAll = source.findAll.bind(source);
   const count = source.count.bind(source);
   const findPage = source.findPage?.bind(source);
+  const create = source.create.bind(source);
+  const update = source.update.bind(source);
   return Object.assign(source, {
     async findAll(query) {
       const checked = checkQuery(query, 0);
@@ -443,6 +467,14 @@ export function checkedReads<S extends IDataSource>(source: S): S {
       return filter === undefined
         ? await count(checked)
         : await count(checked, checkFilter(filter));
+    },
+    async create(data) {
+      checkWriteData(data);
+      return await create(data);
+    },
+    async update(id, data) {
+      checkWriteData(data);
+      return await update(id, data);
     },
     ...(findPage === undefined
       ? {}

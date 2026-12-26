@@ -4,7 +4,7 @@ import { httpStatusHintOf } from '@setu-ts/common';
 import type { EntityKey, FilterExpression, IDataSource, NormalizedQuery } from '@setu-ts/common';
 import { InvalidQueryError } from '../../src/errors.ts';
 import {
-  checkedReads,
+  checkedSource,
   checkEntityKey,
   checkExpandedPathLists,
   checkFilter,
@@ -219,9 +219,11 @@ describe('query input', () => {
       calls += 1;
       return Promise.resolve([]);
     };
-    const source = checkedReads({
+    const source = checkedSource({
       findAll,
       count: () => Promise.resolve(0),
+      create: findAll,
+      update: findAll,
     } as unknown as IDataSource);
     let reads = 0;
     const query = {
@@ -247,10 +249,12 @@ describe('query input', () => {
         seen.push(query);
         return Promise.resolve([]);
       };
-      const source = checkedReads({
+      const source = checkedSource({
         findAll: read,
         count: read,
         findPage: read,
+        create: read,
+        update: read,
       } as unknown as IDataSource);
       const options = {
         where: { a: 1 },

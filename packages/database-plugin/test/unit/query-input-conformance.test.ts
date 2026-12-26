@@ -8,11 +8,14 @@ import type { EntityKey, IDataSource, NormalizedQuery } from '@setu-ts/common';
 import { InvalidQueryError } from '../../src/errors.ts';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import { keyValues } from '../../src/query/key-target.ts';
-import { checkedReads } from '../../src/query/query-input.ts';
+import { checkedSource } from '../../src/query/query-input.ts';
 import type { PageOptions } from '../../src/query/find-options.ts';
 import { BaseRepository } from '../../src/repositories/base-repository.ts';
+import { updateVersioned } from '../../src/repositories/versioned-write.ts';
+import { DatabaseService } from '../../src/services/database-service.ts';
+import { DatabaseTenantDataStore } from '../../src/tenancy/database-tenant-data-store.ts';
 import { sources } from '../fixtures/conditional-sources.ts';
-import { REFUSED_KEYS, REFUSED_QUERIES } from '../fixtures/query-input-cases.ts';
+import { REFUSED_DATA, REFUSED_KEYS, REFUSED_QUERIES } from '../fixtures/query-input-cases.ts';
 
 class Repository extends BaseRepository<Record<string, unknown>, EntityKey> {
   constructor(source: IDataSource) {
@@ -111,6 +114,27 @@ for (const fixture of sources) {
       }
     });
 
+    it.skipIf(fixture.name === 'd1')(
+      'refuses data of a write that is not an object of fields, before any driver call',
+      async () => {
+        const calls: string[] = [];
+        const source = fixture.make(calls);
+        calls.length = 0;
+        expect(
+          await notRefused(
+            REFUSED_DATA.flatMap(([label, data]) => [
+              [`create ${label}`, () => source.create(data as Record<string, unknown>)] as const,
+              [
+                `update ${label}`,
+                () => source.update('a', data as Record<string, unknown>),
+              ] as const,
+            ]),
+          ),
+        ).toEqual([]);
+        expect(calls).toEqual([]);
+      },
+    );
+
     // D1 lives in another package and checks its own; see `d1-query-input.test.ts` there.
     it.skipIf(fixture.name === 'd1')(
       'refuses the same options to a caller that holds the data source',
@@ -130,6 +154,35 @@ for (const fixture of sources) {
 }
 
 describe('reads around the shared check', () => {
+  it('refuses the same data in front of any data source, a stamp and a tenant column', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const service = new DatabaseService(
+      adapter,
+      () => {
+        throw new Error('no data source is asked for');
+      },
+      'memory',
+    );
+    const store = new DatabaseTenantDataStore(service, 'tenantId');
+    const repository = {
+      updateWhere: () => Promise.reject(new Error('called')),
+      findById: () => Promise.reject(new Error('called')),
+    };
+    expect(
+      await notRefused(
+        REFUSED_DATA.flatMap(([label, data]) => [
+          [`tenant create ${label}`, () => store.create('t', 'User', data as never)] as const,
+          [`tenant update ${label}`, () => store.update('t', 'User', 'a', data as never)] as const,
+          [
+            `updateVersioned ${label}`,
+            () => updateVersioned(repository, 'a', 1, data as never),
+          ] as const,
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
   it('covers the source a memory transaction hands out', async () => {
     const adapter = new MemoryAdapter();
     await adapter.connect();
@@ -143,8 +196,18 @@ describe('reads around the shared check', () => {
 
   it('keeps a source without findPage without one', () => {
     const { findPage: _findPage, ...rest } = new MemoryAdapter().createDataSource('User');
-    const source: IDataSource = checkedReads<IDataSource>(rest);
+    const source: IDataSource = checkedSource<IDataSource>(rest);
     expect(source.findPage).toBeUndefined();
+  });
+
+  it('names the data in the reply to a refused write', async () => {
+    const source = new MemoryAdapter().createDataSource('User');
+    const error = await source.create('name' as never).catch((reason: unknown) => reason);
+    expect(httpStatusHintOf(error)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write is not an object of fields.',
+    });
   });
 
   it('answers 400, and a direct key projection refuses too', () => {

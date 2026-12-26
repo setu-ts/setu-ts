@@ -2721,6 +2721,10 @@ per `FieldOf<Entity>` name and `select` an array of them. For `Record<string, un
 
 <!-- version:history -->
 
+**Data of a write (since 0.15.0).** `create` and `update` take an object of fields on every adapter.
+Text, a list, bytes and `null` are refused with `InvalidQueryError` (400) and the fixed detail
+`The write is not an object of fields.`
+
 **Refused query options (since 0.15.0).** `InvalidQueryError` answers `400 Bad Request` with the
 fixed detail `The query options are not valid.`, before any query runs and on every adapter:
 

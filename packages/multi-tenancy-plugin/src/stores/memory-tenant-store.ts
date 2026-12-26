@@ -20,6 +20,19 @@ function preconditionRefusal(message: string): TypeError {
     detail: 'The write precondition or its payload is invalid.',
   });
 }
+
+/** Whether `data` is an object of fields, not text, a list, a buffer or no object. */
+function isWriteData(data: unknown): boolean {
+  return (
+    typeof data === 'object' && data !== null && !Array.isArray(data) && !ArrayBuffer.isView(data)
+  );
+}
+
+/** The refusal of data that is not an object of fields. */
+function writeDataRefusal(): Promise<never> {
+  return Promise.reject(preconditionRefusal('The data of a write must be an object of fields.'));
+}
+
 import type { ITenantDataStore, ITenantIsolationStrategy } from '../interfaces/index.ts';
 import type { MemoryTenantDataStoreOptions } from '../interfaces/index.ts';
 
@@ -142,6 +155,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
   }
 
   create<E>(tenantId: string, entity: string, data: Readonly<Record<string, unknown>>): Promise<E> {
+    if (!isWriteData(data)) return writeDataRefusal();
     const scope = this.deriveScope(tenantId);
     const entityMap = this.getEntityMap(scope, entity);
 
@@ -170,6 +184,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
     id: Id,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    if (!isWriteData(data)) return writeDataRefusal();
     const scope = this.deriveScope(tenantId);
     const existing = this.peekEntityMap(scope, entity)?.get(String(id));
     if (!existing) return Promise.resolve(null);
