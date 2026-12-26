@@ -135,7 +135,7 @@ Prisma client.
 ### Keep a Prisma `where` and the lists of a write within 10,000 values
 
 **Who:** applications on Prisma that query with more than 10,000 values, write more than 10,000 list
-members or related records at once, or use a `Date` outside the years 0000 to 9999.
+members at once, or use a `Date` outside the years 0000 to 9999.
 
 `where` and `filter` hold at most 10,000 values together; more answers `InvalidQueryError` (400).
 The lists in the data of one write hold at most 10,000 members together, and a `Date` has a year
@@ -146,16 +146,16 @@ Split longer lists, or use your own Prisma client. Keep other times in a text or
 ### Keep the related records of a Prisma `create` or `update` within its 10,000 members
 
 **Who:** applications on Prisma that write hundreds of related records at once, or, with
-`relationMode = "prisma"`, about a hundred.
+`relationMode = "prisma"`, about a hundred or ten `deleteMany` conditions.
 
-Each object inside related data counts as five plus the columns of its model, and each name and list
+Each object in related data counts as five plus the columns of its model, and each name and list
 member as one. With 16 columns, one write takes about 380 new records of four fields or 430
-`connect` ids. With `relationMode = "prisma"`, or when the client does not show the mode, an object
-counts as at least 100 and a `deleteMany` condition as 1,000: about 95 records, or nine conditions.
+`connect` ids; with `relationMode = "prisma"`, about 95 records or nine `deleteMany` conditions.
 More answers `InvalidFieldValueError` (400).
 
-Use several writes in one transaction. To delete many related records, use `delete` with each id, or
-list the ids once:
+A client that does not show its mode counts like `"prisma"`: set `relationMode: 'foreignKeys'` if
+you use that. Otherwise use several writes in one transaction. To delete many records, list the ids
+once:
 
 ```typescript
 await orders.update(orderId, { lines: { deleteMany: { id: { in: lineIds } } } });

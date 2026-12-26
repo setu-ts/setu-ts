@@ -46,11 +46,80 @@ describe('an object in the data of a related record', () => {
   it.each([
     ['lines.create.meta', 5],
     ['lines.create.meta.a.wide', 5],
-    // Prisma has a `data` of its own.
-    ['lines.create.data', 9],
+    ['lines.create.data', 5],
+    ['lines.updateMany.where.meta', 5],
+    ['lines.update.meta.a', 5],
+    ['lines.update.data.meta.a', 5],
   ])('counts as five inside a JSON field: %s', (path, members) => {
     expect(membersAt(path)).toBe(members);
-    expect(membersAt(path, true)).toBe(members === 5 ? 5 : 100);
+    expect(membersAt(path, true)).toBe(members);
+  });
+
+  // A card of 9 columns whose relations and JSON field have the names of operations:
+  // `set` leads to a model of 1 column, `data` to one of 2, and `update` holds JSON.
+  const named = {
+    _runtimeDataModel: {
+      models: {
+        Deck: { fields: [relation('cards', 'Card')] },
+        Card: {
+          fields: [
+            ...wide.slice(0, 7),
+            scalar('id'),
+            scalar('update', 'Json'),
+            relation('set', 'One'),
+            relation('data', 'Two'),
+            relation('some', 'Two'),
+            relation('parts', 'Two'),
+          ],
+        },
+        One: { fields: [scalar('id'), relation('card', 'Card')] },
+        Two: { fields: [scalar('id'), scalar('parts', 'Json')] },
+      },
+    },
+  };
+  it.each([
+    ['cards.set', 14],
+    ['cards.createMany', 14],
+    ['cards.createMany.data', 14],
+    ['cards.updateMany.data', 14],
+    ['cards.upsert.update', 14],
+    ['cards.connectOrCreate.where', 14],
+    ['cards.connectOrCreate.create', 14],
+    // In the fields to write, the same names are the relations.
+    ['cards.create.set', 6],
+    ['cards.create.set.connect', 6],
+    ['cards.create.set.create.card.create', 14],
+    ['cards.create.data.create', 7],
+    ['cards.create.update', 5],
+    ['cards.create.update.set.a', 5],
+    // An `update` names its parts or, for one record, the fields: the most counts.
+    ['cards.update', 14],
+    ['cards.update.data', 14],
+    ['cards.update.data.parts.create', 7],
+    ['cards.update.set.connect', 6],
+    ['cards.update.where.set.is', 6],
+    // In a condition.
+    ['cards.delete.AND', 14],
+    ['cards.delete.set', 6],
+    ['cards.delete.set.is', 6],
+    ['cards.delete.set.card', 14],
+    ['cards.delete.set.isNot.card.is', 14],
+    ['cards.delete.set.card.some', 14],
+    ['cards.delete.set.card.data', 7],
+    // Prisma refuses such a name.
+    ['cards.other', 14],
+  ])('counts by its place when fields have the names of operations: %s', (path, members) => {
+    expect(membersAt(path, false, named, 'Deck')).toBe(members);
+    expect(membersAt(path, true, named, 'Deck')).toBe(members === 5 ? 5 : 100);
+  });
+
+  it('follows a deep path in which each name can be read in several ways', () => {
+    const own = {
+      _runtimeDataModel: {
+        models: { Node: { fields: [scalar('id'), relation('update', 'Node')] } },
+      },
+    };
+    expect(membersAt(`update${'.update'.repeat(5_000)}`, false, own, 'Node')).toBe(6);
   });
 
   it('counts as at least 100 where Prisma emulates relations', () => {
@@ -70,9 +139,12 @@ describe('an object in the data of a related record', () => {
     ['lines.deleteMany.wide.is', 125],
     ['lines.delete', 100],
     ['lines.updateMany', 100],
-  ])('counts as 1,000 in a deleteMany where Prisma emulates relations: %s', (path, members) => {
-    expect(membersAt(path, true)).toBe(members);
-  });
+  ])(
+    'counts a deleteMany as 1,000, and the rest as elsewhere, where relations are emulated: %s',
+    (path, members) => {
+      expect(membersAt(path, true)).toBe(members);
+    },
+  );
 
   it('counts a deleteMany by its model where the database has the foreign keys', () => {
     expect(membersAt('lines.deleteMany')).toBe(9);
@@ -99,7 +171,6 @@ describe('an object in the data of a related record', () => {
     expect(membersAt('gone.create')).toBe(100);
     expect(membersAt('other.create')).toBe(100);
     expect(membersAt('lines', false, client, 'toString')).toBe(100);
-    expect(relatedPlace(client, undefined, 'lines', false).members).toBe(100);
   });
 
   it('counts as five in a column of the model itself', () => {

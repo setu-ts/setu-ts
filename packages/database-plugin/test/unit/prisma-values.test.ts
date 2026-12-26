@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InvalidFieldValueError, UnknownPayloadFieldError } from '@setu-ts/common';
 import type { FilterComparison, FilterExpression, NormalizedQuery } from '@setu-ts/common';
-import { createPrismaDataSource } from '../../src/adapters/prisma/prisma-adapter.ts';
+import { createPrismaDataSource, PrismaAdapter } from '../../src/adapters/prisma/prisma-adapter.ts';
 import { valueForm } from '../../src/adapters/prisma/prisma-forms.ts';
 import { PRISMA_RESERVED_NAME } from '../../src/query/query-input.ts';
 
@@ -35,15 +35,17 @@ function setup(
       return Promise.resolve({});
     },
   };
+  const client = {
+    row,
+    ...(schema === undefined ? {} : { _engineConfig: { inlineSchema: schema } }),
+    ...(models === undefined ? {} : { _runtimeDataModel: { models } }),
+  };
   return {
     wheres,
     created,
+    client,
     source: createPrismaDataSource(
-      {
-        row,
-        ...(schema === undefined ? {} : { _engineConfig: { inlineSchema: schema } }),
-        ...(models === undefined ? {} : { _runtimeDataModel: { models } }),
-      } as never,
+      client as never,
       'Row',
       provider,
       keys,
@@ -468,7 +470,15 @@ model Row {
   const column = (name: string, type = 'Int') => ({ name, kind: 'scalar', type });
   const MODELS = {
     Row: { fields: [column('id'), { name: 'owner', kind: 'object', type: 'Owner' }] },
-    Owner: { fields: [column('a'), column('b'), column('c'), column('js', 'Json')] },
+    Owner: {
+      fields: [
+        column('a'),
+        column('b'),
+        column('c'),
+        column('js', 'Json'),
+        { name: 'rows', kind: 'object', type: 'Row' },
+      ],
+    },
   };
   const reserved = (values: unknown) => ({ [PRISMA_RESERVED_NAME]: true, values });
   const names = (count: number) =>
@@ -608,10 +618,48 @@ model Row {
       owner: { update: { rows: { deleteMany: Array.from({ length: count }, (_, a) => ({ a })) } } },
     });
     await f.source.create(conditions(9));
-    // One condition with a list of ids is one, whatever its length.
+    // One condition may list many ids: each id counts as one.
     await f.source.create({ owner: { deleteMany: { id: { in: Array(8_000).fill(1) } } } });
     expect(f.created).toHaveLength(2);
     await expect(f.source.create(conditions(10))).rejects.toBeInstanceOf(InvalidFieldValueError);
+  });
+
+  it.each([
+    ['foreignKeys', FOREIGN_KEYS, 900],
+    ['prisma', FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'), 90],
+  ])('counts the same in a repository and a transaction: %s', async (_mode, schema, fits) => {
+    const f = setup(['id'], fields, schema, 'postgresql', MODELS);
+    const client: Record<string, unknown> = { ...f.client, _activeProvider: 'postgresql' };
+    client['$connect'] = client['$disconnect'] = () => Promise.resolve();
+    client['$transaction'] = (work: (tx: unknown) => unknown) => work(client);
+    const adapter = new PrismaAdapter({ prismaClient: client });
+    await adapter.connect();
+    const transaction = await adapter.beginTransaction();
+    const records = (count: number) => ({
+      owner: { create: Array.from({ length: count }, () => ({})) },
+    });
+    for (const source of [adapter.createDataSource('Row'), transaction.createDataSource('Row')]) {
+      await source.create(records(fits));
+      await expect(source.create(records(fits + 100))).rejects.toBeInstanceOf(
+        InvalidFieldValueError,
+      );
+    }
+    await transaction.commit();
+    expect(f.created).toHaveLength(2);
+  });
+
+  it('counts each use of an object in related data', async () => {
+    const f = setup(['id'], fields, FOREIGN_KEYS, 'postgresql', MODELS);
+    const one = { a: 1 };
+    const uses = (count: number) => ({ owner: { create: Array(count).fill(one) } });
+    await f.source.create(uses(900));
+    await expect(f.source.create(uses(1_000))).rejects.toBeInstanceOf(InvalidFieldValueError);
+    const own: Record<string, unknown> = {};
+    own['own'] = own;
+    await expect(f.source.create({ owner: { create: own } })).rejects.toBeInstanceOf(
+      InvalidFieldValueError,
+    );
+    expect(f.created).toHaveLength(1);
   });
 
   it('takes the lists and the dates inside JSON as one value', async () => {

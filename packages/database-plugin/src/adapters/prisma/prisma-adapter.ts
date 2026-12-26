@@ -513,6 +513,8 @@ export class PrismaAdapter implements IDatabaseAdapter {
    * conditional write throws `UnsupportedRelationModeError`. When the mode
    * cannot be read, they throw it too, unless the options assert
    * `relationMode: 'foreignKeys'`; an unreadable mode also logs one `warn`.
+   * On every connector the mode decides how much an object in related data
+   * counts as.
    */
   async connect(): Promise<void> {
     this._client = await this.resolveClient();
@@ -2030,9 +2032,9 @@ function checkedValue(
  * with too many members together, where inside the data of a related record each
  * object counts by its model and each name as one more. Text is read as a
  * decimal or a time, and the column of a time is looked at, only for a field of
- * this model: those of a related model are not known here. Data for a JSON field
+ * this model: those of a related model are not looked at. Data for a JSON field
  * of this model is one value: the lists and dates inside are not looked at. The
- * answer of a `toJSON()` is not counted, and an object used twice in one field counts once.
+ * answer of a `toJSON()` is not counted. In related data each use of an object counts.
  */
 function checkedData(
   target: IWriteTarget,
@@ -2069,8 +2071,12 @@ function checkedData(
         continue;
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
-      if (seen.has(one) || ArrayBuffer.isView(one)) continue;
-      seen.add(one);
+      if (ArrayBuffer.isView(one)) continue;
+      // In related data each use of an object counts, so the walk ends at the limit.
+      if (place === undefined) {
+        if (seen.has(one)) continue;
+        seen.add(one);
+      }
       if (!json && Array.isArray(one)) {
         members += one.length;
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
