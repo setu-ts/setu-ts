@@ -480,6 +480,7 @@ allowlist for baggage before forwarding it.
 | `httpStatusHintOf`                    | function  |
 | `idempotencyMetadataOf`               | function  |
 | `installRequestIdentityGuard`         | function  |
+| `ipv6ToBigInt`                        | function  |
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
 | `isErr`                               | function  |
@@ -502,6 +503,7 @@ allowlist for baggage before forwarding it.
 | `mintNextCursor`                      | function  |
 | `negotiateMediaType`                  | function  |
 | `none`                                | function  |
+| `normalizeIp`                         | function  |
 | `ok`                                  | function  |
 | `parseAcceptHeader`                   | function  |
 | `parseBaggage`                        | function  |
