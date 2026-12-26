@@ -241,9 +241,15 @@ AuthPlugin({
 
 Every guard this package returns is branded with `RouteSecurityMetadata` from `@setu-ts/common`, so
 [`@setu-ts/openapi-plugin`](https://github.com/setu-ts/setu-ts/tree/main/packages/openapi-plugin)
-can document which operations require authentication without either package importing the other. Set
-`OpenApiPlugin({ deriveSecurity: { scheme: 'bearerAuth' } })` and a route carrying `requireAuth()`
-is documented as protected; one carrying `publicRoute()` is documented as public.
+can document which operations require authentication. When derivation is on, a route carrying
+`requireAuth()` is documented as protected, and a route marked with `publicRoute()` has
+`security: []` unless a guard also protects it.
+
+The starters declare `bearerAuth` and enable derivation for token-only auth using the default
+`Authorization: Bearer` header when neither the app nor its named documents set security options. In
+projects with their own plugin list, [`setu add`](./cli-add.md#document-bearer-sign-in) can write
+those options. For manual wiring, declare the scheme in `securitySchemes` and name it in
+`deriveSecurity: { scheme: 'bearerAuth' }`.
 
 The brand is symbol-keyed and non-enumerable — guard behaviour is unchanged — and it carries
 authentication presence, plus the OAuth scopes a `requireScopes` guard requires. An OpenAPI security

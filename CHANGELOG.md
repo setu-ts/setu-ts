@@ -38,6 +38,15 @@ All notable changes to this project are documented here. The format follows
   Workers), which the server sends in place of the larger file. Not breaking: an existing project
   keeps its files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
+- **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
+  default bearer header document guarded routes as `bearerAuth` automatically when the app and its
+  named documents leave security options unset.
+- **cli** (#659) — `setu add auth` and `setu add openapi` wire bearer sign-in into eligible OpenAPI
+  calls.
+- **cli** (#659) — `setu add auth` links to signed-in tests for projects with generated tests
+  outside the full-stack template.
+- **docs** (#659) — [Build your first app](docs/tutorial.md) walks through a shared bookmark list
+  with SQLite, sign-in, and tests.
 - **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
   an optional parameter, so that Swagger UI shows a field for it.
 - **telemetry-plugin** (M152c, #655) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
@@ -201,6 +210,8 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
 - **cli** (#PENDING) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
+- **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
+  options into a plugin call that holds a comment.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start

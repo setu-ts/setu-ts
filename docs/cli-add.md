@@ -92,6 +92,24 @@ setu add session --remember 2592000
   [password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
   recipe; the CLI generates no accounts, because the directory is the application's user table.
 
+## Document bearer sign-in
+
+In a project that registers its own plugins, `setu add auth` augments an existing `OpenApiPlugin`
+call. If auth is already registered, `setu add openapi` adds the same options when it writes or
+updates that call. The CLI declares `securitySchemes.bearerAuth` as an HTTP bearer scheme with JWT
+format and sets `deriveSecurity: { scheme: 'bearerAuth' }`.
+
+This requires a readable auth registration with `jwt` or a non-empty `issuers` list. The token must
+use `Authorization: Bearer`, and there must be no auth `session`, `signIn`, `apiKey`, or non-empty
+`strategies` option. The CLI leaves the security settings to you if you already set
+`securitySchemes`, `security`, or `deriveSecurity` on the call or any named document. It prints the
+options if the call cannot be safely edited or if it prints the auth registration. When a starter
+builds the app, its own OpenAPI defaults apply.
+
+For a project with a generated module or `test/support/app.ts`, `setu add auth` also links to
+[signing in inside the tests](./tutorial.md#sign-in-inside-the-tests). Full-stack projects already
+sign in within their generated API tests.
+
 ## Styled views (`setu add view`)
 
 ```bash

@@ -96,10 +96,11 @@ function literalString(node: AstNode | undefined): string | undefined {
   if (nodeList(field(node, 'expressions')).length > 0) return undefined;
   const quasis = nodeList(field(node, 'quasis'));
   const cooked = field(quasis[0], 'value');
-  return typeof cooked === 'object' && cooked !== null && 'cooked' in cooked
-    ? typeof cooked.cooked === 'string'
-      ? cooked.cooked
-      : undefined
+  return typeof cooked === 'object' &&
+    cooked !== null &&
+    'cooked' in cooked &&
+    typeof cooked.cooked === 'string'
+    ? cooked.cooked
     : undefined;
 }
 
@@ -284,7 +285,7 @@ async function walkRouteFiles(
   try {
     entries = await fs.readdir(joinPath(dir, prefix));
   } catch (cause) {
-    return isMissingPath(cause) ? true : false;
+    return isMissingPath(cause);
   }
   for (const entry of [...entries].sort()) {
     const relative = `${prefix}/${entry}`;

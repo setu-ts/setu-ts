@@ -54,7 +54,7 @@ await app.start({ port: 3000 });
 
 - `featureFlags`, `notifications`, `multiTenancy`, `reactRouter`, `static` and `localization` are
   gated arms.
-- REST and microservice options pass through; omitted always-on arms use plugin defaults.
+- REST and microservice options pass through; omitted always-on arms use their defaults.
 - `messaging` and `queue` pick the backends; `setu add messaging --broker <name>` and
   `setu add queue --queue <name>` write them into `setu.config.ts`.
 - `buildFullStackPlugins(opts, { errorHandlerInstalled: true })`: plugins only, for your own

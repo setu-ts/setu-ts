@@ -3301,8 +3301,11 @@ describe('the generated report job', () => {
 
             const route = `${project}/app/routes/_auth/login.tsx`;
             const source = await nodeFs.readFile(route, 'utf8');
-            expect(source).toContain('>Sign in<');
-            await nodeFs.writeFile(route, source.replace('>Sign in<', '>Sign in, edited<'));
+            expect(source).toContain("'Signing in…' : 'Sign in'");
+            await nodeFs.writeFile(
+              route,
+              source.replace("…' : 'Sign in'", "…' : 'Sign in, edited'"),
+            );
             let edited = '';
             for (let attempt = 0; attempt < 50 && !edited.includes('Sign in, edited'); attempt++) {
               await new Promise((resolve) => setTimeout(resolve, 100));

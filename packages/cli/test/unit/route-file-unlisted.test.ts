@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { runCli } from '../../src/cli.ts';
 import { findUnlistedRouteFiles } from '../../src/diagnostics/route-file-unlisted.ts';
+import { createConfigParseBudget } from '../../src/diagnostics/config-ast.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { tempDir } from '../../../../test/node-helpers.ts';
 
@@ -252,6 +253,47 @@ describe('findUnlistedRouteFiles', () => {
       "export default flatRoutes({ rootDirectory: 'routes/_app' });\n";
     const found = await unlisted(seedWith(routesTs, ['app/routes/orphan.tsx']));
     expect(found).toHaveLength(1);
+  });
+
+  it.each(['../shared', '/routes'])('stays silent when flatRoutes reads %s', async (root) => {
+    const routesTs = `export default [await flatRoutes({ rootDirectory: '${root}' })];\n`;
+    expect(await unlisted(seedWith(routesTs, ['app/routes/orphan.tsx']))).toEqual([]);
+  });
+
+  it.each([
+    ['the root does not resolve', 'realPath', '/p'],
+    ['a page does not resolve', 'realPath', '/p/app/routes/orphan.tsx'],
+    ['app/routes cannot be listed', 'readdir', '/p/app/routes'],
+    ['a page cannot be inspected', 'stat', '/p/app/routes/orphan.tsx'],
+  ] as const)('stays silent when %s', async (_label, method, failing) => {
+    const fake = createFakeFs(seedWith(ROUTES_TS, ['app/routes/orphan.tsx']));
+    const fs = {
+      ...fake,
+      realPath: (path: string) =>
+        method === 'realPath' && path === failing
+          ? Promise.reject(new Error('EACCES'))
+          : Promise.resolve(path),
+      ...(method === 'realPath'
+        ? {}
+        : {
+            [method]: (path: string) =>
+              path === failing ? Promise.reject(new Error('EACCES')) : fake[method](path),
+          }),
+    };
+    expect(await findUnlistedRouteFiles(fs, '/p')).toEqual([]);
+  });
+
+  it('stays silent about folders deeper than it reads', async () => {
+    const deep = `app/routes/${'a/'.repeat(33)}orphan.tsx`;
+    expect(await unlisted(seedWith(ROUTES_TS, [deep]))).toEqual([]);
+  });
+
+  it('stays silent once the shared parser budget is spent', async () => {
+    const fs = createFakeFs(seedWith(ROUTES_TS, ['app/routes/orphan.tsx']));
+    const budget = createConfigParseBudget();
+    expect(await findUnlistedRouteFiles(fs, '/p', budget)).toEqual(['app/routes/orphan.tsx']);
+    budget.usedBytes = budget.limitBytes;
+    expect(await findUnlistedRouteFiles(fs, '/p', budget)).toEqual([]);
   });
 
   it('stays silent when app/routes.ts is missing', async () => {

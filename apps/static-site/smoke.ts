@@ -33,7 +33,7 @@ describe('static-site example', () => {
       const { response, headers } = await get('/index.html');
 
       assert.equal(response.status, 200);
-      assert.equal(headers.get('content-type'), 'text/html');
+      assert.equal(headers.get('content-type'), 'text/html; charset=utf-8');
     });
 
     it('refuses path traversal', async () => {
@@ -124,7 +124,7 @@ describe('static-site example', () => {
       const sidecarSize = (await stat(`./public${HASHED_ASSET}.br`)).size;
 
       assert.equal(brotli.headers.get('content-encoding'), 'br');
-      assert.equal(brotli.headers.get('content-type'), 'text/javascript');
+      assert.equal(brotli.headers.get('content-type'), 'text/javascript; charset=utf-8');
       assert.equal(brotli.headers.get('vary'), 'Accept-Encoding');
       assert.equal(brotli.headers.get('cache-control'), IMMUTABLE);
       assert.equal(brotli.body.byteLength, sidecarSize);

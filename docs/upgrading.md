@@ -116,6 +116,15 @@ naming the missing parts and the server file to use (such as `build/server/index
 option at that file instead of the client build or a wrong path. A build given as a function is
 checked when it is called.
 
+### Check the `bearerAuth` sign-in in your starter's OpenAPI document
+
+**Who:** starter applications whose only sign-in is a JWT in `Authorization: Bearer`, with none of
+`securitySchemes`, `security` and `deriveSecurity` set in `openapi` or in a named document.
+
+The document now declares `bearerAuth`, lists it and a `WWW-Authenticate` header on routes with an
+auth guard, and marks `publicRoute()` routes as public. `openapi: { securitySchemes: {} }` leaves
+the document as it was.
+
 ### Stay on `prisma` 7
 
 **Who:** applications with `@setu-ts/database-plugin` and Prisma.
