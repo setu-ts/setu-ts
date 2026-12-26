@@ -627,6 +627,27 @@ kbd {
   font-size: 0.9rem;
 }
 
+.card-grid .card ul {
+  margin: 0;
+  list-style: disc;
+  padding-left: 1.1rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.card-grid .card li + li {
+  margin-top: 0.4rem;
+}
+
+.support-list {
+  margin: 1rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.support-list li + li {
+  margin-top: 0.5rem;
+}
+
 .cta-row {
   display: flex;
   gap: 0.75rem;
@@ -725,7 +746,7 @@ kbd {
   }
 }
 
-/* The page's own contents: a sticky right-hand column on wide screens, an open
+/* The page's own contents: a sticky right-hand column on wide screens, a closed
    box above the article between the phone and wide layouts, and the overlay in
    the controls on a phone. */
 .docs-toc {
@@ -1136,6 +1157,63 @@ kbd {
   color: var(--muted);
   background: var(--bg-soft);
   border-radius: 0 0.4rem 0.4rem 0;
+}
+
+/* The search dialog follows the site theme; this gives its scrollbar the same. */
+[data-theme='dark'] pagefind-modal {
+  color-scheme: dark;
+}
+
+/* ---- Copy buttons on code blocks ---- */
+
+.code-copy {
+  position: relative;
+}
+
+/* Reserve room on the right so the always-visible button never covers text that fits. */
+.code-copy pre {
+  padding-right: 6rem;
+}
+
+.code-copy-button {
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1;
+  min-height: 1.9rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.code-copy-button:hover {
+  background: var(--bg-soft);
+}
+
+.code-copy .code-copy-button {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+}
+
+/* These boxes hold one command with no padding of its own, so centre the button on it. */
+.install .code-copy-button {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.code-editor-titlebar .code-copy-button {
+  margin: 0 0.6rem 0 0.75rem;
+  background: #14181e;
+  border-color: #303944;
+  color: #e8eaed;
+}
+
+.code-editor-titlebar .code-copy-button:hover {
+  background: #232a33;
 }
 
 /* ---- 404 ---- */

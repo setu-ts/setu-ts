@@ -15,6 +15,7 @@ const DOCS_PREFIXES = [
   '/architecture',
   '/public-api',
   '/changelog',
+  '/security',
 ];
 
 function under(pathname: string, prefix: string): boolean {

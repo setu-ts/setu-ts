@@ -59,6 +59,7 @@ export function rewriteHref(
     '/CHANGELOG.md': '/changelog/',
     '/ARCHITECTURE.md': '/architecture/',
     '/PUBLIC_API.md': '/public-api/',
+    '/SECURITY.md': '/security/',
   };
   if (Object.hasOwn(rootRoutes, joined)) return withAnchor(rootRoutes[joined], anchor);
   if (joined === '/docs/api' || joined.startsWith('/docs/api/'))
@@ -93,6 +94,7 @@ export function resolvedMdToRoute(resolved: string): string {
     '/ARCHITECTURE.md': '/architecture/',
     '/PUBLIC_API.md': '/public-api/',
     '/CHANGELOG.md': '/changelog/',
+    '/SECURITY.md': '/security/',
   };
   return roots[resolved] ?? resolved;
 }

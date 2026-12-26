@@ -4,16 +4,14 @@ import type { TableOfContentsItem } from '../lib/docs-links';
 interface Props {
   /** Headings in the rendered article. */
   items: TableOfContentsItem[];
-  /** Extra class: `page-toc-wide` for the open list above a wide-screen article. */
+  /** Extra class: `page-toc-wide` for the list above the article between the phone and wide layouts. */
   variant?: string;
-  /** Whether the list starts open. */
-  open?: boolean;
 }
 
-const { items, variant, open = false } = Astro.props;
+const { items, variant } = Astro.props;
 ---
 
-<details class:list={['page-toc', variant]} open={open}>
+<details class:list={['page-toc', variant]}>
   <summary>
     On this page
     <span aria-hidden="true">›</span>
