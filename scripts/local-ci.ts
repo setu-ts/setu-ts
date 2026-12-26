@@ -31,7 +31,7 @@ import {
 } from './lib/local-ci-plan.ts';
 import type { IBackend, Shard } from './lib/local-ci-plan.ts';
 import {
-  pruneRegistryCache,
+  prepareRegistryCache,
   registryCacheArgs,
   registryCacheDirectory,
 } from './lib/registry-cache.ts';
@@ -308,13 +308,11 @@ async function main(): Promise<void> {
     };
   }
 
-  await mkdir(directory, { recursive: true });
   // Created here as the host user: Docker would create a missing mount source as root.
-  const registryCache = registryCacheDirectory();
-  if (registryCache !== undefined) {
-    await mkdir(registryCache, { recursive: true });
-    await pruneRegistryCache(registryCache);
-  }
+  const registryCache = await prepareRegistryCache(registryCacheDirectory(), (message) =>
+    console.error(message),
+  );
+  await mkdir(directory, { recursive: true });
   console.log(`Local CI run ${id}; logs: ${directory}`);
   let sampler: Promise<void> | undefined;
   let samplingError: unknown;

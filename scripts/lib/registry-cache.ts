@@ -55,8 +55,18 @@ export function registryCacheDirectory(env: NodeJS.ProcessEnv = process.env): st
  */
 export function registryCacheArgs(directory: string | undefined): string[] {
   if (directory === undefined) return [];
-  return ['-v', `${directory}:${directory}`, '-e', `SETU_REGISTRY_CACHE=${directory}`];
+  // Its own path: under the container's `/tmp` mount, Docker would create it as root.
+  const mounted = '/setu-registry-cache';
+  return ['-v', `${directory}:${mounted}`, '-e', `SETU_REGISTRY_CACHE=${mounted}`];
 }
+
+/** For clean-up and bookkeeping whose failure costs at most another download. */
+function ignore(): undefined {
+  return undefined;
+}
+
+/** Whether this process already said that the cache cannot be written. */
+let warned = false;
 
 /** One entry per tarball whatever the client accepts; a version list depends on `Accept`. */
 function entryPath(directory: string, url: string, accept: string): string {
@@ -77,16 +87,36 @@ async function readEntry(file: string): Promise<{ header: EntryHeader; body: Buf
   }
 }
 
-/** Writes beside the target and renames, so a concurrent reader never sees half an entry. */
-async function writeEntry(file: string, header: EntryHeader, body: Buffer): Promise<void> {
+/**
+ * Writes beside the target and renames, so a concurrent reader never sees half an entry. The answer
+ * is good whether or not it can be kept, so a failure only warns, once.
+ */
+async function keepEntry(
+  directory: string,
+  file: string,
+  header: EntryHeader,
+  body: Buffer,
+): Promise<void> {
   const partial = `${file}.${randomUUID()}`;
-  await fs.writeFile(partial, Buffer.concat([Buffer.from(`${JSON.stringify(header)}\n`), body]));
-  await fs.rename(partial, file);
+  try {
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(partial, Buffer.concat([Buffer.from(`${JSON.stringify(header)}\n`), body]));
+    await fs.rename(partial, file);
+  } catch (cause) {
+    await fs.rm(partial, { force: true }).catch(ignore);
+    if (warned) return;
+    warned = true;
+    process.emitWarning(
+      `Downloaded packages are not being kept in ${directory}: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+    );
+  }
 }
 
 /**
  * Answers a GET from the cache, or from upstream and then keeps the answer. A published tarball
- * never changes, so it is fetched once. Anything else is checked again after
+ * never changes, so a kept one is used without asking again. Anything else is checked again after
  * {@link REVALIDATE_AFTER_MS}, with its `ETag`, so an unchanged version list is not sent again.
  *
  * @param directory - The cache directory, created when absent
@@ -111,7 +141,7 @@ export async function fetchCached(
     (url.endsWith('.tgz') || now - entry!.header.checkedAt < REVALIDATE_AFTER_MS)
   ) {
     // The modification time records the last use, which is what pruning goes by.
-    await fs.utimes(file, now / 1000, now / 1000).catch(() => undefined);
+    await fs.utimes(file, now / 1000, now / 1000).catch(ignore);
     return kept;
   }
   const etag = entry?.header.etag;
@@ -119,14 +149,14 @@ export async function fetchCached(
     headers: { accept, ...(etag == null ? {} : { 'if-none-match': etag }) },
   });
   if (response.status === 304 && kept !== undefined) {
-    await writeEntry(file, { ...entry!.header, checkedAt: now }, kept.body);
+    await keepEntry(directory, file, { ...entry!.header, checkedAt: now }, kept.body);
     return kept;
   }
   const contentType = response.headers.get('content-type') ?? 'application/octet-stream';
   const body = Buffer.from(await response.arrayBuffer());
   if (response.status === 200) {
-    await fs.mkdir(directory, { recursive: true });
-    await writeEntry(
+    await keepEntry(
+      directory,
       file,
       {
         url,
@@ -156,8 +186,30 @@ export async function pruneRegistryCache(
     // Only names this module writes: the directory may be one the user named.
     if (!/^[0-9a-f]{64}(\.[0-9a-f-]{36})?$/.test(name)) continue;
     const file = join(directory, name);
-    const stat = await fs.stat(file).catch(() => undefined);
+    const stat = await fs.stat(file).catch(ignore);
     if (stat !== undefined && now - stat.mtimeMs > UNUSED_AFTER_MS)
       await fs.rm(file, { force: true });
+  }
+}
+
+/**
+ * Makes the cache directory ready for a run: creates it and deletes unused entries.
+ *
+ * @param directory - The cache directory, or `undefined` for no cache
+ * @param report - Told why the run goes on without the cache
+ * @returns The directory, or `undefined` when there is none or it cannot be used
+ */
+export async function prepareRegistryCache(
+  directory: string | undefined,
+  report: (message: string) => void,
+): Promise<string | undefined> {
+  if (directory === undefined) return undefined;
+  try {
+    await fs.mkdir(directory, { recursive: true });
+    await pruneRegistryCache(directory);
+    return directory;
+  } catch (error) {
+    report(`Running without the package cache: ${String(error)}`);
+    return undefined;
   }
 }

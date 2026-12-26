@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   fetchCached,
+  prepareRegistryCache,
   pruneRegistryCache,
   registryCacheArgs,
   registryCacheDirectory,
@@ -144,6 +145,36 @@ describe('fetchCached', () => {
   });
 });
 
+describe('a cache that cannot be written', () => {
+  it('still answers, leaves nothing behind and warns once', async () => {
+    const blocked = join(await directory(), 'file');
+    await fs.writeFile(blocked, 'not a directory');
+    const remote = registry({ body: 'bytes', etag: '"1"' });
+    const warnings: string[] = [];
+    const listen = (warning: Error) => warnings.push(warning.message);
+    process.on('warning', listen);
+    try {
+      for (let round = 0; round < 2; round++) {
+        const answer = await fetchCached(blocked, TARBALL, 'a', remote.doFetch, NOW);
+        expect([answer.status, answer.body.toString()]).toEqual([200, 'bytes']);
+      }
+      // A rename onto a directory fails after the partial file was written.
+      const dir = await directory();
+      await fetchCached(dir, LIST, 'a', remote.doFetch, NOW);
+      const [name] = await fs.readdir(dir);
+      await fs.rm(join(dir, name!));
+      await fs.mkdir(join(dir, name!, 'inside'), { recursive: true });
+      expect((await fetchCached(dir, LIST, 'a', remote.doFetch, NOW)).status).toBe(200);
+      expect(await fs.readdir(dir)).toEqual([name]);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('warning', listen);
+    }
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`not being kept in ${blocked}`);
+  });
+});
+
 describe('pruneRegistryCache', () => {
   it('deletes only entries nobody has read for a month', async () => {
     const dir = await directory();
@@ -152,11 +183,15 @@ describe('pruneRegistryCache', () => {
     await fetchCached(dir, `${TARBALL}?other`, 'a', remote.doFetch, NOW);
     const names = await fs.readdir(dir);
     for (const name of names) await fs.utimes(join(dir, name), NOW / 1000, NOW / 1000);
+    // What a killed process leaves of an entry it was writing.
+    const partial = `${names[0]}.00000000-0000-4000-8000-000000000000`;
+    await fs.writeFile(join(dir, partial), 'half');
+    await fs.utimes(join(dir, partial), 0, 0);
     await fs.writeFile(join(dir, 'notes.txt'), 'mine');
     await fs.utimes(join(dir, 'notes.txt'), 0, 0);
 
     await pruneRegistryCache(dir, NOW + UNUSED_AFTER_MS);
-    expect(await fs.readdir(dir)).toHaveLength(3);
+    expect((await fs.readdir(dir)).sort()).toEqual([...names, 'notes.txt'].sort());
 
     // Reading one is a use, so it outlives the other.
     await fetchCached(dir, TARBALL, 'a', remote.doFetch, NOW + UNUSED_AFTER_MS);
@@ -169,6 +204,32 @@ describe('pruneRegistryCache', () => {
 
   it('has nothing to do for a directory that does not exist', async () => {
     await expect(pruneRegistryCache(join(await directory(), 'none'))).resolves.toBeUndefined();
+  });
+});
+
+describe('prepareRegistryCache', () => {
+  it('creates the directory and deletes what nobody uses', async () => {
+    const dir = join(await directory(), 'new/cache');
+    const reports: string[] = [];
+    expect(await prepareRegistryCache(dir, (message) => reports.push(message))).toBe(dir);
+    const old = join(dir, '0'.repeat(64));
+    await fs.writeFile(old, 'old');
+    await fs.utimes(old, 0, 0);
+    expect(await prepareRegistryCache(dir, (message) => reports.push(message))).toBe(dir);
+    expect(await fs.readdir(dir)).toEqual([]);
+    expect(reports).toEqual([]);
+  });
+
+  it('goes on without a cache when there is none or it cannot be made', async () => {
+    const reports: string[] = [];
+    const report = (message: string) => reports.push(message);
+    expect(await prepareRegistryCache(undefined, report)).toBeUndefined();
+    expect(reports).toEqual([]);
+    const file = join(await directory(), 'file');
+    await fs.writeFile(file, 'not a directory');
+    expect(await prepareRegistryCache(join(file, 'cache'), report)).toBeUndefined();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain('Running without the package cache');
   });
 });
 
@@ -187,13 +248,13 @@ describe('registryCacheDirectory', () => {
     }
   });
 
-  it('gives a container the same directory, or nothing', () => {
+  it('mounts the directory in a container, or nothing', () => {
     expect(registryCacheArgs(undefined)).toEqual([]);
     expect(registryCacheArgs('/srv/cache')).toEqual([
       '-v',
-      '/srv/cache:/srv/cache',
+      '/srv/cache:/setu-registry-cache',
       '-e',
-      'SETU_REGISTRY_CACHE=/srv/cache',
+      'SETU_REGISTRY_CACHE=/setu-registry-cache',
     ]);
   });
 });
@@ -235,8 +296,10 @@ describe('the overlay with a cache', () => {
       fetch: remote.doFetch,
       cacheDirectory,
     });
-    await fetch(`${overlay.url}react`, { method: 'HEAD' });
+    const response = await fetch(`${overlay.url}react`, { method: 'HEAD' });
     await overlay.close();
+    expect(response.status).toBe(200);
+    expect(remote.calls).toHaveLength(1);
     expect(await fs.readdir(cacheDirectory)).toEqual([]);
   });
 });
