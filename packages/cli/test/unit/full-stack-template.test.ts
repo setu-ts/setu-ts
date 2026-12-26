@@ -686,7 +686,7 @@ describe('full-stack template | manifest contributions', () => {
     // generated artifact there was previously checked by neither of the
     // project's own check paths.
     expect(FULL_STACK_TEMPLATE.extraTasks?.['check:app']).toBe(
-      'deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
+      'deno task install && react-router typegen && deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
     );
   });
 

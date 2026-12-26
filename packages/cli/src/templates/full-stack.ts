@@ -281,7 +281,11 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
       purpose: 'a page behind sign-in (it redirects to `/login`) whose form adds a product',
     },
     { path: '/logout', purpose: 'the sign-out page; its form posts to its action' },
-    { path: '/login', purpose: 'the sign-in form' },
+    {
+      path: '/login',
+      purpose:
+        'the sign-in form, which accepts any password until the check in its action is replaced',
+    },
     { path: '/api/products', purpose: 'the products module API, the same service the page reads' },
   ],
   packageImports: [
@@ -335,7 +339,19 @@ IPv4 or IPv6 addresses or CIDRs. Never use 0.0.0.0/0, which trusts every IPv4 cl
 headers, so any client can choose its own address and origin. ::/0 is just as wrong: it trusts
 every IPv6 client. ::ffff:0:0/96, an IPv4-mapped range, is just as wrong: it trusts every IPv4
 client.
-`),
+`) +
+      (runtime === 'cloudflare-workers'
+        ? ''
+        : `
+## Restarting in development
+
+An edit under \`src/\` or in \`setu.config.ts\` restarts the server, and records held in memory are lost; an edit under \`app/\` updates the page without a restart.
+`) +
+      `
+## Typed route modules
+
+Import a page's generated types as \`import type { Route } from './+types/<file>.ts'\`, with the extension: \`deno check\` accepts only that form.
+`,
     envFilePath: '.env',
     // `fullStackArgs` emits `config.getOrThrow<string>('SESSION_SECRET')`, so
     // without this the template scaffolds a project that throws at startup.

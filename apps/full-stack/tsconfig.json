@@ -3,6 +3,10 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "allowJs": true,
+    "rootDirs": [
+      ".",
+      "./.react-router/types"
+    ],
     "paths": {
       "@setu-ts/rest-starter": [
         "../../packages/starters/rest-starter/src/index.ts"
@@ -54,6 +58,7 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".react-router/types/**/*",
     "node_modules/vite/client.d.ts"
   ]
 }

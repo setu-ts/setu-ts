@@ -3230,7 +3230,7 @@ describe('the generated report job', () => {
           const manifest = JSON.parse(await nodeFs.readFile(`${project}/deno.json`, 'utf8')) as {
             tasks: Record<string, string>;
           };
-          expect(manifest.tasks['dev']).toBe('deno task install && deno run -A dev.ts');
+          expect(manifest.tasks['dev']).toBe('deno task install && deno run -A --watch dev.ts');
           // `deno run` does not type-check, and the project's `check:app` does not
           // reach the entry, so check it here.
           const checked = await denoRunRetry(project, ['check', 'dev.ts']);

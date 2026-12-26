@@ -570,7 +570,7 @@ describe('a template with a frontend build, on a Deno target', () => {
   it('emits a development entry and a dev task that skips the production build', () => {
     const files = [...projectFiles('shop', 'deno', host)];
     const tasks = (manifestOf('deno') as unknown as { tasks: Record<string, string> }).tasks;
-    expect(tasks['dev']).toBe('deno task install && deno run -A dev.ts');
+    expect(tasks['dev']).toBe('deno task install && deno run -A --watch dev.ts');
     const dev = contentsOf(files, 'dev.ts');
     expect(dev).toContain('viteDevExternals({');
     expect(dev).toContain('packages: [...frameworkPackages, ...workspaceLibraries]');
@@ -604,8 +604,8 @@ describe('a template with a frontend build, on a Deno target', () => {
     for (const [runtime, dev] of [
       // M131a: Node runs the OpenTelemetry preload and loads `.env` through the
       // runtime; Bun loads `.env` itself and takes no preload.
-      ['node', 'tsx --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts'],
-      ['bun', 'bun run dev.ts'],
+      ['node', 'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts'],
+      ['bun', 'bun --watch run dev.ts'],
     ] as const) {
       const files = [
         ...projectFiles('shop', runtime, resolveHost(getTemplate('full-stack')!, runtime)),
@@ -747,7 +747,9 @@ describe('the Cloudflare Workers target', () => {
     const fullStackPkg = JSON.parse(
       contentsOf([...projectFiles('edge', 'cloudflare-workers', fullStack)], 'package.json'),
     ) as { scripts: Record<string, string> };
-    expect(fullStackPkg.scripts['check']).toBe('npm run build && tsc --noEmit && setu check');
+    expect(fullStackPkg.scripts['check']).toBe(
+      'react-router typegen && npm run build && tsc --noEmit && setu check',
+    );
 
     // A rest Worker imports no build output, so its check stays the bare one.
     const restPkg = JSON.parse(contentsOf(filesOf(rest), 'package.json')) as {

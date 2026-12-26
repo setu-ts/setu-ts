@@ -308,6 +308,9 @@ export const FULL_STACK_TSCONFIG_OPTIONS: Readonly<Record<string, unknown>> = {
   types: ['vite/client'],
   allowImportingTsExtensions: true,
   noEmit: true,
+  // The generated route types live under `.react-router/types`, beside the
+  // project's own roots; `rootDirs` lets a page import them as `./+types/…`.
+  rootDirs: ['.', './.react-router/types'],
   paths: { '~/*': ['./app/*'], '~kernel/*': ['./src/*'] },
 };
 
@@ -341,6 +344,9 @@ export const FULL_STACK_DENO_COMPILER_OPTIONS: Readonly<Record<string, unknown>>
   jsx: 'react-jsx',
   jsxImportSource: 'react',
   lib: ['deno.window', 'dom', 'dom.iterable', 'esnext'],
+  // As in `tsconfig.json`: the generated route types live under
+  // `.react-router/types`, so `deno check` resolves `./+types/…` imports.
+  rootDirs: ['.', './.react-router/types'],
 };
 
 /**
@@ -357,9 +363,13 @@ export const FULL_STACK_DENO_COMPILER_OPTIONS: Readonly<Record<string, unknown>>
  * globbed `app/` only, and `deno check main.ts setu.config.ts` never reached
  * `src/` because nothing imported it. A deliberate type error in a generated
  * service was clean under both.
+ *
+ * `react-router typegen` runs first, so the `./+types/…` imports a page may
+ * make resolve against freshly generated types.
  */
 export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
-  'check:app': 'deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
+  'check:app':
+    'deno task install && react-router typegen && deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
 };
 
 /**

@@ -78,9 +78,11 @@ function commandGloss(name: string, facts: ProjectFacts): string {
         return `development loop on workerd${facts.commands.includes('build') ? ' (builds first)' : ''}`;
       if (facts.devtool || body.includes('main.dev.ts'))
         return 'devtool entry; launcher credentials required';
-      return facts.commands.includes('start:dev')
-        ? 'development entry that does not restart on server edits; prefer start:dev'
-        : '';
+      if (!facts.commands.includes('start:dev')) return '';
+      // A project written by an earlier version runs this task without a watcher.
+      return body.includes('--watch')
+        ? 'the same development loop; prefer start:dev'
+        : 'development entry that does not restart on server edits; prefer start:dev';
     }
     default:
       return '';
