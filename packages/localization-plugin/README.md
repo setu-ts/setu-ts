@@ -204,7 +204,8 @@ locale is final:
 no request headers — `Vary` cannot separate its entries — so its default key carries the resolved
 locale as a `setu-cache-locale` parameter (on the key, never the request), under the same conditions
 as above — running after the locale middleware, and not reflecting a handler-time `replaceLocale`. A
-custom `key` replaces that and must include `ctx.request.locale` itself.
+custom `key` replaces that and must include `ctx.request.locale` itself: build it with
+`cacheApiKey`, or responses with `Vary: Accept-Language` are not stored.
 
 `Vary` protects the caches you do not configure: browsers, proxies and CDNs that honour it.
 

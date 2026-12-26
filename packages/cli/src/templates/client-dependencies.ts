@@ -60,7 +60,7 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   // pg ships no declarations, so the PostgreSQL schema-tool arms pin the type
   // declarations beside the tool they generate against.
   '@types/pg': '^8.23.1',
-  amqplib: '0.10.x',
+  amqplib: '^2.4.5',
   hono: '^4.12.30',
   ioredis: '5.x',
   redis: '6.x',

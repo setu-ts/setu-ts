@@ -34,6 +34,7 @@ describe('multi tenancy integration', () => {
       bytes: () => Promise.resolve(new Uint8Array()),
     } as unknown as import('@setu-ts/common').IRequest;
 
+    const responseHeaders = new Headers();
     const ctx = {
       id: 'integ-1',
       request,
@@ -43,7 +44,8 @@ describe('multi tenancy integration', () => {
           json: () => null as never,
         }),
         json: () => null as never,
-        snapshot: () => ({ streaming: false, status: 200, headers: new Headers(), body: null }),
+        header: (name: string, value: string) => responseHeaders.set(name, value),
+        snapshot: () => ({ streaming: false, status: 200, headers: responseHeaders, body: null }),
       },
       services: { has: () => true, get: () => service, register: () => {} },
       params: {},
@@ -62,6 +64,9 @@ describe('multi tenancy integration', () => {
     const typedRequest = request as { tenant?: { id: string } };
     expect(typedRequest.tenant != null).toBeTruthy();
     expect(typedRequest.tenant!.id).toEqual('acme');
+
+    // The answer depends on the header the tenant came from
+    expect(responseHeaders.get('vary')?.toLowerCase()).toBe('x-tenant-id');
 
     // Service returns current tenant
     expect(service.getCurrentTenant(ctx)?.id).toEqual('acme');

@@ -24,7 +24,7 @@
     "pino": "npm:pino@10.x",
     "nodemailer": "npm:nodemailer@^10",
     "@google-cloud/pubsub": "npm:@google-cloud/pubsub@^6",
-    "amqplib": "npm:amqplib@0.10.x",
+    "amqplib": "npm:amqplib@^2.4.5",
     "kafkajs": "npm:kafkajs@2.x",
     "nats": "npm:nats@2.x",
     "@aws-sdk/client-sqs": "npm:@aws-sdk/client-sqs@^3",

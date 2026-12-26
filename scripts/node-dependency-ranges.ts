@@ -87,10 +87,9 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   '@node-saml/node-saml': '^5',
   '@types/ws': '^8.18.2',
   '@types/pg': '^8.23.1',
-  '@types/amqplib': '^0.10.8',
   '@types/swagger-ui-dist': '^3.30.6',
   '@prisma/client': '^7.10.0',
-  amqplib: '0.10.x',
+  amqplib: '^2.4.5',
   'drizzle-orm': '^0.45.2',
   'drizzle-kit': '0.31.11',
   graphql: '^16.6.0',
@@ -253,26 +252,8 @@ export const OVERRIDES: readonly Override[] = [
     kind: 'dev-dependency-types',
     reason:
       '`ws` is the one optional peer whose types the tsc build needs: its ' +
-      'untyped import is TS7016 (node-ws-upgrader.ts) while amqplib/nodemailer ' +
-      'type-check without @types',
-  },
-  {
-    package: 'packages/messaging-plugin',
-    dependency: '@types/amqplib',
-    kind: 'dev-dependency-types',
-    reason:
-      'amqplib ships no types and its untyped import is TS7016 once it is ' +
-      'INSTALLED (rabbitmq-broker.ts) — the plan §1 probe saw only `ws` fail ' +
-      'because its tree had amqplib unresolved, not installed; the same ' +
-      'correction applies to queue-plugin',
-  },
-  {
-    package: 'packages/queue-plugin',
-    dependency: '@types/amqplib',
-    kind: 'dev-dependency-types',
-    reason:
-      'amqplib ships no types and its untyped import is TS7016 once it is ' +
-      'INSTALLED (rabbitmq-queue.ts); same correction as messaging-plugin',
+      'untyped import is TS7016 (node-ws-upgrader.ts) while nodemailer ' +
+      'type-checks without @types',
   },
 ];
 

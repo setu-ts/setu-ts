@@ -478,7 +478,7 @@ error[private-type-ref]: public type references private type
   });
 
   describe('DOC_LINT_BASELINE constant', () => {
-    it('is the re-measured baseline of 228 on pinned TypeDoc 0.28.20', () => {
+    it('is the re-measured baseline of 227 on pinned TypeDoc 0.28.20', () => {
       // 776 when the plan was written against a pre-M56 tree; merging
       // origin/main brought M56-M61's JSDoc and the real count fell to 775.
       // M59 then added four diagnostics and removed five, so it fell to 774.
@@ -539,7 +539,8 @@ error[private-type-ref]: public type references private type
       // M143r's provider-arm JSDoc (storage, secrets, mail) measured two fewer: 233.
       // Its review fixes measured three fewer: 230.
       // The typed subscription definition and the rewritten queue docs: 228.
-      expect(DOC_LINT_BASELINE).toBe(228);
+      // The cache plugin's Redis client signatures: 227.
+      expect(DOC_LINT_BASELINE).toBe(227);
       // The pin and the baseline are only meaningful together, so the version
       // is asserted beside the count: moving one without the other is exactly
       // the drift this pair exists to make impossible.
@@ -640,11 +641,11 @@ error[private-type-ref]: public type references private type
       // create, M135 vector-store-plugin), runtime has 2 exports (./src/index.ts
       // + ./worker), cli has 3 exports (./src/index.ts + ./main + ./node-version),
       // localization-plugin has 2 (./src/index.ts + ./format, M103),
-      // validation-plugin has 2 (./src/index.ts + ./zod, M137c), common has 5
-      // (./src/index.ts + ./body-stream + ./breaker-window + ./retry-delay + ./trace-headers), rest
+      // validation-plugin has 2 (./src/index.ts + ./zod, M137c), common has 6
+      // (./src/index.ts + ./body-stream + ./breaker-window + ./response-cache + ./retry-delay + ./trace-headers), rest
       // have 1 each: 55 published packages + runtime + 2 cli + localization +
-      // validation + 4 common = 64
-      expect(result.targets).toHaveLength(64);
+      // validation + 5 common = 65
+      expect(result.targets).toHaveLength(65);
     });
 
     it('maps each target to its correct package name', async () => {

@@ -8,13 +8,24 @@
  * @since 0.3.0
  */
 
-import type { ICacheStore } from '@setu-ts/common';
+import type { ICacheStore, ILogger } from '@setu-ts/common';
 import { extractPersistedQuery, persistedQueryHash } from './persisted-query.ts';
 
 /** Error code for a missing cached document. */
 const NOT_FOUND = 'PERSISTED_QUERY_NOT_FOUND';
 /** Error code for a hash that does not match the query. */
 const HASH_MISMATCH = 'PERSISTED_QUERY_HASH_MISMATCH';
+
+/**
+ * The `warn` written when the cache store cannot take a persisted query.
+ *
+ * The line is a fixed sentence: a store's own error text may quote the key it
+ * was given, which carries the query's hash.
+ *
+ * @since 0.15.0
+ */
+export const APQ_WRITE_FAILED_LOG =
+  'GraphQL APQ: the cache store did not accept a persisted query; the query still ran';
 
 /**
  * The result of resolving APQ for a request.
@@ -105,6 +116,14 @@ export interface IApqResolver {
 /**
  * APQ resolver that verifies hashes before caching.
  *
+ * A request that carries a query and its matching hash registers the query in
+ * the store. When the store rejects the write or throws, the query still runs,
+ * because the request carries it; the failure reaches `options.logger` as one
+ * `warn` line per run of failures.
+ *
+ * @param options.logger - Receives the `warn` line when the store cannot take
+ *   a persisted query. Absent, nothing is written. A logger that throws does
+ *   not fail the request. (since 0.15.0)
  * @throws {RangeError} From the constructor when `options.ttlSeconds` is set
  *   and is not a finite number above 0, or `options.maxEntries` is set and is
  *   not a whole number of at least 1
@@ -113,11 +132,18 @@ export class ApqResolver implements IApqResolver {
   #store: ApqStore;
   #subtle: SubtleCrypto;
   #ttlSeconds: number;
+  #logger: Pick<ILogger, 'warn'> | undefined;
+  /** Set by a failed write and cleared by a successful one, so a run of failures is reported once. */
+  #writeFailing = false;
 
   constructor(
     store: ICacheStore | null,
     subtle: SubtleCrypto,
-    options: { ttlSeconds?: number; maxEntries?: number },
+    options: {
+      ttlSeconds?: number;
+      maxEntries?: number;
+      logger?: Pick<ILogger, 'warn'>;
+    },
   ) {
     // Checked here so both entry points are guarded: `GraphqlPlugin({ apq })`
     // builds this resolver at registration, and the class is barrel-exported.
@@ -153,6 +179,7 @@ export class ApqResolver implements IApqResolver {
     }
     this.#subtle = subtle;
     this.#ttlSeconds = ttlSeconds ?? 300;
+    this.#logger = options.logger;
   }
 
   /**
@@ -195,8 +222,9 @@ export class ApqResolver implements IApqResolver {
           status: 400,
         };
       }
-      // Hash matches — persist
-      await this.#store.set(`apq:${sha256Hash}`, params.query, this.#ttlSeconds);
+      // Hash matches — persist. The request carries the query, so it runs
+      // whether or not the store takes the document.
+      await this.#persist(sha256Hash, params.query);
       return { ok: true, query: params.query };
     }
 
@@ -211,5 +239,40 @@ export class ApqResolver implements IApqResolver {
       };
     }
     return { ok: true, query: cached };
+  }
+
+  /**
+   * Registers a verified document in the store for later hash-only requests.
+   *
+   * A store that rejects or throws is not allowed to fail the query: nothing
+   * is rethrown. The first failure of a run is reported through the logger,
+   * and a success in between re-arms the report.
+   *
+   * @param sha256Hash - The hash the query verified against
+   * @param query - The verified query text
+   */
+  async #persist(sha256Hash: string, query: string): Promise<void> {
+    try {
+      await this.#store.set(`apq:${sha256Hash}`, query, this.#ttlSeconds);
+    } catch {
+      if (!this.#writeFailing) {
+        this.#writeFailing = true;
+        this.#warnWriteFailed();
+      }
+      return;
+    }
+    this.#writeFailing = false;
+  }
+
+  /** Writes the one line a run of failed writes produces, with nothing from the request in it. */
+  #warnWriteFailed(): void {
+    const logger = this.#logger;
+    if (logger === undefined) return;
+    try {
+      logger.warn(APQ_WRITE_FAILED_LOG);
+    } catch {
+      // A logger that throws has nowhere to be reported through, and must not
+      // fail a query that can run.
+    }
   }
 }

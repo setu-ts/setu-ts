@@ -250,6 +250,10 @@ A directly built `SecretsService` timestamps its read cache with `performance.no
 `cacheTtlSeconds` expires entries there too; `SecretsPlugin` passes the runtime's monotonic clock
 when one is available.
 
+A read that overlaps a `rotate` of the same name never puts the older value back in the cache. After
+a failed `rotate`, or two that overlap, nothing stays cached and the next read asks the provider.
+This holds within one process: another instance serves its cached value until its `cacheTtl` ends.
+
 ## Encrypted credentials file
 
 `provider: 'credentials-file'` keeps secrets in one encrypted file you can commit, opened at start

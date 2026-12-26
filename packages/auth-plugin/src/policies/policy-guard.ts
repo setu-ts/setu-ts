@@ -7,6 +7,7 @@
 import {
   CAPABILITIES,
   respondWithError,
+  markAccessDecided,
   respondWithAuthorizationFailure,
   withSecurityMetadata,
 } from '@setu-ts/common';
@@ -237,6 +238,7 @@ export function requirePolicy<A extends string, T>(
       );
       return;
     }
+    markAccessDecided(ctx);
     await next();
   };
 

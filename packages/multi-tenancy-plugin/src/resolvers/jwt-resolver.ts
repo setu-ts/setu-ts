@@ -7,6 +7,9 @@ import type { IRequest, ITenant, ITenantResolver } from '@setu-ts/common';
 import { none, type Option, some } from '@setu-ts/common';
 import type { JwtResolverOptions } from '../interfaces/index.ts';
 
+/** The header whose requests a shared cache answers only when the response allows it. */
+const AUTHORIZATION_HEADER = 'authorization';
+
 /**
  * Resolves the tenant id from a claim in an unverified JWT payload.
  *
@@ -26,12 +29,27 @@ export class JwtResolver implements ITenantResolver {
   private readonly headerName: string;
   private readonly decode: (token: string) => Record<string, unknown> | null;
 
+  /**
+   * The header the token is read from, when it is not `Authorization`.
+   *
+   * A shared cache stores the answer to a request carrying `Authorization` only
+   * when the response allows it with `public`, `s-maxage` or `must-revalidate`.
+   * `Vary` does not keep the tenants of such a response apart: its URL or host
+   * has to name the tenant.
+   *
+   * @since 0.15.0
+   */
+  readonly varyHeaders?: readonly string[];
+
   constructor(
     options: JwtResolverOptions & { decode: (token: string) => Record<string, unknown> | null },
   ) {
     this.claimName = options.claim ?? 'tenant_id';
     this.headerName = options.headerName ?? 'authorization';
     this.decode = options.decode;
+    if (this.headerName.toLowerCase() !== AUTHORIZATION_HEADER) {
+      this.varyHeaders = [this.headerName];
+    }
   }
 
   /**

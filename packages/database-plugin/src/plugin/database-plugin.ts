@@ -47,7 +47,11 @@ import {
 import { DataChangeHooks } from '../services/data-change-hooks.ts';
 import { checkWriteStampOptions, compileWriteStamps } from '../services/write-stamps.ts';
 import type { DatabaseServiceEncryption } from '../services/database-service.ts';
-import { isTransactionOpen, onSettled } from '../services/transaction-scope-registry.ts';
+import {
+  isTransactionOpen,
+  onSettled,
+  openTransactions,
+} from '../services/transaction-scope-registry.ts';
 import { compileEncryptionPlans, FieldCipher } from '../encryption/field-encryption.ts';
 import type { EntityEncryptionPlan } from '../encryption/field-encryption.ts';
 import { MemoryAdapter } from '../adapters/memory/memory-adapter.ts';
@@ -417,6 +421,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       ctx.services.register<ITransactionScope>(transactionScopeToken, {
         onSettled,
         isOpen: isTransactionOpen,
+        openTransactions,
       });
       // A ledger created for this connection without an explicit entity — the
       // generated run.ts — writes where readiness reads (PR #475 review).

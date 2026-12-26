@@ -166,7 +166,7 @@ const READMES: Readonly<Record<string, number>> = {
   // producing false failures of its own. M119i gated the last eight and
   // deleted the ungated list, so this record is now every package README.
   // M148: +1 for the BentoCache adapter example of the 'custom' store arm.
-  'packages/cache-plugin/README.md': 4,
+  'packages/cache-plugin/README.md': 6,
   // M101h: the events README is born gated — installation, usage, the
   // aggregate-local recorder and the new dispatch-diagnostics example.
   'packages/events-plugin/README.md': 4,

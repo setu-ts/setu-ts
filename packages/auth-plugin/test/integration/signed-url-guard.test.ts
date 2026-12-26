@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CAPABILITIES, securityMetadataOf } from '@setu-ts/common';
+import { accessWasDecided, CAPABILITIES, securityMetadataOf } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -33,7 +33,7 @@ async function build(): Promise<{
   app.router.get('/files/:id', {
     middleware: [requireSignedUrl()],
     handler: (ctx) => {
-      ran.push('relative');
+      ran.push(accessWasDecided(ctx) ? 'relative' : 'relative, unmarked');
       return ctx.response.json({ id: ctx.params['id'] });
     },
   });

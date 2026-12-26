@@ -6,7 +6,12 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES, scopeFromParam, securityMetadataOf } from '@setu-ts/common';
+import {
+  accessWasDecided,
+  CAPABILITIES,
+  scopeFromParam,
+  securityMetadataOf,
+} from '@setu-ts/common';
 import type {
   HandlerResult,
   IAuthorizationPolicyService,
@@ -234,4 +239,19 @@ describe('scoped guards — construction and brands', () => {
     ]);
     expect(securityMetadataOf(role)).toEqual({ authenticated: true, forbids: true });
   });
+});
+
+describe('scoped guards — the mark response caches read', () => {
+  it.each([true, false])(
+    'follows the answer %s of a provider that needs no principal',
+    async (allowed) => {
+      const service = {
+        can: () => Promise.resolve(allowed),
+        describe: () => ({ anonymous: true }),
+      } as unknown as IAuthorizationPolicyService;
+      const { ctx } = context(service, { tenant: 't1' });
+      await requireScopedPermission('invoices:read')(ctx, () => Promise.resolve());
+      expect(accessWasDecided(ctx)).toBe(allowed);
+    },
+  );
 });

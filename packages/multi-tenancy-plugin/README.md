@@ -60,6 +60,14 @@ resolver instances, such as `new HeaderResolver()`. An unknown name string is re
 in the error. A single object without a `resolve` function is refused too. These are startup errors;
 the application does not start with a chain that can never resolve a tenant.
 
+**The response names the header the tenant came from.** For each resolver it consulted, the
+middleware adds the resolver's `varyHeaders` to `Vary`, so a shared cache keeps the tenants' answers
+apart. The header resolver names its header, and the JWT resolver names its own unless it is
+`Authorization`: a shared cache stores the answer to a request with that header only when the
+response says `public`, `s-maxage` or `must-revalidate`. Send those only on responses that are the
+same for every tenant, or put the tenant in the URL or host. A custom resolver that reads another
+request header should set `varyHeaders: ['x-my-header']`.
+
 **`subdomain` takes an optional `baseDomain`.** With one, it constrains resolution to that domain: a
 request for an unrelated host does not resolve a tenant. Without one, the first label of any
 multi-label host is the tenant id, and a single-label host such as `localhost` resolves nothing.

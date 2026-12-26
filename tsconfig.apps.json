@@ -35,6 +35,9 @@
       "@setu-ts/common/breaker-window": [
         "./packages/common/src/services/breaker-window.ts"
       ],
+      "@setu-ts/common/response-cache": [
+        "./packages/common/src/http/response-cache/index.ts"
+      ],
       "@setu-ts/common/retry-delay": [
         "./packages/common/src/services/retry-delay.ts"
       ],

@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { SINGLE_RESPONSE_HEADERS } from '@setu-ts/common/response-cache';
 
 /** The request header the default HTTP key source reads. */
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
@@ -159,26 +160,8 @@ export const REPLAY_HEADER_ALLOW: readonly string[] = [
  * writes it after the handler from the CURRENT request's locale.
  */
 export const REPLAY_HEADER_DENY: readonly string[] = [
-  'set-cookie',
-  'set-cookie2',
+  ...SINGLE_RESPONSE_HEADERS,
   'content-language',
-  'ratelimit',
-  'ratelimit-policy',
-  'ratelimit-limit',
-  'ratelimit-remaining',
-  'ratelimit-reset',
-  'retry-after',
-  'x-request-id',
-  'request-id',
-  'traceparent',
-  'tracestate',
-  'date',
-  'content-length',
-  'transfer-encoding',
-  'connection',
-  'keep-alive',
-  'www-authenticate',
-  'idempotent-replayed',
 ];
 
 /** The set form of {@linkcode REPLAY_HEADER_DENY} for membership tests. */

@@ -238,7 +238,7 @@ ${annotationsBlock}      labels:
     spec:
       # Only real because the generated entry installs a SIGTERM handler; without
       # one the container dies from the signal in milliseconds.
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         # NUMERIC. runAsNonRoot refuses an image whose user is a name —
