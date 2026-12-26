@@ -59,6 +59,42 @@ function platformFor(options: RestStarterOptions): RuntimePlatform {
   return options.runtime?.platform ?? detectRuntime();
 }
 
+/** Whether the options hold a security setting; a JavaScript caller's `null` holds none. */
+function declaresSecurity(options: object | null | undefined): boolean {
+  return (
+    options != null &&
+    ['securitySchemes', 'security', 'deriveSecurity'].some((key) => Object.hasOwn(options, key))
+  );
+}
+
+/**
+ * The options that document a JWT bearer token, when it is the only way to sign a
+ * request in and neither the application nor a named document sets a security option.
+ */
+function bearerDocumentation(
+  auth: RestStarterOptions['auth'],
+  openapi: OpenApiPluginOptions | undefined,
+): OpenApiPluginOptions {
+  if (
+    !auth ||
+    (!auth.jwt && !auth.issuers?.length) ||
+    auth.session !== undefined ||
+    auth.signIn !== undefined ||
+    auth.apiKey !== undefined ||
+    Boolean(auth.strategies?.length) ||
+    (auth.jwt?.header ?? 'authorization').toLowerCase() !== 'authorization' ||
+    (auth.jwt?.scheme ?? 'bearer').toLowerCase() !== 'bearer' ||
+    declaresSecurity(openapi) ||
+    Object.values(openapi?.documents ?? {}).some(declaresSecurity)
+  )
+    return {};
+
+  return {
+    securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+    deriveSecurity: { scheme: 'bearerAuth' },
+  };
+}
+
 /**
  * Chooses the OpenAPI options for a platform. Swagger UI self-hosts by default,
  * which reads `swagger-ui-dist` through `runtime.fs`; Workers has no `fs`, so a
@@ -74,19 +110,28 @@ function platformFor(options: RestStarterOptions): RuntimePlatform {
  * that installs the handler adds `{ errorHandlerInstalled: true }` to
  * `buildRestPlugins`.
  *
+ * A JWT bearer token as the only sign-in, on the default header, adds the
+ * `bearerAuth` scheme and `deriveSecurity`, unless the caller or a named
+ * document sets a security option.
+ *
  * @internal
  * @param openapi - The caller's OpenAPI options, if any.
  * @param platform - The platform the application runs on.
  * @param problemDetails - Whether thrown errors and validation failures both
  *   answer in RFC 9457 format.
+ * @param auth - The caller's authentication options, if any.
  * @returns The options to construct {@linkcode OpenApiPlugin} with.
  */
 export function openApiOptionsFor(
   openapi: OpenApiPluginOptions | undefined,
   platform: RuntimePlatform,
   problemDetails: boolean,
+  auth?: RestStarterOptions['auth'],
 ): OpenApiPluginOptions {
-  const defaults: OpenApiPluginOptions = problemDetails ? { errorSchema: 'rfc9457' } : {};
+  const defaults: OpenApiPluginOptions = {
+    ...(problemDetails ? { errorSchema: 'rfc9457' } : {}),
+    ...bearerDocumentation(auth, openapi),
+  };
   const swagger = openapi?.swagger;
   if (
     platform !== 'cloudflare-workers' ||
@@ -213,6 +258,7 @@ export function composeRestPlugins(
         options.openapi,
         platform,
         errorHandlerInstalled && validationAnswersProblemDetails(errorFormat),
+        options.auth,
       ),
     ),
     DecoratorPlugin(options.decorators),

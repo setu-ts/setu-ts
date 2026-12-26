@@ -1,7 +1,8 @@
 # @setu-ts/openapi-plugin — API documentation and Swagger UI
 
-**Add it:** `setu add openapi` registers `OpenApiPlugin()` in recognized configs; REST already has
-it. Provides `CAPABILITIES.OPENAPI` (`IOpenApiService`).
+**Add it:** `setu add openapi` registers `OpenApiPlugin()` in recognized configs, with bearer
+options for JWT-only sign-in; REST already has it. Provides `CAPABILITIES.OPENAPI`
+(`IOpenApiService`).
 
 ## Serve a spec with bearer-auth documentation
 
@@ -42,7 +43,7 @@ export function registerStatusRoutes(router: IRouterApi): void {
 - Defaults are /docs and /openapi.json.
 - `swagger` defaults to `true` with self-hosted assets: this needs `swagger-ui-dist` and a runtime
   filesystem. Missing assets fail registration. CDN mode needs no filesystem.
-- `specEndpoint: false` needs a named document. Use `swagger.primary` to choose its initial spec.
+- `specEndpoint: false` needs a named document. `swagger.primary` chooses its initial spec.
   `persistAuthorization` keeps credentials across reloads.
 - `security` describes requirements; it does not enforce authentication. Route `security: []`
   overrides the document default. A required scheme absent from `securitySchemes` refuses startup.

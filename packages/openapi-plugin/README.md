@@ -632,6 +632,11 @@ app.router.get('/todos/:id', { middleware: [requireAuth()], handler }); // → r
 app.router.post('/login', { middleware: [publicRoute()], handler }); // → public
 ```
 
+For an application whose only sign-in is a JWT bearer token, the starters set both options by
+default, and `setu add auth` writes them into the `OpenApiPlugin` call of a project that registers
+its own plugins; see
+[Document bearer sign-in](https://setu-ts.dev/docs/cli-add/#document-bearer-sign-in).
+
 A declared `schema.security` always wins, so this changes no document that already declares. Scopes
 from `requireScopes` guards are merged, sorted and de-duplicated into the derived requirement's
 scope list; an authenticated route with no scope guard keeps the empty list. Three limits: only

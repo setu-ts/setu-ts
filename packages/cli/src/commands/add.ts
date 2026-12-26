@@ -138,6 +138,8 @@ import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
+import { generatorMode } from '../utils/generator-mode.ts';
+import { scanModules } from '../utils/module-scanner.ts';
 import { siteUrl } from '../utils/repository-links.ts';
 import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { hostSeamSpecs } from '../seams/registry.ts';
@@ -1032,23 +1034,31 @@ function withCallArgumentEntries(
   // A comma boundary ends its entry one before the next start (the comma);
   // the last entry ends at the closing brace itself, `literalEnd`.
   const ends = [...starts.slice(1).map((start) => start - 1), literalEnd];
-  const entries = starts
-    .map((start, index) => source.slice(start, ends[index]).trim())
-    .filter((text) => text !== '');
   const visible = maskComments(source) ?? source;
+  // A piece holding only a comment is kept as it is: a comma after it would be a
+  // syntax error.
+  const entries = starts
+    .map((start, index) => ({
+      text: source.slice(start, ends[index]).trim(),
+      comma: visible.slice(start, ends[index]).trim() === '' ? '' : ',',
+    }))
+    .filter(({ text }) => text !== '');
   let merged: string;
   if (entries.length === 0 || !source.slice(at + 1, literalEnd).includes('\n')) {
     // A single-line (or empty) literal expands: its properties split onto lines
     // of their own, exactly as the starter-arm merge does.
-    const lines = [...entries.map((text) => `${padding}${text},`), ...rendered].join('\n');
+    const lines = [
+      ...entries.map(({ text, comma }) => `${padding}${text}${comma}`),
+      ...rendered,
+    ].join('\n');
     merged = `${source.slice(0, at)}{\n${lines}\n${' '.repeat(indent - 2)}}${source.slice(literalEnd + 1)}`;
   } else {
     // A multi-line literal keeps its body; a missing trailing comma is added
-    // before any end-of-line comment.
+    // before any end-of-line comment, unless the body holds comments only.
     let literalBody = source.slice(at + 1, literalEnd).trimEnd();
     let last = literalEnd - 1;
     while (last >= at + 1 && visible[last]!.trim() === '') last--;
-    if (visible[last] !== ',') {
+    if (last > at && visible[last] !== ',') {
       const relative = last + 1 - (at + 1);
       literalBody = `${literalBody.slice(0, relative)},${literalBody.slice(relative)}`;
     }
@@ -1223,6 +1233,40 @@ function printAccountFlowsRecipe(log: (line: string) => void): void {
     `  Password reset and email verification need an AccountDirectory over your own user table: ${siteUrl(
       'docs/auth-sign-in/#password-reset-and-email-verification',
     )}`,
+  );
+}
+
+/**
+ * Names the guide for signing in inside generated tests, which answer 401 once
+ * their route carries `requireAuth()`. A full-stack project is skipped: its
+ * generated `/api` tests already sign in.
+ *
+ * @param deps - The file system to look for generated tests in, and where guidance goes
+ * @param dir - The project directory
+ * @param installed - The framework packages the project has after this run
+ * @param source - The configuration source, when the project has one
+ */
+async function printGeneratedTestSignIn(
+  deps: Pick<AddCommandDependencies, 'fs' | 'log'>,
+  dir: string,
+  installed: ReadonlySet<string>,
+  source: string | undefined,
+): Promise<void> {
+  if (
+    installed.has('full-stack-starter') ||
+    (source !== undefined && composingStarter(source)?.pkg === 'full-stack-starter')
+  )
+    return;
+  const support = await readExistingText(deps.fs, joinPath(dir, APP_SUPPORT_PATH)).catch(
+    () => undefined,
+  );
+  if (
+    support === undefined &&
+    (await scanModules(deps.fs, dir, generatorMode(installed))).names.length === 0
+  )
+    return;
+  deps.log(
+    `  A route you guard with requireAuth() answers 401 in its generated tests until they sign in: ${siteUrl('docs/tutorial/#sign-in-inside-the-tests')}`,
   );
 }
 
@@ -2430,6 +2474,65 @@ function withCallImportsBefore(
   return merged.lines.length === 0
     ? edited
     : `${merged.lines.map((line) => `${line}\n`).join('')}${edited}`;
+}
+
+/** The OpenApiPlugin options that document a JWT bearer token on guarded routes. */
+const BEARER_OPENAPI_OPTIONS = [
+  "securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } }",
+  "deriveSecurity: { scheme: 'bearerAuth' }",
+] as const;
+
+/** The edited configuration, or the reason to print the options instead. */
+interface BearerOpenApiEdit {
+  readonly source?: string;
+  readonly guidance: 'wired' | 'manual';
+}
+
+/** Plans the options on the same config text as the registration this run writes. */
+async function bearerOpenApiEdit(
+  source: string,
+  bare: string,
+  retargeted: boolean,
+  authWillBePrinted: boolean,
+): Promise<BearerOpenApiEdit | undefined> {
+  if (bare !== 'auth-plugin' && bare !== 'openapi-plugin') return undefined;
+  const ast = await parseConfigAst(source);
+  if (ast.starterCalls.length > 0 || composingStarter(source) !== undefined) return undefined;
+  if (ast.openApiSecurity === 'set' || ast.openApiSecurity === 'absent') return undefined;
+  const printed = authWillBePrinted && ast.authSignedValuesSource === 'none';
+  if (!ast.tokenOnlyAuth && !printed) return undefined;
+  const edited =
+    printed || retargeted || ast.openApiSecurity !== 'editable'
+      ? undefined
+      : withCallImportsBefore(
+          source,
+          'openapi-plugin',
+          { args: `{ ${BEARER_OPENAPI_OPTIONS.join(', ')} }`, imports: [], files: [] },
+          undefined,
+        );
+  // The edit is kept only when the parser finds the options in what it produced.
+  return edited === undefined || (await parseConfigAst(edited)).openApiSecurity !== 'set'
+    ? { guidance: 'manual' }
+    : { source: edited, guidance: 'wired' };
+}
+
+/** Reports the merged options, or prints them for a call the CLI cannot edit. */
+function printBearerOpenApiGuidance(
+  log: (line: string) => void,
+  edit: BearerOpenApiEdit | undefined,
+  dryRun: boolean,
+): void {
+  if (edit?.guidance === 'wired') {
+    log(
+      dryRun
+        ? 'would wire bearer sign-in in OpenApiPlugin in setu.config.ts'
+        : 'wired bearer sign-in in OpenApiPlugin in setu.config.ts',
+    );
+  } else if (edit?.guidance === 'manual') {
+    log('  To document bearer sign-in, add these OpenApiPlugin options in setu.config.ts:');
+    log(`    ${BEARER_OPENAPI_OPTIONS[0]},`);
+    log(`    ${BEARER_OPENAPI_OPTIONS[1]},`);
+  }
 }
 
 function withRegistration(
@@ -5558,7 +5661,10 @@ async function addOne(
   }
   // The account directory is the application's user table, so the
   // recipe is printed and the `accounts` option is never generated.
-  if (bare === 'auth-plugin') printAccountFlowsRecipe(deps.log);
+  if (bare === 'auth-plugin') {
+    printAccountFlowsRecipe(deps.log);
+    await printGeneratedTestSignIn(deps, dir, installedAfter, configText);
+  }
 
   // The complete registration this run can write for a backend it can build
   // whole: the call inserted into a non-starter config, the option value a
@@ -5614,6 +5720,10 @@ async function addOne(
       : false;
 
   let configSource: string | undefined;
+  let openApiEdit: BearerOpenApiEdit | undefined;
+  // Whether this run edited the package's own registration. The bearer options
+  // merged into an OpenApiPlugin call are reported apart from it.
+  let configWired = false;
   let configRetargeted = false;
   // Set when the run gave the CLI's own bare provider call the chosen options.
   let rewroteBareCall: string | undefined;
@@ -5632,6 +5742,8 @@ async function addOne(
       // A starter owns its auth arm and a retargeted import map or an
       // unconfirmed registration withholds every edit, so the merge is only
       // attempted where this command may write the configuration at all.
+      const existingOpenApi =
+        bare === 'openapi-plugin' ? (await parseConfigAst(config)).openApiSecurity : 'absent';
       const signedValuesEdit =
         signedValuesSeam === undefined ||
         configRetargeted ||
@@ -5641,6 +5753,7 @@ async function addOne(
           : withCallImportsBefore(config, bare, signedValuesSeam, undefined, 'AuthPlugin');
       const wired =
         configRetargeted ||
+        existingOpenApi !== 'absent' ||
         // An unconfirmed registration is not written to: the plugin may already
         // be registered somewhere the CLI cannot follow, and a second
         // registration fails at boot with a duplicate plugin name.
@@ -5733,8 +5846,17 @@ async function addOne(
       // a merge.
       if (signedValuesEdit !== undefined && imported === signedValuesEdit)
         signedValuesMerged = true;
-      if (imported !== undefined) edits.push({ path: configPath, contents: imported });
       configSource = imported ?? config;
+      openApiEdit = await bearerOpenApiEdit(
+        configSource,
+        bare,
+        configRetargeted,
+        bare === 'auth-plugin' && imported === undefined && installing,
+      ).catch(() => undefined);
+      const contents = openApiEdit?.source ?? imported;
+      if (contents !== undefined) edits.push({ path: configPath, contents });
+      configWired = imported !== undefined;
+      configSource = contents ?? config;
     }
   } catch {
     // `setu add` remains useful for non-scaffolded projects: a wiring step that
@@ -5777,13 +5899,6 @@ async function addOne(
     edits.push({ path: joinPath(root, file.path), contents: file.contents });
   }
 
-  // The barrels exist whether or not the config could be rewritten: the printed
-  // guidance names them, and an import of a missing module would not compile.
-  // Written on a real install, AND whenever the config was just wired to read
-  // them — re-adding an installed package to a config with no provider call
-  // still wires it, and that import must resolve. A re-add that edits nothing
-  // writes nothing.
-  const configWired = edits.some((edit) => edit.path === configPath);
   // Whether the option reached the configuration this run wrote: the merge into
   // the developer's call, the whole call this run inserted, or a starter arm this
   // run wrote carrying it. Read off the text this run produced or left, never by
@@ -5829,6 +5944,12 @@ async function addOne(
       edits.push({ path, contents: file.contents });
     }
   }
+  // The barrels exist whether or not the config could be rewritten: the printed
+  // guidance names them, and an import of a missing module would not compile.
+  // Written on a real install, AND whenever the config was just wired to read
+  // them — re-adding an installed package to a config with no provider call
+  // still wires it, and that import must resolve. A re-add that edits nothing
+  // writes nothing.
   for (const file of installing || configWired ? (seam?.files ?? []) : []) {
     const path = joinPath(dir, file.path);
     try {
@@ -6677,6 +6798,7 @@ async function addOne(
         );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
+    printBearerOpenApiGuidance(deps.log, openApiEdit, args.flags['dry-run'] === true);
     if (topicNote !== undefined) deps.log(topicNote);
     for (const line of readGrantNotes) deps.log(line);
     if (bare === 'exceptions') printErrorHandlerNote(configSource, deps.log);
@@ -6959,6 +7081,7 @@ async function addOne(
         '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
       );
     }
+    printBearerOpenApiGuidance(deps.log, openApiEdit, dryRun);
     // Both notes concern a Deno start task's permission flags; on another target
     // they describe nothing the developer can act on.
     if (runtime === 'deno') printPermissionNote(specifier, deps.log);
