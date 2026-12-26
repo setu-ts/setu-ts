@@ -43,6 +43,17 @@ const AUTHENTICATED_FORBIDS: RouteSecurityMetadata = Object.freeze({
 const PUBLIC: RouteSecurityMetadata = Object.freeze({ authenticated: false });
 
 /**
+ * Brand for a guard that can refuse an authenticated caller with `403` and
+ * checks the role or permission names it carries, so the plugin can check at
+ * start-up that the names exist.
+ */
+function forbiddingBrand(
+  names: { readonly roles: readonly string[] } | { readonly permissions: readonly string[] },
+): RouteSecurityMetadata {
+  return Object.freeze({ authenticated: true, forbids: true, ...names });
+}
+
+/**
  * The internal `ctx.state` key under which `authMiddleware` records the
  * `{ principal, name }` pair for the strategy that authenticated the request
  * (M143l §3.5), beside `CREDENTIAL_SOURCE_STATE_KEY`. Internal to `auth-plugin`:
@@ -347,8 +358,19 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
       )}'`,
     );
   }
-  // Only a delegation rule can make requireAuth answer 403.
-  const authBrand = delegation === 'allow' ? AUTHENTICATED : AUTHENTICATED_FORBIDS;
+  // Only a delegation rule can make requireAuth answer 403. A strategy list is carried
+  // beside that, so the plugin can check at start-up that a strategy of each name exists.
+  const forbids = delegation !== 'allow';
+  const authBrand =
+    strategies === undefined
+      ? forbids
+        ? AUTHENTICATED_FORBIDS
+        : AUTHENTICATED
+      : Object.freeze({
+          authenticated: true,
+          strategies,
+          ...(forbids ? { forbids: true as const } : {}),
+        });
   const signInPage = options?.signInPage;
   if (signInPage === undefined) {
     const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
@@ -489,7 +511,7 @@ export function requireScopes(first: string, ...rest: string[]): MiddlewareFunct
  * ```
  */
 export function requireRole(role: string): MiddlewareFunction {
-  requiredName(role, 'requireRole');
+  const brand = forbiddingBrand({ roles: Object.freeze([requiredName(role, 'requireRole')]) });
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const user = usablePrincipal(ctx.request.user);
     if (!user) {
@@ -508,7 +530,7 @@ export function requireRole(role: string): MiddlewareFunction {
 
     await next();
   };
-  return withSecurityMetadata(guard, AUTHENTICATED_FORBIDS);
+  return withSecurityMetadata(guard, brand);
 }
 
 /**
@@ -524,7 +546,9 @@ export function requireRole(role: string): MiddlewareFunction {
  * ```
  */
 export function requirePermission(permission: string): MiddlewareFunction {
-  requiredName(permission, 'requirePermission');
+  const brand = forbiddingBrand({
+    permissions: Object.freeze([requiredName(permission, 'requirePermission')]),
+  });
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const user = usablePrincipal(ctx.request.user);
     if (!user) {
@@ -543,7 +567,7 @@ export function requirePermission(permission: string): MiddlewareFunction {
 
     await next();
   };
-  return withSecurityMetadata(guard, AUTHENTICATED_FORBIDS);
+  return withSecurityMetadata(guard, brand);
 }
 
 /**
@@ -560,6 +584,7 @@ export function requirePermission(permission: string): MiddlewareFunction {
  */
 export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
   const required = requiredNames(roles, 'requireAnyRole');
+  const brand = forbiddingBrand({ roles: required });
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const user = usablePrincipal(ctx.request.user);
     if (!user) {
@@ -578,7 +603,7 @@ export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
 
     await next();
   };
-  return withSecurityMetadata(guard, AUTHENTICATED_FORBIDS);
+  return withSecurityMetadata(guard, brand);
 }
 
 /**
@@ -598,6 +623,7 @@ export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
  */
 export function requireAllPermissions(permissions: readonly string[]): MiddlewareFunction {
   const required = requiredNames(permissions, 'requireAllPermissions');
+  const brand = forbiddingBrand({ permissions: required });
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const user = usablePrincipal(ctx.request.user);
     if (!user) {
@@ -616,7 +642,7 @@ export function requireAllPermissions(permissions: readonly string[]): Middlewar
 
     await next();
   };
-  return withSecurityMetadata(guard, AUTHENTICATED_FORBIDS);
+  return withSecurityMetadata(guard, brand);
 }
 
 /**

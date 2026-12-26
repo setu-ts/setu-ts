@@ -27,6 +27,7 @@ import {
 import type { RateLimitStore } from '../stores/rate-limit-store.ts';
 import { MemoryRateLimitStore } from '../stores/rate-limit-store.ts';
 import { quotaProblemInit } from '../quota/refusal.ts';
+import { assertIpv6Prefix, clientNetwork, DEFAULT_IPV6_PREFIX } from '../utils/client-network.ts';
 
 /**
  * Options for rate limiting middleware.
@@ -53,8 +54,24 @@ export interface RateLimitOptions {
    * Supply your own when none of those identify a caller in your deployment —
    * an `'anonymous'` key makes the limiter a single GLOBAL counter (see the note
    * on {@linkcode defaultRateLimitKey}).
+   *
+   * It may answer the key or a promise of it (a promise since 0.15.0). An answer
+   * that is not a non-empty string rejects the request with a `TypeError` before
+   * the store is asked.
    */
-  readonly keyGenerator?: (ctx: IRequestContext) => string;
+  readonly keyGenerator?: (ctx: IRequestContext) => string | Promise<string>;
+  /**
+   * The length of the IPv6 network the default key counts, from 32 to 128;
+   * default 64, the network one subscriber usually holds. An IPv4 caller is
+   * counted per address.
+   *
+   * Read only by {@linkcode defaultRateLimitKey}. With a `keyGenerator` of your
+   * own it is refused: pass it to `defaultRateLimitKey(ctx, ipv6Prefix)` inside
+   * the generator instead.
+   *
+   * @since 0.15.0
+   */
+  readonly ipv6Prefix?: number;
   /** Message returned in the 429 body. */
   readonly message?: string;
   /**
@@ -179,7 +196,20 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
   if (!/^[\x20-\x7E]+$/.test(policyName)) {
     throw new TypeError('rateLimitMiddleware: policyName must be non-empty printable ASCII');
   }
-  const keyGenerator = options.keyGenerator ?? defaultRateLimitKey;
+  // Checked here, once, so a wrong length refuses when the middleware is built, not at the
+  // first request.
+  const ipv6Prefix =
+    options.ipv6Prefix === undefined
+      ? DEFAULT_IPV6_PREFIX
+      : assertIpv6Prefix(options.ipv6Prefix, 'rateLimitMiddleware');
+  if (options.keyGenerator !== undefined && options.ipv6Prefix !== undefined) {
+    throw new TypeError(
+      'rateLimitMiddleware: ipv6Prefix is not read beside keyGenerator; pass it to ' +
+        'defaultRateLimitKey(ctx, ipv6Prefix) inside the generator instead',
+    );
+  }
+  const keyGenerator: (ctx: IRequestContext) => string | Promise<string> =
+    options.keyGenerator ?? ((ctx) => defaultRateLimitKey(ctx, ipv6Prefix));
   // Every counter key carries the policy name and the window, so limiters that
   // share a store count separately unless they share both — a deliberate shared
   // budget. The name is length-prefixed so no name can end inside another's
@@ -216,12 +246,20 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
       return;
     }
 
+    // The key is resolved, and refused, before the store is touched: a generator
+    // that answers nothing usable must not count against any bucket.
+    const generated = await keyGenerator(ctx);
+    if (typeof generated !== 'string' || generated === '') {
+      // The value stays out of the message: a key can carry text a client chose.
+      throw new TypeError('rateLimitMiddleware: keyGenerator must answer a non-empty string');
+    }
+
     const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
     if (store === undefined) {
       store = new MemoryRateLimitStore(runtime);
     }
 
-    const key = keyNamespace + keyGenerator(ctx);
+    const key = keyNamespace + generated;
     const result = await store.increment(key, windowMs);
     const now = runtime.now();
     // The limiter is an abuse control, so a store it cannot read refuses rather
@@ -282,6 +320,11 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
  * 4. `'anonymous'`.
  * A forwarded entry that is not an address resolves no client, so the key falls back to the socket peer, or `'anonymous'` without one.
  *
+ * An IP-keyed caller is counted by its network (`clientNetwork`): an
+ * IPv6 address by the first `ipv6Prefix` bits of it (a `/64` by default, the
+ * allocation one subscriber holds), an IPv4 address — mapped, NAT64 or translated
+ * alike — by the address itself.
+ *
  * **The `'anonymous'` fallback makes the limiter one GLOBAL counter** — `max`
  * requests per window across ALL callers, which both starves legitimate traffic
  * and fails to limit any individual client. Socket-serving adapters now count
@@ -301,21 +344,28 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
  * (or `proxyHops`) so the client is resolved from the right.
  *
  * @param ctx - The request context
+ * @param ipv6Prefix - The length of the IPv6 network an IP-keyed caller is counted by, from
+ *   32 to 128 (default 64). @since 0.15.0
  * @returns The key to count against
+ * @throws {RangeError} Unless `ipv6Prefix` is an integer from 32 to 128
  * @since 0.1.0
  */
-export function defaultRateLimitKey(ctx: IRequestContext): string {
+export function defaultRateLimitKey(
+  ctx: IRequestContext,
+  ipv6Prefix: number = DEFAULT_IPV6_PREFIX,
+): string {
+  assertIpv6Prefix(ipv6Prefix, 'defaultRateLimitKey');
   const userId = usablePrincipal(ctx.request.user)?.id;
   if (userId !== undefined) {
     return `user:${userId}`;
   }
   const stateIp = ctx.state.get(CLIENT_IP_STATE_KEY);
   if (typeof stateIp === 'string' && stateIp !== '') {
-    return `ip:${stateIp}`;
+    return `ip:${clientNetwork(stateIp, ipv6Prefix)}`;
   }
   const requestIp = ctx.request.ip;
   if (requestIp !== undefined && requestIp !== '') {
-    return `ip:${requestIp}`;
+    return `ip:${clientNetwork(requestIp, ipv6Prefix)}`;
   }
   return 'anonymous';
 }

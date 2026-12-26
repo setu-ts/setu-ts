@@ -11,6 +11,7 @@ import type {
   IPluginContext,
   IRuntimeServices,
   PolicyDefinition,
+  RbacConfig,
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
@@ -64,7 +65,7 @@ import { readCertificates } from '../saml/certificates.ts';
 import { loadSaml } from '../saml/loader.ts';
 import { validatePolicyDefinition } from '../policies/define-policy.ts';
 import { PolicyService } from '../policies/policy-service.ts';
-import { scanPolicyGuards } from '../policies/startup-scan.ts';
+import { scanPolicyGuards, scanSecurityNames } from '../policies/startup-scan.ts';
 import { registerSamlRoutes } from '../saml/routes.ts';
 import { compileScopedRbac } from '../scoped/options.ts';
 import type { CompiledScopedRbac } from '../scoped/options.ts';
@@ -99,7 +100,8 @@ const AUTH_MIDDLEWARE_PRIORITY = 300;
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
  * @throws {AuthPluginConfigurationError} For invalid options, or during registration
- *   when an HS256 key cannot resolve to at least 32 bytes or RS256 keys are incomplete
+ *   when an HS256 key cannot resolve to at least 32 bytes, RS256 keys are incomplete, or a
+ *   configured role inherits one that is not configured
  *
  * @example
  * ```typescript
@@ -760,6 +762,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // both are present. The boolean IAuthorizationService remains
     // authoritative and unchanged; a diagnostic failure can never alter an
     // allow/deny or a guard's short-circuit order.
+    if (options.rbac !== undefined) checkRoleInheritance(options.rbac);
     const rbacService =
       options.rbac === undefined ? null : new RbacService(options.rbac, confineScopedTokens);
     if (rbacService !== null) {
@@ -782,14 +785,25 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
     ctx.services.register(CAPABILITIES.AUTHORIZATION_POLICIES, policyService);
     // After every plugin has registered its routes and before the server
-    // listens: a guard naming an unregistered policy fails start(), and the
-    // policy set is then fixed for the life of the application.
+    // listens: a guard naming an unregistered policy, or a strategy nothing
+    // configured, fails start(), and the policy set is then fixed for the life
+    // of the application.
     ctx.lifecycle.onBootstrap(() => {
       scanPolicyGuards(
         ctx.router.listRoutes(),
         ctx.services.get<IAuthorizationPolicyService>(CAPABILITIES.AUTHORIZATION_POLICIES),
       );
       policyService.seal();
+      // The same moment for the names the other guards require: every route is registered,
+      // and nothing is listening yet.
+      scanSecurityNames(ctx.router.listRoutes(), {
+        services: ctx.services,
+        authService,
+        strategyNames: strategies.map((strategy) => strategy.name),
+        roles: options.rbac?.roles ?? null,
+        authorizationService: rbacService,
+        warn,
+      });
     });
 
     let authorizationSource: IAuthorizationDiagnosticsSource;
@@ -887,6 +901,33 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       return secret instanceof Promise ? secret.then(withJwt) : withJwt(secret);
     },
   };
+}
+
+/**
+ * Checks that every role a configured role inherits is configured too.
+ *
+ * An unconfigured parent contributes nothing when permissions are resolved, so
+ * a misspelled name would silently take its permissions away from the role
+ * that inherits it. Every such pair is named in one error.
+ *
+ * @param rbac - The configured roles
+ * @throws {AuthPluginConfigurationError} When a role inherits one that is not configured
+ */
+function checkRoleInheritance(rbac: RbacConfig): void {
+  const problems: string[] = [];
+  for (const [role, definition] of Object.entries(rbac.roles)) {
+    for (const parent of definition.inherits ?? []) {
+      // Own property only: `in` would also find `constructor` and `toString`.
+      if (!Object.hasOwn(rbac.roles, parent)) {
+        problems.push(`rbac role '${role}' inherits '${parent}', which is not configured`);
+      }
+    }
+  }
+  if (problems.length > 0) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: ${problems.join('; ')} — configure the inherited role, or remove it from inherits`,
+    );
+  }
 }
 
 /**

@@ -974,6 +974,9 @@ export { cacheControlDirectives } from './cache-control.ts';
 export { encodeRedirectLocation } from './redirect-location.ts';
 export type { CookieAttributes } from './cookie.ts';
 
+// IP addresses: the one canonical form and the 128-bit value every package compares
+export { ipv6ToBigInt, normalizeIp } from './ip-address.ts';
+
 // Worker pool contracts
 export type {
   IWorkerPool,

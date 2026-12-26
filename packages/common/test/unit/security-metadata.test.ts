@@ -145,4 +145,66 @@ describe('route security metadata', () => {
 
     expect(securityMetadataOf(impostor)).toBeUndefined();
   });
+
+  // The three name lists the start-up check reads: valid values round-trip like `scopes`.
+  it.each(['roles', 'permissions', 'strategies'] as const)(
+    'should round-trip a %s list, and an empty one',
+    (member) => {
+      const named = withSecurityMetadata(passthrough(), {
+        authenticated: true,
+        [member]: ['admin', 'editor'],
+      });
+      const empty = withSecurityMetadata(passthrough(), { authenticated: true, [member]: [] });
+
+      expect(securityMetadataOf(named)).toEqual({
+        authenticated: true,
+        [member]: ['admin', 'editor'],
+      });
+      expect(securityMetadataOf(empty)).toEqual({ authenticated: true, [member]: [] });
+      expect(securityMetadataOf(empty)).not.toBeUndefined();
+    },
+  );
+
+  it.each(['roles', 'permissions', 'strategies'] as const)(
+    'should treat a %s value that is not a string array as an absent brand',
+    (member) => {
+      // The same values that make a `scopes` brand invalid.
+      for (const value of ['admin', null, 7, { 0: 'admin' }, ['admin', 7], ['admin', null]]) {
+        const impostor = passthrough();
+        Object.defineProperty(impostor, SECURITY_METADATA, {
+          value: { authenticated: true, [member]: value },
+        });
+
+        expect(securityMetadataOf(impostor), String(value)).toBeUndefined();
+      }
+    },
+  );
+
+  it('should check every name list, so one invalid member hides the whole brand', () => {
+    const impostor = passthrough();
+    Object.defineProperty(impostor, SECURITY_METADATA, {
+      value: {
+        authenticated: true,
+        roles: ['admin'],
+        permissions: 'users:read',
+        strategies: ['jwt'],
+      },
+    });
+
+    expect(securityMetadataOf(impostor)).toBeUndefined();
+  });
+
+  it('should round-trip the three name lists beside scopes and forbids', () => {
+    const brand = {
+      authenticated: true,
+      forbids: true,
+      scopes: ['tools:read'],
+      roles: ['admin'],
+      permissions: ['users:read'],
+      strategies: ['jwt', 'api-key'],
+    } as const;
+    const branded = withSecurityMetadata(passthrough(), brand);
+
+    expect(securityMetadataOf(branded)).toEqual(brand);
+  });
 });

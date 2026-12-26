@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AUTHENTICATION_FAILURE_STATE_KEY, CAPABILITIES } from '@setu-ts/common';
-import type { Constructor, IJwtService, MiddlewareFunction } from '@setu-ts/common';
+import type { Constructor, IJwtService, ILogger, MiddlewareFunction } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { authMiddleware, AuthPlugin, requireRole } from '@setu-ts/auth-plugin';
@@ -11,6 +11,7 @@ import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
 import {
   Controller,
   Get,
+  Permissions,
   Post,
   Public,
   Roles,
@@ -413,6 +414,101 @@ describeZod('refusal ordering 401 → 403 → 400 (real zod schema)', () => {
         body: { name: 42 },
       });
       expect(badRequest.statusCode).toBe(400);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('names a decorated route requires, checked when the application starts', () => {
+  beforeEach(() => {
+    metadataStore.clear();
+  });
+
+  /** An application with an auth plugin owning `roles`, a collecting logger and the controllers. */
+  async function startWithLogger(
+    roles: NonNullable<Parameters<typeof AuthPlugin>[0]['rbac']>['roles'],
+    controllers: readonly Constructor[],
+  ): Promise<{ readonly app: ReturnType<typeof createApplication>; readonly warnings: string[] }> {
+    const warnings: string[] = [];
+    const silent = (): void => {};
+    const logger: ILogger = {
+      level: 'warn',
+      fatal: silent,
+      error: silent,
+      warn: (message) => {
+        warnings.push(message);
+      },
+      info: silent,
+      debug: silent,
+      trace: silent,
+      child: () => logger,
+    };
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        AuthPlugin({ jwt: { secret: JWT_SECRET }, rbac: { roles } }),
+        {
+          name: 'test-logger',
+          version: '1.0.0',
+          provides: [CAPABILITIES.LOGGER],
+          register: (ctx) => ctx.services.register(CAPABILITIES.LOGGER, logger),
+        },
+        DecoratorPlugin({ controllers: [...controllers] }),
+      ],
+    });
+    await app.start();
+    return { app, warnings };
+  }
+
+  const roles = { admin: { permissions: ['users:read'] }, viewer: {} };
+
+  it("reach AuthPlugin's one warning for every name nothing defines", async () => {
+    @Controller('/names')
+    class NamesController {
+      @Get('/role')
+      @Roles('ghost')
+      role() {
+        return {};
+      }
+
+      @Get('/permission')
+      @Permissions('widgets:edit')
+      permission() {
+        return {};
+      }
+    }
+
+    const { app, warnings } = await startWithLogger(roles, [NamesController]);
+    try {
+      const lines = warnings.filter((line) => line.includes('auth-plugin'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("role 'ghost' (route GET /names/role)");
+      expect(lines[0]).toContain("permission 'widgets:edit' (route GET /names/permission)");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('stay silent when the decorated route names configured roles and permissions', async () => {
+    @Controller('/known')
+    class KnownController {
+      @Get('/admin')
+      @Roles('admin')
+      admin() {
+        return {};
+      }
+
+      @Get('/read')
+      @Permissions('users:read')
+      read() {
+        return {};
+      }
+    }
+
+    const { app, warnings } = await startWithLogger(roles, [KnownController]);
+    try {
+      expect(warnings.filter((line) => line.includes('auth-plugin'))).toEqual([]);
     } finally {
       await app.stop();
     }

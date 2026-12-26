@@ -13,6 +13,9 @@ function setup(reply: unknown = [1, 3]) {
   return { client, store: new RedisQuotaStore({ client, namespace: 'app' }) };
 }
 
+/** The cluster hash tag of one window: every key the scripts name starts with it. */
+const TAG = '{3:app12:spend:tenant7:2026-01}';
+
 it.skipIf(!process.env['REDIS_URL'])(
   'M139c real Redis read returns current, absent and expired usage',
   async () => {
@@ -22,18 +25,18 @@ it.skipIf(!process.env['REDIS_URL'])(
       maxRetriesPerRequest: 1,
       commandTimeout: 2000,
     });
-    const store = new RedisQuotaStore({ client, namespace: `m139c-${crypto.randomUUID()}` });
+    const store = new RedisQuotaStore({ client, namespace: `quota-read-${crypto.randomUUID()}` });
     const runtime = createNodeRuntimeServices();
     try {
       await client.connect();
       const expireAt = runtime.now() + 60_000;
       expect(await store.read('spend:tenant', '0')).toBe(0);
       await store.reserve('spend:tenant', '0', 40, 100, expireAt);
-      await store.adjust('spend:tenant', '0', -10, expireAt);
+      await store.adjust('spend:tenant', '0', -10, expireAt, 'settlement-1');
       expect(await store.read('spend:tenant', '0')).toBe(30);
       expect(await store.read('other', '0')).toBe(0);
       expect(await store.read('spend:tenant', '1')).toBe(0);
-      await store.adjust('spend:tenant', '0', 0, runtime.now() - 1);
+      await store.adjust('spend:tenant', '0', 0, runtime.now() - 1, 'settlement-2');
       expect(await store.read('spend:tenant', '0')).toBe(0);
     } finally {
       await store.close();
@@ -54,7 +57,7 @@ describe('RedisQuotaStore', () => {
       expect(client.eval).toHaveBeenCalledWith(
         "return redis.call('GET', KEYS[1]) or '0'",
         1,
-        '3:app12:spend:tenant7:2026-01',
+        `${TAG}:used`,
       );
     }
   });
@@ -96,27 +99,64 @@ describe('RedisQuotaStore', () => {
       used: 3,
     });
     const first = client.eval.mock.calls[0]!;
-    expect(first.slice(1)).toEqual([1, '3:app12:spend:tenant7:2026-01', 3, 10, 1000]);
+    expect(first.slice(1)).toEqual([1, `${TAG}:used`, 3, 10, 1000]);
     const hostile = "'; redis.call('FLUSHALL'); --";
     await store.reserve(hostile, '2', 3, undefined, 2000);
     expect(client.eval.mock.calls[1]![0]).toBe(first[0]);
     expect(first[0]).not.toContain(hostile);
     expect(client.eval.mock.calls[1]!.slice(1)).toEqual([
       1,
-      `3:app${hostile.length}:${hostile}1:2`,
+      `{3:app${hostile.length}:${hostile}1:2}:used`,
       3,
       '',
       2000,
     ]);
-    await store.adjust('spend:tenant', '2026-01', -2, 1000);
+    await store.adjust('spend:tenant', '2026-01', -2, 1000, 'settlement-1');
     expect(client.eval.mock.calls[2]!.slice(1)).toEqual([
-      1,
-      '3:app12:spend:tenant7:2026-01',
+      2,
+      `${TAG}:used`,
+      `${TAG}:adj:settlement-1`,
       -2,
       1000,
     ]);
     await store.close();
     expect(client.quit).toHaveBeenCalledOnce();
+  });
+
+  it('names the counter and the adjustment marker of one window for every script', async () => {
+    const { client, store } = setup();
+    // One reply per call, each shaped as its script answers.
+    client.eval.mockResolvedValueOnce('0').mockResolvedValueOnce([1, 3]).mockResolvedValue(1);
+    await store.read('spend:tenant', '2026-01');
+    await store.reserve('spend:tenant', '2026-01', 3, 10, 1000);
+    await store.adjust('spend:tenant', '2026-01', -2, 1000, 'settlement-1');
+    const [read, reserve, adjust] = client.eval.mock.calls;
+    // One hash tag per window, so Redis Cluster keeps every key in one slot.
+    expect(read!.slice(2)).toEqual([`${TAG}:used`]);
+    expect(reserve!.slice(2, 3)).toEqual([`${TAG}:used`]);
+    expect(adjust!.slice(2, 4)).toEqual([`${TAG}:used`, `${TAG}:adj:settlement-1`]);
+    // The number of keys each script declares matches what follows it.
+    expect(read![1]).toBe(1);
+    expect(reserve![1]).toBe(1);
+    expect(adjust![1]).toBe(2);
+    // The adjust script consults its marker before touching the counter, and sets it last.
+    const script = String(adjust![0]);
+    expect(script.indexOf("redis.call('EXISTS', KEYS[2])")).toBeLessThan(
+      script.indexOf("redis.call('INCRBY', KEYS[1]"),
+    );
+    expect(script.indexOf("redis.call('PEXPIREAT', KEYS[1]")).toBeLessThan(
+      script.indexOf("redis.call('SET', KEYS[2], '1', 'PX', 3600000)"),
+    );
+    // No caller value is ever spliced into a script.
+    const hostile = "'; redis.call('FLUSHALL'); --";
+    await store.adjust(hostile, '2', 1, 2000, hostile);
+    const last = client.eval.mock.calls[3]!;
+    expect(last[0]).toBe(adjust![0]);
+    expect(String(last[0])).not.toContain(hostile);
+    expect(last.slice(2, 4)).toEqual([
+      `{3:app${hostile.length}:${hostile}1:2}:used`,
+      `{3:app${hostile.length}:${hostile}1:2}:adj:${hostile}`,
+    ]);
   });
 
   it('keeps namespaces apart when a namespace or key contains a colon', async () => {
@@ -175,7 +215,7 @@ describe('RedisQuotaStore', () => {
       client.eval.mockRejectedValue(fault);
       for (const operation of [
         () => store.reserve('tenant', '0', 1, 10, 1000),
-        () => store.adjust('tenant', '0', -1, 1000),
+        () => store.adjust('tenant', '0', -1, 1000, 'settlement-1'),
       ]) {
         const rejection = operation();
         await expect(rejection).rejects.toBeInstanceOf(QuotaStoreUnavailableError);

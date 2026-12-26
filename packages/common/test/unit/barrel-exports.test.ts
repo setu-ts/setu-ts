@@ -1141,3 +1141,17 @@ it('exports exactly the realtime event symbols the protocol shares', async () =>
   expect('sendAckError' in common).toBe(false);
   expect('REALTIME_EVENT_ID_MAX_LENGTH' in common).toBe(false);
 });
+
+it('exports the address normalizer and the IPv6 expansion the plugins import by name', () => {
+  // Pinned against the BARREL: `http-security-plugin` publishes and compares addresses through
+  // these two, and `auth-plugin` masks a client's network with them (the M56 defect class).
+  expect(typeof common.normalizeIp).toBe('function');
+  expect(typeof common.ipv6ToBigInt).toBe('function');
+  expect(common.normalizeIp('::FFFF:C633:6407')).toBe('198.51.100.7');
+  expect(common.ipv6ToBigInt(common.normalizeIp('2001:DB8::1'))).toBe(
+    0x20010db8000000000000000000000001n,
+  );
+  // The pieces the two functions keep private stay private.
+  expect('parseIpv6Groups' in common).toBe(false);
+  expect('IPV6_CHARS' in common).toBe(false);
+});

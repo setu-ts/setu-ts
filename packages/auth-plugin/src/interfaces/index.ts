@@ -392,6 +392,9 @@ export interface AuthPluginOptions {
   /**
    * RBAC configuration. When absent, AuthPlugin registers JWT authentication
    * only and does not provide the authorization capability.
+   *
+   * Every role a role inherits must be configured too: another name refuses
+   * registration with `AuthPluginConfigurationError`, naming both roles.
    */
   readonly rbac?: RbacConfig;
   /**

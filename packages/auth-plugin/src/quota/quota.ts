@@ -24,8 +24,20 @@ export interface IQuotaStore {
     limit: number | undefined,
     expireAt: number,
   ): Promise<{ admitted: boolean; used: number }>;
-  /** Adjusts an existing window, keeping its usage between zero and MAX_SAFE_INTEGER. */
-  adjust(key: string, windowId: string, delta: number, expireAt: number): Promise<void>;
+  /**
+   * Adjusts an existing window, keeping its usage between zero and MAX_SAFE_INTEGER.
+   *
+   * `adjustmentId` names one settlement. The store applies each id once and remembers it for an
+   * hour: a call repeated with the same id inside that hour changes nothing and resolves, so a
+   * caller that lost the first answer can ask again without charging twice.
+   */
+  adjust(
+    key: string,
+    windowId: string,
+    delta: number,
+    expireAt: number,
+    adjustmentId: string,
+  ): Promise<void>;
   /** Closes owned resources. */
   close?(): Promise<void>;
 }
@@ -52,9 +64,13 @@ export interface IQuota {
   usage(key: string): Promise<QuotaUsage>;
   /** Reserves units, or throws QuotaExceededError without charging. */
   reserve(key: string, amount: number): Promise<QuotaReservation>;
-  /** Settles an issued receipt once; fabricated or foreign receipts throw TypeError. */
+  /**
+   * Settles an issued receipt once; fabricated or foreign receipts throw TypeError.
+   * A call that fails leaves the receipt open: the next call repeats the same adjustment, which
+   * the store applies at most once.
+   */
   settle(reservation: QuotaReservation, actual: number): Promise<void>;
-  /** Refunds an issued receipt once. */
+  /** Refunds an issued receipt once, with the same retry rule as {@linkcode IQuota.settle}. */
   release(reservation: QuotaReservation): Promise<void>;
 }
 
@@ -71,6 +87,7 @@ export type QuotaUsage = {
 };
 
 const DAY_MS = 86_400_000;
+const UNITS_MESSAGE = 'Quota amounts and limits must be non-negative safe integers';
 const encoder = new TextEncoder();
 
 function validateKey(key: string): void {
@@ -92,9 +109,14 @@ async function resolveLimit(
   return resolved;
 }
 
+/** Whether a value is a non-negative safe integer, the only kind of amount a quota counts. */
+function isUnits(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 function validateAmount(value: number): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new TypeError('Quota amounts and limits must be non-negative safe integers');
+  if (!isUnits(value)) {
+    throw new TypeError(UNITS_MESSAGE);
   }
 }
 
@@ -115,6 +137,12 @@ function currentWindow(now: number, window: QuotaOptions['window']) {
     end,
     expireAt: end + DAY_MS,
   };
+}
+
+/** What a receipt settles against: the expiry of its window and the id of its one adjustment. */
+interface Receipt {
+  readonly expireAt: number;
+  readonly adjustmentId: string;
 }
 
 /**
@@ -145,23 +173,41 @@ export function createQuota(options: QuotaOptions): IQuota {
   ) {
     throw new TypeError('Quota window must be positive integer milliseconds, utc-day or utc-month');
   }
-  const issued = new WeakSet<QuotaReservation>();
-  const settled = new WeakSet<QuotaReservation>();
-  const expiries = new WeakMap<QuotaReservation, number>();
+  // A receipt is issued exactly when it has a record here.
+  const receipts = new WeakMap<QuotaReservation, Receipt>();
+  // The settlement in flight, or the completed one. An entry is removed when its promise
+  // rejects, so the next call sends the same adjustment id again.
+  const settlements = new WeakMap<QuotaReservation, Promise<void>>();
 
-  async function settle(reservation: QuotaReservation, actual: number): Promise<void> {
-    validateAmount(actual);
-    if (!issued.has(reservation))
-      throw new TypeError('Quota reservation was not issued by this quota');
-    if (settled.has(reservation)) return;
-    // Mark synchronously before the store await, so concurrent settlements cannot refund twice.
-    settled.add(reservation);
-    await store.adjust(
-      `${name}:${reservation.key}`,
-      reservation.windowId,
-      actual - reservation.amount,
-      expiries.get(reservation)!,
-    );
+  function settle(reservation: QuotaReservation, actual: number): Promise<void> {
+    // Validated on every call, before anything else, and refused the way an async call refuses.
+    if (!isUnits(actual)) return Promise.reject(new TypeError(UNITS_MESSAGE));
+    const receipt = receipts.get(reservation);
+    if (receipt === undefined) {
+      return Promise.reject(new TypeError('Quota reservation was not issued by this quota'));
+    }
+    const running = settlements.get(reservation);
+    // A settlement already in flight answers for this call too; a completed one means there is
+    // nothing left to do.
+    if (running !== undefined) return running;
+    // The store is called inside an async function, so one that throws synchronously rejects
+    // like one that returns a rejected promise.
+    const attempt = (async (): Promise<void> => {
+      await store.adjust(
+        `${name}:${reservation.key}`,
+        reservation.windowId,
+        actual - reservation.amount,
+        receipt.expireAt,
+        receipt.adjustmentId,
+      );
+    })();
+    // Set synchronously, so a second call in the same microtask joins this one.
+    settlements.set(reservation, attempt);
+    // Deliberately detached: the handler only forgets the failed attempt, so it cannot reject.
+    void attempt.then(undefined, () => {
+      settlements.delete(reservation);
+    });
+    return attempt;
   }
 
   return {
@@ -197,8 +243,7 @@ export function createQuota(options: QuotaOptions): IQuota {
           message,
         );
       const reservation = Object.freeze({ key, windowId: period.id, amount });
-      issued.add(reservation);
-      expiries.set(reservation, period.expireAt);
+      receipts.set(reservation, { expireAt: period.expireAt, adjustmentId: runtime.uuid() });
       return reservation;
     },
     settle,
