@@ -1087,7 +1087,7 @@ here.
   deletes no hand-written file, `adopt` that keeps Compose files, ignore rules and credentials,
   `g subscription` and `g responder`, generated modules that accept `null` for an optional field,
   Prisma 7 pinned, and a development runner that stops with its services; 47 V14/V13/V12 rows,
-  security-audited) — complete (PR pending).
+  security-audited) — complete (PR #656).
 - **Milestone 152** (the `v0.14.0` smoke closeout, 121 rows in four letters, M152a–M152d) — complete
   with M152d; every row is still to be re-run once `0.15.0` is published.
 - **Next milestone** — not yet chosen.
