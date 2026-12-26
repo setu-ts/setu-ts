@@ -2117,7 +2117,8 @@ through the adapter's key (`IDatabaseAdapter.entityKey`): every name whose key e
 covered by the entry, and two entries with one key refuse start with `FieldEncryptionConfigError`.
 Drizzle keys a table object by its declared schema and name, so two objects for one SQLite or MySQL
 table that differ only in letter case get two keys and only the listed one is encrypted: declare
-each table once.
+each table once. On an adapter with `fieldKey`, such as D1, a name that reaches an encrypted,
+blind-index or tenant column in another spelling is refused with `UnknownPayloadFieldError` (400).
 
 | Symbol                       | Kind      | Shape and behaviour                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2724,8 +2725,15 @@ per `FieldOf<Entity>` name and `select` an array of them. For `Record<string, un
 **Data of a write (since 0.15.0).** `create` and `update` take an object of fields on every adapter.
 Text, a list, bytes and `null` are refused with `InvalidQueryError` (400) and the fixed detail
 `The write is not an object of fields.` `updateVersioned` and `updateWhere` of a tenant store refuse
-the same data. D1's own data source answers `CloudflareUnsupportedError`, and
+the same data. One write names at most 10,000 fields; more is refused with the detail
+`The write names too many fields.` D1's own data source answers `CloudflareUnsupportedError`, and
 `MemoryTenantDataStore` a `TypeError`, with the same status and detail.
+
+The names are the entity's own. `UnknownPayloadFieldError` (400) refuses: a relation in the data of
+a tenant store with a tenant column on Prisma; on an adapter with `fieldKey`, such as D1, the tenant
+column, a stamped field or an encrypted field in another spelling; on D1 also a key column in
+another spelling and one column named twice; and on Cloud Bigtable a column named like a member
+every object has, such as `toString`.
 
 **Refused query options (since 0.15.0).** `InvalidQueryError` answers `400 Bad Request` with the
 fixed detail `The query options are not valid.`, before any query runs and on every adapter:
@@ -2757,23 +2765,24 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   number; `null` and a boolean are refused with `InvalidFieldValueError` (400). The lists in the
   data of one write through Prisma hold at most 10,000 members together, related records included,
   and a `Date` in a condition, a key or the data has a year from 0000 to 9999; anything else is
-  refused with `InvalidFieldValueError` (400). Each name inside the data of a related record counts
-  as one more member, Prisma's own such as `create` and `where` and those inside JSON included;
-  split a larger write into several in one transaction. In the data of a write, a time that would
-  not be read back is refused the same way: on MySQL one before the year 0100, and one that a column
-  with fewer than three decimals would round to the year 10000. `@db.Date` and `@db.Time` columns
-  take both. The column is read from the schema the client carries; without it, only the rule for
-  MySQL applies, to every column. The columns of a related record are not known here, so neither
-  rule holds for its data: validate such times first. What is inside a JSON value of the model
-  itself is not counted, and each member of a `Json[]` list counts as one; a `Date` there is not
-  checked, so pass it as text. The lists and dates inside JSON of a related record are checked too.
-  An object in the data of a write through Prisma may not have a reserved name at any depth; it is
-  refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its
-  column: a number, bigint or boolean is sent as text to a text column, and a number column refuses
-  a `Date` and text that is not a number (a whole number for an integer column) with
-  `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or text when it
-  is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value with a
-  `TypeError`, a masked 500.
+  refused with `InvalidFieldValueError` (400). Inside the data of a related record, each object
+  counts as five more members and each name as one more, Prisma's own such as `create` and `where`
+  and those inside JSON included; split a larger write into several in one transaction. In the data
+  of a write, a time that would not be read back is refused the same way: on MySQL one before the
+  year 0100, and one that a column with fewer than three decimals would round to the year 10000 or,
+  for `@db.Time` and `@db.Timetz`, to midnight. The year does not matter to a `@db.Time` column, and
+  a `@db.Date` column takes every time. The column is read from the schema the client carries;
+  without it, only the rule for MySQL applies, to every column. The columns of a related record are
+  not known here, so neither rule holds for its data: validate such times first. What is inside a
+  JSON value of the model itself is not counted, and each member of a `Json[]` list counts as one; a
+  `Date` there is not checked, so pass it as text. The lists and dates inside JSON of a related
+  record are checked too. An object in the data of a write through Prisma may not have a reserved
+  name at any depth; it is refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a
+  value in the type of its column: a number, bigint or boolean is sent as text to a text column, and
+  a number column refuses a `Date` and text that is not a number (a whole number for an integer
+  column) with `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or
+  text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value
+  with a `TypeError`, a masked 500.
 - `where`, `orderBy`, `select` and a write condition name at most 1,000 fields each; a write
   condition over the limit is refused with `UnsupportedQueryFeatureError` (400). `filter` takes the
   operators `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, grouped with `and` and `or`, nests
@@ -2922,6 +2931,7 @@ interface IDatabaseAdapter extends IOrmAdapter {
   transactionIsolationLevels?: readonly TransactionIsolationLevel[];
   isHealthy?(): Promise<boolean>;
   entityKey?(entity: string): string;
+  fieldKey?(field: string): string;
   createDataSource(entity: string): IDataSource;
   beginTransaction(options?: TransactionOptions): Promise<IAdapterTransaction>;
   rawQuery<T>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -2955,6 +2965,11 @@ adapter sends to one table is covered by the configuration of any one of them, a
 can see: Drizzle's key is a table object's declared schema and name, so two objects for one SQLite
 or MySQL table that differ only in letter case get two keys. An adapter that omits the member is
 matched by exact name.
+
+An adapter for a database that ignores the case of a column name implements the optional
+`fieldKey(field)` (since 0.15.0): two names that reach one column return equal keys. Tenant stores,
+write stamps and field encryption then refuse a name that reaches one of their columns in another
+spelling. An adapter that omits the member is matched by exact name.
 
 <!-- version:history -->
 

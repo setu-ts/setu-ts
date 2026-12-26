@@ -31,10 +31,20 @@ All notable changes to this project are documented here. The format follows
   most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; what is inside
   a JSON value of the model itself is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
-- **BREAKING — database-plugin** (PR pending) — In the data of a Prisma write, each name inside a
-  related record counts towards the 10,000 members, and a time that would not be read back is
-  refused with `InvalidFieldValueError` (400)
+- **BREAKING — database-plugin** (PR pending) — In the data of a Prisma write, each object inside a
+  related record counts as five of the 10,000 members and each name as one, and a time that would
+  not be read back is refused with `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#keep-the-related-records-and-times-of-a-prisma-create-or-update-in-range)).
+- **BREAKING — database-plugin** (PR pending) — `DatabaseTenantDataStore` with a tenant column takes
+  the model's own columns on Prisma; a relation is refused with `UnknownPayloadFieldError` (400)
+  ([upgrade step](docs/upgrading.md#pass-a-tenant-store-the-models-own-columns-without-a-prisma-connect-or-create)).
+- **BREAKING — common, database-plugin, cloudflare-plugin** (PR pending) — On D1, a key, tenant,
+  stamped or encrypted column takes its configured spelling, and a write names a column once. A
+  custom adapter opts in with `IDatabaseAdapter.fieldKey`
+  ([upgrade step](docs/upgrading.md#spell-field-names-on-d1-as-they-are-configured-and-implement-fieldkey-in-a-custom-adapter)).
+- **BREAKING — database-plugin** (PR pending) — One write names at most 10,000 fields, and Cloud
+  Bigtable refuses a column named like a member of every object, such as `toString`, with a 400
+  ([upgrade step](docs/upgrading.md#name-at-most-10000-fields-in-one-create-or-update)).
 - **BREAKING — database-plugin** (PR pending) — A Prisma `Decimal` field takes at most 1,000 digits
   on either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
   key and the data of a write

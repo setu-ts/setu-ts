@@ -461,6 +461,8 @@ model Row {
 }
 `;
   const reserved = (values: unknown) => ({ [PRISMA_RESERVED_NAME]: true, values });
+  const names = (count: number) =>
+    Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, i]));
   const inherited = (own: object, prototype: object) =>
     Object.assign(Object.create(prototype), own) as Record<string, unknown>;
 
@@ -496,16 +498,26 @@ model Row {
       (count) => ({ list: inherited({}, { set: Array(count).fill(1) }) }),
     ],
     ['a push of JSON', 'list', (count) => ({ list: { push: Array(count).fill([1, 2]) } })],
-    // The name `create` counts as one, and so does each field of a related record.
-    ['related records', 'owner', (count) => ({ owner: { create: Array(count - 1).fill({}) } })],
+    // Inside the value of a relation, each object counts as five and each name as one.
+    [
+      'related records',
+      'owner',
+      (count) => ({
+        owner: {
+          create: Array.from({ length: 1_600 }, () => ({})),
+          connect: { a: 1 },
+          ...names(count - 9_613),
+        },
+      }),
+    ],
     [
       'the fields of related records',
       'owner',
       (count) => ({
         owner: {
           create: [
-            ...Array.from({ length: 2_499 }, () => ({ a: 1, b: null, c: 'x' })),
-            Object.fromEntries(Array.from({ length: count - 9_998 }, (_, i) => [`f${i}`, i])),
+            ...Array.from({ length: 1_109 }, () => ({ a: 1, b: null, c: 'x' })),
+            names(count - 9_993),
           ],
         },
       }),
@@ -515,7 +527,7 @@ model Row {
       'owner',
       (count) => ({
         owner: {
-          update: { js: Object.fromEntries(Array.from({ length: count - 2 }, (_, i) => [i, i])) },
+          update: { js: names(count - 17) },
         },
       }),
     ],
@@ -725,7 +737,8 @@ describe('a time Prisma stores', () => {
     ['@db.Timestamp', 'postgresql'],
     ['@db.Timestamptz(3)', 'postgresql'],
     ['@db.Date', 'mysql'],
-    ['@db.Time(0)', 'postgresql'],
+    ['@db.Time', 'postgresql'],
+    ['@db.Timetz(3)', 'postgresql'],
     ['@map("@db.Timestamp(0)") // @db.Timestamp(0)', 'postgresql'],
     ['/* @db.Timestamp(0) */ @db.Timestamp(3)', 'postgresql'],
   ] as const)('takes the last time of 9999 for %s on %s', async (column, provider) => {
@@ -737,12 +750,27 @@ describe('a time Prisma stores', () => {
     ['', false],
     ['@db.DateTime(6)', false],
     ['@db.Date', true],
-    ['@db.Time(0)', true],
+    ['@db.Time(3)', true],
   ] as const)('takes a time before the year 0100 for %s on MySQL: %s', async (column, answer) => {
     expect(await taken('0099-12-31T23:59:59.999Z', column, 'mysql')).toBe(answer);
     expect(await taken('0100-01-01T00:00:00.000Z', column, 'mysql')).toBe(true);
     expect(await taken('0000-01-01T00:00:00.000Z', column, 'postgresql')).toBe(true);
   });
+
+  it.each([
+    ['@db.Time(0)', 'postgresql', '23:59:59.499', '23:59:59.500'],
+    ['@db.Timetz(2)', 'postgresql', '23:59:59.994', '23:59:59.995'],
+    ['@db.Time', 'mysql', '23:59:59.499', '23:59:59.500'],
+  ] as const)(
+    'refuses a time of day that %s on %s rounds to midnight',
+    async (column, provider, last, over) => {
+      for (const day of ['0001-01-01', '1970-01-01', '2026-02-03']) {
+        expect(await taken(`${day}T${last}Z`, column, provider)).toBe(true);
+        expect(await taken(`${day}T${over}Z`, column, provider)).toBe(false);
+        expect(await taken(`${day}T00:00:00.000Z`, column, provider)).toBe(true);
+      }
+    },
+  );
 
   it('leaves toJSON() of a field that is no time or decimal to Prisma', async () => {
     const f = setup(['id'], { ...DATE_TIME, js: { typeName: 'Json' }, t: { typeName: 'String' } });

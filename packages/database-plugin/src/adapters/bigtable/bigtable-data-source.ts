@@ -37,6 +37,7 @@ import {
   DuplicateKeyError,
   mintNextCursor,
   sortFingerprint,
+  UnknownPayloadFieldError,
 } from '@setu-ts/common';
 import { UnsupportedQueryFeatureError } from '../../errors.ts';
 import { matchesFilter, matchesWhere, projectFields } from '../../query/query-builder.ts';
@@ -121,6 +122,7 @@ function decodeRow(
  * @returns The cells
  * @throws {UnsupportedQueryFeatureError} When two fields resolve to one
  *   `family:qualifier`, which the decoder could not tell apart
+ * @throws {UnknownPayloadFieldError} When the client library cannot read the column back
  */
 function buildCells(
   target: BigtableTarget,
@@ -135,6 +137,11 @@ function buildCells(
     // placeholder. `null` is a value and gets a cell.
     if (value === undefined) continue;
     const address = columnAddress(target, field);
+    // The client library keeps a row's cells in a plain object, so it cannot
+    // read back a column named like a member every object has, as `toString`.
+    if (address.qualifier in Object.prototype) {
+      throw new UnknownPayloadFieldError(target.entity, field);
+    }
     const slot = `${address.family}:${address.qualifier}`;
     // A DECLARED field can own the address an UNMAPPED one resolves to by
     // default — `{ foo: 'cf:bar' }` reserves `cf:bar`, and a field literally

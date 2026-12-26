@@ -401,11 +401,14 @@ caller-safe `detail`: data of a `create()` or `update()` that is not an object o
 `create()`, a write (an insert, an update or a conditional write) that binds more than 100 values
 (the fields, plus the key and precondition values), a `create()` inside a transaction without its
 key, and a read option the D1 data source refuses (below). A `select`, a `count` or a key predicate
-over the limit, an invalid identifier and an unsupported operation keep their answer. Entity names
-are matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased, since
-SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
-stamps configured for one name cover every name that reaches the same table. The cases: WITHOUT a
-`tables` mapping, `Post`, `post` and `POST` are one table; WITH
+over the limit, an invalid identifier and an unsupported operation keep their answer. SQLite ignores
+ASCII case in a column name, so a write that names one column twice, or a key column in other
+capitals than the mapping, is refused with `UnknownPayloadFieldError` (400); through
+`D1Adapter.fieldKey` the tenant column, stamped fields and encrypted fields are held to their
+configured spelling too. Entity names are matched through `D1Adapter.entityKey` — the resolved table
+with ASCII `A`–`Z` lowercased, since SQLite folds only ASCII case in table names — so field
+encryption, data-change hooks and write stamps configured for one name cover every name that reaches
+the same table. The cases: WITHOUT a `tables` mapping, `Post`, `post` and `POST` are one table; WITH
 `tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and
 `POST` reach the separate table `post`.
 

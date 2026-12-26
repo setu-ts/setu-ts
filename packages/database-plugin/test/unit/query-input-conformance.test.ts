@@ -261,6 +261,33 @@ describe('reads around the shared check', () => {
     });
   });
 
+  it('takes 10,000 fields in one write, where an object counts as one', async () => {
+    const adapter = new MemoryAdapter();
+    const service = new DatabaseService(adapter, (e) => adapter.createDataSource(e), 'memory');
+    const fields = (count: number): Record<string, unknown> =>
+      Object.fromEntries([
+        ['id', 'a'],
+        ...Array.from({ length: count - 1 }, (_, i) => [`f${i}`, i] as const),
+      ]);
+    for (const target of [service.getRepository('User'), adapter.createDataSource('Post')]) {
+      const source = target as IDataSource;
+      await source.create({ id: 'a', f0: { ...fields(10_001) } });
+      expect(Object.keys(await source.update('a', fields(10_000)))).toHaveLength(10_000);
+      for (const run of [
+        () => source.create({ ...fields(10_001), id: 'b' }),
+        () => source.update('a', fields(10_001)),
+        () => source.updateWhere!('a', { f0: 0 }, fields(10_001)),
+      ]) {
+        const error = await run().catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(InvalidQueryError);
+        expect(httpStatusHintOf(error)).toMatchObject({
+          status: 400,
+          detail: 'The write names too many fields.',
+        });
+      }
+    }
+  });
+
   it('answers 400, and a direct key projection refuses too', () => {
     const run = (): unknown => keyValues({ id: { a: 1 } } as never, ['id'], 'findById');
     expect(run).toThrow(InvalidQueryError);

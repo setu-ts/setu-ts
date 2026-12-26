@@ -148,14 +148,52 @@ Split longer lists, or use your own Prisma client. Keep other times in a text or
 **Who:** applications on Prisma that write thousands of related records at once, or times at the
 edges of the calendar.
 
-In the data of one write, each name inside related data counts towards the 10,000 members, `create`
-and `where` included: 1,999 new records of four fields fit. Split more into several writes in one
-transaction.
+In the data of one write, each object inside related data counts as five of the 10,000 members and
+each name as one, `create` and `where` included: 999 new records of four fields fit. Split more into
+several writes in one transaction.
 
 On MySQL, a stored date and time starts at the year 0100. A column with fewer than three decimals,
-such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would round to the year 10000: send
-`9999-12-31T23:59:59Z`. `@db.Date` and `@db.Time` columns take both. Validate times in related
+such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would round to the year 10000, and
+`@db.Time(0)` one that would round to midnight: send whole seconds. Validate times in related
 records yourself. A refused write answers `InvalidFieldValueError` (400).
+
+### Pass a tenant store the model's own columns, without a Prisma `connect` or `create`
+
+**Who:** applications on Prisma that keep all tenants in one table and write related records through
+the tenant store.
+
+In a store with a tenant column, `create`, `update` and `updateWhere` take the columns of the model.
+A relation answers `UnknownPayloadFieldError` (400). Write each record through the store, in one
+transaction:
+
+```typescript
+await db.transaction(async (uow) => {
+  const tenantRows = store.withUnitOfWork(uow);
+  const order = await tenantRows.create<Order>(tenantId, 'Order', { customer });
+  await tenantRows.create(tenantId, 'OrderLine', { orderId: order.id, sku });
+});
+```
+
+A foreign key can name any row: check that the row belongs to the tenant first.
+
+### Spell field names on D1 as they are configured, and implement `fieldKey` in a custom adapter
+
+**Who:** applications on D1 that write a column in other capitals than the key, tenant, stamp or
+encryption settings, and authors of adapters for a database that ignores the case of a column name.
+
+A write that names such a column in another spelling, or one column twice, answers
+`UnknownPayloadFieldError` (400). A query does so for an encrypted field. Use the configured
+spelling. In a custom adapter, return equal keys from `fieldKey(field)` for names that reach one
+column.
+
+### Name at most 10,000 fields in one `create` or `update`
+
+**Who:** applications that store thousands of columns in one record, and applications on Cloud
+Bigtable with a column named like a member of every object, such as `toString`.
+
+More fields answer `InvalidQueryError` (400). Keep them in one object field, or split the update. On
+Cloud Bigtable, a column with such a name answers `UnknownPayloadFieldError` (400): give the field
+another name.
 
 ### Create the Prisma client with `queryPlanCacheMaxSize: 100`
 

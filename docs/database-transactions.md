@@ -446,7 +446,8 @@ whose key equals a listed name's key is stamped — Prisma's `'Post'` and `'post
 name, a case-folded name on D1 — and any other name is untouched. A custom adapter without
 `entityKey` is matched by exact name, so one that sends several names to one table must implement
 it. Two Drizzle table objects for one SQLite or MySQL table that differ only in letter case get two
-keys, so declare each table once.
+keys, so declare each table once. On an adapter with `fieldKey`, such as D1, a write that names a
+stamped field in another spelling is refused with `UnknownPayloadFieldError` (400).
 
 `createdAt` and `updatedAt` are on by default; `createdBy` and `updatedBy` are on only when `actor`
 is set, because the framework never guesses the current user — naming one without an `actor` is

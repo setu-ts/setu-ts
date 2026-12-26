@@ -105,13 +105,50 @@ export function d1CallerRefusal<T extends Error>(error: T, detail: string): T {
 }
 
 /**
- * Refuses data of a write that is not an object of fields.
+ * A table or column name as SQLite compares it: ASCII case is ignored.
  *
- * @param data - What `create` or `update` received
- * @throws {CloudflareUnsupportedError} When it is text, a list, a buffer or no object (400)
+ * @param name - The name
+ * @returns The name with `A`–`Z` lowercased
  * @internal
  */
-export function assertD1WriteData(data: unknown): void {
+export function foldName(name: string): string {
+  return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Refuses a write that names one column twice, or a key column in another
+ * spelling than the mapping: SQLite ignores the case of a column name.
+ *
+ * @param target - The table and primary key the write addresses
+ * @param data - The fields of the write
+ * @throws {UnknownPayloadFieldError} For the name in the other spelling (400)
+ * @internal
+ */
+export function assertD1WriteNames(
+  target: D1Target,
+  data: Readonly<Record<string, unknown>>,
+): void {
+  const spellings = new Map(target.primaryKey.map((column) => [foldName(column), column]));
+  for (const name of Object.keys(data)) {
+    const key = foldName(name);
+    if ((spellings.get(key) ?? name) !== name) {
+      throw new UnknownPayloadFieldError(target.entity, name);
+    }
+    spellings.set(key, name);
+  }
+}
+
+/**
+ * Refuses data of a write that is not an object of fields, or whose names
+ * {@linkcode assertD1WriteNames} refuses.
+ *
+ * @param target - The table and primary key the write addresses
+ * @param data - What `create` or `update` received
+ * @throws {CloudflareUnsupportedError} When it is text, a list, a buffer or no object (400)
+ * @throws {UnknownPayloadFieldError} When a name is refused (400)
+ * @internal
+ */
+export function assertD1WriteData(target: D1Target, data: unknown): void {
   if (
     typeof data !== 'object' ||
     data === null ||
@@ -124,6 +161,7 @@ export function assertD1WriteData(data: unknown): void {
       D1_WRITE_REFUSED_DETAILS.notFields,
     );
   }
+  assertD1WriteNames(target, data as Record<string, unknown>);
 }
 
 /** A statement plus the values to bind into it, in positional order. */

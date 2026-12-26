@@ -24,7 +24,7 @@ import type { TxSettleListener } from './transaction-scope-registry.ts';
 import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
 import { FieldEncryptionConfigError } from '../encryption/errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
-import { stampWriteData, type WriteStamps } from './write-stamps.ts';
+import { stampedNames, stampWriteData, type WriteStamps } from './write-stamps.ts';
 import { checkWriteData, tooManyValues } from '../query/query-input.ts';
 
 /**
@@ -71,6 +71,11 @@ export function entityKeyFunctionOf(adapter: IDatabaseAdapter): (entity: string)
   return typeof adapter.entityKey === 'function'
     ? adapter.entityKey.bind(adapter)
     : identityEntityKey;
+}
+
+/** The adapter's `fieldKey`, bound to it, or `undefined` when the adapter omits it. */
+function fieldKeyOf(adapter: IDatabaseAdapter): FieldKey {
+  return typeof adapter.fieldKey === 'function' ? adapter.fieldKey.bind(adapter) : undefined;
 }
 
 /**
@@ -152,6 +157,13 @@ import type {
   PageResult,
   TransactionOptions,
 } from '@setu-ts/common';
+import {
+  type FieldKey,
+  OWN_COLUMNS_ONLY,
+  spellingCheck,
+  TENANT_WRITE_CHECK,
+  type WriteDataCheck,
+} from '../query/field-names.ts';
 import { FIELD_FOR_COLUMN, ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
 import {
   describeError,
@@ -787,6 +799,20 @@ export class DatabaseService implements IDatabaseService {
       };
       return source[FIELD_FOR_COLUMN] === undefined ? name : source[FIELD_FOR_COLUMN](name);
     };
+    (
+      this as unknown as {
+        [TENANT_WRITE_CHECK]: (entity: string, tenantColumn: string) => WriteDataCheck;
+      }
+    )[TENANT_WRITE_CHECK] = (entity, tenantColumn) => {
+      const source = this._createDataSource(entity) as DataSource & {
+        [OWN_COLUMNS_ONLY]?: WriteDataCheck;
+      };
+      const checkSpelling = spellingCheck(entity, fieldKeyOf(_adapter), [tenantColumn]);
+      return (data) => {
+        checkSpelling(Object.keys(data));
+        source[OWN_COLUMNS_ONLY]?.(data);
+      };
+    };
     (this as unknown as DrizzleQueryHandleProvider)[DRIZZLE_QUERY_HANDLE] = () => {
       assertDrizzleAdapter(this._adapterType);
       const handle = readDrizzleQueryHandle(this._adapter);
@@ -1282,7 +1308,7 @@ export class DatabaseService implements IDatabaseService {
     const ds =
       plan === undefined || encryption === undefined
         ? raw
-        : encryptingDataSource(plan, raw, encryption.cipher);
+        : encryptingDataSource(plan, raw, encryption.cipher, fieldKeyOf(this._adapter));
     const enabled = this._options?.logQueries === true && this._logger !== undefined;
     const logger = this._logger;
     const now = this._now;
@@ -1301,6 +1327,16 @@ export class DatabaseService implements IDatabaseService {
     // outer write is stamped once, on its scoped re-entry.
     const writeStamps = this._writeStamps;
     const entityKey = this._entityKey;
+    const checkStampNames = spellingCheck(
+      entity,
+      fieldKeyOf(this._adapter),
+      stampedNames(writeStamps, entity),
+    );
+    /** The checks every write's data passes before anything reads it. */
+    const checkData = (data: Partial<Record<string, unknown>>): void => {
+      checkWriteData(data);
+      checkStampNames(Object.keys(data));
+    };
     // The outer write path opens its OWN transaction — it calls
     // `openTransaction`, never the public `transaction()`, which would JOIN an
     // ambient unit of work. When the caller already has
@@ -1468,7 +1504,7 @@ export class DatabaseService implements IDatabaseService {
         ? {}
         : {
             async updateWhere(id, where, data) {
-              checkWriteData(data);
+              checkData(data);
               // An outer write on a watched entity runs through its own
               // transaction — or is refused with `OuterWriteInTransactionError`
               // inside an open transaction — so the write and its
@@ -1605,7 +1641,7 @@ export class DatabaseService implements IDatabaseService {
         }
       },
       async create(data) {
-        checkWriteData(data);
+        checkData(data);
         // An outer write on a watched entity runs through its own
         // transaction — or is refused with `OuterWriteInTransactionError`
         // inside an open transaction — so the write and its listeners
@@ -1635,7 +1671,7 @@ export class DatabaseService implements IDatabaseService {
         return result;
       },
       async update(id, data) {
-        checkWriteData(data);
+        checkData(data);
         if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity, entityKey)) {
           return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
             (await scopedDataSourceOf(uow, entity)).update(id, data),

@@ -32,6 +32,7 @@ import {
   FieldEncryptionConfigError,
 } from './errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from './field-encryption.ts';
+import { type FieldKey, spellingCheck } from '../query/field-names.ts';
 import { isWellFormedText } from '../query/query-input.ts';
 import { conditionalWritesExclusive, reportedKeyColumns } from './key-columns.ts';
 
@@ -67,6 +68,8 @@ function setOwn(target: Row, key: string, value: unknown): void {
  * @param plan - The entity's validated encryption plan
  * @param ds - The adapter's data source
  * @param cipher - The cipher over the configured keyring
+ * @param fieldKey - The adapter's `fieldKey`: a name that reaches a column of the
+ *   plan under another spelling is refused with `UnknownPayloadFieldError`
  * @returns The encrypting data source
  * @throws {FieldEncryptionConfigError} When an encrypted field is a key column,
  *   or the data source reports no key columns and the entity declares no `keyFields`
@@ -75,8 +78,14 @@ export function encryptingDataSource(
   plan: EntityEncryptionPlan,
   ds: IDataSource,
   cipher: FieldCipher,
+  fieldKey?: FieldKey,
 ): IDataSource {
   const { entity, fields, blindColumns, tenantColumn } = plan;
+  const checkSpelling = spellingCheck(entity, fieldKey, [
+    ...fields.keys(),
+    ...blindColumns.keys(),
+    ...(tenantColumn === undefined ? [] : [tenantColumn]),
+  ]);
 
   const keyColumns = reportedKeyColumns(ds) ?? plan.keyFields;
   if (keyColumns === undefined) {
@@ -118,6 +127,7 @@ export function encryptingDataSource(
   const checkKey = (id: EntityKey): void => {
     if (typeof id !== 'object') return;
     for (const column of Object.keys(id)) {
+      headOf(column);
       if (fields.has(column) || blindColumns.has(column)) {
         refuse(column, 'key', 'an EntityKey cannot name an encrypted field');
       }
@@ -269,8 +279,10 @@ export function encryptingDataSource(
   const storedNames = (names: readonly string[]): string[] =>
     names.map((name) => fields.get(name)?.blindColumn ?? name);
 
+  /** The column a name reaches; every name of a write or a query passes here. */
   const headOf = (field: string | readonly string[]): { head: string; nested: boolean } => {
     const path = typeof field === 'string' ? field.split('.') : field;
+    checkSpelling(path.slice(0, 1));
     return { head: path[0] ?? '', nested: path.length > 1 };
   };
 

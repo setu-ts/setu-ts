@@ -1,0 +1,242 @@
+/**
+ * The names a write may use: tenant stores, write stamps and field encryption
+ * hold a name to the configured spelling of their columns on an adapter whose
+ * database ignores case, and a tenant store takes the entity's own columns only.
+ */
+import { describe, expect, it } from 'vitest';
+import { createFieldKeyring, httpStatusHintOf, UnknownPayloadFieldError } from '@setu-ts/common';
+import type { IDatabaseAdapter } from '@setu-ts/common';
+import { D1Adapter } from '../../../cloudflare-plugin/src/database/d1-adapter.ts';
+import { SqliteD1 } from '../../../cloudflare-plugin/test/d1-fakes.ts';
+import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
+import { PrismaAdapter } from '../../src/adapters/prisma/prisma-adapter.ts';
+import { compileEncryptionPlans, FieldCipher } from '../../src/encryption/field-encryption.ts';
+import { spellingCheck } from '../../src/query/field-names.ts';
+import {
+  applyFieldEncryption,
+  DatabaseService,
+  entityKeyFunctionOf,
+  indexPlansByEntityKey,
+} from '../../src/services/database-service.ts';
+import { compileWriteStamps } from '../../src/services/write-stamps.ts';
+import { DatabaseTenantDataStore } from '../../src/tenancy/database-tenant-data-store.ts';
+import type { DatabaseEncryptionOptions, WriteStampOptions } from '../../src/interfaces/index.ts';
+
+const DDL =
+  'CREATE TABLE docs (id TEXT PRIMARY KEY, tenant_id TEXT, title TEXT, secret TEXT,' +
+  ' secret_index TEXT, created_by TEXT, updated_by TEXT)';
+const subtle = globalThis.crypto.subtle;
+
+async function serviceOver(
+  adapter: IDatabaseAdapter,
+  options: { stamps?: WriteStampOptions; encryption?: DatabaseEncryptionOptions } = {},
+): Promise<DatabaseService> {
+  await adapter.connect();
+  const cipher = new FieldCipher(
+    createFieldKeyring(subtle, {
+      current: 'v1',
+      keys: { v1: 'k1-secret-0123456789-0123456789-0123' },
+      blindIndex: 'blind-secret-0123456789-0123456789-01',
+    }),
+    { subtle, randomBytes: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) },
+    'refuse',
+  );
+  const service = new DatabaseService(
+    adapter,
+    (entity) => adapter.createDataSource(entity),
+    'custom',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    compileWriteStamps(options.stamps, () => 0, entityKeyFunctionOf(adapter)),
+  );
+  if (options.encryption !== undefined) {
+    const plans = compileEncryptionPlans(options.encryption);
+    applyFieldEncryption(service, { plans, cipher }, indexPlansByEntityKey(adapter, plans));
+  }
+  return service;
+}
+
+/** The message of what `run` refused, checked to answer 400. */
+async function refusal(run: () => Promise<unknown>): Promise<string> {
+  const error = await run().then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(UnknownPayloadFieldError);
+  expect(httpStatusHintOf(error)?.status).toBe(400);
+  return (error as Error).message;
+}
+
+describe('spellingCheck', () => {
+  it('refuses another spelling of a known column only', () => {
+    const check = spellingCheck('docs', (name) => name.toLowerCase(), ['tenantId', 'TITLE']);
+    check(['tenantId', 'TITLE', 'other', 'OTHER']);
+    for (const name of ['tenantid', 'TENANTID', 'title']) {
+      expect(() => check(['other', name])).toThrow(UnknownPayloadFieldError);
+    }
+  });
+
+  it('compares exact names without a fieldKey', () => {
+    expect(() => spellingCheck('docs', undefined, ['tenantId'])(['TENANTID'])).not.toThrow();
+  });
+});
+
+describe('a tenant store over a database that ignores the case of a column name', () => {
+  it('takes the tenant column in its configured spelling only', async () => {
+    const db = new SqliteD1(DDL);
+    const service = await serviceOver(new D1Adapter(db));
+    const store = new DatabaseTenantDataStore(service, 'tenant_id');
+    await store.create('a', 'docs', { id: '1', title: 'x', tenant_id: 'b' });
+    const before = db.executed.length;
+    await service.transaction(async (uow) => {
+      for (const view of [store, store.withUnitOfWork(uow)]) {
+        for (const run of [
+          () => view.create('a', 'docs', { id: '2', TENANT_ID: 'b' }),
+          () => view.update('a', 'docs', '1', { TENANT_ID: 'b' }),
+          () => view.updateWhere!('a', 'docs', '1', { title: 'x' }, { Tenant_Id: 'b' }),
+        ]) {
+          expect((await refusal(run)).toLowerCase()).toContain('tenant_id');
+        }
+      }
+    });
+    expect(db.executed).toHaveLength(before);
+    expect(await store.update('a', 'docs', '1', { TITLE: 'y' })).toMatchObject({
+      tenant_id: 'a',
+      title: 'y',
+    });
+  });
+});
+
+describe('write stamps over a database that ignores the case of a column name', () => {
+  it('take the stamped fields in their configured spelling only', async () => {
+    const stamps = {
+      entities: ['docs'],
+      fields: {
+        createdAt: false,
+        updatedAt: false,
+        createdBy: 'created_by',
+        updatedBy: 'updated_by',
+      },
+      actor: () => 'ann',
+    } as unknown as WriteStampOptions;
+    const repo = (await serviceOver(new D1Adapter(new SqliteD1(DDL)), { stamps })).getRepository<
+      Record<string, unknown>
+    >('docs');
+    await repo.create({ id: '1' });
+    expect(await refusal(() => repo.create({ id: '2', CREATED_BY: 'bo' }))).toContain('CREATED_BY');
+    expect(await refusal(() => repo.update('1', { Updated_By: 'bo' }))).toContain('Updated_By');
+    expect(
+      await refusal(() => repo.updateWhere!('1', { created_by: 'ann' }, { CREATED_BY: 'bo' })),
+    ).toContain('CREATED_BY');
+    expect(await repo.findById('1')).toMatchObject({ created_by: 'ann', updated_by: 'ann' });
+  });
+});
+
+describe('field encryption over a database that ignores the case of a column name', () => {
+  it('takes the encrypted, index and tenant columns in their configured spelling only', async () => {
+    const encryption = {
+      entities: {
+        docs: {
+          keyFields: ['id'],
+          tenantColumn: 'tenant_id',
+          fields: { secret: { blindIndex: { column: 'secret_index' } } },
+        },
+      },
+    } as DatabaseEncryptionOptions;
+    const db = new SqliteD1(DDL);
+    const repo = (await serviceOver(new D1Adapter(db), { encryption })).getRepository<
+      Record<string, unknown>
+    >('docs');
+    await repo.create({ id: '1', tenant_id: 'a', secret: 's' });
+    for (const name of ['SECRET', 'Secret_Index', 'TENANT_ID']) {
+      const only = { [name]: 's' };
+      for (const run of [
+        () => repo.create({ id: '2', tenant_id: 'a', ...only }),
+        () => repo.update('1', { tenant_id: 'a', ...only }),
+        () => repo.findAll({ where: { tenant_id: 'a', ...only } }),
+        () => repo.findAll({ orderBy: { [name]: 'asc' } }),
+        () => repo.findAll({ select: [name] }),
+      ]) {
+        expect(await refusal(run)).toContain(name);
+      }
+    }
+    expect(db.executed.filter(({ sql }) => !sql.startsWith('SELECT'))).toHaveLength(1);
+    expect(await repo.findAll({ where: { tenant_id: 'a', secret: 's' } })).toHaveLength(1);
+  });
+});
+
+describe('a tenant store on Prisma', () => {
+  const columns = Object.fromEntries(
+    ['id', 'tenant_id', 'title'].map((name) => [name, { typeName: 'String' }]),
+  );
+  async function prismaStore(fields?: Record<string, { typeName: string }>) {
+    const calls: unknown[] = [];
+    const record = (args: { data?: unknown }) => {
+      if (args.data !== undefined) calls.push(args.data);
+      return Promise.resolve({ id: '1', tenant_id: 'a' });
+    };
+    const docs = {
+      ...(fields === undefined ? {} : { fields }),
+      create: record,
+      update: record,
+      updateMany: () => Promise.resolve({ count: 1 }),
+      findUnique: record,
+      findFirst: record,
+      findMany: () => Promise.resolve([{ id: '1', tenant_id: 'a' }]),
+      deleteMany: () => Promise.resolve({ count: 0 }),
+      count: () => Promise.resolve(1),
+    };
+    const client = {
+      docs,
+      $connect: () => Promise.resolve(),
+      $disconnect: () => Promise.resolve(),
+      $queryRawUnsafe: () => Promise.resolve([]),
+      $transaction: (work: (tx: unknown) => unknown) => Promise.resolve(work(client)),
+    };
+    const service = await serviceOver(new PrismaAdapter({ prismaClient: client } as never));
+    return { calls, store: new DatabaseTenantDataStore(service, 'tenant_id'), service };
+  }
+
+  it.each([
+    ['the client lists the columns', columns],
+    ['the client lists none', undefined],
+  ])('takes the columns of the model only, when %s', async (_label, fields) => {
+    const { calls, store } = await prismaStore(fields);
+    for (const lines of [{ create: { title: 'x' } }, { connect: { id: '2' } }, { set: [] }]) {
+      for (const run of [
+        () => store.create('a', 'docs', { id: '1', lines }),
+        () => store.update('a', 'docs', '1', { lines }),
+        () => store.updateWhere!('a', 'docs', '1', { title: 'x' }, { lines }),
+      ]) {
+        expect(await refusal(run)).toContain('lines');
+      }
+    }
+    expect(calls).toEqual([]);
+    await store.create('a', 'docs', { id: '1', title: 'x', lines: undefined });
+    expect(calls).toMatchObject([{ id: '1', title: 'x', tenant_id: 'a' }]);
+  });
+
+  it('leaves relations to a repository', async () => {
+    const { calls, service } = await prismaStore(columns);
+    const lines = { create: { title: 'x' } };
+    await service.getRepository('docs').create({ id: '1', lines });
+    expect(calls).toMatchObject([{ lines }]);
+  });
+});
+
+describe('a tenant store over an adapter without fieldKey', () => {
+  it('takes names as they are', async () => {
+    const service = await serviceOver(new MemoryAdapter());
+    const store = new DatabaseTenantDataStore(service, 'tenant_id');
+    expect(await store.create('a', 'docs', { id: '1', TENANT_ID: 'b' })).toEqual({
+      id: '1',
+      TENANT_ID: 'b',
+      tenant_id: 'a',
+    });
+  });
+});

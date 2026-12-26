@@ -10,11 +10,13 @@
  * @module
  */
 
+import { OWN_COLUMNS_ONLY } from '../../query/field-names.ts';
 import {
   checkValueCount,
   checkedSource,
   checkExpandedPathLists,
   PRISMA_RESERVED_NAME,
+  isPlainObject,
   isWellFormedText,
 } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
@@ -1535,6 +1537,8 @@ function createPrismaDataSourceInner(
   const target: IWriteTarget = { client, entity, fields: delegate.fields, provider };
   return checkedSource({
     [KEY_COLUMNS]: keyColumns,
+    [OWN_COLUMNS_ONLY]: (data: Readonly<Record<string, unknown>>) =>
+      checkOwnColumns(entity, delegate.fields, data),
     async findById(id) {
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(
@@ -1736,6 +1740,9 @@ const MAX_DECIMAL_DIGITS = 1_000;
 /** The most values in one condition, and the most members in the lists of one write. */
 const MAX_PRISMA_VALUES = 10_000;
 
+/** The members an object inside the data of a related record counts as, besides its names. */
+const RELATED_OBJECT_MEMBERS = 5;
+
 /** Whether `text` is a decimal of at most {@linkcode MAX_DECIMAL_DIGITS} on either side of the point. */
 function isBoundedDecimal(text: string): boolean {
   // Both sides, and a sign, a point and an exponent.
@@ -1775,8 +1782,8 @@ const FIRST_MYSQL_TIME = Date.parse('0100-01-01T00:00:00.000Z');
 /** The first time after the year 9999. */
 const YEAR_10000 = Date.parse('+010000-01-01T00:00:00.000Z');
 
-/** The column types that keep only the day or only the time of day. */
-const PARTIAL_TIMES: ReadonlySet<string | undefined> = new Set(['Date', 'Time', 'Timetz']);
+/** The milliseconds of a day. */
+const DAY = 86_400_000;
 
 /**
  * Why a `DateTime` column would not give `value` back, or `undefined` when it
@@ -1790,14 +1797,21 @@ function storedTimeMisfit(
   if (!isDate(value)) return undefined;
   const time = value.getTime();
   const early = provider === 'mysql' && time < FIRST_MYSQL_TIME;
-  // No column that holds the year 9999 rounds by more than half a second.
-  if (!early && time < YEAR_10000 - 500) return undefined;
+  const timeOfDay = ((time % DAY) + DAY) % DAY;
+  // No column rounds by more than half a second.
+  if (!early && timeOfDay < DAY - 500) return undefined;
   const { name, decimals } = columnType();
-  if (PARTIAL_TIMES.has(name)) return undefined;
-  if (early) return 'takes a time from the year 0100 on MySQL.';
+  if (name === 'Date') return undefined;
   // MySQL keeps no decimals in a type declared without their number.
   const kept = decimals ?? (provider === 'mysql' && name !== undefined ? 0 : undefined);
-  return kept !== undefined && time >= YEAR_10000 - 500 / 10 ** kept
+  const roundsUp = kept !== undefined && timeOfDay >= DAY - 500 / 10 ** kept;
+  if (name === 'Time' || name === 'Timetz') {
+    return roundsUp
+      ? 'keeps fewer decimals than this time of day, which would round to midnight.'
+      : undefined;
+  }
+  if (early) return 'takes a time from the year 0100 on MySQL.';
+  return roundsUp && time >= YEAR_10000 - DAY
     ? 'keeps fewer decimals than this time, which would round to the year 10000.'
     : undefined;
 }
@@ -1894,14 +1908,34 @@ function fitsInt64(value: number | bigint): boolean {
   return value >= -(2n ** 63n) && value < 2n ** 63n;
 }
 
-/** Refuses a selected name that is no column of the model, such as a relation. */
+/**
+ * Refuses write data that names anything but a column of the model. A client
+ * that does not list its fields cannot tell a relation from a JSON column, so
+ * there an object is refused as the value of either.
+ */
+function checkOwnColumns(
+  entity: string,
+  fields: PrismaFields | undefined,
+  data: Readonly<Record<string, unknown>>,
+): void {
+  // Prisma reads `undefined` as an absent field.
+  const names = Object.keys(data).filter((name) => data[name] !== undefined);
+  if (fields !== undefined) {
+    checkColumns(entity, fields, names);
+    return;
+  }
+  const nested = names.find((name) => isPlainObject(data[name]));
+  if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
+}
+
+/** Refuses a name that is no column of the model, such as a relation. */
 function checkColumns(
   entity: string,
   fields: PrismaFields | undefined,
-  select: readonly string[],
+  names: readonly string[],
 ): void {
   // Prisma's own list is a proxy that answers `hasOwn` with true for every name.
-  const unknown = fields && select.find((name) => fields[name]?.typeName === undefined);
+  const unknown = fields && names.find((name) => fields[name]?.typeName === undefined);
   if (unknown !== undefined) throw new UnknownPayloadFieldError(entity, unknown);
 }
 
@@ -1940,10 +1974,10 @@ function checkedValue(
  * A copy of the own fields of a write's data, checked at every depth for what
  * Prisma cannot take as data: an object with the name Prisma reserves, a
  * decimal with too many digits, a time that would not be read back, and lists
- * with too many members together, where each name inside the data of a related
- * record counts as one more. Text is read as a decimal or a time, and the column
- * of a time is looked at, only for a field of this model: those of a related
- * model are not known here. Data for a JSON field of this model is one value: the
+ * with too many members together, where inside the data of a related record each
+ * object counts as five more and each name as one more. Text is read as a
+ * decimal or a time, and the column of a time is looked at, only for a field of
+ * this model: those of a related model are not known here. Data for a JSON field of this model is one value: the
  * lists and dates inside are not looked at. The answer of a `toJSON()` is not
  * counted, and an object used twice in one field counts once.
  */
@@ -1995,6 +2029,7 @@ function checkedData(
       assertUnreserved(entity, one);
       // A relation has no type here. The members of a list are counted above.
       const named = type === undefined && !Array.isArray(one);
+      if (named) members += RELATED_OBJECT_MEMBERS;
       // Inherited fields too, as Prisma reads them.
       for (const name in one) {
         if (named && ++members > MAX_PRISMA_VALUES) refuseLongLists(entity);
@@ -2029,7 +2064,7 @@ function outerMembers(value: unknown): number {
 function refuseLongLists(entity: string): never {
   throw new InvalidFieldValueError(entity, {
     cause: new Error(
-      `The lists and the names inside related records in one write are at most ${MAX_PRISMA_VALUES} together.`,
+      `The lists of one write, and the objects (as five) and names inside related records, are at most ${MAX_PRISMA_VALUES} together.`,
     ),
   });
 }

@@ -20,6 +20,7 @@ import type {
   IDataSource,
   NormalizedQuery,
   OrderDirection,
+  WritePrecondition,
 } from '@setu-ts/common';
 import { withHttpStatusHint } from '@setu-ts/common';
 import { InvalidQueryError } from '../errors.ts';
@@ -404,11 +405,15 @@ function refuseKeyValue(): never {
   throw new InvalidQueryError(`A record key takes plain values only: ${VALUE_RULE}.`);
 }
 
+/** The most fields one write may name. */
+const MAX_WRITE_FIELDS = 10_000;
+
 /**
- * Refuses data of a write that is not an object of fields.
+ * Refuses data of a write that is not an object of fields, or names too many.
  *
  * @param data - What the write received
- * @throws {InvalidQueryError} When it is text, a list, a buffer or no object
+ * @throws {InvalidQueryError} When it is text, a list, a buffer or no object, or
+ *   names more than {@linkcode MAX_WRITE_FIELDS} fields
  */
 export function checkWriteData(data: unknown): void {
   if (
@@ -423,7 +428,20 @@ export function checkWriteData(data: unknown): void {
       { status: 400, title: 'Bad Request', detail: 'The write is not an object of fields.' },
     );
   }
+  checkWriteFieldCount(data);
 }
+
+/** Refuses data of a write that names more than {@linkcode MAX_WRITE_FIELDS} fields. */
+function checkWriteFieldCount(data: object): void {
+  if (Object.keys(data).length > MAX_WRITE_FIELDS) {
+    throw withHttpStatusHint(
+      new InvalidQueryError(`A write names at most ${MAX_WRITE_FIELDS} fields.`),
+      { status: 400, title: 'Bad Request', detail: 'The write names too many fields.' },
+    );
+  }
+}
+
+type WriteData = Partial<Record<string, unknown>>;
 
 /** Checks a query a data source received; `smallest` is the method's least limit. */
 function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
@@ -442,8 +460,7 @@ function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
 }
 
 /**
- * Puts the check in front of a data source's reads and of its `create` and
- * `update`, so a caller that holds the source itself — a custom repository, an
+ * Puts the check in front of a data source's reads and writes, so a caller that holds the source itself — a custom repository, an
  * exported factory — meets the same rules as a repository. A limit of `0` is
  * answered here with no rows, without asking the database.
  *
@@ -457,6 +474,7 @@ export function checkedSource<S extends IDataSource>(source: S): S {
   const findPage = source.findPage?.bind(source);
   const create = source.create.bind(source);
   const update = source.update.bind(source);
+  const updateWhere = source.updateWhere?.bind(source);
   return Object.assign(source, {
     async findAll(query) {
       const checked = checkQuery(query, 0);
@@ -476,6 +494,15 @@ export function checkedSource<S extends IDataSource>(source: S): S {
       checkWriteData(data);
       return await update(id, data);
     },
+    ...(updateWhere === undefined
+      ? {}
+      : {
+          async updateWhere(id: EntityKey, where: WritePrecondition, data: WriteData) {
+            // Data that is no object is refused with the condition, by the source.
+            if (typeof data === 'object' && data !== null) checkWriteFieldCount(data);
+            return await updateWhere(id, where, data);
+          },
+        }),
     ...(findPage === undefined
       ? {}
       : { findPage: async (query: NormalizedQuery) => await findPage(checkQuery(query, 1)) }),

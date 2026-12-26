@@ -2,8 +2,9 @@
 import { withHttpStatusHint } from './status-hint.ts';
 
 /**
- * A write, or a `select` on Prisma, names a field the entity does not have. It
- * was refused before it ran.
+ * A write, or a `select` on Prisma, names a field the entity does not have, or a
+ * name reaches a column in another spelling than the configured one. It was
+ * refused before it ran.
  * Diagnostics name the entity and field; the HTTP detail discloses neither.
  *
  * @example

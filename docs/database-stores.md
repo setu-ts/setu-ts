@@ -16,8 +16,9 @@ Entity names are matched through the adapter's key (`IDatabaseAdapter.entityKey`
 key equals the entry's is covered by the entry, and two entries with one key refuse start with
 `FieldEncryptionConfigError` before the adapter connects. Drizzle keys a table object by its
 declared schema and name, so two objects for one SQLite or MySQL table that differ only in letter
-case get two keys and only the listed one is encrypted: declare each table once. A keyring and one
-encrypted entity:
+case get two keys and only the listed one is encrypted: declare each table once. On an adapter with
+`fieldKey`, such as D1, a name that reaches an encrypted, blind-index or tenant column in another
+spelling is refused with `UnknownPayloadFieldError` (400). A keyring and one encrypted entity:
 
 ```typescript
 import { createFieldKeyring } from '@setu-ts/common';
@@ -162,6 +163,12 @@ between tenants). The tenant column comes from that strategy — `'tenant_id'` b
 key go through the repository's own `findById`, so an entity whose primary key is not `id` (a
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back.
+
+The data of a write names the entity's own columns. On Prisma a relation, such as
+`items: { create: … }`, is refused with `UnknownPayloadFieldError` (400), and so is the tenant
+column in other capitals on D1. Write each related record through the store, in one transaction with
+`withUnitOfWork`. A foreign key is an ordinary value to the store: check that the row it names is
+the tenant's before you write it.
 
 `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
 `deleteWhere`, which every built-in data source offers, inside a unit of work too. The write

@@ -34,7 +34,8 @@
  * spread/stamped LAST so a caller's filter or payload cannot override it, and
  * every `update` payload has the tenant column STRIPPED. `update` and
  * `delete` look the row up under the tenant, so a foreign tenant's id is a
- * no-op. In the schema and database arms a row simply does not exist in
+ * no-op. A payload names the entity's own columns only; any other name is
+ * refused. In the schema and database arms a row simply does not exist in
  * another tenant's schema or database, so the plain repository call is the
  * isolation.
  *
@@ -86,6 +87,7 @@ import type {
   RegistryFactory,
   WritePrecondition,
 } from '@setu-ts/common';
+import { TENANT_WRITE_CHECK, type WriteDataCheck } from '../query/field-names.ts';
 import { ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
 import {
   TenantColumnUnresolvedError,
@@ -332,6 +334,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   /** The column adopted from a `'column'` strategy via `useIsolation`, if any. */
   #resolvedColumn: string | undefined;
   readonly #fields = new Map<string, string>();
+  readonly #writeChecks = new Map<string, WriteDataCheck>();
   /**
    * The isolation arm adopted via {@linkcode useIsolation}; the column
    * arm until one is handed over.
@@ -447,6 +450,27 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     return field;
   }
 
+  /**
+   * Refuses write data that names anything but the entity's own columns, or the
+   * tenant column in another spelling than the configured one.
+   *
+   * @throws {UnknownPayloadFieldError} For that name (400)
+   */
+  #checkColumns(entity: string, data: Readonly<Record<string, unknown>>): void {
+    if (this.#parent !== undefined) return this.#parent.#checkColumns(entity, data);
+    let check = this.#writeChecks.get(entity);
+    if (check === undefined) {
+      const build = (
+        this.#service as IDatabaseService & {
+          [TENANT_WRITE_CHECK]?: (entity: string, tenantColumn: string) => WriteDataCheck;
+        }
+      )[TENANT_WRITE_CHECK];
+      check = build === undefined ? () => {} : build(entity, this.#column(entity));
+      this.#writeChecks.set(entity, check);
+    }
+    check(data);
+  }
+
   #configuredTenantColumn(): string {
     if (this.#parent !== undefined) return this.#parent.#configuredTenantColumn();
     if (this.#resolvedColumn !== undefined) return this.#resolvedColumn;
@@ -483,6 +507,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       }
       this.#resolvedColumn = column;
       this.#fields.clear();
+      this.#writeChecks.clear();
       this.#isolation = { kind: 'column' };
       return;
     }
@@ -696,6 +721,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    this.#checkColumns(entity, data);
     // The tenant column is stamped LAST so a caller's payload cannot override it.
     const created = await this.#repo(entity).create({ ...data, [col]: tenantId });
     return created as unknown as E;
@@ -718,6 +744,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    this.#checkColumns(entity, data);
     const repo = this.#repo(entity);
     // Strip the tenant column from the payload so no update can move a row
     // between tenants.
@@ -814,7 +841,10 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * @throws {UnsupportedQueryFeatureError} When `where` names the tenant
    *   column (`'write-precondition'`, column arm), or the source has no
    *   conditional update
-   * @throws {InvalidQueryError} When `data` is not an object of fields
+   * @throws {InvalidQueryError} When `data` is not an object of fields, or names
+   *   more than 10,000
+   * @throws {UnknownPayloadFieldError} When `data` names anything but the
+   *   entity's own columns, or the tenant column in another spelling
    */
   async updateWhere<E, Id>(
     tenantId: string,
@@ -832,6 +862,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       });
     }
     const { col, where: checked } = this.#precondition(entity, where);
+    this.#checkColumns(entity, data);
     // `Object.fromEntries` defines own data properties: assigning an own
     // `__proto__` key from JSON would run the prototype setter and drop it,
     // where the repository's payload check must see it and refuse it.
