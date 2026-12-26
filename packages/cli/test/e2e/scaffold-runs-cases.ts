@@ -3042,6 +3042,23 @@ describe('the generated report job', () => {
         // them and only this glob does.
         const checked = await denoRun(project, ['task', 'check:app']);
         expect(checked.code, checked.output).toBe(0);
+
+        // React Router's generated route types name `root.tsx` as `root.js`, which
+        // Deno resolves only when the task allows it. The wrong field proves the
+        // page's types are read, not dropped.
+        const page = (field: string): string =>
+          `import type { Route } from './+types/typed.ts';\n\n` +
+          `export function loader() {\n  return { title: 'Typed' };\n}\n\n` +
+          `export default function Typed({ loaderData }: Route.ComponentProps) {\n` +
+          `  return <p>{loaderData.${field}}</p>;\n}\n`;
+        const file = `${project}/app/routes/_app/typed.tsx`;
+        await nodeFs.writeFile(file, page('title'));
+        const typed = await denoRun(project, ['task', 'check:app']);
+        expect(typed.code, typed.output).toBe(0);
+        await nodeFs.writeFile(file, page('missing'));
+        const wrong = await denoRun(project, ['task', 'check:app']);
+        expect(wrong.code, wrong.output).not.toBe(0);
+        expect(wrong.output).toContain("Property 'missing' does not exist");
       });
     });
 
