@@ -46,8 +46,15 @@ describe('sectionCounts', () => {
     });
   });
 
-  it('keeps the shown count when the library reports no totals', () => {
-    expect(sectionCounts('x', API_SECTION, 0, undefined)).toEqual({ API: 0 });
+  it.each(['"dependency injection', 'dependency "injection"'])(
+    'counts both sections for %s, which is not an exact phrase',
+    (term) => {
+      expect(sectionCounts(term, GUIDES_SECTION, 100, totals)).toEqual(totals);
+    },
+  );
+
+  it('counts nothing until the library reports totals', () => {
+    expect(sectionCounts('x', API_SECTION, 0, undefined)).toBeUndefined();
   });
 });
 

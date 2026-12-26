@@ -22,17 +22,22 @@ export const SECTION_FILTER_KEY = 'section';
  */
 export const API_SEARCH_WEIGHT = '0.2';
 
+/** Pagefind's own test for an exact-phrase search. */
+const EXACT_PHRASE = /^\s*".+"\s*$/;
+
 /**
- * The result count per section. The library counts the other section before it
- * applies an exact phrase, so for a quoted search only the shown section is known.
+ * The result count per section, or nothing until the library reports totals. It
+ * counts the other section before it applies an exact phrase, so for such a search
+ * only the shown section's count is known.
  */
 export function sectionCounts(
   term: string,
   selected: string,
   shown: number,
   totals: Readonly<Record<string, number>> | undefined,
-): Record<string, number> {
-  return { ...(term.includes('"') ? {} : totals), [selected]: shown };
+): Readonly<Record<string, number>> | undefined {
+  if (totals === undefined) return undefined;
+  return { ...(EXACT_PHRASE.test(term) ? {} : totals), [selected]: shown };
 }
 
 /** Builds one option's label; the count shows only with a search term and a known count. */

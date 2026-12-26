@@ -3,7 +3,7 @@
  * The search dialog: the default Pagefind modal content plus a Guides/API switch
  * under the input. Every opening starts on Guides. While there is a search term,
  * both labels show their result count, so a reader whose section is empty can see
- * that the other one is not.
+ * that the other one is not. An exact phrase shows only the selected section's count.
  */
 import { GUIDES_SECTION, SEARCH_SECTIONS } from '../lib/search-sections';
 ---
@@ -72,7 +72,7 @@ import { GUIDES_SECTION, SEARCH_SECTIONS } from '../lib/search-sections';
       [SECTION_FILTER_KEY]: [GUIDES_SECTION],
     });
 
-    function renderLabels(term: string, counts: Record<string, number> | undefined): void {
+    function renderLabels(term: string, counts: Readonly<Record<string, number>> | undefined): void {
       for (const radio of radios) {
         const label = radio.closest('label')?.querySelector('.search-section-label');
         if (label) {
