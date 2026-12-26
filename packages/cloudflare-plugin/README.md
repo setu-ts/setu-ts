@@ -396,25 +396,37 @@ plan around:
 
 Values are always bound; table and column names are validated and quoted, and any statement that
 would exceed D1's 100-bound-parameter limit is refused with an error naming the count rather than
-failing inside D1. Three refusals are the caller's own mistake and answer `400` with a fixed
-caller-safe `detail`, as the PostgreSQL adapter answers them: an empty `create()`, a write (an
-insert, an update or a conditional write) that binds more than 100 values (the fields, plus the key
-and precondition values), and a `create()` inside a transaction without its key. A `select`, a
-`count` or a key predicate over the limit, an invalid identifier and an unsupported operation keep
-their answer. Entity names are matched through `D1Adapter.entityKey` — the resolved table with ASCII
-`A`–`Z` lowercased, since SQLite folds only ASCII case in table names — so field encryption,
-data-change hooks and write stamps configured for one name cover every name that reaches the same
-table. The cases: WITHOUT a `tables` mapping, `Post`, `post` and `POST` are one table; WITH
+failing inside D1. Four refusals are the caller's own mistake and answer `400` with a fixed
+caller-safe `detail`: an empty `create()`, a write (an insert, an update or a conditional write)
+that binds more than 100 values (the fields, plus the key and precondition values), a `create()`
+inside a transaction without its key, and a read option the D1 data source refuses (below). A
+`select`, a `count` or a key predicate over the limit, an invalid identifier and an unsupported
+operation keep their answer. Entity names are matched through `D1Adapter.entityKey` — the resolved
+table with ASCII `A`–`Z` lowercased, since SQLite folds only ASCII case in table names — so field
+encryption, data-change hooks and write stamps configured for one name cover every name that reaches
+the same table. The cases: WITHOUT a `tables` mapping, `Post`, `post` and `POST` are one table; WITH
 `tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and
 `POST` reach the separate table `post`.
+
+The D1 data source itself refuses these read options with `CloudflareUnsupportedError` and the
+detail `The query options are not valid.`: a `limit` other than `-1` or a whole number (`0` or more
+for a list, `1` or more for a page), a sort direction other than `'asc'` or `'desc'`, or a `filter`
+with another operator than `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, or another node type
+than `comparison`, `and` and `or`. Through a repository, `@setu-ts/database-plugin` checks every
+query option first, `where` and filter values included, and answers `InvalidQueryError`. A caller
+that holds the data source itself passes `where` and filter values unchecked, apart from a `Date` in
+an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as. A
+`limit` of `0` returns no rows.
 
 Migrations stay a `wrangler d1 migrations` concern — the adapter has no `migrate()`.
 
 D1 honours the same two portable refusal rules `@setu-ts/database-plugin` answers: a primary-key
 change through `update` (or `updateWhere`) is refused with `PrimaryKeyChangeError` (`400`) instead
-of moving the row, and a cursor D1 cannot use — malformed, made under a different sort, or of the
-wrong shape for the target — is refused with `InvalidCursorError` (`400`) before any query runs.
-Both classes are exported from `@setu-ts/common`.
+of moving the row, and a cursor D1 cannot use — malformed, made under a different sort, of the wrong
+shape for the target, or carrying a `Date`, which SQLite has no type for — is refused with
+`InvalidCursorError` (`400`) before any query runs. Both classes are exported from
+`@setu-ts/common`. In a sort D1 places nulls first ascending and last descending; a walk by a
+nullable field follows that order.
 
 ## Vectorize
 

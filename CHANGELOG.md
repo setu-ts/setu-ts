@@ -6,8 +6,74 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **BREAKING — database-plugin** (PR pending) — `where` refuses `undefined`, `NaN`, infinite
+  numbers, invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field
+  that begins with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot
+  send as one value. `filter` accepts known operators and 50 nested levels, `orderBy` only `'asc'`
+  or `'desc'` ([upgrade step](docs/upgrading.md#where-values-are-plain-values)).
+- **BREAKING — cloudflare-plugin** (PR pending) — The D1 data source refuses with a 400 an unknown
+  `filter` operator or node type and an `orderBy` direction other than `'asc'` or `'desc'`
+  ([upgrade step](docs/upgrading.md#d1s-data-source-checks-filter-and-orderby)).
+- **BREAKING — database-plugin, cloudflare-plugin** (PR pending) — `limit` is a whole number: `0`
+  returns no rows, `findPage` needs `1` or more, and `-1` keeps meaning no limit. Anything else is
+  refused with a 400 ([upgrade step](docs/upgrading.md#limit-is-a-whole-number)).
+- **BREAKING — database-plugin** (PR pending) — Drizzle on MySQL compares a value in the type of its
+  column: a number, bigint or boolean is sent as text to a text column, and a number column refuses
+  a `Date` and text that is not a number (a whole number for an integer column) with
+  `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#handle-invalidfieldvalueerror-from-mysql-comparisons)).
+- **BREAKING — database-plugin** (PR pending) — A Prisma `Int` field refuses a number that is not
+  whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
+  ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
+- **BREAKING — database-plugin** (PR pending) — A Prisma `Decimal` field takes at most 1,000 digits
+  on either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
+  key and the data of a write
+  ([upgrade step](docs/upgrading.md#keep-prisma-decimal-values-within-1000-digits)).
+- **BREAKING — database-plugin** (PR pending) — On Prisma, `select` takes the columns of the model;
+  another name, such as a relation, is refused with `UnknownPayloadFieldError` (400)
+  ([upgrade step](docs/upgrading.md#read-a-relation-with-your-own-prisma-client)).
+- **BREAKING — database-plugin** (PR pending) — A record key that is not text, a number or a record
+  is refused with `InvalidQueryError` (400), and a key type DynamoDB, Cosmos DB or Bigtable refuses
+  with `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#handle-invalidfieldvalueerror-for-a-key-of-the-wrong-type)).
+- **BREAKING — database-plugin** (PR pending) — A failed statement on PostgreSQL and CockroachDB,
+  and a deadlock or a full lock table (`1206`) on MySQL, end the transaction also when the work
+  catches the error: `transaction()` rejects with `TransactionRollbackOnlyError`,
+  `reason: 'failed-statement'`
+  ([upgrade step](docs/upgrading.md#handle-transactionrollbackonlyerror-at-the-commit)).
+- **BREAKING — database-plugin** (PR pending) — `FindOptions<Entity>`, `PageOptions<Entity>` and
+  `CountOptions<Entity>` check field names against the entity type, and `IRepository`, `IUnitOfWork`
+  and `IDatabaseService` take a third type argument, `Create`
+  ([upgrade step](docs/upgrading.md#query-options-of-irepository-are-checked-against-the-entity-type),
+  [implementations](docs/upgrading.md#classes-that-implement-irepository-iunitofwork-or-idatabaseservice)).
+- **BREAKING — common** (PR pending) — `CursorValue` also covers `null`, an exact time and a missing
+  field; `keysetPredicate` refuses those with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+
 ### Added
 
+- **database-plugin** (PR pending) — `InvalidQueryError` (400) answers a query option no adapter
+  accepts, before any query runs and on every adapter. It rejects the promise the method returns.
+- **database-plugin** (PR pending) — A condition with too many values is refused with
+  `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
+  where a path inside a document counts as one more value, and above Prisma's own bound.
+- **database-plugin, common** (PR pending) — `where`, `orderBy`, `select` and a write condition name
+  up to 1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path
+  names. More is refused with a 400. On Prisma some `in` values count as one more each
+  ([upgrade step](docs/upgrading.md#keep-a-filter-within-1000-conditions)).
+- **database-plugin** (PR pending) — On Prisma, a warning at start asks for
+  `queryPlanCacheMaxSize: 100` or less on the client, and values are sent in the type of their field
+  ([upgrade step](docs/upgrading.md#create-the-prisma-client-with-queryplancachemaxsize-100)).
+- **database-plugin** (PR pending) — `CheckConstraintViolationError` (400, type `check-violation`)
+  answers a refused CHECK constraint. The served detail names no constraint; the cause keeps its
+  name.
+- **database-plugin** (PR pending) — `WhereOf<Entity>` and `FieldOf<Entity>` are the field types
+  `where`, `orderBy` and `select` accept for an entity.
+- **common** (PR pending) — `keysetAfter`, `assertCursorKinds`, `KeysetClause`, `CursorExactTime`
+  and `CursorMissing` let a backend page through null sort values, missing fields and times finer
+  than a millisecond.
 - **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
   an optional parameter, so that Swagger UI shows a field for it.
 - **telemetry-plugin** (M152c, #655) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
@@ -84,6 +150,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin** (PR pending) — A statement the database cancelled (PostgreSQL `57014`, MySQL
+  `3024`) answers 504 `database-timeout` with reason `bound` instead of a masked 500
+  ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records
@@ -148,6 +217,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **database-plugin** (PR pending) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take
+  text or a number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
+- **database-plugin** (PR pending) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key
+  of the wrong type or range before the lookup, with `InvalidFieldValueError` (400). `create` sends
+  the own fields of its data.
+- **database-plugin, cloudflare-plugin** (PR pending) — `findPage` walks through null sort values
+  and times finer than a millisecond on every adapter that sorts by a field. On Prisma, when the
+  sort time is finer than that and other rows share its millisecond, a cursor whose row moved or
+  stopped matching is refused with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#restart-an-old-prisma-cursor-on-invalidcursorerror)).
+- **database-plugin** (PR pending) — On Drizzle, `where: { field: null }` matches the rows whose
+  field is null (`IS NULL`); it matched none.
+- **database-plugin** (PR pending) — The memory adapter matches a `Date` by its instant in `where`,
+  `eq` and `in`.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start
