@@ -2021,7 +2021,10 @@ function prismaFilter(model: IPrismaModel, filter: FilterExpression): Record<str
       : conditionValue(entity, delegate.fields, field[0], value);
   filter = {
     ...filter,
-    value: Array.isArray(filter.value) ? filter.value.map(valueOf) : valueOf(filter.value),
+    // Equal members are one before the conversion, which makes an object of each.
+    value: Array.isArray(filter.value)
+      ? [...new Set(filter.value)].map(valueOf)
+      : valueOf(filter.value),
   } as typeof filter;
   if (
     ['gt', 'gte', 'lt', 'lte'].includes(filter.operator) &&

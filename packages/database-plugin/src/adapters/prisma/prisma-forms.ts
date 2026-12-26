@@ -18,6 +18,20 @@ const MAX_PLAN_CACHE = 100;
  */
 export const DECIMAL_TEXT: RegExp = /^([-+]?)(\d[\d_]*)?(?:\.(\d*))?(?:e([-+]?\d+))?$/i;
 
+/** The first and the last millisecond of the years 0000 to 9999, which a four-digit year can name. */
+const FIRST_TIME = Date.parse('0000-01-01T00:00:00.000Z');
+const LAST_TIME = Date.parse('9999-12-31T23:59:59.999Z');
+
+/** The operations of Prisma on one field in the data of a write. */
+const FIELD_OPERATIONS: ReadonlySet<string> = new Set([
+  'set',
+  'push',
+  'increment',
+  'decrement',
+  'multiply',
+  'divide',
+]);
+
 /** The most zeros an exponent adds when written out; a value that needs more keeps its exponent. */
 const MAX_ADDED_ZEROS = 40;
 
@@ -92,7 +106,8 @@ function numberText(value: number): string {
 /**
  * The `Date` that `text` names, or `text` when Prisma does not read it as a
  * time. Prisma sends whole milliseconds, so a `Date` holds all it sends. Second
- * 60 becomes the first second of the next minute.
+ * 60 becomes the first second of the next minute. A time whose year in UTC does
+ * not have four digits stays text.
  */
 function timeForm(text: string): Date | string {
   const [, day, minute, second = '', fraction = '', sign, offset] = TIME_TEXT.exec(text) ?? [];
@@ -101,9 +116,10 @@ function timeForm(text: string): Date | string {
   const midnight = new Date(`${day}T00:00Z`);
   if (Number.isNaN(midnight.getTime()) || !midnight.toISOString().startsWith(day)) return text;
   const zone = sign === undefined ? 'Z' : (sign === '+' ? '+' : '-') + offset;
-  const time = Date.parse(`${day}T${minute}${zone}`);
-  if (Number.isNaN(time) || minute!.startsWith('24')) return text;
-  return new Date(time + Number(second) * 1000 + Number(fraction.slice(0, 3).padEnd(3, '0')));
+  const start = Date.parse(`${day}T${minute}${zone}`);
+  if (Number.isNaN(start) || minute!.startsWith('24')) return text;
+  const time = start + Number(second) * 1000 + Number(fraction.slice(0, 3).padEnd(3, '0'));
+  return time < FIRST_TIME || time > LAST_TIME ? text : new Date(time);
 }
 
 /** The `bigint` that `text` names, or `text` when a `BigInt` field cannot hold it. */
@@ -163,7 +179,8 @@ export function staysInPlan(type: unknown, value: unknown): boolean {
 /**
  * The value to send for a field in the data of a write: {@linkcode valueForm}
  * for one value, for each member of a scalar list, which is sent as `set`, and
- * inside an operation of Prisma such as `{ set }` or `{ increment }`. `Json` data,
+ * inside an operation of Prisma such as `{ set }` or `{ increment }`. An object
+ * with any other name is sent as it is, for Prisma to answer. `Json` data,
  * a `Json` list included, is sent as it is, and so is a list of `Bytes` or
  * `DateTime`, because `@prisma/adapter-pg` does not take every `Uint8Array` or
  * `Date` inside `{ set }`.
@@ -184,12 +201,11 @@ export function dataForm(type: unknown, value: unknown): unknown {
   if (Array.isArray(value)) return { set: each(value) };
   if (typeof value !== 'object' || value === null) return each(value);
   const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null
+  const entries = Object.entries(value);
+  return (prototype === Object.prototype || prototype === null) &&
+    entries.every(([name]) => FIELD_OPERATIONS.has(name))
     ? Object.fromEntries(
-        Object.entries(value).map(([name, one]) => [
-          name,
-          listAsGiven && name === 'push' ? one : each(one),
-        ]),
+        entries.map(([name, one]) => [name, listAsGiven && name === 'push' ? one : each(one)]),
       )
     : value;
 }

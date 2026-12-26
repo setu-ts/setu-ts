@@ -1,9 +1,10 @@
 /** The shared read check on its own: what passes, what is copied, what is refused. */
 import { describe, expect, it } from 'vitest';
 import { httpStatusHintOf } from '@setu-ts/common';
-import type { EntityKey, FilterExpression, NormalizedQuery } from '@setu-ts/common';
+import type { EntityKey, FilterExpression, IDataSource, NormalizedQuery } from '@setu-ts/common';
 import { InvalidQueryError } from '../../src/errors.ts';
 import {
+  checkedReads,
   checkEntityKey,
   checkExpandedPathLists,
   checkFilter,
@@ -210,6 +211,49 @@ describe('query input', () => {
     };
     expect(checkFilter(filter)).toMatchObject({ value: 'a' });
     expect(filterReads).toBe(1);
+  });
+
+  it('reads the filter of a query once', async () => {
+    let calls = 0;
+    const findAll = (): Promise<never[]> => {
+      calls += 1;
+      return Promise.resolve([]);
+    };
+    const source = checkedReads({
+      findAll,
+      count: () => Promise.resolve(0),
+    } as unknown as IDataSource);
+    let reads = 0;
+    const query = {
+      where: {},
+      orderBy: {},
+      limit: 1,
+      offset: 0,
+      select: [],
+      get filter(): unknown {
+        reads += 1;
+        return reads === 1 ? { type: 'comparison', field: 'n', operator: 'near', value: 1 } : null;
+      },
+    };
+    await expect(source.findAll(query as never)).rejects.toThrow(InvalidQueryError);
+    expect([reads, calls]).toEqual([1, 0]);
+  });
+
+  it('counts the members it copies', () => {
+    /** A list whose length says one member and whose iterator gives 11,000. */
+    const uneven = (member: unknown): unknown[] =>
+      Object.assign([member], {
+        *[Symbol.iterator]() {
+          for (let index = 0; index < 11_000; index += 1) yield member;
+        },
+      });
+    const comparison = { type: 'comparison', field: 'n', operator: 'eq', value: 1 };
+    for (const filter of [
+      { type: 'and', filters: uneven(comparison) },
+      { ...comparison, field: uneven('n') },
+    ]) {
+      expect(() => checkFilter(filter)).toThrow(InvalidQueryError);
+    }
   });
 
   it('returns copies that later changes to the options do not reach', () => {

@@ -225,9 +225,10 @@ function checkNode(
     if (!Array.isArray(filters)) {
       throw new InvalidQueryError("A 'filter' group must list its expressions in 'filters'.");
     }
-    budget.left -= filters.length;
+    const children: unknown[] = Array.from(filters);
+    budget.left -= children.length;
     if (budget.left < 0) throw tooManyExpressions();
-    return { type, filters: Array.from(filters, (child) => checkNode(child, depth + 1, budget)) };
+    return { type, filters: children.map((child) => checkNode(child, depth + 1, budget)) };
   }
   if (type !== 'comparison') {
     throw new InvalidQueryError("A 'filter' node's type must be 'comparison', 'and' or 'or'.");
@@ -272,13 +273,13 @@ export function checkExpandedPathLists(
 /** Checks a filter field: one name, or a path into a stored document. */
 function checkFilterField(field: unknown, budget: { names: number }): string | readonly string[] {
   if (Array.isArray(field)) {
-    budget.names -= Math.max(0, field.length - 1);
+    const path: unknown[] = Array.from(field);
+    budget.names -= Math.max(0, path.length - 1);
     if (budget.names < 0) {
       throw new InvalidQueryError(
         `The paths of a 'filter' may not hold more than ${MAX_FILTER_PATH_NAMES} names together.`,
       );
     }
-    const path: unknown[] = Array.from(field);
     if (isFieldName(path[0]) && path.every(isPathSegment)) return path as string[];
   } else if (isFieldName(field)) {
     return field;
@@ -404,13 +405,14 @@ function refuseKeyValue(): never {
 
 /** Checks a query a data source received; `smallest` is the method's least limit. */
 function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
+  const { filter, ...rest } = query;
   return {
-    ...query,
-    where: checkWhere(query.where),
-    ...(query.filter === undefined ? {} : { filter: checkFilter(query.filter) }),
-    orderBy: checkOrderBy(query.orderBy),
-    limit: checkLimit(query.limit, smallest),
-    select: checkSelect(query.select),
+    ...rest,
+    where: checkWhere(rest.where),
+    ...(filter === undefined ? {} : { filter: checkFilter(filter) }),
+    orderBy: checkOrderBy(rest.orderBy),
+    limit: checkLimit(rest.limit, smallest),
+    select: checkSelect(rest.select),
   };
 }
 

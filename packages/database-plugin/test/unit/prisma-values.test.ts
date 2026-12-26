@@ -417,6 +417,20 @@ it('sends the text of a contains as it is, and a repeated value of a list once',
     { type: 'comparison', field: 'String', operator: 'in', value: ['a', 'b', 'a'] },
   );
   expect(wheres.at(-1)).toEqual({ String: { in: ['a', 'b'] } });
+  for (const [field, value] of [
+    ['Decimal', 1],
+    ['DateTime', '2024-01-02T03:04:05Z'],
+    ['BigInt', '1'],
+    ['Bytes', 'YQ=='],
+  ] as const) {
+    await source.count(
+      {},
+      { type: 'comparison', field, operator: 'in', value: [value, value, null, value] },
+    );
+    expect(wheres.at(-1)).toEqual({
+      OR: [{ [field]: null }, { [field]: { in: [valueForm(field, value)] } }],
+    });
+  }
 });
 
 it('sends a write condition in the type of its field', async () => {

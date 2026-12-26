@@ -70,6 +70,9 @@ describe('the form of a value for Prisma', () => {
       '2023-02-29T00:00:00Z',
       '2024-13-01T00:00:00Z',
       '2024-01-01T24:00:00Z',
+      '9999-12-31T23:59:59-14:00',
+      '9999-12-31T23:59:60Z',
+      '0000-01-01T00:00:00+23:59',
       '2024-01-01T01:60:00Z',
       '2024-01-01T01:02:61Z',
       '2024-01-01T01:02:03+24:00',
@@ -114,6 +117,20 @@ describe('the form of data for Prisma', () => {
     expect(dataForm(type, text)).toEqual(value);
     expect(dataForm(type, { set: text })).toEqual({ set: value });
   });
+
+  it('converts the first and the last time of the years 0000 to 9999', () => {
+    for (const text of ['0000-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z']) {
+      expect(dataForm('DateTime', text)).toEqual(new Date(text));
+    }
+  });
+
+  it.each(['{"$type":"x","value":"5"}', '{"set":"8","__proto__":"7"}', '{"set":"8","other":1}'])(
+    'leaves %s, which has a name that is no operation, to Prisma',
+    (json) => {
+      const data: unknown = JSON.parse(json);
+      for (const type of ['BigInt', 'Decimal', 'Bytes']) expect(dataForm(type, data)).toBe(data);
+    },
+  );
 
   it('leaves null, instances, JSON and an unknown field as they are', () => {
     const date = new Date(0);
