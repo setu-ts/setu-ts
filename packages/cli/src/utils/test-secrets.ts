@@ -31,6 +31,9 @@ import { decidingRule, ignoreRulesOf } from './git-ignore.ts';
 /** The Workers test server a generated test boots the application with. */
 const TEST_SERVER = 'test/support/server.ts';
 
+/** What to do when the application loads the test file. */
+const STOP_LOADING = 'Take it out of setu.config.ts, then run this command again.';
+
 /** What {@linkcode planTestSecrets} plans for. */
 export interface TestSecretsRequest {
   /** The project directory (absolute). */
@@ -102,14 +105,21 @@ export async function planTestSecrets(
   const loadedByApp = request.config !== undefined && configNamesEnvTest(request.config);
   if (loadedByApp && existing === undefined) {
     deps.log(
-      `${ENV_TEST_FILE} was not written: setu.config.ts names it, so the application would load a committed value.`,
+      `${ENV_TEST_FILE} was not written: setu.config.ts names it, so the application would load a committed value. ${STOP_LOADING}`,
     );
-    // The scripts load it all the same: the file may be written by hand later.
-    return (await planLoading(deps, request)) ? '' : undefined;
+    return '';
   }
   if (existing !== undefined && (loadedByApp || !isGeneratedEnvTest(existing))) {
     const unset = (name: string): boolean => assignedEnvValue(existing, name) === undefined;
     const missing = request.names.filter(unset);
+    if (loadedByApp) {
+      missing.push(...Object.keys(request.values ?? {}).filter(unset));
+      if (missing.length > 0)
+        deps.log(
+          `${ENV_TEST_FILE} was left without ${missing.join(' and ')}: setu.config.ts names it, so the application would load a committed value. ${STOP_LOADING}`,
+        );
+      return (await planLoading(deps, request)) ? existing : undefined;
+    }
     if (missing.length > 0)
       deps.log(
         `${ENV_TEST_FILE} is this project's own, so it was left alone: set ${missing.join(' and ')} there, or in the environment the tests run in.`,

@@ -344,10 +344,35 @@ function boundNames(value: unknown): readonly string[] {
   return name === undefined ? [] : [name];
 }
 
+/** A declaration that gives its name to a type alone. */
+const TYPE_DECLARATION = /^TS(?:Interface|TypeAlias)Declaration$/;
+
 /** Whether a module exports something only a route module has. A type is no such export. */
 function exportsRoute(program: AstNode): boolean {
-  return nodeList(field(program, 'body')).some((statement) => {
-    if (statement.type === 'ExportDefaultDeclaration') return true;
+  const body = nodeList(field(program, 'body'));
+  const declared = body
+    .map((entry) => (entry.type === 'ExportNamedDeclaration' ? field(entry, 'declaration') : entry))
+    .filter(isNode);
+  const isTypeDeclaration = (entry: AstNode): boolean => TYPE_DECLARATION.test(entry.type);
+  const types = new Set(
+    declared.filter(isTypeDeclaration).flatMap((entry) => boundNames(field(entry, 'id'))),
+  );
+  // A value may share a type's name, and then the export is the value too.
+  for (const entry of declared.filter((node) => !isTypeDeclaration(node)))
+    for (const name of [
+      ...boundNames(field(entry, 'id')),
+      ...nodeList(field(entry, 'declarations')).flatMap((item) => boundNames(field(item, 'id'))),
+      ...nodeList(field(entry, 'specifiers')).flatMap((item) => boundNames(field(item, 'local'))),
+    ])
+      types.delete(name);
+  const isType = (value: unknown): boolean => {
+    if (!isNode(value)) return false;
+    const name = identifierName(value);
+    return isTypeDeclaration(value) || (name !== undefined && types.has(name));
+  };
+  return body.some((statement) => {
+    if (statement.type === 'ExportDefaultDeclaration')
+      return !isType(field(statement, 'declaration'));
     if (statement.type !== 'ExportNamedDeclaration') return false;
     if (field(statement, 'exportKind') === 'type') return false;
     const declaration = field(statement, 'declaration');
@@ -359,7 +384,11 @@ function exportsRoute(program: AstNode): boolean {
           ),
         ]
       : nodeList(field(statement, 'specifiers'))
-          .filter((entry) => field(entry, 'exportKind') !== 'type')
+          .filter(
+            (entry) =>
+              field(entry, 'exportKind') !== 'type' &&
+              (isNode(field(statement, 'source')) || !isType(field(entry, 'local'))),
+          )
           .flatMap((entry) => boundNames(field(entry, 'exported')));
     return names.some((name) => ROUTE_EXPORTS.has(name));
   });

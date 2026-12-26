@@ -241,6 +241,23 @@ describe('a project that gains a secret', () => {
     expect(out.join('\n')).toContain('the application would load a committed value');
   });
 
+  it('never advises a value in a file the configuration loads', async () => {
+    const { fs, run, out } = await scaffold('node');
+    const write = (path: string, text: string) =>
+      fs.writeFile(`/work/shop/${path}`, new TextEncoder().encode(text));
+    await write(
+      'setu.config.ts',
+      fs.read('/work/shop/setu.config.ts').replace("'.env'", "['.env', '.env.test']"),
+    );
+    await write('.env.test', 'KEY=1\n');
+    expect(await run(['add', 'auth'])).toBe(0);
+    expect(fs.read('/work/shop/.env.test')).toBe('KEY=1\n');
+    expect(out.join('\n')).toContain(
+      '.env.test was left without JWT_SECRET: setu.config.ts names it',
+    );
+    expect(out.join('\n')).not.toContain('set JWT_SECRET there');
+  });
+
   it('prints the flag for a script that was edited, and for a manifest with comments', async () => {
     const edited = await scaffold('node');
     await edited.fs.writeFile(

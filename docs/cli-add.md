@@ -239,7 +239,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   without `--allow-read`: the call is printed with what to add. For a task of your own that names no
   read access, the call is written and the run asks you to check it.
 - `add` allows `.env.test` in `.gitignore` with `!/.env.test`; a `.env.test` you wrote yourself is
-  not changed, but the tests load it. They load the dotenv file first and `.env.test` after it:
+  not changed, but the tests load it. One that `setu.config.ts` names is neither written nor
+  changed, because the application would load its values: take it out of `setu.config.ts` and run
+  `add` again. They load the dotenv file first and `.env.test` after it:
   - On Node and Deno through flags `add` puts into the generated `test` and `test:e2e` scripts (an
     edited script is named with the flag to add). A variable set in the shell wins over both files.
   - On Bun, `bun test` loads both files itself, so no script changes.

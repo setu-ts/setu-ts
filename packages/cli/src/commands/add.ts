@@ -96,6 +96,7 @@ import {
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
+import { configNamesEnvTest } from '../templates/env-test-file.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -6249,7 +6250,9 @@ async function addOne(
       const testAddress = assignedEnvValue(testValues, 'DATABASE_URL');
       deps.log(
         testAddress === undefined
-          ? '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
+          ? configText !== undefined && configNamesEnvTest(configText)
+            ? '  The tests have no database of their own while setu.config.ts names .env.test.'
+            : '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
           : `  The tests use their own database, ${
               // A project's own address may hold a real password.
               testAddress === testUrl

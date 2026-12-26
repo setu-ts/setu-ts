@@ -136,9 +136,15 @@ describe('setu add database and the test database', () => {
     expect(p.read('setu.config.ts')).not.toBe(config);
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.has('.env.test')).toBe(false);
-    // Following the printed advice must work: the scripts already load the file.
+    expect(p.out.join('\n')).toContain('no database of their own while setu.config.ts names');
+    expect(p.out.join('\n')).toContain(
+      'Take it out of setu.config.ts, then run this command again.',
+    );
+    // Following the advice gives them one.
+    await p.write('setu.config.ts', config);
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.read('.env.test')).toContain(`\nDATABASE_URL=${POSTGRES}\n`);
     expect(p.read('package.json')).toContain('--env-file-if-exists=.env.test');
-    expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
   });
 
   it('checks the address in the in-process tests, unless their file was edited', async () => {

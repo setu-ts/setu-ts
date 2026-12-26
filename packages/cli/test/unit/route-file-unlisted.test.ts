@@ -134,6 +134,9 @@ describe('findUnlistedRouteFiles', () => {
       'types.ts',
       "import { loader } from './x.ts';\nexport { type loader };\n",
     ],
+    ['a default interface', 'types.ts', 'export default interface Props {}\n'],
+    ['a default export of a type', 'types.ts', 'type Props = {};\nexport default Props;\n'],
+    ['a type exported by name', 'types.ts', 'interface action {}\nexport { action };\n'],
     ['everything of another module', 'index.ts', "export * from './columns.ts';\n"],
   ])('is quiet for a helper beside a page: %s', async (_label, file, text) => {
     const seed = { ...seedWith(ROUTES_TS, []), [`/p/app/routes/${file}`]: text };
@@ -149,6 +152,9 @@ describe('findUnlistedRouteFiles', () => {
     ['a renamed destructured export', 'export const { read: loader } = make();\n'],
     ['an array of exports', 'export const [, action = null] = make();\n'],
     ['middleware alone', 'export const middleware = [];\n'],
+    ['a value named like a type', 'type P = {};\nconst P = () => null;\nexport default P;\n'],
+    ['an import named like a type', "import P from './p.ts';\ninterface P {}\nexport default P;\n"],
+    ['a default from another module', "interface action {}\nexport { action } from './x.ts';\n"],
   ])('warns for a route module with %s', async (_label, text) => {
     const seed = { ...seedWith(ROUTES_TS, []), '/p/app/routes/orphan.ts': text };
     expect(await unlisted(seed)).toEqual(['app/routes/orphan.ts']);
