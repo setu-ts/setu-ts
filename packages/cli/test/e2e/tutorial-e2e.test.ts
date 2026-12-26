@@ -139,8 +139,8 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
   const fences = extractFences(GUIDE, markdown);
   const commands = fences.filter((fence) => fence.lang === 'bash');
   const files = fences.filter((fence) => ['typescript', 'text'].includes(fence.lang));
-  expect(commands).toHaveLength(13);
-  expect(commands.flatMap(({ code }) => code.split('\\\n').join('').split('\n'))).toHaveLength(26);
+  expect(commands).toHaveLength(14);
+  expect(commands.flatMap(({ code }) => code.split('\\\n').join('').split('\n'))).toHaveLength(27);
   expect(files).toHaveLength(23);
   expect(fences).toHaveLength(commands.length + files.length);
 
