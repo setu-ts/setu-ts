@@ -90,6 +90,21 @@ export default function App() {
 }
 
 /**
+ * The document title for a route error, when no leaf route sets one.
+ *
+ * A thrown \`Response\` names its status and status text; anything else is an
+ * unexpected failure. Leaf routes set their own titles through their own
+ * \`meta\`, which replaces this one.
+ */
+export function meta({ error }: { error?: unknown }) {
+  if (isRouteErrorResponse(error)) {
+    const title = error.statusText ? \`\${error.status} \${error.statusText}\` : \`\${error.status}\`;
+    return [{ title }];
+  }
+  return error === undefined ? [] : [{ title: 'Something went wrong' }];
+}
+
+/**
  * Root error boundary.
  *
  * Renders the status a thrown \`Response\` carries; anything else is an
@@ -235,16 +250,27 @@ export default async function handleRequest(
 /**
  * Reports a loader, action or render failure once, to the structured log.
  *
- * An unknown URL is a 404, not a fault, and an aborted request is the client
- * leaving: neither is logged. Everything else goes through the application
- * logger instead of a raw stack trace on stderr.
+ * A route error below 500 is an expected refusal, not a fault, and an aborted
+ * request is the client leaving: neither is logged. A route error of 500 or
+ * above is logged with its status and status text, not its data. Everything
+ * else goes through the application logger instead of a raw stack trace on
+ * stderr.
  */
 export function handleError(
   error: unknown,
   { request, context }: { request: Request; context: AppLoadContext },
 ): void {
   if (request.signal.aborted) return;
-  if (isRouteErrorResponse(error) && error.status === 404) return;
+  if (isRouteErrorResponse(error)) {
+    if (error.status < 500) return;
+    getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
+      path: new URL(request.url).pathname,
+      requestId: context.get(requestIdContext),
+      status: error.status,
+      statusText: error.statusText,
+    });
+    return;
+  }
   getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
     path: new URL(request.url).pathname,
     requestId: context.get(requestIdContext),
@@ -495,20 +521,15 @@ export const requireUser: MiddlewareFunction<Response> = ({ context }, next) => 
 };
 `;
 
-const appLayout = `import { useEffect, useRef } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+const appLayout = `import { Link, NavLink, Outlet, useLocation } from 'react-router';
 
 import { ThemeToggle } from '~/components/theme-toggle.tsx';
 import { APP_NAV, isActive } from '~/lib/nav-utils.ts';
 import { cn } from 'cn';
 
-/** Chrome for the signed-in application, with one scrolling content region. */
+/** Chrome for the signed-in application. The window scrolls; the header and sidebar stay put. */
 export default function AppLayout() {
   const { pathname } = useLocation();
-  const content = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (content.current) content.current.scrollTop = 0;
-  }, [pathname]);
 
   const navigation = APP_NAV.map((item) => (
     <NavLink
@@ -524,10 +545,10 @@ export default function AppLayout() {
   ));
 
   return (
-    <div data-shell='frame' className='flex h-dvh flex-col overflow-hidden'>
+    <div data-shell='frame'>
       <header
         data-shell='header'
-        className='flex h-14 shrink-0 items-center justify-between border-b px-6'
+        className='sticky top-0 z-40 flex h-14 items-center justify-between border-b bg-background px-6'
       >
         <span className='font-semibold'>Setu-TS</span>
         <div className='flex items-center gap-3'>
@@ -538,20 +559,17 @@ export default function AppLayout() {
           </Link>
         </div>
       </header>
-      <nav
-        aria-label='Mobile navigation'
-        className='flex shrink-0 overflow-x-auto border-b p-2 md:hidden'
-      >
+      <nav aria-label='Mobile navigation' className='flex overflow-x-auto border-b p-2 md:hidden'>
         {navigation}
       </nav>
-      <div className='flex min-h-0 flex-1'>
+      <div className='flex'>
         <aside
           data-shell='sidebar'
-          className='hidden w-56 shrink-0 overflow-y-auto border-r p-3 md:block'
+          className='sticky top-14 hidden h-[calc(100dvh-3.5rem)] w-56 shrink-0 overflow-y-auto border-r p-3 md:block'
         >
           <nav aria-label='Application navigation'>{navigation}</nav>
         </aside>
-        <main ref={content} data-shell='content' className='min-w-0 flex-1 overflow-y-auto p-6'>
+        <main data-shell='content' className='min-w-0 flex-1 p-6 [&_[id]]:scroll-mt-14'>
           <Outlet />
         </main>
       </div>
@@ -600,6 +618,10 @@ const indexRoute = `import { Link, useLoaderData } from 'react-router';
 import { Card, CardContent } from '~/components/ui/card.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getSession } from '~/server/session.server.ts';
+
+export function meta() {
+  return [{ title: 'Welcome' }];
+}
 
 /** Reads the session on the server, so the greeting reflects the cookie. */
 export function loader({ context }: { context: AppLoadContext }) {
@@ -663,6 +685,10 @@ import { PRODUCTS } from '~kernel/modules/products/products.token.ts';
  * writes.
  */
 export const middleware = [requireUser];
+
+export function meta() {
+  return [{ title: 'Products' }];
+}
 
 /**
  * Loads the page on the server from the products kernel module.
@@ -772,6 +798,10 @@ import { requireUser } from '~/server/require-user.server.ts';
  */
 export const middleware = [requireUser];
 
+export function meta() {
+  return [{ title: 'Sign out' }];
+}
+
 /** Hands the sign-out form its CSRF token. */
 export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };
@@ -817,6 +847,10 @@ const loginRoute = `import { Form, redirect, useActionData, useLoaderData } from
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getCsrfToken, getSession } from '~/server/session.server.ts';
+
+export function meta() {
+  return [{ title: 'Sign in' }];
+}
 
 /**
  * Hands the form its CSRF token.
@@ -1043,8 +1077,8 @@ contains the copied MIT Button and Card components. Add more with \`npx shadcn a
 \`components.json\` already points at the app aliases, and \`lucide-react\` supplies its icons. Combine
 Tailwind classes with \`cn\` from shadcn's \`cn\` package, which the components import too.
 
-The app shell has a fixed header and sidebar and one scrolling content region; navigation resets
-that region. Below the medium breakpoint the sidebar becomes a horizontal navigation row. The header
+The app shell has a sticky header and sidebar and the window scrolls. Below the medium breakpoint
+the sidebar becomes a horizontal navigation row. The header
 toggle cycles system, light and dark and stores the preference locally. A static script is the first
 child of the document head so the theme is applied before paint; it carries the request's CSP nonce.
 With JavaScript disabled the page renders light.

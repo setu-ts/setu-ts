@@ -4,6 +4,10 @@ import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getCsrfToken, getSession } from '~/server/session.server.ts';
 
+export function meta() {
+  return [{ title: 'Sign in' }];
+}
+
 /**
  * Hands the form its CSRF token.
  *

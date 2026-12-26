@@ -546,6 +546,10 @@ import { getCsrfToken } from '~/server/session.server.ts';
 import type { ${type.specifier(p, `${p}Record`)} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
 import { ${names.screaming} } from '~kernel/modules/${names.kebab}/${names.kebab}.token.ts';
 
+export function meta() {
+  return [{ title: '${p}' }];
+}
+
 /** Only a signed-in user reaches this page. */
 export const middleware = [requireUser];
 

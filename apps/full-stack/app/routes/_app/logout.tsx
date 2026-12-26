@@ -16,6 +16,10 @@ import { requireUser } from '~/server/require-user.server.ts';
  */
 export const middleware = [requireUser];
 
+export function meta() {
+  return [{ title: 'Sign out' }];
+}
+
 /** Hands the sign-out form its CSRF token. */
 export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };

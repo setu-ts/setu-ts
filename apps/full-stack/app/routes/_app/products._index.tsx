@@ -17,6 +17,10 @@ import { PRODUCTS } from '~kernel/modules/products/products.token.ts';
  */
 export const middleware = [requireUser];
 
+export function meta() {
+  return [{ title: 'Products' }];
+}
+
 /**
  * Loads the page on the server from the products kernel module.
  *

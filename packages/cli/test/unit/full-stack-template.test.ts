@@ -475,11 +475,14 @@ describe('full-stack template | what the plugins own is NOT reimplemented', () =
     },
   );
 
-  it('logs SSR failures once, skipping 404s and aborted requests (X91-7)', () => {
+  it('logs SSR failures once, skipping route errors below 500 and aborted requests', () => {
     const entry = contentsOf('app/entry.server.tsx');
     expect(entry).toContain('export function handleError(');
     expect(entry).toContain('if (request.signal.aborted) return;');
-    expect(entry).toContain('if (isRouteErrorResponse(error) && error.status === 404) return;');
+    expect(entry).toContain('if (isRouteErrorResponse(error)) {');
+    expect(entry).toContain('if (error.status < 500) return;');
+    expect(entry).toContain('status: error.status,');
+    expect(entry).toContain('statusText: error.statusText,');
     expect(entry).toContain('getService<ILogger>(context, CAPABILITIES.LOGGER).error(');
     expect(entry).toContain('error: describeError(error)');
     expect(entry).toContain('requestId: context.get(requestIdContext)');
@@ -1029,7 +1032,7 @@ describe('full-stack styling foundation (M123)', () => {
       expect(imports[name]).toBe(`npm:${name}@${range}`);
     }
   });
-  it('emits the fixed shell, reset effect and early theme script', () => {
+  it('emits the window-scrolling shell and early theme script', () => {
     const root = contentsOf('app/root.tsx');
     expect(root).toContain("<html lang='en' suppressHydrationWarning>");
     expect(root).toMatch(
@@ -1038,10 +1041,11 @@ describe('full-stack styling foundation (M123)', () => {
     const layout = contentsOf('app/components/layouts/AppLayout.tsx');
     for (const hook of ['frame', 'header', 'sidebar', 'content'])
       expect(layout).toContain(`data-shell='${hook}'`);
-    expect(layout).toContain('flex h-dvh flex-col overflow-hidden');
-    expect(layout).toContain('content.current.scrollTop = 0');
-    expect(layout).toContain('}, [pathname])');
+    expect(layout).toContain('sticky top-0 z-40');
+    expect(layout).toContain('sticky top-14');
     expect(layout).toContain('overflow-x-auto');
+    expect(layout).not.toContain('content.current.scrollTop');
+    expect(layout).not.toContain('h-dvh');
     expect(layout).toContain('bg-accent text-accent-foreground');
     expect(contentsOf('app/components/layouts/LoginLayout.tsx')).toContain('<Card>');
     for (const route of ['_index', 'products._index'])

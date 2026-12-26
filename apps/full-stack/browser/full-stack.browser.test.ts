@@ -5,9 +5,9 @@ import { run } from '../../../scripts/lib/run.ts';
 import { browserTempDir } from './harness.ts';
 import {
   assertEarlyTheme,
-  assertFixedShell,
   assertPrimaryButton,
   assertThemeCycle,
+  assertWindowShell,
   recordEarlyTheme,
 } from './shell.ts';
 import { type Browser, chromium, type Page } from 'playwright';
@@ -386,16 +386,15 @@ for (const target of ['example', 'scaffold'] as const) {
   });
 }
 
-describe('full-stack scaffold shell and theme (M123)', () => {
-  it('keeps the shell fixed on desktop and mobile, and resets content on client navigation', async () => {
+describe('full-stack scaffold shell and theme', () => {
+  it('scrolls the window with a sticky shell, and starts a new page at the top', async () => {
     await drive(scaffold, async (page, origin) => {
       await page.goto(origin, { waitUntil: 'networkidle' });
-      await assertFixedShell(page);
+      await assertWindowShell(page);
       await page.addStyleTag({ content: '[data-slot=card] { min-height: 6000px; }' });
       await page.setViewportSize({ width: 1280, height: 800 });
-      await page.locator('[data-shell=content]').evaluate((element) => {
-        element.scrollTop = 3000;
-      });
+      await page.evaluate(() => globalThis.scrollTo(0, 3000));
+      expect(await page.evaluate(() => globalThis.scrollY)).toBeGreaterThanOrEqual(3000);
       await clientTransition(
         page,
         () =>
@@ -412,12 +411,10 @@ describe('full-stack scaffold shell and theme (M123)', () => {
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await page.waitForURL('**/products');
       await page.goto(origin, { waitUntil: 'networkidle' });
-      await assertFixedShell(page);
+      await assertWindowShell(page);
       await page.addStyleTag({ content: '[data-slot=card] { min-height: 6000px; }' });
       await page.setViewportSize({ width: 1280, height: 800 });
-      await page.locator('[data-shell=content]').evaluate((element) => {
-        element.scrollTop = 3000;
-      });
+      await page.evaluate(() => globalThis.scrollTo(0, 3000));
       await clientTransition(
         page,
         () =>
@@ -428,9 +425,7 @@ describe('full-stack scaffold shell and theme (M123)', () => {
         '/products',
       );
       await page.getByRole('heading', { name: /Products/ }).waitFor();
-      expect(
-        await page.locator('[data-shell=content]').evaluate((element) => element.scrollTop),
-      ).toBe(0);
+      expect(await page.evaluate(() => globalThis.scrollY)).toBe(0);
     });
   });
   it('applies stored dark at DOMContentLoaded and resolves the primary button token', async () => {

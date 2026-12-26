@@ -43,6 +43,70 @@ export async function assertFixedShell(page: Page): Promise<void> {
   expect(await page.getByRole('navigation', { name: 'Mobile navigation' }).isVisible()).toBe(true);
 }
 
+/** The window scrolls in the full-stack shell; the header and sidebar stick. */
+export async function assertWindowShell(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect(await page.locator('[data-shell=header]').isVisible()).toBe(true);
+  expect(await page.locator('[data-shell=sidebar]').isVisible()).toBe(true);
+  const before = await page.evaluate(() => {
+    const content = document.querySelector<HTMLElement>('[data-shell=content]')!;
+    const filler = document.createElement('div');
+    filler.style.height = '6000px';
+    content.append(filler);
+    const anchor = document.createElement('div');
+    anchor.id = 'shell-anchor';
+    anchor.style.height = '100px';
+    content.append(anchor);
+    const sidebar = document.querySelector<HTMLElement>('[data-shell=sidebar]')!;
+    const sidebarFiller = document.createElement('div');
+    sidebarFiller.style.height = '6000px';
+    sidebar.append(sidebarFiller);
+    return {
+      tops: ['header', 'sidebar'].map(
+        (name) => document.querySelector(`[data-shell=${name}]`)!.getBoundingClientRect().top,
+      ),
+      header: getComputedStyle(document.querySelector('[data-shell=header]')!),
+      sidebar: getComputedStyle(sidebar),
+      sidebarScrollable: sidebar.scrollHeight > sidebar.clientHeight,
+    };
+  });
+  expect(before.tops).toEqual([0, 56]);
+  expect(before.header.position).toBe('sticky');
+  expect(before.header.zIndex).toBe('40');
+  expect(before.header.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+  expect(before.sidebar.position).toBe('sticky');
+  expect(before.sidebar.overflowY).toBe('auto');
+  expect(before.sidebarScrollable).toBe(true);
+  await page.evaluate(() => globalThis.scrollTo(0, 3000));
+  const scrolled = await page.evaluate(() => ({
+    windowY: globalThis.scrollY,
+    tops: ['header', 'sidebar'].map(
+      (name) => document.querySelector(`[data-shell=${name}]`)!.getBoundingClientRect().top,
+    ),
+    sidebarHeight: document.querySelector('[data-shell=sidebar]')!.getBoundingClientRect().height,
+  }));
+  expect(scrolled.windowY).toBeGreaterThanOrEqual(3000);
+  expect(scrolled.tops).toEqual([0, 56]);
+  expect(Math.abs(scrolled.sidebarHeight - (800 - 56))).toBeLessThanOrEqual(1);
+  await page.evaluate(() => {
+    globalThis.location.hash = '#shell-anchor';
+  });
+  await page.waitForFunction(
+    () => document.querySelector('#shell-anchor')!.getBoundingClientRect().top >= 56,
+  );
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.evaluate(() => globalThis.scrollTo(0, 3000));
+  expect(
+    await page
+      .locator('[data-shell=header]')
+      .evaluate((element) => element.getBoundingClientRect().top),
+  ).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  expect(await page.locator('[data-shell=sidebar]').isVisible()).toBe(false);
+  expect(await page.getByRole('navigation', { name: 'Mobile navigation' }).isVisible()).toBe(true);
+  expect(await page.evaluate(() => globalThis.scrollY)).toBeGreaterThanOrEqual(3000);
+}
+
 /** Records the state at DOMContentLoaded, before any test can repair it. */
 export async function recordEarlyTheme(page: Page, stored: 'dark' | 'light' | null): Promise<void> {
   await page.addInitScript((value) => {
