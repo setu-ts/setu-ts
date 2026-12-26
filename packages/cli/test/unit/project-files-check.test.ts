@@ -34,7 +34,7 @@ it('pins and invokes the CLI in every runtime and template check script', () => 
         ) as { scripts: Record<string, string>; devDependencies: Record<string, string> };
         expect(manifest.devDependencies['@setu-ts/cli']).toBe(`^${VERSION}`);
         expect(manifest.scripts.check).toBe(
-          `${host.manifest?.npmBuild === undefined ? '' : runtime === 'cloudflare-workers' ? 'npm run build && ' : 'react-router typegen && react-router build && '}tsc --noEmit && setu check`,
+          `${host.manifest?.npmBuild === undefined ? '' : runtime === 'cloudflare-workers' ? 'react-router typegen && npm run build && ' : 'react-router typegen && react-router build && '}tsc --noEmit && setu check`,
         );
         if (runtime === 'cloudflare-workers')
           expect(files.some((file) => file.path === 'deno.json')).toBe(false);
