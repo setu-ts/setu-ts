@@ -17,6 +17,7 @@ import { isScopeToken } from '../resource-server/claims.ts';
 import { InvalidPrincipalError } from '../errors.ts';
 import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
 import { optionalText } from '../utils/options.ts';
+import { storeAnswer } from '../utils/store-answer.ts';
 import { DEFAULT_TOKEN_LIFETIME } from './jwt-service.ts';
 
 /**
@@ -358,7 +359,8 @@ export class RefreshTokenService {
    * @throws {InvalidPrincipalError} When `resolvePrincipal` answers with an unusable user,
    *   with nothing revoked
    * @throws {TypeError} When the store answers with an unusable `accessTokenJti` or
-   *   `accessTokenExpiresAt`; nothing is rotated
+   *   `accessTokenExpiresAt`, with nothing rotated, or `rotate()` with a `rotated` that
+   *   is not a boolean
    * @throws Whatever `resolvePrincipal` or a store throws; the presented token stays usable
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
@@ -443,7 +445,7 @@ export class RefreshTokenService {
     // without the new pair and the old refresh token already spent.
     await this.revokeAccessToken(record);
     const rotation = await this.store.rotate(payload.jti, issued.record);
-    if (!rotation.rotated) {
+    if (!storeAnswer(rotation.rotated, 'RefreshTokenStore.rotate().rotated')) {
       if (rotation.record !== null) {
         await this.revokeFamilyAccessTokens(payload.jti);
       }

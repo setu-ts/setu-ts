@@ -88,8 +88,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **auth-plugin** — Stricter validation of identity values, options, keys and provider answers;
-  `503` while a sign-in store is down.
+- **auth-plugin** — Stricter validation of identity values, options, keys, and provider and store
+  answers; `503` while a sign-in store is down.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records

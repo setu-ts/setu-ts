@@ -499,7 +499,8 @@ A custom store must persist `familyExpiresAt` — a record without a finite valu
 so a refresh token stored before 0.14.0 is refused once and its user signs in again. It must return
 `accessTokenJti` as the text and `accessTokenExpiresAt` as the number it was given: with an
 access-token revocation store, any other value makes `refresh()` and `revoke()` reject, and a record
-without one leaves that access token valid until it expires. A resolver that rebuilds the principal
+without one leaves that access token valid until it expires. `rotate()` answers with a `rotated` of
+`true` or `false`; anything else makes `refresh()` reject. A resolver that rebuilds the principal
 decides the roles, permissions and claims that are minted; the token's OAuth `scopes` and delegation
 `actor` always come from the stored principal, so a resolver cannot widen a scope-confined token or
 turn a delegated one into the user.

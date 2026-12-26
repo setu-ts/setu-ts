@@ -550,6 +550,19 @@ describe('SAML ACS (real node-saml)', () => {
     }
   });
 
+  it.each([{ rowCount: 0 }, 1, undefined])(
+    'answers 500 and signs nobody in when claimAssertionId answers %o',
+    async (answer) => {
+      const store = new MemorySamlRequestStore();
+      harness = await buildSamlApp(key, { provider: { store } });
+      const jar = new MultiCookieJar();
+      const response = signedResponse(key, await startLogin(harness, jar));
+      vi.spyOn(store, 'claimAssertionId').mockResolvedValue(answer as unknown as boolean);
+      expect((await postAcs(harness, jar, response)).status).toBe(500);
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+    },
+  );
+
   it.each([['peekRequest'], ['consumeRequest']] as const)(
     'keeps the login when %s fails once, so the browser can send the answer again',
     async (failing) => {

@@ -683,7 +683,8 @@ session; `returnTo` is the supported way to resume.
 
 **Several replicas need a shared store.** The default `MemorySamlRequestStore` is correct for ONE
 process: a login started on one replica and answered on another is refused. Implement
-`ISamlRequestStore` over a shared backend; `consumeRequest` and `claimAssertionId` MUST be atomic.
+`ISamlRequestStore` over a shared backend; `consumeRequest` and `claimAssertionId` MUST be atomic,
+and `claimAssertionId` answers `true` or `false`.
 
 **The login route is unauthenticated, so bound what it can cost.** Each `GET …/login` records a
 pending request for its lifetime. `MemorySamlRequestStore` caps how many it holds
@@ -733,7 +734,10 @@ is not an `AuthPlugin` option and registers nothing. It computes RFC 6238 TOTP c
 `ITotpStore`. The shipped `MemoryTotpStore` is single-process; a multi-instance application supplies
 a shared implementation, and must implement `stageSecret`, `confirmSecret`, `claimStep`,
 `reserveAttempt` and `consumeRecoveryCode` as single atomic operations (a compare-and-set or a
-transaction) — each one closes a race that a read followed by a write reopens.
+transaction) — each one closes a race that a read followed by a write reopens. Where the contract
+says `true` or `false`, any other answer throws a `TypeError` that names the method: a database
+returns a row count, so answer `count === 1`. The same goes for `claimAssertionId`, `updateCounter`
+and `claimChallenge`.
 
 A shared `ITotpStore` implementation must preserve these operations across replicas:
 
@@ -1037,7 +1041,7 @@ checked in the same atomic step as the insert, and answers `'saved'`, `'duplicat
 A blind write lets two concurrent registrations of the same credential id both succeed and lets the
 later record silently replace the earlier one, `principalId` included; a count read before a
 separate write lets a burst of concurrent registrations overshoot the cap. `claimChallenge` must be
-atomic too.
+atomic too. It and `updateCounter` answer `true` or `false`.
 
 Under the default `userVerification: 'required'` a UV-unset assertion is refused everywhere — the
 options told the browser user verification is required, so the server enforces it. Under

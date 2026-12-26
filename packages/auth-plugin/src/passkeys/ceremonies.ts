@@ -13,6 +13,7 @@
 import { isPasskeyLoopbackName } from '../utils/loopback.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
 import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
+import { storeAnswer } from '../utils/store-answer.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
 import type {
   AuthenticationEventReason,
@@ -500,9 +501,12 @@ export class PasskeyCeremonies {
    *
    * @returns `false` when the claim is refused (already used)
    */
-  #claim(challenge: string): Promise<boolean> {
+  async #claim(challenge: string): Promise<boolean> {
     const expiresAt = this.#runtime.now() + CHALLENGE_TTL_MS;
-    return this.#config.store.claimChallenge(challenge, this.#runtime.now(), expiresAt);
+    return storeAnswer(
+      await this.#config.store.claimChallenge(challenge, this.#runtime.now(), expiresAt),
+      'IPasskeyStore.claimChallenge',
+    );
   }
 
   /**
@@ -1050,7 +1054,7 @@ export class PasskeyCeremonies {
     // counter that went backwards — a possible cloned authenticator, reported
     // as such — and a concurrent assertion that advanced it first.
     const advanced = await this.#config.store.updateCounter(credential.id, authData.signCounter);
-    if (!advanced) {
+    if (!storeAnswer(advanced, 'IPasskeyStore.updateCounter')) {
       this.#report(
         'auth-plugin: passkeys authentication refused (counter-refused; possible cloned authenticator)',
       );

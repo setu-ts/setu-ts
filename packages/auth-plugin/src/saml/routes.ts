@@ -49,6 +49,7 @@ import {
 import { safeReturnTo } from '../sign-in/return-to.ts';
 import type { CompiledSamlProvider } from './config.ts';
 import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
+import { storeAnswer } from '../utils/store-answer.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
 import { reportAuthFailure } from '../utils/failure-log.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
@@ -653,13 +654,13 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       // Held until the assertion can no longer be accepted anyway; the skew is
       // added because the library accepts that long past NotOnOrAfter.
       const retainUntil = Math.max(facts.expiresAt + SAML_CLOCK_SKEW_MS, now + 1);
-      let firstUse: boolean;
+      let firstUse: unknown;
       try {
         firstUse = await provider.store.claimAssertionId(facts.id, retainUntil, now);
       } catch (error) {
         return storeUnavailable(error);
       }
-      if (!firstUse) {
+      if (!storeAnswer(firstUse, 'ISamlRequestStore.claimAssertionId')) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (assertion replay)`);
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
