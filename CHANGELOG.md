@@ -34,7 +34,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (PR pending) — In the data of a Prisma write, each name inside a
   related record counts towards the 10,000 members, and a time that would not be read back is
   refused with `InvalidFieldValueError` (400)
-  ([upgrade step](docs/upgrading.md#keep-the-related-records-and-times-of-a-prisma-write-in-range)).
+  ([upgrade step](docs/upgrading.md#keep-the-related-records-and-times-of-a-prisma-create-or-update-in-range)).
 - **BREAKING — database-plugin** (PR pending) — A Prisma `Decimal` field takes at most 1,000 digits
   on either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
   key and the data of a write
