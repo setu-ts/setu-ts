@@ -139,11 +139,13 @@ function decodedPath(path: string): string {
 
 /**
  * Points a packument's tarball links at the overlay. Bun and Deno download from the link as written,
- * so an upstream link would go past the cache.
+ * so an upstream link would go past the cache. Read as Latin-1, which keeps every byte: whatever
+ * holds no such link, an archive included, comes back as it was.
  */
 function throughOverlay(body: Buffer, upstream: string, base: string): Buffer {
   return Buffer.from(
-    body.toString('utf8').replaceAll(`"tarball":"${upstream}/`, `"tarball":"${base}`),
+    body.toString('latin1').replaceAll(`"tarball":"${upstream}/`, `"tarball":"${base}`),
+    'latin1',
   );
 }
 
@@ -208,9 +210,7 @@ export async function startRegistryOverlay(
       );
       res.statusCode = answer.status;
       res.setHeader('content-type', answer.contentType);
-      // Only a packument has links to rewrite; editing an archive as text would damage it.
-      const isPackument = answer.contentType.includes('json');
-      res.end(isPackument ? throughOverlay(answer.body, upstream, base) : answer.body);
+      res.end(path.endsWith('.tgz') ? answer.body : throughOverlay(answer.body, upstream, base));
       return;
     }
     const forwarded = await doFetch(`${upstream}${url}`, { headers: { accept } });

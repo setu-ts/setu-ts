@@ -264,7 +264,9 @@ describe('the overlay with a cache', () => {
     const cacheDirectory = await directory();
     const upstream = 'https://registry.test';
     const list = JSON.stringify({
-      versions: { '19.0.0': { homepage: upstream, dist: { tarball: TARBALL } } },
+      versions: {
+        '19.0.0': { homepage: upstream, author: 'Zoë 漢字', dist: { tarball: TARBALL } },
+      },
     });
     const remote = registry({ body: list });
     for (let round = 0; round < 2; round++) {
@@ -276,8 +278,9 @@ describe('the overlay with a cache', () => {
       });
       try {
         const served = await (await fetch(`${overlay.url}react`)).json();
-        const { homepage, dist } = served.versions['19.0.0'];
+        const { homepage, author, dist } = served.versions['19.0.0'];
         expect(homepage).toBe(upstream);
+        expect(author).toBe('Zoë 漢字');
         expect(dist.tarball).toBe(`${overlay.url}react/-/react-19.0.0.tgz`);
         // A tarball's own bytes are never edited.
         expect(await (await fetch(dist.tarball)).text()).toBe(list);
@@ -288,20 +291,22 @@ describe('the overlay with a cache', () => {
     expect(remote.calls.map((call) => call.url)).toEqual([LIST, TARBALL]);
   });
 
-  it('serves an archive byte for byte whatever its name', async () => {
-    const bytes = new Uint8Array([0x1f, 0x8b, 0xff, 0xfe, 0x00, 0x80]);
-    const overlay = await startRegistryOverlay({
-      packs: new Map(),
-      fetch: (() =>
-        Promise.resolve(
-          new Response(bytes, { headers: { 'content-type': 'application/octet-stream' } }),
-        )) as typeof fetch,
-      cacheDirectory: await directory(),
-    });
-    const response = await fetch(`${overlay.url}react/-/react-19.0.0.tar.gz`);
-    const served = new Uint8Array(await response.arrayBuffer());
-    await overlay.close();
-    expect(served).toEqual(bytes);
+  it('serves an archive byte for byte whatever its name and type', async () => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, byte) => byte);
+    for (const type of ['application/octet-stream', 'application/json']) {
+      const overlay = await startRegistryOverlay({
+        packs: new Map(),
+        fetch: (() =>
+          Promise.resolve(
+            new Response(bytes, { headers: { 'content-type': type } }),
+          )) as typeof fetch,
+        cacheDirectory: await directory(),
+      });
+      const response = await fetch(`${overlay.url}react/-/react-19.0.0.tar.gz`);
+      const served = new Uint8Array(await response.arrayBuffer());
+      await overlay.close();
+      expect(served).toEqual(bytes);
+    }
   });
 
   it('forwards anything but a GET', async () => {
