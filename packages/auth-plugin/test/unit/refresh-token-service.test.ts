@@ -536,6 +536,7 @@ describe('RefreshTokenService', () => {
       { accessTokenExpiresAt: -Infinity },
       { accessTokenJti: null },
       { accessTokenJti: '' },
+      { accessTokenJti: null, accessTokenExpiresAt: undefined },
     ])('refuses a sign-out and a rotation when the store answers with %o', async (stored) => {
       const message = 'accessTokenJti' in stored ? 'non-empty string' : 'finite number';
       const runtime = createFakeRuntime(0);

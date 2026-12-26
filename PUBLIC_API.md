@@ -4873,7 +4873,9 @@ single-process; multi-instance deployments must supply a shared implementation. 
 `RefreshTokenStore` implementations must preserve `familyId` (and, with `sessionStamp`, `stamp`: a
 dropped stamp makes every refresh refuse) and make `rotate(jti, successor)` and `revokeFamily(jti)`
 linearizable per family: family revocation must durably block later rotations and include any
-earlier successor.
+earlier successor. `rotated` must be `true` or `false`, and with an access-token revocation store
+`accessTokenJti` must be the text and `accessTokenExpiresAt` the number the record was saved with;
+anything else throws a `TypeError` (0.15.0).
 
 `MemoryRefreshTokenStore` expires records lazily on `get()` and through amortised sweeps on
 `save()`, starting at 1,024 entries and doubling the surviving size for the next sweep (minimum
@@ -4986,7 +4988,8 @@ interface IQuotaRedisClient {
 check and limit resolution as `reserve`: `used`, the resolved `limit` and `remaining`
 (`max(0, limit - used)`; both `undefined` when unlimited) and `windowEndsAt` in epoch milliseconds.
 `IQuotaStore.read` answers `0` for an absent or expired window; `RedisQuotaStore` wraps a failure or
-malformed reply in `QuotaStoreUnavailableError`. Both members are required.
+malformed reply in `QuotaStoreUnavailableError`. Both members are required. `admitted` must be
+`true` or `false`; anything else makes `reserve` throw a `TypeError` (0.15.0).
 
 `createQuota(options: QuotaOptions): IQuota` validates a non-empty `[a-z0-9-]+` policy name,
 positive safe integer millisecond window or UTC calendar window, and non-negative safe integer

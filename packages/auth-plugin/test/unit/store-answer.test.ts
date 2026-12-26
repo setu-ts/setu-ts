@@ -1,7 +1,8 @@
 /**
  * The yes-or-no answers of the stores an application may write itself. Every
- * method is listed once, with a call that reaches it; the SAML store's is in
- * `saml-acs.test.ts`, where a signed answer is available.
+ * method is listed once, with a call that reaches it. Two have their own tests:
+ * the SAML store in `saml-acs.test.ts`, where a signed answer is available, and
+ * the access-token revocation store, whose answer ends in a 503.
  *
  * @module
  */
@@ -9,6 +10,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { decodeBase32 } from '../../src/mfa/base32.ts';
 import { computeTotpCode, totpCounter } from '../../src/mfa/totp-codes.ts';
 import { TotpService } from '../../src/mfa/totp-service.ts';
+import { MemoryQuotaStore } from '../../src/quota/memory-quota-store.ts';
+import { createQuota } from '../../src/quota/quota.ts';
+import { QuotaExceededError } from '../../src/quota/refusal.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { RefreshTokenService } from '../../src/services/refresh-token-service.ts';
 import { MemoryRefreshTokenStore } from '../../src/stores/refresh-token-store.ts';
@@ -59,6 +63,35 @@ async function passkey() {
 
 /** Makes one store method answer `answer`, then calls what reads it. */
 const CALLS: Record<string, (answer: boolean) => Promise<unknown>> = {
+  'IQuotaStore.reserve().admitted': (admitted) => {
+    const runtime = createFakeRuntime(0);
+    const store = new MemoryQuotaStore(runtime);
+    vi.spyOn(store, 'reserve').mockResolvedValue({ admitted, used: 100 });
+    const quota = createQuota({ name: 'spend', limit: 100, window: 'utc-day', store, runtime });
+    return quota.reserve('u1', 1).then(
+      () => 'ok',
+      (error: unknown) => {
+        if (error instanceof QuotaExceededError) return 'refused';
+        throw error;
+      },
+    );
+  },
+  'ITotpStore.getEnrolment().confirmed': async (confirmed) => {
+    const { store, service, code, confirm } = await totp();
+    const enrolment = await store.getEnrolment('u1');
+    vi.spyOn(store, 'getEnrolment').mockResolvedValue({ ...enrolment!, confirmed });
+    if (typeof confirmed !== 'boolean') {
+      const proof = await code();
+      for (const call of [
+        confirm,
+        () => service.generateRecoveryCodes('u1', proof),
+        () => service.disable('u1', proof),
+      ]) {
+        await expect(call()).rejects.toThrow('ITotpStore.getEnrolment().confirmed');
+      }
+    }
+    return service.verify('u1', await code());
+  },
   'ITotpStore.claimStep': async (answer) => {
     const { store, service, code, confirmed } = await totp();
     await confirmed();
@@ -122,8 +155,8 @@ describe('the answer of a store', () => {
     for (const answer of [{ rowCount: 0 }, 1, 0, 'true', null, undefined]) {
       await expect(call(answer as unknown as boolean)).rejects.toThrow(
         new TypeError(
-          `auth-plugin: ${method} must answer true or false. A database returns a row count: ` +
-            'answer count === 1.',
+          `auth-plugin: ${method} must be true or false, not a number, text or a database result. ` +
+            'For a row count, answer count === 1.',
         ),
       );
     }

@@ -1,5 +1,6 @@
 /** Weighted, reserve-then-settle quotas with epoch or UTC calendar windows. @module */
 import type { IRuntimeServices } from '@setu-ts/common';
+import { storeAnswer } from '../utils/store-answer.ts';
 import { QuotaExceededError } from './refusal.ts';
 
 /** An immutable receipt issued by one quota. @since 0.12.0 */
@@ -16,7 +17,10 @@ export type QuotaReservation = {
 export interface IQuotaStore {
   /** Reads used units without charging; zero when absent or expired. @since 0.13.0 */
   read(key: string, windowId: string): Promise<number>;
-  /** Atomically admits and adds amount only if the limit permits it. */
+  /**
+   * Atomically admits and adds amount only if the limit permits it. `admitted` is
+   * `true` or `false`; the quota throws a `TypeError` for anything else.
+   */
   reserve(
     key: string,
     windowId: string,
@@ -257,7 +261,7 @@ export function createQuota(options: QuotaOptions): IQuota {
         resolvedLimit,
         period.expireAt,
       );
-      if (!result.admitted)
+      if (!storeAnswer(result.admitted, 'IQuotaStore.reserve().admitted'))
         throw new QuotaExceededError(
           name,
           Math.max(1, Math.ceil((period.end - now) / 1000)),

@@ -358,9 +358,11 @@ export class RefreshTokenService {
    *   revoke the family)
    * @throws {InvalidPrincipalError} When `resolvePrincipal` answers with an unusable user,
    *   with nothing revoked
-   * @throws {TypeError} When the store answers with an unusable `accessTokenJti` or
-   *   `accessTokenExpiresAt`, with nothing rotated, or `rotate()` with a `rotated` that
-   *   is not a boolean
+   * @throws {TypeError} With an access-token revocation store, when the refresh-token store
+   *   answers with an unusable `accessTokenJti` or `accessTokenExpiresAt`; nothing is
+   *   rotated. Also when `rotate()` answers with a `rotated` that is not a boolean: the
+   *   old access token is then revoked, and the refresh token is spent if the store
+   *   rotated it
    * @throws Whatever `resolvePrincipal` or a store throws; the presented token stays usable
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
@@ -465,8 +467,9 @@ export class RefreshTokenService {
    *
    * @param refreshToken - The presented refresh token
    * @returns Whether a live record was revoked
-   * @throws {TypeError} When the store answers with an unusable `accessTokenJti` or
-   *   `accessTokenExpiresAt`
+   * @throws {TypeError} With an access-token revocation store, when the refresh-token store
+   *   answers with an unusable `accessTokenJti` or `accessTokenExpiresAt` for an access
+   *   token that has not expired
    * @throws Whatever a store throws
    */
   async revoke(refreshToken: string): Promise<boolean> {
@@ -500,27 +503,25 @@ export class RefreshTokenService {
     readonly accessTokenJti?: string;
     readonly accessTokenExpiresAt?: number;
   }): Promise<void> {
+    const { accessTokenJti, accessTokenExpiresAt } = record;
+    if (this.accessTokenRevocationStore === undefined) return Promise.resolve();
     if (
-      this.accessTokenRevocationStore === undefined ||
-      record.accessTokenJti === undefined ||
-      record.accessTokenExpiresAt === undefined
+      accessTokenJti !== undefined &&
+      (typeof accessTokenJti !== 'string' || accessTokenJti === '')
     ) {
-      return Promise.resolve();
-    }
-    if (typeof record.accessTokenJti !== 'string' || record.accessTokenJti === '') {
       return Promise.reject(
         new TypeError('RefreshTokenService: a stored accessTokenJti must be a non-empty string'),
       );
     }
-    if (!Number.isFinite(record.accessTokenExpiresAt)) {
+    if (accessTokenExpiresAt !== undefined && !Number.isFinite(accessTokenExpiresAt)) {
       return Promise.reject(
         new TypeError('RefreshTokenService: a stored accessTokenExpiresAt must be a finite number'),
       );
     }
-    return this.accessTokenRevocationStore.revoke(
-      record.accessTokenJti,
-      record.accessTokenExpiresAt,
-    );
+    if (accessTokenJti === undefined || accessTokenExpiresAt === undefined) {
+      return Promise.resolve();
+    }
+    return this.accessTokenRevocationStore.revoke(accessTokenJti, accessTokenExpiresAt);
   }
 
   /**

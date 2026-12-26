@@ -260,7 +260,8 @@ milliseconds. It checks the key and resolves the limit exactly as `reserve` does
 built on it cannot disagree with what the quota admits. A custom `IQuotaStore` implements
 `read(key, windowId)`, answering `0` for a window it has no counter for, and
 `adjust(key, windowId, delta, expireAt, adjustmentId)`, which applies each `adjustmentId` once. It
-must remember an id for at least one hour, as the shipped stores do.
+must remember an id for at least one hour, as the shipped stores do. `reserve` answers with an
+`admitted` of `true` or `false`; anything else makes the quota throw a `TypeError`.
 
 Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ client, namespace })`
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and

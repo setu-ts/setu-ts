@@ -16,7 +16,7 @@
 
 import type { IAuthSessionService, IRequestContext, IRuntimeServices } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { ITotpStore } from '../stores/totp-store.ts';
+import type { ITotpStore, TotpEnrolment } from '../stores/totp-store.ts';
 import {
   asPendingPromotion,
   reportSignInEvent,
@@ -201,7 +201,7 @@ export class TotpService {
     code: string,
     proof?: string,
   ): Promise<ConfirmEnrolmentResult> {
-    const existing = await this.#store.getEnrolment(principalId);
+    const existing = await this.#enrolment(principalId);
     if (existing === null) {
       return { status: 'not-enrolled' };
     }
@@ -266,7 +266,7 @@ export class TotpService {
     if (!(await this.#reserve(principalId))) {
       return 'locked';
     }
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#enrolment(principalId);
     if (enrolment === null || !enrolment.confirmed) {
       // A factor the user has never confirmed is not a factor yet.
       return 'not-enrolled';
@@ -302,6 +302,15 @@ export class TotpService {
       windowMs: LOCKOUT_WINDOW_MS,
     });
     return storeAnswer(attempt.allowed, 'ITotpStore.reserveAttempt().allowed');
+  }
+
+  /** Reads the enrolment; `null` when the principal has none. */
+  async #enrolment(principalId: string): Promise<TotpEnrolment | null> {
+    const enrolment = await this.#store.getEnrolment(principalId);
+    if (enrolment !== null) {
+      storeAnswer(enrolment.confirmed, 'ITotpStore.getEnrolment().confirmed');
+    }
+    return enrolment;
   }
 
   /** Claims a code's step; `false` when it was already used. */
@@ -380,7 +389,7 @@ export class TotpService {
    * @returns The new codes, or why the regeneration was refused
    */
   async generateRecoveryCodes(principalId: string, proof?: string): Promise<RecoveryCodesResult> {
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#enrolment(principalId);
     if (enrolment === null || !enrolment.confirmed) {
       return { status: 'not-enrolled' };
     }
@@ -464,7 +473,7 @@ export class TotpService {
    * @returns `'ok'`, or why the call was refused
    */
   async disable(principalId: string, proof?: string): Promise<DisableResult> {
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#enrolment(principalId);
     if (enrolment === null) {
       return 'not-enrolled';
     }

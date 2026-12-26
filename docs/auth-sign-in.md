@@ -736,8 +736,8 @@ a shared implementation, and must implement `stageSecret`, `confirmSecret`, `cla
 `reserveAttempt` and `consumeRecoveryCode` as single atomic operations (a compare-and-set or a
 transaction) — each one closes a race that a read followed by a write reopens. Where the contract
 says `true` or `false`, any other answer throws a `TypeError` that names the method: a database
-returns a row count, so answer `count === 1`. The same goes for `claimAssertionId`, `updateCounter`
-and `claimChallenge`.
+returns a row count, so answer `count === 1`. The same goes for the record's `confirmed`, and for
+`claimAssertionId`, `updateCounter` and `claimChallenge`.
 
 A shared `ITotpStore` implementation must preserve these operations across replicas:
 
