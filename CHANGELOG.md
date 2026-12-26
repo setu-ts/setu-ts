@@ -28,7 +28,8 @@ All notable changes to this project are documented here. The format follows
   whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
   ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
 - **BREAKING — database-plugin** (PR pending) — The lists in the data of one Prisma write hold at
-  most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999
+  most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; JSON data of
+  the model itself counts as one value
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **BREAKING — database-plugin** (PR pending) — A Prisma `Decimal` field takes at most 1,000 digits
   on either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a

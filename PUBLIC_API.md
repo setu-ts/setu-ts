@@ -2748,8 +2748,13 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of
   a write, `NaN` and an infinite number. Text in the data of a write to a related model is not
   checked. On a Prisma JSON field or a path inside one, `gt`, `gte`, `lt` and `lte` take text or a
-  number; `null` and a boolean are refused with `InvalidFieldValueError` (400). An object in the
-  data of a write through Prisma may not have a reserved name at any depth; it is refused with
+  number; `null` and a boolean are refused with `InvalidFieldValueError` (400). The lists in the
+  data of one write through Prisma hold at most 10,000 members together, related records included,
+  and a `Date` in a condition, a key or the data has a year from 0000 to 9999; anything else is
+  refused with `InvalidFieldValueError` (400). Data for a JSON field of the model itself counts as
+  one value, and each member of a list of JSON as one; a `Date` there is not checked, so pass it as
+  text. The lists and dates inside JSON of a related record are checked too. An object in the data
+  of a write through Prisma may not have a reserved name at any depth; it is refused with
   `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its column: a
   number, bigint or boolean is sent as text to a text column, and a number column refuses a `Date`
   and text that is not a number (a whole number for an integer column) with `InvalidFieldValueError`
@@ -2782,13 +2787,15 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
 - A refusal rejects the promise the method returns, on every adapter.
 - Two adapters also refuse a condition with too many values: Drizzle on PostgreSQL, CockroachDB and
   MySQL above 65,000, where a path inside a document counts as one more value, and Prisma above
-  10,000, counted in the same way over `where` and `filter`. Prisma has a lower bound of its own on
-  SQLite and SQL Server: there it splits a long `in` list over several statements when the query has
-  no sort and no limit, and refuses the query otherwise. D1 refuses a read that binds more than 100
-  values, the limit and the offset included, with `CloudflareUnsupportedError`, a masked 500. Some
-  databases take fewer than 1,000 conditions and answer a masked 500 above their own limit: SQLite
-  about 1,000 in one group (the `where` fields are a group of their own), and DynamoDB 300 operators
-  in one expression, which is about 150 conditions in an `or`, and 100 values in one `in`.
+  10,000, counted in the same way over `where` and `filter`. Prisma has a lower bound of its own for
+  one statement on SQLite (999 values) and SQL Server (2,098), the limit and the offset included.
+  Above it, a `findAll` without a sort, a limit or an offset may run as several statements; any
+  other read, `count` included, is refused with `InvalidQueryError` (400). Keep a query below the
+  bound there. D1 refuses a read that binds more than 100 values, the limit and the offset included,
+  with `CloudflareUnsupportedError`, a masked 500. Some databases take fewer than 1,000 conditions
+  and answer a masked 500 above their own limit: SQLite about 1,000 in one group (the `where` fields
+  are a group of their own), and DynamoDB 300 operators in one expression, which is about 150
+  conditions in an `or`, and 100 values in one `in`.
 
 Every member except `updateWhere?` and `deleteWhere?` is **required** — including `findPage`, which
 is easy to miss because the sibling `IDataSource.findPage?` is optional. A class implementing

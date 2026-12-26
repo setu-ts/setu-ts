@@ -139,8 +139,9 @@ members or related records at once, or use a `Date` outside the years 0000 to 99
 
 `where` and `filter` hold at most 10,000 values together; more is refused with `InvalidQueryError`
 (400). The lists in the data of one write hold at most 10,000 members together, and a `Date` has a
-year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400). Split a longer
-list over several calls, or use your own Prisma client.
+year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400). A value for
+the model's own JSON field counts as one, and a `Date` in it is not checked: pass it as text. Split
+a longer list, or use your own Prisma client. Keep other times in a text or `BigInt` column.
 
 ### Create the Prisma client with `queryPlanCacheMaxSize: 100`
 
