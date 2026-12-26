@@ -146,7 +146,7 @@ describe('static-assets', () => {
 
     expect(result).toEqual(mockResp.result);
     expect(mockResp.status).toBe(200);
-    expect(mockResp.headers.get('Content-Type')).toBe('text/javascript');
+    expect(mockResp.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
     expect(mockResp.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
     expect(mockResp.sentBody).not.toBeNull();
   });
@@ -171,7 +171,7 @@ describe('static-assets', () => {
 
     await handler(ctx);
 
-    expect(mockResp.headers.get('Content-Type')).toBe('text/css');
+    expect(mockResp.headers.get('Content-Type')).toBe('text/css; charset=utf-8');
     expect(mockResp.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
   });
 
@@ -544,7 +544,7 @@ describe('static-assets', () => {
     await handler(ctx);
 
     expect(mockResp.status).toBe(200);
-    expect(mockResp.headers.get('Content-Type')).toBe('text/html');
+    expect(mockResp.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
   });
 
   describe('validators and 304', () => {

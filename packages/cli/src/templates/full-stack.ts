@@ -12,6 +12,8 @@
  * @module
  */
 
+import type { TargetRuntime } from '../constants.ts';
+import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { AppFactoryRenderContext, LocalImport, TemplateDefinition } from './registry.ts';
 import {
   seamFiles,
@@ -246,6 +248,20 @@ const FULL_STACK_SEAMS = seamsFor(new Set<string>()).filter(
   (spec) => spec.schematic !== 'controller',
 );
 
+/** The files the template emits on `runtime`; the platform serves the client files on Workers. */
+function fullStackFiles(runtime: TargetRuntime): readonly GeneratedFile[] {
+  return [
+    ...FULL_STACK_APP_FILES,
+    ...fullStackModuleFiles(),
+    ...FULL_STACK_UI_FILES,
+    ...buildFullStackBuildFiles(
+      FULL_STACK_APP_FRAMEWORK_PACKAGES,
+      runtime !== 'cloudflare-workers',
+    ),
+    ...seamFiles(FULL_STACK_SEAMS),
+  ];
+}
+
 /**
  * The `full-stack` template definition.
  *
@@ -304,13 +320,8 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
     // manifest must carry it even though setu.config.ts names no symbol.
     { pkg: 'react-router-plugin', symbols: ['type ReactRouterPluginOptions'] },
   ],
-  files: [
-    ...FULL_STACK_APP_FILES,
-    ...fullStackModuleFiles(),
-    ...FULL_STACK_UI_FILES,
-    ...buildFullStackBuildFiles(FULL_STACK_APP_FRAMEWORK_PACKAGES),
-    ...seamFiles(FULL_STACK_SEAMS),
-  ],
+  files: fullStackFiles('node'),
+  filesForRuntime: fullStackFiles,
   localImports: [...FULL_STACK_LOCAL_IMPORTS, ...seamLocalImports(FULL_STACK_SEAMS)],
   // Statements rather than plugin-array entries: this host composes through a
   // starter, so `plugins` must stay empty and there is nothing to spread into.

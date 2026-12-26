@@ -5,19 +5,21 @@
  */
 
 /**
- * Maps file extensions to content types.
+ * Maps file extensions to content types. Text types name UTF-8: without a
+ * charset a browser may guess another encoding.
  *
  * @since 0.1.0
  */
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.cjs': 'text/javascript',
-  '.css': 'text/css',
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.json': 'application/json',
-  '.svg': 'image/svg+xml',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.cjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -29,25 +31,26 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
   '.woff': 'font/woff',
-  '.txt': 'text/plain',
-  '.xml': 'application/xml',
-  '.map': 'application/json',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.eot': 'application/vnd.ms-fontobject',
-  '.md': 'text/markdown',
+  '.md': 'text/markdown; charset=utf-8',
   '.pdf': 'application/pdf',
   '.zip': 'application/zip',
   '.gz': 'application/gzip',
   '.br': 'application/brotli',
   '.bmp': 'image/bmp',
-  '.csv': 'text/csv',
-  '.ics': 'text/calendar',
+  '.csv': 'text/csv; charset=utf-8',
+  '.ics': 'text/calendar; charset=utf-8',
 } as const;
 
 /**
- * Returns the content type for a file based on its extension.
+ * Returns the content type for a file based on its extension. Text, JavaScript,
+ * JSON, SVG and XML types carry `charset=utf-8`.
  *
  * @param path - The file path
  * @returns The content type, or 'application/octet-stream' if unknown

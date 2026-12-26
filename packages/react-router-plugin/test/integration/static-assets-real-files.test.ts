@@ -148,7 +148,7 @@ describe('static-assets — real files', () => {
     await handler(ctx);
 
     expect(mockResp.status).toBe(200);
-    expect(mockResp.headers.get('Content-Type')).toBe('text/javascript');
+    expect(mockResp.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
     expect(mockResp.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
     expect(mockResp.sentBody).not.toBeNull();
   });
@@ -202,7 +202,7 @@ describe('static-assets — real files', () => {
     await handler(ctx);
 
     expect(mockResp.status).toBe(200);
-    expect(mockResp.headers.get('Content-Type')).toBe('text/css');
+    expect(mockResp.headers.get('Content-Type')).toBe('text/css; charset=utf-8');
   });
 
   it('serves a file with no extension as application/octet-stream', async () => {
@@ -242,7 +242,7 @@ describe('static-assets — real files', () => {
     const second = buildMockResponse();
     await handler(buildMockCtx('/assets/style.css', second));
     expect(second.status).toBe(200);
-    expect(second.headers.get('Content-Type')).toBe('text/css');
+    expect(second.headers.get('Content-Type')).toBe('text/css; charset=utf-8');
   });
 
   it('returns 404 for a symlink inside assets that points to a file OUTSIDE (realPath containment)', async () => {

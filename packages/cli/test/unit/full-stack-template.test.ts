@@ -1,6 +1,8 @@
 import { run as runProcess, tempDir } from '../../../../test/node-helpers.ts';
+import { randomBytes } from 'node:crypto';
 import * as nodeFs from 'node:fs/promises';
 import vm from 'node:vm';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import ts from 'typescript';
 import type { IConfig } from '@setu-ts/common';
 import { configDouble } from '../../../../test/fixtures/capability-doubles.ts';
@@ -957,6 +959,87 @@ describe('full-stack vite.config.ts | executed', () => {
   });
 });
 
+describe('full-stack vite.config.ts | client files', () => {
+  const viteConfig = (runtime: TargetRuntime) =>
+    projectFiles('probe', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
+      (file) => file.path === 'vite.config.ts',
+    )!.contents;
+
+  it('leaves the client files to the platform on Workers', () => {
+    const workers = viteConfig('cloudflare-workers');
+    for (const part of ['compressClientFiles', 'node:zlib', 'optimizeDeps', 'type Plugin']) {
+      expect(workers).not.toContain(part);
+      for (const runtime of ['node', 'deno', 'bun'] as const)
+        expect(viteConfig(runtime), runtime).toContain(part);
+    }
+  });
+
+  it('writes compressed copies of the text files a copy makes smaller', async () => {
+    const root = await tempDir({ prefix: 'setu-compress-' });
+    try {
+      const stub = async (name: string, file: string, contents: string) => {
+        await nodeFs.mkdir(`${root}/node_modules/${name}`, { recursive: true });
+        await nodeFs.writeFile(
+          `${root}/node_modules/${name}/package.json`,
+          JSON.stringify({ type: 'module', exports: { [file]: './index.js' } }),
+        );
+        await nodeFs.writeFile(`${root}/node_modules/${name}/index.js`, contents);
+      };
+      await stub('vite', '.', 'export const defineConfig = (config) => config;');
+      await stub('@react-router/dev', './vite', 'export const reactRouter = () => ({});');
+      await stub('@tailwindcss/vite', '.', 'export default () => ({});');
+      await nodeFs.writeFile(`${root}/package.json`, '{"type":"module"}');
+      await nodeFs.writeFile(`${root}/vite.config.ts`, viteConfig('node'));
+      const client = `${root}/build/client`;
+      await nodeFs.mkdir(`${client}/assets`, { recursive: true });
+      const text = 'const value = 1;\n'.repeat(200);
+      await nodeFs.writeFile(`${client}/assets/app.js`, text);
+      await nodeFs.writeFile(`${client}/assets/small.js`, 'export {};');
+      await nodeFs.writeFile(`${client}/assets/photo.png`, text);
+      await nodeFs.writeFile(`${client}/assets/noise.wasm`, randomBytes(4096));
+      await nodeFs.writeFile(`${client}/robots.txt`, text);
+      await nodeFs.writeFile(`${client}/robots.txt.br`, 'from public');
+      await nodeFs.writeFile(
+        `${root}/run.ts`,
+        `import config from './vite.config.ts';
+const plugin = config.plugins.find((entry) => entry.name === 'compress-client-files');
+if (plugin.apply !== 'build' || plugin.buildApp.order !== 'post') throw new Error('wrong phase');
+const root = import.meta.dirname;
+await plugin.buildApp.handler({
+  config: { root },
+  environments: { client: { config: { build: { outDir: 'build/client' } } } },
+});
+await plugin.buildApp.handler({ config: { root }, environments: {} });
+`,
+      );
+      const result = await runProcess(process.execPath, {
+        args: [`${root}/run.ts`],
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      expect(result.code, new TextDecoder().decode(result.stderr)).toBe(0);
+      expect((await nodeFs.readdir(client, { recursive: true })).sort()).toEqual([
+        'assets',
+        'assets/app.js',
+        'assets/app.js.br',
+        'assets/app.js.gz',
+        'assets/noise.wasm',
+        'assets/photo.png',
+        'assets/small.js',
+        'robots.txt',
+        'robots.txt.br',
+        'robots.txt.gz',
+      ]);
+      const read = (path: string) => nodeFs.readFile(`${client}/${path}`);
+      expect(brotliDecompressSync(await read('assets/app.js.br')).toString()).toBe(text);
+      expect(gunzipSync(await read('assets/app.js.gz')).toString()).toBe(text);
+      expect((await read('robots.txt.br')).toString()).toBe('from public');
+    } finally {
+      await nodeFs.rm(root, { recursive: true });
+    }
+  });
+});
+
 describe('full-stack app files | module-level shape', () => {
   it('keeps every app/server/ module server-only by name', () => {
     const server = FULL_STACK_APP_FILES.filter((file) => file.path.startsWith('app/server/'));
@@ -1017,7 +1100,7 @@ describe('full-stack styling foundation (M123)', () => {
       "import { cn } from 'cn';",
     );
     expect(paths).not.toContain('app/lib/utils.ts');
-    expect(contentsOf('vite.config.ts')).toContain('plugins: [tailwindcss(), reactRouter()]');
+    expect(contentsOf('vite.config.ts')).toContain('plugins: [tailwindcss(), reactRouter(),');
     expect(FULL_STACK_NPM_DEPENDENCIES).not.toHaveProperty('clsx');
     expect(FULL_STACK_NPM_DEPENDENCIES).not.toHaveProperty('tailwind-merge');
     const pins = {
