@@ -115,6 +115,12 @@ async function checkPersistedBookmark(origin: string, created: Bookmark): Promis
     body: JSON.stringify({ email: 'reader@example.com', password: 'example-only-password' }),
   });
   expect(login.status).toBe(200);
+  const taken = await fetch(`${origin}/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'reader@example.com', password: 'example-only-password' }),
+  });
+  expect(taken.status, await taken.text()).toBe(409);
   const { accessToken } = (await login.json()) as { accessToken: string };
   const headers = { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' };
   const url = `${origin}/bookmarks/${created.id}`;

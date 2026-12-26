@@ -29,6 +29,17 @@ interface Case {
 const cases: readonly Case[] = [
   { name: 'no authentication', expected: defaults },
   { name: 'no credential options', auth: {}, expected: defaults },
+  {
+    name: 'null authentication from a JavaScript caller',
+    auth: null as unknown as RestStarterOptions['auth'],
+    expected: defaults,
+  },
+  {
+    name: 'null OpenAPI options from a JavaScript caller',
+    auth: jwt,
+    openapi: null as unknown as OpenApiPluginOptions,
+    expected: { ...defaults, ...bearer },
+  },
   { name: 'empty issuer array', auth: { issuers: [] }, expected: defaults },
   { name: 'JWT', auth: jwt, expected: { ...defaults, ...bearer } },
   { name: 'trusted issuer', auth: { issuers: [issuer] }, expected: { ...defaults, ...bearer } },

@@ -15,11 +15,11 @@ cutting a release renames that heading to the version and is a rename, not a rec
 ### Check the sign-in your starter's OpenAPI document shows
 
 **Who:** starter applications whose only sign-in is a JWT in `Authorization: Bearer`, with none of
-`securitySchemes`, `security` and `deriveSecurity` set in `openapi`.
+`securitySchemes`, `security` and `deriveSecurity` set in `openapi` or in a named document.
 
-The document now declares `bearerAuth` and lists it on every route a guard protects. To keep your
-own, set any of the three yourself; `openapi: { securitySchemes: {} }` leaves the document as it
-was.
+The document now declares `bearerAuth`, lists it and a `WWW-Authenticate` header on routes with an
+auth guard, and marks `publicRoute()` routes as public. `openapi: { securitySchemes: {} }` leaves
+the document as it was.
 
 ### Stay on `prisma` 7
 

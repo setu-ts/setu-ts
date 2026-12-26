@@ -1034,23 +1034,31 @@ function withCallArgumentEntries(
   // A comma boundary ends its entry one before the next start (the comma);
   // the last entry ends at the closing brace itself, `literalEnd`.
   const ends = [...starts.slice(1).map((start) => start - 1), literalEnd];
-  const entries = starts
-    .map((start, index) => source.slice(start, ends[index]).trim())
-    .filter((text) => text !== '');
   const visible = maskComments(source) ?? source;
+  // A piece holding only a comment is kept as it is: a comma after it would be a
+  // syntax error.
+  const entries = starts
+    .map((start, index) => ({
+      text: source.slice(start, ends[index]).trim(),
+      comma: visible.slice(start, ends[index]).trim() === '' ? '' : ',',
+    }))
+    .filter(({ text }) => text !== '');
   let merged: string;
   if (entries.length === 0 || !source.slice(at + 1, literalEnd).includes('\n')) {
     // A single-line (or empty) literal expands: its properties split onto lines
     // of their own, exactly as the starter-arm merge does.
-    const lines = [...entries.map((text) => `${padding}${text},`), ...rendered].join('\n');
+    const lines = [
+      ...entries.map(({ text, comma }) => `${padding}${text}${comma}`),
+      ...rendered,
+    ].join('\n');
     merged = `${source.slice(0, at)}{\n${lines}\n${' '.repeat(indent - 2)}}${source.slice(literalEnd + 1)}`;
   } else {
     // A multi-line literal keeps its body; a missing trailing comma is added
-    // before any end-of-line comment.
+    // before any end-of-line comment, unless the body holds comments only.
     let literalBody = source.slice(at + 1, literalEnd).trimEnd();
     let last = literalEnd - 1;
     while (last >= at + 1 && visible[last]!.trim() === '') last--;
-    if (visible[last] !== ',') {
+    if (last > at && visible[last] !== ',') {
       const relative = last + 1 - (at + 1);
       literalBody = `${literalBody.slice(0, relative)},${literalBody.slice(relative)}`;
     }
@@ -2491,8 +2499,7 @@ async function bearerOpenApiEdit(
   const ast = await parseConfigAst(source);
   if (ast.starterCalls.length > 0 || composingStarter(source) !== undefined) return undefined;
   if (ast.openApiSecurity === 'set' || ast.openApiSecurity === 'absent') return undefined;
-  const printed =
-    authWillBePrinted && ast.authSignedValuesSource === 'none' && ast.undecidable === undefined;
+  const printed = authWillBePrinted && ast.authSignedValuesSource === 'none';
   if (!ast.tokenOnlyAuth && !printed) return undefined;
   const edited =
     printed || retargeted || ast.openApiSecurity !== 'editable'
@@ -2503,7 +2510,10 @@ async function bearerOpenApiEdit(
           { args: `{ ${BEARER_OPENAPI_OPTIONS.join(', ')} }`, imports: [], files: [] },
           undefined,
         );
-  return edited === undefined ? { guidance: 'manual' } : { source: edited, guidance: 'wired' };
+  // The edit is kept only when the parser finds the options in what it produced.
+  return edited === undefined || (await parseConfigAst(edited)).openApiSecurity !== 'set'
+    ? { guidance: 'manual' }
+    : { source: edited, guidance: 'wired' };
 }
 
 /** Reports the merged options, or prints them for a call the CLI cannot edit. */
@@ -5711,6 +5721,9 @@ async function addOne(
 
   let configSource: string | undefined;
   let openApiEdit: BearerOpenApiEdit | undefined;
+  // Whether this run edited the package's own registration. The bearer options
+  // merged into an OpenApiPlugin call are reported apart from it.
+  let configWired = false;
   let configRetargeted = false;
   // Set when the run gave the CLI's own bare provider call the chosen options.
   let rewroteBareCall: string | undefined;
@@ -5842,6 +5855,7 @@ async function addOne(
       ).catch(() => undefined);
       const contents = openApiEdit?.source ?? imported;
       if (contents !== undefined) edits.push({ path: configPath, contents });
+      configWired = imported !== undefined;
       configSource = contents ?? config;
     }
   } catch {
@@ -5885,13 +5899,6 @@ async function addOne(
     edits.push({ path: joinPath(root, file.path), contents: file.contents });
   }
 
-  // The barrels exist whether or not the config could be rewritten: the printed
-  // guidance names them, and an import of a missing module would not compile.
-  // Written on a real install, AND whenever the config was just wired to read
-  // them — re-adding an installed package to a config with no provider call
-  // still wires it, and that import must resolve. A re-add that edits nothing
-  // writes nothing.
-  const configWired = edits.some((edit) => edit.path === configPath);
   // Whether the option reached the configuration this run wrote: the merge into
   // the developer's call, the whole call this run inserted, or a starter arm this
   // run wrote carrying it. Read off the text this run produced or left, never by
@@ -5937,6 +5944,12 @@ async function addOne(
       edits.push({ path, contents: file.contents });
     }
   }
+  // The barrels exist whether or not the config could be rewritten: the printed
+  // guidance names them, and an import of a missing module would not compile.
+  // Written on a real install, AND whenever the config was just wired to read
+  // them — re-adding an installed package to a config with no provider call
+  // still wires it, and that import must resolve. A re-add that edits nothing
+  // writes nothing.
   for (const file of installing || configWired ? (seam?.files ?? []) : []) {
     const path = joinPath(dir, file.path);
     try {

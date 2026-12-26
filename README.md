@@ -428,8 +428,8 @@ Each package also carries its own README with options, semantics, and a worked e
 
 **Start here:**
 
-- New to the framework? Read the [Getting Started guide](docs/getting-started.md) or
-  **PUBLIC_API.md** for usage examples.
+- New to the framework? Read the [Getting Started guide](docs/getting-started.md), follow
+  [Build your first app](docs/tutorial.md), or see **PUBLIC_API.md** for usage examples.
 - Need help, want to share beta feedback, or have an idea? Visit
   [GitHub Discussions](https://github.com/setu-ts/setu-ts/discussions).
 - Found a reproducible problem?

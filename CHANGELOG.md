@@ -156,6 +156,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges options
+  into a plugin call that holds a comment.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start

@@ -124,7 +124,8 @@ body. When `validation.errorFormat` names another format, such as `'nestjs'`, th
 with no arguments is valid.
 
 Nine fields configure a plugin the starter **always** registers — omitting one takes that plugin's
-defaults, except `runtime` and `httpSecurity`, which carry the body bound below:
+defaults, except `runtime` and `httpSecurity`, which carry the body bound below, and `openapi`,
+whose error-body and bearer sign-in defaults are described above:
 
 | Option         | Type                        |
 | -------------- | --------------------------- |

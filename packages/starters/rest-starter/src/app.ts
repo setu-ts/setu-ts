@@ -59,26 +59,32 @@ function platformFor(options: RestStarterOptions): RuntimePlatform {
   return options.runtime?.platform ?? detectRuntime();
 }
 
-function declaresSecurity(options: object): boolean {
-  return ['securitySchemes', 'security', 'deriveSecurity'].some((key) =>
-    Object.hasOwn(options, key),
+/** Whether the options hold a security setting; a JavaScript caller's `null` holds none. */
+function declaresSecurity(options: object | null | undefined): boolean {
+  return (
+    options != null &&
+    ['securitySchemes', 'security', 'deriveSecurity'].some((key) => Object.hasOwn(options, key))
   );
 }
 
+/**
+ * The options that document a JWT bearer token, when it is the only way to sign a
+ * request in and neither the application nor a named document sets a security option.
+ */
 function bearerDocumentation(
   auth: RestStarterOptions['auth'],
   openapi: OpenApiPluginOptions | undefined,
 ): OpenApiPluginOptions {
   if (
-    auth === undefined ||
-    (auth.jwt === undefined && !auth.issuers?.length) ||
+    !auth ||
+    (!auth.jwt && !auth.issuers?.length) ||
     auth.session !== undefined ||
     auth.signIn !== undefined ||
     auth.apiKey !== undefined ||
     Boolean(auth.strategies?.length) ||
     (auth.jwt?.header ?? 'authorization').toLowerCase() !== 'authorization' ||
     (auth.jwt?.scheme ?? 'bearer').toLowerCase() !== 'bearer' ||
-    (openapi !== undefined && declaresSecurity(openapi)) ||
+    declaresSecurity(openapi) ||
     Object.values(openapi?.documents ?? {}).some(declaresSecurity)
   )
     return {};
@@ -103,6 +109,10 @@ function bearerDocumentation(
  * caller's own `errorSchema` still wins (M137b §3.8). A custom composition
  * that installs the handler adds `{ errorHandlerInstalled: true }` to
  * `buildRestPlugins`.
+ *
+ * A JWT bearer token as the only sign-in, on the default header, adds the
+ * `bearerAuth` scheme and `deriveSecurity`, unless the caller or a named
+ * document sets a security option.
  *
  * @internal
  * @param openapi - The caller's OpenAPI options, if any.

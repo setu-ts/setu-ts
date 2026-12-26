@@ -1,7 +1,8 @@
 # @setu-ts/openapi-plugin — API documentation and Swagger UI
 
-**Add it:** `setu add openapi` registers `OpenApiPlugin()` in recognized configs; REST already has
-it. Provides `CAPABILITIES.OPENAPI` (`IOpenApiService`).
+**Add it:** `setu add openapi` registers `OpenApiPlugin()` in recognized configs, with bearer
+options when a JWT bearer token is the only sign-in; REST already has it. Provides
+`CAPABILITIES.OPENAPI` (`IOpenApiService`).
 
 ## Serve a spec with bearer-auth documentation
 

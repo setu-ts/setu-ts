@@ -3,8 +3,8 @@
  *
  * This test delegates classification and compilation to the shared fence engine
  * at test/fixtures/snippets/fence-engine.ts, which provides:
- *   - four explicit classifications (compile-complete, compile-fragment,
- *     external-source, non-runnable-pseudocode),
+ *   - five explicit classifications (compile-complete, compile-fragment,
+ *     compile-in-project, external-source, non-runnable-pseudocode),
  *   - a deterministic prelude for fragment compilation,
  *   - and the policy that a @setu-ts/ fence MUST compile (never auto-excluded).
  *

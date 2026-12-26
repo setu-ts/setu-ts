@@ -128,7 +128,8 @@ export interface RestStarterOptions {
    */
   metrics?: MetricsPluginOptions;
   /**
-   * Options for {@linkcode OpenApiPlugin}. Omitted → defaults.
+   * Options for {@linkcode OpenApiPlugin}. Omitted → defaults, plus the
+   * `bearerAuth` scheme when a JWT bearer token is the only sign-in in `auth`.
    */
   openapi?: OpenApiPluginOptions;
   /**

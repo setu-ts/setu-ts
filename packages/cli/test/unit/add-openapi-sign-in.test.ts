@@ -1,6 +1,7 @@
 /** Exercises the CLI's option merge through both add commands. @module */
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli.ts';
+import { parseConfigAst } from '../../src/diagnostics/config-ast.ts';
 import { siteUrl } from '../../src/utils/repository-links.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 
@@ -106,6 +107,62 @@ describe('add auth after OpenAPI', () => {
       expect(h.config()).toBe(wired);
     },
   );
+
+  it.each([
+    "OpenApiPlugin({ errorSchema: 'rfc9457', /* deriveSecurity: later */ })",
+    'OpenApiPlugin({ /* defaults */ })',
+    "OpenApiPlugin({\n        // title: 'Bookmarks',\n      })",
+    "OpenApiPlugin({\n        errorSchema: 'rfc9457',\n        // title: 'Bookmarks',\n      })",
+    "OpenApiPlugin({\n        errorSchema: 'rfc9457' // no comma\n      })",
+    "OpenApiPlugin({ errorSchema: 'rfc9457', title: 'Bookmarks' /* shown */ })",
+  ])('keeps the comments and a config that parses for %s', async (call) => {
+    const h = await project();
+    await h.replace(OPENAPI, call);
+    const result = await h.run(['add', 'auth']);
+    expect(result.code, result.errors.join('\n')).toBe(0);
+    expect(result.out).toContain(WIRED);
+    const ast = await parseConfigAst(h.config());
+    expect(ast.undecidable).toBeUndefined();
+    expect(ast.openApiSecurity).toBe('set');
+    expect(ast.tokenOnlyAuth).toBe(true);
+    const comment = /\/\*.*\*\/|\/\/.*/.exec(call)![0];
+    expect(h.config()).toContain(comment);
+  });
+
+  it.each([true, false])(
+    'reports only the OpenAPI edit for existing auth, dry run %s',
+    async (dry) => {
+      const h = await project();
+      await h.run(['add', 'auth']);
+      const auth = "AuthPlugin({ jwt: { expiresIn: '5m' } })";
+      await h.replace('AuthPlugin({ jwt: {}, rbac: { roles: {} } })', auth);
+      const source = h.config();
+      const start = source.indexOf('OpenApiPlugin({');
+      const end = source.indexOf('}),', source.indexOf(DERIVE)) + 2;
+      await h.write('setu.config.ts', source.slice(0, start) + OPENAPI + source.slice(end));
+      const result = await h.run(['add', 'auth', ...(dry ? ['--dry-run'] : [])]);
+      expect(result.code, result.errors.join('\n')).toBe(0);
+      expect(result.out).toContain(dry ? `would ${WIRED.replace('wired', 'wire')}` : WIRED);
+      expect(result.out.join('\n')).not.toMatch(/registers? AuthPlugin/);
+      expect(h.config()).toContain(auth);
+      expect(h.config().includes(DERIVE)).toBe(!dry);
+    },
+  );
+
+  it('prints the options with the auth registration when the config imports another package', async () => {
+    const h = await project();
+    await h.write('setu.config.ts', "import { Pool } from 'pg';\n" + h.config());
+    const original = h.config();
+    const result = await h.run(['add', 'auth']);
+    expect(result.code, result.errors.join('\n')).toBe(0);
+    expect(result.out.join('\n')).toContain(
+      'Register AuthPlugin({ jwt: {}, rbac: { roles: {} } })',
+    );
+    expect(result.out).toEqual(
+      expect.arrayContaining([MANUAL, `    ${SCHEME},`, `    ${DERIVE},`]),
+    );
+    expect(h.config()).toBe(original);
+  });
 
   it.each([
     'securitySchemes: {}',

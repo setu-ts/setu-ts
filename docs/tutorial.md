@@ -255,6 +255,10 @@ npx setu add auth
 npm install
 ```
 
+The command also writes a random `JWT_SECRET`, the key that signs tokens, to `.env`, which Git
+ignores. It writes a separate secret for tests to `.env.test`. Commit `.env.test` so that a fresh
+copy of the project can run its tests.
+
 In `setu.config.ts`, the new `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` line lets the app issue
 and accept JSON Web Tokens (JWTs). A client sends the token in its `Authorization` header. The CLI
 adds `securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } }` and
@@ -264,8 +268,13 @@ show which routes ask for that header.
 Add the register and login routes. `PasswordHasher` turns a password into a value that can be
 checked later without keeping the password itself. A login for an unknown email still hashes the
 submitted password. This keeps it close in cost to a wrong-password check. Both failures send the
-same reply. The rate limit allows up to 20 attempts per minute from a client. It is local to this
-process.
+same reply. Registering an email that is already taken answers 409.
+
+The rate limit allows 20 requests per minute from one network address, counted across both routes.
+Its `keyGenerator` uses the address because the default counts signed-in callers by user, and a
+caller could then register new accounts to get more password attempts. The count is kept in this
+process. Behind a proxy, every request comes from the proxy's address, so see
+[rate limiting](./auth-limits-events.md#rate-limiting) before you deploy.
 
 ```typescript
 // src/auth/routes.ts
@@ -289,7 +298,11 @@ const Credentials = z.object({
 });
 const TokenResponse = z.object({ accessToken: z.string() });
 const credentials = validateBody(Credentials);
-const limit = rateLimitMiddleware({ windowMs: 60_000, max: 20 });
+const limit = rateLimitMiddleware({
+  windowMs: 60_000,
+  max: 20,
+  keyGenerator: (ctx) => ctx.request.ip ?? 'anonymous',
+});
 
 const users = (ctx: IRequestContext) =>
   ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE).getRepository<User, string>('User');
