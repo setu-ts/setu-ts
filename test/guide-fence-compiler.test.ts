@@ -445,9 +445,10 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
-  total: 493,
-  ts: 358,
-  compile: 325,
+  // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
+  total: 496,
+  ts: 361,
+  compile: 328,
   external: 33,
   pseudocode: 0,
   skipped: 135,
