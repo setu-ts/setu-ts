@@ -77,7 +77,7 @@ export type SignInErrorCode =
 
 /**
  * The fixed code of a sign-in that could not be decided: the provider did not
- * answer, or the application's own mapper failed. A login route answers `503` with it.
+ * answer, or the application's `toPrincipal`, `sessionStamp` or `mfa.required` failed. A login route answers `503` with it.
  */
 export const PROVIDER_UNAVAILABLE_DETAIL = 'provider-unavailable';
 
@@ -542,13 +542,8 @@ function registerCallback(
       // Read after `state`, so nobody else can report one for this login.
       // `error_description` is read by nobody.
       if (typeof ctx.query.error === 'string') {
-        const outage = PROVIDER_OUTAGE_ERRORS.has(ctx.query.error);
-        return failWithEvent(
-          provider,
-          ctx,
-          outage ? PROVIDER_UNAVAILABLE_DETAIL : 'provider-denied',
-          deps,
-        );
+        if (PROVIDER_OUTAGE_ERRORS.has(ctx.query.error)) return unavailable(ctx, ctx.query.error);
+        return failWithEvent(provider, ctx, 'provider-denied', deps);
       }
       const code = ctx.query.code;
       if (typeof code !== 'string' || code.length === 0) {

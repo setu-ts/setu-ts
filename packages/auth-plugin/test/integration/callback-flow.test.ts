@@ -24,6 +24,7 @@ import {
   json,
 } from '../fixtures/sign-in-app.ts';
 import type { BuildOptions, SignInHarness } from '../fixtures/sign-in-app.ts';
+import { recordingLogger } from '../fixtures/scoped.ts';
 
 /** Asserts a 401 whose detail is the given fixed code. */
 async function expectRefused(response: Response, detail: string): Promise<void> {
@@ -112,11 +113,15 @@ describe('sign-in callback route', () => {
   it.each(['server_error', 'temporarily_unavailable'])(
     'answers 503 when the provider reports %s: it refused nobody',
     async (error) => {
-      await start();
+      const logger = recordingLogger();
+      await start({ logger });
       const params = await followLogin(harness, jar);
       const response = await callback(harness, jar, { error, state: params.get('state') ?? '' });
       expect(response.status).toBe(503);
       expect((await json(response)).detail).toBe('provider-unavailable');
+      expect(
+        logger.records.filter(({ level }) => level === 'warn').map(({ message }) => message),
+      ).toEqual([`auth-plugin: signIn['idp'] provider unavailable (${error})`]);
     },
   );
 

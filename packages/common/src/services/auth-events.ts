@@ -68,8 +68,8 @@ export type AuthenticationEventMethod = 'password' | 'oauth' | 'saml' | 'passkey
  * - `'profile-unavailable'` — the provider's userinfo endpoint refused, or
  *   answered with something that is not a profile (plain OAuth 2.0).
  * - `'provider-unavailable'` — the sign-in could not be decided: the provider
- *   or the SAML request store did not answer, or the application's
- *   `toPrincipal` or `passkeys.resolvePrincipal` failed. It says nothing about the person signing in.
+ *   or the SAML request store did not answer, or the application's `toPrincipal`,
+ *   `passkeys.resolvePrincipal`, `sessionStamp` or `mfa.required` failed. It says nothing about the person signing in.
  *   @since 0.15.0
  * - `'assertion-invalid'` — the SAML response did not verify: signature,
  *   issuer, audience, recipient, time window, or a replayed assertion.

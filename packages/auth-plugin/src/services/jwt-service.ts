@@ -37,11 +37,12 @@ function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** The claims that name somebody or something: text, never blank. */
+/** The claims that name somebody or something. */
 const NAMING_CLAIMS = ['sub', 'iss', 'jti'] as const;
 
+/** Whether a claim that is present is a name: the rule for a user's `id`. */
 function isName(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '';
+  return typeof value === 'string' && value !== '';
 }
 
 /**
@@ -86,7 +87,7 @@ function namedParty(
 ): string | undefined {
   if (options === undefined || !Object.hasOwn(options, member)) return fallback;
   const value: unknown = options[member];
-  if (!isName(value)) {
+  if (!isName(value) || value.trim() === '') {
     throw new TypeError(`jwt.sign: ${member} must be a non-empty string, or left out`);
   }
   return value;

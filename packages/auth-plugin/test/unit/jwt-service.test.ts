@@ -449,7 +449,7 @@ describe('token lifetimes and claims', () => {
   });
 
   it.each(['sub', 'iss', 'jti', 'aud'])('sign refuses a %s that names nobody', async (claim) => {
-    for (const value of ['', ' ', null, 42, true, {}, Number.NaN]) {
+    for (const value of ['', null, 42, true, {}, Number.NaN]) {
       await expect(jwt.sign({ [claim]: value })).rejects.toThrow(`payload's ${claim}`);
     }
     await expect(jwt.sign({ sub: 42 })).rejects.toThrow('String(user.id)');

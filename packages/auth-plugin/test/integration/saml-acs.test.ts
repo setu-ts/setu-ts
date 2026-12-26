@@ -581,6 +581,22 @@ describe('SAML ACS (real node-saml)', () => {
     }
   });
 
+  it('sends the browser to failureRedirect when the second-factor rule fails', async () => {
+    harness = await buildSamlApp(key, {
+      provider: { failureRedirect: '/login' },
+      mfa: { required: () => Promise.reject(new Error('policy store down')) },
+    });
+    const jar = new MultiCookieJar();
+    const response = await postAcs(
+      harness,
+      jar,
+      signedResponse(key, await startLogin(harness, jar)),
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('/login?error=provider-unavailable');
+    expect(await signedInUser(jar)).toBeNull();
+  });
+
   it('holds the sign-in for a second factor and redirects to the challenge path', async () => {
     harness = await buildSamlApp(key, {
       mfa: { required: () => true, challengePath: '/mfa' },

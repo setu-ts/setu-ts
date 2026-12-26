@@ -83,7 +83,7 @@ export const SAML_METADATA_CONTENT_TYPE = 'application/samlmetadata+xml';
  *   started: no pending request, another provider's request, or a missing or
  *   mismatched binding cookie.
  * - `provider-unavailable`: the login could not be decided, because the store or
- *   the application's `toPrincipal` failed. It answers `503`, not `401`.
+ *   the application's `toPrincipal`, `sessionStamp` or `mfa.required` failed. It answers `503`, not `401`.
  */
 export type SamlErrorCode = 'assertion-invalid' | 'state-invalid' | 'provider-unavailable';
 

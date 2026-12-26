@@ -86,11 +86,12 @@ export interface IJwtService {
   /**
    * Signs a payload into a JWT.
    *
-   * @param payload - Claims to embed; `exp`, `nbf` and `iat` must be finite numbers
+   * @param payload - Claims to embed; `exp`, `nbf` and `iat` must be finite numbers,
+   *   and `sub`, `iss`, `jti` and `aud` non-empty text (`aud` may be a list of it)
    * @param options - Expiry, audience, issuer
    * @returns The signed token
-   * @throws {TypeError} If an option is present but blank or unusable, or `expiresIn` is given
-   *   beside a payload `exp`
+   * @throws {TypeError} If one of these claims or an option is present but unusable, or
+   *   `expiresIn` is given beside a payload `exp`
    */
   sign(payload: Readonly<Record<string, unknown>>, options?: JwtSignOptions): Promise<string>;
   /**

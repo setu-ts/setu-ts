@@ -882,7 +882,8 @@ export class PasskeyCeremonies {
    * @param ctx - The request context; the session middleware must have run
    * @param body - The parsed JSON request body
    * @returns The sign-in outcome, or why the assertion was refused
-   * @throws {AuthCheckError} When `resolvePrincipal` fails, so nobody can tell
+   * @throws {AuthCheckError} When `resolvePrincipal`, `sessionStamp` or `mfa.required`
+   *   fails, so nobody can tell
    */
   async verifyAuthentication(ctx: IRequestContext, body: unknown): Promise<AuthenticationOutcome> {
     // The principal the server knows independently of the submitted assertion

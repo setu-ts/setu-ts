@@ -16,13 +16,11 @@ describe('modulusBits', () => {
 });
 
 describe('isWeakRsaJwk', () => {
-  /** A modulus of all-set bits; 0xff makes every fourth base64 character a `/`. */
   const modulus = (bytes: number) => encodeBase64Url(new Uint8Array(bytes).fill(0xff));
 
-  it('reads the size whichever way the modulus is written', () => {
+  it('reads the size with and without padding', () => {
     const plain = modulus(256);
-    const otherAlphabet = plain.replaceAll('-', '+').replaceAll('_', '/');
-    for (const n of [plain, `${plain}==`, otherAlphabet, `${otherAlphabet}==`]) {
+    for (const n of [plain, `${plain}==`]) {
       expect(isWeakRsaJwk({ kty: 'RSA', n })).toBe(false);
     }
     for (const n of [modulus(128), `${modulus(128)}=`, `${modulus(128)}==`]) {
@@ -32,7 +30,15 @@ describe('isWeakRsaJwk', () => {
 
   it('calls a modulus nobody can read weak, and leaves other key types alone', () => {
     const plain = modulus(256);
-    for (const n of [undefined, 42, '', '%', `${plain}===`, `${modulus(128)}==${plain}`]) {
+    for (const n of [
+      undefined,
+      42,
+      '',
+      '%',
+      plain.replaceAll('_', '/'),
+      `${plain}===`,
+      `${modulus(128)}==${plain}`,
+    ]) {
       expect(isWeakRsaJwk({ kty: 'RSA', n })).toBe(true);
     }
     expect(isWeakRsaJwk({ kty: 'EC' })).toBe(false);

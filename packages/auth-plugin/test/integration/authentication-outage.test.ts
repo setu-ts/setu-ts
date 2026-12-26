@@ -204,6 +204,18 @@ const SOURCES: Readonly<
 };
 
 describe('a dependency of the request check is down', () => {
+  it.each([[undefined], [null], ['text']])(
+    'logs a callback that rejects with %j',
+    async (cause) => {
+      const { send, logger } = await start(
+        { session: { toPrincipal: () => Promise.reject(cause) as never } },
+        (_app, cookie) => Promise.resolve({ cookie }),
+      );
+      expect((await send('/me')).status).toBe(503);
+      expect(logger.records.filter(({ level }) => level === 'warn')).toHaveLength(1);
+    },
+  );
+
   it.each(Object.entries(SOURCES))('%s', async (_name, source) => {
     const dependency = new Dependency();
     dependency.down = true;

@@ -32,14 +32,9 @@ export function modulusBits(modulus: Uint8Array): number {
 export function isWeakRsaJwk(key: Readonly<Record<string, unknown>>): boolean {
   if (key.kty !== 'RSA') return false;
   if (typeof key.n !== 'string') return true;
-  // Only the size is read here, so padding and the other base64 alphabet, which
-  // every runtime imports, are no reason to call the key small.
-  const modulus = key.n
-    .replace(/={1,2}$/, '')
-    .replaceAll('+', '-')
-    .replaceAll('/', '_');
   try {
-    return modulusBits(decodeBase64Url(modulus)) < MIN_RSA_BITS;
+    // Every runtime imports a padded modulus, so padding does not make the key unreadable.
+    return modulusBits(decodeBase64Url(key.n.replace(/={1,2}$/, ''))) < MIN_RSA_BITS;
   } catch {
     return true;
   }
