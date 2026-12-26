@@ -34,6 +34,8 @@ import {
 import { routeRegistrarSymbol } from '../seams/http.ts';
 import {
   APP_SUPPORT_PATH,
+  MODULE_CONTEXT_PATH,
+  renderModuleContextSupport,
   renderEquals,
   renderTestAppSupport,
   renderTestServer,
@@ -979,7 +981,13 @@ function fsTestPieces(fields: readonly Field[]): {
   readonly payloadJson: string;
   readonly payloadForm: string;
   readonly first: Field;
+  /** The statement declaring the value only this run's record has; empty for a boolean. */
+  readonly uniqueLine: string;
+  /** The form values of the record looked for, and the expression its list item shows. */
+  readonly uniqueForm: string;
   readonly display: string;
+  /** The expression for that value as the end of a list item. */
+  readonly listed: string;
   readonly recordType: string;
   readonly assertActual: string;
   readonly assertExpected: string;
@@ -993,13 +1001,23 @@ function fsTestPieces(fields: readonly Field[]): {
   const required = fields.filter((field) => !field.optional);
   const first = required[0] ?? fields[0];
   const posted = required.length > 0 ? required : [first];
+  const formValue = (field: Field): string =>
+    field.type === 'string' ? "'Example'" : field.type === 'number' ? "'1'" : "'on'";
   const payloadForm = `{ ${posted
-    .map(
-      (field) =>
-        `${field.name}: '${field.type === 'string' ? 'Example' : field.type === 'number' ? '1' : 'on'}'`,
-    )
+    .map((field) => `${field.name}: ${formValue(field)}`)
     .join(', ')} }`;
-  const display = first.type === 'string' ? 'Example' : first.type === 'number' ? '1' : 'true';
+  // A database keeps the records of earlier runs, so the test looks for a value of its own.
+  const unique = first.type !== 'boolean';
+  const uniqueForm = `{ ${posted
+    .map((field) => `${field.name}: ${unique && field === first ? 'unique' : formValue(field)}`)
+    .join(', ')} }`;
+  const uniqueLine = !unique
+    ? ''
+    : first.type === 'string'
+      ? "      const unique = 'Example ' + crypto.randomUUID();\n"
+      : '      const unique = String(Date.now());\n';
+  const display = unique ? 'unique' : "'true'";
+  const listed = unique ? "'>' + unique + '</li>'" : "'>true</li>'";
   const strict = required.find((field) => field.type !== 'boolean');
   const strictMessage =
     strict === undefined
@@ -1020,7 +1038,10 @@ function fsTestPieces(fields: readonly Field[]): {
     payloadJson: examplePayloadObject(fields),
     payloadForm,
     first,
+    uniqueLine,
+    uniqueForm,
     display,
+    listed,
     recordType: first.optional ? '{ id: string }' : `{ id: string; ${first.name}: ${first.type} }`,
     assertActual: first.optional ? 'typeof record.id' : `record.${first.name}`,
     assertExpected: first.optional ? "'string'" : fieldExampleValue(first),
@@ -1061,7 +1082,7 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
-      const page = await fetch(${url}, {
+${t.uniqueLine}      const page = await fetch(${url}, {
         headers: { cookie: session.cookie },
       });
       ${eq('page.status', '200')}
@@ -1069,7 +1090,7 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
         server.baseUrl,
         '/${names.kebab}?index',
         await page.text(),
-        ${t.payloadForm},
+        ${t.uniqueForm},
         session,
       );
       ${eq('created.status', '303')}
@@ -1081,9 +1102,8 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
       ${eq('read.status', '200')}
       const html = await read.text();
       // Read the module's own list, not the first <li> a layout may render.
-      const firstItem =
-        /data-list="${names.kebab}"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? '';
-      ${eq('firstItem', `'${t.display}'`)}
+      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? '';
+      ${eq(`list.includes(${t.listed})`, 'true')}
       const loaded = await pageData<{ items: readonly { ${t.first.name}: ${t.first.type} }[] }>(
         server.baseUrl,
         '/${names.kebab}',
@@ -1091,7 +1111,7 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
         session,
       );
       const loadedValues = loaded.items.map((item) => String(item.${t.first.name}));
-      ${eq(`loadedValues.includes('${t.display}')`, 'true')}
+      ${eq(`loadedValues.includes(${t.display})`, 'true')}
 ${invalid}      const refused = await fetch(${actionUrl}, {
         method: 'POST',
         headers,
@@ -1131,6 +1151,8 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
+      // A database keeps the records of earlier runs, so the test looks for one of its own.
+      const unique = 'Example ' + crypto.randomUUID();
       const page = await fetch(${url}, {
         headers: { cookie: session.cookie },
       });
@@ -1139,7 +1161,7 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         server.baseUrl,
         '/${names.kebab}?index',
         await page.text(),
-        { name: 'Example' },
+        { name: unique },
         session,
       );
       ${eq('created.status', '303')}
@@ -1151,9 +1173,8 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
       ${eq('read.status', '200')}
       const html = await read.text();
       // Read the module's own list, not the first <li> a layout may render.
-      const firstItem =
-        /data-list="${names.kebab}"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? '';
-      ${eq('firstItem', `'Example'`)}
+      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? '';
+      ${eq("list.includes('>' + unique + '</li>')", 'true')}
       // The loader data the page renders, read as the browser's router reads it.
       const loaded = await pageData<{ items: readonly { name: string }[] }>(
         server.baseUrl,
@@ -1162,7 +1183,7 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         session,
       );
       const loadedNames = loaded.items.map((item) => item.name);
-      ${eq("loadedNames.includes('Example')", 'true')}
+      ${eq('loadedNames.includes(unique)', 'true')}
       const invalidPage = await fetch(${url}, {
         headers: { cookie: session.cookie },
       });
@@ -1205,7 +1226,7 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         method: 'POST',
         redirect: 'manual',
         headers,
-        body: new URLSearchParams({ name: 'Data example', _csrf: session.token }),
+        body: new URLSearchParams({ name: unique + ' data', _csrf: session.token }),
       });
       ${eq('data.status < 400', 'true')}
       await data.text();
@@ -1213,7 +1234,7 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         headers: { cookie: session.cookie },
       });
       ${eq('afterData.status', '200')}
-      ${eq("(await afterData.text()).includes('Data example')", 'true')}
+      ${eq("(await afterData.text()).includes(unique + ' data')", 'true')}
     } finally {
       await server.stop();
     }
@@ -1399,13 +1420,15 @@ function moduleTest(
       boolField === undefined
         ? ''
         : `  it('patches an explicit false without touching the other fields', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${t.payloadJson});
-    const parsed = service.parsePatch({ ${boolField.name}: false });
-    if (typeof parsed === 'string') throw new Error(parsed);
-    const patched = await service.update(record.id, parsed);
-    ${eq(`patched?.${boolField.name}`, 'false')}
-    ${eq(`patched?.${t.first.name}`, `record.${t.first.name}`)}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${t.payloadJson});
+      const parsed = service.parsePatch({ ${boolField.name}: false });
+      if (typeof parsed === 'string') throw new Error(parsed);
+      const patched = await service.update(record.id, parsed);
+      ${eq(`patched?.${boolField.name}`, 'false')}
+      ${eq(`patched?.${t.first.name}`, `record.${t.first.name}`)}
+    });
   });
 `;
     const clearable = clearedFieldExample(fields);
@@ -1413,71 +1436,82 @@ function moduleTest(
       clearable === undefined
         ? ''
         : `  it('clears an optional field with null and leaves an absent one alone', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${clearable.payload});
-    const absent = service.parsePatch({});
-    if (typeof absent === 'string') throw new Error(absent);
-    const kept = await service.update(record.id, absent);
-    ${eq(`kept?.${clearable.name}`, clearable.value)}
-    const parsed = service.parsePatch({ ${clearable.name}: null });
-    if (typeof parsed === 'string') throw new Error(parsed);
-    await service.update(record.id, parsed);
-    const read = await service.get(record.id);
-    ${eq('read?.id', 'record.id')}
-    ${eq(`read?.${clearable.name} ?? null`, 'null')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${clearable.payload});
+      const absent = service.parsePatch({});
+      if (typeof absent === 'string') throw new Error(absent);
+      const kept = await service.update(record.id, absent);
+      ${eq(`kept?.${clearable.name}`, clearable.value)}
+      const parsed = service.parsePatch({ ${clearable.name}: null });
+      if (typeof parsed === 'string') throw new Error(parsed);
+      await service.update(record.id, parsed);
+      const read = await service.get(record.id);
+      ${eq('read?.id', 'record.id')}
+      ${eq(`read?.${clearable.name} ?? null`, 'null')}
+    });
   });
 `;
     const invalid =
       t.strictMessage === undefined
         ? ''
-        : `    ${eq('service.parse({})', `'${t.strictMessage}'`)}\n`;
+        : `      ${eq('service.parse({})', `'${t.strictMessage}'`)}\n`;
     return `${testHarnessFor(runtime).imports}
-import { createTestContext } from '@setu-ts/testing';
+import { withModuleContext } from '../../../test/support/context.ts';
 import { ${names.camel}Service } from './${names.kebab}.service.ts';
 
 describe('${names.kebab} module', () => {
-  it('parses the fields or explains invalid input', () => {
-    const service = ${names.camel}Service(createTestContext());
-    ${eq(`service.parse(${t.payloadJson})`, t.payloadJson)}
-${invalid}  });
+  it('parses the fields or explains invalid input', async () => {
+    await withModuleContext((context) => {
+      const service = ${names.camel}Service(context);
+      ${eq(`service.parse(${t.payloadJson})`, t.payloadJson)}
+${invalid}    });
+  });
   it('creates a record and reads it back through the service', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${t.payloadJson});
-    ${eq(t.assertActual, t.assertExpected)}
-    ${eq('await service.get(record.id)', 'record')}
-    ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${t.payloadJson});
+      ${eq(t.assertActual, t.assertExpected)}
+      ${eq('await service.get(record.id)', 'record')}
+      ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    });
   });
   it('patches one field and leaves the others unchanged', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${t.payloadJson});
-    const parsed = service.parsePatch({ ${t.first.name}: ${patchValue} });
-    if (typeof parsed === 'string') throw new Error(parsed);
-    const patched = await service.update(record.id, parsed);
-    ${eq(`patched?.${t.first.name}`, patchExpected)}
-${others.map((field) => `    ${eq(`patched?.${field.name}`, `record.${field.name}`)}`).join('\n')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${t.payloadJson});
+      const parsed = service.parsePatch({ ${t.first.name}: ${patchValue} });
+      if (typeof parsed === 'string') throw new Error(parsed);
+      const patched = await service.update(record.id, parsed);
+      ${eq(`patched?.${t.first.name}`, patchExpected)}
+${others.map((field) => `      ${eq(`patched?.${field.name}`, `record.${field.name}`)}\n`).join('')}    });
   });
 ${explicitFalseTest}${clearTest}});
 `;
   }
   if (!e2e)
     return `${testHarnessFor(runtime).imports}
-import { createTestContext } from '@setu-ts/testing';
+import { withModuleContext } from '../../../test/support/context.ts';
 import { ${names.camel}Service } from './${names.kebab}.service.ts';
 
 describe('${names.kebab} module', () => {
-  it('parses and trims a name or explains invalid input', () => {
-    const service = ${names.camel}Service(createTestContext());
-    ${eq("service.parse({ name: '  Example  ' })", "{ name: 'Example' }")}
-    for (const value of [{}, { name: null }, { name: 1 }, { name: '' }, { name: '   ' }]) {
-      ${eq('service.parse(value)', "'A non-empty name is required.'")}
-    }
+  it('parses and trims a name or explains invalid input', async () => {
+    await withModuleContext((context) => {
+      const service = ${names.camel}Service(context);
+      ${eq("service.parse({ name: '  Example  ' })", "{ name: 'Example' }")}
+      for (const value of [{}, { name: null }, { name: 1 }, { name: '' }, { name: '   ' }]) {
+        ${eq('service.parse(value)', "'A non-empty name is required.'")}
+      }
+    });
   });
   it('creates a record and reads it back through the service', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create({ name: 'Example' });
-    ${eq('record.name', "'Example'")}
-    ${eq('await service.get(record.id)', 'record')}
-    ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create({ name: 'Example' });
+      ${eq('record.name', "'Example'")}
+      ${eq('await service.get(record.id)', 'record')}
+      ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    });
   });
 });
 `;
@@ -1502,6 +1536,8 @@ export interface FullStackModuleOptions {
   readonly api?: boolean;
   /** The `--fields` list; absent keeps the default `name` shape. */
   readonly fields?: readonly Field[];
+  /** Whether the project uses `@setu-ts/database-plugin`; its unit tests then get a database in memory. */
+  readonly database?: boolean;
 }
 
 /**
@@ -1549,6 +1585,11 @@ export function generateFullStackModule(
           {
             path: `${dir}/${names.kebab}.test.ts`,
             contents: moduleTest(names, options.runtime, false, hasPage, hasApi, fields),
+          },
+          {
+            path: MODULE_CONTEXT_PATH,
+            createOnly: true,
+            contents: renderModuleContextSupport(options.database === true),
           },
         ]),
     {

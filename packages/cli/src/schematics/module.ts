@@ -63,6 +63,7 @@ export function generateModule(
         ...(options.page === undefined ? {} : { page: options.page }),
         ...(options.api === undefined ? {} : { api: options.api }),
         ...(options.fields === undefined ? {} : { fields: options.fields }),
+        database: options.plugins.has('database-plugin'),
       }),
     );
   const dir = `${MODULES_DIR}/${names.kebab}`;

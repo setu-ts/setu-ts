@@ -447,6 +447,16 @@ describe('the file’s own rules', () => {
   });
 
   it('gives no socket target the Workers read', () => {
-    expect(renderTestServer('node')).not.toContain('.env.test');
+    expect(renderTestServer('node')).not.toContain('testSecrets');
+  });
+
+  it('adds a plain value once, unmarked, and keeps one the project set', () => {
+    const values = { DATABASE_URL: 'file:./test.db' };
+    const written = withTestSecrets(undefined, [], () => 'unused', values)!;
+    expect(written).toMatch(/\nDATABASE_URL=file:\.\/test\.db\n$/);
+    expect(withTestSecrets(written, [], () => 'unused', values)).toBeUndefined();
+    expect(withTestSecrets('DATABASE_URL=mine\n', [], () => 'unused', values)).toBeUndefined();
+    const both = withTestSecrets('A=1\r\n', ['B'], () => 'x', values)!;
+    expect(both).toMatch(/^A=1\r\nB=.*\r\nDATABASE_URL=file:\.\/test\.db\r\n$/);
   });
 });

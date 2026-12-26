@@ -276,9 +276,11 @@ I/O itself, so `--dry-run` is exact.
 
 - The managed `index.ts` registers the service with `requestService`; the `/api/<name>` routes
   resolve it with `resolveRequestService`.
-- The module's `<name>.test.ts` drives the service through `createTestContext()` and boots no
-  application: `parse` (and its refusals when a field is required), then create, get and list, and
-  with `--fields` `parsePatch` and `update`, `null` included when a field is optional. Its e2e test
+- The module's `<name>.test.ts` drives the service through `withModuleContext()` from
+  `test/support/context.ts` and does not boot your application. The application owns that file; with
+  `@setu-ts/database-plugin` installed, it gives each test an empty database in memory. The test
+  covers `parse` (and its refusals when a field is required), then create, get and list, and with
+  `--fields` `parsePatch` and `update`, `null` included when a field is optional. Its e2e test
   creates a record with a signed-in session and reads it back, and with `/api` routes checks that an
   anonymous session gets 401 on every method. The e2e tests use `signedInSession()` and
   `anonymousSession()` from `test/support/session.ts`.
@@ -345,7 +347,8 @@ export function ordersService(ctx: IRequestContext) {
 ```
 
 A test that builds this service itself registers the other one first:
-`ctx.services.register(STOCK, requestService(stockService))` on the `createTestContext()` it passes.
+`ctx.services.register(STOCK, requestService(stockService))` on the context it passes. In a
+generated test, do that in `withModuleContext`.
 
 In a class-based project inject the other service by the token `setu g module` gave it:
 

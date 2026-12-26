@@ -457,9 +457,14 @@ export function withDatabaseScripts(
           'db:migrate': 'prisma migrate dev',
           'db:deploy': 'prisma migrate deploy',
         };
+  const migrateTest =
+    runtime === 'deno'
+      ? `deno run -A ${MIGRATE_TEST_PATH}`
+      : `${runtime === 'bun' ? 'bun' : 'tsx'} ${MIGRATE_TEST_PATH}`;
   if (runtime === 'deno') {
     for (const [name, command] of Object.entries(commands))
       log(`${name}: ${denoCommand(command, dialect, output)}`);
+    log(`db:migrate:test: ${migrateTest}`);
     // Only a relative folder inside the project, and never the project itself, is left out.
     return type === 'drizzle' && output !== undefined && /^(?!\.\.?(\/|$)|\/)/.test(output)
       ? withoutDenoFormatting(source, output, dryRun ? () => {} : log)
@@ -480,7 +485,7 @@ export function withDatabaseScripts(
   }
   let changed = false;
   const next = { ...(scripts as Record<string, unknown> | undefined) };
-  for (const [name, command] of Object.entries(commands)) {
+  for (const [name, command] of Object.entries({ ...commands, 'db:migrate:test': migrateTest })) {
     if (Object.hasOwn(next, name)) log(`left package.json ${name} unchanged: already present.`);
     else {
       next[name] = command;
@@ -507,6 +512,81 @@ export function withDatabaseScripts(
     changed = true;
   }
   return changed ? JSON.stringify({ ...parsed, scripts: next }, null, 2) + '\n' : undefined;
+}
+
+/** The application-owned script `db:migrate:test` runs. */
+export const MIGRATE_TEST_PATH = 'test/support/migrate.ts';
+
+/**
+ * The address of the database the tests use, beside the local one the config names.
+ *
+ * @param localUrl - The local development address {@linkcode databaseConfig} gives
+ * @returns The same server's `app_test` database, or a SQLite file of its own
+ */
+export function testDatabaseUrl(localUrl: string): string {
+  return localUrl.startsWith('file:') ? 'file:./test.db' : localUrl.replace(/\/app$/, '/app_test');
+}
+
+/**
+ * Renders the script that brings the test database up to date.
+ *
+ * It takes the address from `.env.test` alone, so a DATABASE_URL exported in the shell
+ * cannot send it to another database. drizzle-kit does not create a missing PostgreSQL
+ * database, so that arm creates it first; `prisma migrate deploy` does so itself.
+ *
+ * @param type - The backend arm
+ * @param dialect - The dialect the project runs
+ * @param runtime - The project's runtime
+ * @returns The script's contents
+ */
+export function migrateTestScript(type: string, dialect: string, runtime: TargetRuntime): string {
+  const creates = type === 'drizzle' && dialect === 'postgresql';
+  const command = type === 'drizzle' ? 'drizzle-kit migrate' : 'prisma migrate deploy';
+  const run = runtime === 'deno' ? denoCommand(command, dialect, undefined) : command;
+  // The CLI does not format a Deno project, so the overlong line is broken here.
+  const assigned = run.length > 80 ? `\n  '${run}'` : ` '${run}'`;
+  return `import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
+${creates ? "import pg from 'pg';\n" : ''}
+/**
+ * Applies the migrations to the test database, ${creates ? 'creating it first when it is missing' : 'the one `.env.test` names'}.
+ *
+ * The address comes from \`.env.test\` alone: a DATABASE_URL exported in the shell never
+ * decides which database this changes. Run it again after every new migration.
+ */
+const file = new URL('../../.env.test', import.meta.url);
+const url = parseEnv(readFileSync(fileURLToPath(file.href), 'utf8')).DATABASE_URL;
+if (!url) throw new Error('Set DATABASE_URL in .env.test to the address of the test database.');
+${
+  creates
+    ? `
+const target = new URL(url);
+const name = decodeURIComponent(target.pathname.slice(1));
+target.pathname = '/postgres';
+const client = new pg.Client({ connectionString: target.href });
+await client.connect();
+try {
+  const found = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
+  if (found.rowCount === 0) {
+    await client.query('CREATE DATABASE "' + name.replaceAll('"', '""') + '"');
+  }
+} finally {
+  await client.end();
+}
+`
+    : ''
+}
+const command =${assigned};
+const result = spawnSync(command, {
+  shell: true,
+  stdio: 'inherit',
+  env: { ...process.env, DATABASE_URL: url },
+});
+process.exitCode = result.status ?? 1;
+`;
 }
 
 /**

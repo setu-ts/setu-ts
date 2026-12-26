@@ -45,6 +45,8 @@ export interface TestSecretsRequest {
   readonly names: readonly string[];
   /** Creates one random value. */
   readonly secret: () => string;
+  /** Plain test values this command declares, such as the test database's address. */
+  readonly values?: Readonly<Record<string, string>>;
   /** The planned files, extended in place. */
   readonly edits: GeneratedFile[];
 }
@@ -95,18 +97,24 @@ export async function planTestSecrets(
 ): Promise<boolean> {
   if (request.config !== undefined && configNamesEnvTest(request.config)) {
     deps.log(
-      `No test secret was written: setu.config.ts names ${ENV_TEST_FILE}, so the application would load a committed value.`,
+      `${ENV_TEST_FILE} was not written: setu.config.ts names it, so the application would load a committed value.`,
     );
     return true;
   }
   const existing = await currentText(deps, request, ENV_TEST_FILE);
   if (existing === null) return false;
   if (existing !== undefined && !isGeneratedEnvTest(existing)) {
-    const missing = request.names.filter((name) => assignedEnvValue(existing, name) === undefined);
+    const unset = (name: string): boolean => assignedEnvValue(existing, name) === undefined;
+    const missing = request.names.filter(unset);
     if (missing.length > 0)
       deps.log(
         `${ENV_TEST_FILE} is this project's own, so it was left alone: set ${missing.join(' and ')} there, or in the environment the tests run in.`,
       );
+    for (const [name, value] of Object.entries(request.values ?? {}))
+      if (unset(name))
+        deps.log(
+          `${ENV_TEST_FILE} is this project's own, so it was left alone: add ${name}=${value} there, or the tests use the value of your local environment.`,
+        );
     return true;
   }
 
@@ -128,13 +136,30 @@ export async function planTestSecrets(
       plan(request, '.gitignore', `${ignore ?? ''}${base ? '' : '\n'}${ENV_TEST_IGNORE_LINE}\n`);
     }
   }
-  const contents = withTestSecrets(existing, names, request.secret);
+  const contents = withTestSecrets(existing, names, request.secret, request.values);
   if (contents !== undefined) plan(request, ENV_TEST_FILE, contents);
   if (existing === undefined)
-    deps.log(`Commit ${ENV_TEST_FILE}: a clone's tests read their secrets from it.`);
+    deps.log(`Commit ${ENV_TEST_FILE}: a clone's tests read their values from it.`);
   return request.runtime === 'cloudflare-workers'
     ? await planWorkersTestServer(deps, request)
     : await planTestScripts(deps, request, request.runtime);
+}
+
+/**
+ * Whether a file still holds what the CLI wrote. A project formats its own files, so
+ * layout, quotes and closing commas and semicolons do not count.
+ *
+ * @param current - The file's text
+ * @param written - The text the CLI writes
+ * @returns True when they differ in formatting alone
+ */
+export function sameButFormatted(current: string, written: string): boolean {
+  const shape = (text: string): string =>
+    text
+      .replace(/\s+/g, '')
+      .replaceAll('"', "'")
+      .replace(/[,;](?=[)\]}>;])/g, '');
+  return shape(current) === shape(written);
 }
 
 /** Lets the Workers test server read the file, when that server is the CLI's own. */
@@ -145,13 +170,7 @@ async function planWorkersTestServer(
   const current = await currentText(deps, request, TEST_SERVER);
   if (current === null) return false;
   if (current === undefined) return true;
-  // A project formats its own files, so layout, quotes and closing commas and semicolons do not count.
-  const shape = (text: string): string =>
-    text
-      .replace(/\s+/g, '')
-      .replaceAll('"', "'")
-      .replace(/[,;](?=[)\]}>;])/g, '');
-  if (shape(current) === shape(renderWorkersTestServerWithoutSecrets())) {
+  if (sameButFormatted(current, renderWorkersTestServerWithoutSecrets())) {
     plan(request, TEST_SERVER, renderTestServer(request.runtime));
   } else if (!current.includes(ENV_TEST_FILE)) {
     deps.log(

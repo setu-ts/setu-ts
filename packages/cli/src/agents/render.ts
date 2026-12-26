@@ -68,6 +68,8 @@ function commandGloss(name: string, facts: ProjectFacts): string {
     case 'db:migrate':
     case 'db:deploy':
       return 'schema migrations; data migrations use setu g migration and src/migrations/run.ts';
+    case 'db:migrate:test':
+      return 'migrate the test database; run before the tests and after each new migration';
     case 'client':
       return 'generate src/clientsdk/api.ts. Use --document for a named spec or --input to skip boot';
     case 'client:check':

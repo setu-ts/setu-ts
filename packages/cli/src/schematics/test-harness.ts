@@ -126,6 +126,60 @@ export async function createTestApplication(): Promise<IKernelApplication> {
 `;
 }
 
+/** Path of the application-owned helper a full-stack module's unit test gets its context from. */
+export const MODULE_CONTEXT_PATH = 'test/support/context.ts';
+
+/**
+ * Renders the application-owned context helper of full-stack module tests.
+ *
+ * `setu add database` replaces the plain form with the database one while the
+ * file still holds what the CLI wrote.
+ *
+ * @param database - Whether the project uses `@setu-ts/database-plugin`
+ * @returns The create-only `test/support/context.ts` contents
+ */
+export function renderModuleContextSupport(database: boolean): string {
+  const lead = `/**
+ * Runs a module's unit test with a request context of its own.
+ *
+ * This file belongs to the application: setu writes it once. When a service
+ * needs another capability, add it here, the one place every generated
+ * \`<name>.test.ts\` gets its context from.
+`;
+  return database
+    ? `import type { IRequestContext } from '@setu-ts/common';
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { createTestApp, createTestContext } from '@setu-ts/testing';
+
+${lead} *
+ * Each test gets an empty in-memory database, so none reaches a real one.
+ */
+export async function withModuleContext(
+  test: (context: IRequestContext) => Promise<void> | void,
+): Promise<void> {
+  const app = await createTestApp({
+    plugins: [RuntimePlugin(), DatabasePlugin({ type: 'memory' })],
+  });
+  try {
+    await test(createTestContext({ services: app.services }));
+  } finally {
+    await app.stop();
+  }
+}
+`
+    : `import type { IRequestContext } from '@setu-ts/common';
+import { createTestContext } from '@setu-ts/testing';
+
+${lead} */
+export async function withModuleContext(
+  test: (context: IRequestContext) => Promise<void> | void,
+): Promise<void> {
+  await test(createTestContext());
+}
+`;
+}
+
 /**
  * Test support that boots the real application for a generated test.
  *
@@ -218,8 +272,33 @@ export async function startTestServer(): Promise<
 
 /** Renders the test server that starts the application on a free loopback port. */
 function renderSocketTestServer(): string {
-  return `import { createServer } from 'node:net';
+  return `import { readFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { createApp } from '../../setu.config.ts';
+
+/**
+ * Stops the tests when DATABASE_URL is not the test database \`.env.test\` names.
+ * A variable exported in the shell wins over the file, and these tests write records.
+ */
+function assertTestDatabase(): void {
+  let text: string;
+  try {
+    const file = new URL('../../.env.test', import.meta.url);
+    text = readFileSync(fileURLToPath(file.href), 'utf8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  const expected = parseEnv(text).DATABASE_URL;
+  if (!expected || process.env.DATABASE_URL === expected) return;
+  throw new Error(
+    'DATABASE_URL is not the test database .env.test names. Unset it in this shell, ' +
+      'and run the tests through the test scripts, which load .env.test.',
+  );
+}
 
 async function freePort(): Promise<number> {
   const server = createServer();
@@ -240,6 +319,7 @@ async function freePort(): Promise<number> {
 export async function startTestServer(): Promise<
   { readonly baseUrl: string; readonly stop: () => Promise<void> }
 > {
+  assertTestDatabase();
   for (let attempt = 0;; attempt++) {
     const port = await freePort();
     const app = await createApp();

@@ -29,6 +29,9 @@ import {
 } from '../diagnostics/config-ast.ts';
 import {
   drizzleOutput,
+  MIGRATE_TEST_PATH,
+  migrateTestScript,
+  testDatabaseUrl,
   existingDrizzleDialect,
   existingSchemaTool,
   type ExistingSchemaTool,
@@ -92,7 +95,7 @@ import {
   withEnvVariable,
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
-import { planTestSecrets } from '../utils/test-secrets.ts';
+import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -103,7 +106,11 @@ import {
   renderLocalTransportSection,
   resolveHost,
 } from '../templates/project-files.ts';
-import { APP_SUPPORT_PATH } from '../schematics/test-harness.ts';
+import {
+  APP_SUPPORT_PATH,
+  MODULE_CONTEXT_PATH,
+  renderModuleContextSupport,
+} from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
@@ -6137,6 +6144,18 @@ async function addOne(
   }
 
   if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
+    // The unit tests of a full-stack module take their context from one file.
+    const contextPath = joinPath(dir, MODULE_CONTEXT_PATH);
+    const context = await readExistingText(deps.fs, contextPath);
+    const withDatabase = renderModuleContextSupport(true);
+    if (context !== undefined && !sameButFormatted(context, withDatabase)) {
+      if (sameButFormatted(context, renderModuleContextSupport(false)))
+        edits.push({ path: contextPath, contents: withDatabase });
+      else if (!context.includes('DatabasePlugin'))
+        deps.log(
+          `  ${MODULE_CONTEXT_PATH} was edited, so it was left alone: start its test application with DatabasePlugin({ type: 'memory' }) for services that read the database.`,
+        );
+    }
     const config = databaseConfig(
       backendArm,
       // The dialect the project actually runs: a kept config's dialect wins over
@@ -6191,9 +6210,35 @@ async function addOne(
         )
           return EXIT_ERROR;
       }
+      // The tests write records, so they get a database of their own beside the developer's.
+      const testUrl = testDatabaseUrl(config.localUrl);
+      if (
+        !(await planTestSecrets(deps, {
+          dir,
+          runtime,
+          config: configText,
+          envFile: env.envFile,
+          names: [],
+          values: { DATABASE_URL: testUrl },
+          secret: deps.secret ?? generateSecret,
+          edits,
+        }))
+      )
+        return EXIT_ERROR;
+      const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
+      if ((await readExistingText(deps.fs, migratePath)) === undefined) {
+        createOnlyPaths.add(migratePath);
+        edits.push({
+          path: migratePath,
+          contents: migrateTestScript(backendArm, schemaDialect, runtime),
+        });
+      }
+      deps.log(
+        `  The tests use their own database (DATABASE_URL in .env.test). Run db:migrate:test before them, and again after every new migration.`,
+      );
       // A file database lives in the project: never committed, never copied into an image.
-      if (config.localUrl.startsWith('file:')) {
-        const file = config.localUrl.slice('file:'.length).replace(/^\.\//, '');
+      for (const url of config.localUrl.startsWith('file:') ? [config.localUrl, testUrl] : []) {
+        const file = url.slice('file:'.length).replace(/^\.\//, '');
         for (const ignore of ['.gitignore', '.dockerignore'] as const)
           if (
             !(await planIgnoreEntries(

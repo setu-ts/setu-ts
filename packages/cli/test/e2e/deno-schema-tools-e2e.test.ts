@@ -81,7 +81,7 @@ describe('the schema tools of a Deno project', () => {
       "import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';\n" +
         "export const users = sqliteTable('users', { id: integer('id').primaryKey() });\n",
     );
-    expect(Object.keys(scripts)).toEqual(['db:generate', 'db:migrate']);
+    expect(Object.keys(scripts)).toEqual(['db:generate', 'db:migrate', 'db:migrate:test']);
     for (const line of Object.values(scripts)) {
       const result = await paste(line, 'file:./local.db');
       expect(result.code, result.text).toBe(0);
@@ -104,7 +104,12 @@ describe('the schema tools of a Deno project', () => {
       'generator client {\n  provider = "prisma-client"\n  output = "../src/generated"\n}\n' +
         'datasource db {\n  provider = "postgresql"\n}\nmodel User {\n  id Int @id\n}\n',
     );
-    expect(Object.keys(scripts)).toEqual(['db:generate', 'db:migrate', 'db:deploy']);
+    expect(Object.keys(scripts)).toEqual([
+      'db:generate',
+      'db:migrate',
+      'db:deploy',
+      'db:migrate:test',
+    ]);
     // Nothing listens on port 1 either, so reaching for it is as far as a migration gets.
     const url = 'postgresql://user:pass@127.0.0.1:1/app';
     const generated = await paste(scripts['db:generate']!, url);

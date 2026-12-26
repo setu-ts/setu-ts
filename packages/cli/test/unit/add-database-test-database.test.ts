@@ -1,0 +1,255 @@
+/**
+ * The database a project's own tests use: `setu add database` names it in `.env.test`, writes
+ * the script that migrates it, and the test server refuses to run against any other one.
+ */
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import process from 'node:process';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runCli } from '../../src/cli.ts';
+import {
+  MIGRATE_TEST_PATH,
+  migrateTestScript,
+  testDatabaseUrl,
+} from '../../src/commands/add-database.ts';
+import {
+  MODULE_CONTEXT_PATH,
+  renderModuleContextSupport,
+  renderTestServer,
+} from '../../src/schematics/test-harness.ts';
+import { createFakeFs } from '../fixtures/fake-fs.ts';
+
+const POSTGRES = 'postgresql://postgres:postgres@127.0.0.1:5432/app_test';
+const SQLITE = 'file:./test.db';
+
+/** A scaffolded project in memory, with what its commands printed. */
+async function project(runtime = 'node', template = 'rest') {
+  const fs = createFakeFs();
+  const out: string[] = [];
+  const run = (argv: readonly string[], cwd = '/work/svc') =>
+    runCli(argv, {
+      fs,
+      cwd,
+      now: () => 0,
+      log: (line) => void out.push(line),
+      error: (line) => void out.push(line),
+    });
+  const args = ['new', 'svc', '--template', template, '--runtime', runtime, '--yes'];
+  expect(await run(args, '/work'), out.join('\n')).toBe(0);
+  out.length = 0;
+  return {
+    fs,
+    out,
+    run,
+    read: (path: string) => fs.read(`/work/svc/${path}`),
+    has: (path: string) => fs.has(`/work/svc/${path}`),
+    write: (path: string, text: string) =>
+      fs.writeFile(`/work/svc/${path}`, new TextEncoder().encode(text)),
+  };
+}
+
+describe('setu add database and the test database', () => {
+  it.each([
+    ['node', 'drizzle', 'postgresql', POSTGRES],
+    ['node', 'drizzle', 'sqlite', SQLITE],
+    ['bun', 'prisma', 'postgresql', POSTGRES],
+    ['deno', 'drizzle', 'postgresql', POSTGRES],
+  ])('gives %s %s on %s a database of its own', async (runtime, type, dialect, url) => {
+    const p = await project(runtime);
+    const args = ['add', 'database', '--type', type, '--dialect', dialect, '--yes'];
+    expect(await p.run(args), p.out.join('\n')).toBe(0);
+    expect(p.read('.env.test')).toContain(`\nDATABASE_URL=${url}\n`);
+    expect(p.read(MIGRATE_TEST_PATH)).toBe(
+      migrateTestScript(type, dialect, runtime as 'node' | 'bun' | 'deno'),
+    );
+    const manifest = p.read(runtime === 'deno' ? 'deno.json' : 'package.json');
+    const { scripts, tasks } = JSON.parse(manifest) as Record<string, Record<string, string>>;
+    // Every test command loads the file, except on Bun, whose test runner does so itself.
+    if (runtime !== 'bun')
+      for (const name of ['test', 'test:e2e'])
+        expect((scripts ?? tasks)![name], name).toContain('.env.test');
+    if (runtime === 'deno')
+      expect(p.out).toContain(`db:migrate:test: deno run -A ${MIGRATE_TEST_PATH}`);
+    else
+      expect(scripts!['db:migrate:test']).toBe(
+        `${runtime === 'bun' ? 'bun' : 'tsx'} ${MIGRATE_TEST_PATH}`,
+      );
+    expect(p.out.join('\n')).toContain('Run db:migrate:test before them');
+    for (const file of ['.gitignore', '.dockerignore'])
+      expect(p.read(file).includes('test.db'), file).toBe(dialect === 'sqlite');
+  });
+
+  it('keeps an address and a script the project already has', async () => {
+    const p = await project();
+    await p.write('.env.test', 'DATABASE_URL=postgresql://mine/tests\n');
+    await p.write(MIGRATE_TEST_PATH, '// mine\n');
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.read('.env.test')).toBe('DATABASE_URL=postgresql://mine/tests\n');
+    expect(p.read(MIGRATE_TEST_PATH)).toBe('// mine\n');
+  });
+
+  it("names the address to add to a project's own file that lacks it", async () => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.read('.env.test')).toBe('OTHER=1\n');
+    expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there`);
+  });
+
+  it('writes none of it for a store in memory', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'database', '--type', 'memory', '--yes'])).toBe(0);
+    expect(p.has(MIGRATE_TEST_PATH)).toBe(false);
+    expect(p.has('.env.test') && p.read('.env.test').includes('DATABASE_URL')).toBe(false);
+  });
+
+  it('gives module tests a memory database, unless their context file was edited', async () => {
+    const add = ['add', 'database', '--type', 'drizzle', '--yes'];
+    const plain = renderModuleContextSupport(false);
+    const database = renderModuleContextSupport(true);
+    const cases = [
+      ['as written', plain, database, false],
+      ['formatted differently', plain.replaceAll("'", '"'), database, false],
+      ['edited', `${plain}// mine\n`, `${plain}// mine\n`, true],
+      ['edited, with a database', `${database}// mine\n`, `${database}// mine\n`, false],
+    ] as const;
+    for (const [name, before, after, told] of cases) {
+      const p = await project('node', 'full-stack');
+      expect(await p.run(['g', 'module', 'notes'])).toBe(0);
+      expect(p.read(MODULE_CONTEXT_PATH)).toBe(plain);
+      await p.write(MODULE_CONTEXT_PATH, before);
+      p.out.length = 0;
+      expect(await p.run(add), p.out.join('\n')).toBe(0);
+      expect(p.read(MODULE_CONTEXT_PATH), name).toBe(after);
+      expect(p.out.join('\n').includes(`${MODULE_CONTEXT_PATH} was edited`), name).toBe(told);
+    }
+    // A module generated after the database gets the same file.
+    const later = await project('node', 'full-stack');
+    expect(await later.run(add)).toBe(0);
+    expect(await later.run(['g', 'module', 'notes'])).toBe(0);
+    expect(later.read(MODULE_CONTEXT_PATH)).toBe(database);
+  });
+});
+
+it('names a test database beside each local address', () => {
+  expect(testDatabaseUrl('postgresql://u:p@127.0.0.1:5432/app')).toBe(
+    'postgresql://u:p@127.0.0.1:5432/app_test',
+  );
+  expect(testDatabaseUrl('file:./local.db')).toBe(SQLITE);
+});
+
+describe('the generated files, run', () => {
+  let dir = '';
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  async function files(contents: Readonly<Record<string, string>>): Promise<void> {
+    dir = await mkdtemp(join(tmpdir(), 'setu-test-database-'));
+    for (const [path, text] of Object.entries({
+      'package.json': '{"type":"module"}',
+      ...contents,
+    })) {
+      await mkdir(dirname(join(dir, path)), { recursive: true });
+      await writeFile(join(dir, path), text);
+    }
+  }
+
+  function node(script: string, env: NodeJS.ProcessEnv): { code: number | null; text: string } {
+    const inherited: NodeJS.ProcessEnv = { ...process.env };
+    delete inherited['DATABASE_URL'];
+    const result = spawnSync(process.execPath, [join(dir, script)], {
+      cwd: dir,
+      env: { ...inherited, ...env },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    return { code: result.status, text: result.stdout + result.stderr };
+  }
+
+  it.each([
+    ['the test database', `DATABASE_URL=${POSTGRES}\n`, POSTGRES, true],
+    ['another one', `DATABASE_URL=${POSTGRES}\n`, 'postgresql://u:hidden@db/app', false],
+    ['none', `DATABASE_URL=${POSTGRES}\n`, undefined, false],
+    ['a file that names none', 'SESSION_SECRET=x\n', 'postgresql://db/app', true],
+    ['no file', undefined, 'postgresql://db/app', true],
+  ])('starts the test server only on the test database: %s', async (_name, file, url, starts) => {
+    await files({
+      ...(file === undefined ? {} : { '.env.test': file }),
+      'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
+      'test/support/server.ts': renderTestServer('node'),
+      'run.ts':
+        "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+    });
+    const { text } = node('run.ts', url === undefined ? {} : { DATABASE_URL: url });
+    expect(text.includes('Error: started'), text).toBe(starts);
+    expect(text.includes('DATABASE_URL is not the test database'), text).toBe(!starts);
+    expect(text).not.toContain('hidden');
+  });
+
+  /** A stand-in for the schema tool, which records the command and the address it got. */
+  async function tool(name: string, exit = 0): Promise<NodeJS.ProcessEnv> {
+    const path = join(dir, 'bin', name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(
+      path,
+      `#!/bin/sh\necho "${name} $* $DATABASE_URL" > "${join(dir, 'called')}"\nexit ${exit}\n`,
+    );
+    await chmod(path, 0o755);
+    return { PATH: `${dirname(path)}${delimiter}${process.env['PATH'] ?? ''}` };
+  }
+
+  it('migrates the database .env.test names, whatever the shell exports', async () => {
+    await files({
+      '.env.test': `DATABASE_URL=${SQLITE}\n`,
+      [MIGRATE_TEST_PATH]: migrateTestScript('drizzle', 'sqlite', 'node'),
+    });
+    const env = await tool('drizzle-kit', 3);
+    const { code, text } = node(MIGRATE_TEST_PATH, { ...env, DATABASE_URL: 'file:./local.db' });
+    expect(await readFile(join(dir, 'called'), 'utf8'), text).toBe(
+      `drizzle-kit migrate ${SQLITE}\n`,
+    );
+    // The tool's own failure is the script's.
+    expect(code).toBe(3);
+  });
+
+  it('refuses to migrate when .env.test names no database', async () => {
+    await files({
+      '.env.test': 'SESSION_SECRET=x\n',
+      [MIGRATE_TEST_PATH]: migrateTestScript('prisma', 'postgresql', 'node'),
+    });
+    const env = await tool('prisma');
+    const { code, text } = node(MIGRATE_TEST_PATH, { ...env, DATABASE_URL: POSTGRES });
+    expect(code).toBe(1);
+    expect(text).toContain('Set DATABASE_URL in .env.test');
+    await expect(readFile(join(dir, 'called'))).rejects.toThrow('ENOENT');
+  });
+
+  it.each([
+    [0, ['connect postgres', 'SELECT odd"name', 'CREATE DATABASE "odd""name"', 'end']],
+    [1, ['connect postgres', 'SELECT odd"name', 'end']],
+  ])('creates a missing PostgreSQL database first, with %i found', async (found, expected) => {
+    await files({
+      '.env.test': "DATABASE_URL='postgresql://u:p@127.0.0.1:5432/odd%22name'\n",
+      [MIGRATE_TEST_PATH]: migrateTestScript('drizzle', 'postgresql', 'node'),
+      'node_modules/pg/package.json': '{"type":"module","main":"index.js"}',
+      'node_modules/pg/index.js': `import { appendFileSync } from 'node:fs';
+const log = (line) => appendFileSync(new URL('../../queries', import.meta.url), line + '\\n');
+class Client {
+  constructor(options) { this.name = new URL(options.connectionString).pathname.slice(1); }
+  connect() { log('connect ' + this.name); }
+  end() { log('end'); }
+  query(text, values) {
+    log(values ? 'SELECT ' + values[0] : text);
+    return { rowCount: ${found} };
+  }
+}
+export default { Client };
+`,
+    });
+    const { code, text } = node(MIGRATE_TEST_PATH, await tool('drizzle-kit'));
+    expect(code, text).toBe(0);
+    expect((await readFile(join(dir, 'queries'), 'utf8')).trim().split('\n')).toEqual(expected);
+    expect(await readFile(join(dir, 'called'), 'utf8')).toContain('/odd%22name');
+  });
+});

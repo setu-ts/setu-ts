@@ -26,7 +26,11 @@ import { parseFields } from '../../../src/utils/fields.ts';
 import { PARSE_LOCAL_NAMES } from '../../../src/schematics/module-full-stack.ts';
 import { parseArgs } from '../../../src/args.ts';
 import { runGenerateCommand } from '../../../src/commands/generate.ts';
-import { renderTestAppSupport } from '../../../src/schematics/test-harness.ts';
+import {
+  MODULE_CONTEXT_PATH,
+  renderModuleContextSupport,
+  renderTestAppSupport,
+} from '../../../src/schematics/test-harness.ts';
 import { createFakeFs, createRecorder } from '../../fixtures/fake-fs.ts';
 import { typeCheckVirtual } from './_shared.ts';
 import defaults from '../../fixtures/fields-default-output.json' with { type: 'json' };
@@ -208,6 +212,7 @@ describe('generateModule in a full-stack project', () => {
       'src/modules/articles/index.ts',
       'src/modules/index.ts',
       'src/modules/articles/articles.test.ts',
+      'test/support/context.ts',
       'src/modules/articles/articles.e2e.test.ts',
       'test/support/server.ts',
       'test/support/session.ts',
@@ -356,6 +361,48 @@ describe('generateModule in a full-stack project', () => {
     // A page imports nothing else from the kernel by value (setu.E017).
     expect(page.match(/from '~kernel\//g)).toHaveLength(2);
   });
+
+  it.each([
+    [false, FULL_STACK],
+    [true, new Set([...FULL_STACK, 'database-plugin'])],
+  ])('gives the unit test a context with a memory database: %s', (database, plugins) => {
+    const generated = generateModule(names, { runtime: 'node', plugins });
+    const context = generated.find((file) => file.path === MODULE_CONTEXT_PATH);
+    expect(context?.createOnly).toBe(true);
+    expect(context?.contents).toBe(renderModuleContextSupport(database));
+    expect(context?.contents.includes("DatabasePlugin({ type: 'memory' })")).toBe(database);
+    const test = byPath(generated, 'src/modules/articles/articles.test.ts');
+    expect(test).toContain("import { withModuleContext } from '../../../test/support/context.ts';");
+    expect(test).not.toContain('createTestContext');
+    expect(test.match(/await withModuleContext\(/g)).toHaveLength(2);
+  });
+
+  it.each([undefined, 'title:string,count:number,done:boolean?', 'b:boolean'])(
+    'lays the Deno tests out as deno fmt does, fields %s',
+    async (spec) => {
+      const parsed = spec === undefined ? undefined : parseFields(spec);
+      if (parsed !== undefined && !('fields' in parsed)) throw new Error(parsed.message);
+      const generated = generateFullStackModule(names, {
+        runtime: 'deno',
+        page: true,
+        api: true,
+        database: true,
+        ...(parsed === undefined ? {} : { fields: parsed.fields }),
+      });
+      for (const path of [
+        MODULE_CONTEXT_PATH,
+        'src/modules/articles/articles.test.ts',
+        'src/modules/articles/articles.e2e.test.ts',
+        'test/support/server.ts',
+      ]) {
+        const source = byPath(generated, path);
+        expect(
+          await format(source, { parser: 'typescript', printWidth: 100, singleQuote: true }),
+          path,
+        ).toBe(source);
+      }
+    },
+  );
 
   it('uses the Deno harness idiom on Deno', () => {
     const deno = generateFullStackModule(names, { runtime: 'deno' });
@@ -1027,8 +1074,10 @@ describe('full-stack module --fields rendering arms', () => {
     // The asserted value is read OUT of the rendered list row, so a heading
     // that merely contains the same digits cannot satisfy the assertion.
     expect(e2e).toContain('const html = await read.text();');
-    expect(e2e).toContain(`[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? ''`);
-    expect(e2e).toContain("'1'");
+    expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
+    expect(e2e).toContain('const unique = String(Date.now());');
+    expect(e2e).toContain('{ count: unique }');
+    expect(e2e).toContain("list.includes('>' + unique + '</li>')");
     expect(e2e).toContain('String(item.count)');
     expect(e2e).not.toContain("(await read.text()).includes('1')");
     expect(e2e).not.toContain("note: '");
@@ -1040,8 +1089,10 @@ describe('full-stack module --fields rendering arms', () => {
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).toContain("note: 'Example'");
     expect(e2e).toContain('const html = await read.text();');
-    expect(e2e).toContain(`[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? ''`);
-    expect(e2e).toContain("'Example'");
+    expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
+    expect(e2e).toContain("const unique = 'Example ' + crypto.randomUUID();");
+    expect(e2e).toContain('{ note: unique }');
+    expect(e2e).toContain("list.includes('>' + unique + '</li>')");
     expect(e2e).toContain('String(item.note)');
     expect(e2e).not.toContain("(await read.text()).includes('Example')");
   });
@@ -1067,6 +1118,9 @@ describe('full-stack module --fields rendering arms', () => {
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).not.toContain('A non-empty');
     expect(e2e).not.toContain('A number is required');
+    // A boolean has no value of its own, so any item showing it will do.
+    expect(e2e).not.toContain('unique');
+    expect(e2e).toContain("list.includes('>true</li>')");
     const page = byPath(files, modulePagePath(names));
     expect(page).toContain('{String(item.b)}');
   });
