@@ -351,8 +351,11 @@ describe('the generated files, run', () => {
     ['a file that names none', 'SESSION_SECRET=x\n', 'postgresql://u:hidden@db/app', false],
     ['a file that has it commented out', `#DATABASE_URL=${POSTGRES}\n`, POSTGRES, false],
     ['no file', undefined, 'postgresql://u:hidden@db/app', false],
-    ['no file, and no address', undefined, undefined, true],
-    ['a file that names none, and no address', 'SESSION_SECRET=x\n', '', true],
+    // The application may load its own dotenv file or have a default address.
+    ['no file, and no address', undefined, undefined, false],
+    ['a file that names none, and no address', 'SESSION_SECRET=x\n', undefined, false],
+    ['a file that names none, and an empty address', 'SESSION_SECRET=x\n', '', false],
+    ['an empty address in both', 'DATABASE_URL=\n', '', false],
   ])('boots the application only on the test database: %s', async (_name, file, url, starts) => {
     await files({
       ...(file === undefined ? {} : { '.env.test': file }),
@@ -370,7 +373,7 @@ describe('the generated files, run', () => {
     for (const script of ['run.ts', 'in-process.ts']) {
       const { text } = node(script, url === undefined ? {} : { DATABASE_URL: url });
       expect(text.includes('Error: started'), text).toBe(starts);
-      const refusal = file?.startsWith('DATABASE_URL')
+      const refusal = file?.startsWith('DATABASE_URL=p')
         ? 'DATABASE_URL is not the test database'
         : '.env.test names no test database';
       expect(text.includes(refusal), text).toBe(!starts);
@@ -386,8 +389,8 @@ describe('the generated files, run', () => {
       'run.ts':
         "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
     });
-    const { text } = node('run.ts', { DATABASE_URL: 'postgresql://db/app' });
-    expect(text).toContain('Error: started');
+    for (const env of [{ DATABASE_URL: 'postgresql://db/app' }, {}])
+      expect(node('run.ts', env).text).toContain('Error: started');
   });
 
   it('says how to write a $ in the address, which Deno and Bun expand', async () => {

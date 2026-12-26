@@ -146,8 +146,8 @@ workspace member, or the file `./test.db`) and adds `db:migrate:test`, which app
 to it. Run that before the first test run and after each new migration; it creates a missing
 PostgreSQL database. It reads the address from `.env.test` alone. A test that boots the application
 stops with an error when `DATABASE_URL` in the environment differs from the address in `.env.test`,
-or when it is set and `.env.test` names none. To test against another database, such as one your CI
-starts, put its address in `.env.test`.
+or when `.env.test` names none. To test against another database, such as one your CI starts, put
+its address in `.env.test`.
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
 name the permissions they use; the write one covers the config's `out` folder when `setu` can read

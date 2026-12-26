@@ -131,9 +131,11 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  * mode — listed in `.gitignore`, and never printed — beside the empty row its
  * committed example carries. That file is never `.env.test`, which is committed; a
  * project that loads no other (a Deno one whose configuration declares no
- * `envFilePath`, or one that lists only `.env.test`), or names it in a form the CLI
- * cannot read, gets the key printed exactly once,
- * only when this run created the file. In a workspace member whose dotenv file
+ * `envFilePath`, or one that lists only `.env.test`), or whose
+ * `envFilePath` the CLI finds it cannot read (`envFilePath: file` or a call, for example),
+ * gets the key printed exactly once, only when this run created the file. An
+ * expression that begins with a string (`'.env.' + name`) is read as that string
+ * alone, so the key goes into the file the string names. In a workspace member whose dotenv file
  * is a custom name the generated `.env`/`.env.*` rules miss, the path is
  * recorded in `setu.workspace.json` so the root `.dockerignore` lists it. An
  * existing target is refused, never overwritten, so values change only through

@@ -97,9 +97,9 @@ Drizzle or Prisma.
 
 Run `setu add database --type <type>` (again). It names a test database in `.env.test`, makes the
 test scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
-which Deno prints instead. `test/support/server.ts` and `app.ts` then refuse a `DATABASE_URL` that
-is not the address in `.env.test`. It keeps files you edited and prints what to add to them. Then
-run `db:migrate:test`, and again after each new migration.
+which Deno prints instead. `test/support/server.ts` and `app.ts` then stop when `DATABASE_URL` is
+not the address in `.env.test`, or that file names none. It keeps edited files and prints what to
+add. Then run `db:migrate:test`, and again after each new migration.
 
 `setu g module` also adds the check to `test/support/server.ts`. In a project without
 `test/support/migrate.ts`, it acts once `.env.test` names a `DATABASE_URL`.

@@ -24,9 +24,9 @@ All notable changes to this project are documented here. The format follows
   while a submission is pending the button is disabled and shows a pending label, and the generated
   page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
 - **cli** (#660) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
-  `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
-  application against another database. Not breaking: a project keeps its files until it runs the
-  command again, or `setu g module`, which adds the check to `test/support/server.ts`
+  `.env.test`, a `db:migrate:test` command, and a check that stops tests which would start the
+  application on any other. Not breaking: a project keeps its files until it runs the command again,
+  or `setu g module`, which adds the check to `test/support/server.ts`
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
 - **cli** (#660) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
   full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
