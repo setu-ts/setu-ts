@@ -42,6 +42,7 @@ const repository = defineCollection({
       'CHANGELOG.md',
       'ARCHITECTURE.md',
       'PUBLIC_API.md',
+      'SECURITY.md',
     ],
     generateId: ({ entry }) => entry,
   }),

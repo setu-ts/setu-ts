@@ -1,5 +1,7 @@
 ---
 import '../styles/global.css';
+import SearchModal from '../components/SearchModal.astro';
+import { GUIDES_SECTION, SECTION_FILTER_KEY } from '../lib/search-sections';
 import { siteSection } from '../lib/site-section';
 
 interface Props {
@@ -62,6 +64,7 @@ const softwareApplicationSchema = {
           // Browser storage can be unavailable; retain the system preference.
         }
         document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.pfTheme = theme; // the search box and dialog
       })();
     </script>
   </head>
@@ -182,7 +185,11 @@ const softwareApplicationSchema = {
       </div>
     </header>
 
-    <main id="main" data-pagefind-body>
+    <main
+      id="main"
+      data-pagefind-body
+      data-pagefind-filter={`${SECTION_FILTER_KEY}:${GUIDES_SECTION}`}
+    >
       <slot />
     </main>
 
@@ -191,6 +198,7 @@ const softwareApplicationSchema = {
         <span>MIT License © Setu-TS Contributors</span>
         <nav aria-label="Footer">
           <a href="/changelog/">Changelog</a>
+          <a href="/security/">Security</a>
           <a href="https://github.com/setu-ts/setu-ts#contributing">Contributing</a>
           <a href="https://github.com/setu-ts/setu-ts">Repository</a>
         </nav>
@@ -201,13 +209,18 @@ const softwareApplicationSchema = {
       </div>
     </footer>
 
-    <pagefind-modal reset-on-close></pagefind-modal>
+    <SearchModal />
 
     <script>
+      import { initCopyButtons } from '../lib/copy-code';
+
+      initCopyButtons();
+
       /** Switches the colour theme and retains the choice when storage is available. */
       function toggleTheme() {
         const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
         document.documentElement.dataset.theme = next;
+        document.documentElement.dataset.pfTheme = next;
         try {
           localStorage.setItem('setu-theme', next);
         } catch {

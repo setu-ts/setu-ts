@@ -168,4 +168,43 @@ const principles = [
     </p>
   </section>
 
+  <section class="landing-section" aria-labelledby="choose-heading">
+    <h2 id="choose-heading">When to choose Setu-TS, and when not to</h2>
+    <ul class="card-grid">
+      <li class="card">
+        <h3>It fits well when</h3>
+        <ul>
+          <li>Your service needs several backend parts, such as sign-in, a database, queues and metrics, and you want them to follow one set of conventions.</li>
+          <li>You want the same application code to run on Node.js, Deno, Bun or Cloudflare Workers.</li>
+          <li>You want to start with plain functions, and add dependency injection or decorators only if you need them.</li>
+          <li>You build with coding agents, and want a command that checks the wiring and points to the repair.</li>
+        </ul>
+      </li>
+      <li class="card">
+        <h3>Look elsewhere when</h3>
+        <ul>
+          <li>You can't take breaking changes yet. Before 1.0, a minor version can include them.</li>
+          <li>You need a team behind the framework, or guaranteed response times. One person maintains Setu-TS.</li>
+          <li>You depend on a large choice of third-party plugins and tutorials. Setu-TS is new and has few.</li>
+          <li>You only need a few routes. A small router is less to learn.</li>
+        </ul>
+      </li>
+    </ul>
+    <p>
+      Moving an existing service? There is a migration guide for
+      <a href="/docs/migration-nestjs/">applications built from modules and decorators</a> and one for
+      <a href="/docs/migration-fastify/">applications built from routes and plugins</a>.
+    </p>
+  </section>
+
+  <section class="landing-section" aria-labelledby="support-heading">
+    <h2 id="support-heading">Security and support</h2>
+    <ul class="support-list">
+      <li>Found a vulnerability? Report it privately. The <a href="/security/">security policy</a> says how, and which versions get fixes.</li>
+      <li>Have a question? Ask in <a href="https://github.com/setu-ts/setu-ts/discussions">GitHub Discussions</a>.</li>
+      <li>Found a bug? <a href="https://github.com/setu-ts/setu-ts/issues">Open an issue</a>.</li>
+      <li>Upgrading? The <a href="/docs/upgrading/">upgrade notes</a> list what to change for each release.</li>
+    </ul>
+  </section>
+
 </Base>

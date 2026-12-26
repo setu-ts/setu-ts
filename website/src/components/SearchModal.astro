@@ -1,0 +1,161 @@
+---
+/**
+ * The search dialog: the default Pagefind modal content plus a Guides/API switch
+ * under the input. Every opening starts on Guides. While there is a search term,
+ * both labels show their result count, so a reader whose section is empty can see
+ * that the other one is not.
+ */
+import { GUIDES_SECTION, SEARCH_SECTIONS } from '../lib/search-sections';
+---
+
+<pagefind-modal reset-on-close>
+  <pagefind-modal-header>
+    <pagefind-input></pagefind-input>
+    <fieldset class="search-sections">
+      <legend class="visually-hidden">Search in</legend>
+      {
+        SEARCH_SECTIONS.map((name) => (
+          <label class="search-section-option">
+            <input type="radio" name="search-section" value={name} checked={name === GUIDES_SECTION} />
+            <span class="search-section-label">{name}</span>
+          </label>
+        ))
+      }
+    </fieldset>
+  </pagefind-modal-header>
+  <pagefind-modal-body>
+    <pagefind-summary></pagefind-summary>
+    <pagefind-results></pagefind-results>
+  </pagefind-modal-body>
+  <pagefind-modal-footer>
+    <pagefind-keyboard-hints></pagefind-keyboard-hints>
+  </pagefind-modal-footer>
+</pagefind-modal>
+
+<script>
+  import { GUIDES_SECTION, SECTION_FILTER_KEY, sectionOptionLabel } from '../lib/search-sections';
+
+  interface ResultsPayload {
+    results: unknown[];
+    totalFilters?: Record<string, Record<string, number>>;
+  }
+
+  interface SearchInstance {
+    searchTerm: string;
+    searchFilters: Record<string, string[]>;
+    triggerSearchWithFilters(term: string, filters: Record<string, string[]>): void;
+    on(event: 'results', callback: (payload: ResultsPayload) => void): void;
+  }
+
+  declare global {
+    interface Window {
+      PagefindComponents?: {
+        getInstanceManager(): { getInstance(name: string): SearchInstance };
+      };
+    }
+  }
+
+  const fieldset = document.querySelector<HTMLFieldSetElement>('.search-sections');
+  const components = window.PagefindComponents;
+
+  if (fieldset && !components) {
+    fieldset.hidden = true;
+  } else if (fieldset && components) {
+    const instance = components.getInstanceManager().getInstance('default');
+    const radios = [...fieldset.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    const guidesFilter = (): Record<string, string[]> => ({
+      [SECTION_FILTER_KEY]: [GUIDES_SECTION],
+    });
+
+    function renderLabels(term: string, counts: Record<string, number> | undefined): void {
+      for (const radio of radios) {
+        const label = radio.closest('label')?.querySelector('.search-section-label');
+        if (label) {
+          label.textContent = sectionOptionLabel(radio.value, term, counts?.[radio.value]);
+        }
+      }
+    }
+
+    // Assignment only: running a search would load the index at page load.
+    instance.searchFilters = guidesFilter();
+
+    for (const radio of radios) {
+      radio.addEventListener('change', () => {
+        if (!radio.checked) return;
+        // The input reports its text after a short delay, so instance.searchTerm can
+        // be behind it. Searching for the old term would also erase the new text.
+        const input = fieldset.parentElement?.querySelector<HTMLInputElement>('pagefind-input input');
+        instance.triggerSearchWithFilters(input?.value ?? instance.searchTerm, {
+          [SECTION_FILTER_KEY]: [radio.value],
+        });
+      });
+    }
+
+    instance.on('results', (payload) => {
+      renderLabels(instance.searchTerm, payload.totalFilters?.[SECTION_FILTER_KEY]);
+    });
+
+    // The dialog's close event does not bubble, so listen in the capture phase.
+    document.addEventListener(
+      'close',
+      (event) => {
+        const target = event.target;
+        if (target instanceof HTMLDialogElement && target.closest('pagefind-modal')) {
+          for (const radio of radios) radio.checked = radio.value === GUIDES_SECTION;
+          instance.searchFilters = guidesFilter();
+          renderLabels('', undefined);
+        }
+      },
+      true,
+    );
+  }
+</script>
+
+<style>
+  .search-sections {
+    display: flex;
+    gap: 0.25rem;
+    width: 100%;
+    min-width: 0;
+    margin: 0.5rem 0 0;
+    padding: 0.25rem;
+    border: 1px solid var(--border);
+    border-radius: 0.6rem;
+    background: var(--bg-soft);
+  }
+
+  .search-section-option {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: 0.45rem;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 0.9rem;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .search-section-option input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    margin: 0;
+  }
+
+  .search-section-option:has(input:checked) {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .search-section-option:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+</style>

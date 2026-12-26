@@ -12,7 +12,7 @@ The public website, rendered from the repository's canonical documentation.
   `.astro/` output excepted); the site adds its own gates (build-time dead-link check, Lighthouse
   assertions).
 - Guides in `../docs/`, published package READMEs and agent cards, app READMEs, `CHANGELOG.md`,
-  `ARCHITECTURE.md` and `PUBLIC_API.md` are read-only inputs. The content loader in
+  `ARCHITECTURE.md`, `PUBLIC_API.md` and `SECURITY.md` are read-only inputs. The content loader in
   `src/content.config.ts` renders them in place. Example pages also read the guide's ordered source
   listings from tracked app files; nothing is copied into the website source tree.
   `src/lib/docs-links.ts` rewrites repository links to these routes at render time.
@@ -26,7 +26,7 @@ The public website, rendered from the repository's canonical documentation.
 pnpm install --frozen-lockfile  # site dependencies (run the root install first)
 pnpm run dev                     # local dev server
 pnpm run build                   # fresh API docs + Astro (dead-link check) + graft + Pagefind
-pnpm run test                    # unit tests for the link-rewriting pipeline (Vitest)
+pnpm run test                    # unit tests: links, search sections, copy buttons, pages (Vitest)
 pnpm run preview                 # serve dist/
 ```
 
@@ -40,7 +40,12 @@ build, so the shipped site can never carry stale API docs.
 
 Search is local and static. The build runs Pagefind **after** the API graft, producing
 `dist/pagefind/`; the header search box therefore covers the rendered guides and API reference and
-the package and example pages without a search service, credentials, or runtime backend.
+the package and example pages without a search service, credentials, or runtime backend. The modal
+offers two sections, **Guides** and **API**, and every opening starts on Guides. Each option shows
+its result count while a search term is present, so an empty Guides result with API hits is visible
+on the API option. The section names, filter key and the API body weight live in
+`src/lib/search-sections.ts`, shared by the page markup, the modal and the graft; the lower API
+weight ranks guides above reference pages in any search that covers both sections.
 
 CI runs `.github/workflows/website.yml`: build with link validation, unit tests, and Lighthouse
 assertions (performance/accessibility/best-practices/SEO ≥ 0.9) over the built output. The weekly
