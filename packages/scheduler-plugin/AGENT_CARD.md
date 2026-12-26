@@ -53,5 +53,8 @@ await scheduler.delay('warmup', 5000, () => { console.log('Warmup due'); });
 - `distributedLock: { enabled: true, storage: 'redis', url }` enables cross-process locking;
   `client: nodeRedisClient(url)` in place of `url` uses node-redis.
   `setu add scheduler --lock redis` wires it on the Redis URL through the project's Redis client.
+  The lock leaves a client you created open; close it yourself.
+- `drainTimeoutMs` (default 5000, `0` off) is how long `app.stop()` waits for running jobs; after
+  that they are left running, not cancelled.
 - The 4th argument takes `data`, `retry: { limit, delay, backoff }` and, for cron, `timeZone`;
   `behaviors` wraps all handlers and `diagnostics` observes an explicit job allowlist.

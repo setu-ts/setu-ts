@@ -36,7 +36,10 @@ app.register(
 Connection errors of the `ioredis` client the adapter builds go to the application logger — the
 first error of an outage at `warn`, identical repeats at `debug`, the recovery at `info` — instead
 of `ioredis` printing every reconnect failure to `console.error`. Since 0.12.0 an injected client
-gets the same listener, removed again when the adapter stops.
+gets the same listener, removed again when the adapter stops. Since 0.15.0 the adapter leaves an
+injected client open: close it yourself when your application stops. It closes only
+`fromNodeRedis(() => ...)`, whose client it created. It opens an injected client only while its
+`status` is `'wait'`, or when the client has a `connect` method and no `status`.
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `QueuePlugin({ adapter: 'redis', client: fromNodeRedis(createClient({ url })) })` (`fromNodeRedis`
@@ -455,8 +458,8 @@ inside the orchestrator's grace period minus the pre-stop delay. When RabbitMQ d
 adapter adds up to 10 seconds in the close hook for a connection it opened; count it under hooks. On
 a connection you pass as `client`, a poll RabbitMQ never answers can hold the hook until that
 connection ends. Several named `QueuePlugin` instances drain one after another, so the queue term is
-the sum of their bounds (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the
-arithmetic for the generated deployment manifests).
+the sum of their bounds (`PUBLIC_API.md`, "The shutdown waits, in one place" carries the arithmetic
+for the generated deployment manifests).
 
 ## Queue observations (M98f)
 
@@ -572,6 +575,9 @@ discard work that was only waiting to run.
 ### MemoryQueue
 
 In-memory queue for testing and local development. Jobs are lost on restart.
+
+Payloads are stored as JSON text, as in Redis: each attempt gets its own copy, a `Date` arrives as a
+string, and a payload JSON cannot write (a `bigint` or a cycle) rejects the call that adds it.
 
 If you call `MemoryQueue` directly, give every job of a name its own id. Two running jobs with one
 id share one entry, so when both are retried only one comes back. `QueuePlugin` gives every job a

@@ -67,11 +67,11 @@ export class FakeRedisClient implements IRedisLockClient {
   async set(
     key: string,
     value: string,
-    option: string,
     pxFlag: string,
     ttl: number,
+    option: string,
   ): Promise<string | null> {
-    this.#calls.push({ method: 'set', args: [key, value, option, pxFlag, ttl] });
+    this.#calls.push({ method: 'set', args: [key, value, pxFlag, ttl, option] });
 
     // NX: only set if key does not exist
     this.#expireIfDue(key);

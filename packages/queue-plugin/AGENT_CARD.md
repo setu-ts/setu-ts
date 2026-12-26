@@ -55,7 +55,9 @@ export function createReceiptJobProcessor(
 
 ## Options
 
-- `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`.
+- `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`. Close a
+  client you pass in yourself, after `app.stop()` (`fromNodeRedis(() => ...)` is closed for you).
+- Payloads are stored as JSON, in memory too: a `Date` arrives as a string.
 - SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy. One
   standard queue per name, never `.fifo`.
 - Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and

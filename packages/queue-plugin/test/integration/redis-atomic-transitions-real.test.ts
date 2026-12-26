@@ -75,8 +75,9 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
       // `commandTimeout` does when the server answers too late.
       const targetClient = redisVariant === 'ioredis' ? real : nodeClient(redisVariant, url!);
       const client = new Proxy(targetClient, {
-        get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
+        get(target, prop) {
+          // Read on the target itself: the adapter's getters use private fields.
+          const value: unknown = Reflect.get(target, prop);
           if (prop === 'eval' && typeof value === 'function') {
             return async (...args: unknown[]) => {
               const result = await value.apply(target, args);
@@ -102,8 +103,8 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
       } finally {
         await real.del(`queue:${name}:ready`, `queue:${name}:processing`, `queue:${name}:jobs`);
         await queue.disconnect();
-        // On the node-redis variants `real` only inspects; the queue closed its own client.
-        if (targetClient !== real) real.disconnect();
+        // The queue leaves a given client open; the fixture closes the node-redis one.
+        real.disconnect();
       }
     });
   });

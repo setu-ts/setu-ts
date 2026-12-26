@@ -1,8 +1,8 @@
 /**
  * No-options-unchanged (M86 §3.9/§3.4) — with no behaviours configured, the
  * dispatch is byte-identical to the pre-chain behaviour: the processor is
- * invoked with the identical job object (the enqueued payload reference,
- * uncloned), and no promise mediation sits between the worker and the
+ * invoked with the job the adapter delivered, its payload equal to the
+ * enqueued one, and no promise mediation sits between the worker and the
  * processor — a synchronous processor failure is caught in the SAME
  * synchronous execution, with the requeue decision made before the next
  * statement.
@@ -87,7 +87,7 @@ function storedJob(): {
 }
 
 describe('Queue zero-configuration dispatch is unchanged (M86 §3.9)', () => {
-  it('hands the processor the identical job object — the enqueued payload reference, uncloned', async () => {
+  it('hands the processor the delivered job, its payload an equal copy of the enqueued one', async () => {
     const runtime = new FakeRuntimeServices();
     const registered = new Map<string, unknown>();
     const ctx = {
@@ -120,8 +120,9 @@ describe('Queue zero-configuration dispatch is unchanged (M86 §3.9)', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.id).toBe(jobId);
     expect(seen[0]?.name).toBe('send-email');
-    // The IDENTICAL payload reference — no cloning, no envelope in between.
-    expect(seen[0]?.data).toBe(payload);
+    // The payload itself, with no envelope in between: a copy, as Redis delivers.
+    expect(seen[0]?.data).toEqual(payload);
+    expect(seen[0]?.data).not.toBe(payload);
     expect(seen[0]?.attempts).toBe(1);
 
     // Acked: further poll ticks do not redeliver it.

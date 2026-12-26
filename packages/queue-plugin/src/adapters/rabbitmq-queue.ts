@@ -36,7 +36,7 @@ import {
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 
 /**
- * Lazily load amqplib at runtime. Pin to 0.10.x for stability.
+ * Lazily load amqplib at runtime.
  *
  * @returns The amqplib module
  * @throws {Error} If the amqplib package cannot be resolved
@@ -142,8 +142,8 @@ const CLOSE_TIMEOUT_MS = 5_000;
 /**
  * Closes a channel and then a connection, waiting at most
  * {@linkcode CLOSE_TIMEOUT_MS} for each. Never rejects: a fault can already have
- * closed either one, and amqplib settles a close only on RabbitMQ's answer, so a
- * connection lost here would otherwise be waited for without end.
+ * closed either one, and a server that does not answer would otherwise be waited
+ * for without end.
  *
  * Both ignore their `'error'` event meanwhile, since the adapter's own listeners
  * may be gone and an unlistened one ends the process. The connection needs it
@@ -308,7 +308,7 @@ function isCloseObservable(channel: unknown): channel is CloseObservable {
  * only failure channel.
  *
  * The promise ALSO rejects when the channel closes before the confirm
- * arrives. amqplib 0.10.x drains its unconfirmed callbacks on close, but the
+ * arrives. amqplib 0.10.x, which an application can inject, drains its unconfirmed callbacks on close, but the
  * drain stops at the first slot an out-of-order confirm already settled, so
  * a later callback can never run — and with `publishTimeoutMs: 0` nothing
  * else would settle `add()`, `requeue()` or `deadLetter()` (the last two would
@@ -636,9 +636,8 @@ export class RabbitMqQueue implements QueueAdapter {
       );
       await this.#declareQueue(channel, this.#deadQueue(name), { durable: true }, 'durable');
     } finally {
-      // Not awaited: amqplib settles a close only on the server's answer, so a
-      // connection lost here would leave the caller waiting for ever. A refusal
-      // has closed the channel already, which throws.
+      // Not awaited: a server that does not answer would leave the caller
+      // waiting for ever. A refusal has closed the channel already, which throws.
       void Promise.resolve()
         .then(() => channel.close())
         .catch(() => {});

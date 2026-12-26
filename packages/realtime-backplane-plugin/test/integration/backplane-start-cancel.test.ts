@@ -28,13 +28,11 @@ function expectBorrowed(publisher: IRedisBackplaneClient, subscriber: IRedisBack
   }
 }
 
-function expectQuit(publisher: IRedisBackplaneClient, subscriber: IRedisBackplaneClient): void {
+/** The transport left its topic, and the pair stays open for the application. */
+function expectReturned(publisher: IRedisBackplaneClient, subscriber: IRedisBackplaneClient): void {
   expect(subscriber.unsubscribe).toHaveBeenCalledExactlyOnceWith('frames');
   expect(publisher.unsubscribe).not.toHaveBeenCalled();
-  for (const client of [publisher, subscriber]) {
-    expect(client.quit).toHaveBeenCalledTimes(1);
-    expect(client.disconnect).not.toHaveBeenCalled();
-  }
+  expectBorrowed(publisher, subscriber);
 }
 
 function expectUnregistered(app: ReturnType<typeof createApplication>): void {
@@ -157,7 +155,7 @@ describe('Backplane startup cleanup', () => {
   );
 
   it.each([0, 25])(
-    'quits an opened injected pair after later registration fails with bound %s',
+    'leaves an opened injected pair to the application after later registration fails with bound %s',
     async (commandTimeoutMs) => {
       const publisher = make();
       const subscriber = make();
@@ -187,14 +185,14 @@ describe('Backplane startup cleanup', () => {
       });
       await expect(app.start()).rejects.toBe(failure);
       expect(later.register).toHaveBeenCalledTimes(1);
-      expectQuit(publisher, subscriber);
+      expectReturned(publisher, subscriber);
       await app.stop();
-      expectQuit(publisher, subscriber);
+      expectReturned(publisher, subscriber);
     },
   );
 
   it.each([0, 25])(
-    'quits an opened injected pair when stop cancels later registration with bound %s',
+    'leaves an opened injected pair to the application when stop cancels later registration with bound %s',
     async (commandTimeoutMs) => {
       const publisher = make();
       const subscriber = make();
@@ -232,12 +230,12 @@ describe('Backplane startup cleanup', () => {
         expect(await start).toMatchObject({ name: 'StartCancelledError' });
         gate.resolve();
         await setImmediate();
-        expectQuit(publisher, subscriber);
+        expectReturned(publisher, subscriber);
       } finally {
         gate.resolve();
         await app.stop();
       }
-      expectQuit(publisher, subscriber);
+      expectReturned(publisher, subscriber);
     },
   );
 });

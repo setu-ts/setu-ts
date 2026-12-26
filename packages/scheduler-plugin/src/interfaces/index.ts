@@ -156,6 +156,24 @@ export interface SchedulerPluginOptions {
    * @since 0.8.0
    */
   readonly diagnostics?: SchedulerDiagnosticsOptions;
+
+  /**
+   * The longest `app.stop()` waits for jobs that are still running. From the
+   * moment the application begins to stop, no job fires again: armed timers
+   * are cleared, a job registered after that point never fires in this
+   * process, and a handler waiting out its retry backoff gives up at once. A
+   * handler that is already running is waited for, its lock release included,
+   * while requests are still served. Past the bound one warning names the jobs
+   * still running and the stop goes on.
+   *
+   * A whole number of milliseconds from `0` to `2147483647`; `0` does not
+   * wait. Any other value is refused with a `RangeError` when
+   * `SchedulerPlugin(...)` is called.
+   *
+   * @default 5000
+   * @since 0.15.0
+   */
+  readonly drainTimeoutMs?: number;
 }
 
 /**
@@ -273,7 +291,14 @@ export interface DistributedLockOptions {
   /** Redis connection URL. Default `'redis://localhost:6379'`. */
   url?: string;
 
-  /** Injected ioredis-compatible client (preferred over lazy load). */
+  /**
+   * Injected ioredis-compatible client (preferred over lazy load). The lock
+   * does not open it: the application connects it. The application owns it,
+   * and the lock never quits or disconnects it, on any path — it only removes
+   * the listener it added. The exception is an adapter built from
+   * `fromNodeRedis(() => ...)`, which creates its client itself; the lock
+   * closes that one.
+   */
   client?: IRedisLockClient;
 
   /**
@@ -287,7 +312,8 @@ export interface DistributedLockOptions {
    * Bounds TWO distinct guarantees (M70l C3): how long the per-handler
    * OVERLAP mutex lives after a holder dies without releasing, and how long
    * a claimed fire SLOT is remembered before a late replica may re-run it —
-   * slot locks are never released, so this value is the replica-skew window.
+   * the slot lock of a `cron` or `every` job is not released once its handler
+   * was called, so this value is the replica-skew window.
    * A value below the maximum skew between replicas lets a slow replica
    * re-run an already-claimed fire.
    *
@@ -427,10 +453,14 @@ export type RegistryEntry<T = unknown> =
 export interface IRedisLockClient {
   /** Optional reachability probe; a resolved PING means reachable. @since 0.10.0 */
   ping?(): Promise<unknown>;
-  /** SET key value [NX] [PX ttl] - PX is the milliseconds flag */
-  set(key: string, value: string, option: string, px: 'PX', ttl: number): Promise<string | null>;
+  /**
+   * SET key value PX ttl NX — acquire only if absent, with a millisecond lease.
+   * The flags are spelled in the order ioredis types them, so a real ioredis
+   * client is assignable without a cast; Redis accepts the flags in any order.
+   */
+  set(key: string, value: string, px: 'PX', ttl: number, nx: 'NX'): Promise<string | null>;
   /** Quit the connection */
-  quit(): Promise<void>;
+  quit(): Promise<unknown>;
   /** EVAL script numkeys keys... argv... */
   eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>;
 }
@@ -441,7 +471,13 @@ export interface IRedisLockClient {
 export interface RedisLockOptions {
   /** Redis connection URL. */
   url: string;
-  /** Injected ioredis-compatible client. */
+  /**
+   * Injected ioredis-compatible client. The lock does not open it: the
+   * application connects it. The application owns it, and the lock never quits
+   * or disconnects it, on any path — it only removes the listener it added.
+   * The exception is an adapter built from `fromNodeRedis(() => ...)`, which
+   * creates its client itself; the lock closes that one.
+   */
   client?: IRedisLockClient;
   /**
    * Receives the connection errors (`'error'` events) of the client the lock
