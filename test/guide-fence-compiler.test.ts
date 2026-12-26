@@ -334,18 +334,18 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 20,
-    ts: 18,
-    compile: 18,
+    total: 21,
+    ts: 19,
+    compile: 19,
     external: 0,
     pseudocode: 0,
     skipped: 2,
   },
   'docs/auth-tokens.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
   'docs/auth-limits-events.md': {
-    total: 7,
-    ts: 5,
-    compile: 5,
+    total: 8,
+    ts: 6,
+    compile: 6,
     external: 0,
     pseudocode: 0,
     skipped: 2,
@@ -445,9 +445,11 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
-  total: 493,
-  ts: 358,
-  compile: 325,
+  // The password check in docs/auth-sign-in.md and the sign-in limits in
+  // docs/auth-limits-events.md (+2 compiling).
+  total: 495,
+  ts: 360,
+  compile: 327,
   external: 33,
   pseudocode: 0,
   skipped: 135,

@@ -81,7 +81,7 @@ The default key resolves in this order: the authenticated principal, the client 
 `'anonymous'` bucket — shared by every caller for whom none of the three resolved.
 
 An IPv4 caller is counted per address. An IPv6 caller is counted per network, `/64` unless
-`ipv6Prefix` says otherwise (since 0.15.0), because one subscriber usually holds a whole `/64`. An
+`ipv6Prefix` (since 0.15.0) says otherwise, because one subscriber usually holds a whole `/64`. An
 IPv4 address written as IPv6 (`::ffff:192.0.2.1`, or the NAT64 form `64:ff9b::192.0.2.1`) counts as
 the IPv4 address. A 6to4 address (`2002::/16`) is grouped by `/48` at the longest. To keep this
 grouping in a `keyGenerator` of your own, call `defaultRateLimitKey(ctx, ipv6Prefix)` inside it.
@@ -166,7 +166,10 @@ import type { RateLimitStore } from '@setu-ts/auth-plugin';
 import type { IRequestContext, IRouterApi } from '@setu-ts/common';
 import { requestSizeMiddleware } from '@setu-ts/http-security-plugin';
 
-/** The email that was sent, in the form the counter uses, or the caller's own key without one. */
+/** Pass it to `AuthPlugin({ middleware: { exclude: [LOGIN_PATH] } })` too. */
+export const LOGIN_PATH = '/login';
+
+/** The email that was sent, in the form the counter uses, or the caller's address without one. */
 async function emailKey(ctx: IRequestContext): Promise<string> {
   const body = await ctx.request.json<{ email?: unknown } | null>();
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -175,7 +178,7 @@ async function emailKey(ctx: IRequestContext): Promise<string> {
 
 export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   const windowMs = 15 * 60_000;
-  router.post('/login', {
+  router.post(LOGIN_PATH, {
     middleware: [
       requestSizeMiddleware({ maxBodySize: 4_096 }),
       rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
@@ -199,6 +202,12 @@ export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
 }
 ```
 
+- **Leave the login route out of global authentication**, as the comment on `LOGIN_PATH` says. The
+  default key counts a signed-in caller by user, so without this one address gets a new budget for
+  every account it is signed in to. The route then has no `ctx.request.user`, which a login does not
+  need.
+- **Behind a proxy, or on Workers, resolve the client's address first**, as described above.
+  Otherwise all clients share one budget, and one of them can use it up for everybody.
 - **The order matters.** A client over its own limit is refused before the email is counted.
 - **Use the same form of the email as your user lookup.** If the lookup ignores case, so must the
   key.

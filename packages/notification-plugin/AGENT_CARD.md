@@ -54,7 +54,7 @@ await notifier.send({
   still be delivered.
 - `'twilio'` reads `to.phone` and requires `accountSid`, `authToken` and `from` in `options`.
 - `'slack'` requires `options.webhookUrl` and bolds `subject` first; `'fcm'` reads `to.token` and
-  uses `subject` as its title. `options.privateKey` (PKCS#8, 2048 bits or more) is read at start.
+  uses `subject` as its title.
 - Resolve `INotificationInbox` from @setu-ts/common for `list(recipient, options)` (unreadOnly,
   limit, cursor), `countUnread` and `markRead`. Factory stores are ready after startup. Use
   `fakeNotifier` from @setu-ts/testing in tests.

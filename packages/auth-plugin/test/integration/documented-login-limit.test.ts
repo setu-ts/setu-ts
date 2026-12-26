@@ -14,11 +14,14 @@ import { ipSecurityMiddleware, requestSizeMiddleware } from '@setu-ts/http-secur
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { defaultRateLimitKey, rateLimitMiddleware } from '../../src/index.ts';
+import { AuthPlugin, defaultRateLimitKey, rateLimitMiddleware } from '../../src/index.ts';
 import type { RateLimitResult, RateLimitStore } from '../../src/index.ts';
 
 // recipe:start
-/** The email that was sent, in the form the counter uses, or the caller's own key without one. */
+/** Pass it to `AuthPlugin({ middleware: { exclude: [LOGIN_PATH] } })` too. */
+export const LOGIN_PATH = '/login';
+
+/** The email that was sent, in the form the counter uses, or the caller's address without one. */
 async function emailKey(ctx: IRequestContext): Promise<string> {
   const body = await ctx.request.json<{ email?: unknown } | null>();
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -27,7 +30,7 @@ async function emailKey(ctx: IRequestContext): Promise<string> {
 
 export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   const windowMs = 15 * 60_000;
-  router.post('/login', {
+  router.post(LOGIN_PATH, {
     middleware: [
       requestSizeMiddleware({ maxBodySize: 4_096 }),
       rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
@@ -71,7 +74,15 @@ async function start(): Promise<void> {
       return Promise.resolve();
     },
   };
-  app = createApplication({ plugins: [RuntimePlugin()] });
+  app = createApplication({
+    plugins: [
+      RuntimePlugin(),
+      AuthPlugin({
+        apiKey: { header: 'x-api-key', validate: (key) => Promise.resolve({ id: key }) },
+        middleware: { exclude: [LOGIN_PATH] },
+      }),
+    ],
+  });
   app.middleware.add(errorHandler(), { priority: 0 });
   app.middleware.add(ipSecurityMiddleware({ trustProxy: true }), { priority: 100 });
   registerLogin(app.router, store);
@@ -79,7 +90,7 @@ async function start(): Promise<void> {
 }
 
 /** Posts `body` as the login form of the client at `address`. */
-function login(address: string, body: string): Promise<Response> {
+function login(address: string, body: string, apiKey?: string): Promise<Response> {
   return app.fetch(
     new Request('http://localhost/login', {
       method: 'POST',
@@ -87,6 +98,7 @@ function login(address: string, body: string): Promise<Response> {
         'content-type': 'application/json',
         'content-length': String(new TextEncoder().encode(body).length),
         'x-forwarded-for': address,
+        ...(apiKey === undefined ? {} : { 'x-api-key': apiKey }),
       },
       body,
     }),
@@ -147,6 +159,16 @@ describe('documented sign-in limits', () => {
     expect(refused.status).toBe(429);
     expect(counts.get(`${CLIENT}ip:203.0.113.1`)).toBe(21);
     expect(counts.has(`${EMAIL}email:ann@example.com`)).toBe(false);
+  });
+
+  it('counts a client by address, whichever user it is signed in as', async () => {
+    await start();
+    for (const user of ['ann', 'bob']) {
+      await login('203.0.113.1', JSON.stringify({ email: `${user}@example.com` }), user);
+    }
+    await login('203.0.113.1', '{}', 'ann');
+    expect(counts.get(`${CLIENT}ip:203.0.113.1`)).toBe(3);
+    expect([...counts.keys()].filter((key) => key.includes('user:'))).toEqual([]);
   });
 
   it.each(['{}', 'null', '{"email":5}', '{"email":"  "}'])(

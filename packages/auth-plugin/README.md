@@ -51,9 +51,9 @@ for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short
 `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure `jwt`
 explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
 
-RS256 keys are read, compared and tried while the application starts (since 0.15.0). A key that
-cannot be read, one under 2048 bits, or a public key that does not belong to the private one stops
-the start with `AuthPluginConfigurationError`, naming the option.
+RS256 keys are read, compared and tried while the application starts. A key that cannot be read, one
+under 2048 bits, or a public key that does not belong to the private one stops the start with
+`AuthPluginConfigurationError`, naming the option.
 
 Sign-in and MFA promotion regenerate the session and clear its form-CSRF token. Fetch a fresh token
 after either transition before posting another form.
@@ -129,9 +129,9 @@ app.router.post('/auth/login', async (ctx) => {
 ```
 
 - **Lifetime.** Without `expiresIn`, and without an `exp` in the payload, a token ends after 15
-  minutes (since 0.15.0). `expiresIn` is a duration of at least one second, such as `'15m'` or
-  `'7d'`, or `'never'` for a token that does not end; then only a new key ends it. Anything else
-  throws `TypeError`, and so does `expiresIn` beside an `exp` in the payload.
+  minutes. `expiresIn` is a duration of at least one second, such as `'15m'` or `'7d'`, or `'never'`
+  (since 0.15.0) for a token that does not end; then only a new key ends it. Anything else throws
+  `TypeError`, and so does `expiresIn` beside an `exp` in the payload.
 - **Claims.** `sign` throws `TypeError` when `sub`, `iss`, `jti` or `aud` is present but is not
   non-empty text (`aud` may also be a list of it), or when `exp`, `nbf` or `iat` is not a finite
   number. `iat` is always the time of signing.
@@ -237,12 +237,12 @@ Every strategy resolves to an `IPrincipal`:
 | `permissions` | `readonly string[]`                 | Permission names held by the principal.               |
 | `claims`      | `Readonly<Record<string, unknown>>` | Additional claims from the credential.                |
 
-Since 0.15.0, a callback that answers with anything else throws the exported
-`InvalidPrincipalError`: an `id` that is missing, empty or not text, or `roles`, `permissions` or
-`scopes` that are not lists of text. Turn a numeric key into text with `String(user.id)`, and answer
-`null` for "no user". While a request is authenticated the error is logged with the callback and the
-field, never the value, the request has no user, and a route that needs one answers `500`.
-`signIn()`, `verifyCredentials()` and `RefreshTokenService` throw it to the caller.
+A callback that answers with anything else throws the exported `InvalidPrincipalError`: an `id` that
+is missing, empty or not text, or `roles`, `permissions` or `scopes` that are not lists of text.
+Turn a numeric key into text with `String(user.id)`, and answer `null` for "no user". While a
+request is authenticated the error is logged with the callback and the field, never the value, the
+request has no user, and a route that needs one answers `500`. `signIn()`, `verifyCredentials()` and
+`RefreshTokenService` throw it to the caller.
 
 ### When a check cannot answer
 
@@ -255,7 +255,8 @@ A check that fails says nothing about the caller. Since 0.15.0 such a request ha
   `Authentication is temporarily unavailable.`, never `401` and never a redirect to the sign-in
   page, so a client keeps its credential;
 - the session keeps its record, and another valid credential on the same request still counts;
-- the log gets one `warn` a minute for each source, with the class of the error only.
+- the log gets one `warn` a minute for each source, with the class of the error only. An issuer's
+  keys are logged once for each change of reason, with a reason code.
 
 This covers the access-token revocation store, an issuer's keys and `toPrincipal`,
 `session.toPrincipal`, `signIn.refreshPrincipal`, the session stamp and the session store. Each
@@ -264,8 +265,9 @@ database error leave these callbacks, and answer `null` only for "no user". An A
 that throws answers `503` on public routes too, as described above.
 
 A strategy of your own that throws ends the chain, is logged, and leaves a guarded route at `401`.
-To report an outage it throws `AuthenticationUnavailableError`. WebSocket guards and GraphQL
-resolvers see a request without a user and refuse it in their own way.
+To report an outage it throws `AuthenticationUnavailableError`, which answers `503` on public routes
+too, like a failed API-key validator. WebSocket guards and GraphQL resolvers see a request without a
+user and refuse it in their own way.
 
 Middleware that writes its own `401` asks `authenticationFailureInit` first:
 
@@ -290,8 +292,8 @@ export const membersOnly: MiddlewareFunction = async (ctx, next) => {
 checking. A principal with `admin` satisfies `requireRole('user')` when `admin` inherits `user`
 (directly or transitively). Hierarchy resolution is cycle-safe (a self/cyclic `inherits` is
 ignored). A role that inherits one that is not configured stops the start with
-`AuthPluginConfigurationError`, naming both (since 0.15.0). The wildcard permission `'*'` — held
-directly by the principal or granted by any of its (direct or inherited) roles — satisfies every
+`AuthPluginConfigurationError`, naming both. The wildcard permission `'*'` — held directly by the
+principal or granted by any of its (direct or inherited) roles — satisfies every
 `hasPermission`/`hasAllPermissions` check.
 
 ```typescript
@@ -474,9 +476,10 @@ that wants `403` on a source outage is to catch in its grant source and return `
 Guards are free `MiddlewareFunction` factories (imported from the plugin, not methods on
 `IAuthService`). The authorization guards resolve `IAuthorizationService` from `'authorization'`,
 return **401** when no principal is attached and **403** when the check fails, and short-circuit
-(they do **not** call `next()`). `authMiddleware` calls `next()` unless an API-key validator is
-unavailable, so an unauthenticated request still reaches the guard. When the request has no user
-because a check failed, the guard answers `503` or `500` instead of `401` (see
+(they do **not** call `next()`). `authMiddleware` calls `next()` unless a strategy throws
+`AuthenticationUnavailableError`, as the API-key strategy does when its validator fails, so an
+unauthenticated request still reaches the guard. When the request has no user because a check
+failed, the guard answers `503` or `500` instead of `401` (see
 [When a check cannot answer](#when-a-check-cannot-answer)).
 
 ```typescript
@@ -514,8 +517,9 @@ app.router.get('/health', { middleware: [publicRoute()], handler });
 name, an empty list, a text where a list is expected (`requireAnyRole('admin')`) and an option
 `requireAuth` does not have. While the application starts, a name in `requireAuth({ strategies })`
 that no strategy has stops the start, and one `warn` lists the role and permission names that guards
-check but `rbac` does not define (since 0.15.0). Role and permission names are only warned about,
-because a token or a session may carry names that `rbac` does not list.
+check but `rbac` does not define. Role and permission names are only warned about, because a token
+or a session may carry names that `rbac` does not list. Both checks at the start read the routes'
+own middleware, not a guard added with `app.middleware.add`.
 
 ### Sending a browser to the sign-in page
 
@@ -613,9 +617,9 @@ via `runtime.subtle` / `runtime.randomBytes`, comparing with a fixed-time check.
 hash, so a hash made at another count keeps verifying, and `needsRehash(stored)` reports a hash made
 with fewer iterations than configured, so it can be replaced the next time its password is known.
 
-Since 0.15.0, passwords are normalized to Unicode NFC, so the same password typed on two devices
-gives one hash. `hash` throws `TypeError` for an empty password, and `verify` answers `false` for
-one. `verify(null, password)` does the full work and answers `false`, so pass `user?.passwordHash`
+Passwords are normalized to Unicode NFC, so the same password typed on two devices gives one hash.
+`hash` throws `TypeError` for an empty password, and `verify` answers `false` for one.
+`verify(null, password)` does the full work and answers `false`, so pass `user?.passwordHash`
 without checking for the user first: a login for an unknown user then takes as long as one with a
 wrong password. That needs every stored hash at the configured count, so replace older ones on
 login. A stored value that is not a whole hash, one cut short by a narrow column included, throws

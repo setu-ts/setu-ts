@@ -1012,7 +1012,9 @@ export interface RequireAuthOptions {
    * `strategies` route is refused with `401`.
    *
    * With AuthPlugin's own authentication service, a name no configured strategy
-   * has refuses the start with `AuthPluginConfigurationError` (since 0.15.0).
+   * has refuses the start with `AuthPluginConfigurationError` (since 0.15.0). The
+   * check reads the middleware of registered routes, not a guard added for the
+   * whole application with `app.middleware.add`.
    *
    * @since 0.14.0
    */

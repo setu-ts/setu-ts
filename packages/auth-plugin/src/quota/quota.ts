@@ -68,7 +68,8 @@ export interface IQuota {
    * Settles an issued receipt once; fabricated or foreign receipts throw TypeError.
    * A call that fails leaves the receipt open, and the next call tries again under the same id.
    * The first amount the store applied stands: when only its answer was lost, a later call
-   * resolves and changes nothing, whatever amount it names.
+   * resolves and changes nothing, whatever amount it names, for as long as the store remembers
+   * the id (one hour in the shipped stores).
    */
   settle(reservation: QuotaReservation, actual: number): Promise<void>;
   /** Refunds an issued receipt once, with the same retry rule as {@linkcode IQuota.settle}. */

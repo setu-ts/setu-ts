@@ -235,9 +235,10 @@ app.router.get('/account', (ctx) =>
 
 ### When a sign-in cannot be decided
 
-Since 0.15.0, a sign-in that nobody could decide answers `503` `provider-unavailable`, or redirects
-to `failureRedirect` with `?error=provider-unavailable`. It says nothing about the person signing
-in, so tell them to try again. It happens when:
+Since 0.15.0, a sign-in that nobody could decide answers `503` `provider-unavailable`. The callback
+and the SAML ACS redirect to `failureRedirect` with `?error=provider-unavailable` instead when it is
+set; the login route always answers `503`. It says nothing about the person signing in, so tell them
+to try again. It happens when:
 
 - the provider, its discovery document or its keys do not answer within their time limit, its token
   or userinfo endpoint answers `408`, `429` or a `5xx`, or it sends the browser back with
@@ -638,9 +639,8 @@ attribute could stand in for them — and an assertion missing either is refused
 including resistance to signature-wrapping, is delegated to
 [`@node-saml/node-saml`](https://github.com/node-saml/node-saml) rather than hand-written.
 
-Since 0.15.0, every signature and digest must use SHA-256 or SHA-512: `rsa-sha256`, `rsa-sha512`, or
-RSA-PSS with SHA-256. A response with a document type declaration, or one that is not UTF-8, is
-refused.
+Every signature and digest must use SHA-256 or SHA-512: `rsa-sha256`, `rsa-sha512`, or RSA-PSS with
+SHA-256. A response with a document type declaration, or one that is not UTF-8, is refused.
 
 **`idp.certs`** holds X.509 certificates, not public keys: one certificate per entry, as PEM text or
 as the plain base64 text that IdP metadata contains. Indentation, and line breaks typed as `\n`, are
