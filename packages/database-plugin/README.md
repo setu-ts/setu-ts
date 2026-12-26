@@ -240,11 +240,11 @@ inside a JSON field. DynamoDB takes as instances only a `Date` with a declared e
 number that is not whole with `InvalidFieldValueError` (400), but drops the fraction in the data of
 a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the point, and no `_`
 after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the data of one Prisma
-write hold at most 10,000 members together, where data for a JSON field of the model itself counts
-as one value. A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be
-empty, begin with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after
-the first may begin with `$`. Drizzle on PostgreSQL, CockroachDB and MySQL, Prisma and D1 also
-refuse a condition with too many values; see
+write hold at most 10,000 members together, where each JSON value of the model itself counts as one.
+A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
+with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
+may begin with `$`. Drizzle on PostgreSQL, CockroachDB and MySQL, Prisma and D1 also refuse a
+condition with too many values; see
 [What a refused query returns to the client](https://setu-ts.dev/docs/database-errors-health/#what-a-refused-query-returns-to-the-client).
 
 `where`, `orderBy`, `select` and a write condition name at most 1,000 fields each. `filter` accepts
