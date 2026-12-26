@@ -6247,11 +6247,11 @@ async function addOne(
           contents: migrateTestScript(backendArm, schemaDialect, runtime),
         });
       }
-      const testAddress = assignedEnvValue(testValues, 'DATABASE_URL', false);
+      const testAddress = parseNodeEnv(testValues)['DATABASE_URL'];
       deps.log(
         !testAddress
           ? configText !== undefined && configNamesEnvTest(configText)
-            ? '  The tests have no database of their own while setu.config.ts names .env.test.'
+            ? '  The tests have no database of their own while setu.config.ts names .env.test: those that start the application stop with an error when DATABASE_URL is set.'
             : '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
           : `  The tests use their own database, ${
               // A project's own address may hold a real password.

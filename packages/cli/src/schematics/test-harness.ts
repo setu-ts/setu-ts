@@ -111,7 +111,7 @@ export const APP_SUPPORT_PATH = 'test/support/app.ts';
  */
 export function renderTestAppSupport(database = false): string {
   const imports = database
-    ? `import { readFileSync } from 'node:fs';
+    ? `import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -297,6 +297,8 @@ function assertTestDatabase(): void {
   const expected = parseEnv(text).DATABASE_URL;
   if ((process.env.DATABASE_URL || undefined) === (expected || undefined)) return;
   if (!expected) {
+    // \`setu add database\` writes this script when it gives the tests a database.
+    if (!existsSync(fileURLToPath(new URL('./migrate.ts', import.meta.url).href))) return;
     throw new Error(
       'DATABASE_URL is set, but .env.test names no test database, and these tests write records. ' +
         'Set DATABASE_URL in .env.test to a database they may change.',
@@ -307,7 +309,7 @@ function assertTestDatabase(): void {
     : '';
   throw new Error(
     'DATABASE_URL is not the test database .env.test names. Unset it in this shell, ' +
-      'and run the tests through the test scripts, which load .env.test.' +
+      'and run the tests through scripts that load .env.test after .env.' +
       literal,
   );
 }
@@ -315,7 +317,7 @@ function assertTestDatabase(): void {
 
 /** Renders the test server that starts the application on a free loopback port. */
 function renderSocketTestServer(): string {
-  return `import { readFileSync } from 'node:fs';
+  return `import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';

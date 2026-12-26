@@ -115,18 +115,21 @@ describe('setu add database and the test database', () => {
     expect(p.out.join('\n')).not.toContain('The tests use their own database');
   });
 
-  it('does not take a commented-out address for one the tests use', async () => {
-    const p = await project();
-    const add = ['add', 'database', '--type', 'drizzle', '--yes'];
-    expect(await p.run(add)).toBe(0);
-    const off = p.read('.env.test').replace('\nDATABASE_URL=', '\n#DATABASE_URL=');
-    await p.write('.env.test', off);
-    p.out.length = 0;
-    expect(await p.run(add)).toBe(0);
-    expect(p.read('.env.test')).toBe(off);
-    expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
-    expect(p.out.join('\n')).not.toContain('The tests use their own database');
-  });
+  it.each(['#DATABASE_URL=', 'DATABASE_URL= # '])(
+    'does not take %s for an address',
+    async (off) => {
+      const p = await project();
+      const add = ['add', 'database', '--type', 'drizzle', '--yes'];
+      expect(await p.run(add)).toBe(0);
+      const text = p.read('.env.test').replace('\nDATABASE_URL=', `\n${off}`);
+      await p.write('.env.test', text);
+      p.out.length = 0;
+      expect(await p.run(add)).toBe(0);
+      expect(p.read('.env.test')).toBe(text);
+      expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+      expect(p.out.join('\n')).not.toContain('The tests use their own database');
+    },
+  );
 
   it('loads an address the configuration reads too, without changing the file', async () => {
     const p = await project();
@@ -297,6 +300,7 @@ describe('the generated files, run', () => {
       'run.ts':
         "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
       [APP_SUPPORT_PATH]: renderTestAppSupport(true),
+      [MIGRATE_TEST_PATH]: '// written by setu add database\n',
       'node_modules/@setu-ts/testing/package.json': '{"type":"module","main":"index.js"}',
       'node_modules/@setu-ts/testing/index.js': 'export const createTestApp = () => {};\n',
       'in-process.ts':
@@ -311,6 +315,18 @@ describe('the generated files, run', () => {
       expect(text.includes(refusal), text).toBe(!starts);
       expect(text).not.toContain('hidden');
     }
+  });
+
+  it('leaves a project without a test database of its own as it was', async () => {
+    await files({
+      '.env.test': 'SESSION_SECRET=x\n',
+      'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
+      'test/support/server.ts': renderTestServer('node'),
+      'run.ts':
+        "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+    });
+    const { text } = node('run.ts', { DATABASE_URL: 'postgresql://db/app' });
+    expect(text).toContain('Error: started');
   });
 
   it('says how to write a $ in the address, which Deno and Bun expand', async () => {
