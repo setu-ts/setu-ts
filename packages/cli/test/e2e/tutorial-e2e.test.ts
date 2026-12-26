@@ -57,6 +57,7 @@ async function pageCommands(
   fence: Fence,
   overlay: RegistryOverlay,
   port?: string,
+  env: Readonly<Record<string, string>> = {},
 ): Promise<string> {
   const reportLine = `trap 'printf "%s:%d: command failed\\n" "${GUIDE}" "$((${fence.line - 1} + LINENO))" >&2' ERR\n`;
   const result = await runIn(
@@ -67,6 +68,7 @@ async function pageCommands(
     {
       npm_config_yes: 'true',
       PORT: port,
+      ...env,
     },
   );
   expect(result.code, `${location(fence)}\n${fence.code}\n${result.output}`).toBe(0);
@@ -186,7 +188,10 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
         if (result !== undefined) created = result;
         continue;
       }
-      await pageCommands(cwd, fence, overlay);
+      // `npm create` keeps its install in the npm cache under the version it ran, so the
+      // machine's own cache can pair this build of one package with another build of the next.
+      const scaffolding = cwd === root ? { npm_config_cache: join(root, 'npm-cache') } : {};
+      await pageCommands(cwd, fence, overlay, undefined, scaffolding);
       if (fence.code === 'cd bookmarks') cwd = project;
     }
 

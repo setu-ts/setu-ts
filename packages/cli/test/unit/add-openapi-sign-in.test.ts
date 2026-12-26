@@ -183,7 +183,6 @@ describe('add auth after OpenAPI', () => {
 
   it.each([
     { name: 'spread', call: 'OpenApiPlugin({ ...docsOptions })' },
-    { name: 'computed key', call: "OpenApiPlugin({ ['title']: 'Bookmarks' })" },
     {
       name: 'two calls',
       call: "OpenApiPlugin({ title: 'First' }), OpenApiPlugin({ title: 'Second' })",
@@ -227,7 +226,8 @@ describe('add auth after OpenAPI', () => {
 
   it('keeps the config byte-identical when auth itself can only be printed', async () => {
     const h = await project();
-    await h.replace("envFilePath: '.env', ", '');
+    // The registration edit does not read an array holding a computed key.
+    await h.replace(OPENAPI, "OpenApiPlugin({ ['title']: 'Bookmarks' })");
     const original = h.config();
     const result = await h.run(['add', 'auth']);
     expect(result.code, result.errors.join('\n')).toBe(0);
@@ -238,14 +238,14 @@ describe('add auth after OpenAPI', () => {
     expect(h.config()).toBe(original);
   });
 
-  it.each(['minimal', 'full-stack'])(
-    'leaves OpenAPI alone in the %s template',
-    async (template) => {
-      const h = await project(['--template', template]);
-      expectNoBearerGuidance(await h.run(['add', 'auth']));
-      expect(h.config()).not.toContain(DERIVE);
-    },
-  );
+  it.each([
+    { name: 'a project without a template', args: [] },
+    { name: 'the full-stack template', args: ['--template', 'full-stack'] },
+  ])('leaves OpenAPI alone in $name', async ({ args }) => {
+    const h = await project(args);
+    expectNoBearerGuidance(await h.run(['add', 'auth']));
+    expect(h.config()).not.toContain(DERIVE);
+  });
 });
 
 describe('add OpenAPI after auth', () => {

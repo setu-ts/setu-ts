@@ -12,7 +12,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
-### Check the sign-in your starter's OpenAPI document shows
+### Check the `bearerAuth` sign-in in your starter's OpenAPI document
 
 **Who:** starter applications whose only sign-in is a JWT in `Authorization: Bearer`, with none of
 `securitySchemes`, `security` and `deriveSecurity` set in `openapi` or in a named document.

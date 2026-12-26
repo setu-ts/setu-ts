@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **rest-starter, microservice-starter, full-stack-starter** — Token-only apps using the default
-  bearer header document guarded routes automatically when the app and its named documents leave
-  security options unset.
+  bearer header document guarded routes as `bearerAuth` automatically when the app and its named
+  documents leave security options unset.
 - **cli** — `setu add auth` and `setu add openapi` wire bearer sign-in into eligible OpenAPI calls.
 - **cli** — `setu add auth` links to signed-in tests for projects with generated tests outside the
   full-stack template.
