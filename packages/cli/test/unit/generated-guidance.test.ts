@@ -459,7 +459,8 @@ describe('generated code and guidance', () => {
     expect(controller).toContain('throw badRequest(input)');
     expect(controller).toContain("throw notFound('OrderCreated not found.')");
     const unit = text(files, 'src/modules/order-created/order-created.test.ts');
-    expect(unit).toContain('orderCreatedService(createTestContext())');
+    expect(unit).toContain('withModuleContext((context) => {');
+    expect(unit).toContain('orderCreatedService(context)');
     expect(unit).not.toContain('startTestServer');
     const workers = generateFullStackModule(names, { runtime: 'cloudflare-workers' });
     expect(workers.some((file) => file.path.endsWith('/order-created.test.ts'))).toBe(false);

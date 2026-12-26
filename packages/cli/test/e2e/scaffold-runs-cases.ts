@@ -3042,6 +3042,23 @@ describe('the generated report job', () => {
         // them and only this glob does.
         const checked = await denoRun(project, ['task', 'check:app']);
         expect(checked.code, checked.output).toBe(0);
+
+        // React Router's generated route types name `root.tsx` as `root.js`, which
+        // Deno resolves only when the task allows it. The wrong field proves the
+        // page's types are read, not dropped.
+        const page = (field: string): string =>
+          `import type { Route } from './+types/typed.ts';\n\n` +
+          `export function loader() {\n  return { title: 'Typed' };\n}\n\n` +
+          `export default function Typed({ loaderData }: Route.ComponentProps) {\n` +
+          `  return <p>{loaderData.${field}}</p>;\n}\n`;
+        const file = `${project}/app/routes/_app/typed.tsx`;
+        await nodeFs.writeFile(file, page('title'));
+        const typed = await denoRun(project, ['task', 'check:app']);
+        expect(typed.code, typed.output).toBe(0);
+        await nodeFs.writeFile(file, page('missing'));
+        const wrong = await denoRun(project, ['task', 'check:app']);
+        expect(wrong.code, wrong.output).not.toBe(0);
+        expect(wrong.output).toContain("Property 'missing' does not exist");
       });
     });
 
@@ -3230,7 +3247,7 @@ describe('the generated report job', () => {
           const manifest = JSON.parse(await nodeFs.readFile(`${project}/deno.json`, 'utf8')) as {
             tasks: Record<string, string>;
           };
-          expect(manifest.tasks['dev']).toBe('deno task install && deno run -A dev.ts');
+          expect(manifest.tasks['dev']).toBe('deno task install && deno run -A --watch dev.ts');
           // `deno run` does not type-check, and the project's `check:app` does not
           // reach the entry, so check it here.
           const checked = await denoRunRetry(project, ['check', 'dev.ts']);
@@ -3284,8 +3301,11 @@ describe('the generated report job', () => {
 
             const route = `${project}/app/routes/_auth/login.tsx`;
             const source = await nodeFs.readFile(route, 'utf8');
-            expect(source).toContain('>Sign in<');
-            await nodeFs.writeFile(route, source.replace('>Sign in<', '>Sign in, edited<'));
+            expect(source).toContain("'Signing in…' : 'Sign in'");
+            await nodeFs.writeFile(
+              route,
+              source.replace("…' : 'Sign in'", "…' : 'Sign in, edited'"),
+            );
             let edited = '';
             for (let attempt = 0; attempt < 50 && !edited.includes('Sign in, edited'); attempt++) {
               await new Promise((resolve) => setTimeout(resolve, 100));

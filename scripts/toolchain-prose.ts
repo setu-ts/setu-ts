@@ -68,6 +68,21 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
       reason: 'Documents generated Deno view build, start and CSS watcher tasks.',
     },
     {
+      path: 'packages/cli/src/templates/full-stack-build-files.ts',
+      category: 'deno-target',
+      reason: 'Emits the page check task of a generated Deno full-stack project.',
+    },
+    {
+      path: 'packages/cli/test/unit/full-stack-scripts.test.ts',
+      category: 'deno-target',
+      reason: 'Asserts the development and check tasks of a Deno full-stack project.',
+    },
+    {
+      path: 'packages/cli/test/unit/full-stack-template.test.ts',
+      category: 'deno-target',
+      reason: 'Asserts the page check task of a generated Deno full-stack project.',
+    },
+    {
       path: 'packages/cli/test/unit/project-files-check.test.ts',
       category: 'deno-target',
       reason: 'Asserts frontend-first check tasks for supported Deno applications.',

@@ -33,7 +33,9 @@ import * as nodeFs from 'node:fs/promises';
  * and the message handlers' own `src/messaging/index.ts` with its `setu.config.ts` lines in the
  * functional microservice projects, their two schematics in the class-based `src/ingress/index.ts`
  * header, the OpenTelemetry preload that resolves its hook from the project and skips worker
- * threads, and the Workers `wrangler` pin, compatibility settings and test secrets:
+ * threads, and the Workers `wrangler` pin, compatibility settings and test secrets; and the
+ * check in `test/support/server.ts` that refuses a database the tests do not own, which changes
+ * only that file's hash on Node, Deno and Bun:
  *
  *   node packages/cli/test/fixtures/capture-template-baseline.ts
  *

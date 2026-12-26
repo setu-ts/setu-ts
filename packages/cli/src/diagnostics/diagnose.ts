@@ -67,6 +67,7 @@ import {
   wiringSites,
 } from './wiring.ts';
 import { flatArtifactFiles, projectLayout, type ProjectLayout } from '../utils/project-layout.ts';
+import { findUnlistedRouteFiles } from './route-file-unlisted.ts';
 import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** Typed findings carry facts; renderers own prose and exit policy. */
@@ -198,6 +199,7 @@ export type Finding =
       readonly path: string;
     }
   | MemberUnwiredFinding
+  | { readonly kind: 'route-file-unlisted'; readonly path: string }
   | { readonly kind: 'silence-unmatched'; readonly entry: string };
 
 /**
@@ -790,6 +792,8 @@ export async function diagnoseProject(
   for (const path of pages.unreadable) findings.push({ kind: 'page-unreadable', path });
   // M142 §3.12: a page writes through its action, not through the app's own /api.
   for (const call of pages.fetches) findings.push({ kind: 'page-fetches-own-api', ...call });
+  for (const path of await findUnlistedRouteFiles(fs, dir, parseBudget))
+    findings.push({ kind: 'route-file-unlisted', path });
   const elsewhere = composedElsewhere(configAst);
   if (configRead.kind === 'source') {
     for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);

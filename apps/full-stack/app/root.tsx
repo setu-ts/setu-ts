@@ -49,6 +49,22 @@ export default function App() {
 }
 
 /**
+ * The document title for a route error, when no leaf route sets one.
+ *
+ * A thrown `Response` names its status and status text; anything else is an
+ * unexpected failure. Leaf routes set their own titles through their own
+ * `meta`, which replaces this one.
+ */
+export function meta({ error }: { error?: unknown }) {
+  if (isRouteErrorResponse(error)) {
+    const title = error.statusText ? `${error.status} ${error.statusText}` : `${error.status}`;
+    return [{ title }];
+  }
+  // React Router passes `null` when nothing failed.
+  return error == null ? [] : [{ title: 'Something went wrong' }];
+}
+
+/**
  * Root error boundary.
  *
  * Renders the status a thrown `Response` carries; anything else is an

@@ -90,6 +90,22 @@ export default function App() {
 }
 
 /**
+ * The document title for a route error, when no leaf route sets one.
+ *
+ * A thrown \`Response\` names its status and status text; anything else is an
+ * unexpected failure. Leaf routes set their own titles through their own
+ * \`meta\`, which replaces this one.
+ */
+export function meta({ error }: { error?: unknown }) {
+  if (isRouteErrorResponse(error)) {
+    const title = error.statusText ? \`\${error.status} \${error.statusText}\` : \`\${error.status}\`;
+    return [{ title }];
+  }
+  // React Router passes \`null\` when nothing failed.
+  return error == null ? [] : [{ title: 'Something went wrong' }];
+}
+
+/**
  * Root error boundary.
  *
  * Renders the status a thrown \`Response\` carries; anything else is an
@@ -235,16 +251,27 @@ export default async function handleRequest(
 /**
  * Reports a loader, action or render failure once, to the structured log.
  *
- * An unknown URL is a 404, not a fault, and an aborted request is the client
- * leaving: neither is logged. Everything else goes through the application
- * logger instead of a raw stack trace on stderr.
+ * A route error below 500 is an expected refusal, not a fault, and an aborted
+ * request is the client leaving: neither is logged. A route error of 500 or
+ * above is logged with its status and status text, not its data. Everything
+ * else goes through the application logger instead of a raw stack trace on
+ * stderr.
  */
 export function handleError(
   error: unknown,
   { request, context }: { request: Request; context: AppLoadContext },
 ): void {
   if (request.signal.aborted) return;
-  if (isRouteErrorResponse(error) && error.status === 404) return;
+  if (isRouteErrorResponse(error)) {
+    if (error.status < 500) return;
+    getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
+      path: new URL(request.url).pathname,
+      requestId: context.get(requestIdContext),
+      status: error.status,
+      statusText: error.statusText,
+    });
+    return;
+  }
   getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
     path: new URL(request.url).pathname,
     requestId: context.get(requestIdContext),
@@ -495,20 +522,15 @@ export const requireUser: MiddlewareFunction<Response> = ({ context }, next) => 
 };
 `;
 
-const appLayout = `import { useEffect, useRef } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+const appLayout = `import { Link, NavLink, Outlet, useLocation } from 'react-router';
 
 import { ThemeToggle } from '~/components/theme-toggle.tsx';
 import { APP_NAV, isActive } from '~/lib/nav-utils.ts';
 import { cn } from 'cn';
 
-/** Chrome for the signed-in application, with one scrolling content region. */
+/** Chrome for the signed-in application. The window scrolls; the header and sidebar stay put. */
 export default function AppLayout() {
   const { pathname } = useLocation();
-  const content = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (content.current) content.current.scrollTop = 0;
-  }, [pathname]);
 
   const navigation = APP_NAV.map((item) => (
     <NavLink
@@ -524,10 +546,10 @@ export default function AppLayout() {
   ));
 
   return (
-    <div data-shell='frame' className='flex h-dvh flex-col overflow-hidden'>
+    <div data-shell='frame'>
       <header
         data-shell='header'
-        className='flex h-14 shrink-0 items-center justify-between border-b px-6'
+        className='sticky top-0 z-40 flex h-14 items-center justify-between border-b bg-background px-6'
       >
         <span className='font-semibold'>Setu-TS</span>
         <div className='flex items-center gap-3'>
@@ -538,20 +560,17 @@ export default function AppLayout() {
           </Link>
         </div>
       </header>
-      <nav
-        aria-label='Mobile navigation'
-        className='flex shrink-0 overflow-x-auto border-b p-2 md:hidden'
-      >
+      <nav aria-label='Mobile navigation' className='flex overflow-x-auto border-b p-2 md:hidden'>
         {navigation}
       </nav>
-      <div className='flex min-h-0 flex-1'>
+      <div className='flex'>
         <aside
           data-shell='sidebar'
-          className='hidden w-56 shrink-0 overflow-y-auto border-r p-3 md:block'
+          className='sticky top-14 hidden h-[calc(100dvh-3.5rem)] w-56 shrink-0 overflow-y-auto border-r p-3 md:block'
         >
           <nav aria-label='Application navigation'>{navigation}</nav>
         </aside>
-        <main ref={content} data-shell='content' className='min-w-0 flex-1 overflow-y-auto p-6'>
+        <main data-shell='content' className='min-w-0 flex-1 p-6 [&_[id]]:scroll-mt-14'>
           <Outlet />
         </main>
       </div>
@@ -601,6 +620,10 @@ import { Card, CardContent } from '~/components/ui/card.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getSession } from '~/server/session.server.ts';
 
+export function meta() {
+  return [{ title: 'Welcome' }];
+}
+
 /** Reads the session on the server, so the greeting reflects the cookie. */
 export function loader({ context }: { context: AppLoadContext }) {
   const session = getSession(context);
@@ -645,7 +668,7 @@ export default function IndexRoute() {
   );
 }
 `;
-const productsRoute = `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+const productsRoute = `import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
 import { getService, pageAction } from '@setu-ts/react-router-plugin';
 
 import { Button } from '~/components/ui/button.tsx';
@@ -663,6 +686,10 @@ import { PRODUCTS } from '~kernel/modules/products/products.token.ts';
  * writes.
  */
 export const middleware = [requireUser];
+
+export function meta() {
+  return [{ title: 'Products' }];
+}
 
 /**
  * Loads the page on the server from the products kernel module.
@@ -710,6 +737,10 @@ function formatPrice(product: Product): string {
 export default function ProductsRoute() {
   const { products, total, signedInAs, csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Card>
@@ -744,7 +775,7 @@ export default function ProductsRoute() {
               className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
             />
           </label>
-          <Button type='submit'>Add product</Button>
+          <Button type='submit' disabled={submitting}>{submitting ? 'Adding…' : 'Add product'}</Button>
         </Form>
         {actionData?.error
           ? <p role='alert' className='text-sm text-destructive'>{actionData.error}</p>
@@ -754,7 +785,7 @@ export default function ProductsRoute() {
   );
 }
 `;
-const logoutRoute = `import { Form, redirect, useLoaderData } from 'react-router';
+const logoutRoute = `import { Form, redirect, useFormAction, useLoaderData, useNavigation } from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import { Card, CardContent } from '~/components/ui/card.tsx';
@@ -771,6 +802,10 @@ import { requireUser } from '~/server/require-user.server.ts';
  * every child's refusal would move up to the layout's error boundary.
  */
 export const middleware = [requireUser];
+
+export function meta() {
+  return [{ title: 'Sign out' }];
+}
 
 /** Hands the sign-out form its CSRF token. */
 export function loader({ context }: { context: AppLoadContext }) {
@@ -798,6 +833,10 @@ export function action({ context }: { context: AppLoadContext }) {
 
 export default function LogoutRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Card>
@@ -805,18 +844,22 @@ export default function LogoutRoute() {
         <h1 className='text-2xl font-semibold'>Sign out</h1>
         <Form method='post' className='flex gap-3'>
           <input type='hidden' name='_csrf' value={csrfToken} />
-          <Button type='submit'>Sign out</Button>
+          <Button type='submit' disabled={submitting}>{submitting ? 'Signing out…' : 'Sign out'}</Button>
         </Form>
       </CardContent>
     </Card>
   );
 }
 `;
-const loginRoute = `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+const loginRoute = `import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getCsrfToken, getSession } from '~/server/session.server.ts';
+
+export function meta() {
+  return [{ title: 'Sign in' }];
+}
 
 /**
  * Hands the form its CSRF token.
@@ -849,7 +892,8 @@ export async function action({ request, context }: { request: Request; context: 
   const email = String(form.get('email') ?? '');
 
   // Replace with a real credential check through a request-bound module service:
-  // getService(context, <TOKEN>). See auth-plugin's README, "In the full-stack template".
+  // getService(context, <TOKEN>). See "In the full-stack template" at
+  // https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
   }
@@ -865,6 +909,10 @@ export async function action({ request, context }: { request: Request; context: 
 export default function LoginRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Form method='post' className='grid gap-4'>
@@ -890,7 +938,7 @@ export default function LoginRoute() {
           className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
         />
       </label>
-      <Button type='submit'>Sign in</Button>
+      <Button type='submit' disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
     </Form>
   );
 }
@@ -989,7 +1037,10 @@ token and its \`/api/<name>\` routes or a page action. \`src/modules/products/\`
 service per request (\`requestService\`), so a page and the API share one instance within a request.
 
 Pages live in \`app/\`: \`routes/\`, \`components/\`, client-safe \`lib/\` and server-only \`server/\` (the
-session, the CSRF token, the signed-in user and the \`requireUser\` guard). A loader reaches a
+session, the CSRF token, the signed-in user and the \`requireUser\` guard). \`app/routes/_app/\` holds
+signed-in pages, wrapped by the app layout, and \`app/routes/_auth/\` holds unauthenticated pages,
+wrapped by the login layout. \`app/routes.ts\` reads only those two folders, so a route file placed
+directly in \`app/routes/\` never becomes a route. A loader reaches a
 module's service in one line:
 
 \`\`\`ts
@@ -1040,8 +1091,8 @@ contains the copied MIT Button and Card components. Add more with \`npx shadcn a
 \`components.json\` already points at the app aliases, and \`lucide-react\` supplies its icons. Combine
 Tailwind classes with \`cn\` from shadcn's \`cn\` package, which the components import too.
 
-The app shell has a fixed header and sidebar and one scrolling content region; navigation resets
-that region. Below the medium breakpoint the sidebar becomes a horizontal navigation row. The header
+The app shell has a sticky header and sidebar and the window scrolls. Below the medium breakpoint
+the sidebar becomes a horizontal navigation row. The header
 toggle cycles system, light and dark and stores the preference locally. A static script is the first
 child of the document head so the theme is applied before paint; it carries the request's CSP nonce.
 With JavaScript disabled the page renders light.

@@ -1,8 +1,19 @@
-import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+import {
+  Form,
+  redirect,
+  useActionData,
+  useFormAction,
+  useLoaderData,
+  useNavigation,
+} from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getCsrfToken, getSession } from '~/server/session.server.ts';
+
+export function meta() {
+  return [{ title: 'Sign in' }];
+}
 
 /**
  * Hands the form its CSRF token.
@@ -35,7 +46,8 @@ export async function action({ request, context }: { request: Request; context: 
   const email = String(form.get('email') ?? '');
 
   // Replace with a real credential check through a request-bound module service:
-  // getService(context, <TOKEN>). See auth-plugin's README, "In the full-stack template".
+  // getService(context, <TOKEN>). See "In the full-stack template" at
+  // https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
   }
@@ -51,6 +63,10 @@ export async function action({ request, context }: { request: Request; context: 
 export default function LoginRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Form method="post" className="grid gap-4">
@@ -78,7 +94,9 @@ export default function LoginRoute() {
           className="h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs"
         />
       </label>
-      <Button type="submit">Sign in</Button>
+      <Button type="submit" disabled={submitting}>
+        {submitting ? 'Signing in…' : 'Sign in'}
+      </Button>
     </Form>
   );
 }

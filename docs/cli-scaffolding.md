@@ -123,8 +123,8 @@ after you edit them it writes for the new runtime.
   `bun test`, and replace the `tsx` and `@types/node` dev dependencies with `@types/bun`. A
   `full-stack` project builds the frontend before production, keeps
   `start: NODE_ENV=production bun run main.ts`, prefixes tests with `react-router build && ` and
-  uses `start:dev: bun run dev.ts`. Bun workspaces need the hoisted linker setting described in the
-  upgrade guide.
+  uses `start:dev: bun --watch run dev.ts`. Bun workspaces need the hoisted linker setting described
+  in the upgrade guide.
 - **Node or Bun → Deno:** _replace_ `package.json`, `tsconfig.json`, the ESLint and Prettier files
   and the npm lockfile with the `deno.json` that `setu new --runtime deno` emits. If you keep
   `package.json` beside it, `setu generate` keeps reading the project as Node.
@@ -194,8 +194,9 @@ setu add realtime-backplane --backplane redis
 - `app/server/require-user.server.ts` shows React Router route middleware: it redirects a visitor
   who is not signed in to `/login`. `setu generate middleware` writes kernel middleware instead,
   which runs for every request. The generated `README.md` compares the two.
-- Tailwind runs through Vite, with copied shadcn Button and Card, a fixed app shell and a
-  light/dark/system toggle. Run `npx shadcn add <component>` to add more components.
+- Tailwind runs through Vite, with copied shadcn Button and Card, a sticky header and sidebar with
+  the window scrolling, and a light/dark/system toggle. Run `npx shadcn add <component>` to add more
+  components.
 - The frontend build runs on npm whatever runtime the server uses.
 
 `setu add react-router` refuses a project without a full-stack factory or existing

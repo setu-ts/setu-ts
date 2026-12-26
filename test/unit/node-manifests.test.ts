@@ -868,9 +868,14 @@ describe('app type-check configurations', () => {
     });
     const full = JSON.parse(renderAppTsconfig('apps/full-stack'));
     expect(full.extends).toBe(minimal.extends);
-    expect(full.include).toEqual([...minimal.include, 'node_modules/vite/client.d.ts']);
+    expect(full.include).toEqual([
+      ...minimal.include,
+      '.react-router/types/**/*',
+      'node_modules/vite/client.d.ts',
+    ]);
     expect(full.compilerOptions.jsx).toBe('react-jsx');
     expect(full.compilerOptions.allowJs).toBe(true);
+    expect(full.compilerOptions.rootDirs).toEqual(['.', './.react-router/types']);
     const { '~/*': alias, '~kernel/*': kernel, ...paths } = full.compilerOptions.paths;
     expect(alias).toEqual(['./app/*']);
     expect(kernel).toEqual(['./src/*']);

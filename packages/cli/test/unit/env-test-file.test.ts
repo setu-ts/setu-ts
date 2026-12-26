@@ -238,8 +238,56 @@ describe('a project that gains a secret', () => {
     );
     expect(await run(['add', 'auth'])).toBe(0);
     expect(fs.has('/work/shop/.env.test')).toBe(false);
+    // The same file as `.env.test` on macOS and Windows.
+    expect(fs.has('/work/shop/.ENV.test')).toBe(false);
+    expect(parseEnv(fs.read('/work/shop/.env'))['JWT_SECRET']).toMatch(/^.{32,}$/);
     expect(out.join('\n')).toContain('the application would load a committed value');
   });
+
+  it('never advises a value in a file the configuration loads', async () => {
+    const { fs, run, out } = await scaffold('node');
+    const write = (path: string, text: string) =>
+      fs.writeFile(`/work/shop/${path}`, new TextEncoder().encode(text));
+    await write(
+      'setu.config.ts',
+      fs.read('/work/shop/setu.config.ts').replace("'.env'", "['.env', '.env.test']"),
+    );
+    await write('.env.test', 'KEY=1\n');
+    expect(await run(['add', 'auth'])).toBe(0);
+    expect(fs.read('/work/shop/.env.test')).toBe('KEY=1\n');
+    expect(out.join('\n')).toContain(
+      '.env.test was left without JWT_SECRET: setu.config.ts names it',
+    );
+    expect(out.join('\n')).not.toContain('set JWT_SECRET there');
+  });
+
+  it.each([
+    [
+      'auth',
+      'Set JWT_SECRET in the environment: setu.config.ts loads no dotenv file but .env.test',
+    ],
+    ['session', 'Set SESSION_SECRET in the environment: setu.config.ts loads no dotenv file but'],
+    [
+      'queue --queue redis',
+      'setu.config.ts loads no dotenv file but .env.test, which is for tests',
+    ],
+  ])(
+    'writes no value of add %s when .env.test is all the configuration loads',
+    async (add, line) => {
+      const { fs, run, out } = await scaffold('node');
+      await fs.writeFile(
+        '/work/shop/setu.config.ts',
+        new TextEncoder().encode(
+          fs.read('/work/shop/setu.config.ts').replace("'.env'", "['.env.test']"),
+        ),
+      );
+      const before = fs.has('/work/shop/.env') ? fs.read('/work/shop/.env') : undefined;
+      expect(await run(['add', ...add.split(' ')])).toBe(0);
+      expect(fs.has('/work/shop/.env.test')).toBe(false);
+      expect(fs.has('/work/shop/.env') ? fs.read('/work/shop/.env') : undefined).toBe(before);
+      expect(out.join('\n')).toContain(line);
+    },
+  );
 
   it('prints the flag for a script that was edited, and for a manifest with comments', async () => {
     const edited = await scaffold('node');
@@ -280,7 +328,7 @@ describe('a project that gains a secret', () => {
   const planFor = async (
     fs: Pick<FakeFs, 'stat' | 'readFile'>,
     runtime: TargetRuntime,
-  ): Promise<{ done: boolean; errors: string[]; edits: GeneratedFile[] }> => {
+  ): Promise<{ done: string | undefined; errors: string[]; edits: GeneratedFile[] }> => {
     const errors: string[] = [];
     const edits: GeneratedFile[] = [];
     const done = await planTestSecrets(
@@ -326,7 +374,7 @@ describe('a project that gains a secret', () => {
       },
       runtime,
     );
-    expect(done).toBe(false);
+    expect(done).toBeUndefined();
     expect(errors).toEqual([expect.stringContaining(`Cannot read ${file}`)]);
   });
 
@@ -447,6 +495,16 @@ describe('the file’s own rules', () => {
   });
 
   it('gives no socket target the Workers read', () => {
-    expect(renderTestServer('node')).not.toContain('.env.test');
+    expect(renderTestServer('node')).not.toContain('testSecrets');
+  });
+
+  it('adds a plain value once, unmarked, and keeps one the project set', () => {
+    const values = { DATABASE_URL: 'file:./test.db' };
+    const written = withTestSecrets(undefined, [], () => 'unused', values)!;
+    expect(written).toMatch(/\nDATABASE_URL=file:\.\/test\.db\n$/);
+    expect(withTestSecrets(written, [], () => 'unused', values)).toBeUndefined();
+    expect(withTestSecrets('DATABASE_URL=mine\n', [], () => 'unused', values)).toBeUndefined();
+    const both = withTestSecrets('A=1\r\n', ['B'], () => 'x', values)!;
+    expect(both).toMatch(/^A=1\r\nB=.*\r\nDATABASE_URL=file:\.\/test\.db\r\n$/);
   });
 });

@@ -57,8 +57,9 @@ export function isEnvTestPath(path: string): boolean {
 /**
  * Whether a configuration names a `.env.test` file anywhere in its text.
  *
- * Read as text rather than as an option, so a path built at run time counts too:
- * a project that loads the file in production must never be given one.
+ * Read as text rather than as an option, so the name counts wherever it stands:
+ * a project that loads the file in production must never be given one. A name put
+ * together from parts at run time is not seen.
  *
  * @param config - The `setu.config.ts` text
  * @returns True when the name occurs
@@ -86,16 +87,21 @@ export function isGeneratedEnvTest(text: string): boolean {
  * @param text - The current contents, or undefined to render a new file
  * @param names - The secrets the file must assign
  * @param secret - Creates one random value
+ * @param values - Plain values that are no secret, such as the local test database's address
  * @returns The new contents, or undefined when it already assigns every name
  */
 export function withTestSecrets(
   text: string | undefined,
   names: readonly string[],
   secret: () => string,
+  values: Readonly<Record<string, string>> = {},
 ): string | undefined {
   const base = text ?? PREAMBLE;
   const missing = [...new Set(names)].filter((name) => assignedEnvValue(base, name) === undefined);
-  if (missing.length === 0) return undefined;
+  const plain = Object.entries(values).filter(
+    ([name]) => assignedEnvValue(base, name) === undefined,
+  );
+  if (missing.length === 0 && plain.length === 0) return undefined;
   const newline = base.includes('\r\n') ? '\r\n' : '\n';
   const drawn = new Set<string>();
   const rows = missing.map((name) => {
@@ -106,6 +112,7 @@ export function withTestSecrets(
     // `gitleaks:allow` is that scanner's marker for a value committed on purpose.
     return `${name}=${TEST_SECRET_PREFIX}${value} # gitleaks:allow${newline}`;
   });
+  rows.push(...plain.map(([name, value]) => `${name}=${value}${newline}`));
   return `${base}${base.endsWith('\n') ? '' : newline}${rows.join('')}`;
 }
 

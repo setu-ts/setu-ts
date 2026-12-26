@@ -1249,11 +1249,19 @@ export interface ParsedFile {
  *
  * @param parser - The loaded parser
  * @param source - The source, already counted against the parse budget
+ * @param jsx - Whether the file may hold JSX, which a `.ts` file cannot
  * @returns The program and comments, or undefined when the source cannot be parsed
  */
-export function parseFile(parser: ConfigParser, source: string): ParsedFile | undefined {
+export function parseFile(
+  parser: ConfigParser,
+  source: string,
+  jsx = false,
+): ParsedFile | undefined {
   try {
-    const file = parser.parse(source, CONFIG_PARSER_OPTIONS) as {
+    const options = jsx
+      ? { ...CONFIG_PARSER_OPTIONS, plugins: [...CONFIG_PARSER_PLUGINS, 'jsx' as const] }
+      : CONFIG_PARSER_OPTIONS;
+    const file = parser.parse(source, options) as {
       readonly program?: unknown;
       readonly comments?: unknown;
     };

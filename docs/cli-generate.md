@@ -276,9 +276,11 @@ I/O itself, so `--dry-run` is exact.
 
 - The managed `index.ts` registers the service with `requestService`; the `/api/<name>` routes
   resolve it with `resolveRequestService`.
-- The module's `<name>.test.ts` drives the service through `createTestContext()` and boots no
-  application: `parse` (and its refusals when a field is required), then create, get and list, and
-  with `--fields` `parsePatch` and `update`, `null` included when a field is optional. Its e2e test
+- The module's `<name>.test.ts` drives the service through `withModuleContext()` from
+  `test/support/context.ts` and does not boot your application. The application owns that file; with
+  `@setu-ts/database-plugin` installed, it gives each test an empty database in memory. The test
+  covers `parse` (and its refusals when a field is required), then create, get and list, and with
+  `--fields` `parsePatch` and `update`, `null` included when a field is optional. Its e2e test
   creates a record with a signed-in session and reads it back, and with `/api` routes checks that an
   anonymous session gets 401 on every method. The e2e tests use `signedInSession()` and
   `anonymousSession()` from `test/support/session.ts`.
@@ -345,7 +347,8 @@ export function ordersService(ctx: IRequestContext) {
 ```
 
 A test that builds this service itself registers the other one first:
-`ctx.services.register(STOCK, requestService(stockService))` on the `createTestContext()` it passes.
+`ctx.services.register(STOCK, requestService(stockService))` on the context it passes. In a
+generated test, do that in `withModuleContext`.
 
 In a class-based project inject the other service by the token `setu g module` gave it:
 
@@ -470,7 +473,8 @@ module.
 
 - `setu new` writes `test/support/server.ts` (CLI-owned; boots the real `createApp()` on a free
   loopback port, or the real Worker on workerd through wrangler) and `test/e2e/app.e2e.test.ts`.
-  `setu g module` re-emits `test/support/server.ts`, so an older project gains it.
+  `setu g module` re-emits `test/support/server.ts`, so an older project gains it, and
+  `setu add database` adds its test-database check to one you have not edited.
 - `test/support/app.ts` is written by `setu new` and `g module` when absent, and is the one place
   every in-process test builds the app (`createTestApplication()` with `inject`). The
   `*.e2e.test.ts` files boot `test/support/server.ts` instead, so a backend they connect to stays

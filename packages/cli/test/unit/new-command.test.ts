@@ -1371,8 +1371,8 @@ describe('runNewCommand', () => {
         const pkg = JSON.parse(h.fs.read('/work/app/package.json'));
         expect(pkg.scripts.build).toBe(
           runtime === 'node'
-            ? 'react-router build && tsc --noEmit && setu build'
-            : 'react-router build',
+            ? 'react-router typegen && react-router build && tsc --noEmit && setu build'
+            : 'react-router typegen && react-router build',
         );
       });
     });

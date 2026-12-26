@@ -1,7 +1,9 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { reactRouter } from '@react-router/dev/vite';
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 
 /**
  * Vite builds the client bundle and the server build; it does NOT serve the
@@ -119,8 +121,55 @@ function dropTrailingCommas(text: string): string {
 const isDeclared = (names: readonly string[], id: string): boolean =>
   names.some((name) => id === name || id.startsWith(name + '/'));
 
+/**
+ * Writes a `.br` and a `.gz` copy beside each text file of the client build. The
+ * server sends the copy a browser accepts; it compresses nothing per request.
+ */
+function compressClientFiles(): Plugin {
+  return {
+    name: 'compress-client-files',
+    apply: 'build',
+    buildApp: {
+      // After React Router has moved its last file into the client build.
+      order: 'post',
+      handler: (builder) => {
+        const outDir = builder.environments.client?.config.build.outDir;
+        if (outDir === undefined) return Promise.resolve();
+        const files = readdirSync(resolve(builder.config.root, outDir), {
+          recursive: true,
+          withFileTypes: true,
+        });
+        for (const file of files) {
+          if (
+            !file.isFile() ||
+            !/\.(?:m?js|css|html|json|svg|txt|xml|webmanifest|wasm)$/.test(file.name)
+          )
+            continue;
+          const path = join(file.parentPath, file.name);
+          const contents = readFileSync(path);
+          if (contents.length < 1024) continue;
+          for (const [suffix, compress] of [
+            ['.br', brotliCompressSync],
+            ['.gz', gzipSync],
+          ] as const) {
+            const copy = compress(contents);
+            // A copy that came from `public/` stays as it is.
+            if (copy.length < contents.length && !existsSync(path + suffix)) {
+              writeFileSync(path + suffix, copy);
+            }
+          }
+        }
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [tailwindcss(), reactRouter()],
+  plugins: [tailwindcss(), reactRouter(), compressClientFiles()],
+  // Imported only by components: without this the development server finds them
+  // during the first page load and reloads it.
+  optimizeDeps: { include: ['class-variance-authority', 'cn', 'radix-ui'] },
   resolve: { tsconfigPaths: true },
   // Declared per environment: React Router builds through Vite's Environment
   // API, and neither a top-level `ssr.external` nor

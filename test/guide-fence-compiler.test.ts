@@ -335,9 +335,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 20,
-    ts: 18,
-    compile: 18,
+    total: 23,
+    ts: 21,
+    compile: 21,
     external: 0,
     pseudocode: 0,
     skipped: 2,
@@ -446,9 +446,10 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
-  total: 530,
-  ts: 367,
-  compile: 325,
+  // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
+  total: 533,
+  ts: 370,
+  compile: 328,
   external: 33,
   pseudocode: 0,
   skipped: 163,
