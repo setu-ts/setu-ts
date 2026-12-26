@@ -137,11 +137,11 @@ Prisma client.
 **Who:** applications on Prisma that query with more than 10,000 values, write more than 10,000 list
 members or related records at once, or use a `Date` outside the years 0000 to 9999.
 
-`where` and `filter` hold at most 10,000 values together; more is refused with `InvalidQueryError`
-(400). The lists in the data of one write hold at most 10,000 members together, and a `Date` has a
-year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400). JSON of the
-model itself is not counted, and a `Date` in it is not checked: pass it as text. Split a longer
-list, or use your own Prisma client. Keep other times in a text or `BigInt` column.
+`where` and `filter` hold at most 10,000 values together; more answers `InvalidQueryError` (400).
+The lists in the data of one write hold at most 10,000 members together, and a `Date` has a year
+from 0000 to 9999; anything else answers `InvalidFieldValueError` (400). JSON of the model itself is
+not counted, except each member of a `Json[]` list. A `Date` in it is not checked: pass it as text.
+Split longer lists, or use your own Prisma client. Keep other times in a text or `BigInt` column.
 
 ### Keep the related records and times of a Prisma write in range
 

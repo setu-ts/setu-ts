@@ -315,12 +315,14 @@ describe('memory tenant store conditional writes (M128)', () => {
     ['bytes', new Uint8Array(2)],
     ['a buffer', new ArrayBuffer(2)],
     ['null', null],
+    ['undefined', undefined],
   ])('refuses %s as the data of a write with a 400', async (_label, data) => {
     const store = new MemoryTenantDataStore();
     await store.create('a', 'Doc', { id: 'd1', version: 1 });
     for (const call of [
       store.create('a', 'Doc', data as never),
       store.update('a', 'Doc', 'd1', data as never),
+      store.updateWhere('a', 'Doc', 'd1', { version: 1 }, data as never),
     ]) {
       const error = await call.then(
         () => undefined,

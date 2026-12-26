@@ -407,7 +407,7 @@ function refuseKeyValue(): never {
 /**
  * Refuses data of a write that is not an object of fields.
  *
- * @param data - What `create` or `update` received
+ * @param data - What the write received
  * @throws {InvalidQueryError} When it is text, a list, a buffer or no object
  */
 export function checkWriteData(data: unknown): void {

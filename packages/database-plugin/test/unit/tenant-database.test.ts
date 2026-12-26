@@ -41,7 +41,11 @@ import type {
 import { CAPABILITIES, EntityNotFoundError, httpStatusHintOf } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { TenantIdRefusedError, DatabaseUnavailableError } from '../../src/errors.ts';
+import {
+  DatabaseUnavailableError,
+  InvalidQueryError,
+  TenantIdRefusedError,
+} from '../../src/errors.ts';
 import type { DatabasePluginOptions, IDatabaseService } from '../../src/interfaces/index.ts';
 import type { DatabaseTenantDataStore } from '../../src/tenancy/database-tenant-data-store.ts';
 import {
@@ -2719,6 +2723,18 @@ describe('tenant database arm — option validation and refusals', () => {
     expect(() =>
       store.useIsolation({ kind: 'column', getTenantColumn: (): string => 'tenant_id' }),
     ).toThrow(TenantStoreStrategyUnsupportedError);
+  });
+
+  it('refuses data that is not an object of fields before a tenant database is built', async () => {
+    const { store, builds } = databaseWorld();
+    for (const call of [
+      () => store.create('a', 'Note', 'name' as never),
+      () => store.update('a', 'Note', '1', 'name' as never),
+      () => store.updateWhere('a', 'Note', '1', { version: 1 }, 'name' as never),
+    ]) {
+      await expect(call()).rejects.toBeInstanceOf(InvalidQueryError);
+    }
+    expect(builds).toEqual([]);
   });
 
   it('serves the schema strategy as the database arm when databases is given', async () => {

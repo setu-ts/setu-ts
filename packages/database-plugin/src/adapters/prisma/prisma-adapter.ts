@@ -1989,7 +1989,7 @@ function checkedData(
       const { toJSON } = one as { toJSON?: unknown };
       if (typeof toJSON === 'function') {
         if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
-        else checkStoredTime(isDate(one) ? one : toJSON.call(one));
+        else if (type === 'DateTime') checkStoredTime(isDate(one) ? one : toJSON.call(one));
         continue;
       }
       assertUnreserved(entity, one);
@@ -2029,7 +2029,7 @@ function outerMembers(value: unknown): number {
 function refuseLongLists(entity: string): never {
   throw new InvalidFieldValueError(entity, {
     cause: new Error(
-      `The lists and the fields of related records in one write are at most ${MAX_PRISMA_VALUES} together.`,
+      `The lists and the names inside related records in one write are at most ${MAX_PRISMA_VALUES} together.`,
     ),
   });
 }

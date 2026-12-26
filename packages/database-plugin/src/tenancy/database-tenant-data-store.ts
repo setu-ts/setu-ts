@@ -814,7 +814,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * @throws {UnsupportedQueryFeatureError} When `where` names the tenant
    *   column (`'write-precondition'`, column arm), or the source has no
    *   conditional update
-   * @throws {InvalidQueryError} When `data` is not an object of fields (column arm)
+   * @throws {InvalidQueryError} When `data` is not an object of fields
    */
   async updateWhere<E, Id>(
     tenantId: string,
@@ -823,6 +823,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     where: WritePrecondition,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    checkWriteData(data);
     const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, async (repo) => {
@@ -830,7 +831,6 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
         return (await repo.updateWhere(id as EntityKey, where, data)) as unknown as E | null;
       });
     }
-    checkWriteData(data);
     const { col, where: checked } = this.#precondition(entity, where);
     // `Object.fromEntries` defines own data properties: assigning an own
     // `__proto__` key from JSON would run the prototype setter and drop it,

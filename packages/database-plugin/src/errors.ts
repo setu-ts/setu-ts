@@ -568,7 +568,8 @@ export class UnsupportedQueryFeatureError extends Error {
  * `where`, a sort or a projection, a filter over 50 levels, 1,000 conditions or
  * 10,000 path names, a record key that is not text, a finite number or a
  * record, or that has a member `where` would refuse, except `undefined`, or
- * data of a `create` or `update` that is not an object of fields.
+ * data of a `create`, an `update`, an `updateVersioned` or `updateWhere` of
+ * `DatabaseTenantDataStore` that is not an object of fields.
  *
  * It is raised before any query runs and answers `400 Bad Request` with a fixed
  * detail, one for query options and keys and one for the data of a write,

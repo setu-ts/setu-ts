@@ -744,6 +744,14 @@ describe('a time Prisma stores', () => {
     expect(await taken('0000-01-01T00:00:00.000Z', column, 'postgresql')).toBe(true);
   });
 
+  it('leaves toJSON() of a field that is no time or decimal to Prisma', async () => {
+    const f = setup(['id'], { ...DATE_TIME, js: { typeName: 'Json' }, t: { typeName: 'String' } });
+    let calls = 0;
+    const value = { toJSON: () => (calls += 1) };
+    await f.source.create({ js: value, t: value, owner: { create: { js: value } } });
+    expect(calls).toBe(0);
+  });
+
   it('takes the column of the declaration, not of a comment, and reads the schema once', async () => {
     let reads = 0;
     const client = {

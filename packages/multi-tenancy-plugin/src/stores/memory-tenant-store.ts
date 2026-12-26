@@ -227,6 +227,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
     where: WritePrecondition,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    if (!isWriteData(data)) return await writeDataRefusal();
     const checked = this.checkedPrecondition(where, data);
     if (!this.matches(tenantId, entity, id, checked.where)) return null;
     const column = this.tenantColumn();
