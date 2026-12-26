@@ -17,7 +17,10 @@ const secret = 'a-test-secret-that-is-at-least-32-bytes-long';
 let app: IKernelApplication | undefined;
 afterEach(() => app?.stop());
 
-async function start(csrf: CsrfFormOptions): Promise<IKernelApplication> {
+async function start(
+  csrf: CsrfFormOptions,
+  configure?: (app: IKernelApplication) => void,
+): Promise<IKernelApplication> {
   app = createApplication({ plugins: [RuntimePlugin(), SessionPlugin({ secret, csrf })] });
   // What ReactRouterPlugin publishes for a form its client sends.
   app.middleware.add(
@@ -33,9 +36,17 @@ async function start(csrf: CsrfFormOptions): Promise<IKernelApplication> {
   for (const verb of ['post', 'put', 'patch', 'delete'] as const) {
     app.router[verb]('/form', (ctx) => ctx.response.text('saved'));
   }
+  configure?.(app);
   await app.start();
   return app;
 }
+
+/** Registers a logger whose `warn` is the given one. */
+const withWarn = (warn: ILogger['warn']) => (target: IKernelApplication) => {
+  const quiet = () => {};
+  const logger = { trace: quiet, debug: quiet, info: quiet, warn, error: quiet, fatal: quiet };
+  target.services.register(CAPABILITIES.LOGGER, logger as unknown as ILogger);
+};
 
 const NAVIGATE = { 'sec-fetch-mode': 'navigate' };
 const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
@@ -98,14 +109,15 @@ describe('csrf.signInPage', () => {
   });
 
   it('sends a form there whose session authentication ended in this request', async () => {
-    const target = await start({ signInPage: '/login' });
     // What auth-plugin does at 300 when the session stamp of the user changed.
-    target.middleware.add(
-      (ctx, next) => {
-        if (ctx.request.headers.has('x-test-ended')) getSession(ctx).regenerate();
-        return next();
-      },
-      { priority: 300 },
+    const target = await start({ signInPage: '/login' }, (kernel) =>
+      kernel.middleware.add(
+        (ctx, next) => {
+          if (ctx.request.headers.has('x-test-ended')) getSession(ctx).regenerate();
+          return next();
+        },
+        { priority: 300 },
+      ),
     );
     const page = await target.fetch(new Request('http://localhost/form'));
     const body = new URLSearchParams({ _csrf: await page.text() }).toString();
@@ -121,10 +133,11 @@ describe('csrf.signInPage', () => {
     ['/form', { 'x-test-page-data': '1' }, 1],
     ['/login', {}, 0],
   ] as const)('warns once when the page %s reloads itself', async (signInPage, extra, count) => {
-    const target = await start({ signInPage });
     const warnings: string[] = [];
-    const logger: Pick<ILogger, 'warn'> = { warn: (message) => void warnings.push(message) };
-    target.services.register(CAPABILITIES.LOGGER, logger as ILogger);
+    const target = await start(
+      { signInPage },
+      withWarn((message) => void warnings.push(message)),
+    );
     for (let sent = 0; sent < 3; sent++) {
       expect((await send(target, { ...NAVIGATE, ...extra })).status).toBe(303);
     }
@@ -132,14 +145,16 @@ describe('csrf.signInPage', () => {
   });
 
   it('sends the browser there when the logger throws', async () => {
-    const target = await start({ signInPage: '/form' });
-    const logger: Pick<ILogger, 'warn'> = {
-      warn: () => {
+    let warned = false;
+    const target = await start(
+      { signInPage: '/form' },
+      withWarn(() => {
+        warned = true;
         throw new Error('disk full');
-      },
-    };
-    target.services.register(CAPABILITIES.LOGGER, logger as ILogger);
+      }),
+    );
     expect((await send(target, NAVIGATE)).status).toBe(303);
+    expect(warned).toBe(true);
   });
 
   it('answers 403 without the option', async () => {
