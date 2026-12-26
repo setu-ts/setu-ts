@@ -57,9 +57,13 @@ const UNUSABLE_RECORD_ID =
  * the application threw.
  */
 class UnusableAccountError extends AccountFlowConfigurationError {
-  /** @param reason - The fixed text the detached and redemption paths log */
-  constructor(readonly reason: string) {
+  /** The fixed text the detached and redemption paths log. */
+  readonly reason: string;
+
+  /** @param reason - The text for {@linkcode reason} */
+  constructor(reason: string) {
     super(`account flows: ${reason}.`);
+    this.reason = reason;
   }
 }
 

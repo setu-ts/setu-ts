@@ -653,6 +653,7 @@ MIT
 | `AuthorizationDeniedError`          | class     |
 | `AuthPluginConfigurationError`      | class     |
 | `GrantResolutionError`              | class     |
+| `InvalidPrincipalError`             | class     |
 | `MalformedPasswordHashError`        | class     |
 | `MemoryAccessTokenRevocationStore`  | class     |
 | `MemoryPasskeyStore`                | class     |

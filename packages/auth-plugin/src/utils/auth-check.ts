@@ -24,20 +24,23 @@ class AuthCheckTimeoutError extends Error {}
  * and, like `AuthenticationUnavailableError`, logs its cause's class only.
  */
 export class AuthCheckError extends Error {
+  /** The callback or store that failed, as the application writes it. */
+  readonly source: string;
+  /** Whether the source has already logged why. */
+  readonly reported: boolean;
+
   /**
    * @param source - The callback or store that failed, as the application writes it
    * @param cause - What it threw
    * @param reported - Whether the source has already logged why
    */
-  constructor(
-    readonly source: string,
-    cause?: unknown,
-    readonly reported: boolean = false,
-  ) {
+  constructor(source: string, cause?: unknown, reported: boolean = false) {
     super(
       `auth-plugin: ${source} could not be checked` + (reported ? '' : ` (${causeClass(cause)})`),
       { cause },
     );
+    this.source = source;
+    this.reported = reported;
     Object.defineProperty(this, Symbol.for('setu.serialize.redact-cause'), { value: true });
     withHttpStatusHint(this, {
       status: 503,

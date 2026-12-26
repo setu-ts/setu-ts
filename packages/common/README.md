@@ -429,6 +429,7 @@ allowlist for baggage before forwarding it.
 | `assertTransferList`                  | function  |
 | `attachConnectionErrorReporter`       | function  |
 | `attachPoolErrorListener`             | function  |
+| `authenticationFailureInit`           | function  |
 | `authorizationFailureInit`            | function  |
 | `brandErrorResponder`                 | function  |
 | `breakerPolicyRangeError`             | function  |
@@ -558,6 +559,7 @@ allowlist for baggage before forwarding it.
 | `unwrap`                              | function  |
 | `upgradeIntentOf`                     | function  |
 | `uploadMetadataOf`                    | function  |
+| `usablePrincipal`                     | function  |
 | `validatedStateKey`                   | function  |
 | `validationMetadataOf`                | function  |
 | `vectorRecordKey`                     | function  |
@@ -619,6 +621,7 @@ allowlist for baggage before forwarding it.
 | `VectorScopeInvalidError`             | class     |
 | `VectorScopeRequiredError`            | class     |
 | `VectorVersionConflictError`          | class     |
+| `AUTHENTICATION_FAILURE_STATE_KEY`    | const     |
 | `BAGGAGE_HEADER`                      | const     |
 | `BAGGAGE_MAX_BYTES`                   | const     |
 | `BAGGAGE_MAX_MEMBER_BYTES`            | const     |
@@ -1085,6 +1088,7 @@ allowlist for baggage before forwarding it.
 | `AnonymousPolicyCheck`                | type      |
 | `AuthenticationEventMethod`           | type      |
 | `AuthenticationEventReason`           | type      |
+| `AuthenticationFailure`               | type      |
 | `AuthMethod`                          | type      |
 | `AuthorizationCoverage`               | type      |
 | `AuthorizationDecisionOperation`      | type      |
