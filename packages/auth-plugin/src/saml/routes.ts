@@ -211,23 +211,19 @@ function childrenOf(node: unknown, name: string): readonly unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** Reads an xml2js element's text: a bare string, or its `_` character key. */
+/**
+ * Reads an xml2js element's text: a bare string, or its `_` character key. An
+ * element with child elements, which are its keys besides `_` and `$`, has none.
+ */
 function textOf(node: unknown): string | undefined {
   if (typeof node === 'string') {
     return stringOf(node);
   }
-  return typeof node === 'object' && node !== null
-    ? stringOf((node as Record<string, unknown>)._)
-    : undefined;
-}
-
-/** Whether an xml2js element has child elements; `_` is its text and `$` its attributes. */
-function hasChildElements(node: unknown): boolean {
-  return (
-    typeof node === 'object' &&
-    node !== null &&
-    Object.keys(node).some((key) => key !== '_' && key !== '$')
-  );
+  if (typeof node !== 'object' || node === null) {
+    return undefined;
+  }
+  const hasChildren = Object.keys(node).some((key) => key !== '_' && key !== '$');
+  return hasChildren ? undefined : stringOf((node as Record<string, unknown>)._);
 }
 
 /** The only confirmation method the browser sign-in profile accepts (SAML Profiles §4.1.4.2). */
@@ -304,7 +300,7 @@ function attributesOf(assertion: unknown): Readonly<Record<string, readonly stri
       if (name === undefined) continue;
       const list = values.get(name) ?? [];
       for (const value of childrenOf(attribute, 'AttributeValue')) {
-        const text = hasChildElements(value) ? undefined : textOf(value);
+        const text = textOf(value);
         if (text !== undefined) list.push(text);
       }
       values.set(name, list);

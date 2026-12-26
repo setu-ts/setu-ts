@@ -314,9 +314,9 @@ describe('createQuota', () => {
         },
       });
       const start = runtime.now();
-      const at = (elapsed: number) => {
+      const at = (elapsed: number, monotonic = elapsed) => {
         runtime.setNow(start + elapsed);
-        runtime.setHrtime(elapsed);
+        runtime.setHrtime(monotonic);
       };
       const receipt = await quota.reserve('tenant', 10);
       // Work may take longer than the retry time: it starts with the first attempt.
@@ -329,6 +329,11 @@ describe('createQuota', () => {
       at(7_200_000 + 3_600_001);
       await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
       await expect(quota.release(receipt)).rejects.toThrow('cannot be repeated');
+      // The machine slept, so only the wall clock moved; then the wall clock was set back.
+      at(7_200_000 + 3_600_001, 7_200_001);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
+      at(7_200_000, 7_200_000 + 3_600_001);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
       expect(adjust).toHaveBeenCalledTimes(2);
       expect(await store.read('spend:tenant', receipt.windowId)).toBe(6);
     });

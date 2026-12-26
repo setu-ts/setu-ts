@@ -830,8 +830,8 @@ export interface SamlProfile {
   readonly sessionIndex?: string;
   /**
    * The `AttributeStatement` text values by attribute `Name`: always a list,
-   * also for one value (`attributes.email?.[0]`). An attribute without a text
-   * value is an empty list.
+   * also for one value (`attributes.email?.[0]`). A value with child elements
+   * is left out, and an attribute without a text value is an empty list.
    */
   readonly attributes: Readonly<Record<string, readonly string[]>>;
 }

@@ -649,8 +649,8 @@ other stops the start with `AuthPluginConfigurationError`, naming the entry. Val
 checked.
 
 **`profile.attributes`** maps each attribute's `Name` to the list of its text values, also when
-there is only one: `profile.attributes.email?.[0]`. An attribute without a text value is an empty
-list.
+there is only one: `profile.attributes.email?.[0]`. A value with child elements is left out, and an
+attribute without a text value is an empty list.
 
 **Refusals** answer `401` — or redirect to `failureRedirect` with `?error=<code>` — with one of two
 fixed codes, and `503` or the same redirect when the login could not be decided. The library's own

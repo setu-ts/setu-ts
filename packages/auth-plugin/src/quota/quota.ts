@@ -69,8 +69,9 @@ export interface IQuota {
    * A call that fails leaves the receipt open, and the next call tries again under the same id.
    * The first amount the store applied stands: when only its answer was lost, a later call
    * resolves and changes nothing, whatever amount it names. A receipt can be tried again for 30
-   * minutes after its first attempt; a later call rejects without reaching the store, which may
-   * have forgotten the id by then, and the window keeps what it counted.
+   * minutes after its first attempt. A later call rejects with an `Error` that is not
+   * `QuotaStoreUnavailableError`, without reaching the store, because a store has to remember the
+   * id for only an hour; the window keeps what it counted.
    */
   settle(reservation: QuotaReservation, actual: number): Promise<void>;
   /** Refunds an issued receipt once, with the same retry rule as {@linkcode IQuota.settle}. */
@@ -151,8 +152,8 @@ function currentWindow(now: number, window: QuotaOptions['window']) {
 interface Receipt {
   readonly expireAt: number;
   readonly adjustmentId: string;
-  /** Monotonic time of the first attempt, once there was one. */
-  firstAttemptAt?: number;
+  /** When the first attempt started, once there was one. */
+  firstAttempt?: { readonly wall: number; readonly monotonic: number };
 }
 
 /**
@@ -200,9 +201,12 @@ export function createQuota(options: QuotaOptions): IQuota {
     // A settlement already in flight answers for this call too; a completed one means there is
     // nothing left to do.
     if (running !== undefined) return running;
-    const now = runtime.hrtime();
-    receipt.firstAttemptAt ??= now;
-    if (now - receipt.firstAttemptAt > SETTLEMENT_RETRY_MS) {
+    const wall = runtime.now();
+    const monotonic = runtime.hrtime();
+    const first = (receipt.firstAttempt ??= { wall, monotonic });
+    // Both clocks: the monotonic one can stand still while the machine sleeps, and the wall
+    // clock can be set back.
+    if (Math.max(wall - first.wall, monotonic - first.monotonic) > SETTLEMENT_RETRY_MS) {
       return Promise.reject(
         new Error('Quota settlement was first tried over 30 minutes ago and cannot be repeated'),
       );

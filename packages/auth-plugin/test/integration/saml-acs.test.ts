@@ -339,6 +339,10 @@ describe('SAML ACS (real node-saml)', () => {
       },
     },
     {
+      name: 'a NameID with a child element',
+      build: (id) => signedResponse(key, id, { nameID: 'ali<saml:Issuer>x</saml:Issuer>ce' }),
+    },
+    {
       // node-saml copies every attribute onto its profile, so without reading
       // the element an attribute named `nameID` would choose the principal.
       name: 'an assertion with no NameID element but a nameID attribute',
