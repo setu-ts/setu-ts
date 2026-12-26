@@ -12,6 +12,14 @@ export const checks: ReturnType<typeof optionChecks> = optionChecks('queue-plugi
 const CONTROL = /\p{Cc}/u;
 
 /**
+ * The largest attempt budget a job accepts: the highest `maxAttempts` of
+ * `add()`, `defaultMaxAttempts` and a stored job body.
+ *
+ * @since 0.15.0
+ */
+export const MAX_JOB_ATTEMPTS: number = 1_000_000;
+
+/**
  * Refuses a job name that is not text, is blank, or holds a control character
  * such as a line break. Every adapter's names go through here.
  *
@@ -55,7 +63,7 @@ export function checkJobData(data: unknown): void {
  * @returns The checked `maxAttempts` and a frozen copy of the headers
  * @throws {TypeError} When the options are no object, or `headers` is no plain
  *   object of texts
- * @throws {RangeError} When `maxAttempts` is not a whole number of at least `1`
+ * @throws {RangeError} When `maxAttempts` is not a whole number from 1 to 1000000
  */
 export function checkAddOptions(
   options: Pick<AddJobOptions, 'maxAttempts' | 'headers'> | undefined,
@@ -64,6 +72,7 @@ export function checkAddOptions(
   const given = checks.object('options', options);
   const maxAttempts = checks.number('options.maxAttempts', given?.maxAttempts, {
     min: 1,
+    max: MAX_JOB_ATTEMPTS,
     integer: true,
   });
   const headers = checks.record<string>('options.headers', given?.headers);

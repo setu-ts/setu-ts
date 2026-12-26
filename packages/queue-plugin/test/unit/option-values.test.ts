@@ -73,9 +73,6 @@ const sns: ISnsTransport = {
   close: () => Promise.resolve(),
 };
 
-/** `kind: 'number'` accepts these too, and a whole number of at least 1 does not. */
-const NOT_COUNTS = [0, -1, 1.5];
-
 cases<QueuePluginOptions>(
   'QueuePlugin options',
   {
@@ -207,11 +204,15 @@ cases<SnsPublisherOptions>(
 );
 
 describe('option ranges', () => {
-  it('takes only a whole number of attempts of at least 1', () => {
-    for (const value of NOT_COUNTS) {
+  it('takes only a whole number of attempts from 1 to 1000000', () => {
+    for (const value of [0, -1, 1.5, 1_000_001, Number.MAX_SAFE_INTEGER]) {
       expect(() => QueuePlugin({ defaultMaxAttempts: value }), String(value)).toThrow(RangeError);
+      expect(() => QueuePlugin({ defaultMaxAttempts: value }), String(value)).toThrow(
+        /at most 1000000/,
+      );
     }
     expect(() => QueuePlugin({ defaultMaxAttempts: 1 })).not.toThrow();
+    expect(() => QueuePlugin({ defaultMaxAttempts: 1_000_000 })).not.toThrow();
   });
 
   it('takes a dead-letter retention from one millisecond to the span of a date', () => {
@@ -370,14 +371,25 @@ describe('job arguments', () => {
   it('refuses options and attempts that are out of range, and stores nothing', async () => {
     const { adapter, stored } = recording();
     const queue = new QueueService(adapter, runtime);
-    for (const maxAttempts of [0, -1, 1.5, NaN, Infinity, '3', null] as number[]) {
+    for (const maxAttempts of [
+      0,
+      -1,
+      1.5,
+      NaN,
+      Infinity,
+      '3',
+      null,
+      1_000_001,
+      Number.MAX_SAFE_INTEGER,
+    ] as number[]) {
       await expect(queue.add('jobs', 1, { maxAttempts })).rejects.toThrow('options.maxAttempts');
     }
     await expect(queue.add('jobs', 1, null as never)).rejects.toThrow("'options'");
     await expect(queue.addRecurring('jobs', 1, undefined as never)).rejects.toThrow("'options'");
     expect(stored).toEqual([]);
     await queue.add('jobs', 1, { maxAttempts: 1 });
-    expect(stored).toMatchObject([{ maxAttempts: 1 }]);
+    await queue.add('jobs', 1, { maxAttempts: 1_000_000 });
+    expect(stored).toMatchObject([{ maxAttempts: 1 }, { maxAttempts: 1_000_000 }]);
   });
 
   it('stores the options it checked', async () => {

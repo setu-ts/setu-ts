@@ -162,7 +162,10 @@ export interface AddJobOptions {
    * queue refuses a value that is not a finite number with a `RangeError`.
    */
   readonly delayMs?: number;
-  /** Maximum attempts before the job is dead-lettered: a whole number of at least 1. */
+  /**
+   * Maximum attempts before the job is dead-lettered: a whole number from 1
+   * to 1000000.
+   */
   readonly maxAttempts?: number;
   /**
    * Time limit for each attempt of this job, in milliseconds; overrides

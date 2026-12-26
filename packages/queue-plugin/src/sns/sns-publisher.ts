@@ -229,7 +229,7 @@ export class SnsPublisher {
    * @param options - Explicit identity, optional attempt budget and copied headers
    * @returns SNS message id, or undefined when unavailable
    * @throws {TypeError} As a rejection without options.id or options.runtime, or for invalid work
-   * @throws {RangeError} As a rejection when maxAttempts is not a whole number of at least 1
+   * @throws {RangeError} As a rejection when maxAttempts is not a whole number from 1 to 1000000
    * @throws {Error} As a rejection if disconnected or publishing fails
    * @example
    * ```typescript

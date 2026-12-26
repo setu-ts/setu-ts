@@ -306,7 +306,7 @@ export interface QueuePluginOptions {
   url?: string;
   /** Injected client (bypasses lazy import). */
   client?: IRedisQueueClient | IAmqpQueueConnection;
-  /** Default max attempts for jobs (default 3). */
+  /** Default max attempts for jobs: a whole number from 1 to 1000000 (default 3). */
   defaultMaxAttempts?: number;
   /** Poll interval for worker loop (default 1000ms). */
   pollIntervalMs?: number;

@@ -49,7 +49,7 @@ import {
   resolveQueueServiceOptions,
   resolveTimeoutMs,
 } from '../services/queue-service.ts';
-import { checkJobName, checkProcessor, checks, readList } from '../options.ts';
+import { checkJobName, checkProcessor, checks, MAX_JOB_ATTEMPTS, readList } from '../options.ts';
 import { resolveResultsOptions } from '../state/job-record.ts';
 import { withIngressBehaviors } from '../processors/job-processor.ts';
 import { QueueCollector } from '../metrics/queue-collector.ts';
@@ -129,8 +129,11 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
   const drainTimeoutMs = resolveDrainTimeoutMs(options?.drainTimeoutMs);
   const name = checks.text('name', options?.name);
   const defaultMaxAttempts =
-    checks.number('defaultMaxAttempts', options?.defaultMaxAttempts, { min: 1, integer: true }) ??
-    3;
+    checks.number('defaultMaxAttempts', options?.defaultMaxAttempts, {
+      min: 1,
+      max: MAX_JOB_ATTEMPTS,
+      integer: true,
+    }) ?? 3;
   const pollIntervalMs = checks.timerMs('pollIntervalMs', options?.pollIntervalMs) ?? 1000;
   // Refused here, before any application exists, rather than at `start()`.
   switch (adapterType) {

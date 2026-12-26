@@ -394,6 +394,7 @@ describe('SNS job publishing', () => {
   for (const telemetry of [undefined, fakeTelemetry().service]) {
     it.each([
       { label: 'NaN attempts', data: {}, maxAttempts: NaN, refusal: RangeError },
+      { label: 'attempts above the limit', data: {}, maxAttempts: 1_000_001, refusal: RangeError },
       { label: 'undefined data', data: undefined, maxAttempts: 3, refusal: TypeError },
       { label: 'BigInt data', data: 1n, maxAttempts: 3, refusal: TypeError },
     ])(
