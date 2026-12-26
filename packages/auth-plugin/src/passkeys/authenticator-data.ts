@@ -29,7 +29,7 @@ export interface AuthenticatorData {
   readonly userPresent: boolean;
   /** Flag 2 (UV): the user was verified (PIN or biometric). */
   readonly userVerified: boolean;
-  /** Flag 3 (BE): the key is backed up (synced). Display only (plan §3.3). */
+  /** Flag 4 (BS): the key is backed up (synced) now. Display only (plan §3.3). */
   readonly backedUp: boolean;
   /** Flag 6 (AT): attested credential data is present. */
   readonly attestedCredentialDataIncluded: boolean;
@@ -42,8 +42,9 @@ export interface AuthenticatorData {
 }
 
 /**
- * Parses `authenticatorData`, refusing truncated input and an oversized
- * credential id.
+ * Parses `authenticatorData`, refusing truncated input, an oversized
+ * credential id, and a key that says it is backed up (flag 4) but not that it
+ * can be (flag 3), which WebAuthn §6.1.3 does not allow.
  *
  * Extensions (flag 7) are not decoded: no accepted ceremony reads one, and
  * refusing their presence would refuse real authenticators that set the flag
@@ -59,6 +60,9 @@ export function parseAuthenticatorData(bytes: Uint8Array): AuthenticatorData | n
   }
   const rpIdHash = bytes.slice(0, 32);
   const flags = bytes[32]!;
+  if ((flags & 0x18) === 0x10) {
+    return null;
+  }
   const signCounter = (bytes[33]! * 256 + bytes[34]!) * 65536 + bytes[35]! * 256 + bytes[36]!;
   const attestedCredentialDataIncluded = (flags & 0x40) !== 0;
   let credentialId: Uint8Array | undefined;
@@ -87,7 +91,7 @@ export function parseAuthenticatorData(bytes: Uint8Array): AuthenticatorData | n
     rpIdHash,
     userPresent: (flags & 0x01) !== 0,
     userVerified: (flags & 0x04) !== 0,
-    backedUp: (flags & 0x08) !== 0,
+    backedUp: (flags & 0x10) !== 0,
     attestedCredentialDataIncluded,
     signCounter,
     ...(credentialId === undefined ? {} : { credentialId }),

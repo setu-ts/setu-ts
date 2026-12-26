@@ -17,6 +17,7 @@ import {
   callback,
   CLIENT_ID,
   CookieJar,
+  discoveryDocument,
   followLogin,
   GH,
   ISSUER,
@@ -108,6 +109,17 @@ describe('sign-in callback route', () => {
     await expectRefused(response, 'provider-denied');
   });
 
+  it('ignores an error that does not carry the state of this login', async () => {
+    await start();
+    const params = await followLogin(harness, jar);
+    const error = 'access_denied';
+    await expectRefused(await callback(harness, jar, { error }), 'state-invalid');
+    await expectRefused(await callback(harness, jar, { error, state: 'made-up' }), 'state-invalid');
+    // The login it was aimed at still completes.
+    const state = params.get('state') ?? '';
+    expect((await callback(harness, jar, { code: 'c', state })).status).toBe(302);
+  });
+
   it('refuses a missing, an unknown and a replayed state', async () => {
     await start();
     await expectRefused(await callback(harness, jar, { code: 'c' }), 'state-invalid');
@@ -149,6 +161,42 @@ describe('sign-in callback route', () => {
     });
     expect(response.status).toBe(302);
   });
+
+  it('requires iss from a provider that promises it, on errors as well', async () => {
+    await start({
+      discovery: discoveryDocument({ authorization_response_iss_parameter_supported: true }),
+    });
+    for (const answer of [{ code: 'c' }, { error: 'access_denied' }]) {
+      const state = (await followLogin(harness, jar)).get('state') ?? '';
+      await expectRefused(await callback(harness, jar, { ...answer, state }), 'state-invalid');
+    }
+    const state = (await followLogin(harness, jar)).get('state') ?? '';
+    const response = await callback(harness, jar, { code: 'c', state, iss: ISSUER });
+    expect(response.status).toBe(302);
+  });
+
+  it.each([undefined, null, '', 42, ['user-1']])(
+    'refuses an ID token whose sub is %j',
+    async (sub) => {
+      const seen: unknown[] = [];
+      await start({
+        oidc: {
+          toPrincipal: (claims) => {
+            seen.push(claims);
+            return { id: 'someone' };
+          },
+        },
+      });
+      const params = await followLogin(harness, jar);
+      harness.state.idClaims = { sub };
+      await harness.prepare();
+      await expectRefused(
+        await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' }),
+        'exchange-failed',
+      );
+      expect(seen).toEqual([]);
+    },
+  );
 
   it('refuses an expired attempt', async () => {
     await start();
@@ -293,7 +341,11 @@ describe('sign-in callback route', () => {
     expect(response.headers.get('location')).toBe('/login?from=idp&error=state-invalid');
     await harness.app.stop();
     await start({ oidc: { failureRedirect: '/login' } });
-    const plain = await callback(harness, jar, { error: 'access_denied' });
+    const params = await followLogin(harness, jar);
+    const plain = await callback(harness, jar, {
+      error: 'access_denied',
+      state: params.get('state') ?? '',
+    });
     expect(plain.headers.get('location')).toBe('/login?error=provider-denied');
   });
 

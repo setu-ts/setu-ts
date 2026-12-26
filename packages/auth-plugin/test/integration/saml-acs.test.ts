@@ -10,6 +10,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import {
+  ACS_URL,
   assertionXml,
   buildSamlApp,
   encode,
@@ -142,10 +143,114 @@ describe('SAML ACS (real node-saml)', () => {
     expect(await signedInUser(jar)).toMatchObject({ roles: ['g1', 'g2', 'g3'] });
   });
 
+  /** A signed response whose assertion carries exactly the given confirmations. */
+  function withConfirmations(
+    requestId: string,
+    ...confirmations: ReadonlyArray<{
+      readonly method?: string;
+      readonly data?: Readonly<Record<string, string>>;
+      readonly copies?: number;
+    }>
+  ): string {
+    const fields = validFields(requestId);
+    const xml = confirmations.map(({ method = 'bearer', data = {}, copies = 1 }) => {
+      const attributes = Object.entries({
+        InResponseTo: requestId,
+        Recipient: ACS_URL,
+        NotOnOrAfter: new Date(fields.notOnOrAfter).toISOString(),
+        ...data,
+      })
+        .map(([name, value]) => ` ${name}="${value}"`)
+        .join('');
+      return (
+        `<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:${method}">` +
+        `<saml:SubjectConfirmationData${attributes}/>`.repeat(copies) +
+        '</saml:SubjectConfirmation>'
+      );
+    });
+    const assertion = assertionXml(fields).replace(
+      /<saml:SubjectConfirmation .*<\/saml:SubjectConfirmation>/,
+      xml.join(''),
+    );
+    return encode(responseXml(signElement(assertion, fields.id, key), requestId));
+  }
+
+  const past = new Date(Date.now() - 3_600_000).toISOString();
+  const elsewhere = 'https://other-sp.test/acs';
+
+  it('signs in when one confirmation of several meets every condition', async () => {
+    harness = await buildSamlApp(key);
+    const jar = new MultiCookieJar();
+    const requestId = await startLogin(harness, jar);
+    const response = await postAcs(
+      harness,
+      jar,
+      withConfirmations(
+        requestId,
+        { method: 'sender-vouches' },
+        { data: { Recipient: elsewhere } },
+        {},
+      ),
+    );
+    expect(response.status).toBe(302);
+    expect(await signedInUser(jar)).toMatchObject({ id: 'corp:alice' });
+  });
+
   const refusals: ReadonlyArray<{
     readonly name: string;
     readonly build: (requestId: string) => string;
   }> = [
+    {
+      name: 'an RSA with SHA-1 signature',
+      build: (id) => {
+        const fields = validFields(id);
+        const signature = 'http://www.w3.org/2000/09/xmldsig#rsa-sha1';
+        return encode(
+          responseXml(signElement(assertionXml(fields), fields.id, key, { signature }), id),
+        );
+      },
+    },
+    {
+      name: 'a SHA-1 digest',
+      build: (id) => {
+        const fields = validFields(id);
+        const digest = 'http://www.w3.org/2000/09/xmldsig#sha1';
+        return encode(
+          responseXml(signElement(assertionXml(fields), fields.id, key, { digest }), id),
+        );
+      },
+    },
+    {
+      name: 'a document type declaration',
+      build: (id) => encode(`<!DOCTYPE r>${atob(signedResponse(key, id))}`),
+    },
+    { name: 'no confirmation', build: (id) => withConfirmations(id) },
+    {
+      name: 'a confirmation that is not bearer',
+      build: (id) => withConfirmations(id, { method: 'sender-vouches' }),
+    },
+    {
+      name: 'an expired bearer confirmation beside a valid one of another method',
+      build: (id) =>
+        withConfirmations(id, { data: { NotOnOrAfter: past } }, { method: 'holder-of-key' }),
+    },
+    {
+      name: 'two confirmations that are each half right',
+      build: (id) =>
+        withConfirmations(
+          id,
+          { data: { Recipient: elsewhere } },
+          { data: { NotOnOrAfter: 'not-a-date' } },
+        ),
+    },
+    {
+      name: 'a bearer confirmation with a NotBefore',
+      build: (id) => withConfirmations(id, { data: { NotBefore: past } }),
+    },
+    {
+      name: 'a bearer confirmation with two data elements',
+      build: (id) => withConfirmations(id, { copies: 2 }),
+    },
     {
       name: 'a tampered NameID',
       build: (id) => {

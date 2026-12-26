@@ -67,7 +67,7 @@ describe('coseKeyToJwk', () => {
   });
 
   it('converts an RSA key to a JWK', () => {
-    const n = 'A'.repeat(342); // 256 bytes base64url
+    const n = `_${'A'.repeat(341)}`; // 256 bytes base64url, the first one 0xff
     const decoded = decodeCbor(coseKeyBytes('RS256', { kty: 'RSA', n, e: 'AQAB' }));
     expect(decoded.ok).toBe(true);
     const jwk = decoded.ok ? coseKeyToJwk(decoded.value, 'RS256') : null;
@@ -85,7 +85,9 @@ describe('coseKeyToJwk', () => {
   });
 
   it('refuses a key type that does not match the algorithm', () => {
-    const rsa = decodeCbor(coseKeyBytes('RS256', { kty: 'RSA', n: 'A'.repeat(342), e: 'AQAB' }));
+    const rsa = decodeCbor(
+      coseKeyBytes('RS256', { kty: 'RSA', n: `_${'A'.repeat(341)}`, e: 'AQAB' }),
+    );
     expect(rsa.ok && coseKeyToJwk(rsa.value, 'ES256')).toBeNull();
   });
 

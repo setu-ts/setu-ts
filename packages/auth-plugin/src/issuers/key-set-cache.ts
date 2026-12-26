@@ -17,6 +17,7 @@ import type { IAuthHttp } from '../interfaces/index.ts';
 import type { Jwk } from './key-selection.ts';
 import type { CompiledIssuer } from './trusted-issuer.ts';
 import { isAcceptableFetchUrl } from './trusted-issuer.ts';
+import { isWeakRsaJwk } from '../utils/rsa-size.ts';
 
 /** Largest key-set or discovery response accepted, in bytes. */
 export const MAX_RESPONSE_BYTES: number = 64 * 1024;
@@ -44,6 +45,14 @@ export interface RefreshFailureReporter {
    * @param issuer - The issuer whose cache recovered
    */
   recovered(issuer: string): void;
+  /**
+   * Reports keys left out of a fetched set because they are RSA keys under 2048
+   * bits, or RSA keys that cannot be read.
+   *
+   * @param issuer - The issuer that published them
+   * @param count - How many were left out
+   */
+  weakKeys(issuer: string, count: number): void;
 }
 
 class RefreshError extends Error {}
@@ -190,12 +199,15 @@ export class IssuerKeySet {
       if (keys.length > MAX_KEYS) {
         throw new RefreshError('key-set-too-many-keys');
       }
-      this.#keys = keys.filter(
+      const readable = keys.filter(
         (key): key is Jwk => typeof key === 'object' && key !== null && !Array.isArray(key),
       );
+      this.#keys = readable.filter((key) => !isWeakRsaJwk(key));
       this.#confirmedAt = this.#runtime.hrtime();
       this.#everFetched = true;
       this.#report.recovered(this.#issuer.name);
+      const weak = readable.length - this.#keys.length;
+      if (weak > 0) this.#report.weakKeys(this.#issuer.name, weak);
     } catch (error) {
       this.#report.failed(
         this.#issuer.name,

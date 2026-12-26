@@ -71,6 +71,34 @@ describe('pemToDer', () => {
     expect(pemToDer(privateKeyPem + '\n', 'PRIVATE KEY')).toEqual(privateKeyDer);
   });
 
+  it.each(['\\n', '\\r\\n'])(
+    'reads a key kept on one line with %j between its lines',
+    (separator) => {
+      const oneLine = publicKeyPem.replaceAll('\n', separator);
+      expect(oneLine).not.toContain('\n');
+      expect(pemToDer(oneLine, 'PUBLIC KEY')).toEqual(publicKeyDer);
+      expect(pemToDer(oneLine + separator, 'PUBLIC KEY')).toEqual(publicKeyDer);
+    },
+  );
+
+  it.each([
+    ['RSA PRIVATE KEY', 'openssl pkcs8 -topk8 -nocrypt'],
+    ['ENCRYPTED PRIVATE KEY', 'openssl pkcs8 -in'],
+    ['RSA PUBLIC KEY', 'openssl rsa -RSAPublicKey_in'],
+    ['CERTIFICATE', 'openssl x509'],
+  ])('names the command that converts a %s', (kind, command) => {
+    const pem = `-----BEGIN ${kind}-----\nc2VjcmV0\n-----END ${kind}-----`;
+    const read = () => pemToDer(pem, 'PRIVATE KEY');
+    expect(read).toThrow(`this is a ${kind}`);
+    expect(read).toThrow(command);
+  });
+
+  it('never quotes text that is not a PEM header', () => {
+    expect(() => pemToDer('my-secret-text', 'PRIVATE KEY')).toThrow(
+      /^PEM must start with "-----BEGIN PRIVATE KEY-----"$/,
+    );
+  });
+
   it('handles surrounding blank lines', () => {
     const decoded = pemToDer('\n' + publicKeyPem + '\r\n\n', 'PUBLIC KEY');
     expect(decoded).toEqual(publicKeyDer);

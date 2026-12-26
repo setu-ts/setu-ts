@@ -110,6 +110,8 @@ export interface CompiledPasskeys {
   ) => IPrincipal | null | Promise<IPrincipal | null>;
   /** The user-verification policy. Defaults to `required`. */
   readonly userVerification: UserVerification;
+  /** The account name shown in the browser's prompt, or `null` for the principal id. */
+  readonly userName: ((principal: IPrincipal) => string | Promise<string>) | null;
   /** The optional extra registration policy, or `null`. */
   readonly mayRegister:
     ((context: PasskeyRegistrationContext) => boolean | Promise<boolean>) | null;
@@ -303,6 +305,9 @@ export function compilePasskeys(options: PasskeyOptions): CompiledPasskeys {
   if (options.mayRegister !== undefined && typeof options.mayRegister !== 'function') {
     refuse('mayRegister must be a function');
   }
+  if (options.userName !== undefined && typeof options.userName !== 'function') {
+    refuse('userName must be a function');
+  }
   return {
     rpId,
     rpName: options.rpName,
@@ -310,6 +315,7 @@ export function compilePasskeys(options: PasskeyOptions): CompiledPasskeys {
     store,
     resolvePrincipal: options.resolvePrincipal,
     userVerification,
+    userName: options.userName ?? null,
     mayRegister: options.mayRegister ?? null,
   };
 }
@@ -334,6 +340,16 @@ export interface PasskeyCeremonyDeps {
    * factor enrol an authenticator that then satisfies `requireMfa()`.
    */
   readonly mfaConfigured?: boolean;
+}
+
+/**
+ * Whether the submitted JSON is a public-key credential whose `id` is the text
+ * form of its `rawId` (WebAuthn §5.1). Browsers send both forms of one value.
+ */
+function isPublicKeyCredential(record: Readonly<Record<string, unknown>>): boolean {
+  return (
+    record.type === 'public-key' && typeof record.id === 'string' && record.id === record.rawId
+  );
 }
 
 /** Whether two byte strings are equal, length-first. */
@@ -554,12 +570,13 @@ export class PasskeyCeremonies {
    * The user HANDLE is an opaque 32-byte value generated once per principal
    * and reused for every later credential, so a principal id used as the
    * handle — which could exceed WebAuthn's 64-byte limit — is never needed.
-   * The principal id IS sent as `user.name` and `user.displayName`: the
-   * browser shows those in its account picker, so they are display data and
-   * reach the client and the authenticator by design.
+   * `user.name` and `user.displayName` carry what the `userName` option answers,
+   * or the principal id without it: the browser shows those in its account
+   * picker, so they reach the client and the authenticator by design.
    *
    * @param ctx - The request context; the session middleware must have run
    * @returns The options, or why registration is refused
+   * @throws {TypeError} When `userName` answers something that is not a non-empty string
    */
   async registrationOptions(
     ctx: IRequestContext,
@@ -574,6 +591,11 @@ export class PasskeyCeremonies {
     if (gate !== null) {
       return gate;
     }
+    const name =
+      this.#config.userName === null ? principal.id : await this.#config.userName(principal);
+    if (typeof name !== 'string' || name.trim() === '') {
+      throw new TypeError('auth-plugin: signIn.passkeys.userName must answer a non-empty string');
+    }
     const userHandle =
       existing[0]?.userHandle ?? encodeBase64Url(this.#runtime.randomBytes(USER_HANDLE_BYTES));
     const challenge = encodeBase64Url(this.#runtime.randomBytes(CHALLENGE_BYTES));
@@ -587,7 +609,7 @@ export class PasskeyCeremonies {
     // write above already replaced it.
     return {
       rp: { id: this.#config.rpId, name: this.#config.rpName },
-      user: { id: userHandle, name: principal.id, displayName: principal.id },
+      user: { id: userHandle, name, displayName: name },
       challenge,
       pubKeyCredParams: COSE_ALGORITHMS.map((alg) => ({ type: 'public-key' as const, alg })),
       timeout: CHALLENGE_TTL_MS,
@@ -686,7 +708,7 @@ export class PasskeyCeremonies {
     }
     const record = body as Record<string, unknown>;
     const response = record.response;
-    if (typeof response !== 'object' || response === null) {
+    if (!isPublicKeyCredential(record) || typeof response !== 'object' || response === null) {
       return { ok: false, reason: 'malformed' };
     }
     const responseRecord = response as Record<string, unknown>;
@@ -892,7 +914,7 @@ export class PasskeyCeremonies {
     }
     const record = body as Record<string, unknown>;
     const response = record.response;
-    if (typeof response !== 'object' || response === null) {
+    if (!isPublicKeyCredential(record) || typeof response !== 'object' || response === null) {
       return { ok: false, reason: 'malformed' };
     }
     const responseRecord = response as Record<string, unknown>;

@@ -12,9 +12,10 @@
  * node-saml. Three checks node-saml 5.1.0 does NOT make on an authentication
  * response are made here, by reading the verified assertion: its `Issuer`
  * must equal the configured IdP entity id (the library's `idpIssuer` is read
- * only for logout messages), every `SubjectConfirmationData` must name this
- * provider's ACS URL as its `Recipient`, and the assertion `ID` is claimed once
- * in the store, so a captured response cannot be posted twice.
+ * only for logout messages), one bearer `SubjectConfirmation` must meet every
+ * condition of the sign-in profile (see `isOurConfirmation`), and the assertion
+ * `ID` is claimed once in the store, so a captured response cannot be posted
+ * twice. Weak algorithms are refused before the library runs (`response-text.ts`).
  * The pending request is bound to the browser that started the login through
  * a `__Host-` cookie, and the ACS reads `provider`, `returnTo` and `binding`
  * only from the record IT consumed.
@@ -53,6 +54,7 @@ import type {
   SamlInstance,
   SamlLibraryProfile,
 } from './engine.ts';
+import { checkedResponseText } from './response-text.ts';
 import { buildLibraryConfig, SAML_CLOCK_SKEW_MS, SAML_PENDING_TTL_MS } from './engine.ts';
 import {
   bindingMatches,
@@ -206,10 +208,53 @@ function textOf(node: unknown): string | undefined {
     : undefined;
 }
 
+/** The only confirmation method the browser sign-in profile accepts (SAML Profiles §4.1.4.2). */
+const BEARER = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
+
+/** One `SubjectConfirmation`, as the verified assertion states it. */
+interface Confirmation {
+  readonly method: unknown;
+  /** The `SubjectConfirmationData` elements; exactly one is expected. */
+  readonly data: readonly {
+    readonly recipient: unknown;
+    readonly inResponseTo: unknown;
+    readonly notBefore: unknown;
+    readonly notOnOrAfter: unknown;
+  }[];
+}
+
+/**
+ * Whether one confirmation meets every condition of SAML Profiles §4.1.4.2:
+ * bearer, for this endpoint, answering this login, still valid, and without a
+ * `NotBefore`. The conditions are checked on ONE confirmation together, so a
+ * valid part of one cannot stand in for a bad part of another.
+ */
+function isOurConfirmation(
+  confirmation: Confirmation,
+  acsUrl: string,
+  requestId: string,
+  now: number,
+): boolean {
+  const [data, ...others] = confirmation.data;
+  if (confirmation.method !== BEARER || data === undefined || others.length > 0) return false;
+  return (
+    data.recipient === acsUrl &&
+    data.inResponseTo === requestId &&
+    data.notBefore === undefined &&
+    now < timeOf(data.notOnOrAfter) + SAML_CLOCK_SKEW_MS
+  );
+}
+
+/** Reads a SAML time as milliseconds, `NaN` when it is not one. */
+function timeOf(value: unknown): number {
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN;
+}
+
 /** What the plugin reads from the verified assertion itself. */
 interface AssertionFacts {
   readonly id: string;
-  readonly recipients: readonly unknown[];
+  /** Every `SubjectConfirmation` of the subject. */
+  readonly confirmations: readonly Confirmation[];
   /** The assertion's `Issuer` element text, or `undefined` when absent. */
   readonly issuer: string | undefined;
   /** The `Subject`'s `NameID` element text, or `undefined` when absent. */
@@ -218,10 +263,8 @@ interface AssertionFacts {
   readonly nameIDFormat: string | undefined;
   /** The first `AuthnStatement` `SessionIndex`, when present. */
   readonly sessionIndex: string | undefined;
-  /** Every `SubjectConfirmationData` `InResponseTo`, inside the signature. */
-  readonly inResponseTos: readonly unknown[];
-  /** The latest `NotOnOrAfter` found, in ms, or `null` when none parsed. */
-  readonly expiresAt: number | null;
+  /** The latest `NotOnOrAfter` found, in ms; `0` when none could be read. */
+  readonly expiresAt: number;
   /** Every attribute's text values, by attribute `Name`. */
   readonly attributes: Readonly<Record<string, readonly string[]>>;
 }
@@ -251,8 +294,8 @@ function attributesOf(assertion: unknown): Readonly<Record<string, readonly stri
 }
 
 /**
- * Extracts the assertion `ID`, every `SubjectConfirmationData` `Recipient`, and
- * the latest `NotOnOrAfter`, from the VERIFIED assertion the library returned
+ * Extracts the assertion `ID`, its confirmations and the latest `NotOnOrAfter`,
+ * from the VERIFIED assertion the library returned
  * (`getAssertion()` parses the signed XML, not the unsigned envelope).
  */
 function assertionFacts(profile: SamlLibraryProfile): AssertionFacts | null {
@@ -265,36 +308,23 @@ function assertionFacts(profile: SamlLibraryProfile): AssertionFacts | null {
   if (id === undefined) {
     return null;
   }
-  const recipients: unknown[] = [];
-  const inResponseTos: unknown[] = [];
-  const deadlines: unknown[] = [];
-  for (const subject of childrenOf(assertion, 'Subject')) {
-    for (const confirmation of childrenOf(subject, 'SubjectConfirmation')) {
-      const data = childrenOf(confirmation, 'SubjectConfirmationData');
-      if (data.length === 0) {
-        // A confirmation without data carries no Recipient: it cannot be bound
-        // to this ACS, so it counts as a mismatch rather than being skipped.
-        recipients.push(undefined);
-        inResponseTos.push(undefined);
-      }
-      for (const entry of data) {
-        recipients.push(attributeOf(entry, 'Recipient'));
-        inResponseTos.push(attributeOf(entry, 'InResponseTo'));
-        deadlines.push(attributeOf(entry, 'NotOnOrAfter'));
-      }
-    }
-  }
+  const subject = childrenOf(assertion, 'Subject')[0];
+  const confirmations = childrenOf(subject, 'SubjectConfirmation').map((confirmation) => ({
+    method: attributeOf(confirmation, 'Method'),
+    data: childrenOf(confirmation, 'SubjectConfirmationData').map((entry) => ({
+      recipient: attributeOf(entry, 'Recipient'),
+      inResponseTo: attributeOf(entry, 'InResponseTo'),
+      notBefore: attributeOf(entry, 'NotBefore'),
+      notOnOrAfter: attributeOf(entry, 'NotOnOrAfter'),
+    })),
+  }));
+  const deadlines: unknown[] = confirmations.flatMap(({ data }) =>
+    data.map(({ notOnOrAfter }) => notOnOrAfter),
+  );
   for (const conditions of childrenOf(assertion, 'Conditions')) {
     deadlines.push(attributeOf(conditions, 'NotOnOrAfter'));
   }
-  let expiresAt: number | null = null;
-  for (const deadline of deadlines) {
-    const ms = typeof deadline === 'string' ? Date.parse(deadline) : Number.NaN;
-    if (Number.isFinite(ms) && (expiresAt === null || ms > expiresAt)) {
-      expiresAt = ms;
-    }
-  }
-  const subject = childrenOf(assertion, 'Subject')[0];
+  const expiresAt = Math.max(0, ...deadlines.map(timeOf).filter(Number.isFinite));
   const nameIdNode = childrenOf(subject, 'NameID')[0];
   return {
     id,
@@ -306,8 +336,7 @@ function assertionFacts(profile: SamlLibraryProfile): AssertionFacts | null {
     nameID: textOf(nameIdNode),
     nameIDFormat: stringOf(attributeOf(nameIdNode, 'Format')),
     sessionIndex: stringOf(attributeOf(childrenOf(assertion, 'AuthnStatement')[0], 'SessionIndex')),
-    recipients,
-    inResponseTos,
+    confirmations,
     expiresAt,
     attributes: attributesOf(assertion),
   };
@@ -434,6 +463,11 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       if (encoded === null) {
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
+      const text = checkedResponseText(encoded);
+      if (!text.ok) {
+        deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (${text.reason})`);
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
+      }
 
       // The one record this request consumed. Of two concurrent posts of one
       // response, both may pass the library's `getAsync`, but only one
@@ -483,7 +517,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       let profile: SamlLibraryProfile | null;
       try {
         const saml: SamlInstance = new SAML(buildLibraryConfig(provider, cache));
-        profile = (await saml.validatePostResponseAsync({ SAMLResponse: encoded })).profile;
+        profile = (await saml.validatePostResponseAsync({ SAMLResponse: text.encoded })).profile;
       } catch (error) {
         // The library has already consumed the request on its failure path, so a
         // response that fails validation cannot be retried against its request —
@@ -533,33 +567,25 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (issuer)`);
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
-      if (
-        facts === null ||
-        facts.recipients.length === 0 ||
-        facts.recipients.some((recipient) => recipient !== provider.acsUrl)
-      ) {
-        deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (recipient)`);
-        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
-      }
       // The response envelope is unsigned when only the assertion is signed, so
       // its InResponseTo alone cannot bind a signed assertion to this login: a
       // captured assertion with no InResponseTo of its own could be re-wrapped
       // in a fresh response for the attacker's own pending request. node-saml
       // compares the two only when both are present, so the binding is
-      // required here, inside the signature, on every confirmation.
-      if (facts.inResponseTos.some((value) => value !== request.requestId)) {
-        deps.debug?.(
-          `auth-plugin: signIn['${provider.name}'] response refused (unbound assertion)`,
-        );
+      // required here, inside the signature.
+      const now = deps.runtime.now();
+      if (
+        facts === null ||
+        !facts.confirmations.some((confirmation) =>
+          isOurConfirmation(confirmation, provider.acsUrl, request.requestId, now),
+        )
+      ) {
+        deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (confirmation)`);
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
-      const now = deps.runtime.now();
       // Held until the assertion can no longer be accepted anyway; the skew is
       // added because the library accepts that long past NotOnOrAfter.
-      const retainUntil = Math.max(
-        (facts.expiresAt ?? now + SAML_PENDING_TTL_MS) + SAML_CLOCK_SKEW_MS,
-        now + 1,
-      );
+      const retainUntil = Math.max(facts.expiresAt + SAML_CLOCK_SKEW_MS, now + 1);
       if (!(await provider.store.claimAssertionId(facts.id, retainUntil, now))) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (assertion replay)`);
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);

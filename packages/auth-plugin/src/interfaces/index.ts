@@ -1092,6 +1092,13 @@ export interface PasskeyOptions {
    */
   readonly userVerification?: 'required' | 'preferred' | 'discouraged';
   /**
+   * The account name the browser and the authenticator show for a passkey, such
+   * as the user's email address. Left out, they show the principal's `id`.
+   *
+   * @since 0.15.0
+   */
+  readonly userName?: (principal: IPrincipal) => string | Promise<string>;
+  /**
    * An optional extra registration policy, consulted AFTER the built-in
    * rules: a principal who already holds a passkey must have proved a second
    * factor (`otp` or `pop`) in this session, and — when `signIn.mfa` is

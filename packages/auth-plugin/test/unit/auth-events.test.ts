@@ -1091,10 +1091,8 @@ describe('sign-in paths — real kernel applications', () => {
     harness = await buildSignInApp();
     const log = recordOn(harness.app);
     const jar = new CookieJar();
-    const response = await jar.fetch(
-      harness.app,
-      '/auth/idp/callback?error=SECRET-DENIED&state=SECRET-STATE',
-    );
+    const state = (await followLogin(harness, jar, 'idp')).get('state') ?? '';
+    const response = await callback(harness, jar, { error: 'SECRET-DENIED', state });
     expect(response.status).toBe(401);
     await vi.waitFor(() =>
       expect(log.events).toEqual([
@@ -1102,7 +1100,7 @@ describe('sign-in paths — real kernel applications', () => {
       ]),
     );
     expect(JSON.stringify(log.events)).not.toContain('SECRET-DENIED');
-    expect(JSON.stringify(log.events)).not.toContain('SECRET-STATE');
+    expect(JSON.stringify(log.events)).not.toContain(state);
   });
 
   it('an unknown state emits sign-in-failed/oauth/state-invalid, never the state', async () => {
@@ -1318,7 +1316,8 @@ describe('sign-in paths — real kernel applications', () => {
     const log = recordOn(harness.app);
     const jar = new CookieJar();
     // provider-denied: the provider's own error value is read by nobody.
-    await jar.fetch(harness.app, '/auth/idp/callback?error=SECRET-DENIED&state=SECRET-STATE');
+    const denied = (await followLogin(harness, jar, 'idp')).get('state') ?? '';
+    await callback(harness, jar, { error: 'SECRET-DENIED', state: denied });
     // state-invalid: the unknown state is never carried.
     await jar.fetch(harness.app, '/auth/idp/callback?state=SECRET-STATE&code=SECRET-CODE');
     // exchange-failed: a fresh login, then a failing token endpoint.

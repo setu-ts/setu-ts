@@ -196,16 +196,38 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
     return `${signingInput}.${base64url(new Uint8Array(signature))}`;
   }
 
+  /**
+   * Reads the signing key without sending anything, so a wrong key can stop the
+   * start instead of the first notification.
+   *
+   * @throws {Error} When the key cannot be read, or is an RSA key under 2048 bits
+   * @since 0.15.0
+   */
+  async checkKey(): Promise<void> {
+    await this.#getSignKey();
+  }
+
   /** Imports the PKCS#8 signing key once and caches it. */
   async #getSignKey(): Promise<CryptoKey> {
     if (this.#signKey === null) {
-      this.#signKey = await this.#runtime.subtle.importKey(
-        'pkcs8',
-        pemToDer(this.#privateKey, 'PRIVATE KEY') as unknown as BufferSource,
-        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-        false,
-        ['sign'],
-      );
+      const der = pemToDer(this.#privateKey, 'PRIVATE KEY');
+      let key: CryptoKey;
+      try {
+        key = await this.#runtime.subtle.importKey(
+          'pkcs8',
+          der as unknown as BufferSource,
+          { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        );
+      } catch {
+        throw new Error('FCM "privateKey" is not a readable PKCS#8 RSA key');
+      }
+      const bits = (key.algorithm as RsaHashedKeyAlgorithm).modulusLength;
+      if (bits < 2048) {
+        throw new Error(`FCM "privateKey" has ${bits} bits; at least 2048 are needed`);
+      }
+      this.#signKey = key;
     }
     return this.#signKey;
   }

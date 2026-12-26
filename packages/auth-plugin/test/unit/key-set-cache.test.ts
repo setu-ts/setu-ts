@@ -6,7 +6,7 @@ import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createFakeHttp } from '../fixtures/issuer-tokens.ts';
 
 const JWKS = 'https://idp.test/jwks';
-const KEY = { kty: 'RSA', kid: 'k1', n: 'n', e: 'AQAB' };
+const KEY = { kty: 'RSA', kid: 'k1', n: `${'_'.repeat(341)}w`, e: 'AQAB' };
 
 /**
  * Wraps a `get` into a full `IAuthHttp` whose `post` fails loudly. A key-set or
@@ -37,7 +37,11 @@ function setup(body: unknown = { keys: [KEY] }, overrides: Partial<TrustedIssuer
   const fake = createFakeHttp({ [JWKS]: () => response });
   const failures: string[] = [];
   const recoveries: string[] = [];
+  const weak: number[] = [];
   const keySet = new IssuerKeySet(issuer(overrides), runtime, fake.http, {
+    weakKeys: (_name, count) => {
+      weak.push(count);
+    },
     failed: (_n, reason) => {
       failures.push(reason);
     },
@@ -51,6 +55,7 @@ function setup(body: unknown = { keys: [KEY] }, overrides: Partial<TrustedIssuer
     calls: fake.calls,
     failures,
     recoveries,
+    weak,
     respond: (next: { status?: number; body: unknown }) => {
       response = next;
     },
@@ -67,6 +72,7 @@ function discoverySetup(document: () => { status?: number; body: unknown }) {
   const failures: string[] = [];
   const recoveries: string[] = [];
   const keySet = new IssuerKeySet(issuer({ keys: { discovery: true } }), runtime, fake.http, {
+    weakKeys: () => {},
     failed: (_n, reason) => {
       failures.push(reason);
     },
@@ -102,6 +108,7 @@ describe('IssuerKeySet', () => {
     const failures: string[] = [];
     const recoveries: string[] = [];
     const keySet = new IssuerKeySet(issuer({ keys: { discovery: true } }), runtime, fake.http, {
+      weakKeys: () => {},
       failed: (_n, reason) => {
         failures.push(reason);
       },
@@ -231,6 +238,7 @@ describe('IssuerKeySet', () => {
           failures.push(reason);
         },
         recovered: () => {},
+        weakKeys: () => {},
       },
     );
     expect(await keySet.keys()).toBeNull();
@@ -255,6 +263,7 @@ describe('IssuerKeySet', () => {
           failures.push(reason);
         },
         recovered: () => {},
+        weakKeys: () => {},
       },
     );
     expect(await keySet.keys()).toBeNull();
@@ -273,6 +282,7 @@ describe('IssuerKeySet', () => {
           failures.push(reason);
         },
         recovered: () => {},
+        weakKeys: () => {},
       },
     );
     expect(await keySet.keys()).toBeNull();
@@ -285,7 +295,7 @@ describe('IssuerKeySet', () => {
       issuer(),
       runtime,
       getOnly(() => new Promise(() => {})),
-      { failed: () => {}, recovered: () => {} },
+      { failed: () => {}, recovered: () => {}, weakKeys: () => {} },
     );
     const pending = keySet.keys();
     keySet.close();
@@ -324,7 +334,7 @@ describe('IssuerKeySet', () => {
           });
         });
       }),
-      { failed: () => {}, recovered: () => {} },
+      { failed: () => {}, recovered: () => {}, weakKeys: () => {} },
     );
     const pending = keySet.keys();
     keySet.close();
@@ -361,7 +371,7 @@ describe('IssuerKeySet', () => {
           release = () => resolve({ status: 200, body: JSON.stringify({ keys: [KEY] }) });
         });
       }),
-      { failed: () => {}, recovered: () => {} },
+      { failed: () => {}, recovered: () => {}, weakKeys: () => {} },
     );
     await keySet.keys();
     runtime.setHrtime(100);
@@ -397,4 +407,26 @@ it('M139a refuses a discovered jwks_uri on a localhost subdomain before fetching
   expect(await t.keySet.keys()).toBeNull();
   expect(t.calls).toEqual(['https://idp.test/.well-known/openid-configuration']);
   expect(t.failures).toContain('discovery-jwks-uri-invalid');
+});
+
+describe('small RSA keys', () => {
+  it('leaves out RSA keys under 2048 bits or without a readable modulus, and says how many', async () => {
+    const small = { ...KEY, kid: 'small', n: `${'_'.repeat(170)}w` };
+    const padded = { ...KEY, kid: 'padded', n: `${'A'.repeat(4)}${KEY.n.slice(8)}` };
+    const curve = { kty: 'EC', kid: 'curve', crv: 'P-256', x: 'x', y: 'y' };
+    const unreadable = [
+      { ...KEY, n: '!' },
+      { ...KEY, n: 7 },
+      { ...KEY, n: '' },
+    ];
+    const t = setup({ keys: [small, KEY, padded, curve, ...unreadable, 'text'] });
+    expect(await t.keySet.keys()).toEqual([KEY, curve]);
+    expect(t.weak).toEqual([5]);
+  });
+
+  it('says nothing when every key is large enough', async () => {
+    const t = setup();
+    await t.keySet.keys();
+    expect(t.weak).toEqual([]);
+  });
 });

@@ -57,6 +57,7 @@ import { compilePasskeys } from '../passkeys/ceremonies.ts';
 import type { CompiledPasskeys } from '../passkeys/ceremonies.ts';
 import { PasskeyCeremonies } from '../passkeys/ceremonies.ts';
 import { registerPasskeyRoutes } from '../passkeys/routes.ts';
+import { readCertificates } from '../saml/certificates.ts';
 import { loadSaml } from '../saml/loader.ts';
 import { validatePolicyDefinition } from '../policies/define-policy.ts';
 import { PolicyService } from '../policies/policy-service.ts';
@@ -269,9 +270,10 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // Build strategies list
     const strategies: IAuthStrategy[] = [];
     let jwtService: JwtService | null = null;
+    const jwtAlgorithmInUse = options.jwt === undefined ? null : jwtAlgorithm(options.jwt);
 
-    if (options.jwt !== undefined) {
-      const algorithm = jwtAlgorithm(options.jwt);
+    if (options.jwt !== undefined && jwtAlgorithmInUse !== null) {
+      const algorithm = jwtAlgorithmInUse;
       const jwtOptions: {
         secret?: string | Uint8Array;
         privateKey?: string;
@@ -319,6 +321,16 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       strategies.push(new JwtStrategy(jwtStrategyOpts));
     }
 
+    // One warning per provider for keys it publishes that are not used.
+    const weakKeyReporter = createStateChangeReporter({ warn, debug });
+    const weakKeys = (label: string) => (name: string, count: number) =>
+      weakKeyReporter.failed(
+        `${label} ${name}`,
+        'weak-keys',
+        `auth-plugin: ${label} '${name}' publishes ${count} RSA key(s) that are unreadable or ` +
+          'under 2048 bits; they are not used, so tokens signed with them are refused',
+      );
+
     // Outside-issuer strategy (M100b), immediately after the JWT strategy and
     // reading the same header and scheme. The logger is read at call time.
     const issuerKeySets: IssuerKeySet[] = [];
@@ -336,6 +348,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
               `auth-plugin: issuer '${name}' key-set refresh failed (${reason})`,
             ),
           recovered: (name) => issuerReporter.recovered(name),
+          weakKeys: weakKeys('issuer'),
         });
         issuerKeySets.push(keySet);
         return { issuer, keySet };
@@ -444,6 +457,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           failed: (name, reason) =>
             debug(`auth-plugin: signIn['${name}'] key-set refresh failed (${reason})`),
           recovered: () => {},
+          weakKeys: weakKeys('sign-in provider'),
         });
         keySets.set(provider.name, keySet);
         signInKeySets.push(keySet);
@@ -549,7 +563,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         loadSamlRoutes = async () => {
           const loaded: LoadedSamlProvider[] = [];
           for (const provider of samlProviders) {
-            loaded.push({ provider, SAML: await loadSaml(provider.module) });
+            const certs = await readCertificates(provider.name, provider.idp.certs);
+            loaded.push({
+              provider: { ...provider, idp: { ...provider.idp, certs } },
+              SAML: await loadSaml(provider.module),
+            });
           }
           registerSamlRoutes({
             router: ctx.router,
@@ -794,9 +812,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       }
     });
 
-    // Last, after every synchronous refusal above: a load failure rejects
-    // register() with SamlRuntimeLoadError.
-    return loadSamlRoutes === null ? undefined : loadSamlRoutes();
+    // Last, after every synchronous refusal above. Unusable signing keys reject
+    // register(), as does a SAML library that cannot be loaded.
+    const checkKeys = jwtAlgorithmInUse === 'RS256' ? jwtService?.checkKeys() : undefined;
+    if (loadSamlRoutes === null) return checkKeys;
+    return Promise.all([checkKeys, loadSamlRoutes()]).then(() => undefined);
   }
 
   return {

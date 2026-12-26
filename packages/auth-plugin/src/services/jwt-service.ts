@@ -10,7 +10,9 @@ import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { toBuffer } from '../utils/buffer.ts';
 import { pemToDer } from '../utils/pem.ts';
 import { parseDuration } from '../utils/duration.ts';
+import { MIN_RSA_BITS, rsaKeyBits } from '../utils/rsa-size.ts';
 import { validateJwtSecret } from '../secret/jwt-secret.ts';
+import { AuthPluginConfigurationError } from '../errors.ts';
 
 /**
  * Internal options for JWT service construction.
@@ -114,6 +116,60 @@ export class JwtService implements IJwtService {
   }
 
   /**
+   * Imports one RS256 key and checks its size.
+   *
+   * @throws {AuthPluginConfigurationError} When the key cannot be read or is too small;
+   *   names the option
+   */
+  private async importRsaKey(option: 'privateKey' | 'publicKey'): Promise<CryptoKey> {
+    const isPrivate = option === 'privateKey';
+    let key: CryptoKey;
+    try {
+      const der = pemToDer(this.options[option]!, isPrivate ? 'PRIVATE KEY' : 'PUBLIC KEY');
+      key = await this.runtime.subtle.importKey(
+        isPrivate ? 'pkcs8' : 'spki',
+        toBuffer(der),
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        [isPrivate ? 'sign' : 'verify'],
+      );
+    } catch (error) {
+      const detail = error instanceof Error && error.message.startsWith('PEM') ? error.message : '';
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: jwt.${option} is not a readable RSA key${detail === '' ? '' : `: ${detail}`}`,
+      );
+    }
+    const bits = rsaKeyBits(key);
+    if (bits < MIN_RSA_BITS) {
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: jwt.${option} has ${bits} bits; RS256 needs an RSA key of at least ` +
+          `${MIN_RSA_BITS} bits`,
+      );
+    }
+    return key;
+  }
+
+  /**
+   * Reads both RS256 keys and proves that they belong together, so a wrong key
+   * stops the start instead of the first sign-in. Does nothing for HS256.
+   *
+   * @throws {AuthPluginConfigurationError} When a key is unreadable or too small, or the
+   *   two are not a pair
+   */
+  async checkKeys(): Promise<void> {
+    if (this.options.algorithm !== 'RS256') return;
+    const [signKey, verifyKey] = await Promise.all([this.getSignKey(), this.getVerifyKey()]);
+    const probe = new TextEncoder().encode('auth-plugin key check');
+    const algorithm = 'RSASSA-PKCS1-v1_5';
+    const signature = await this.runtime.subtle.sign(algorithm, signKey, probe);
+    if (!(await this.runtime.subtle.verify(algorithm, verifyKey, signature, probe))) {
+      throw new AuthPluginConfigurationError(
+        'auth-plugin: jwt.publicKey does not belong to jwt.privateKey; configure a matching pair',
+      );
+    }
+  }
+
+  /**
    * Get or cache the signing key (HS256: same for sign+verify; RS256: private key).
    */
   private async getSignKey(): Promise<CryptoKey> {
@@ -135,15 +191,7 @@ export class JwtService implements IJwtService {
       // For HS256, sign and verify use the same key
       this.cachedVerifyKey = this.cachedSignKey;
     } else {
-      // RS256 - private key for signing
-      const der = pemToDer(this.options.privateKey!, 'PRIVATE KEY');
-      this.cachedSignKey = await this.runtime.subtle.importKey(
-        'pkcs8',
-        toBuffer(der),
-        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-        false,
-        ['sign'],
-      );
+      this.cachedSignKey = await this.importRsaKey('privateKey');
     }
 
     return this.cachedSignKey;
@@ -162,15 +210,7 @@ export class JwtService implements IJwtService {
       return this.getSignKey();
     }
 
-    // RS256 - public key for verification
-    const der = pemToDer(this.options.publicKey!, 'PUBLIC KEY');
-    this.cachedVerifyKey = await this.runtime.subtle.importKey(
-      'spki',
-      toBuffer(der),
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
+    this.cachedVerifyKey = await this.importRsaKey('publicKey');
 
     return this.cachedVerifyKey;
   }

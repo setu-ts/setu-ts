@@ -104,6 +104,8 @@ interface ResolvedEndpoints {
   readonly authorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly endSessionEndpoint: string | null;
+  /** The provider promises an `iss` on every callback (RFC 9207 §3). */
+  readonly namesItself: boolean;
 }
 
 /** The outcome of {@linkcode resolveEndpoints}: endpoints, or a fixed reason code. */
@@ -165,6 +167,7 @@ async function resolveEndpoints(
         authorizationEndpoint: provider.authorizationEndpoint ?? '',
         tokenEndpoint: provider.tokenEndpoint ?? '',
         endSessionEndpoint: null,
+        namesItself: false,
       },
     };
   }
@@ -192,6 +195,7 @@ async function resolveEndpoints(
       authorizationEndpoint,
       tokenEndpoint,
       endSessionEndpoint: isBrowserEndpoint(endSession) ? endSession : null,
+      namesItself: document.authorization_response_iss_parameter_supported === true,
     },
   };
 }
@@ -437,13 +441,18 @@ async function verifyIdToken(
     deps.debug?.(`auth-plugin: signIn['${provider.name}'] id_token azp mismatch`);
     return null;
   }
+  // OIDC Core §2: `sub` is the user's identity, so a mapper must never see a token without one.
+  if (typeof claims.sub !== 'string' || claims.sub === '') {
+    deps.debug?.(`auth-plugin: signIn['${provider.name}'] id_token has no sub`);
+    return null;
+  }
   return claims;
 }
 
 /**
  * Registers one provider's callback route.
  *
- * The order is fixed (plan §3.6): provider-reported error → `state` → code →
+ * The order is fixed: `state` → issuer → provider-reported error → code →
  * endpoints → token exchange → ID-token or userinfo verification → `toPrincipal`
  * → `signIn` → `onTokens` → redirect. The pending entry is consumed BEFORE the
  * exchange, so a replayed callback finds nothing.
@@ -457,11 +466,6 @@ function registerCallback(
     provider.callbackPath,
     flowRoute(async (ctx): Promise<FlowOutcome> => {
       const session = deps.sessionService.from(ctx);
-      // A provider that reports its own failure first — the user denied, or the
-      // request was rejected. `error_description` is read by nobody.
-      if (typeof ctx.query.error === 'string') {
-        return failWithEvent(provider, ctx, 'provider-denied', deps);
-      }
       const taken = takePending(
         session,
         ctx.query.state ?? null,
@@ -490,11 +494,23 @@ function registerCallback(
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] callback refused (iss mismatch)`);
         return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
+      // A provider that promises to name itself and did not is refused for the
+      // same reason. Endpoints that could not be read are reported further down.
+      const resolved = await resolveEndpoints(provider, deps.keySets);
+      if (reportedIssuer === undefined && resolved.ok && resolved.endpoints.namesItself) {
+        deps.debug?.(`auth-plugin: signIn['${provider.name}'] callback refused (iss missing)`);
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
+      }
+      // The provider's own failure: the user denied, or the request was rejected.
+      // Read after `state`, so nobody else can report one for this login.
+      // `error_description` is read by nobody.
+      if (typeof ctx.query.error === 'string') {
+        return failWithEvent(provider, ctx, 'provider-denied', deps);
+      }
       const code = ctx.query.code;
       if (typeof code !== 'string' || code.length === 0) {
         return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }
-      const resolved = await resolveEndpoints(provider, deps.keySets);
       if (!resolved.ok) {
         return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }

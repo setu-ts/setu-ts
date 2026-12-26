@@ -4,6 +4,26 @@
  * @module
  */
 
+/** The command that turns a key of another PEM kind into the kind that is read here. */
+const CONVERSIONS: Readonly<Record<string, string>> = {
+  'RSA PRIVATE KEY': 'openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem',
+  'ENCRYPTED PRIVATE KEY': 'openssl pkcs8 -in key.pem -out key-pkcs8.pem',
+  'RSA PUBLIC KEY': 'openssl rsa -RSAPublicKey_in -in key.pem -pubout -out key-spki.pem',
+  CERTIFICATE: 'openssl x509 -in cert.pem -pubkey -noout -out key-spki.pem',
+};
+
+/**
+ * Turns the two characters `\n` into a line break. Environment files and secret
+ * stores often keep a PEM on one line this way, and PEM text has no other use
+ * for a backslash.
+ *
+ * @param pem - PEM text
+ * @returns The text with real line breaks
+ */
+export function withRealLineBreaks(pem: string): string {
+  return pem.replace(/\\r\\n|\\n|\r\n/g, '\n');
+}
+
 /**
  * Convert a PEM-encoded key to DER bytes.
  *
@@ -21,8 +41,7 @@
 export function pemToDer(pem: string, label: 'PUBLIC KEY' | 'PRIVATE KEY'): Uint8Array {
   // Blank lines are dropped so the standard trailing newline of a PEM key
   // file (and any surrounding blank lines) is tolerated.
-  const lines = pem
-    .replace(/\r\n/g, '\n')
+  const lines = withRealLineBreaks(pem)
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -31,7 +50,14 @@ export function pemToDer(pem: string, label: 'PUBLIC KEY' | 'PRIVATE KEY'): Uint
   const expectedEnd = `-----END ${label}-----`;
 
   if (lines[0] !== expectedBegin) {
-    throw new Error(`PEM must start with "${expectedBegin}"`);
+    // Only the kind is quoted, never the text: it may be a private key.
+    const found = /^-----BEGIN ([A-Z0-9 ]+)-----$/.exec(lines[0] ?? '')?.[1];
+    const command = found === undefined ? undefined : CONVERSIONS[found];
+    throw new Error(
+      `PEM must start with "${expectedBegin}"` +
+        (found === undefined ? '' : `, but this is a ${found}`) +
+        (command === undefined ? '' : `; convert it with: ${command}`),
+    );
   }
 
   if (lines[lines.length - 1] !== expectedEnd) {
