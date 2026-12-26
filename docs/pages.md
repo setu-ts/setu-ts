@@ -185,19 +185,21 @@ request-bound service that writes the kernel's own error response and hands it b
 
 A file arrives in the action as a `File` in `request.formData()`. Bound it before the action runs:
 register `createUploadMiddleware` from `@setu-ts/storage-plugin` as a page policy on the route's
-action, which refuses an oversized file with 413 and a wrong type with 415. A 400 is for a malformed
-multipart body, or a request the middleware cannot accept, such as more files than `maxFiles`.
+action, which refuses an oversized file with 413 and, with `allowedMimeTypes`, a wrong type
+with 415. A 400 is for a malformed multipart body, or a request the middleware cannot accept, such
+as more files than `maxFiles`.
 
 A page policy's refusal ends the request before the action runs, so the answer replaces the page and
 what was typed is lost. With JavaScript, the route's error page shows the status; without it, the
-browser shows the JSON. Use the policy as the outer bound, and check size and type again in the
-action to answer in the form.
+browser shows the JSON. So let the policy bound the size and the number of files, and check the type
+and the page's own size limit in the action, which can answer in the form. `allowedMimeTypes` also
+refuses a form sent with no file chosen, because a browser sends an empty file of another type.
 
 ```ts
 import { createUploadMiddleware } from '@setu-ts/storage-plugin';
 import type { PagePolicy } from '@setu-ts/react-router-plugin';
 
-/** Ten MiB of PDF, one file, before the action reads the form. */
+/** Ten MiB, one file, before the action reads the form. */
 export const attachmentPolicy: PagePolicy = {
   on: 'action',
   middleware: [
@@ -205,7 +207,6 @@ export const attachmentPolicy: PagePolicy = {
       fieldname: 'file',
       maxSize: 10 * 1024 * 1024,
       maxFiles: 1,
-      allowedMimeTypes: ['application/pdf'],
     }),
   ],
 };
@@ -243,8 +244,9 @@ export async function action({
 }
 ```
 
-The action's 5 MiB and PDF checks sit below the policy's 10 MiB bound, so the ordinary mistake gets
-the form's answer and only a file past 10 MiB is refused before the action runs.
+A missing file, a wrong type and a file over 5 MiB get the form's answer. Only a file past 10 MiB,
+or more than one file, is refused before the action runs. The type is what the browser states, so
+check the content too where it matters.
 
 ## Downloads and images: resource routes
 

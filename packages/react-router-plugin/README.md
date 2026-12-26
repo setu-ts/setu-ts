@@ -323,9 +323,9 @@ export const pages = ReactRouterPlugin({
 });
 ```
 
-The full-stack template's `vite.config.ts` writes the `.br`/`.gz` files itself, through a
-`compressClientFiles` plugin. An application that did not start from the template must produce them
-itself, with a Vite compression plugin or a short script over `node:zlib` after
+On Node, Bun and Deno, the full-stack template's `vite.config.ts` writes the `.br`/`.gz` files
+itself, through a `compressClientFiles` plugin. An application that did not start from the template
+must produce them itself, with a Vite compression plugin or a short script over `node:zlib` after
 `react-router build`.
 
 Reads use **symlink-safe containment** via the optional `IFileSystem.realPath`, for the file and for

@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **cli** (#PENDING) — `setu g module --page` refuses a page name whose first path segment a plugin
-  already serves, such as `health` or `graphql`, instead of generating a page that never opens.
+  serves, or one the project's starter can register, such as `health` or `graphql`, instead of
+  generating a page that never opens.
 - **cli** (#PENDING) — `setu check` reports a route file under `app/routes/` that `app/routes.ts`
   does not read, as `setu.W010`, instead of leaving it silently unrouted.
 - **cli** (#PENDING) — Generated full-stack forms use styled labels and inputs and a shared
@@ -19,9 +20,9 @@ All notable changes to this project are documented here. The format follows
   `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
   application against another database
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
-- **cli** (#PENDING) — `check` and `build` run `react-router typegen` first in full-stack projects,
-  so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the matching `rootDirs`
-  (and `tsconfig.json` the `.react-router/types` include)
+- **cli** (#PENDING) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
+  full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
+  matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include)
   ([upgrade step](docs/upgrading.md#react-router-typegen-runs-before-check-and-build)).
 - **cli** (#PENDING) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each
   text file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not
@@ -104,12 +105,12 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - **cli** (#PENDING) — `start:dev` restarts the full-stack server on edits under `src/` or
-  `setu.config.ts` on Node, Bun and Deno (`tsx watch`, `bun --watch`, `deno run --watch`); Workers
-  keeps `wrangler dev` ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
+  `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
+  `wrangler dev` ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
 - **cli** (#PENDING) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header
   and sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route
   errors ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
-- **cli** (#PENDING) — Generated module unit tests run through `withModuleContext` in
+- **cli** (#PENDING) — Generated full-stack module unit tests run through `withModuleContext` in
   `test/support/context.ts`, which gives each test an empty in-memory database when
   `@setu-ts/database-plugin` is installed.
 - **cli** (#PENDING) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
@@ -118,9 +119,9 @@ All notable changes to this project are documented here. The format follows
 - **common, static-plugin, react-router-plugin** (#PENDING) — Text file types are sent with
   `charset=utf-8` (`text/*`, JavaScript, JSON, SVG, XML), so a browser no longer guesses the
   encoding of a served file.
-- **react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a `serverBuild` or
-  `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets` at start, naming the
-  server file to use, instead of failing every request
+- **react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a `serverBuild`
+  object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets` at start,
+  naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.

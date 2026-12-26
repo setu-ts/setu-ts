@@ -23,7 +23,7 @@ can add commands of their own.
 `dist/main.js`, with source maps that carry no source text.
 
 - Run it through the generated `build` script, which type-checks first: `tsc --noEmit && setu build`
-  (full-stack prefixes `react-router build`).
+  (full-stack prefixes `react-router typegen && react-router build`).
 - `npm start` runs the bundle. It does not build: without `dist/main.js` it exits 1 with
   `dist/main.js is missing; run the build script first`.
 - `start:dev` runs `tsx watch main.ts` (full-stack: `tsx watch dev.ts`), and `start:debug` runs

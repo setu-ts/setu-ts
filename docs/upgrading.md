@@ -14,13 +14,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ### `start:dev` restarts on server edits
 
-**Who:** full-stack projects on Node, Bun or Deno that run `start:dev`.
+**Who:** full-stack projects on Node or Bun that run `start:dev`, and on Deno that run `dev`.
 
 Add the watcher to the existing command: `tsx watch` on Node, `bun --watch run` on Bun, and
-`--watch` after `deno run` on Deno. Edits under `src/` or in `setu.config.ts` then restart the
-server, and records held in memory are lost. Edits under `app/` still update the page without a
-restart, except in a file `setu.config.ts` imports. Workers has no `dev.ts`: `wrangler dev` is
-unchanged.
+`--watch` after `deno run -A` in Deno's `dev` task (its `start:dev` already watches). Edits under
+`src/` or in `setu.config.ts` then restart the server, and records held in memory are lost. Edits
+under `app/` still update the page without a restart, except in a file `setu.config.ts` imports.
+Workers has no `dev.ts`: `wrangler dev` is unchanged.
 
 ```json
 // Node: "start:dev": "tsx --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts"
@@ -32,16 +32,15 @@ unchanged.
 
 **Who:** full-stack projects whose pages import `./+types/…`, on any runtime.
 
-Prefix both commands with `react-router typegen && ` (on Deno, add `react-router typegen && ` to the
-`check:app` task, after `deno task install`). Then add the generated types beside the project's own
-roots:
+Prefix `check`, and `build` on Node and Bun, with `react-router typegen && `. On Deno, prefix the
+`check:app` task with `deno task install && react-router typegen && `. Then add the generated types
+beside the project's own roots:
 
 ```json
-// tsconfig.json
-"rootDirs": [".", "./.react-router/types"],
-// and in "include":
-".react-router/types/**/*"
-// deno.json: only the rootDirs entry, in compilerOptions
+// tsconfig.json, in "compilerOptions" (deno.json: only this entry)
+"rootDirs": [".", "./.react-router/types"]
+// tsconfig.json, beside "compilerOptions"; without "**/*" the rest is not checked
+"include": ["**/*", ".react-router/types/**/*"]
 ```
 
 ### The layout scrolls the window (`AppLayout.tsx`)
@@ -51,7 +50,8 @@ roots:
 Remove the `useEffect`/`useRef` pair that reset a content region's `scrollTop`, and drop the frame's
 `flex h-dvh flex-col overflow-hidden`. Make the header `sticky top-0 z-40 … bg-background`, the
 sidebar `sticky top-14 h-[calc(100dvh-3.5rem)] …`, and the content wrapper a plain `flex`; give
-`main` no `ref` or `overflow-y-auto`, but add `[&_[id]]:scroll-mt-14`.
+`main` no `ref` or `overflow-y-auto`, but add `[&_[id]]:scroll-mt-14`. For page titles, export
+`meta = () => [{ title: 'Orders' }]` from each route.
 
 ### `handleError` logs route errors of 500 and above
 
@@ -108,9 +108,10 @@ Tests that relied on records in your development database now start with an empt
 
 **Who:** applications that pass `serverBuild` or `serverBuildPath` to `ReactRouterPlugin`.
 
-The start now refuses a build with no `routes`, `entry.module` or `assets`, naming the missing parts
-and the server file to use (such as `build/server/index.js`). Point the option at that file instead
-of the client build or a wrong path.
+With the default loader, the start now refuses a build with no `routes`, `entry.module` or `assets`,
+naming the missing parts and the server file to use (such as `build/server/index.js`). Point the
+option at that file instead of the client build or a wrong path. A build given as a function is
+checked when it is called.
 
 ### Stay on `prisma` 7
 

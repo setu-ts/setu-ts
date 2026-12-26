@@ -46,7 +46,8 @@ export async function action({ request, context }: { request: Request; context: 
   const email = String(form.get('email') ?? '');
 
   // Replace with a real credential check through a request-bound module service:
-  // getService(context, <TOKEN>). See auth-plugin's README, "In the full-stack template".
+  // getService(context, <TOKEN>). See "In the full-stack template" at
+  // https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
   }

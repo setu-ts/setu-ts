@@ -558,7 +558,7 @@ names is ignored. Nothing is reported when the answer is not certain: a `flatRou
 literal `rootDirectory`, a route helper or route object with a computed file, a call or an import
 this check does not know (routes kept in another file, `relative()`), a syntax error, a missing
 file, or a symbolic link. Type declarations, `.test`, `.spec`, `.server` and `.client` files are
-left out, and so is a module with no default export, loader or action.
+left out, and so is a module with no default export, loader or action, server or client.
 
 ## Project layout
 

@@ -731,8 +731,9 @@ request-derived host.
 
 ### Compress pages at the proxy
 
-The full-stack build writes `.br` and `.gz` copies of its client files, and the server sends them.
-Nothing compresses HTML pages, React Router's `.data` answers or JSON; do that at the proxy or CDN.
+On Node, Bun and Deno the full-stack build writes `.br` and `.gz` copies of its client files, and
+the server sends them. Nothing compresses HTML pages, React Router's `.data` answers or JSON; do
+that at the proxy or CDN.
 
 ```nginx
 gzip on;

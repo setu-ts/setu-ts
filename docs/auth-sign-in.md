@@ -192,9 +192,8 @@ app.router.get('/account', (ctx) =>
 ### In the full-stack template
 
 The generated `/login` page is a placeholder: it stores the typed email in the session and checks no
-password. Six files read or write that placeholder's `userEmail`. Change all six, or a signed-in
-user still looks signed out on the home page and every `/api` route a generated module writes
-answers 401:
+password. Replacing it touches six files. Change all six, or a signed-in user still looks signed out
+on the home page and every `/api` route a generated module writes answers 401:
 
 1. `setu.config.ts` — add the `auth` arm below.
 2. `app/routes/_auth/login.tsx` — call the account service with the email and password.
@@ -335,9 +334,9 @@ export function requireUser({ context }: { context: Context }, next: () => Promi
 remove `getSession` from the login route's imports: React Router refuses to build a route that keeps
 an import from a `.server.ts` module no loader or action uses.
 
-The home page's loader (`app/routes/_app/_index.tsx`) reads the same principal. To greet the user by
-email, return it from `local.verify` as `claims: { email }` beside the stable `id`; without it, the
-page shows the id:
+The home page's loader (`app/routes/_app/_index.tsx`) reads the same principal, so remove its
+`getSession` import too. To greet the user by email, return it from `local.verify` as
+`claims: { email }` beside the stable `id`; without it, the page shows the id:
 
 ```typescript
 import { userContext } from '@setu-ts/react-router-plugin';
