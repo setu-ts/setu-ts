@@ -37,6 +37,37 @@ function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+/** The claims that name somebody or something: text, never blank. */
+const NAMING_CLAIMS = ['sub', 'iss', 'jti'] as const;
+
+function isName(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/**
+ * Refuses a payload whose registered claims no verifier could use. Such a token
+ * would be signed without complaint and then refused on every request.
+ */
+function checkClaims(payload: Readonly<Record<string, unknown>>): void {
+  for (const claim of TIME_CLAIMS) {
+    if (payload[claim] !== undefined && !isTime(payload[claim])) {
+      throw new TypeError(`jwt.sign: the payload's ${claim} must be a finite number of seconds`);
+    }
+  }
+  for (const claim of NAMING_CLAIMS) {
+    const value = payload[claim];
+    if (value !== undefined && !isName(value)) {
+      const remedy = typeof value === 'number' ? ', like String(user.id)' : '';
+      throw new TypeError(`jwt.sign: the payload's ${claim} must be a non-empty string${remedy}`);
+    }
+  }
+  const audience = payload.aud;
+  const names: readonly unknown[] = Array.isArray(audience) ? Array.from(audience) : [audience];
+  if (audience !== undefined && (names.length === 0 || !names.every(isName))) {
+    throw new TypeError("jwt.sign: the payload's aud must be a non-empty string or a list of them");
+  }
+}
+
 /** Reads a decoded JSON part that must be an object. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -55,7 +86,7 @@ function namedParty(
 ): string | undefined {
   if (options === undefined || !Object.hasOwn(options, member)) return fallback;
   const value: unknown = options[member];
-  if (typeof value !== 'string' || value.trim() === '') {
+  if (!isName(value)) {
     throw new TypeError(`jwt.sign: ${member} must be a non-empty string, or left out`);
   }
   return value;
@@ -219,18 +250,14 @@ export class JwtService implements IJwtService {
    * Signs a payload. Without `expiresIn` and without an `exp` of its own, the
    * token ends after {@linkcode DEFAULT_TOKEN_LIFETIME}.
    *
-   * @throws {TypeError} When an option is present but cannot be used, or a time claim in the
-   *   payload is not a finite number
+   * @throws {TypeError} When an option is present but cannot be used, a time claim in the
+   *   payload is not a finite number, or `sub`, `iss`, `jti` or `aud` is not a non-empty text
    */
   async sign(
     payload: Readonly<Record<string, unknown>>,
     options?: JwtSignOptions,
   ): Promise<string> {
-    for (const claim of TIME_CLAIMS) {
-      if (payload[claim] !== undefined && !isTime(payload[claim])) {
-        throw new TypeError(`jwt.sign: the payload's ${claim} must be a finite number of seconds`);
-      }
-    }
+    checkClaims(payload);
     const lifetime = lifetimeSeconds(payload, options);
     const audience = namedParty(options, 'audience', this.options.expectedAudience);
     const issuer = namedParty(options, 'issuer', this.options.expectedIssuer);

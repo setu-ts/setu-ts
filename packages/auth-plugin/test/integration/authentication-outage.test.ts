@@ -5,9 +5,15 @@
  *
  * @module
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IJwtService, IPrincipal, IRequestContext, SessionView } from '@setu-ts/common';
+import type {
+  AuthenticationEvent,
+  IJwtService,
+  IPrincipal,
+  IRequestContext,
+  SessionView,
+} from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -341,6 +347,10 @@ describe('a sign-in session cannot be checked', () => {
     expect(await enrol.text()).not.toContain('canary');
 
     // Signing in: the passkey is good, the user cannot be read.
+    const events: AuthenticationEvent[] = [];
+    app.services
+      .get(CAPABILITIES.AUTH_EVENTS)
+      .subscribe((event) => Promise.resolve(void events.push(event)));
     const visitor = new PasskeyJar();
     const login = await (await visitor.postJson(app, '/auth/passkeys/login/options', {})).json();
     const assertion = await authenticator.assertionResult({
@@ -351,6 +361,16 @@ describe('a sign-in session cannot be checked', () => {
     const answer = await visitor.postJson(app, '/auth/passkeys/login/verify', assertion);
     expect(answer.status).toBe(503);
     expect(await answer.text()).not.toContain('canary');
+    await vi.waitFor(() =>
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: 'sign-in-failed',
+          method: 'passkey',
+          reason: 'provider-unavailable',
+          userId: 'alice',
+        }),
+      ]),
+    );
   });
 });
 
@@ -387,6 +407,13 @@ describe('a provider cannot answer a sign-in', () => {
     ['userinfo fails', {}, 'gh', (h) => (h.state.userinfo = { status: 503, body: 'x' })],
     ['the OIDC mapper throws', { oidc: { toPrincipal: throwing } }, 'idp', () => {}],
     ['the OAuth mapper throws', { oauth2: { toPrincipal: throwing } }, 'gh', () => {}],
+    ['the session stamp throws', { signIn: { sessionStamp: throwing } }, 'idp', () => {}],
+    [
+      'the second-factor rule throws',
+      { signIn: { mfa: { required: throwing, challengePath: '/mfa' } } },
+      'idp',
+      () => {},
+    ],
   ] satisfies [string, BuildOptions, 'idp' | 'gh', (harness: SignInHarness) => void][])(
     'answers 503 when %s',
     async (_name, options, provider, breakIt) => {

@@ -7,7 +7,7 @@
 import { withHttpStatusHint } from '@setu-ts/common';
 
 /** The fixed public detail of {@linkcode AuthenticationUnavailableError}. */
-const UNAVAILABLE_DETAIL = 'Authentication is temporarily unavailable.';
+export const UNAVAILABLE_DETAIL = 'Authentication is temporarily unavailable.';
 
 /** A class name safe to log: an identifier, bounded, never request-derived text. */
 const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;

@@ -12,9 +12,10 @@
 
 import { isPasskeyLoopbackName } from '../utils/loopback.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
-import { runAuthCheck } from '../utils/auth-check.ts';
+import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
 import type {
+  AuthenticationEventReason,
   IAuthSessionService,
   IPrincipal,
   IRequestContext,
@@ -881,6 +882,7 @@ export class PasskeyCeremonies {
    * @param ctx - The request context; the session middleware must have run
    * @param body - The parsed JSON request body
    * @returns The sign-in outcome, or why the assertion was refused
+   * @throws {AuthCheckError} When `resolvePrincipal` fails, so nobody can tell
    */
   async verifyAuthentication(ctx: IRequestContext, body: unknown): Promise<AuthenticationOutcome> {
     // The principal the server knows independently of the submitted assertion
@@ -889,20 +891,26 @@ export class PasskeyCeremonies {
     // ceremony trusting the submission. Set only where the server already
     // knew it; a refusal before either is known reports no userId.
     const known: { userId: string | undefined } = { userId: undefined };
-    const outcome = await this.#verifyAuthentication(ctx, body, known);
-    if (outcome.ok === false) {
-      // The refusal is reported after it is decided and before the
-      // route answers. The event carries the method, the fixed reason, and
-      // the server-known principal only — never the submitted credential,
-      // its id, or anything the client sent.
+    // A refusal is reported after it is decided and before the
+    // route answers. The event carries the method, the fixed reason, and
+    // the server-known principal only — never the submitted credential,
+    // its id, or anything the client sent.
+    const reportFailed = (reason: AuthenticationEventReason): void =>
       reportSignInEvent(this.#authSession, {
         type: 'sign-in-failed',
         method: 'passkey',
-        reason: outcome.reason,
+        reason,
         ...(known.userId === undefined ? {} : { userId: known.userId }),
         ...tenantIdOf(ctx),
       });
+    let outcome: AuthenticationOutcome;
+    try {
+      outcome = await this.#verifyAuthentication(ctx, body, known);
+    } catch (error) {
+      if (error instanceof AuthCheckError) reportFailed('provider-unavailable');
+      throw error;
     }
+    if (outcome.ok === false) reportFailed(outcome.reason);
     return outcome;
   }
 

@@ -41,7 +41,7 @@ export function reportAuthFailure(
     const message =
       error instanceof InvalidPrincipalError
         ? error.message
-        : `auth-plugin: ${source} failed (${causeClass(error)}); the request has no user`;
+        : `auth-plugin: ${source} failed (${causeClass(error)}); the user could not be checked`;
     const now = services.has(CAPABILITIES.RUNTIME)
       ? services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).hrtime()
       : 0;

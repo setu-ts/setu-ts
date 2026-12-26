@@ -210,7 +210,13 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
   /** Imports the PKCS#8 signing key once and caches it. */
   async #getSignKey(): Promise<CryptoKey> {
     if (this.#signKey === null) {
-      const der = pemToDer(this.#privateKey, 'PRIVATE KEY');
+      let der: Uint8Array;
+      try {
+        der = pemToDer(this.#privateKey, 'PRIVATE KEY');
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'the text is not a PEM key';
+        throw new Error(`FCM "privateKey" cannot be read: ${reason}`, { cause: error });
+      }
       let key: CryptoKey;
       try {
         key = await this.#runtime.subtle.importKey(

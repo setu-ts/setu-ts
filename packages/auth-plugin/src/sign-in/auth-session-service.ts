@@ -494,6 +494,8 @@ export class AuthSessionService implements IFederatedSignInOwner {
    * @throws {TypeError} For a non-boolean `remember`, or `remember: true` without `rememberMaxAge`
    * @throws {TypeError} For `methods` that is not a list of known methods
    * @throws {InvalidPrincipalError} For an unusable user; nothing is recorded
+   * @throws {AuthCheckError} When `sessionStamp` or `mfa.required` fails or does not
+   *   answer in time; it carries a `503` hint, and nothing is recorded
    */
   async signIn(
     ctx: IRequestContext,
@@ -516,10 +518,20 @@ export class AuthSessionService implements IFederatedSignInOwner {
       this.#scopedGrants === undefined ? undefined : await this.#scopedGrants.resolveAll(given);
     // The session stamp follows the same rule, and for the same reason: the
     // promotion that completes a second factor is synchronous and cannot read it.
+    const check = this.#checks.check ?? runAuthCheck;
+    const reader = this.#sessionStamp;
+    // Only the read is bounded: an answer of the wrong type is the application's
+    // mistake and keeps its own message.
     const stamp =
-      this.#sessionStamp === undefined
+      reader === undefined
         ? undefined
-        : await digestSessionStamp(this.#sessionStamp, given);
+        : await digestSessionStamp(
+            {
+              subtle: reader.subtle,
+              read: (user) => check('the session stamp', () => reader.read(user)),
+            },
+            given,
+          );
     // Remember-me is validated before any write, so a refusal records nothing; the
     // mode lives in the session and survives the regeneration below and a
     // pending second factor's promotion.
@@ -547,7 +559,8 @@ export class AuthSessionService implements IFederatedSignInOwner {
     if (this.#mfa !== undefined) {
       const hasSecondFactor = methods.some((m) => m === 'otp' || m === 'pop');
       if (!hasSecondFactor) {
-        const required = await this.#mfa.required(given, methods);
+        const policy = this.#mfa;
+        const required = await check('signIn.mfa.required', () => policy.required(given, methods));
         if (required) {
           persist();
           const pending: PendingSignIn = { principal, methods, at: this.#now() };

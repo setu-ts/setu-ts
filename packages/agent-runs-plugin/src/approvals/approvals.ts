@@ -62,6 +62,20 @@ export async function prepareApprovals(
 /** Longest decision reason accepted; it is stored, streamed and shown to the model. @internal */
 export const MAX_REASON_LENGTH = 1024;
 /**
+ * The refusal for a request whose caller nobody could identify, with its `503` or
+ * `500` hint; `undefined` when the request has a user or simply has no credential.
+ * @internal
+ */
+export function unidentifiedCaller(ctx: IRequestContext): Error | undefined {
+  if (ctx.request.user !== undefined && ctx.request.user !== null) return undefined;
+  const failure = authenticationFailureInit(ctx);
+  if (failure === undefined) return undefined;
+  return withHttpStatusHint(
+    new Error('agent-runs-plugin: the caller could not be authenticated.'),
+    failure,
+  );
+}
+/**
  * The id a run or a decision is recorded for: the user's, or `null` without one.
  * @throws {TypeError} For a user without a usable id: recorded as `null`, the run
  *   would be readable by the whole tenant
@@ -70,15 +84,10 @@ export const MAX_REASON_LENGTH = 1024;
  * @internal
  */
 export function principalIdOf(ctx: IRequestContext): string | null {
+  const unidentified = unidentifiedCaller(ctx);
+  if (unidentified !== undefined) throw unidentified;
   const user = ctx.request.user;
-  if (user === undefined || user === null) {
-    const failure = authenticationFailureInit(ctx);
-    if (failure === undefined) return null;
-    throw withHttpStatusHint(
-      new Error('agent-runs-plugin: the caller could not be authenticated.'),
-      failure,
-    );
-  }
+  if (user === undefined || user === null) return null;
   const usable = usablePrincipal(user);
   if (usable === undefined)
     throw new TypeError(

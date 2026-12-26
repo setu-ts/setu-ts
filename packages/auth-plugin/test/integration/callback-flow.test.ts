@@ -109,6 +109,17 @@ describe('sign-in callback route', () => {
     await expectRefused(response, 'provider-denied');
   });
 
+  it.each(['server_error', 'temporarily_unavailable'])(
+    'answers 503 when the provider reports %s: it refused nobody',
+    async (error) => {
+      await start();
+      const params = await followLogin(harness, jar);
+      const response = await callback(harness, jar, { error, state: params.get('state') ?? '' });
+      expect(response.status).toBe(503);
+      expect((await json(response)).detail).toBe('provider-unavailable');
+    },
+  );
+
   it('ignores an error that does not carry the state of this login', async () => {
     await start();
     const params = await followLogin(harness, jar);

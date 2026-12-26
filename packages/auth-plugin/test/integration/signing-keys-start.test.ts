@@ -136,6 +136,18 @@ describe('SAML certificates', () => {
     expect(await startFailure(saml(good.certificate, oneLine, plain))).toBe('started');
   });
 
+  it.each([
+    ['indented', (pem: string) => pem.replace(/^/gm, '    ')],
+    ['with old line breaks', (pem: string) => pem.replaceAll('\n', '\r')],
+    ['with blank lines', (pem: string) => pem.replaceAll('\n', '\n\n')],
+    [
+      'as indented base64 from metadata',
+      (pem: string) => pem.replace(/-----[A-Z ]+-----/g, '').replaceAll('\n', '\n      '),
+    ],
+  ])('starts with a certificate %s', async (_name, write) => {
+    expect(await startFailure(saml(write(good.certificate)))).toBe('started');
+  });
+
   it('names the entry that cannot be used', async () => {
     const cases: ReadonlyArray<[string, string]> = [
       ['text', 'is not a readable X.509 certificate'],

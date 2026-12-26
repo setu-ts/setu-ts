@@ -151,6 +151,12 @@ describe('exchangeCode', () => {
     expect(outcome).toEqual({ ok: false, reason: 'provider-error' });
   });
 
+  it.each([408, 429, 500, 503])('reads status %i as no answer, whatever the body', (status) => {
+    for (const body of ['{"error":"invalid_grant"}', '<html>', '[]']) {
+      expect(parseTokenResponse(status, body)).toMatchObject({ reason: 'provider-unavailable' });
+    }
+  });
+
   it('refuses a non-JSON body, an array, and a 200 with no access token', () => {
     expect(parseTokenResponse(200, 'not json')).toEqual({
       ok: false,

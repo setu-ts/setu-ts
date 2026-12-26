@@ -210,8 +210,11 @@ export class RefreshTokenService {
     // Always set and always parsed: a token without `exp` would never end.
     const audience = optionalText(options.accessToken?.audience, 'accessToken.audience');
     const issuer = optionalText(options.accessToken?.issuer, 'accessToken.issuer');
+    // Only a value that is left out gets the default; `null` is refused like any other.
+    const { expiresIn = DEFAULT_TOKEN_LIFETIME } = options.accessToken ?? {};
+    const { refreshTokenExpiresIn = '7d', refreshTokenFamilyMaxAge = '30d' } = options;
     this.accessTokenOptions = {
-      expiresIn: options.accessToken?.expiresIn ?? DEFAULT_TOKEN_LIFETIME,
+      expiresIn,
       ...(audience === undefined ? {} : { audience }),
       ...(issuer === undefined ? {} : { issuer }),
     };
@@ -219,10 +222,10 @@ export class RefreshTokenService {
       this.accessTokenOptions.expiresIn,
       'accessToken.expiresIn',
     );
-    this.refreshTokenExpiresIn = options.refreshTokenExpiresIn ?? '7d';
+    this.refreshTokenExpiresIn = refreshTokenExpiresIn;
     this.refreshTokenExpiresInMs = lifetimeOf(this.refreshTokenExpiresIn, 'refreshTokenExpiresIn');
     this.refreshTokenFamilyMaxAgeMs = lifetimeOf(
-      options.refreshTokenFamilyMaxAge ?? '30d',
+      refreshTokenFamilyMaxAge,
       'refreshTokenFamilyMaxAge',
     );
     this.accessTokenRevocationStore = options.accessTokenRevocationStore;

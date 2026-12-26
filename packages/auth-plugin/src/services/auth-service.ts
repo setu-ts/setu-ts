@@ -129,8 +129,7 @@ export class AuthService implements IAuthService {
           AUTHENTICATION_FAILURE_STATE_KEY,
           'unavailable' satisfies AuthenticationFailure,
         );
-        // Without a cause, the source has already logged the outage itself.
-        if (error.cause !== undefined) this.reportFailure(error.source, error.cause);
+        if (!error.reported) this.reportFailure(error.source, error.cause);
         continue;
       }
       if (principal !== null) {

@@ -29,6 +29,7 @@
 import type {
   AuthenticationEventReason,
   IPrincipal,
+  SignInOutcome,
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
@@ -561,7 +562,9 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
           return record.issuedAt;
         },
         removeAsync: async (requestId) => {
-          if (bindingRefused) return null;
+          // After a failed store call the library cleans up too. Consuming the
+          // request then would burn a login that is answered 503 and can be retried.
+          if (bindingRefused || store.failure() !== undefined) return null;
           return requestId === null ? null : ((await consume(requestId))?.issuedAt ?? null);
         },
       };
@@ -660,6 +663,15 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       if (samlProfile === null) {
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
+      // A callback of the application that failed has decided nothing: a mapper
+      // refuses with `null`.
+      const undecided = (error: unknown): FlowOutcome => {
+        // An unusable user is the application's mistake, thrown as such.
+        if (!(error instanceof AuthCheckError)) throw error;
+        // Its class only: the text may quote claims.
+        reportAuthFailure(ctx.services, error.source, error.cause);
+        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+      };
       const source = `signIn['${provider.name}'].toPrincipal`;
       let principal: IPrincipal | null;
       try {
@@ -667,11 +679,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
           checkedPrincipal(await provider.toPrincipal(samlProfile), source),
         );
       } catch (error) {
-        // An unusable user is the application's mistake, thrown as such.
-        if (!(error instanceof AuthCheckError)) throw error;
-        // A mapper that failed has not refused the user: `null` does that.
-        reportAuthFailure(ctx.services, error.source, error.cause);
-        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+        return undecided(error);
       }
       if (principal === null) {
         respondWithError(ctx, {
@@ -682,10 +690,15 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         reportFailure(deps, ctx, 'principal-refused');
         return null;
       }
-      const outcome = await deps.authSessionService.signIn(ctx, principal, {
-        methods: ['fed'],
-        eventMethod: 'saml',
-      });
+      let outcome: SignInOutcome;
+      try {
+        outcome = await deps.authSessionService.signIn(ctx, principal, {
+          methods: ['fed'],
+          eventMethod: 'saml',
+        });
+      } catch (error) {
+        return undecided(error);
+      }
       // The completed federated sign-in is reported HERE, not by
       // `signIn`: the record's `'fed'` method cannot say which federation
       // carried it, and this route is the only place that knows. A sign-in

@@ -23,7 +23,7 @@ import { extraAudienceOf } from '../resource-server/extra-audience.ts';
 import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.ts';
 import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
-import { checkedPrincipal } from '../utils/principal.ts';
+import { checkedSnapshot } from '../utils/principal.ts';
 import { bearerTokenOf } from './bearer-token.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
@@ -149,9 +149,9 @@ export class IssuerStrategy implements IAuthStrategy {
       const outcome = await verifier.verify(compact, extraAudience);
       if (outcome.ok === false) {
         this.#report(binding.issuer.name, outcome.reason);
-        // No cause: the key-set cache has logged why it holds no keys.
         if (outcome.reason === 'no-key-set') {
-          throw new AuthCheckError(`the keys of issuer '${binding.issuer.name}'`);
+          // The key-set cache has logged why it holds no keys.
+          throw new AuthCheckError(`the keys of issuer '${binding.issuer.name}'`, undefined, true);
         }
         return null;
       }
@@ -184,18 +184,19 @@ export class IssuerStrategy implements IAuthStrategy {
         }
       }
       const source = `issuers['${binding.issuer.name}'].toPrincipal`;
-      const principal = await this.#check(source, async () =>
-        checkedPrincipal(await binding.issuer.toPrincipal(outcome.claims), source),
-      );
+      // The copy's members are read from the object itself: a mapper may return a
+      // class instance whose `scopes` or `actor` is a getter, which a spread alone
+      // would drop, turning a scoped or delegated token into a direct one.
+      const principal = await this.#check(source, async () => {
+        const mapped = await binding.issuer.toPrincipal(outcome.claims);
+        const copy = checkedSnapshot(mapped, source);
+        return copy === null ? null : { ...mapped, ...copy };
+      });
       if (principal === null) {
         return null;
       }
       // The application's own mapping wins: only fill a member it left absent.
-      // Read once and written back explicitly: a mapper may return an object whose
-      // `scopes` is inherited or non-enumerable, which the spread below would drop,
-      // turning a scoped token into an unconfined one.
-      const mappedScopes = principal.scopes;
-      const scopes = mappedScopes === undefined ? parseScopeClaim(outcome.claims) : mappedScopes;
+      const scopes = principal.scopes ?? parseScopeClaim(outcome.claims);
       return {
         ...principal,
         ...(scopes === undefined ? {} : { scopes }),

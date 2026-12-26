@@ -7,9 +7,9 @@
  * @module
  */
 
-import { withDeadline } from '@setu-ts/common';
+import { withDeadline, withHttpStatusHint } from '@setu-ts/common';
 import type { ProbeTiming } from '@setu-ts/common';
-import { InvalidPrincipalError } from '../errors.ts';
+import { causeClass, InvalidPrincipalError, UNAVAILABLE_DETAIL } from '../errors.ts';
 
 /** How long one callback or store read may take before it counts as failed. */
 export const AUTH_CHECK_TIMEOUT_MS = 5000;
@@ -19,18 +19,31 @@ class AuthCheckTimeoutError extends Error {}
 
 /**
  * A credential that could not be checked. It says nothing about the credential,
- * so it must not become a `401`: `AuthService` records it and the guards answer `503`.
+ * so it must not become a `401`: `AuthService` records it and the guards answer
+ * `503`. Thrown to an application (from `signIn()`), it carries the same `503`
+ * and, like `AuthenticationUnavailableError`, logs its cause's class only.
  */
 export class AuthCheckError extends Error {
   /**
    * @param source - The callback or store that failed, as the application writes it
-   * @param cause - What it threw; `undefined` when the source already logged it
+   * @param cause - What it threw
+   * @param reported - Whether the source has already logged why
    */
   constructor(
     readonly source: string,
     cause?: unknown,
+    readonly reported: boolean = false,
   ) {
-    super(`auth-plugin: ${source} could not be checked`, { cause });
+    super(
+      `auth-plugin: ${source} could not be checked` + (reported ? '' : ` (${causeClass(cause)})`),
+      { cause },
+    );
+    Object.defineProperty(this, Symbol.for('setu.serialize.redact-cause'), { value: true });
+    withHttpStatusHint(this, {
+      status: 503,
+      title: 'Service Unavailable',
+      detail: UNAVAILABLE_DETAIL,
+    });
   }
 }
 

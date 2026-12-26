@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { httpStatusHintOf, serializeError } from '@setu-ts/common';
 import type { IRequest, ISessionService } from '@setu-ts/common';
 import { InvalidPrincipalError } from '../../src/errors.ts';
 import { SessionStrategy } from '../../src/strategies/session-strategy.ts';
@@ -35,6 +36,12 @@ describe('the bounded auth check', () => {
   it('keeps an unusable user apart from an outage', async () => {
     const error = new InvalidPrincipalError('the store', 'id');
     await expect(runAuthCheck('the store', () => Promise.reject(error))).rejects.toBe(error);
+  });
+
+  it('carries the 503 for a caller outside the request check, and no text of the cause', () => {
+    const error = new AuthCheckError('the store', new Error('canary-77'));
+    expect(httpStatusHintOf(error)?.status).toBe(503);
+    expect(JSON.stringify(serializeError(error))).not.toContain('canary');
   });
 
   it('gives up on a call that never answers', async () => {

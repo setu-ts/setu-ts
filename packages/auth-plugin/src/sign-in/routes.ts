@@ -22,6 +22,7 @@
 import type {
   AuthenticationEventReason,
   IPrincipal,
+  SignInOutcome,
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
@@ -469,6 +470,15 @@ async function verifyIdToken(
 }
 
 /**
+ * The two errors a provider reports through the browser instead of a `500` or
+ * `503`, which a redirect cannot carry (RFC 6749 §4.1.2.1). Neither is a refusal.
+ */
+const PROVIDER_OUTAGE_ERRORS: ReadonlySet<string> = new Set([
+  'server_error',
+  'temporarily_unavailable',
+]);
+
+/**
  * Registers one provider's callback route.
  *
  * The order is fixed: `state` → issuer → provider-reported error → code →
@@ -532,7 +542,13 @@ function registerCallback(
       // Read after `state`, so nobody else can report one for this login.
       // `error_description` is read by nobody.
       if (typeof ctx.query.error === 'string') {
-        return failWithEvent(provider, ctx, 'provider-denied', deps);
+        const outage = PROVIDER_OUTAGE_ERRORS.has(ctx.query.error);
+        return failWithEvent(
+          provider,
+          ctx,
+          outage ? PROVIDER_UNAVAILABLE_DETAIL : 'provider-denied',
+          deps,
+        );
       }
       const code = ctx.query.code;
       if (typeof code !== 'string' || code.length === 0) {
@@ -597,6 +613,15 @@ function registerCallback(
       }
       reporter.recovered(reportKey);
 
+      // A callback of the application that failed has decided nothing: a mapper
+      // refuses with `null`.
+      const undecided = (error: unknown): FlowOutcome => {
+        // An unusable user is the application's mistake, thrown as such.
+        if (!(error instanceof AuthCheckError)) throw error;
+        // Its class only: the text may quote claims.
+        reportAuthFailure(ctx.services, error.source, error.cause);
+        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+      };
       const source = `signIn['${provider.name}'].toPrincipal`;
       let principal: IPrincipal | null;
       try {
@@ -604,12 +629,7 @@ function registerCallback(
           checkedPrincipal(await provider.toPrincipal(claims), source),
         );
       } catch (error) {
-        // An unusable user is the application's mistake, thrown as such.
-        if (!(error instanceof AuthCheckError)) throw error;
-        // A mapper that failed has not refused the user: `null` does that. The
-        // log names its class only, because the text may quote claims.
-        reportAuthFailure(ctx.services, error.source, error.cause);
-        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+        return undecided(error);
       }
       if (principal === null) {
         // The application refused this identity (a deactivated account, say): 403,
@@ -621,10 +641,15 @@ function registerCallback(
 
       // Awaited: an unawaited rejection would leave the user looking at a
       // redirected page where no identity was recorded.
-      const outcome = await deps.authSessionService.signIn(ctx, principal, {
-        methods: ['fed'],
-        eventMethod: 'oauth',
-      });
+      let outcome: SignInOutcome;
+      try {
+        outcome = await deps.authSessionService.signIn(ctx, principal, {
+          methods: ['fed'],
+          eventMethod: 'oauth',
+        });
+      } catch (error) {
+        return undecided(error);
+      }
       // The completed federated sign-in is reported HERE, not by
       // `signIn`: the record's `'fed'` method cannot say which federation
       // carried it, and this route is the only place that knows. A sign-in

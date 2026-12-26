@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AuthMethod, IAuthSessionService, IPrincipal } from '@setu-ts/common';
+import { httpStatusHintOf } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -501,16 +502,19 @@ describe('AuthSessionService — session stamp (M124 §3.3)', () => {
   });
 
   it('reads the stamp before any write: a throwing or malformed reader records nothing', async () => {
-    for (const read of [
-      () => {
-        throw new Error('user store down');
-      },
-      () => 7 as unknown as string,
-    ]) {
+    const down = () => {
+      throw new Error('user store down');
+    };
+    for (const [read, status, message] of [
+      [down, 503, 'the session stamp could not be checked (Error)'],
+      [() => 7 as unknown as string, undefined, 'must return a string or null, got number'],
+    ] as const) {
       const { impl, session } = build(read);
-      await expect(impl.signIn(CTX, PRINCIPAL, { methods: ['pwd'] })).rejects.toThrow(
-        /user store down|must return a string or null, got number/,
-      );
+      const error = await impl
+        .signIn(CTX, PRINCIPAL, { methods: ['pwd'] })
+        .catch((thrown: unknown) => thrown);
+      expect((error as Error).message).toContain(message);
+      expect(httpStatusHintOf(error)?.status).toBe(status);
       expect(session.mutations).toEqual([]);
       expect(session.id).toBe('session-1');
     }

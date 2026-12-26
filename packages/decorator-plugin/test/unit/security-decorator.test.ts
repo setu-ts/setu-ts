@@ -57,6 +57,15 @@ describe('Security decorators', () => {
     expect(() => Permissions()).toThrow('@Permissions() requires at least one permission.');
   });
 
+  it('refuses a blank name and a value that is no name', () => {
+    for (const name of ['', ' ', undefined, null, 42, ['admin']]) {
+      expect(() => Roles('admin', name as string)).toThrow('@Roles() needs non-empty role names.');
+      expect(() => Permissions(name as string)).toThrow(
+        '@Permissions() needs non-empty permission names.',
+      );
+    }
+  });
+
   it('@Public sets isPublic on the route', () => {
     @Controller('/x')
     class C {

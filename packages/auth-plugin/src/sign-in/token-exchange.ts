@@ -24,18 +24,23 @@ export const MAX_TOKEN_RESPONSE_BYTES: number = MAX_RESPONSE_BYTES;
 
 /** Why an exchange or profile read did not produce usable data. */
 export type TokenExchangeFailure =
-  /** The provider refused: a non-success status below 500. */
+  /** The provider refused: any other non-success status. */
   | 'provider-error'
-  /** The provider could not answer: a status of 500 or above. */
+  /** The provider could not answer: a status of 500 or above, `408` or `429`. */
   | 'provider-unavailable'
   /** The body was not JSON, or was missing `access_token`. */
   | 'invalid-response'
   /** The userinfo response was not a JSON object. */
   | 'invalid-profile';
 
-/** Whether a non-success status is the provider's answer or its failure to give one. */
+/** Whether a status says that the provider gave no answer, rather than "no". */
+function isOutage(status: number): boolean {
+  return status > 499 || status === 408 || status === 429;
+}
+
+/** What a non-success status means. */
 function failureOf(status: number): TokenExchangeFailure {
-  return status > 499 ? 'provider-unavailable' : 'provider-error';
+  return isOutage(status) ? 'provider-unavailable' : 'provider-error';
 }
 
 /** The outcome of an authorization-code exchange. */
@@ -117,7 +122,7 @@ function sanitizeErrorCode(value: unknown): string | undefined {
  */
 export function parseTokenResponse(status: number, body: string): TokenExchangeOutcome {
   // A server that is down often answers with HTML.
-  const unreadable = status > 499 ? 'provider-unavailable' : 'invalid-response';
+  const unreadable = isOutage(status) ? 'provider-unavailable' : 'invalid-response';
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);

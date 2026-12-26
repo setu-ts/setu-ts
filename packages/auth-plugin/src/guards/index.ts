@@ -339,7 +339,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
     }
     respondWithAuthorizationFailure(ctx, 'authentication-required');
   };
-  const delegation = options?.delegation ?? 'allow';
+  const delegation = options?.delegation === undefined ? 'allow' : options.delegation;
   if (!DELEGATION_MODES.has(delegation)) {
     throw new AuthPluginConfigurationError(
       `auth-plugin: requireAuth delegation must be 'allow', 'forbid' or 'require', got '${String(

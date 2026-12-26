@@ -164,7 +164,7 @@ describe('RefreshTokenService options', () => {
     refreshTokenFamilyMaxAge: (refreshTokenFamilyMaxAge) => ({ refreshTokenFamilyMaxAge }),
   };
   for (const [name, options] of Object.entries(lifetimes)) {
-    it.each(['', '0', '-5', '0.5s', 'soon', 'never', '9'.repeat(400), Number.NaN, {}])(
+    it.each(['', '0', '-5', '0.5s', 'soon', 'never', '9'.repeat(400), Number.NaN, {}, null])(
       `${name} refuses %j`,
       (value) => {
         expect(() => build(options(value as string))).toThrow(TypeError);

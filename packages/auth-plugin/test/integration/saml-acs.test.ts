@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   ACS_URL,
@@ -541,6 +541,20 @@ describe('SAML ACS (real node-saml)', () => {
       harness = undefined;
     }
   });
+
+  it.each([['peekRequest'], ['consumeRequest']] as const)(
+    'keeps the login when %s fails once, so the browser can send the answer again',
+    async (failing) => {
+      const store = new MemorySamlRequestStore();
+      harness = await buildSamlApp(key, { provider: { store } });
+      const jar = new MultiCookieJar();
+      const response = signedResponse(key, await startLogin(harness, jar));
+      vi.spyOn(store, failing).mockRejectedValueOnce(new Error('down'));
+      expect((await postAcs(harness, jar, response)).status).toBe(503);
+      expect((await postAcs(harness, jar, response)).status).toBe(302);
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(200);
+    },
+  );
 
   it('answers 403 when toPrincipal refuses, and 503 when it throws', async () => {
     const mappers: readonly [() => null, number, string][] = [

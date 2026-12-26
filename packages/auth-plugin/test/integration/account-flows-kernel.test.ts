@@ -286,9 +286,13 @@ describe('password reset', () => {
     const logger = recordingLogger();
     built = await buildAccountApp({ logger });
     const token = await resetToken(built);
-    built.directory.findByEmail = () => Promise.resolve(undefined as never);
+    const findByEmail = vi.fn(() => Promise.resolve(undefined as never));
+    built.directory.findByEmail = findByEmail;
     built.directory.findById = () => Promise.resolve(undefined as never);
     await flowsOf(built).requestPasswordReset('alice@example.com');
+    // The lookup runs after the call answered; give what follows it a turn too.
+    await vi.waitFor(() => expect(findByEmail).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await flowsOf(built).resetPassword(token, 'n3w password')).toEqual({
       status: 'invalid',
     });

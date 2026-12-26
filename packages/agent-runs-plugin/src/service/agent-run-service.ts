@@ -34,6 +34,7 @@ import {
   mayDecide,
   parked,
   principalIdOf,
+  unidentifiedCaller,
 } from '../approvals/approvals.ts';
 import { sweep } from '../sweep/sweep.ts';
 
@@ -66,13 +67,18 @@ export class AgentRunService implements IAgentRunService {
   /**
    * Read a run the request may see: same tenant, and allowed by the
    * definition's `canAccess` (default: the starting principal, or anyone in
-   * the tenant for a run started without one). Every refusal is the same 404.
+   * the tenant for a run started without one). Every refusal is the same 404, or
+   * the same 503/500 when nobody could tell who the caller is: a 404 would tell
+   * the owner that the run is gone.
    */
   async #row(ctx: IRequestContext, id: string, access = true): Promise<AgentRunRow> {
     const run = await this.deps.store.get(id);
-    if (!run || run.tenantId !== (ctx.request.tenant?.id ?? '')) throw new AgentRunNotFoundError();
-    if (access && !this.#mayAccess(ctx, run)) throw new AgentRunNotFoundError();
+    if (!run || run.tenantId !== (ctx.request.tenant?.id ?? '')) throw this.#refusal(ctx);
+    if (access && !this.#mayAccess(ctx, run)) throw this.#refusal(ctx);
     return run;
+  }
+  #refusal(ctx: IRequestContext): Error {
+    return unidentifiedCaller(ctx) ?? new AgentRunNotFoundError();
   }
   #mayAccess(ctx: IRequestContext, run: AgentRunRow): boolean {
     const canAccess = this.deps.definitions.get(run.definition)?.canAccess;
@@ -144,6 +150,7 @@ export class AgentRunService implements IAgentRunService {
   /**
    * Creates a run using the request identity and its background hook.
    * @throws {TypeError} For a request user without a usable id, before storing anything
+   * @throws {Error} With a `503` or `500` hint when nobody could tell who the caller is
    */
   async start(
     ctx: IRequestContext,
@@ -256,7 +263,7 @@ export class AgentRunService implements IAgentRunService {
       !this.#mayAccess(ctx, row) &&
       !(definition && mayDecide(definition, row, this.#context(row), ctx))
     )
-      throw new AgentRunNotFoundError();
+      throw this.#refusal(ctx);
     if (terminal(row)) throw new AgentRunStateError();
     if (!definition) throw new AgentRunDefinitionError();
     const approval = await decideApproval(

@@ -217,6 +217,35 @@ describe('IssuerKeySet', () => {
     }
   });
 
+  it('waits from the failure on, not from the start of an attempt that hung', async () => {
+    const runtime = createFakeRuntime();
+    const slow = () => {
+      runtime.setHrtime(runtime.hrtime() + 5000);
+      return { status: 503, body: 'down' };
+    };
+    const { http, calls } = createFakeHttp({
+      [JWKS]: slow,
+      [discoveryUrlFor('https://idp.test')]: slow,
+    });
+    const quiet = { weakKeys: () => {}, failed: () => {}, recovered: () => {} };
+    const keySet = new IssuerKeySet(issuer(), runtime, http, quiet);
+    const discovered = new IssuerKeySet(
+      issuer({ keys: { discovery: true } }),
+      runtime,
+      http,
+      quiet,
+    );
+    for (const read of [() => keySet.keys(), () => discovered.discovery()]) {
+      const before = calls.length;
+      expect(await read()).toBeNull();
+      expect(await read()).toBeNull();
+      expect(calls).toHaveLength(before + 1);
+      runtime.setHrtime(runtime.hrtime() + 1000);
+      expect(await read()).toBeNull();
+      expect(calls).toHaveLength(before + 2);
+    }
+  });
+
   it('retries a failed first contact after 1, 2, 4 … seconds, up to the interval', async () => {
     const t = setup(undefined, { keySet: { minRefreshIntervalMs: 60_000 } });
     t.respond({ status: 503, body: 'down' });

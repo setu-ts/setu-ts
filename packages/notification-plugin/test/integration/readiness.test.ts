@@ -107,7 +107,11 @@ describe('M131a V11-11 notification readiness membership', () => {
 
 describe('the push channel service-account key', () => {
   it.each([
-    ['unreadable', () => Promise.resolve('pem'), 'PEM must start with'],
+    [
+      'unreadable',
+      () => Promise.resolve('pem'),
+      'FCM "privateKey" cannot be read: PEM must start with',
+    ],
     ['weak', () => privateKeyPem(1024), 'has 1024 bits'],
     ['good', () => privateKeyPem(2048), undefined],
   ])('is read while the application starts: %s', async (_name, key, message) => {

@@ -240,6 +240,9 @@ export class IssuerKeySet {
         return;
       }
       this.#failures++;
+      // The wait follows the failure: a provider that hangs until the timeout
+      // would otherwise be asked again at once.
+      this.#lastAttemptAt = this.#runtime.hrtime();
       this.#report.failed(this.#issuer.name, reason);
     }
   }
@@ -269,12 +272,12 @@ export class IssuerKeySet {
       this.#report.recovered(this.#issuer.name);
     } catch (error) {
       const reason = error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
-      // A cooldown is not a new cause: keep the failure that armed it, so the
-      // sign-in route reports the original code rather than 'discovery-cooldown'.
+      // A cooldown is not a new cause and asked nobody: keep the failure that
+      // armed it, so the sign-in route reports the original code, and report nothing.
       if (reason !== DISCOVERY_COOLDOWN) {
         this.#discoveryFailure = reason;
+        this.#report.failed(this.#issuer.name, reason);
       }
-      this.#report.failed(this.#issuer.name, reason);
     }
     // A failed or cooled-down refresh keeps serving the last issuer-checked
     // document for as long as the keys it produced would stay usable.
@@ -333,6 +336,7 @@ export class IssuerKeySet {
       await this.#discoveryInflight;
     } catch (error) {
       this.#discoveryFailures++;
+      this.#discoveryAttemptAt = this.#runtime.hrtime();
       throw error;
     } finally {
       this.#discoveryInflight = null;

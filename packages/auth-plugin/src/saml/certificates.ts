@@ -14,8 +14,18 @@ import { AuthPluginConfigurationError } from '../errors.ts';
 import { withRealLineBreaks } from '../utils/pem.ts';
 import { MIN_RSA_BITS } from '../utils/rsa-size.ts';
 
-const BEGIN = '-----BEGIN CERTIFICATE-----';
-const END = '-----END CERTIFICATE-----';
+/** One certificate between its PEM lines; the lines are optional. */
+const PEM_LINES = /^-----BEGIN CERTIFICATE-----([^-]*)-----END CERTIFICATE-----$/;
+
+/**
+ * The certificate's DER bytes. Indentation, blank lines and any kind of line
+ * break are allowed, as in metadata that was pasted into source code; handing
+ * over bytes keeps that independent of how each runtime reads PEM text.
+ */
+function derOf(text: string): Uint8Array {
+  const base64 = (PEM_LINES.exec(text)?.[1] ?? text).replace(/\s+/g, '');
+  return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+}
 
 /**
  * Checks every configured certificate and returns it as PEM, so the library
@@ -44,7 +54,7 @@ export async function readCertificates(
     }
     let parsed: InstanceType<typeof X509Certificate>;
     try {
-      parsed = new X509Certificate(text.startsWith('-----') ? text : `${BEGIN}\n${text}\n${END}`);
+      parsed = new X509Certificate(derOf(text));
     } catch {
       return refuse('is not a readable X.509 certificate in PEM form');
     }

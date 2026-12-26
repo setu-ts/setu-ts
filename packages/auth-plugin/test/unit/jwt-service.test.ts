@@ -448,6 +448,24 @@ describe('token lifetimes and claims', () => {
     expect(await jwt.sign({ [claim]: undefined })).toBeTypeOf('string');
   });
 
+  it.each(['sub', 'iss', 'jti', 'aud'])('sign refuses a %s that names nobody', async (claim) => {
+    for (const value of ['', ' ', null, 42, true, {}, Number.NaN]) {
+      await expect(jwt.sign({ [claim]: value })).rejects.toThrow(`payload's ${claim}`);
+    }
+    await expect(jwt.sign({ sub: 42 })).rejects.toThrow('String(user.id)');
+    expect(await jwt.sign({ [claim]: undefined })).toBeTypeOf('string');
+  });
+
+  it('sign takes a list of audiences and refuses an unusable one', async () => {
+    for (const aud of [[], ['a', ''], ['a', 7], [undefined], new Array(1)]) {
+      await expect(jwt.sign({ aud })).rejects.toThrow("payload's aud");
+    }
+    for (const claim of ['sub', 'iss', 'jti']) {
+      await expect(jwt.sign({ [claim]: ['a'] })).rejects.toThrow(`payload's ${claim}`);
+    }
+    expect(await jwt.sign({ aud: ['a', 'b'] })).toBeTypeOf('string');
+  });
+
   it.each(['exp', 'nbf', 'iat'])('verify refuses a %s that is not a time', async (claim) => {
     for (const value of ['"9999999999"', 'null', '1e999', 'true', '[]', '{}']) {
       const token = await signed(`{"sub":"u","${claim}":${value}}`);

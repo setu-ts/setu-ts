@@ -278,6 +278,34 @@ describe('IssuerStrategy refusals', () => {
     ).toBeNull();
   });
 
+  it('reads getters of the mapped user, so a delegated or scoped token stays one', async () => {
+    class Account {
+      email = 'u@example.com';
+      get id() {
+        return 'u1';
+      }
+      get roles() {
+        return ['admin'];
+      }
+      get scopes() {
+        return ['read'];
+      }
+      get actor() {
+        return { id: 'agent', claims: {} };
+      }
+    }
+    const t = await setupStrategy({ issuer: { toPrincipal: () => new Account() } });
+    expect(
+      await t.strategy.authenticate(request(`Bearer ${await signToken(t.key, valid())}`)),
+    ).toEqual({
+      id: 'u1',
+      roles: ['admin'],
+      scopes: ['read'],
+      actor: { id: 'agent', claims: {} },
+      email: 'u@example.com',
+    });
+  });
+
   it('hands toPrincipal a frozen copy of the full claims', async () => {
     let seen: Readonly<Record<string, unknown>> | undefined;
     const t = await setupStrategy({
