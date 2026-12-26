@@ -2724,10 +2724,10 @@ per `FieldOf<Entity>` name and `select` an array of them. For `Record<string, un
 
 **Data of a write (since 0.15.0).** `create` and `update` take an object of fields on every adapter.
 Text, a list, bytes, `null` and `undefined` are refused with `InvalidQueryError` (400) and the fixed
-detail `The write is not an object of fields.` `updateVersioned` and `updateWhere` of a tenant store
-refuse the same data. In `create` and `update`, D1's own data source answers
-`CloudflareUnsupportedError` for such data, and in all three methods `MemoryTenantDataStore` a
-`TypeError`, with the same status and detail.
+detail `The write is not an object of fields.` `updateVersioned`, and `updateWhere` of a tenant
+store, refuse the same data. In `create` and `update`, D1's own data source answers
+`CloudflareUnsupportedError` for such data, and `MemoryTenantDataStore` a `TypeError` in `create`,
+`update` and `updateWhere`, with the same status and detail.
 
 One write through a repository, a data source of this package or `DatabaseTenantDataStore` names at
 most 10,000 fields; more is refused with `InvalidQueryError` (400) and the detail
@@ -3236,8 +3236,8 @@ Scope is a correctness check, not authorization; tenant predicates remain requir
 `UnknownPayloadFieldError`, a capped, single-line field diagnostic and the fixed hint
 `{ status: 400, title: 'Bad Request', detail: 'The request names a field this resource does not have.' }`.
 On Prisma, a `select` name that is no column of the model is refused with it too, and so is, on an
-adapter with `fieldKey`, a tenant column or a stamped field in another spelling in the data of a
-write, and a column of field encryption in another spelling anywhere.
+adapter with `fieldKey`, another spelling of the tenant column in the data of a tenant store's
+write, of a stamped field in the data of any write, and of a column of field encryption anywhere.
 `InvalidFieldValueError(entity: string, options?: ErrorOptions)` has name `InvalidFieldValueError`
 and hint
 `{ status: 400, title: 'Bad Request', detail: 'A supplied value does not fit the type of its field.' }`.

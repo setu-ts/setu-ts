@@ -171,10 +171,14 @@ describe('write stamps over a database that ignores the case of a column name', 
 
   it('are kept when the caller changes its object during the write', async () => {
     const hooks = new DataChangeHooks();
-    // The row is read before the write, so the write is still running below.
+    // The subscription keeps the write running while the object changes below.
     hooks.subscribe({ entities: ['docs'], before: true }, () => Promise.resolve());
     const service = await serviceOver(new D1Adapter(new SqliteD1(DDL)), { stamps: STAMPS, hooks });
-    await service.getRepository('docs').create({ id: '1' });
+    const created: Record<string, unknown> = { id: '1', title: 'new' };
+    const create = service.getRepository('docs').create(created);
+    created['title'] = 'changed';
+    await create;
+    expect(await service.getRepository('docs').findById('1')).toMatchObject({ title: 'new' });
     await service.transaction(async (uow) => {
       const data: Record<string, unknown> = { title: 'x' };
       const write = uow.getRepository('docs').update('1', data);

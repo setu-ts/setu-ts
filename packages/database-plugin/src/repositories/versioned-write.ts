@@ -78,7 +78,7 @@ export interface VersionedWriteOptions {
  * @throws {UnsupportedQueryFeatureError} `'write-precondition'` (400) for an invalid version or
  *   payload; `'conditional-write'` (501) when the repository has no conditional update
  * @throws {InvalidQueryError} When `data` is not an object of fields, or names more
- *   than 10,000 (400)
+ *   than 10,000 with the version field (400)
  * @throws {TypeError} When `options.field` is empty (a configuration fault)
  * @throws {VersionConflictError} When the record exists at another version (409)
  * @throws {EntityNotFoundError} When the record does not exist (404)
