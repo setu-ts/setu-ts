@@ -38,6 +38,9 @@ const runtimes = [
 ] as const satisfies readonly TargetRuntime[];
 
 const INPUT_CLASS = 'h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs';
+
+/** The markup with each run of whitespace as one space, however the elements are wrapped. */
+const flat = (markup: string): string => markup.replace(/\s+/g, ' ');
 const LABEL_CLASS = 'grid gap-2 text-sm font-medium';
 const CHECKBOX_LABEL_CLASS = 'flex items-center gap-2 text-sm font-medium';
 
@@ -61,7 +64,7 @@ describe('generated module page form', () => {
         "<Button type='submit' disabled={submitting}>{submitting ? 'Creating…' : 'Create'}</Button>",
       );
       expect(page).toContain(`<label className='${LABEL_CLASS}'>`);
-      expect(page).toContain(`<input name='name' className='${INPUT_CLASS}' />`);
+      expect(flat(page)).toContain(`<input name='name' className='${INPUT_CLASS}' />`);
       expect(page).toContain(
         "{result?.error\n            ? <p role='alert' className='text-sm text-destructive'>{result.error}</p>\n            : null}",
       );
@@ -73,8 +76,12 @@ describe('generated module page form', () => {
   it('renders the default name field with the products classes and no required flag', () => {
     const page = pageFor('articles');
     expect(page).toContain(`<label className='${LABEL_CLASS}'>\n            Name`);
-    expect(page).toContain(`<input name='name' className='${INPUT_CLASS}' />`);
-    expect(page).not.toContain("<input name='name' required");
+    expect(flat(page)).toContain(`<input name='name' className='${INPUT_CLASS}' />`);
+    expect(flat(page)).not.toContain("<input name='name' required");
+    // One attribute a line, as Prettier and `deno fmt` lay an input of this length out.
+    expect(page).toContain(
+      `            <input\n              name='name'\n              className='${INPUT_CLASS}'\n            />\n`,
+    );
   });
 
   it.each([
@@ -101,7 +108,7 @@ describe('generated module page form', () => {
       }),
       modulePagePath(deriveNames('items')),
     );
-    expect(page).toContain(input);
+    expect(flat(page)).toContain(input);
     expect(page).toContain(
       spec.endsWith(':boolean') || spec.endsWith(':boolean?')
         ? `<label className='${CHECKBOX_LABEL_CLASS}'>`
@@ -126,7 +133,9 @@ describe('generated module page form', () => {
       1,
     );
     expect(page.match(new RegExp(`<label className='${LABEL_CLASS}'`, 'g'))).toHaveLength(1);
-    expect(page).not.toContain(`<input type='checkbox' name='active' className='${INPUT_CLASS}'`);
+    expect(flat(page)).not.toContain(
+      `<input type='checkbox' name='active' className='${INPUT_CLASS}'`,
+    );
   });
 
   it('keeps the title and window layout already in the tree', () => {

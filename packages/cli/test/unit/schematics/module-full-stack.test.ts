@@ -393,7 +393,7 @@ describe('generateModule in a full-stack project', () => {
         MODULE_CONTEXT_PATH,
         'src/modules/articles/articles.test.ts',
         'src/modules/articles/articles.e2e.test.ts',
-        'test/support/server.ts',
+        'test/support/pages.ts',
       ]) {
         const source = byPath(generated, path);
         expect(
@@ -471,7 +471,7 @@ describe('generateModule in a full-stack project', () => {
       );
       expect(test).toContain("submitForm(\n        server.baseUrl,\n        '/articles?index',");
       expect(test).toContain("'routes/_app/articles._index',\n        session,");
-      expect(test).toContain("loadedNames.includes('Example')");
+      expect(test).toContain('loadedNames.includes(unique)');
       for (const request of ['refused', 'unsigned']) {
         expect(test).toContain(
           `const ${request} = await fetch(server.baseUrl + '/articles?index',`,
@@ -738,10 +738,11 @@ describe('full-stack module --fields', () => {
 
   it('page renders one input per field and passes them to parse', () => {
     const page = byPath(files, modulePagePath(names));
-    expect(page).toContain(
+    const flat = page.replace(/\s+/g, ' ');
+    expect(flat).toContain(
       "<input name='title' required className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
-    expect(page).toContain(
+    expect(flat).toContain(
       "<input type='number' name='price' required step='any' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
     expect(page).toContain("<input type='checkbox' name='active' />");
@@ -1132,10 +1133,11 @@ describe('full-stack module --fields rendering arms', () => {
     const files = render('so:string?', { page: true, api: true });
     const page = byPath(files, modulePagePath(names));
     expect(page).toContain("{String(item.so ?? '')}");
-    expect(page).toContain(
+    const flat = page.replace(/\s+/g, ' ');
+    expect(flat).toContain(
       "<input name='so' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
-    expect(page).not.toContain("<input name='so' required");
+    expect(flat).not.toContain("<input name='so' required");
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).toContain('const record: { id: string } = await created.json();');
     expect(e2e).toContain('typeof record.id');

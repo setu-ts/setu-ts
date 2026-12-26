@@ -484,13 +484,19 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
 }
 
 const INPUT_CLASS = 'h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs';
+
+/** A text input as both formatters lay it out: the class alone makes it too long for one line. */
+function styledInput(...attributes: readonly string[]): string {
+  const lines = [...attributes, `className='${INPUT_CLASS}'`];
+  return `<input\n${lines.map((line) => `              ${line}\n`).join('')}            />`;
+}
 const LABEL_CLASS = 'grid gap-2 text-sm font-medium';
 const CHECKBOX_LABEL_CLASS = 'flex items-center gap-2 text-sm font-medium';
 
 /** The form's inputs: one labelled input per field, the default name otherwise. */
 function formInputs(fields?: readonly Field[]): string {
   if (fields === undefined) {
-    return `          <label className='${LABEL_CLASS}'>\n            Name\n            <input name='name' className='${INPUT_CLASS}' />\n          </label>`;
+    return `          <label className='${LABEL_CLASS}'>\n            Name\n            ${styledInput("name='name'")}\n          </label>`;
   }
   return fields
     .map((field) => {
@@ -498,10 +504,11 @@ function formInputs(fields?: readonly Field[]): string {
       if (field.type === 'boolean') {
         return `          <label className='${CHECKBOX_LABEL_CLASS}'>\n            ${label}\n            <input type='checkbox' name='${field.name}' />\n          </label>`;
       }
+      const required = field.optional ? [] : ['required'];
       const input =
         field.type === 'string'
-          ? `<input name='${field.name}'${field.optional ? '' : ' required'} className='${INPUT_CLASS}' />`
-          : `<input type='number' name='${field.name}'${field.optional ? '' : ' required'} step='any' className='${INPUT_CLASS}' />`;
+          ? styledInput(`name='${field.name}'`, ...required)
+          : styledInput("type='number'", `name='${field.name}'`, ...required, "step='any'");
       return `          <label className='${LABEL_CLASS}'>\n            ${label}\n            ${input}\n          </label>`;
     })
     .join('\n');
@@ -932,10 +939,8 @@ export function submitForm(
     if (control.name in values) params.set(control.name, values[control.name]!);
   }
   const action = parseTagAttributes(chosen.opening)['action'];
-  const url =
-    action === undefined || action === ''
-      ? baseUrl + path
-      : new URL(action, baseUrl + path).toString();
+  // An empty action is the page's own address.
+  const url = new URL(action ?? '', baseUrl + path).toString();
   return fetch(url, {
     method: 'POST',
     redirect: 'manual',
