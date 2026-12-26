@@ -265,6 +265,10 @@ describe('a redirect answered to a page-data request', () => {
     ['java\tscript:evil.test/x', 'javascript:evil.test/x'],
     ['ht\ttps://idp.test/x', 'https://idp.test/x'],
     ['\x01https://idp.test/x', 'https://idp.test/x'],
+    ['\x01http://idp.test/x', 'http://idp.test/x'],
+    ['\x01 \t//idp.test/x', '//idp.test/x'],
+    // An https site keeps this address, which names no host there; the client refuses it.
+    ['\x01https:evil.test', 'https:evil.test'],
     ['/\\', '/\\'],
     ['/\\[x', '/\\[x'],
   ];

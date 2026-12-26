@@ -332,13 +332,14 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
     }
   });
 
-  const withBuild = (publicPath: string) => ({
+  const withPages = (build: () => unknown) => ({
     ...baseOptions,
     loadRequestHandler: async () => ({
       ...(await baseOptions.loadRequestHandler('', '')),
-      pageRoutes: { build: () => ({ publicPath }), matchRoutes: () => null },
+      pageRoutes: { build, matchRoutes: () => null },
     }),
   });
+  const withBuild = (publicPath: string) => withPages(() => ({ publicPath }));
   it.each([
     [{ ...withBuild('/'), basename: '/app' }, 1],
     [{ ...withBuild('/app/'), basename: '/app' }, 0],
@@ -346,6 +347,7 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
     [{ ...withBuild('/'), basename: '/app', mode: 'development' }, 0],
     [{ ...withBuild('/'), basename: '/app', publicFiles: false }, 0],
     [{ ...baseOptions, basename: '/app' }, 0],
+    [{ ...withPages(() => Promise.reject(new Error('Transform failed'))), basename: '/app' }, 0],
   ])(
     'warns once when the build loads files from outside the basename, case %#',
     async (options, count) => {

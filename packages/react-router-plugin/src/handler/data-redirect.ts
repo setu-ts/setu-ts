@@ -122,8 +122,9 @@ function pageDataRequest(
  * @param prefix - The basename without a trailing slash, or `/`
  */
 function clientLocation(location: string, page: string, prefix: string): string {
-  // A browser reads the address without these characters.
-  const address = location.replace(/[\t\n\r]/g, '');
+  // A browser reads the address without these characters, and without leading
+  // spaces and control characters.
+  const address = location.replace(/[\t\n\r]/g, '').replace(/^[^!-\uffff]+/, '');
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(address)) return address;
   // An address no browser can read: the client reports it, like a plain redirect's.
   if (!URL.canParse(address, URL_BASE + page)) return address;

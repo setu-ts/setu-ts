@@ -60,7 +60,9 @@ async function warnAboutBase(
 ): Promise<void> {
   // Development would have to build the pages first to know.
   if (basename === '/' || mode !== 'production' || logger === undefined) return;
-  const build = (await ssrRuntime.pageRoutes?.build()) as { publicPath?: unknown } | undefined;
+  // A build that cannot load has no files to warn about; it must not stop the start.
+  const load = async (): Promise<unknown> => await ssrRuntime.pageRoutes?.build();
+  const build = (await load().catch(() => undefined)) as { publicPath?: unknown } | undefined;
   if (build?.publicPath !== '/') return;
   logger.warn(
     `react-router: pages are served under '${basename}', but the build loads its files from '/'. ` +
