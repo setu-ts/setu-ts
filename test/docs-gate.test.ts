@@ -15,6 +15,7 @@
 import { run as runProcess } from './../scripts/lib/run.ts';
 import { readFile, readdir, stat, writeFile, rm, mkdir } from 'node:fs/promises';
 import { readdirSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from './node-helpers.ts';
 
@@ -34,6 +35,7 @@ import {
   collectMarkdown,
   findLongChangelogEntries,
   findLongUpgradeSteps,
+  findUnlabelledUpgradeSteps,
   findMalformedTableRows,
   findSwallowedHeadings,
   POST_ALPHA_MINOR_LINES,
@@ -1349,6 +1351,292 @@ describe('documentation gate — changelog entry and upgrade step length', () =>
     // The same text in any other file reports neither.
     expect(checkDocument('README.md', entrySource)).toEqual([]);
     expect(checkDocument('README.md', stepSource)).toEqual([]);
+  });
+});
+
+describe('documentation gate — upgrade steps and breaking labels', () => {
+  const guide = (...lines: string[]): string => lines.join('\n');
+  const changelog = (...lines: string[]): string => lines.join('\n');
+  const stepGuide = (heading: string): string =>
+    guide('# Upgrading', '', '## Unreleased', '', `### ${heading}`, '', '**Who:** everyone.');
+
+  it('passes a step linked by a BREAKING entry', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **BREAKING — kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it('reports a step no entry links, with its line, text and anchor', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog('# Changelog', '', '## [Unreleased]', '', '- **kernel** (#1) — Something else.'),
+      stepGuide('Do the thing'),
+    );
+    expect(findings).toEqual([
+      {
+        file: 'docs/upgrading.md',
+        line: 5,
+        message:
+          'Upgrade step "Do the thing" is not linked from an Unreleased CHANGELOG entry. ' +
+          'Link it as docs/upgrading.md#do-the-thing from its entry, and start that entry ' +
+          'with "**BREAKING — <packages>**".',
+      },
+    ]);
+  });
+
+  it('reports a step linked only by an unlabelled entry, with that entry line', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(findings).toEqual([
+      {
+        file: 'docs/upgrading.md',
+        line: 5,
+        message:
+          'Upgrade step "Do the thing" is linked from CHANGELOG.md:5, which is not labelled. ' +
+          'Start that entry with "**BREAKING — <packages>**", or say "Not breaking" in it.',
+      },
+    ]);
+  });
+
+  it('accepts "Not breaking", also when the line breaks between the two words', () => {
+    const singleLine = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **kernel** (#1) — Do it, Not breaking ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(singleLine).toEqual([]);
+
+    const wrapped = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **kernel** (#1) — Do it, Not',
+        '  breaking ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(wrapped).toEqual([]);
+  });
+
+  it('does not accept lower-case "not breaking" or BREAKING in the middle', () => {
+    const lowerCase = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **kernel** (#1) — Do it, not breaking ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(lowerCase).toHaveLength(1);
+    expect(lowerCase[0]?.message).toContain('which is not labelled');
+
+    const middle = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **kernel** (#1) — Do it, **BREAKING — kernel** ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(middle).toHaveLength(1);
+    expect(middle[0]?.message).toContain('which is not labelled');
+  });
+
+  it('passes when only the second of two linking entries is labelled', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing)).',
+        '- **BREAKING — kernel** (#2) — Do it too ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it('does not count a link to an anchor that is a prefix of the step anchor', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **BREAKING — kernel** (#1) — Do it ([step](docs/upgrading.md#omit-delayms)).',
+      ),
+      stepGuide('Omit `delayMs` instead'),
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain('is not linked from an Unreleased CHANGELOG entry');
+    expect(findings[0]?.message).toContain('docs/upgrading.md#omit-delayms-instead');
+  });
+
+  it('gives a repeated heading different anchors and requires the Unreleased one', () => {
+    const repeated = guide(
+      '# Upgrading',
+      '',
+      '## Unreleased',
+      '',
+      '### Do the thing',
+      '',
+      '## 0.14.0',
+      '',
+      '### Do the thing',
+    );
+    const labelled = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **BREAKING — kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      repeated,
+    );
+    expect(labelled).toEqual([]);
+
+    const releasedAnchor = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '- **BREAKING — kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing-1)).',
+      ),
+      repeated,
+    );
+    expect(releasedAnchor).toHaveLength(1);
+    expect(releasedAnchor[0]?.message).toContain(
+      'is not linked from an Unreleased CHANGELOG entry',
+    );
+  });
+
+  it('does not let a labelled entry in a released section answer an Unreleased step', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '## [0.14.0] — 2026-12-24',
+        '',
+        '- **BREAKING — kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing)).',
+      ),
+      stepGuide('Do the thing'),
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain('is not linked from an Unreleased CHANGELOG entry');
+  });
+
+  it('does not check a step in a released guide section', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog('# Changelog', '', '## [Unreleased]'),
+      guide('# Upgrading', '', '## 0.14.0', '', '### Do the thing'),
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it('treats fenced ### and - lines as neither steps nor entries', () => {
+    const findings = findUnlabelledUpgradeSteps(
+      changelog(
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        '```markdown',
+        '- **BREAKING — kernel** (#1) — Do it ([step](docs/upgrading.md#do-the-thing)).',
+        '```',
+      ),
+      guide(
+        '# Upgrading',
+        '',
+        '## Unreleased',
+        '',
+        '### Do the thing',
+        '',
+        '```markdown',
+        '### Fake step',
+        '```',
+      ),
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain('Upgrade step "Do the thing"');
+  });
+
+  it('gives nothing when either file has no Unreleased section', () => {
+    expect(
+      findUnlabelledUpgradeSteps(
+        changelog('# Changelog', '', '## [0.14.0] — 2026-12-24', '', '- **kernel** (#1) — Do it.'),
+        guide('# Upgrading', '', '## 0.14.0', '', '### Do the thing'),
+      ),
+    ).toEqual([]);
+    expect(
+      findUnlabelledUpgradeSteps(
+        changelog('# Changelog', '', '## [Unreleased]', '', '- **kernel** (#1) — Do it.'),
+        guide('# Upgrading', '', '## 0.14.0', '', '### Do the thing'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('reports an unlabelled Unreleased step through the script entry point', async () => {
+    const base = await tempDir({ prefix: 'docs-upgrade-labels-' });
+    try {
+      await mkdir(`${base}/docs`, { recursive: true });
+      // runDocsMain reads the shipping version from this manifest after the
+      // document checks, so the fixture holds it too.
+      await mkdir(`${base}/packages/kernel`, { recursive: true });
+      await writeFile(`${base}/packages/kernel/deno.json`, '{"version": "0.14.1"}\n');
+      await writeFile(
+        `${base}/CHANGELOG.md`,
+        changelog('# Changelog', '', '## [Unreleased]', '', '- **kernel** (#1) — Do it.') + '\n',
+      );
+      await writeFile(`${base}/docs/upgrading.md`, stepGuide('Do the thing') + '\n');
+      const output = await runProcess(
+        process.execPath,
+        [
+          '--import',
+          fileURLToPath(new URL('../scripts/lib/source-register.ts', import.meta.url)),
+          fileURLToPath(new URL('../scripts/check-docs.ts', import.meta.url)),
+          'CHANGELOG.md',
+          'docs/upgrading.md',
+        ],
+        { cwd: base },
+      );
+      expect(output.code).toBe(1);
+      expect(output.stderr).toContain(
+        'Upgrade step "Do the thing" is not linked from an Unreleased CHANGELOG entry.',
+      );
+    } finally {
+      await rm(base, { recursive: true });
+    }
   });
 });
 

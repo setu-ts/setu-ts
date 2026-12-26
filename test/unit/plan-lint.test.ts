@@ -7,6 +7,9 @@
  *
  * @module
  */
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+
 import { describe, expect, it } from 'vitest';
 
 import { isCanonicalPlanName, lintText, planRootFiles } from '../../scripts/plan-lint.ts';
@@ -24,9 +27,11 @@ const SECTIONS = [
 ];
 
 /** A plan with every required section, and the given text under §4. */
-function plan(surface: string): string {
+function plan(surface: string, applications = '**Breaking for applications:** none'): string {
   return SECTIONS.map((heading) =>
-    heading.startsWith('## 4.') ? `${heading}\n\n${surface}\n` : `${heading}\n\nText.\n`,
+    heading.startsWith('## 4.')
+      ? `${heading}\n\n${surface}\n\n${applications}\n`
+      : `${heading}\n\nText.\n`,
   ).join('\n');
 }
 
@@ -83,6 +88,94 @@ describe('plan-lint compatibility statement', () => {
     expect(found.some((m) => m.includes('unfilled template placeholder'))).toBe(true);
     expect(found.some((m) => m.includes('compatibility statement'))).toBe(false);
   });
+
+  it('requires the applications statement, naming it', () => {
+    const text = plan('**Breaking for implementors:** none', '');
+    const errors = lintText('plans/milestone-999-x.md', text).errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0].line).toBeNull();
+    expect(errors[0].message).toContain('missing compatibility statement');
+    expect(errors[0].message).toContain('**Breaking for applications:** none');
+    expect(errors[0].message).toContain('**Breaking for applications:** <what>');
+  });
+
+  it('accepts `none` for applications, in any case', () => {
+    expect(messages(plan('**Breaking for implementors:** none'))).toEqual([]);
+    expect(
+      messages(
+        plan(
+          '**Breaking for implementors:** none',
+          '**Breaking for applications:** None — every addition is optional.',
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('accepts an applications break naming the minor on the paragraph second line', () => {
+    expect(
+      messages(
+        plan(
+          '**Breaking for implementors:** none',
+          '**Breaking for applications:** the `timeout` option is removed,\n' +
+            'which breaks callers — ships in minor 0.9.0.',
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('refuses an applications break that names no minor, at the statement line', () => {
+    const text = plan(
+      '**Breaking for implementors:** none',
+      '**Breaking for applications:** the `timeout` option is removed.',
+    );
+    const errors = lintText('plans/milestone-999-x.md', text).errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain(
+      'the applications statement names a break but no minor release to carry it',
+    );
+    expect(errors[0].line).toBe(
+      text.split('\n').findIndex((l) => l.startsWith('**Breaking for applications')) + 1,
+    );
+  });
+
+  it('does not read a version two paragraphs later as the applications statement minor', () => {
+    const text = plan(
+      '**Breaking for implementors:** none',
+      '**Breaking for applications:** the `timeout` option is removed.\n\nUnrelated: 0.9.0.',
+    );
+    expect(messages(text)).toHaveLength(1);
+  });
+
+  it('reports both statements missing as two errors, one for each', () => {
+    const text = plan('| Exported symbol | Kind | Consumer |\n| - | - | - |', '');
+    const errors = lintText('plans/milestone-999-x.md', text).errors;
+    expect(errors).toHaveLength(2);
+    expect(errors[0].line).toBeNull();
+    expect(errors[0].message).toContain('**Breaking for implementors:**');
+    expect(errors[1].line).toBeNull();
+    expect(errors[1].message).toContain('**Breaking for applications:**');
+  });
+
+  it('does not take a statement minor from the other statement', () => {
+    const implementorsBreak = '**Breaking for implementors:** `IFoo.bar` becomes required.';
+    const applicationsBreak = '**Breaking for applications:** the `timeout` option is removed.';
+    expect(
+      messages(plan(implementorsBreak, applicationsBreak + ' Ships in minor 0.9.0.')),
+    ).toHaveLength(1);
+    expect(
+      messages(plan(implementorsBreak + ' Ships in minor 0.9.0.', applicationsBreak)),
+    ).toHaveLength(1);
+  });
+
+  // A release branch and `main` hold no `plans/` directory, so there is no template to read there.
+  it.skipIf(!existsSync('plans/TEMPLATE.md'))(
+    'holds both statements in the committed TEMPLATE',
+    async () => {
+      const template = await readFile('plans/TEMPLATE.md', 'utf8');
+      expect(template).toContain('**Breaking for implementors:**');
+      expect(template).toContain('**Breaking for applications:**');
+    },
+  );
 });
 
 describe('plan-lint canonical root names', () => {

@@ -70,6 +70,11 @@
 interface, a changed return type) and the minor that carries it — `ships in minor X.Y.0`. A patch
 may not carry a BREAKING entry; verify-release check 10 refuses one.>
 
+**Breaking for applications:** <FILL: `none`, or what an application must change or will see
+differently (a renamed or removed option, a changed default, a new refusal, a different status code,
+a new required setting) and the minor that carries it — `ships in minor X.Y.0`. Each one gets a
+`BREAKING —` CHANGELOG entry that links its upgrade step.>
+
 <!--
   List EVERY symbol exported from src/index.ts. A symbol whose only reader is its own test,
   or a field/marker no code branches on, is dead surface: wire it into a real path or cut it

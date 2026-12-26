@@ -36,6 +36,9 @@
  *     until 2026-09-16. `packages/static-plugin/README.md` independently wrote
  *     a default value as `` `'/`'` ``. Both were found by a reviewer and a
  *     hand-written sweep; nothing in the toolchain looked.
+ *   - **Unlabelled upgrade step** — every `### ` step under `## Unreleased` in
+ *     `docs/upgrading.md` must be linked from an Unreleased `CHANGELOG.md`
+ *     entry that is labelled `BREAKING —` or says `Not breaking`.
  *
  * Fence tracking follows CommonMark rather than toggling on every ``` line: a
  * fence is closed only by a line of the SAME character, at least as long as the
@@ -702,6 +705,48 @@ function countWords(lines: readonly string[]): number {
 }
 
 /**
+ * Reads the `CHANGELOG.md` entries of a document.
+ *
+ * An entry starts at an unfenced line that begins with `- ` at column 0 and
+ * continues over the following lines that begin with two spaces. A blank line
+ * — including one holding only spaces — a heading, a fenced line, or the next
+ * `- ` line ends it, so what follows belongs to no entry.
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @param includeStart - Whether an entry starting at a line index counts; the
+ *   length rule excludes `0.1.0-alpha.N` sections and the upgrade-step rule
+ *   keeps only the `## [Unreleased]` section
+ * @returns One entry per `- ` line that counts, in document order, with the
+ *   1-based line of the entry's first line and its lines
+ */
+function readChangelogEntries(
+  lines: readonly string[],
+  fenced: readonly boolean[],
+  includeStart: (index: number) => boolean,
+): readonly { readonly line: number; readonly lines: readonly string[] }[] {
+  const entries: { line: number; lines: string[] }[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    // A fenced `- ` line is an example, not an entry.
+    if (fenced[index] === true || !includeStart(index)) continue;
+    if (!(lines[index] as string).startsWith('- ')) continue;
+    const entry: string[] = [lines[index] as string];
+    let end = index + 1;
+    while (
+      end < lines.length &&
+      fenced[end] !== true &&
+      (lines[end] as string).startsWith('  ') &&
+      (lines[end] as string).trim() !== ''
+    ) {
+      entry.push(lines[end] as string);
+      end++;
+    }
+    entries.push({ line: index + 1, lines: entry });
+  }
+  return entries;
+}
+
+/**
  * Finds the `CHANGELOG.md` entries over {@linkcode CHANGELOG_ENTRY_WORD_LIMIT}.
  *
  * An entry starts at an unfenced line that begins with `- ` at column 0 and
@@ -721,26 +766,12 @@ export function findLongChangelogEntries(
   lines: readonly string[],
   fenced: readonly boolean[],
 ): readonly { line: number; words: number }[] {
-  const long: { line: number; words: number }[] = [];
   const alpha = alphaSectionLines(lines, fenced);
-  for (let index = 0; index < lines.length; index++) {
-    // A fenced `- ` line is an example, not an entry.
-    if (fenced[index] === true || alpha[index] === true) continue;
-    if (!(lines[index] as string).startsWith('- ')) continue;
-    const entry: string[] = [lines[index] as string];
-    let end = index + 1;
-    while (
-      end < lines.length &&
-      fenced[end] !== true &&
-      (lines[end] as string).startsWith('  ') &&
-      (lines[end] as string).trim() !== ''
-    ) {
-      entry.push(lines[end] as string);
-      end++;
-    }
-    const words = countWords(entry);
+  const long: { line: number; words: number }[] = [];
+  for (const entry of readChangelogEntries(lines, fenced, (index) => alpha[index] !== true)) {
+    const words = countWords(entry.lines);
     if (words > CHANGELOG_ENTRY_WORD_LIMIT) {
-      long.push({ line: index + 1, words });
+      long.push({ line: entry.line, words });
     }
   }
   return long;
@@ -793,6 +824,133 @@ export function findLongUpgradeSteps(
     }
   }
   return long;
+}
+
+/** The `## Unreleased` heading that opens the upgrade guide's current section. */
+const GUIDE_UNRELEASED_HEADING = /^## Unreleased\s*$/;
+
+/** The `## [Unreleased]` heading that opens the CHANGELOG's current section. */
+const CHANGELOG_UNRELEASED_HEADING = /^## \[Unreleased\]\s*$/;
+
+/**
+ * The range of an Unreleased section: from its unfenced opening heading to the
+ * next unfenced `## ` heading, or to the end of the document.
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @param opening - The heading that opens the section
+ * @returns The 0-based index of the opening heading and the 0-based index of
+ *   the first line past the section, or `null` when the document has no
+ *   Unreleased section
+ */
+function unreleasedSectionRange(
+  lines: readonly string[],
+  fenced: readonly boolean[],
+  opening: RegExp,
+): { readonly start: number; readonly end: number } | null {
+  let start = -1;
+  for (const [index, line] of lines.entries()) {
+    if (fenced[index] !== true && opening.test(line)) {
+      start = index;
+      break;
+    }
+  }
+  if (start === -1) return null;
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index++) {
+    if (fenced[index] !== true && (lines[index] as string).startsWith('## ')) {
+      end = index;
+      break;
+    }
+  }
+  return { start, end };
+}
+
+/**
+ * Finds upgrade steps no Unreleased CHANGELOG entry answers.
+ *
+ * A step is an unfenced `### ` heading inside the `## Unreleased` section of
+ * `docs/upgrading.md`; released sections are never checked. An entry answers a
+ * step when it links the step — a Markdown link whose target is exactly
+ * `docs/upgrading.md#<anchor>` — and either starts with `- **BREAKING — ` or
+ * contains the words `Not breaking`. Anchors come from {@linkcode collectHeadings}
+ * over the whole guide, so a repeated heading's `-1` suffix is honoured. A
+ * guide or changelog with no Unreleased section gives no findings.
+ *
+ * @param changelog - The `CHANGELOG.md` contents
+ * @param guide - The `docs/upgrading.md` contents
+ * @returns One finding per unlabelled step, reported at `docs/upgrading.md`
+ *   with the line of the step's heading
+ */
+export function findUnlabelledUpgradeSteps(changelog: string, guide: string): readonly Finding[] {
+  const guideLines = guide.split('\n');
+  const guideFenced = scanFences(guideLines).fenced;
+  const guideRange = unreleasedSectionRange(guideLines, guideFenced, GUIDE_UNRELEASED_HEADING);
+  if (guideRange === null) return [];
+  const steps = collectHeadings(guideLines, guideFenced).filter(
+    (heading) =>
+      heading.level === 3 &&
+      heading.line - 1 > guideRange.start &&
+      heading.line - 1 < guideRange.end,
+  );
+  if (steps.length === 0) return [];
+
+  const changelogLines = changelog.split('\n');
+  const changelogFenced = scanFences(changelogLines).fenced;
+  const changelogRange = unreleasedSectionRange(
+    changelogLines,
+    changelogFenced,
+    CHANGELOG_UNRELEASED_HEADING,
+  );
+  if (changelogRange === null) return [];
+
+  const entries = readChangelogEntries(
+    changelogLines,
+    changelogFenced,
+    (index) => index > changelogRange.start && index < changelogRange.end,
+  ).map((entry) => {
+    // Joining with a single space and collapsing whitespace keeps `Not
+    // breaking` findable when prettier wraps between the two words, and
+    // makes links match on the same joined text.
+    const joined = entry.lines.join(' ').replace(/\s+/g, ' ');
+    const anchors = new Set<string>();
+    for (const match of joined.matchAll(/\]\(([^)\s]+)[^)]*\)/g)) {
+      const target = match[1] as string;
+      if (target.startsWith('docs/upgrading.md#')) {
+        anchors.add(target.slice('docs/upgrading.md#'.length));
+      }
+    }
+    return {
+      line: entry.line,
+      anchors,
+      answers: joined.startsWith('- **BREAKING — ') || joined.includes('Not breaking'),
+    };
+  });
+
+  const findings: Finding[] = [];
+  for (const step of steps) {
+    const linking = entries.filter((entry) => entry.anchors.has(step.anchor));
+    if (linking.length === 0) {
+      findings.push({
+        file: 'docs/upgrading.md',
+        line: step.line,
+        message:
+          `Upgrade step "${step.text}" is not linked from an Unreleased CHANGELOG entry. ` +
+          `Link it as docs/upgrading.md#${step.anchor} from its entry, and start that entry ` +
+          `with "**BREAKING — <packages>**".`,
+      });
+    } else if (!linking.some((entry) => entry.answers)) {
+      findings.push({
+        file: 'docs/upgrading.md',
+        line: step.line,
+        message:
+          `Upgrade step "${step.text}" is linked from CHANGELOG.md:${linking[0]?.line as number}, ` +
+          `which is not labelled. Start that entry with "**BREAKING — <packages>**", or say ` +
+          `"Not breaking" in it.`,
+      });
+    }
+  }
+  return findings;
 }
 
 /**
@@ -2518,6 +2676,15 @@ export async function runDocsMain(
   for (const file of files) {
     const source = fileContents.get(file)!;
     findings.push(...checkDocument(file, source));
+  }
+
+  // Every Unreleased upgrade step needs a labelled Unreleased CHANGELOG
+  // entry. This pairs the two files, so it runs once, outside the
+  // default-scan-only block, whenever both were read.
+  const changelog = fileContents.get('CHANGELOG.md');
+  const upgrading = fileContents.get('docs/upgrading.md');
+  if (changelog !== undefined && upgrading !== undefined) {
+    findings.push(...findUnlabelledUpgradeSteps(changelog, upgrading));
   }
 
   // Install snippets that name a version other than the one shipping. The
