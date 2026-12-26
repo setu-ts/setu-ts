@@ -9,7 +9,7 @@
  *
  * Values compare against the stored representation. All fields must match;
  * null, booleans, non-finite numbers, objects and operator/path field names
- * are unsupported.
+ * are unsupported, and so are more than 1,000 fields.
  *
  * @since 0.9.0
  */
@@ -27,6 +27,9 @@ export type WritePreconditionCheck<Data> =
   | { readonly ok: false; readonly problem: string }
   | { readonly ok: true; readonly where: WritePrecondition; readonly data: Data };
 
+/** The fields a predicate may name. */
+const MAX_PRECONDITION_FIELDS = 1_000;
+
 /** Whether a boundary value is a plain record, including a null-prototype record. */
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
@@ -40,9 +43,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * field the validator can see and refuse, instead of replacing the copy's
  * prototype before it is looked at.
  */
-function copyRecord(source: Record<string, unknown>): Record<string, unknown> {
+function copyRecord(
+  source: Record<string, unknown>,
+  keys: readonly string[] = Object.keys(source),
+): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
-  for (const key of Object.keys(source)) {
+  for (const key of keys) {
     Object.defineProperty(copy, key, {
       value: source[key],
       enumerable: true,
@@ -98,7 +104,15 @@ export function checkWritePrecondition(
   if (!isPlainRecord(where)) {
     return { ok: false, problem: 'The write precondition must be a plain equality map.' };
   }
-  const predicate = copyRecord(where);
+  // The names are read once: the ones counted here are the ones copied.
+  const names = Object.keys(where);
+  if (names.length > MAX_PRECONDITION_FIELDS) {
+    return {
+      ok: false,
+      problem: `The write precondition may not name more than ${MAX_PRECONDITION_FIELDS} fields.`,
+    };
+  }
+  const predicate = copyRecord(where, names);
   const fields = Object.entries(predicate);
   if (fields.length === 0) {
     return { ok: false, problem: 'The write precondition must contain at least one field.' };

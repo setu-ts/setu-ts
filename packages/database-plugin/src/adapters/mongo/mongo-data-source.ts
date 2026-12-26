@@ -12,6 +12,7 @@
  * @module
  */
 
+import { checkedReads } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -32,7 +33,8 @@ import type {
 import {
   checkWritePrecondition,
   decodeCursor,
-  keysetPredicate,
+  assertCursorKinds,
+  keysetAfter,
   mintNextCursor,
   resolveKeysetSort,
   sortFingerprint,
@@ -53,7 +55,7 @@ import type {
   IMongoObjectIdCtor,
   IMongoSession,
 } from './mongo-client-types.ts';
-import { UnsupportedQueryFeatureError } from '../../errors.ts';
+import { InvalidQueryError, UnsupportedQueryFeatureError } from '../../errors.ts';
 import {
   normalizePageQuery,
   PageNormalizationError,
@@ -143,7 +145,7 @@ export function createMongoDataSource(
     // so only a string or number is accepted. The refusal never quotes the value.
     const keyValueRefusal = (): Promise<never> =>
       Promise.reject(
-        new Error(`MongoAdapter: ${operation} key values must be strings or numbers.`),
+        new InvalidQueryError(`MongoAdapter: ${operation} key values must be strings or numbers.`),
       );
     if (columns.length === 1) {
       if (typeof id !== 'string' && typeof id !== 'number') return keyValueRefusal();
@@ -205,7 +207,7 @@ export function createMongoDataSource(
     return Promise.resolve(filter);
   };
 
-  return {
+  return checkedReads({
     [KEY_COLUMNS]: target.primaryKey,
     findAll: async (query: NormalizedQuery): Promise<Record<string, unknown>[]> => {
       const { filter: translatedFilter, options: findOptions } = translateQuery(
@@ -442,24 +444,24 @@ export function createMongoDataSource(
         );
       }
 
-      // 4. Keyset predicate through the shared builder; it is a FilterExpression,
-      //    so it reaches the collection through the existing translateQuery
-      //    path with no new translation code.
-      // ORDER BY must use the RESOLVED sort, not the caller's `orderBy`: the
-      // keyset comparison is expanded over `orderBy` + the key columns, so
-      // sorting by `orderBy` alone leaves tied rows in an order the backend
-      // picks freely and the predicate skips or repeats them.
       const keysetSort = resolveKeysetSort(normalized.orderBy, target.primaryKey);
+      const nullable = (): boolean => true;
+      if (decoded !== null) {
+        assertCursorKinds(decoded, normalized.orderBy, target.primaryKey, {
+          nullable,
+          scalar: (field, value) =>
+            target.idType !== 'objectId' ||
+            field !== target.primaryKey[0] ||
+            (typeof value === 'string' && objectIdCtor?.isValid(value) === true),
+        });
+      }
       const keyset =
         decoded === null
           ? undefined
-          : keysetPredicate(
-              decoded.orderedValues,
-              decoded.keyValues,
-              normalized.orderBy,
-              target.primaryKey,
-            );
-      const keysetFilter = conjoinFilters(normalized.filter, keyset);
+          : keysetAfter(decoded, normalized.orderBy, target.primaryKey, {
+              nulls: 'lowest',
+              nullable,
+            });
 
       // 5. One-extra-row probe. A non-zero skip is never applied: the keyset
       //    position replaces offset (and §3.10 refused the two together). The
@@ -475,12 +477,39 @@ export function createMongoDataSource(
           orderBy: keysetSort,
           limit: normalized.limit > 0 ? normalized.limit + 1 : normalized.limit,
           select: internalSelect,
-          ...(keysetFilter === undefined ? {} : { filter: keysetFilter }),
         },
         target,
       );
       const { filter: translatedFilter, options: findOptions } = translateQuery(mapped);
-      const filter = mapMongoIdValues(translatedFilter, target, objectIdCtor);
+      const pagingFilter =
+        keyset === undefined
+          ? translatedFilter
+          : {
+              $and: [
+                translatedFilter,
+                {
+                  $or: keyset.map((leg) => {
+                    const terms = leg.map((clause) => {
+                      const field = mongoField(clause.field, target);
+                      switch (clause.op) {
+                        case 'is-null':
+                          return { [field]: null };
+                        case 'not-null':
+                          return { [field]: { $ne: null } };
+                        case 'is-missing':
+                          throw new InvalidCursorError(
+                            'MongoDB treats missing sort fields as null.',
+                          );
+                        default:
+                          return { [field]: { [`$${clause.op}`]: clause.value } };
+                      }
+                    });
+                    return terms.length === 1 ? terms[0] : { $and: terms };
+                  }),
+                },
+              ],
+            };
+      const filter = mapMongoIdValues(pagingFilter, target, objectIdCtor);
       const projection =
         findOptions.projection === undefined
           ? undefined
@@ -513,6 +542,13 @@ export function createMongoDataSource(
         keyColumns,
         fingerprint,
         hasMore,
+        (row, field) => {
+          // `undefined` is refused by name. A row carries neither a dotted path
+          // nor an `_id` mapped to another key, so its value is not known here.
+          const unread =
+            field.includes('.') || (field === '_id' && !target.primaryKey.includes('_id'));
+          return unread && !Object.hasOwn(row, field) ? undefined : (row[field] ?? null);
+        },
       );
 
       // 7. The caller's projection is what comes back — the key columns and the
@@ -524,25 +560,14 @@ export function createMongoDataSource(
           : pageRows;
       return Promise.resolve({ rows, nextCursor });
     },
-  };
+  });
 }
 
-/**
- * Conjoin two optional portable filters, preferring the single expression when
- * only one is present — an `and` node with one child would be a shape the
- * caller never wrote and every backend translates differently.
- *
- * @param base - The caller's own filter, or `undefined`
- * @param extra - The keyset predicate, or `undefined` on the first page
- * @returns The conjoined expression, or `undefined` when neither is present
- */
-function conjoinFilters(
-  base: FilterExpression | undefined,
-  extra: FilterExpression | undefined,
-): FilterExpression | undefined {
-  if (base === undefined) return extra;
-  if (extra === undefined) return base;
-  return { type: 'and', filters: [base, extra] };
+/** Map a field while preserving the precedence of the repository sort. */
+function mongoField(field: string, target: MongoTarget): string {
+  if (!target.primaryKey.includes(field)) return field;
+  if (target.primaryKey.length === 1) return '_id';
+  return target.idType === 'compound' ? `_id.${field}` : field;
 }
 
 /** Maps repository-visible primary-key fields onto Mongo's `_id` field. */
@@ -578,9 +603,10 @@ function mapQueryToDriver(query: NormalizedQuery, target: MongoTarget): Normaliz
       for (const col of present) where['_id.' + col] = query.where[col];
     }
     orderBy = Object.fromEntries(
-      columns
-        .map((col) => ['_id.' + col, query.orderBy[col] as OrderDirection | undefined])
-        .filter(([, d]) => d !== undefined) as [string, OrderDirection][],
+      Object.entries(query.orderBy).map(([field, direction]) => [
+        mongoField(field, target),
+        direction,
+      ]),
     );
   } else if (isFlatComposite) {
     // Flat composite: columns remain as top-level fields; no _id mapping.

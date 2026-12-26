@@ -94,7 +94,10 @@ describe('createMongoDataSource — the six IDataSource methods', () => {
     await ds.create({ name: 'Bolt', size: 10 });
     await ds.create({ name: 'Nut', size: 20 });
     await ds.create({ name: 'Washer', size: 30 });
-    expect(await ds.count({ size: { $gte: 20 } })).toBe(2);
+    const atLeast20 = { type: 'comparison', field: 'size', operator: 'gte', value: 20 } as const;
+    expect(await ds.count({}, atLeast20)).toBe(2);
+    expect(await ds.count({ name: 'Nut' }, atLeast20)).toBe(1);
+    expect(await ds.count({ name: 'Bolt' }, atLeast20)).toBe(0);
   });
 
   it('findAll translates where, filter, orderBy, offset, limit and select', async () => {
@@ -297,7 +300,7 @@ describe('MongoTransaction — commit, rollback and createDataSource', () => {
     await ds.create({ name: 'Washer', size: 30 });
     // A filter expression is merged with the equality where.
     const count = await ds.count(
-      { size: { $gte: 20 } },
+      { size: 20 },
       { type: 'comparison', field: 'name', operator: 'contains', value: 'N' },
     );
     expect(count).toBe(1);
@@ -350,13 +353,15 @@ describe('update never sends the primary key to the driver', () => {
 describe('the fake client honours the real driver where the adapter depends on it', () => {
   it('treats `limit: 0` as unlimited, as mongod does', async () => {
     // Measured against mongod 8: `find({}, { limit: 0 })` returns every match.
-    // The framework's own `applyPagination` gates its slice on `limit > 0` for
-    // the same reason, so a double slicing to zero would have been the only
-    // component in the stack disagreeing — and would have hidden it.
-    const ds = makeDataSource();
+    // A data source therefore answers a limit of 0 itself, with no rows; a
+    // double slicing to zero would hide it if that answer were ever lost.
+    const client = makeClient();
+    const ds = makeDataSource(client);
     await ds.create({ id: 1 });
     await ds.create({ id: 2 });
-    expect(await ds.findAll(query({ limit: 0 }))).toHaveLength(2);
+    const collection = client.db('testdb').collection('Widget');
+    expect(await collection.find({}, { limit: 0 }).toArray()).toHaveLength(2);
+    expect(await ds.findAll(query({ limit: 0 }))).toEqual([]);
     expect(await ds.findAll(query({ limit: 1 }))).toHaveLength(1);
   });
 
@@ -588,6 +593,26 @@ describe('composite keys — compound _id subdocument (P4/P5)', () => {
 });
 
 describe('createMongoDataSource — findPage (§3.8 keyset pagination)', () => {
+  it.each(['asc', 'desc'] as const)(
+    'refuses a cursor on an _id the row carries under another name (%s)',
+    async (direction) => {
+      const mapping = { Widget: { primaryKey: 'id', idType: 'raw' as const } };
+      const ds = createMongoDataSource(makeClient(), 'testdb', 'Widget', mapping, fakeObjectIdCtor);
+      for (const id of ['a', 'b', 'c']) await ds.create({ id });
+      await expect(ds.findPage!(query({ orderBy: { _id: direction }, limit: 1 }))).rejects.toThrow(
+        "cannot mint a cursor from field '_id'",
+      );
+      const own = { Widget: { primaryKey: '_id', idType: 'raw' as const } };
+      const direct = createMongoDataSource(makeClient(), 'testdb', 'Widget', own, fakeObjectIdCtor);
+      for (const _id of ['a', 'b', 'c']) await direct.create({ _id });
+      const page = await direct.findPage!(query({ orderBy: { _id: direction }, limit: 1 }));
+      const next = await direct.findPage!(
+        query({ orderBy: { _id: direction }, limit: 1, cursor: page.nextCursor! }),
+      );
+      expect(next.rows).toEqual([{ _id: 'b' }]);
+    },
+  );
+
   /**
    * Six rows over a `size` sort carrying deliberate ties (two rows per size) —
    * the P10/P11 fixture. Without the key-tiebreaker the walk would silently
@@ -692,16 +717,18 @@ describe('createMongoDataSource — findPage (§3.8 keyset pagination)', () => {
       Record<string, unknown>,
       { sort?: Record<string, string>; limit?: number },
     ];
-    // The conjoined keyset predicate is a FilterExpression translated to native
-    // Mongo: or(gt(size, cursorSize), and(eq(size, cursorSize), gt(id, cursorId))).
-    const filter = args[0] as { $or: unknown[] };
-    expect(filter.$or.length).toBe(2);
-    // The one-extra-row probe: limit + 1 reached the driver.
+    expect(args[0]).toMatchObject({
+      $and: [
+        {},
+        {
+          $or: [
+            { size: { $gt: 1 } },
+            { $and: [{ size: { $eq: 1 } }, { _id: { $gt: expect.anything() } }] },
+          ],
+        },
+      ],
+    });
     expect(args[1].limit).toBe(3);
-    // The minted next cursor is asserted to be encodeCursor's output for the
-    // last row's ordered + key values under the current sort. The tiebreaker
-    // column `id` is undefined on the seeded rows, so the key value is undefined
-    // (JSON-encoded to null) — the minting reads it off the raw row.
     expect(p2.nextCursor).toBe(
       encodeCursor({
         orderedValues: [2],

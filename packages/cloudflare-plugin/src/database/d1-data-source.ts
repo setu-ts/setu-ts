@@ -28,7 +28,8 @@ import type {
 import {
   checkWritePrecondition,
   decodeCursor,
-  keysetPredicate,
+  assertCursorKinds,
+  keysetAfter,
   mintNextCursor,
   resolveKeysetSort,
   sortFingerprint,
@@ -51,6 +52,7 @@ import {
   D1_CHECK_PATH,
   D1_COUNT_ALIAS,
   D1_WRITE_REFUSED_DETAILS,
+  assertD1Limit,
   d1CallerRefusal,
 } from './d1-sql.ts';
 
@@ -83,24 +85,9 @@ function readCount(row: Record<string, unknown> | null): number {
 /**
  * The one keyset-paging pipeline every D1 data source shares.
  *
- * The pipeline is §3.8 — decode the incoming cursor (rejecting a malformed
- * token or a sort-fingerprint mismatch by name, never a synchronous throw),
- * build the portable keyset predicate with the shared {@linkcode keysetPredicate}
- * from `common`, conjoin it with the caller's own `filter`, fetch `limit + 1`
- * rows (the one-extra-row probe), and mint the next cursor from the LAST
- * returned row with the shared {@linkcode mintNextCursor}. `nextCursor` is
- * `null` precisely when the probe returned no more than `limit` rows, so the
- * last page is indistinguishable from a full one only by the probe count.
- *
- * The cursor payload, predicate, fingerprint and minting all come from
- * `@setu-ts/common`, so D1's walk is byte-identical to the four
- * database-plugin adapters' — a cursor minted by one and presented to the
- * other cannot drift, because there is exactly one implementation.
- *
- * When a projection is active the key columns and the ordered fields the minting
- * reads are added to the internal `SELECT` so they participate in the probe and
- * are available to the minting; they are stripped from the returned rows so the
- * caller's projection is what comes back (§8 risk).
+ * Validate the anchor, walk the resolved sort using SQLite's null ordering,
+ * and mint from the last returned row when the probe finds another row.
+ * The internal projection includes the fields needed to mint the cursor.
  *
  * @param db - The D1 binding
  * @param target - The table and primary key this source addresses
@@ -112,6 +99,7 @@ async function findD1Page(
   target: D1Target,
   query: NormalizedQuery,
 ): Promise<PageResult> {
+  assertD1Limit(query.limit, 1);
   // §3.10 — offset and cursor are contradictory; refuse before any call.
   if (query.offset !== 0 && query.cursor !== undefined) {
     return Promise.reject(
@@ -154,23 +142,18 @@ async function findD1Page(
     );
   }
 
-  // 3. Keyset predicate through the shared builder; conjoin it with the
-  //    caller's own filter. buildWhere already joins query.filter with
-  //    query.where, so injecting the keyset predicate into query.filter
-  //    yields the full WHERE with one AND leg per source.
-  // ORDER BY must use the RESOLVED sort, not the caller's `orderBy`: the
-  // keyset comparison is expanded over `orderBy` + the key columns, so
-  // sorting by `orderBy` alone leaves tied rows in an order the backend
-  // picks freely and the predicate skips or repeats them.
   const keysetSort = resolveKeysetSort(query.orderBy, target.primaryKey);
+  const nullable = (): boolean => true;
+  if (decoded !== null) {
+    assertCursorKinds(decoded, query.orderBy, target.primaryKey, { nullable, date: false });
+  }
   const keyset =
     decoded === null
       ? undefined
-      : keysetPredicate(decoded.orderedValues, decoded.keyValues, query.orderBy, target.primaryKey);
-  const filter: FilterExpression | undefined =
-    keyset !== undefined && query.filter !== undefined
-      ? { type: 'and', filters: [query.filter, keyset] }
-      : (keyset ?? query.filter);
+      : keysetAfter(decoded, query.orderBy, target.primaryKey, {
+          nulls: 'lowest',
+          nullable,
+        });
 
   // 4. The caller's projection is augmented with the key columns and the
   //    ordered fields the minting reads, so they participate in the probe and
@@ -185,9 +168,8 @@ async function findD1Page(
     orderBy: keysetSort,
     select: effectiveSelect,
     limit: query.limit > 0 ? query.limit + 1 : query.limit,
-    ...(filter === undefined ? {} : { filter }),
   };
-  const result = await prepareStatement(db, buildSelect(target, probeQuery)).all();
+  const result = await prepareStatement(db, buildSelect(target, probeQuery, keyset)).all();
   const allRows = [...result.results];
 
   // 5. Probe outcome: more than `limit` rows means a next page exists and the

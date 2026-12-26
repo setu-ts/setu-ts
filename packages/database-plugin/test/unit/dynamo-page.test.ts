@@ -100,6 +100,12 @@ describe('DynamoDB cursor pages', () => {
 
     expect(page.rows.map((row) => row.value)).toEqual([1, 2, 3]);
     expect(inputs.map((input) => input.Limit)).toEqual([3, 2, 1]);
+
+    inputs.length = 0;
+    calls = 0;
+    const all = await ds.findPage!(query({ limit: Number.MAX_SAFE_INTEGER }));
+    expect(all.rows).toHaveLength(3);
+    expect(new Set(inputs.map((input) => input.Limit))).toEqual(new Set([2_147_483_647]));
   });
 
   it('round-trips every GSI and table key through a cursor', async () => {

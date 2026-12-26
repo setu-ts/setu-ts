@@ -25,6 +25,7 @@ import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
 import { FieldEncryptionConfigError } from '../encryption/errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
 import { stampWriteData, type WriteStamps } from './write-stamps.ts';
+import { tooManyValues } from '../query/query-input.ts';
 
 /**
  * The field-level encryption a {@linkcode DatabaseService} applies: the
@@ -140,6 +141,7 @@ export function applyFieldEncryption(
 }
 import { UnitOfWork, markUnitOfWorkEnded } from '../unitOfWork/unit-of-work.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
+import { CALL_CONTEXT, type CallContextConsumer } from '../query/transaction-outcome.ts';
 import type {
   DataChangeEvent,
   EntityKey,
@@ -170,6 +172,7 @@ import {
   SerializationConflictError,
   ForeignKeyViolationError,
   NestedTransactionOptionsError,
+  CheckConstraintViolationError,
   NotNullViolationError,
   OuterWriteInTransactionError,
   TransactionRollbackOnlyError,
@@ -183,6 +186,7 @@ import {
   isConnectionLostMidCall,
   isLockTimeout,
   isPoolAcquireTimeout,
+  isTooManyValues,
   isUnconfirmedCall,
   hasUnknownCommitResult,
 } from '../errors/classify.ts';
@@ -254,6 +258,7 @@ function classifiedOrOriginal(
   site?: 'transaction-work',
 ): unknown {
   if (httpStatusHintOf(error) !== undefined) return scrubKeepingHint(error);
+  if (entity !== undefined && isTooManyValues(error)) return tooManyValues();
   const kind = classifyDriverError(error, adapterType, site);
   const refused = entity === undefined ? undefined : refusalErrorOf(error, entity);
   const lost = kind === 'timeout' && isConnectionLostMidCall(error, adapterType, site);
@@ -262,8 +267,13 @@ function classifiedOrOriginal(
   const saturated = kind === 'unavailable' && isPoolAcquireTimeout(error, site);
   error = scrubDriverError(error);
   if (kind === 'duplicate') return duplicateKeyError(error, entity);
-  if (kind === 'foreign-key' || kind === 'not-null') {
-    const ErrorClass = kind === 'foreign-key' ? ForeignKeyViolationError : NotNullViolationError;
+  if (kind === 'foreign-key' || kind === 'not-null' || kind === 'check') {
+    const ErrorClass =
+      kind === 'foreign-key'
+        ? ForeignKeyViolationError
+        : kind === 'check'
+          ? CheckConstraintViolationError
+          : NotNullViolationError;
     return new ErrorClass('The database refused a constraint-violating write.', {
       cause: error,
       ...(entity === undefined ? {} : { entity }),
@@ -384,7 +394,7 @@ function duplicateKeyError(cause: unknown, entity: string | undefined): Duplicat
  * A commit rejection is otherwise rethrown, scrubbed but unclassified, because its outcome can
  * be unknown: a lost acknowledgement may follow a write the server applied,
  * so the retry-safe `409`/`503` contracts are not advertised there. A
- * duplicate key, conflict, FK or NOT NULL verdict is the server's own refusal,
+ * duplicate key, conflict, foreign key, NOT NULL or CHECK verdict is the server's own refusal,
  * and the backends that detect it at commit (D1's atomic `batch()`, a Cosmos
  * transactional batch, the memory and Bigtable deferred writes) apply nothing
  * when they refuse. A MongoDB commit the server applied without meeting the
@@ -392,13 +402,18 @@ function duplicateKeyError(cause: unknown, entity: string | undefined): Duplicat
  * `504` says exactly that.
  */
 function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterType): unknown {
+  if (error instanceof TransactionRollbackOnlyError) return error;
   // Classify the raw driver error, then scrub it: a commit rejection can
   // carry a Drizzle statement's bound values just as a repository call can.
   const kind = classifyDriverError(error, adapterType);
   if (isUnconfirmedCall(error, adapterType)) return classifiedOrOriginal(error, adapterType);
   if (
     !hasUnknownCommitResult(error) &&
-    (kind === 'duplicate' || kind === 'conflict' || kind === 'foreign-key' || kind === 'not-null')
+    (kind === 'duplicate' ||
+      kind === 'conflict' ||
+      kind === 'foreign-key' ||
+      kind === 'not-null' ||
+      kind === 'check')
   ) {
     return classifiedOrOriginal(error, adapterType);
   }
@@ -416,7 +431,11 @@ function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterT
  *
  * @internal
  */
-class InternalRepo<Entity, Id extends EntityKey = string> extends BaseRepository<Entity, Id> {
+class InternalRepo<
+  Entity,
+  Id extends EntityKey = string,
+  Create = Partial<Entity>,
+> extends BaseRepository<Entity, Id, Create> {
   constructor(dataSource: DataSource, adapterType: DatabaseAdapterType) {
     super(dataSource, adapterType);
   }
@@ -661,6 +680,13 @@ export class DatabaseService implements IDatabaseService {
   private readonly _txContext: IAsyncContext<TxState> | undefined;
 
   /**
+   * The context every Prisma and Drizzle transaction handle receives; only one
+   * whose calls run one at a time uses it.
+   */
+  private readonly _callContext:
+    Parameters<CallContextConsumer[typeof CALL_CONTEXT]>[0] | undefined;
+
+  /**
    * Outer-scope repositories, one per entity (X94-3, M128). Building one —
    * the adapter's data source, the wrapper below and the repository — was
    * the whole point-read gap, and `getRepository`
@@ -739,6 +765,7 @@ export class DatabaseService implements IDatabaseService {
     // and every nested call then opens its own transaction.
     if (createAsyncContext !== undefined) {
       this._txContext = createAsyncContext<TxState>();
+      this._callContext = createAsyncContext();
       // A live service's context joins the registry
       // `ITransactionScope.onSettled` reads — per-tenant services included,
       // since they are `DatabaseService` instances too.
@@ -779,14 +806,16 @@ export class DatabaseService implements IDatabaseService {
    * on: that diagnostic is read after each call returns, so a shared source
    * would log another request's path.
    */
-  getRepository<Entity, Id extends EntityKey = string>(entity: string): IRepository<Entity, Id> {
+  getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
+    entity: string,
+  ): IRepository<Entity, Id, Create> {
     if (this._closed) {
       throw new Error('DatabaseService is closed');
     }
     const cached = this._repositories.get(entity);
-    if (cached !== undefined) return cached as unknown as IRepository<Entity, Id>;
+    if (cached !== undefined) return cached as unknown as IRepository<Entity, Id, Create>;
     const source = this._createDataSource(entity);
-    const repository = new InternalRepo<Entity, Id>(
+    const repository = new InternalRepo<Entity, Id, Create>(
       // The outer scope — a watched entity's write through this
       // repository runs through its own transaction so the write and its
       // listeners are atomic, or is refused with
@@ -876,6 +905,9 @@ export class DatabaseService implements IDatabaseService {
     const txn = await this._adapter.beginTransaction(options).catch((error: unknown): never => {
       throw classifiedOrOriginal(error, this._adapterType);
     });
+    if (this._callContext !== undefined) {
+      (txn as Partial<CallContextConsumer>)[CALL_CONTEXT]?.(this._callContext);
+    }
     // Set the moment `work` settles — BEFORE the commit or rollback
     // below — and read by every scoped source's guard, so a data-source call
     // through a repository the unit of work handed out refuses instead of

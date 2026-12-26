@@ -22,10 +22,11 @@
 import type {
   EntityKey,
   FilterExpression,
+  KeysetClause,
   NormalizedQuery,
   WritePrecondition,
 } from '@setu-ts/common';
-import { UnknownPayloadFieldError, withHttpStatusHint } from '@setu-ts/common';
+import { InvalidCursorError, UnknownPayloadFieldError, withHttpStatusHint } from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 
 /**
@@ -38,6 +39,41 @@ import { CloudflareUnsupportedError } from '../errors.ts';
  * @see https://developers.cloudflare.com/d1/platform/limits/
  */
 export const D1_MAX_BOUND_PARAMS = 100;
+
+/** The SQL of each portable filter operator that orders a column against one value. */
+const ORDERED_OPERATORS: ReadonlyMap<unknown, string> = new Map([
+  ['gt', '>'],
+  ['gte', '>='],
+  ['lt', '<'],
+  ['lte', '<='],
+]);
+
+/** The fixed, caller-safe `detail` of a read whose options no adapter accepts. */
+const D1_QUERY_REFUSED_DETAIL = 'The query options are not valid.';
+
+/**
+ * Refuses a read option with a `400`. A repository has checked its options
+ * already; this answers a caller that holds the data source itself.
+ *
+ * @param rule - The option and the rule it broke, without any value
+ * @returns The branded refusal, for the caller to throw
+ */
+function queryRefusal(rule: string): CloudflareUnsupportedError {
+  return d1CallerRefusal(new CloudflareUnsupportedError(`D1: ${rule}`), D1_QUERY_REFUSED_DETAIL);
+}
+
+/**
+ * Checks a row limit, where `-1` means no limit.
+ *
+ * @param limit - The limit the query carries
+ * @param smallest - The smallest limit the method takes: `0` for a list, `1` for a page
+ * @throws {CloudflareUnsupportedError} When it is not `-1` or a whole number from `smallest` up
+ * @internal
+ */
+export function assertD1Limit(limit: number, smallest: 0 | 1): void {
+  if (limit === -1 || (Number.isSafeInteger(limit) && limit >= smallest)) return;
+  throw queryRefusal(`'limit' must be a whole number of ${smallest} or more, or -1 for no limit.`);
+}
 
 /**
  * The fixed, caller-safe `detail` of a write the CALLER shaped wrong, served
@@ -152,6 +188,7 @@ function buildWhere(
   where: Record<string, unknown>,
   filter: FilterExpression | undefined,
   params: unknown[],
+  keyset?: readonly (readonly KeysetClause[])[],
 ): string {
   const entries = Object.entries(where);
   const clauses = entries.map(([column, value]) => {
@@ -163,16 +200,49 @@ function buildWhere(
   if (filter !== undefined) {
     clauses.push(buildFilter(filter, params));
   }
+  if (keyset !== undefined) clauses.push(buildKeyset(keyset, params));
   if (clauses.length === 0) return '';
   return ` WHERE ${clauses.join(' AND ')}`;
 }
 
+/** Compile an internal keyset independently of the portable filter. */
+function buildKeyset(legs: readonly (readonly KeysetClause[])[], params: unknown[]): string {
+  if (legs.length === 0) return '0 = 1';
+  return `(${legs
+    .map(
+      (leg) =>
+        `(${leg
+          .map((clause) => {
+            const field = quoteIdentifier(clause.field, 'cursor column');
+            switch (clause.op) {
+              case 'is-null':
+                return `${field} IS NULL`;
+              case 'not-null':
+                return `${field} IS NOT NULL`;
+              case 'is-missing':
+                throw new InvalidCursorError('SQLite has no missing column values.');
+              default: {
+                params.push(clause.value);
+                const operator = clause.op === 'eq' ? '=' : ORDERED_OPERATORS.get(clause.op);
+                return `${field} ${operator} ?${params.length}`;
+              }
+            }
+          })
+          .join(' AND ')})`,
+    )
+    .join(' OR ')})`;
+}
+
 /** Translate the portable filter AST to a parenthesized SQLite predicate. */
 function buildFilter(filter: FilterExpression, params: unknown[]): string {
-  if (filter.type !== 'comparison') {
+  if (filter.type === 'and' || filter.type === 'or') {
     if (filter.filters.length === 0) return filter.type === 'and' ? '1 = 1' : '0 = 1';
     const joiner = filter.type === 'and' ? ' AND ' : ' OR ';
     return `(${filter.filters.map((item) => buildFilter(item, params)).join(joiner)})`;
+  }
+
+  if (filter.type !== 'comparison') {
+    throw queryRefusal("a 'filter' node's type must be 'comparison', 'and' or 'or'.");
   }
 
   // D1 refuses nested paths and Date values in ordered arms — SQLite has no
@@ -220,15 +290,11 @@ function buildFilter(filter: FilterExpression, params: unknown[]): string {
     return `(${column} IS NULL OR ${column} IN (${placeholders.join(', ')}))`;
   }
 
+  const operator = ORDERED_OPERATORS.get(filter.operator);
+  if (operator === undefined) {
+    throw queryRefusal("a 'filter' operator must be one of eq, contains, gt, gte, lt, lte and in.");
+  }
   params.push(filter.value);
-  const operator =
-    filter.operator === 'gt'
-      ? '>'
-      : filter.operator === 'gte'
-        ? '>='
-        : filter.operator === 'lt'
-          ? '<'
-          : '<=';
   return `${column} ${operator} ?${params.length}`;
 }
 
@@ -242,10 +308,12 @@ function buildOrderBy(orderBy: Record<string, string>): string {
   const entries = Object.entries(orderBy);
   if (entries.length === 0) return '';
 
-  const clauses = entries.map(
-    ([column, direction]) =>
-      `${quoteIdentifier(column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`,
-  );
+  const clauses = entries.map(([column, direction]) => {
+    if (direction !== 'asc' && direction !== 'desc') {
+      throw queryRefusal("an 'orderBy' direction must be 'asc' or 'desc'.");
+    }
+    return `${quoteIdentifier(column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`;
+  });
   return ` ORDER BY ${clauses.join(', ')}`;
 }
 
@@ -257,10 +325,16 @@ function buildOrderBy(orderBy: Record<string, string>): string {
  *
  * @param target - The table being queried
  * @param query - The normalized query
+ * @param keyset - Optional internal continuation predicate
  * @returns The statement and its parameters
  * @throws {CloudflareUnsupportedError} On an invalid identifier or a parameter overflow
  */
-export function buildSelect(target: D1Target, query: NormalizedQuery): D1Statement {
+export function buildSelect(
+  target: D1Target,
+  query: NormalizedQuery,
+  keyset?: readonly (readonly KeysetClause[])[],
+): D1Statement {
+  assertD1Limit(query.limit, 0);
   const params: unknown[] = [];
   const columns =
     query.select.length === 0
@@ -268,10 +342,10 @@ export function buildSelect(target: D1Target, query: NormalizedQuery): D1Stateme
       : query.select.map((c) => quoteIdentifier(c, 'selected column')).join(', ');
 
   let sql = `SELECT ${columns} FROM ${quoteIdentifier(target.table, 'table name')}`;
-  sql += buildWhere(query.where, query.filter, params);
+  sql += buildWhere(query.where, query.filter, params, keyset);
   sql += buildOrderBy(query.orderBy);
 
-  if (query.limit > 0) {
+  if (query.limit >= 0) {
     params.push(query.limit);
     sql += ` LIMIT ?${params.length}`;
   } else if (query.offset > 0) {

@@ -116,13 +116,15 @@ class FakeDatabaseService implements IDatabaseService {
   readonly repos = new Map<string, FakeRepository>();
   readonly service = this;
 
-  getRepository<Entity, Id extends EntityKey = string>(entity: string): IRepository<Entity, Id> {
+  getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
+    entity: string,
+  ): IRepository<Entity, Id, Create> {
     let repo = this.repos.get(entity);
     if (repo === undefined) {
       repo = new FakeRepository([]);
       this.repos.set(entity, repo);
     }
-    return repo as unknown as IRepository<Entity, Id>;
+    return repo as unknown as IRepository<Entity, Id, Create>;
   }
 
   // eslint-disable-next-line require-await

@@ -31,6 +31,35 @@ describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, ()
     }
   });
 
+  it('refuses a fraction on an Int field, in a transaction too, and touches no row', async () => {
+    const h = await mysqlHarness('prisma');
+    try {
+      const repo = h.database.getRepository<Record<string, unknown>>('Row');
+      await repo.create({ id: 'whole', version: 1, balance: 1 });
+      const refused = { name: 'InvalidFieldValueError' };
+      const filter = {
+        type: 'comparison',
+        field: 'version',
+        operator: 'in',
+        value: [1.5],
+      } as const;
+      await expect(repo.findAll({ where: { version: 1.5 } })).rejects.toMatchObject(refused);
+      await expect(repo.count({ filter })).rejects.toMatchObject(refused);
+      await expect(repo.deleteWhere!('whole', { version: 1.5 })).rejects.toMatchObject(refused);
+      await h.database.transaction(async (uow) => {
+        const tx = uow.getRepository<Record<string, unknown>>('Row');
+        await expect(
+          tx.updateWhere!('whole', { version: 1.5 }, { balance: 9 }),
+        ).rejects.toMatchObject(refused);
+      });
+      expect(await repo.findAll({ where: { version: 1 } })).toMatchObject([
+        { id: 'whole', balance: 1 },
+      ]);
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('tells a missing row from a missing related row in a nested write', async () => {
     const h = await mysqlHarness('prisma');
     try {

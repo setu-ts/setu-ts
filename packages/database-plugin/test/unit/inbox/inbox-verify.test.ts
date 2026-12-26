@@ -50,11 +50,11 @@ function failingService(
 ): IDatabaseService {
   return {
     ...inner,
-    getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-      const repo = inner.getRepository<E, Id>(entity);
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+      const repo = inner.getRepository<E, Id, Create>(entity);
       return {
         ...repo,
-        findAll: (options?: FindOptions) =>
+        findAll: (options?: FindOptions<E>) =>
           failures.query === undefined ? repo.findAll(options) : Promise.reject(failures.query),
       };
     },
@@ -62,11 +62,11 @@ function failingService(
       inner.transaction((uow) => {
         let creates = 0;
         return work({
-          getRepository: <E, Id extends EntityKey = string>(e: string) => {
-            const repo = uow.getRepository<E, Id>(e);
+          getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(e: string) => {
+            const repo = uow.getRepository<E, Id, Create>(e);
             return {
               ...repo,
-              create: (data: Partial<E>) => {
+              create: (data: Create) => {
                 creates += 1;
                 if (creates === 1 && failures.firstCreate !== undefined) {
                   return Promise.reject(failures.firstCreate);

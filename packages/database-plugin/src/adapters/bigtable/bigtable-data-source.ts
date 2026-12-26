@@ -16,6 +16,7 @@
  * @module
  */
 
+import { checkedReads } from '../../query/query-input.ts';
 import { CONDITIONAL_WRITES_EXCLUSIVE, KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -283,7 +284,7 @@ export function createBigtableDataSource(
     return rows.length === 0 ? null : decodeRow(target, index, rows[0]);
   };
 
-  return {
+  return checkedReads({
     [KEY_COLUMNS]: target.keyFields,
     // In a unit of work a conditional write must be the row's only write.
     ...(options.buffer === undefined ? {} : { [CONDITIONAL_WRITES_EXCLUSIVE]: true }),
@@ -583,7 +584,7 @@ export function createBigtableDataSource(
       }
       return { rows, nextCursor: null };
     },
-  };
+  });
 }
 
 /**

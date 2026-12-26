@@ -32,7 +32,7 @@ import {
   FieldEncryptionConfigError,
 } from './errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from './field-encryption.ts';
-import { isWellFormedText } from './field-encryption.ts';
+import { isWellFormedText } from '../query/query-input.ts';
 import { conditionalWritesExclusive, reportedKeyColumns } from './key-columns.ts';
 
 type Row = Record<string, unknown>;
