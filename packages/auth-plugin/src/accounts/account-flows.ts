@@ -243,7 +243,7 @@ export class AccountFlowsService implements IAccountFlows {
         ? this.#accountOf(await this.#deps.directory.findById(userId, scope), scope)
         : null;
     if (record === null) return 'unknown-account';
-    if (record.emailVerified) return 'already-verified';
+    if (isVerified(record)) return 'already-verified';
     await this.#send(flow, 'email-verification', record, scope, EMAIL_VERIFICATION_PURPOSE);
     return 'sent';
   }
@@ -264,7 +264,7 @@ export class AccountFlowsService implements IAccountFlows {
       { bind: verificationBinding(record, scope) },
     );
     if (!result.ok || subjectOf(result.value) !== record.id) return refusal(result);
-    if (record.emailVerified) return { status: 'already-verified' };
+    if (isVerified(record)) return { status: 'already-verified' };
     // Conditional on the address the token was verified against (M147 D26): an
     // email change between the lookup and this write refuses it.
     const written = await this.#deps.directory.markEmailVerified(record.id, record.email, scope);
@@ -456,6 +456,22 @@ function wasWritten(written: unknown, method: 'setPasswordHash' | 'markEmailVeri
     `account flows: accounts.directory.${method} must answer true (written) or false (the ` +
       'conditions did not match), so the write may have happened. A database returns a row count: ' +
       'answer count === 1.',
+  );
+}
+
+/**
+ * Reads whether the account's address is verified.
+ *
+ * @param record - The account
+ * @returns Whether the address is verified
+ * @throws {AccountFlowConfigurationError} When the directory's answer is not a boolean
+ */
+function isVerified(record: AccountRecord): boolean {
+  const verified: unknown = record.emailVerified;
+  if (typeof verified === 'boolean') return verified;
+  throw new AccountFlowConfigurationError(
+    'account flows: accounts.directory must return emailVerified as true or false, not a ' +
+      'number, text or a date.',
   );
 }
 

@@ -468,8 +468,8 @@ export class RefreshTokenService {
    * @param refreshToken - The presented refresh token
    * @returns Whether a live record was revoked
    * @throws {TypeError} With an access-token revocation store, when the refresh-token store
-   *   answers with an unusable `accessTokenJti` or `accessTokenExpiresAt` for an access
-   *   token that has not expired
+   *   answers with an unusable `accessTokenExpiresAt`, or with an unusable
+   *   `accessTokenJti` for an access token that has not expired
    * @throws Whatever a store throws
    */
   async revoke(refreshToken: string): Promise<boolean> {

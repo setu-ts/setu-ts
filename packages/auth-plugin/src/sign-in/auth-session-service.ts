@@ -495,7 +495,8 @@ export class AuthSessionService implements IFederatedSignInOwner {
    * @throws {TypeError} For `methods` that is not a list of known methods
    * @throws {InvalidPrincipalError} For an unusable user; nothing is recorded
    * @throws {AuthCheckError} When `sessionStamp` or `mfa.required` fails or does not
-   *   answer in time, or `mfa.required` answers neither `true` nor `false`; it carries a `503` hint, and nothing is recorded
+   *   answer in time, or `mfa.required` answers neither `true` nor `false`; it carries
+   *   a `503` hint, and nothing is recorded
    */
   async signIn(
     ctx: IRequestContext,

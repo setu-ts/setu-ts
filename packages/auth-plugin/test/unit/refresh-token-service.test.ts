@@ -595,6 +595,22 @@ describe('RefreshTokenService', () => {
       expect(await service.refresh(second!.refreshToken)).toBeNull();
     });
 
+    it('signs out when the unusable id belongs to an access token that has expired', async () => {
+      const { store, service, runtime } = makeService({
+        accessToken: { expiresIn: '1s' },
+        withAccessTokenRevocationStore: true,
+      });
+      const pair = await service.issue({ id: 'user-123' });
+      const revokeFamily = store.revokeFamily.bind(store);
+      vi.spyOn(store, 'revokeFamily').mockImplementation(async (jti) =>
+        (await revokeFamily(jti)).map(
+          (record) => ({ ...record, accessTokenJti: null }) as unknown as RefreshTokenRecord,
+        ),
+      );
+      runtime.setNow(runtime.now() + 2_000);
+      expect(await service.revoke(pair.refreshToken)).toBe(true);
+    });
+
     it('returns false for a token that does not verify (tampered)', async () => {
       const { service } = makeService();
       const pair = await service.issue({ id: 'user-123' });

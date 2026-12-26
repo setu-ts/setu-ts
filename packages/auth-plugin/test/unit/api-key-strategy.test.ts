@@ -94,32 +94,40 @@ describe('ApiKeyStrategy', () => {
     expect(principal).toBeNull();
   });
 
-  it('answers 503 when validate takes longer than five seconds', async () => {
-    const timing = manualTiming();
-    let failLate: () => void = () => {};
-    const strategy = new ApiKeyStrategy({
-      validate: () =>
-        new Promise((_resolve, reject) => {
-          failLate = () => reject(new Error('late'));
-        }),
-      check: createAuthCheck(timing),
-    });
-    let settled: unknown;
-    void strategy.authenticate(createRequest({ 'X-API-Key': 'some-key' })).catch((error) => {
-      settled = error;
-    });
-    timing.advance(AUTH_CHECK_TIMEOUT_MS - 1);
-    await flush();
-    expect(settled).toBeUndefined();
-    timing.advance(1);
-    await flush();
-    expect(settled).toBeInstanceOf(AuthenticationUnavailableError);
-    expect(httpStatusHintOf(settled)?.status).toBe(503);
-    expect(timing.pending()).toBe(0);
-    // Vitest fails the run if this late rejection is left unhandled.
-    failLate();
-    await flush();
-  });
+  it.each(['fails', 'answers'])(
+    'answers 503 at five seconds when validate %s late',
+    async (end) => {
+      const timing = manualTiming();
+      let endLate: () => void = () => {};
+      const strategy = new ApiKeyStrategy({
+        validate: () =>
+          new Promise((resolve, reject) => {
+            endLate = () => (end === 'fails' ? reject(new Error('late')) : resolve({ id: 'late' }));
+          }),
+        check: createAuthCheck(timing),
+      });
+      let settled: unknown;
+      let settlements = 0;
+      const settle = (outcome: unknown): void => {
+        settled = outcome;
+        settlements++;
+      };
+      void strategy.authenticate(createRequest({ 'X-API-Key': 'some-key' })).then(settle, settle);
+      timing.advance(AUTH_CHECK_TIMEOUT_MS - 1);
+      await flush();
+      expect(settled).toBeUndefined();
+      timing.advance(1);
+      await flush();
+      expect(settled).toBeInstanceOf(AuthenticationUnavailableError);
+      expect(httpStatusHintOf(settled)?.status).toBe(503);
+      expect(timing.pending()).toBe(0);
+      // Vitest fails the run if a late rejection is left unhandled.
+      endLate();
+      await flush();
+      expect(settled).toBeInstanceOf(AuthenticationUnavailableError);
+      expect(settlements).toBe(1);
+    },
+  );
 
   it('answers 503 when validate throws InvalidPrincipalError', async () => {
     const cause = new InvalidPrincipalError('apiKey.validate', 'id');

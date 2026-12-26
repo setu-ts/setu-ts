@@ -4875,7 +4875,8 @@ dropped stamp makes every refresh refuse) and make `rotate(jti, successor)` and 
 linearizable per family: family revocation must durably block later rotations and include any
 earlier successor. `rotated` must be `true` or `false`, and with an access-token revocation store
 `accessTokenJti` must be the text and `accessTokenExpiresAt` the number the record was saved with;
-anything else throws a `TypeError` (0.15.0).
+anything else throws a `TypeError` (0.15.0). A record without one of the two throws nothing, and its
+access token stays valid until it expires.
 
 `MemoryRefreshTokenStore` expires records lazily on `get()` and through amortised sweeps on
 `save()`, starting at 1,024 entries and doubling the surviving size for the next sweep (minimum

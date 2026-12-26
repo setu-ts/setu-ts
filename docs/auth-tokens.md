@@ -498,12 +498,13 @@ issue-time snapshot behaviour.
 A custom store must persist `familyExpiresAt` — a record without a finite value refuses to refresh,
 so a refresh token stored before 0.14.0 is refused once and its user signs in again. It must return
 `accessTokenJti` as the text and `accessTokenExpiresAt` as the number it was given: with an
-access-token revocation store, any other value makes `refresh()` reject, and `revoke()` too while
-that access token has not expired, and a record without one leaves that access token valid until it
-expires. `rotate()` answers with a `rotated` of `true` or `false`; anything else makes `refresh()`
-reject. A resolver that rebuilds the principal decides the roles, permissions and claims that are
-minted; the token's OAuth `scopes` and delegation `actor` always come from the stored principal, so
-a resolver cannot widen a scope-confined token or turn a delegated one into the user.
+access-token revocation store, any other value makes `refresh()` reject, and `revoke()` too, except
+for a wrong id of an access token that has expired. A record without one of the two leaves that
+access token valid until it expires. `rotate()` answers with a `rotated` of `true` or `false`;
+anything else makes `refresh()` reject. A resolver that rebuilds the principal decides the roles,
+permissions and claims that are minted; the token's OAuth `scopes` and delegation `actor` always
+come from the stored principal, so a resolver cannot widen a scope-confined token or turn a
+delegated one into the user.
 
 ## Signed values and signed links
 

@@ -282,6 +282,29 @@ describe('password reset', () => {
     },
   );
 
+  it.each([[undefined], [null], [1], [0], ['f'], [new Date(0)]])(
+    'throws, naming emailVerified, when the directory answers it as %j',
+    async (answer) => {
+      built = await buildAccountApp();
+      const flows = flowsOf(built);
+      await flows.sendEmailVerification('alice');
+      await vi.waitFor(() => expect(built!.mailer.sent).toHaveLength(1));
+      const token = tokenOf(linkOf(built.mailer.sent[0]!));
+      const record = await built.directory.findById('alice');
+      vi.spyOn(built.directory, 'findById').mockResolvedValue({
+        ...record!,
+        emailVerified: answer as never,
+      });
+      const write = vi.spyOn(built.directory, 'markEmailVerified');
+      await expect(flows.verifyEmail(token)).rejects.toThrow('emailVerified as true or false');
+      await expect(flows.sendEmailVerification('alice')).rejects.toThrow(
+        AccountFlowConfigurationError,
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(built.mailer.sent).toHaveLength(1);
+    },
+  );
+
   it('reads an undefined record as no account', async () => {
     const logger = recordingLogger();
     built = await buildAccountApp({ logger });

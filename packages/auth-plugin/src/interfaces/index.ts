@@ -519,7 +519,10 @@ export interface AccountRecord {
   readonly id: string;
   /** Its current email address. */
   readonly email: string;
-  /** Whether {@linkcode AccountRecord.email} is verified. */
+  /**
+   * Whether {@linkcode AccountRecord.email} is verified. The email verification
+   * flow throws `AccountFlowConfigurationError` for anything but `true` or `false`.
+   */
   readonly emailVerified: boolean;
   /** The stored password hash, or `null` for an account without a password. */
   readonly passwordHash: string | null;

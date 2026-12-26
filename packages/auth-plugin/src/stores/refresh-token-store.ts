@@ -43,8 +43,9 @@ export interface RefreshTokenRecord {
   readonly accessTokenJti?: string;
   /**
    * Absolute expiry timestamp for the paired access token (ms since epoch).
-   * With an access-token revocation store, anything but a finite number here
-   * makes `refresh()` and `revoke()` reject.
+   * With an access-token revocation store, a value that is not a finite number
+   * makes `refresh()` and `revoke()` reject; without a value, the access token
+   * stays valid until it expires.
    */
   readonly accessTokenExpiresAt?: number;
   /**

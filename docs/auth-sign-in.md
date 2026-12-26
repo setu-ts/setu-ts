@@ -999,9 +999,9 @@ The browser and the authenticator show an account name for each passkey: the pri
 unless `passkeys.userName(principal)` (since 0.15.0) answers another text, such as the email
 address.
 
-When `resolvePrincipal`, `refreshPrincipal`, `sessionStamp` or `mfa.required` throws or takes longer
-than five seconds, or `mfa.required` answers neither `true` nor `false`, the passkey routes answer
-`503`. `resolvePrincipal` returning `null` stays a refusal.
+When `resolvePrincipal`, `refreshPrincipal` or `sessionStamp` throws or takes longer than five
+seconds, the passkey routes answer `503`. `resolvePrincipal` returning `null` stays a refusal. A
+passkey sign-in does not ask `mfa.required`, because a passkey is itself a second factor.
 
 The browser calls the routes with `navigator.credentials` and the CSRF header token the session
 plugin's form CSRF check requires:
@@ -1108,9 +1108,10 @@ AuthPlugin({
 - **The directory** returns `{ id, email, emailVerified, passwordHash }` from `findByEmail` and
   `findById`, stores a `PasswordHasher` hash in `setPasswordHash` (conditionally, below), and
   records a verified address in `markEmailVerified`, which writes only while the account still has
-  that address and returns whether it wrote. `findById` is called with the id read from a token
-  before its signature is checked, so treat it as caller-chosen input: look it up as a value, never
-  build a query from it.
+  that address and returns whether it wrote. `emailVerified` is `true` or `false`; the email
+  verification flow throws `AccountFlowConfigurationError` for anything else. `findById` is called
+  with the id read from a token before its signature is checked, so treat it as caller-chosen input:
+  look it up as a value, never build a query from it.
 - **`requestPasswordReset(email)`** rejects a value that is not a plausible address (`RangeError`);
   for any other it resolves at once, whether or not an account has the address; the lookup and the
   mail run afterwards, so neither the answer nor its timing reveals an account. A delivery failure
