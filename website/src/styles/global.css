@@ -1199,7 +1199,7 @@ kbd {
   right: 0.5rem;
 }
 
-/* These boxes hold one line with no padding of its own, so centre the button on it. */
+/* These boxes hold one command with no padding of its own, so centre the button on it. */
 .install .code-copy-button {
   top: 50%;
   transform: translateY(-50%);

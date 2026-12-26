@@ -10,5 +10,5 @@ it('the contents list starts closed between the phone and wide layouts', async (
   const css = await readFile(new URL('../src/styles/global.css', import.meta.url), 'utf8');
   expect(toc).not.toMatch(/\bopen\b/);
   expect(layout).not.toMatch(/<PageToc[^>]*\bopen\b/);
-  expect(css).not.toMatch(/open box/);
+  expect(css).not.toMatch(/open\s+box/);
 });

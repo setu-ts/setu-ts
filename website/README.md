@@ -12,10 +12,11 @@ The public website, rendered from the repository's canonical documentation.
   `.astro/` output excepted); the site adds its own gates (build-time dead-link check, Lighthouse
   assertions).
 - Guides in `../docs/`, published package READMEs and agent cards, app READMEs, `CHANGELOG.md`,
-  `ARCHITECTURE.md`, `PUBLIC_API.md` and `SECURITY.md` are read-only inputs. The content loader in
-  `src/content.config.ts` renders them in place. Example pages also read the guide's ordered source
-  listings from tracked app files; nothing is copied into the website source tree.
-  `src/lib/docs-links.ts` rewrites repository links to these routes at render time.
+  `ARCHITECTURE.md`, `PUBLIC_API.md`, `SECURITY.md` and the CLI's `setu check` repair guide are
+  read-only inputs. The content loader in `src/content.config.ts` renders them in place. Example
+  pages also read the guide's ordered source listings from tracked app files; nothing is copied into
+  the website source tree. `src/lib/docs-links.ts` rewrites repository links to these routes at
+  render time.
 - `../assets/` is the single brand-asset source. `astro.config.mjs` points `publicDir` at it, so the
   logos and favicon are copied into the build output without a second copy existing in the
   repository.
@@ -43,9 +44,10 @@ Search is local and static. The build runs Pagefind **after** the API graft, pro
 the package and example pages without a search service, credentials, or runtime backend. The modal
 offers two sections, **Guides** and **API**, and every opening starts on Guides. Each option shows
 its result count while a search term is present, so an empty Guides result with API hits is visible
-on the API option. The section names, filter key and the API body weight live in
-`src/lib/search-sections.ts`, shared by the page markup, the modal and the graft; the lower API
-weight ranks guides above reference pages in any search that covers both sections.
+on the API option. A quoted phrase shows only the selected section's count, because Pagefind counts
+the other section before it applies the phrase. The section names, filter key and the API body
+weight live in `src/lib/search-sections.ts`, shared by the page markup, the modal and the graft; the
+lower API weight makes guides tend to rank higher in a search that covers both sections.
 
 CI runs `.github/workflows/website.yml`: build with link validation, unit tests, and Lighthouse
 assertions (performance/accessibility/best-practices/SEO ≥ 0.9) over the built output. The weekly

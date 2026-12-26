@@ -6,6 +6,7 @@ import {
   GUIDES_SECTION,
   SEARCH_SECTIONS,
   SECTION_FILTER_KEY,
+  sectionCounts,
   sectionOptionLabel,
 } from '../src/lib/search-sections.ts';
 
@@ -29,6 +30,24 @@ describe('sectionOptionLabel', () => {
 
   it('shows the bare name when the count is unknown', () => {
     expect(sectionOptionLabel(API_SECTION, 'tenant', undefined)).toBe('API');
+  });
+});
+
+describe('sectionCounts', () => {
+  const totals = { Guides: 100, API: 26 };
+
+  it('counts both sections for a plain search', () => {
+    expect(sectionCounts('dependency injection', GUIDES_SECTION, 100, totals)).toEqual(totals);
+  });
+
+  it('counts only the shown section for an exact phrase', () => {
+    expect(sectionCounts('"dependency injection"', GUIDES_SECTION, 14, totals)).toEqual({
+      Guides: 14,
+    });
+  });
+
+  it('keeps the shown count when the library reports no totals', () => {
+    expect(sectionCounts('x', API_SECTION, 0, undefined)).toEqual({ API: 0 });
   });
 });
 
@@ -84,6 +103,8 @@ describe('SearchModal', () => {
     expect(modal).toMatch(/addEventListener\(\s*'close'/);
     expect(modal).toContain('GUIDES_SECTION');
     expect(modal).toContain('sectionOptionLabel');
+    expect(modal).toContain('class="search-sections" hidden>');
+    expect(modal).toMatch(/\.search-sections\[hidden\] \{\s*display: none;/);
   });
 
   it('Base.astro gives the search dialog the site theme, at load and on every switch', async () => {

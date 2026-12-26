@@ -1,6 +1,6 @@
 /**
  * Copy buttons for the site's code blocks. Text extraction and the button state
- * machine are pure, so they are tested without a DOM; initCopyButtons wires them
+ * machine do not use the DOM, so they are tested without one; initCopyButtons wires them
  * to the page. No button exists without JavaScript.
  */
 
@@ -54,7 +54,7 @@ export interface CopyScheduler {
 /** Writes text to the clipboard; rejects when copying is unavailable or fails. */
 export type ClipboardWriter = (text: string) => Promise<void>;
 
-/** One copy attempt: drives the label and the announcement across rapid clicks. */
+/** One button's copy attempts: drives the label and the announcement across rapid clicks. */
 export interface CopyController {
   copy(text: string): Promise<void>;
 }
@@ -154,6 +154,7 @@ export function initCopyButtons(): void {
       {
         setLabel(label: string): void {
           button.textContent = label;
+          button.setAttribute('aria-label', label === 'Copy' ? 'Copy code' : label);
         },
         announce(message: string): void {
           status.textContent = message;
