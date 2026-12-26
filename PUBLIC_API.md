@@ -15252,6 +15252,13 @@ solely to refuse a write through a symlinked workspace member, never to authoriz
 
 ### Starter exports and option arms
 
+When `auth.jwt` or a non-empty `auth.issuers` is the only request credential and uses
+`Authorization: Bearer`, the starter declares the JWT scheme `bearerAuth` and derives security from
+route guards. The default applies when `auth.session`, `auth.signIn`, `auth.apiKey`, and non-empty
+`auth.strategies` are absent, and neither `openapi` nor any named document supplies
+`securitySchemes`, `security`, or `deriveSecurity`. A separate session plugin can still store
+session data.
+
 The three starters share one option chain:
 `FullStackStarterOptions extends MicroserviceStarterOptions extends RestStarterOptions`, so an arm
 added to the REST tier is available on all three.

@@ -12,6 +12,15 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Check the sign-in your starter's OpenAPI document shows
+
+**Who:** starter applications whose only sign-in is a JWT in `Authorization: Bearer`, with none of
+`securitySchemes`, `security` and `deriveSecurity` set in `openapi`.
+
+The document now declares `bearerAuth` and lists it on every route a guard protects. To keep your
+own, set any of the three yourself; `openapi: { securitySchemes: {} }` leaves the document as it
+was.
+
 ### Stay on `prisma` 7
 
 **Who:** applications with `@setu-ts/database-plugin` and Prisma.

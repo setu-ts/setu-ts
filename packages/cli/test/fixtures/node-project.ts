@@ -152,8 +152,9 @@ function startServer(
   project: string,
   port: number,
   env: Readonly<Record<string, string>>,
+  args: readonly string[],
 ): StartedServer {
-  const child = spawn('npm', ['start', '--silent'], {
+  const child = spawn('npm', [...args], {
     cwd: project,
     env: { ...projectEnv(project), ...env, PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -196,6 +197,7 @@ async function waitForServer(origin: string, attempts = 600): Promise<boolean> {
  * @param drive - Called once the project is serving, with a reader for what the
  *   process has written so far (to wait for output before the kill)
  * @param env - Optional child environment overrides (browser tests use short socket paths)
+ * @param args - The npm script command, defaulting to the production entry
  * @returns What `drive` returned, and everything the process wrote
  * @throws {Error} If the project never serves, or `drive` rejects
  */
@@ -203,9 +205,10 @@ export async function withNodeServer<T>(
   project: string,
   drive: (origin: string, output: () => string) => Promise<T>,
   env: Readonly<Record<string, string>> = {},
+  args: readonly string[] = ['start', '--silent'],
 ): Promise<{ readonly result: T; readonly output: string }> {
   const port = await unusedPort();
-  const server = startServer(project, port, env);
+  const server = startServer(project, port, env, args);
   const origin = `http://127.0.0.1:${port}`;
   const served = await Promise.race([waitForServer(origin), server.status.then(() => false)]);
   let result: T | undefined;

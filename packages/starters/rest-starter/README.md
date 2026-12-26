@@ -76,6 +76,13 @@ const app = createRestApp(options);
 microservice and full-stack option types extend `RestStarterOptions`, the same arm composes through
 those starters without a second registration path.
 
+When `auth.jwt` or a non-empty `auth.issuers` is the only request credential and uses
+`Authorization: Bearer`, the starter declares the JWT scheme `bearerAuth` and derives security from
+route guards. The default applies when `auth.session`, `auth.signIn`, `auth.apiKey`, and non-empty
+`auth.strategies` are absent, and neither `openapi` nor any named document supplies
+`securitySchemes`, `security`, or `deriveSecurity`. A separate session plugin can still store
+session data.
+
 ### Advanced Plugin Composition
 
 For scenarios requiring custom plugin ordering or selective inclusion, use the `buildRestPlugins`

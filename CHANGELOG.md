@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **rest-starter, microservice-starter, full-stack-starter** — Token-only apps using the default
+  bearer header document guarded routes automatically when the app and its named documents leave
+  security options unset.
+- **cli** — `setu add auth` and `setu add openapi` wire bearer sign-in into eligible OpenAPI calls.
+- **cli** — `setu add auth` links to signed-in tests for projects with generated tests outside the
+  full-stack template.
+- **docs** — [Build your first app](docs/tutorial.md) walks through a shared bookmark list with
+  SQLite, sign-in, and tests.
 - **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
   an optional parameter, so that Swagger UI shows a field for it.
 - **telemetry-plugin** (M152c, #655) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span

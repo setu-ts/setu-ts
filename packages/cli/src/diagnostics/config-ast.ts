@@ -114,6 +114,9 @@ export interface StarterCallFact {
   readonly arms: ReadonlyMap<string, StarterArmFact>;
 }
 
+/** Whether the OpenAPI call leaves room for documented bearer sign-in. */
+export type OpenApiSecurityFact = 'absent' | 'editable' | 'set' | 'unconfirmed';
+
 /** Parser facts shared by every wiring decision in one project diagnosis. */
 export interface ConfigAst {
   readonly references: ReadonlySet<string>;
@@ -181,6 +184,10 @@ export interface ConfigAst {
    * defaults — reads both keys `absent`.
    */
   readonly sessionOptions: SessionOptionsFact;
+  /** The direct auth call uses the default bearer credential exclusively. */
+  readonly tokenOnlyAuth: boolean;
+  /** Whether a project-owned OpenAPI registration accepts the bearer options. */
+  readonly openApiSecurity: OpenApiSecurityFact;
   readonly undecidable?: ConfigUndecidable;
   readonly reexportedCreateApp?: ReexportedCreateApp;
   /** Another project module that builds the application `createApp` returns. */
@@ -279,6 +286,7 @@ interface PendingFactoryCall {
   readonly line: number;
   readonly argument: AstNode | undefined;
   readonly binding: string | undefined;
+  readonly argumentCount: number;
   /** Whether the call is written inline in a `plugins` list or `app.register`. */
   readonly direct: boolean;
   registered: boolean;
@@ -631,6 +639,7 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
           ...factory,
           line: lineOf(node),
           argument,
+          argumentCount: nodeList(node.arguments).length,
           binding,
           direct: isRegisterArgument(context) || inRegisteredArray || inPluginsArray,
           registered: isRegisterArgument(context) || inRegisteredArray,
@@ -927,6 +936,86 @@ function authSignedValuesFact(state: WalkState): {
   return { state: 'absent', source: 'none' };
 }
 
+/** Reads only literal option shapes, using the objects collected by the config walk. */
+function optionsObject(value: AstNode | undefined, state: WalkState): ObjectFact | undefined {
+  const inner = unwrapValue(value);
+  return inner?.type === 'ObjectExpression' ? state.objects.get(startOf(inner)) : undefined;
+}
+
+/** Empty arrays add no strategy. An opaque value or spread adds uncertainty. */
+function arrayEntries(value: AstNode | undefined): readonly AstNode[] | undefined {
+  if (value === undefined) return [];
+  const inner = unwrapValue(value);
+  if (inner?.type !== 'ArrayExpression' || !Array.isArray(inner.elements)) return undefined;
+  return inner.elements.every((entry) => isNode(entry) && entry.type !== 'SpreadElement')
+    ? nodeList(inner.elements)
+    : undefined;
+}
+
+function usesDefaultCredential(value: AstNode | undefined, expected: string): boolean {
+  return value === undefined || stringValue(unwrapValue(value))?.toLowerCase() === expected;
+}
+
+function tokenOnlyAuthFact(state: WalkState): boolean {
+  const calls = authCalls(state);
+  const call = calls[0];
+  if (calls.length !== 1 || !call?.direct || call.argumentCount !== 1) return false;
+  const auth = optionsObject(call.argument, state);
+  if (!auth?.complete || ['session', 'signIn', 'apiKey'].some((key) => auth.properties.has(key)))
+    return false;
+  const issuers = arrayEntries(auth.properties.get('issuers'));
+  const strategies = arrayEntries(auth.properties.get('strategies'));
+  if (
+    issuers === undefined ||
+    issuers.some((issuer) => optionsObject(issuer, state)?.complete !== true) ||
+    strategies?.length !== 0
+  )
+    return false;
+  const jwt = auth.properties.get('jwt');
+  if (jwt === undefined) return issuers.length > 0;
+  const settings = optionsObject(jwt, state);
+  return (
+    settings?.complete === true &&
+    usesDefaultCredential(settings.properties.get('header'), 'authorization') &&
+    usesDefaultCredential(settings.properties.get('scheme'), 'bearer')
+  );
+}
+
+function setsSecurity(options: ObjectFact | undefined): boolean {
+  return ['securitySchemes', 'security', 'deriveSecurity'].some(
+    (key) => options?.properties.has(key) === true,
+  );
+}
+
+function openApiCallSecurity(call: PendingFactoryCall, state: WalkState): OpenApiSecurityFact {
+  const options = optionsObject(call.argument, state);
+  if (setsSecurity(options)) return 'set';
+  const documents = options?.properties.get('documents');
+  if (documents !== undefined) {
+    const map = optionsObject(documents, state);
+    const definitions = [...(map?.properties.values() ?? [])].map((value) =>
+      optionsObject(value, state),
+    );
+    if (definitions.some(setsSecurity)) return 'set';
+    if (!map?.complete || definitions.some((definition) => !definition?.complete))
+      return 'unconfirmed';
+  }
+  return call.direct &&
+    (call.argumentCount === 0 || (call.argumentCount === 1 && options?.complete === true))
+    ? 'editable'
+    : 'unconfirmed';
+}
+
+function openApiSecurityFact(state: WalkState): OpenApiSecurityFact {
+  const calls = state.pendingFactoryCalls.filter(
+    (call) => call.pkg === 'openapi-plugin' && call.factory === 'OpenApiPlugin',
+  );
+  const facts = calls.map((call) => openApiCallSecurity(call, state));
+  if (facts.includes('set')) return 'set';
+  if (facts.length > 1) return 'unconfirmed';
+  return facts[0] ?? 'absent';
+}
+
 /** Both session numbers `unknown`: the answer when the registration cannot be read. */
 function unknownSessionOptions(source: FactSource): SessionOptionsFact {
   return { maxAge: { kind: 'unknown' }, rememberMaxAge: { kind: 'unknown' }, source };
@@ -1193,6 +1282,8 @@ function failedAst(reason: string, line: number): ConfigAst {
     authSignedValues: 'unknown',
     authSignedValuesSource: 'unconfirmed',
     sessionOptions: unknownSessionOptions('unconfirmed'),
+    tokenOnlyAuth: false,
+    openApiSecurity: 'absent',
     undecidable: { reason, line },
   };
 }
@@ -1277,6 +1368,8 @@ export async function parseConfigAst(
       authSignedValues: authSignedValues.state,
       authSignedValuesSource: authSignedValues.source,
       sessionOptions: sessionOptionsFact(state),
+      tokenOnlyAuth: tokenOnlyAuthFact(state),
+      openApiSecurity: openApiSecurityFact(state),
       ...(state.stop === undefined
         ? {}
         : { undecidable: { reason: state.stop.reason, line: state.stop.line } }),

@@ -59,6 +59,36 @@ function platformFor(options: RestStarterOptions): RuntimePlatform {
   return options.runtime?.platform ?? detectRuntime();
 }
 
+function declaresSecurity(options: object): boolean {
+  return ['securitySchemes', 'security', 'deriveSecurity'].some((key) =>
+    Object.hasOwn(options, key),
+  );
+}
+
+function bearerDocumentation(
+  auth: RestStarterOptions['auth'],
+  openapi: OpenApiPluginOptions | undefined,
+): OpenApiPluginOptions {
+  if (
+    auth === undefined ||
+    (auth.jwt === undefined && !auth.issuers?.length) ||
+    auth.session !== undefined ||
+    auth.signIn !== undefined ||
+    auth.apiKey !== undefined ||
+    Boolean(auth.strategies?.length) ||
+    (auth.jwt?.header ?? 'authorization').toLowerCase() !== 'authorization' ||
+    (auth.jwt?.scheme ?? 'bearer').toLowerCase() !== 'bearer' ||
+    (openapi !== undefined && declaresSecurity(openapi)) ||
+    Object.values(openapi?.documents ?? {}).some(declaresSecurity)
+  )
+    return {};
+
+  return {
+    securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+    deriveSecurity: { scheme: 'bearerAuth' },
+  };
+}
+
 /**
  * Chooses the OpenAPI options for a platform. Swagger UI self-hosts by default,
  * which reads `swagger-ui-dist` through `runtime.fs`; Workers has no `fs`, so a
@@ -79,14 +109,19 @@ function platformFor(options: RestStarterOptions): RuntimePlatform {
  * @param platform - The platform the application runs on.
  * @param problemDetails - Whether thrown errors and validation failures both
  *   answer in RFC 9457 format.
+ * @param auth - The caller's authentication options, if any.
  * @returns The options to construct {@linkcode OpenApiPlugin} with.
  */
 export function openApiOptionsFor(
   openapi: OpenApiPluginOptions | undefined,
   platform: RuntimePlatform,
   problemDetails: boolean,
+  auth?: RestStarterOptions['auth'],
 ): OpenApiPluginOptions {
-  const defaults: OpenApiPluginOptions = problemDetails ? { errorSchema: 'rfc9457' } : {};
+  const defaults: OpenApiPluginOptions = {
+    ...(problemDetails ? { errorSchema: 'rfc9457' } : {}),
+    ...bearerDocumentation(auth, openapi),
+  };
   const swagger = openapi?.swagger;
   if (
     platform !== 'cloudflare-workers' ||
@@ -213,6 +248,7 @@ export function composeRestPlugins(
         options.openapi,
         platform,
         errorHandlerInstalled && validationAnswersProblemDetails(errorFormat),
+        options.auth,
       ),
     ),
     DecoratorPlugin(options.decorators),

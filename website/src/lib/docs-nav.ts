@@ -19,7 +19,10 @@ export interface DocsNavGroup {
 export const DOCS_NAV: DocsNavGroup[] = [
   {
     label: 'Getting started',
-    items: [{ slug: 'getting-started', label: 'Installation & first app' }],
+    items: [
+      { slug: 'getting-started', label: 'Installation & first app' },
+      { slug: 'tutorial', label: 'Build your first app' },
+    ],
   },
   {
     label: 'Core concepts',
@@ -138,6 +141,7 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'team-management':
     'Team management as application code: members, invitations and custom roles over scoped RBAC, with the escalation check, owner rules and single-use invitation tokens.',
   readme: 'The documentation hub: where to start, the core concepts, and a link to every guide.',
+  tutorial: 'Build a shared bookmark list on Node with SQLite, sign-in, and signed-in tests.',
   'getting-started':
     'From an empty directory to a running, tested application, then the plugins most applications add.',
   'plugin-architecture':

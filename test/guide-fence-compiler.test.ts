@@ -92,6 +92,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 16,
   },
+  'docs/tutorial.md': { total: 36, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 27 },
   'docs/programmatic-api.md': {
     total: 41,
     ts: 41,
@@ -445,12 +446,12 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
-  total: 493,
-  ts: 358,
+  total: 529,
+  ts: 367,
   compile: 325,
   external: 33,
   pseudocode: 0,
-  skipped: 135,
+  skipped: 162,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
@@ -553,6 +554,10 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     );
     expect(aggregate).toEqual(EXPECTED_AGGREGATE);
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
+    const projectFences = all.filter(({ kind }) => kind === 'compile-in-project');
+    expect(projectFences.map(({ fence }) => fence.guide)).toEqual(
+      Array(9).fill('docs/tutorial.md'),
+    );
   });
 
   it('compiles every docs page that carries a TypeScript fence, or names it as not yet gated', async () => {
