@@ -8,7 +8,14 @@ import type { IOutboxWriteScope } from './outbox.ts';
 
 /** Options for an audit write inside the caller's transaction. @since 0.14.0 */
 export interface AuditLogOptions {
-  /** The transaction-scoped repository provider; the audit row joins this scope. */
+  /**
+   * The unit of work the caller's `transaction(...)` handed it; the audit row
+   * joins this scope. The database service is not a scope — its repository
+   * writes outside the caller's transaction — and is refused with a
+   * `TypeError` before anything is written or signed.
+   *
+   * @since 0.14.0
+   */
   readonly scope?: IOutboxWriteScope;
 }
 

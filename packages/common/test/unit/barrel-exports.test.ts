@@ -1141,3 +1141,25 @@ it('exports exactly the realtime event symbols the protocol shares', async () =>
   expect('sendAckError' in common).toBe(false);
   expect('REALTIME_EVENT_ID_MAX_LENGTH' in common).toBe(false);
 });
+
+it('keeps the response-cache rules on their subpath', async () => {
+  const subpath = await import('@setu-ts/common/response-cache');
+  const names = Object.keys(subpath).sort();
+  expect(names).toEqual([
+    'SINGLE_RESPONSE_HEADERS',
+    'ageSeconds',
+    'assessStorable',
+    'freshnessSeconds',
+    'headerDifference',
+    'isResponseCacheKey',
+    'judgeResponse',
+    'mergeStoredHeaders',
+    'requestCredential',
+    'responseCacheKey',
+    'servableTo',
+    'variantKey',
+    'varyNames',
+  ]);
+  const common = await import('../../src/index.ts');
+  for (const name of names) expect(name in common).toBe(false);
+});

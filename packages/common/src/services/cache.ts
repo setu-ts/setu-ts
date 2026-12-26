@@ -18,6 +18,12 @@
  */
 export interface ICacheStore {
   /**
+   * The TTL, in seconds, that `set` applies when it is called without one; absent when such an
+   * entry has no end. Response caching reads it to choose a lifetime.
+   * @since 0.15.0
+   */
+  readonly defaultTtlSeconds?: number | undefined;
+  /**
    * Reads a cached value.
    *
    * @typeParam T - The expected value type

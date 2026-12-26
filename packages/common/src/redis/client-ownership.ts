@@ -1,0 +1,102 @@
+/** Who opens and closes a Redis client that was passed to a plugin. @module */
+
+/**
+ * Marks an adapter whose client is created by a factory. Registered globally, so
+ * the mark is read across two installed copies of this package.
+ */
+const CREATED_BY_FACTORY = Symbol.for('@setu-ts/common.redis.created-by-factory');
+
+/** The states of an ioredis client before it can take commands. */
+const NOT_OPEN_YET: readonly unknown[] = ['wait', 'connecting', 'connect'];
+
+/** The members of a Redis client that opening it reads. */
+type OpenableRedisClient = {
+  readonly status?: unknown;
+  connect?: unknown;
+};
+
+/**
+ * Marks an adapter built from a client factory.
+ *
+ * @internal
+ * @param adapter - The adapter to mark
+ */
+export function markCreatedByFactory(adapter: object): void {
+  Object.defineProperty(adapter, CREATED_BY_FACTORY, { value: true });
+}
+
+/**
+ * Whether the component a Redis client was given to must close it.
+ *
+ * Whoever creates a client closes it. A client the application created — an
+ * ioredis instance, or `fromNodeRedis(client)` — may be shared with other parts
+ * of the application, so the answer is `false`. `fromNodeRedis(() => client)`
+ * creates its client when a component first uses it, so that component closes it
+ * and the answer is `true`.
+ *
+ * @param client - The client given through a plugin's options
+ * @returns `true` when the receiving component closes the client
+ * @since 0.15.0
+ */
+export function closesGivenRedisClient(client: object): boolean {
+  return (client as Record<symbol, unknown>)[CREATED_BY_FACTORY] === true;
+}
+
+/**
+ * Opens a Redis client given through a plugin's options, unless it is open or
+ * opening already.
+ *
+ * `connect()` is called only while the client's `status` is `'wait'`, the state
+ * of a client created with `lazyConnect: true`: ioredis rejects a second
+ * `connect()`. In any other state the client is left alone and its commands wait
+ * for the connection the application started. A client without a `status` is
+ * opened when it has a `connect` method.
+ *
+ * @param client - The client given through a plugin's options
+ * @returns A promise that settles once a needed `connect()` has settled
+ * @throws Whatever the client's own `connect()` rejects with
+ * @since 0.15.0
+ */
+export async function openGivenRedisClient(client: object): Promise<void> {
+  const { status, connect } = client as OpenableRedisClient;
+  if (typeof connect !== 'function') return;
+  if (status !== undefined && status !== 'wait') return;
+  await (connect as () => Promise<unknown>).call(client);
+}
+
+/**
+ * Closes a Redis client that belongs to the calling component.
+ *
+ * An open client gets QUIT, which lets the commands already sent finish. One
+ * that rejects QUIT is ended with its `disconnect()`, or ioredis would go on
+ * reconnecting. A client that is not open yet is ended with `disconnect()` at
+ * once: its QUIT would wait for a connection that may never come. A client
+ * without `disconnect()` gets QUIT in either case.
+ *
+ * @param client - The client to close
+ * @param opened - Whether the client is open. Omitted, its `status` tells:
+ *   `'wait'`, `'connecting'` and `'connect'` mean not yet
+ * @throws What QUIT rejected with, after the client was ended
+ * @since 0.15.0
+ */
+export async function closeOwnedRedisClient(
+  client: { quit(): Promise<unknown> },
+  opened?: boolean,
+): Promise<void> {
+  const { disconnect, status } = client as { disconnect?: unknown; status?: unknown };
+  const open = opened ?? !NOT_OPEN_YET.includes(status);
+  const end =
+    typeof disconnect === 'function'
+      ? (): void => void (disconnect as () => unknown).call(client)
+      : undefined;
+  if (!open && end !== undefined) {
+    end();
+    return;
+  }
+  try {
+    await client.quit();
+  } catch (error) {
+    end?.();
+    throw error;
+  }
+}

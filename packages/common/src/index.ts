@@ -174,6 +174,7 @@ export {
   CREDENTIAL_SOURCE_STATE_KEY,
   CSRF_EXEMPT_STATE_KEY,
   CSP_NONCE_STATE_KEY,
+  TENANT_HEADERS_STATE_KEY,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
 } from './state-keys.ts';
@@ -304,7 +305,12 @@ export type { FormJsonMetadata } from './form/form-json-metadata.ts';
 export { JSON_SCHEMA_BRAND, withJsonSchema, jsonSchemaOf } from './openapi/json-schema-brand.ts';
 // Conditional request handling (M143l) — the shared ETag / 304 helpers
 // `@setu-ts/static-plugin` and `@setu-ts/react-router-plugin` read
-export { computeETag, formatHttpDate, shouldReturn304 } from './static/conditional.ts';
+export {
+  computeETag,
+  formatHttpDate,
+  ifNoneMatchMatches,
+  shouldReturn304,
+} from './static/conditional.ts';
 export type { ConditionalOptions } from './static/conditional.ts';
 // Upload brand (M143r) — what an upload middleware accepts, for documentation generators
 export { UPLOAD_METADATA, uploadMetadataOf, withUploadMetadata } from './form/upload-metadata.ts';
@@ -527,6 +533,13 @@ export {
   RESERVED_HEADER_NAMES,
   RESERVED_HEADER_PREFIXES,
 } from './services/messaging.ts';
+export {
+  checkMessageHandler,
+  checkMessageTopic,
+  checkSerializedMessage,
+  hasTopicWildcard,
+  refuseTopicWildcard,
+} from './messaging/arguments.ts';
 export type {
   BatchMessage,
   BatchMessageHandler,
@@ -966,7 +979,9 @@ export type {
 
 // Cookie codec (shared by the session plugin and the decorator plugin's @Cookie)
 export { parseCookie, serializeCookie } from './cookie.ts';
-export { cacheControlDirectives } from './cache-control.ts';
+export { cacheControlDirectives, parseCacheControl } from './cache-control.ts';
+export type { CacheControlDirective } from './cache-control.ts';
+export { accessWasDecided, markAccessDecided } from './services/access-decided.ts';
 export { encodeRedirectLocation } from './redirect-location.ts';
 export type { CookieAttributes } from './cookie.ts';
 
@@ -1029,6 +1044,11 @@ export type {
 } from './reconnect/reconnect-supervisor.ts';
 export { fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
 
+export {
+  closeOwnedRedisClient,
+  closesGivenRedisClient,
+  openGivenRedisClient,
+} from './redis/client-ownership.ts';
 export { fromNodeRedis } from './redis/node-redis-adapter.ts';
 export type {
   NodeRedisClientLike,

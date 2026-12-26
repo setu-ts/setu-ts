@@ -10,7 +10,7 @@
  *
  * Two modes, decided by the probed behaviour of each client (M70c §1/§3.5):
  *
- * - **`drive`** (RabbitMQ only): amqplib has no reconnect of any kind, so the
+ * - **`drive`** (RabbitMQ only): amqplib reconnects only when asked to, so the
  *   supervisor reconnects on the fault event, re-asserts broker-level state
  *   (the exchange), and replays every active subscription.
  * - **`observe`** (redis-streams, nats, kafka): the client reconnects itself.
@@ -78,6 +78,23 @@ export interface ReconnectSupervisorOptions {
    * removes it.
    */
   readonly attachRecoveryListener?: (onRecovered: () => void) => () => void;
+  /**
+   * Called once per outage, when the first fault is seen. What it throws is
+   * ignored.
+   *
+   * @returns Nothing
+   * @since 0.15.0
+   */
+  readonly onLost?: () => void;
+  /**
+   * Called once per outage, when recovery is complete: in drive mode after
+   * {@linkcode replay}. Never called after {@linkcode ReconnectSupervisor.stop}.
+   * What it throws is ignored.
+   *
+   * @returns Nothing
+   * @since 0.15.0
+   */
+  readonly onRestored?: () => void;
   /** First backoff window, in milliseconds. @default 500 */
   readonly initialMs?: number;
   /** Backoff ceiling, in milliseconds. @default 30000 */
@@ -181,6 +198,7 @@ export class ReconnectSupervisor {
       return;
     }
     this.#faulted = true;
+    this.#notify(this.#options.onLost);
     if (this.#options.mode === 'drive') {
       this.#scheduleAttempt(0);
     }
@@ -194,8 +212,10 @@ export class ReconnectSupervisor {
     if (this.#stopping) {
       return;
     }
+    const wasFaulted = this.#faulted;
     this.#faulted = false;
     this.#cancelPending();
+    if (wasFaulted) this.#notify(this.#options.onRestored);
   }
 
   /**
@@ -208,6 +228,15 @@ export class ReconnectSupervisor {
     this.#faulted = false;
     this.#cancelPending();
     this.#detachListeners();
+  }
+
+  /** Runs one owner callback; what it throws changes nothing. */
+  #notify(callback: (() => void) | undefined): void {
+    try {
+      callback?.();
+    } catch {
+      // The connection's state does not depend on who is told about it.
+    }
   }
 
   #attachListeners(): void {
@@ -265,9 +294,13 @@ export class ReconnectSupervisor {
         await this.#options.reassert();
       }
       await this.#options.replay?.();
+      // Stopped while reconnecting: attach nothing to a connection that the
+      // owner is closing, and report nothing.
+      if (this.#stopping) return;
       // Success: clear the fault and re-attach listeners to the new connection.
       this.#faulted = false;
       this.#reattachListeners();
+      this.#notify(this.#options.onRestored);
     } catch {
       // Failure: retry with backoff. Unbounded — a long outage must still
       // self-repair, and the health signal reports `down` throughout.

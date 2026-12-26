@@ -422,6 +422,7 @@ allowlist for baggage before forwarding it.
 | Export                                | Kind      |
 | ------------------------------------- | --------- |
 | `acceptsMediaType`                    | function  |
+| `accessWasDecided`                    | function  |
 | `appendVary`                          | function  |
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
@@ -434,8 +435,13 @@ allowlist for baggage before forwarding it.
 | `breakerPolicyRangeError`             | function  |
 | `cacheControlDirectives`              | function  |
 | `causeMessage`                        | function  |
+| `checkMessageHandler`                 | function  |
+| `checkMessageTopic`                   | function  |
+| `checkSerializedMessage`              | function  |
 | `checkWritePrecondition`              | function  |
 | `chunkBatch`                          | function  |
+| `closeOwnedRedisClient`               | function  |
+| `closesGivenRedisClient`              | function  |
 | `compileRealtimeDiagnosticsAlias`     | function  |
 | `composeBehaviorChain`                | function  |
 | `computeETag`                         | function  |
@@ -476,8 +482,10 @@ allowlist for baggage before forwarding it.
 | `fullJitterDelay`                     | function  |
 | `hasConnectionLinks`                  | function  |
 | `hasForbiddenAliasCharacter`          | function  |
+| `hasTopicWildcard`                    | function  |
 | `httpStatusHintOf`                    | function  |
 | `idempotencyMetadataOf`               | function  |
+| `ifNoneMatchMatches`                  | function  |
 | `installRequestIdentityGuard`         | function  |
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
@@ -495,6 +503,7 @@ allowlist for baggage before forwarding it.
 | `isWorkerTaskRequest`                 | function  |
 | `jsonSchemaOf`                        | function  |
 | `keysetPredicate`                     | function  |
+| `markAccessDecided`                   | function  |
 | `markPerVisitorResponse`              | function  |
 | `maskUrlUserinfo`                     | function  |
 | `mcpToolMetadataOf`                   | function  |
@@ -502,9 +511,11 @@ allowlist for baggage before forwarding it.
 | `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `ok`                                  | function  |
+| `openGivenRedisClient`                | function  |
 | `parseAcceptHeader`                   | function  |
 | `parseBaggage`                        | function  |
 | `parseBatchSubscribeOptions`          | function  |
+| `parseCacheControl`                   | function  |
 | `parseCookie`                         | function  |
 | `parseEnv`                            | function  |
 | `parseEventFrame`                     | function  |
@@ -517,6 +528,7 @@ allowlist for baggage before forwarding it.
 | `publishHeaderValueProblem`           | function  |
 | `publishIdProblem`                    | function  |
 | `rateLimitMetadataOf`                 | function  |
+| `refuseTopicWildcard`                 | function  |
 | `replaceLocale`                       | function  |
 | `replacePrincipal`                    | function  |
 | `replaceTenant`                       | function  |
@@ -674,6 +686,7 @@ allowlist for baggage before forwarding it.
 | `SESSION_TENANT_BINDING_STATE_KEY`    | const     |
 | `TELEMETRY_CONTEXT_OPAQUE`            | const     |
 | `TELEMETRY_SPAN_KEY`                  | const     |
+| `TENANT_HEADERS_STATE_KEY`            | const     |
 | `TRACEPARENT_HEADER`                  | const     |
 | `TRACESTATE_HEADER`                   | const     |
 | `UNPROCESSED_HEADER`                  | const     |
@@ -701,6 +714,7 @@ allowlist for baggage before forwarding it.
 | `BatchSubscribeOptions`               | interface |
 | `BehaviorLike`                        | interface |
 | `BulkheadPolicy`                      | interface |
+| `CacheControlDirective`               | interface |
 | `CacheDiagnosticsRecord`              | interface |
 | `CacheDiagnosticsResponse`            | interface |
 | `CacheDiagnosticsSnapshot`            | interface |
@@ -1283,6 +1297,32 @@ allowlist for baggage before forwarding it.
 | `createBreakerWindow`     | function  |
 | `IBreakerWindow`          | interface |
 
+### `@setu-ts/common/response-cache`
+
+| Export                    | Kind      |
+| ------------------------- | --------- |
+| `ageSeconds`              | function  |
+| `assessStorable`          | function  |
+| `freshnessSeconds`        | function  |
+| `headerDifference`        | function  |
+| `isResponseCacheKey`      | function  |
+| `judgeResponse`           | function  |
+| `mergeStoredHeaders`      | function  |
+| `requestCredential`       | function  |
+| `responseCacheKey`        | function  |
+| `servableTo`              | function  |
+| `variantKey`              | function  |
+| `varyNames`               | function  |
+| `SINGLE_RESPONSE_HEADERS` | const     |
+| `RequestCredentialInput`  | interface |
+| `ResponseCacheKeyInput`   | interface |
+| `ResponseJudgement`       | interface |
+| `ResponseScope`           | interface |
+| `StorableInput`           | interface |
+| `RequestCredential`       | type      |
+| `ResponseStoreRefusal`    | type      |
+| `StoredHeader`            | type      |
+
 ### `@setu-ts/common/retry-delay`
 
 | Export          | Kind     |
@@ -1345,9 +1385,13 @@ argument structurally, and the one adapter fits every plugin's `client` option â
 Streams messaging, the realtime backplane (`client` and `subscriber`), the scheduler lock,
 idempotency and the auth rate-limit store.
 
-- **One client per plugin.** Most plugins close their client when the application stops, so a client
-  shared between plugins would be closed under the others. The backplane takes two:
-  `client: fromNodeRedis(base)` and `subscriber: fromNodeRedis(base.duplicate())`.
+- **Who closes it.** Your application closes a client it passes in; every plugin leaves it open, so
+  several plugins can share one. The exception is a client from a factory,
+  `fromNodeRedis(() => client)`: the plugin that gets it closes it. The auth rate-limit and quota
+  stores are no plugins: their `disconnect()` and `close()`, which your application calls, close the
+  client passed to them (the rate-limit store only when it has used it). The backplane needs a
+  second connection: `client: fromNodeRedis(base)` and
+  `subscriber: fromNodeRedis(base.duplicate())`.
 - **Lazy connect.** The adapter connects on its first command (or when a plugin calls `connect()`),
   as ioredis does by default, so building it opens no socket. A client you already connected is used
   as it is.

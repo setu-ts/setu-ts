@@ -423,3 +423,80 @@ describe('ReconnectSupervisor', () => {
     expect(sup.faulted).toBe(false);
   });
 });
+
+describe('ReconnectSupervisor notifications', () => {
+  const observe = (events: string[], throws = false): ReconnectSupervisor => {
+    const sup = new ReconnectSupervisor({
+      runtime: makeRuntime(makeClock()),
+      mode: 'observe',
+      attachFaultListener: () => () => {},
+      onLost: () => {
+        events.push('lost');
+        if (throws) throw new Error('listener');
+      },
+      onRestored: () => {
+        events.push('restored');
+        if (throws) throw new Error('listener');
+      },
+    });
+    sup.start();
+    return sup;
+  };
+
+  it.each([false, true])('tells once per outage, also when listeners throw: %s', (throws) => {
+    const events: string[] = [];
+    const sup = observe(events, throws);
+    sup.recovered();
+    expect(events).toEqual([]);
+    sup.fault();
+    sup.fault();
+    expect(events).toEqual(['lost']);
+    sup.recovered();
+    sup.recovered();
+    expect(events).toEqual(['lost', 'restored']);
+    expect(sup.faulted).toBe(false);
+    sup.fault();
+    expect(events).toEqual(['lost', 'restored', 'lost']);
+    sup.stop();
+    sup.recovered();
+    sup.fault();
+    expect(events).toHaveLength(3);
+  });
+
+  it('drive: tells about the recovery after replay, and not after stop', async () => {
+    for (const stopDuringReplay of [false, true]) {
+      const clock = makeClock();
+      const events: string[] = [];
+      const replay = Promise.withResolvers<void>();
+      let attached = 0;
+      const sup = new ReconnectSupervisor({
+        runtime: makeRuntime(clock),
+        mode: 'drive',
+        initialMs: 1,
+        maxMs: 1,
+        reconnect: () => Promise.resolve(),
+        replay: async () => {
+          events.push('replay');
+          await replay.promise;
+        },
+        attachFaultListener: () => {
+          attached++;
+          return () => attached--;
+        },
+        onLost: () => events.push('lost'),
+        onRestored: () => events.push('restored'),
+      });
+      sup.start();
+      sup.fault();
+      clock.advance(1);
+      await flush();
+      expect(events).toEqual(['lost', 'replay']);
+      if (stopDuringReplay) sup.stop();
+      replay.resolve();
+      await flush();
+      expect(events).toEqual(['lost', 'replay', ...(stopDuringReplay ? [] : ['restored'])]);
+      expect(attached).toBe(stopDuringReplay ? 0 : 1);
+      sup.stop();
+    }
+  });
+});
