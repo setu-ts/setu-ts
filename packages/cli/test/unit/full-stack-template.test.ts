@@ -1142,12 +1142,14 @@ describe('full-stack csrf exclusions', () => {
       runtime: 'deno',
       csrfExclude: 'csrfExclusions()',
     });
-    expect(args).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(args).toContain("csrf: { signInPage: '/login', exclude: [...csrfExclusions()] },");
     expect(args).not.toContain('\\');
   });
 
   it('excludes nothing when no exclusion is supplied', () => {
-    expect(FULL_STACK_TEMPLATE.appFactory!.args!({ runtime: 'deno' })).toContain('csrf: {},');
+    expect(FULL_STACK_TEMPLATE.appFactory!.args!({ runtime: 'deno' })).toContain(
+      "csrf: { signInPage: '/login' },",
+    );
   });
 });
 

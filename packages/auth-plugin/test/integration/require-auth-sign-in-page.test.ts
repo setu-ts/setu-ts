@@ -256,27 +256,27 @@ it('M139a redirects a bearer principal on a cookie-only page', async () => {
 });
 
 describe('requireAuth({ signInPage }) on a page-data request', () => {
-  /** Method, matched route, the page the request is for, and the answer. */
-  const CASES: readonly (readonly [string, string, string, number, string | null])[] = [
-    ['GET', '/*', '/reports?tab=2', 302, '/login?returnTo=%2Freports%3Ftab%3D2'],
+  /** Method, the page the request is for (none for any other request), and the answer. */
+  const CASES: readonly (readonly [string, string | undefined, number, string | null])[] = [
+    ['GET', '/reports?tab=2', 302, '/login?returnTo=%2Freports%3Ftab%3D2'],
     // The page itself, or its data request would reload it for ever.
-    ['GET', '/*', '/login', 401, null],
-    // An application route whose own address ends in `.data`.
-    ['GET', '/reports.data', '/reports', 401, null],
-    ['POST', '/*', '/reports', 401, null],
-    ['HEAD', '/*', '/reports', 401, null],
+    ['GET', '/login', 401, null],
+    // An application route whose own address ends in `.data` is not published.
+    ['GET', undefined, 401, null],
+    ['POST', '/reports', 401, null],
+    ['HEAD', '/reports', 401, null],
   ];
-  it.each(CASES)('%s on %s for %s answers %s', async (method, route, path, status, location) => {
+  it.each(CASES)('%s for %s answers %s', async (method, path, status, location) => {
     const app = createApplication({ plugins: [RuntimePlugin()] });
     // What ReactRouterPlugin publishes.
     app.middleware.add(
       (ctx, next) => {
-        ctx.state.set(PAGE_DATA_REQUEST_STATE_KEY, { path, route: '/*' });
+        if (path !== undefined) ctx.state.set(PAGE_DATA_REQUEST_STATE_KEY, { path });
         return next();
       },
       { priority: 255 },
     );
-    app.router[method.toLowerCase() as 'get' | 'post' | 'head'](route, {
+    app.router[method.toLowerCase() as 'get' | 'post' | 'head']('/*', {
       middleware: [requireAuth({ signInPage: '/login' })],
       handler: (ctx) => ctx.response.text('reached'),
     });

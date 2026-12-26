@@ -278,6 +278,9 @@ export {
   rateLimitMetadataOf,
 } from './http.ts';
 
+// Browser page loads and the application's own pages
+export { isPageNavigation, parsePagePath } from './http/navigation.ts';
+
 // Shared content negotiation
 export {
   acceptsMediaType,

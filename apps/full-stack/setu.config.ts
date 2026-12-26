@@ -92,7 +92,8 @@ export async function createApp(
         },
         session: {
           secret: config.get<string>('SESSION_SECRET', { default: DEV_SESSION_SECRET }),
-          csrf: {},
+          // A form sent after the session ended goes to the sign-in page.
+          csrf: { signInPage: '/login' },
         },
         // The products module reads the database capability; memory keeps the
         // example runnable with no backend. `main.ts`, `dev.ts` and `smoke.ts` seed it

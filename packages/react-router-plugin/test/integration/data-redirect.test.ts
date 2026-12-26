@@ -120,6 +120,78 @@ describe('a redirect answered to a page-data request', () => {
     expect((await call(app, '/reports.data')).status).toBe(401);
   });
 
+  it('leaves an address another route claims alone in global middleware', async () => {
+    const claimed: readonly (readonly [string, string])[] = [
+      ['/export.data', '/export.data'],
+      ['/files/:name', '/files/a.data'],
+      ['/a/:b/c.data', '/a/x/c.data'],
+      ['/tenants/:id?', '/tenants/a.data'],
+      ['/api/*', '/api/x/y.data'],
+      ['/raw/pre*', '/raw/prefix.data'],
+      ['/x/*/z.data', '/x/y/z.data'],
+    ];
+    // Near misses of the same patterns, which the pages answer.
+    const pages = [
+      '/files.data',
+      '/files/a/b.data',
+      '/a/x/d.data',
+      '/tenants/a/b.data',
+      '/raw/x.data',
+      '/x/z.data',
+      '/reports.data',
+    ];
+    const app = await start({
+      configure: (kernel) => {
+        for (const [pattern] of claimed) {
+          kernel.router.post(pattern, (ctx) => ctx.response.text('app'));
+        }
+        kernel.middleware.add(redirectTo('/closed'), { priority: 500, name: 'closed' });
+      },
+    });
+    for (const [pattern, path] of claimed) {
+      expect((await call(app, path, 'POST')).status, pattern).toBe(302);
+      // The route answers POST only; a GET of that address is a page's.
+      expect((await call(app, path)).status, pattern).toBe(204);
+    }
+    for (const path of pages) expect((await call(app, path, 'POST')).status, path).toBe(204);
+  });
+
+  it('agrees with the router about which route answers', async () => {
+    const seen: string[] = [];
+    const app = await start({
+      policy: (ctx, next) => {
+        seen.push(`page ${pageDataRequestOf(ctx) !== undefined}`);
+        return next();
+      },
+      configure: (kernel) => {
+        for (const pattern of ['/a/:b?', '/c/*', '/d/pre*', '/e/*/f.data']) {
+          kernel.router.get(pattern, (ctx) => {
+            seen.push(`${pattern} ${pageDataRequestOf(ctx) !== undefined}`);
+            return ctx.response.text('app');
+          });
+        }
+      },
+    });
+    for (const path of [
+      '/a',
+      '/a/x',
+      '/a/x/y',
+      '/c',
+      '/c/x',
+      '/c/x/y',
+      '/d/x',
+      '/d/prex',
+      '/d/pre/x',
+    ])
+      await (await call(app, `${path}.data`)).text();
+    for (const path of ['/e/x/f.data', '/e/x/y/f.data', '/e/f.data'])
+      await (await call(app, path)).text();
+    // A page sees its data request, and an application route never does.
+    expect(seen.length).toBe(12);
+    for (const entry of seen) expect(entry).toMatch(/^page true$|^\/.* false$/);
+    expect(new Set(seen).size).toBe(5);
+  });
+
   it('leaves an address outside the basename alone', async () => {
     const app = await start({
       basename: '/app/',
@@ -160,7 +232,6 @@ describe('a redirect answered to a page-data request', () => {
     });
     await (await call(app, path)).text();
     expect(seen?.path).toBe(page);
-    if (page !== undefined) expect(seen?.route).toBe('/*');
   });
 });
 

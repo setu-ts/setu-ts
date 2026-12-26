@@ -391,7 +391,7 @@ describe('withWorkspaceMember — the transport module', () => {
     );
     const args = member.appFactory?.args?.({ runtime: 'deno', ...member.appFactoryContext }) ?? '';
     expect(args).toContain('messaging: messagingOptions(config),');
-    expect(args).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(args).toContain("csrf: { signInPage: '/login', exclude: [...csrfExclusions()] },");
   });
 
   it('keeps the template own options when the queue has none', () => {

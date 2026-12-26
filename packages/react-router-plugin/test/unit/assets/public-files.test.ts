@@ -309,6 +309,53 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
       }),
   };
 
+  it('serves a public file under the basename, and one put in a folder of that name', async () => {
+    const root = '/srv/app/build/client';
+    const harness = makeHarness({
+      [`${root}/robots.txt`]: encoder.encode('root'),
+      [`${root}/app/own.txt`]: encoder.encode('folder'),
+      [`${root}/both.txt`]: encoder.encode('root'),
+      [`${root}/app/both.txt`]: encoder.encode('folder'),
+    });
+    await harness.register({ ...baseOptions, basename: '/app/' });
+    const catchAll = harness.getHandlers.find((r) => r.pattern === '/app/*');
+    const read = async (path: string): Promise<string> => {
+      const response = buildMockResponse();
+      await (catchAll?.handler as RouteHandler)(buildMockCtx(path, response));
+      return new TextDecoder().decode(response.sentBody ?? new Uint8Array());
+    };
+    expect(await read('/app/robots.txt')).toBe('root');
+    expect(await read('/app/own.txt')).toBe('folder');
+    expect(await read('/app/both.txt')).toBe('root');
+    for (const path of ['/app/', '/app//srv/app/build/client/robots.txt', '/app/../robots.txt']) {
+      expect(await read(path), path).not.toBe('root');
+    }
+  });
+
+  const withBuild = (publicPath: string) => ({
+    ...baseOptions,
+    loadRequestHandler: async () => ({
+      ...(await baseOptions.loadRequestHandler('', '')),
+      pageRoutes: { build: () => ({ publicPath }), matchRoutes: () => null },
+    }),
+  });
+  it.each([
+    [{ ...withBuild('/'), basename: '/app' }, 1],
+    [{ ...withBuild('/app/'), basename: '/app' }, 0],
+    [withBuild('/'), 0],
+    [{ ...withBuild('/'), basename: '/app', mode: 'development' }, 0],
+    [{ ...withBuild('/'), basename: '/app', publicFiles: false }, 0],
+    [{ ...baseOptions, basename: '/app' }, 0],
+  ])(
+    'warns once when the build loads files from outside the basename, case %#',
+    async (options, count) => {
+      const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      await makeHarness({}, warnings).register(options);
+      expect(warnings).toHaveLength(count);
+      if (count > 0) expect(warnings[0]!.meta?.hint).toContain("base: '/app/'");
+    },
+  );
+
   it('serves a build-root file ahead of the SSR catch-all by default', async () => {
     const harness = makeHarness({
       // `public/robots.txt` is copied to the client-build ROOT — the PARENT of

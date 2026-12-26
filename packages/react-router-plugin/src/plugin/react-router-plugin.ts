@@ -8,6 +8,7 @@
 import { optionChecks } from '@setu-ts/common/checks';
 import type {
   HealthCheckResult,
+  ILogger,
   IPlugin,
   IPluginContext,
   ISsrService,
@@ -16,7 +17,7 @@ import type {
 } from '@setu-ts/common';
 // IRuntimeServices type used via ctx.runtime (non-optional property)
 import { CAPABILITIES, describeError, PLUGIN_PRIORITY } from '@setu-ts/common';
-import type { ReactRouterPluginOptions } from '../interfaces/index.ts';
+import type { ReactRouterPluginOptions, SsrRuntime } from '../interfaces/index.ts';
 import {
   buildPublicFileHandler,
   buildAssetHandler,
@@ -45,6 +46,31 @@ const DEFAULT_MODE = 'production';
 
 /** All HTTP verbs for the catch-all. */
 const ALL_VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+
+/**
+ * Warns when pages live under a `basename` but the build asks for its files at
+ * `/`: the plugin answers only addresses under the `basename`, so a public file
+ * referred to as `/logo.svg` is a 404.
+ */
+async function warnAboutBase(
+  basename: string,
+  ssrRuntime: SsrRuntime,
+  mode: string,
+  logger: ILogger | undefined,
+): Promise<void> {
+  // Development would have to build the pages first to know.
+  if (basename === '/' || mode !== 'production' || logger === undefined) return;
+  const build = (await ssrRuntime.pageRoutes?.build()) as { publicPath?: unknown } | undefined;
+  if (build?.publicPath !== '/') return;
+  logger.warn(
+    `react-router: pages are served under '${basename}', but the build loads its files from '/'. ` +
+      'Files from public/ answer under the basename only.',
+    {
+      basename,
+      hint: `Set base: '${basename.replace(/\/+$/, '')}/' in vite.config.ts and build again.`,
+    },
+  );
+}
 
 /** Outside the session (260), both CSRF checks (270, 325) and authentication (300), which may redirect. */
 const DATA_REDIRECT_PRIORITY = 255;
@@ -213,7 +239,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       const catchAllPattern = joinWildcard(basename);
       const renderRoute: RouteHandler = (routeCtx) => ssrService.render(routeCtx);
 
-      ctx.middleware.add(dataRedirectMiddleware(basename, catchAllPattern), {
+      ctx.middleware.add(dataRedirectMiddleware(basename, ctx.router, catchAllPattern), {
         priority: DATA_REDIRECT_PRIORITY,
         name: 'react-router-data-redirect',
       });
@@ -249,9 +275,11 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             },
           );
         } else {
+          await warnAboutBase(basename, ssrRuntime, mode, ctx.logger);
           const servePublicFile = buildPublicFileHandler({
             fs: runtime.fs,
             assetsDir: publicRoot,
+            basename,
             cacheControl,
             logger: ctx.logger,
           });

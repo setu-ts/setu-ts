@@ -16,7 +16,12 @@ import type {
   MiddlewareFunction,
   NextFunction,
 } from '@setu-ts/common';
-import { CSRF_TOKEN_ACCESS_STATE_KEY, respondWithError } from '@setu-ts/common';
+import {
+  CSRF_TOKEN_ACCESS_STATE_KEY,
+  isPageNavigation,
+  pageDataRequestOf,
+  respondWithError,
+} from '@setu-ts/common';
 
 import { CsrfTokenMismatchError } from '../errors.ts';
 import type { CsrfFormOptions } from '../options.ts';
@@ -30,6 +35,9 @@ import { verifyWithConfig } from '../csrf/verify.ts';
 /** Status returned when verification fails. */
 const FORBIDDEN = 403;
 
+/** Makes the browser load the target with `GET`, whatever method sent the form. */
+const SEE_OTHER = 303;
+
 /**
  * Builds the form-CSRF middleware.
  *
@@ -41,7 +49,8 @@ const FORBIDDEN = 403;
  * header-credential strategy authenticated it and it restored no session (the
  * session is new).
  *
- * On failure it answers `403` and does **not** call `next()`, so neither
+ * On failure it answers `403`, or `303` to `signInPage` when the browser sent a
+ * form without a live session, and does **not** call `next()`, so neither
  * downstream middleware nor the handler runs.
  *
  * @param options - CSRF options; the plugin passes its own `csrf` block through
@@ -98,6 +107,14 @@ export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFun
       await verifyWithConfig(ctx, config);
     } catch (error) {
       if (error instanceof CsrfTokenMismatchError) {
+        if (
+          config.signInPage !== undefined &&
+          getSession(ctx).isNew &&
+          (isPageNavigation(ctx.request.headers) || pageDataRequestOf(ctx) !== undefined)
+        ) {
+          ctx.response.redirect(config.signInPage, SEE_OTHER);
+          return;
+        }
         // The reason is deliberately not echoed to the client: it would tell an
         // attacker whether the session or the token was the problem.
         respondWithError(ctx, {

@@ -925,7 +925,7 @@ try {
     const project = `${ws}/apps/web`;
     const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');
     expect(config).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
-    expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(config).toContain("csrf: { signInPage: '/login', exclude: [...csrfExclusions()] },");
     const module = await nodeFs.readFile(`${project}/src/transport/index.ts`, 'utf8');
     expect(module).toContain(
       "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",

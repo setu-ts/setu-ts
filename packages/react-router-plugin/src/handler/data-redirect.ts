@@ -8,7 +8,7 @@
  *
  * @module
  */
-import type { MiddlewareFunction, PageDataRequest } from '@setu-ts/common';
+import type { IRequest, IRouterApi, MiddlewareFunction, PageDataRequest } from '@setu-ts/common';
 import { PAGE_DATA_REQUEST_STATE_KEY } from '@setu-ts/common';
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
@@ -26,28 +26,61 @@ export function pagePathOf(pathname: string): string {
     : pathname.replace(/\.data$/, '');
 }
 
+/**
+ * Whether a route pattern matches a path: static segments, `:name`, a final
+ * `:name?`, and `*`, which matches the rest when it ends the pattern.
+ */
+function matchesPattern(pattern: string, pathname: string): boolean {
+  const parts = pattern.split('/');
+  const segments = pathname.split('/');
+  for (const [index, part] of parts.entries()) {
+    const segment = segments[index];
+    if (part.endsWith('*') && index === parts.length - 1) {
+      return segments.slice(index).join('/').startsWith(part.slice(0, -1));
+    }
+    if (segment === undefined) return part.startsWith(':') && part.endsWith('?');
+    if (part !== '*' && !part.startsWith(':') && part !== segment) return false;
+  }
+  return segments.length === parts.length;
+}
+
+/**
+ * Whether a route other than the pages' catch-all answers the path. Every other
+ * route is more specific than the catch-all, so the router prefers it.
+ */
+function isClaimed(router: IRouterApi, method: string, pathname: string, pages: string): boolean {
+  return router
+    .listRoutes()
+    .some(
+      (route) =>
+        route.path !== pages &&
+        (route.method === method || (method === 'HEAD' && route.method === 'GET')) &&
+        matchesPattern(route.path, pathname),
+    );
+}
+
 /** Reads the page a data request under `prefix` is for; `undefined` for any other request. */
 function pageDataRequest(
-  requestUrl: string,
+  request: IRequest,
   prefix: string,
-  route: string,
+  router: IRouterApi,
+  pages: string,
 ): PageDataRequest | undefined {
   // Most requests are not data requests: decide that before parsing the URL.
-  if (!requestUrl.includes('.data')) return undefined;
-  const url = new URL(requestUrl);
+  if (!request.url.includes('.data')) return undefined;
+  const url = new URL(request.url);
   // A page path that starts with `//` would name another host in a redirect.
   if (!url.pathname.endsWith('.data') || url.pathname.startsWith('//')) return undefined;
   const path = pagePathOf(url.pathname);
   if (path !== prefix && !path.startsWith(prefix === '/' ? '/' : `${prefix}/`)) return undefined;
+  // Global middleware runs before routing, so the routes are asked here.
+  if (isClaimed(router, request.method, url.pathname, pages)) return undefined;
   // `_routes` lists the loaders to run; it is no part of the page's address.
   const fields = url.search
     .slice(1)
     .split('&')
     .filter((field) => field !== '' && !new URLSearchParams(field).has('_routes'));
-  return Object.freeze({
-    path: fields.length === 0 ? path : `${path}?${fields.join('&')}`,
-    route,
-  });
+  return Object.freeze({ path: fields.length === 0 ? path : `${path}?${fields.join('&')}` });
 }
 
 /**
@@ -59,22 +92,24 @@ function pageDataRequest(
  * not serve.
  *
  * @param basename - The plugin's `basename`
- * @param route - The pattern of the plugin's catch-all route
+ * @param router - The application's routes; one that claims the address keeps its answer
+ * @param pages - The pattern of the plugin's catch-all route
  * @returns The middleware
  */
-export function dataRedirectMiddleware(basename: string, route: string): MiddlewareFunction {
+export function dataRedirectMiddleware(
+  basename: string,
+  router: IRouterApi,
+  pages: string,
+): MiddlewareFunction {
   const prefix = basename.replace(/\/+$/, '') || '/';
   return async (ctx, next) => {
-    const request = pageDataRequest(ctx.request.url, prefix, route);
+    const request = pageDataRequest(ctx.request, prefix, router, pages);
     if (request === undefined) {
       await next();
       return;
     }
     ctx.state.set(PAGE_DATA_REQUEST_STATE_KEY, request);
     await next();
-    // Another route may own an address that ends in `.data`. No route yet means a
-    // global middleware answered before routing.
-    if (ctx.route !== undefined && ctx.route !== route) return;
     const { status, headers } = ctx.response.snapshot();
     const location = headers.get('location');
     if (location === null || !REDIRECT_STATUSES.has(status)) return;

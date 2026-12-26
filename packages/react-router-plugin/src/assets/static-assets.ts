@@ -259,12 +259,15 @@ export function createPublicFileHandler(options: {
 export function buildPublicFileHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
+  /** Where the pages live. A file is looked up without it first. @since 0.15.0 */
+  basename?: string;
   cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
   /** Reports changes in filesystem availability. @since 0.15.0 */
   logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): (ctx: IRequestContext) => Promise<HandlerResult | undefined> {
   const { fs, assetsDir, logger } = options;
   const cacheControl = options.cacheControl ?? CACHE_CONTROL_MUST_REVALIDATE;
+  const prefix = (options.basename ?? '').replace(/\/+$/, '');
   return createStaticFileRoute({
     fs,
     logger,
@@ -278,7 +281,12 @@ export function buildPublicFileHandler(options: {
         if (decodedPath === '' || decodedPath === '/') return undefined;
         // Strip the single leading slash so the remainder is root-relative.
         // isLexicallyContained rejects absolute paths outright.
-        const file = await resolve(decodedPath.slice(1));
+        // Under a basename, `/app/robots.txt` is `public/robots.txt`; a file that
+        // was put in `public/app/` keeps its address.
+        const file =
+          (prefix !== '' && decodedPath.startsWith(`${prefix}/`)
+            ? await resolve(decodedPath.slice(prefix.length + 1))
+            : undefined) ?? (await resolve(decodedPath.slice(1)));
         if (file === undefined) return undefined;
         return respond(ctx, {
           path: file.path,
