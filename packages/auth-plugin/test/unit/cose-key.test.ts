@@ -147,7 +147,7 @@ describe('coseKeyToJwk', () => {
 it('refuses malformed RSA and Ed25519 map fields', () => {
   const rsa = new Map<number, number | Uint8Array>([
     [1, 3],
-    [-1, new Uint8Array(256)],
+    [-1, new Uint8Array(256).fill(0xff)],
     [-2, new Uint8Array([1, 0, 1])],
   ]);
   expect(coseKeyToJwk(rsa, 'RS256')?.kty).toBe('RSA');

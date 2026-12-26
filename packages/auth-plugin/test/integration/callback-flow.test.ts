@@ -316,7 +316,7 @@ describe('sign-in callback route', () => {
     expect(accepted.status).toBe(302);
   });
 
-  it('refuses a token response with no ID token, a provider error, and an unreachable provider', async () => {
+  it('refuses a token response with no ID token, and a provider error; an unreachable provider is 503', async () => {
     await start();
     let params = await followLogin(harness, jar);
     harness.state.omitIdToken = true;
@@ -335,16 +335,18 @@ describe('sign-in callback route', () => {
 
     params = await followLogin(harness, jar);
     // A body the fake cannot serialize makes the seam reject, as a network
-    // failure would: the refusal must still be the fixed detail, never a 500.
+    // failure would: a fixed detail, never a 500, and no word against the user.
     harness.state.tokenAnswer = {
       get body(): unknown {
         throw new Error('connection reset');
       },
     };
-    await expectRefused(
-      await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' }),
-      'exchange-failed',
-    );
+    const response = await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
+    expect(response.status).toBe(503);
+    expect(await json(response)).toEqual({
+      error: 'Service Unavailable',
+      detail: 'provider-unavailable',
+    });
   });
 
   it('refuses with 403 when toPrincipal returns null, and answers 503 when it throws', async () => {

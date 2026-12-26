@@ -4,6 +4,7 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { JwtService } from '../../src/services/jwt-service.ts';
+import { hs256Token } from '../fixtures/hs256-token.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { lenientDecode, spareBitVariants } from '../fixtures/base64url-variants.ts';
 
@@ -391,20 +392,7 @@ describe('token lifetimes and claims', () => {
   const jwt = new JwtService(runtime, { algorithm: 'HS256', secret });
 
   /** A correctly signed token with any header members and any payload text. */
-  async function signed(payload: string, header: object = {}): Promise<string> {
-    const encode = (text: string) => Buffer.from(text).toString('base64url');
-    const head = encode(JSON.stringify({ alg: 'HS256', typ: 'JWT', ...header }));
-    const input = `${head}.${encode(payload)}`;
-    const key = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign'],
-    );
-    const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(input));
-    return `${input}.${Buffer.from(mac).toString('base64url')}`;
-  }
+  const signed = (payload: string, header?: object) => hs256Token(secret, payload, header);
 
   it('ends a token after 15 minutes when nothing says otherwise', async () => {
     for (const options of [undefined, {}, { audience: 'api' }]) {

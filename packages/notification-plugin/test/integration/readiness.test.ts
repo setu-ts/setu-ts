@@ -130,7 +130,7 @@ describe('the push channel service-account key', () => {
       ],
     });
     try {
-      if (message === undefined) await expect(app.start()).resolves.toBeDefined();
+      if (message === undefined) await app.start();
       else await expect(app.start()).rejects.toThrow(message);
     } finally {
       await app.stop();

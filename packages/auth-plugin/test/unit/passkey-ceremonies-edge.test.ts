@@ -160,10 +160,9 @@ describe('ceremony edge branches', () => {
     const authenticator = await VirtualAuthenticator.create('ES256');
     const alice = { id: 'alice' };
     const at = { rpId: 'localhost', origin: ORIGIN };
-    const created = await authenticator.registrationResult({
-      ...at,
-      challenge: (await registrationOptionsOf(harness)).challenge,
-    });
+    const { challenge: first, user } = await registrationOptionsOf(harness);
+    authenticator.userHandle = fromBase64Url(user.id);
+    const created = await authenticator.registrationResult({ ...at, challenge: first });
     const register = (body: unknown) =>
       harness.ceremonies.verifyRegistration(harness.ctx, body, alice);
     const malformed = { ok: false, reason: 'malformed' };

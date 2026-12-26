@@ -4,6 +4,7 @@ import { encodeBase64Url } from '../../src/utils/base64url.ts';
 import { generateTestKey, rawToken, signToken } from '../fixtures/issuer-tokens.ts';
 import { request, setupStrategy, valid } from '../fixtures/issuer-strategy-setup.ts';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
+import { AuthCheckError } from '../../src/utils/auth-check.ts';
 import { IssuerStrategy } from '../../src/strategies/issuer-strategy.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -196,10 +197,14 @@ describe('IssuerStrategy refusals', () => {
     ]);
   });
 
-  it('refuses when no key set could be fetched', async () => {
-    expect(
-      await refusal((t) => signToken(t.key, valid()), { jwks: () => ({ status: 500, body: '' }) }),
-    ).toEqual(['no-key-set']);
+  it('cannot decide when no key set could be fetched, which is no refusal', async () => {
+    const t = await setupStrategy({ jwks: () => ({ status: 500, body: '' }) });
+    const token = await signToken(t.key, valid());
+    await expect(t.strategy.authenticate(request(`Bearer ${token}`))).rejects.toMatchObject({
+      source: "the keys of issuer 'idp'",
+      reported: true,
+    });
+    expect(t.refusals).toEqual(['no-key-set']);
   });
 
   it('refetches once for an unknown kid and picks up a rotated key', async () => {
@@ -232,7 +237,9 @@ describe('IssuerStrategy refusals', () => {
     const token = rawToken({ alg: 'RS256', kid: 'unknown' }, valid());
     await t.strategy.authenticate(request(`Bearer ${token}`));
     t.runtime.setHrtime(100_001);
-    await t.strategy.authenticate(request(`Bearer ${token}`));
+    await expect(t.strategy.authenticate(request(`Bearer ${token}`))).rejects.toThrow(
+      AuthCheckError,
+    );
     expect(t.refusals).toEqual(['no-matching-key', 'no-key-set']);
   });
 

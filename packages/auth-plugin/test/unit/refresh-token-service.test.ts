@@ -114,7 +114,7 @@ describe('RefreshTokenService', () => {
       expect(refreshPayload.exp - refreshPayload.iat).toBe(7 * 24 * 60 * 60);
     });
 
-    it('carries configured audience/issuer on both tokens so verify enforces them', async () => {
+    it('writes accessToken.audience and issuer into the access token only', async () => {
       const { jwt, service } = makeService({
         accessToken: { expiresIn: '15m', audience: 'my-app', issuer: 'auth-svc' },
       });
@@ -129,8 +129,10 @@ describe('RefreshTokenService', () => {
         pair.refreshToken,
       );
       expect(refreshPayload.type).toBe('refresh');
-      expect(refreshPayload.aud).toBe('my-app');
-      expect(refreshPayload.iss).toBe('auth-svc');
+      // They name who receives the access token; the refresh token comes back here.
+      expect(refreshPayload.aud).toBeUndefined();
+      expect(refreshPayload.iss).toBeUndefined();
+      expect(await service.refresh(pair.refreshToken)).not.toBeNull();
     });
 
     it('refreshTokenExpiresIn controls the store record expiry', async () => {
@@ -462,12 +464,11 @@ describe('RefreshTokenService', () => {
           expect(claims.exp - claims.iat).toBe(lifetime);
         }
       }
-      for (const expiresIn of ['', '   ', 'soon']) {
-        expect(() => create({ expiresIn })).toThrow(/[Dd]uration/);
-      }
-      // A zero, or a number from untyped code, would sign a token without `exp` or an expired one.
-      for (const expiresIn of ['0s', '0.5s', 0, NaN, Infinity] as string[]) {
-        expect(() => create({ expiresIn })).toThrow('accessToken.expiresIn must be at least 1s');
+      // Including a number from untyped code: each would sign an expired token or one without `exp`.
+      for (const expiresIn of ['', '   ', 'soon', '0s', '0.5s', 0, NaN, Infinity] as string[]) {
+        expect(() => create({ expiresIn })).toThrow(
+          /accessToken\.expiresIn (is not a duration|must be at least 1s)/,
+        );
       }
     });
 
@@ -648,9 +649,10 @@ describe('a revocation store that fails', () => {
     const third = await service.refresh(second!.refreshToken);
     const jtis = [first, second!, third!].map((pair) => jtiOf(pair.accessToken));
     tried.length = 0;
-    failing.add(jtis[0]!);
+    // The first access token was revoked when the second was issued; the store leaves it out.
+    failing.add(jtis[1]!);
     await expect(service.revoke(third!.refreshToken)).rejects.toThrow('store down');
-    expect(new Set(tried)).toEqual(new Set(jtis));
+    expect(new Set(tried)).toEqual(new Set([jtis[1], jtis[2]]));
     expect(await revocations.isRevoked(jtis[2]!)).toBe(true);
     // Access tokens past their end are refused anyway and cost no write.
     tried.length = 0;

@@ -1509,6 +1509,8 @@ describe('passkey paths — real ceremonies', () => {
     // exists to name a principal.
     const outcome = await harness.ceremonies.verifyAuthentication(harness.ctx, {
       id: 'cred-1',
+      rawId: 'cred-1',
+      type: 'public-key',
       response: { clientDataJSON: 'x', authenticatorData: 'y', signature: 'z' },
     });
     expect(outcome).toEqual({ ok: false, reason: 'challenge-missing' });

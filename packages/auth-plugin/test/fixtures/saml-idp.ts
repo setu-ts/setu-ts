@@ -151,7 +151,7 @@ export function responseXml(
 
 /** Base64 for a SAMLResponse form field. */
 export function encode(xml: string): string {
-  return btoa(String.fromCharCode(...new TextEncoder().encode(xml)));
+  return Buffer.from(xml).toString('base64');
 }
 
 /** Inflates a Redirect-binding SAMLRequest and returns its `ID`. */
