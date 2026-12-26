@@ -79,7 +79,8 @@ kinds of cache:
   tenant.
 - **`cloudflare-plugin`'s Cache API middleware** keys on a URL, which the platform matches with no
   request headers, so it carries the locale in its default key instead, under the same ordering
-  conditions below; a custom `key` must include `ctx.request.locale` itself.
+  conditions below; a custom `key` must include `ctx.request.locale` itself. Build it with
+  `cacheApiKey`, or responses with `Vary: Accept-Language` are not stored.
 
 Both hold only when the cache runs after the locale is final, which means after the locale
 middleware. A global cache needs a higher priority number than that middleware's: 45 by default, or

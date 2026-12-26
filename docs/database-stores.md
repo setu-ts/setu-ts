@@ -298,6 +298,8 @@ increments the version once and writes the lease. `markSent` and `markFailure` r
 version; `deleteNow` uses the same predicate through `deleteWhere`. A version miss on a pending row
 answers `claim-lost` and writes nothing. `markFailure` clears the lease; `markInvalid` requires only
 `kind` and `pending`, writes `failed`/`invalid-row`, clears the lease and preserves attempts.
+`releaseFailed` reads the failed rows in pages of 100 and releases each with the transition
+`release` uses.
 
 `release('retry')` requires `failed`, resets attempts, the lease and `lastError`, and keeps the
 version — so a row poisoned for an exhausted `claimVersion` (`MAX_SAFE_INTEGER`, stored by a normal

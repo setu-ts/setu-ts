@@ -12,6 +12,139 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Close the Redis clients you pass in
+
+**Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's
+`distributedLock`, `RealtimeBackplanePlugin`, `CachePlugin` or the Redis Streams broker.
+
+These plugins no longer close it when the application stops, so close it yourself, after
+`app.stop()`; an open client can keep the process running. Clients a plugin builds from a `url`, or
+from `fromNodeRedis(() => ...)`, are still closed for you.
+
+### Expect JSON copies from the memory queue
+
+**Who:** applications and tests that use the `memory` queue adapter.
+
+A processor now receives a copy of the payload as JSON gives it: a `Date` arrives as a string, and a
+`bigint` rejects `add()`. In tests, compare payloads by value (`toEqual`), not by reference.
+
+### Leave out event metadata you do not have
+
+**Who:** producers that pass `null` for `correlationId`, `causationId` or `aggregateId`.
+
+`publishIntegrationEvent` and `outbox.write` now throw a `TypeError` for it. Leave the field out, or
+pass `undefined`.
+
+### Pass the unit of work to `outbox.write` and `audit.log`
+
+**Who:** code that passes the database service as the scope of either call.
+
+Such a write never joined your transaction, and is now a compile error and a `TypeError`. Pass the
+unit of work the `db.transaction(async (uow) => ...)` callback receives.
+
+### Update a hand-written Redis lock client
+
+**Who:** applications whose `distributedLock.client` is neither ioredis nor `fromNodeRedis`.
+
+The lock now calls `set(key, value, 'PX', ttl, 'NX')`; the flags were in the order
+`'NX', 'PX', ttl`.
+
+### Raise `amqplib` to `^2.4.5`
+
+**Who:** applications that use RabbitMQ with `@setu-ts/messaging-plugin` or `@setu-ts/queue-plugin`.
+
+Set `amqplib` to `^2.4.5` and remove `@types/amqplib`, as the package has its own types. With
+`heartbeat=0` in the URL there are now no heartbeats; before, the server's interval applied. To keep
+another version, install it under another name and pass its connection as `client`; 0.10 also needs
+its types under that name (`@types/<name>@npm:@types/amqplib@0.10`). The plugins do not reopen a
+connection you pass in: when it is lost, restart the application.
+
+### Give every subscription its own queue
+
+**Who:** applications that subscribe two topics with one `queue`, subscribe one topic twice without
+`queue` and `fanOut`, or pass an empty `queue`.
+
+These are now refused, with `QueueTopicConflictError`, `SharedDefaultQueueError` and `TypeError`.
+Use one queue per topic, and leave `queue` out for the default. For two subscribers of one topic,
+give each its own `queue`, or pass `fanOut: true` to give each every message.
+
+### Subscribe before you publish to a new group
+
+**Who:** applications on Redis Streams or NATS whose new subscribers expect old messages.
+
+A group that is new on the server now starts at the messages published after it, except on a NATS
+stream with work-queue retention. Groups that exist go on where they stopped. In tests, subscribe
+first.
+
+### Create the dead-letter topics of Kafka and NATS
+
+**Who:** applications on Kafka without `auto.create.topics.enable`, or on a NATS stream they created
+themselves.
+
+Create the topic `<topic>.dead.<group>` for each Kafka subscription, or add the subject
+`_setu_dead.<stream>.>` to the NATS stream. The
+[brokers guide](./messaging-brokers.md#kafka-failures) gives the exact names. Without them, a
+message whose attempts are used up holds its Kafka partition, or is retried on NATS.
+`consumerRetry: false` keeps no copy.
+
+### Set `concurrency: 1` for handlers that need order
+
+**Who:** applications on NATS or Pub/Sub whose handlers rely on running one at a time.
+
+Up to 32 handlers of one subscription now run at once. Set `concurrency: 1`, or on Pub/Sub publish
+with an `orderingKey`.
+
+### Keep handled Redis stream messages if you read them
+
+**Who:** applications on Redis Streams that read a stream again later, or outside the framework.
+
+Messages every group has handled are now removed after an hour. Set `trimHandled: false` to keep
+them. A group nobody uses any more holds messages back: delete it with `XGROUP DESTROY`.
+
+### Give the process more time to stop
+
+**Who:** applications deployed with manifests generated before this release.
+
+A stop now also waits up to 5 seconds each for message handlers and scheduled jobs. Raise
+`terminationGracePeriodSeconds` and `stop_grace_period` to 45 seconds, or lower the waits
+([shutdown times](./deployment.md#how-the-pieces-line-up)).
+
+### Expect new cache keys in Redis
+
+**Who:** applications with `CachePlugin({ store: 'redis' })`.
+
+Without a `prefix`, keys now start with `cache:default:` or `cache:<name>:`. The cache starts empty
+once, and sessions stored in it are signed out. Old entries stay until their TTL ends, and without a
+TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then rejects.
+
+### Check the routes behind a response cache
+
+**Who:** applications that use `cacheMiddleware` or `cacheApiMiddleware`.
+
+- Responses to requests with a credential, a signed-in user or a guard are stored only when they say
+  `Cache-Control: public`. `no-cache` responses are never stored.
+- Without `ttlSeconds` and a store default, `cacheMiddleware` stores for 60 seconds.
+- To delete a stored response, use `cachedResponseKey` instead of a key you built; delete `HEAD`
+  separately.
+- Code that builds a `CachedResponsePayload` needs its new required fields.
+- `cacheApiMiddleware` stores no response whose `Vary` names a request header beyond the ones
+  [its README](../packages/cloudflare-plugin/README.md) lists, such as `Origin` from CORS. Use
+  `cacheMiddleware` for those. Build a custom `key` with `cacheApiKey({ url, tenant, locale })`,
+  with parts of your own in the `url`.
+
+### Check code that relies on `getOrSet` and transactions
+
+**Who:** applications that use the cache in their own code.
+
+- When a shared load fails, every waiting caller now gets the error, unless the first caller was
+  cancelled. Retry in the caller if you need another attempt.
+- Set `joinTimeoutMs` (default 5000) above the time your slowest loader takes, or its value may
+  never be stored under steady traffic.
+- A value kept by `staleSeconds` is returned past its TTL only to `getOrSet` calls that pass
+  `staleSeconds`.
+- Inside `db.transaction()`, other requests see a value from `cache.set()` only after the commit.
+- Without a TTL an entry never expires. Set `defaultTtl` to change that.
+
 ### Stay on `prisma` 7
 
 **Who:** applications with `@setu-ts/database-plugin` and Prisma.
