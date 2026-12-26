@@ -10,7 +10,8 @@
  * certain it reports nothing rather than guess: a `flatRoutes` call without a
  * literal `rootDirectory`, a route helper or route object with a computed file,
  * a call to anything else, an import from another module, a syntax error, a
- * missing or linked `app/routes.ts`, or a link in the walk.
+ * missing or linked `app/routes.ts`, or a link in the walk. A file that only
+ * re-exports another module with `export *` is left out for the same reason.
  *
  * A helper kept beside its page is not a finding: a file is reported only when
  * it exports something only a route module has, such as a default component or a
@@ -37,6 +38,9 @@ const ROUTE_FILE = /\.(?:tsx|ts|jsx|js)$/;
 /** Files with a route file's extension that nobody means as a page. */
 const NOT_A_PAGE = /\.(?:d|test|spec|server|client)\.(?:tsx|ts|jsx|js)$/;
 
+/** Directories whose modules React Router keeps out of the other bundle; none is a page. */
+const NOT_PAGES = /^\.(?:server|client)$/;
+
 /** The exports that make a module a page or a resource route. */
 const ROUTE_EXPORTS: ReadonlySet<string> = new Set([
   'default',
@@ -44,6 +48,8 @@ const ROUTE_EXPORTS: ReadonlySet<string> = new Set([
   'action',
   'clientLoader',
   'clientAction',
+  'middleware',
+  'clientMiddleware',
 ]);
 
 /**
@@ -288,6 +294,7 @@ async function walkRouteFiles(
       return false;
     }
     if (stat.isDirectory) {
+      if (NOT_PAGES.test(entry)) continue;
       if (depth >= MAX_ROUTE_DEPTH) return false;
       if (!(await walkRouteFiles(fs, dir, realRoot, relative, depth + 1, files))) return false;
     } else if (stat.isFile && ROUTE_FILE.test(entry) && !NOT_A_PAGE.test(entry)) {
@@ -318,29 +325,43 @@ async function parseProgram(
   if (parseBudget !== undefined && !reserveConfigParseBytes(parseBudget, read.source))
     return undefined;
   try {
-    return parseFile(await loadConfigParser(), read.source)?.program;
+    return parseFile(await loadConfigParser(), read.source, !path.endsWith('.ts'))?.program;
   } catch {
     return undefined;
   }
 }
 
-/** Whether a module exports something only a route module has. */
+/** The names a declaration binds: an identifier, or each one inside a pattern. */
+function boundNames(value: unknown): readonly string[] {
+  if (!isNode(value)) return [];
+  if (value.type === 'ObjectPattern')
+    return nodeList(field(value, 'properties')).flatMap((property) =>
+      boundNames(field(property, property.type === 'RestElement' ? 'argument' : 'value')),
+    );
+  if (value.type === 'ArrayPattern') return nodeList(field(value, 'elements')).flatMap(boundNames);
+  if (value.type === 'AssignmentPattern') return boundNames(field(value, 'left'));
+  const name = identifierName(value);
+  return name === undefined ? [] : [name];
+}
+
+/** Whether a module exports something only a route module has. A type is no such export. */
 function exportsRoute(program: AstNode): boolean {
   return nodeList(field(program, 'body')).some((statement) => {
     if (statement.type === 'ExportDefaultDeclaration') return true;
     if (statement.type !== 'ExportNamedDeclaration') return false;
+    if (field(statement, 'exportKind') === 'type') return false;
     const declaration = field(statement, 'declaration');
     const names = isNode(declaration)
       ? [
-          identifierName(field(declaration, 'id')),
-          ...nodeList(field(declaration, 'declarations')).map((entry) =>
-            identifierName(field(entry, 'id')),
+          ...boundNames(field(declaration, 'id')),
+          ...nodeList(field(declaration, 'declarations')).flatMap((entry) =>
+            boundNames(field(entry, 'id')),
           ),
         ]
-      : nodeList(field(statement, 'specifiers')).map((entry) =>
-          identifierName(field(entry, 'exported')),
-        );
-    return names.some((name) => name !== undefined && ROUTE_EXPORTS.has(name));
+      : nodeList(field(statement, 'specifiers'))
+          .filter((entry) => field(entry, 'exportKind') !== 'type')
+          .flatMap((entry) => boundNames(field(entry, 'exported')));
+    return names.some((name) => ROUTE_EXPORTS.has(name));
   });
 }
 

@@ -91,12 +91,13 @@ Workers projects get neither: the platform compresses the files and there is no 
 
 ### A test database of its own (`.env.test`, `db:migrate:test`)
 
-**Who:** projects on Node, Bun or Deno with `@setu-ts/database-plugin` and Drizzle or Prisma.
+**Who:** projects on Node, Bun or Deno that have, or later add, `@setu-ts/database-plugin` with
+Drizzle or Prisma.
 
-Run `setu add database --type <type>` again. It names a test database in `.env.test`, makes the test
-scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command, which
-Deno prints instead. Files you wrote or edited are kept, and the run prints what to add to them.
-Then:
+Run `setu add database --type <type>` (again). It names a test database in `.env.test`, makes the
+test scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
+which Deno prints instead. Files you wrote or edited are kept, and the run prints what to add to
+them. Then:
 
 1. Run `db:migrate:test`, and again after each new migration.
 2. Run `setu g module` for any module, or copy `assertTestDatabase` from a new project, so

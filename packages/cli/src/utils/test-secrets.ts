@@ -85,8 +85,8 @@ function plan(request: TestSecretsRequest, file: string, contents: string): void
  *
  * The file is created, or gains what it lacks when the CLI wrote it. One the
  * project wrote itself is never changed or un-ignored, though the test scripts
- * still load it, and one its configuration loads is never created: a production
- * start would then accept a committed value.
+ * still load it, and one its configuration loads is neither created nor changed: a
+ * production start would then accept a committed value.
  *
  * @param deps - The filesystem and output sinks
  * @param request - The project and the secrets it gains
@@ -97,15 +97,17 @@ export async function planTestSecrets(
   deps: IEnvPlanningDependencies,
   request: TestSecretsRequest,
 ): Promise<string | undefined> {
-  if (request.config !== undefined && configNamesEnvTest(request.config)) {
+  const existing = await currentText(deps, request, ENV_TEST_FILE);
+  if (existing === null) return undefined;
+  const loadedByApp = request.config !== undefined && configNamesEnvTest(request.config);
+  if (loadedByApp && existing === undefined) {
     deps.log(
       `${ENV_TEST_FILE} was not written: setu.config.ts names it, so the application would load a committed value.`,
     );
-    return '';
+    // The scripts load it all the same: the file may be written by hand later.
+    return (await planLoading(deps, request)) ? '' : undefined;
   }
-  const existing = await currentText(deps, request, ENV_TEST_FILE);
-  if (existing === null) return undefined;
-  if (existing !== undefined && !isGeneratedEnvTest(existing)) {
+  if (existing !== undefined && (loadedByApp || !isGeneratedEnvTest(existing))) {
     const unset = (name: string): boolean => assignedEnvValue(existing, name) === undefined;
     const missing = request.names.filter(unset);
     if (missing.length > 0)

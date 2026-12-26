@@ -121,6 +121,20 @@ describe('findUnlistedRouteFiles', () => {
     ['a server-only module', 'shared.server.ts', 'export default {};\n'],
     ['a client-only module', 'shared.client.ts', 'export default {};\n'],
     ['a file that does not parse', 'broken.tsx', 'export default (\n'],
+    ['a module in a .server folder', 'products/.server/loader.ts', 'export const loader = 1;\n'],
+    ['a module in a .client folder', 'products/.client/map.tsx', PAGE],
+    ['a type named like a route export', 'types.ts', 'export interface action {}\n'],
+    [
+      'a type-only export',
+      'types.ts',
+      "import { loader } from './x.ts';\nexport type { loader };\n",
+    ],
+    [
+      'a type among exports',
+      'types.ts',
+      "import { loader } from './x.ts';\nexport { type loader };\n",
+    ],
+    ['everything of another module', 'index.ts', "export * from './columns.ts';\n"],
   ])('is quiet for a helper beside a page: %s', async (_label, file, text) => {
     const seed = { ...seedWith(ROUTES_TS, []), [`/p/app/routes/${file}`]: text };
     expect(await unlisted(seed)).toEqual([]);
@@ -131,9 +145,34 @@ describe('findUnlistedRouteFiles', () => {
     ['an action constant', 'export const action = () => null;\n'],
     ['a renamed export', 'const run = () => null;\nexport { run as clientLoader };\n'],
     ['a default export by name', 'const Page = () => null;\nexport { Page as default };\n'],
+    ['destructured exports', 'export const { loader, other = 1, ...rest } = make();\n'],
+    ['a renamed destructured export', 'export const { read: loader } = make();\n'],
+    ['an array of exports', 'export const [, action = null] = make();\n'],
+    ['middleware alone', 'export const middleware = [];\n'],
   ])('warns for a route module with %s', async (_label, text) => {
     const seed = { ...seedWith(ROUTES_TS, []), '/p/app/routes/orphan.ts': text };
     expect(await unlisted(seed)).toEqual(['app/routes/orphan.ts']);
+  });
+
+  it('warns for the pages a new project generates, which contain JSX', async () => {
+    const fs = createFakeFs({});
+    const run = (argv: readonly string[], cwd: string) =>
+      runCli(argv, { fs, cwd, now: () => 0, log: () => {}, error: () => {} });
+    expect(await run(['new', 'shop', '--template', 'full-stack', '--yes'], '/work')).toBe(0);
+    for (const extension of ['tsx', 'jsx', 'js'])
+      await fs.writeFile(
+        `/work/shop/app/routes/copy.${extension}`,
+        new TextEncoder().encode(
+          extension === 'tsx'
+            ? fs.read('/work/shop/app/routes/_app/_index.tsx')
+            : 'export default () => <p>Hello</p>;\n',
+        ),
+      );
+    expect(await findUnlistedRouteFiles(fs, '/work/shop')).toEqual([
+      'app/routes/copy.js',
+      'app/routes/copy.jsx',
+      'app/routes/copy.tsx',
+    ]);
   });
 
   it('warns for a folder no flatRoutes call names', async () => {

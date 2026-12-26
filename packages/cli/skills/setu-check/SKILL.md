@@ -557,8 +557,9 @@ What `setu check` saw: `<path> is not read by app/routes.ts, so it never becomes
 names is ignored. Nothing is reported when the answer is not certain: a `flatRoutes` call without a
 literal `rootDirectory`, a route helper or route object with a computed file, a call or an import
 this check does not know (routes kept in another file, `relative()`), a syntax error, a missing
-file, or a symbolic link. Type declarations, `.test`, `.spec`, `.server` and `.client` files are
-left out, and so is a module with no default export, loader or action, server or client.
+file, or a symbolic link. Type declarations, `.test`, `.spec`, `.server` and `.client` files, and
+files in `.server/` and `.client/` folders, are left out, and so is a module that exports no
+default, loader, action or middleware, server or client, by name (`export *` is not followed).
 
 ## Project layout
 

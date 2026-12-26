@@ -115,6 +115,20 @@ describe('setu add database and the test database', () => {
     expect(p.out.join('\n')).not.toContain('The tests use their own database');
   });
 
+  it('loads an address the configuration reads too, without changing the file', async () => {
+    const p = await project();
+    await p.write(
+      'setu.config.ts',
+      p.read('setu.config.ts').replace("'.env'", "'.env', '.env.test'"),
+    );
+    await p.write('.env.test', 'DATABASE_URL=postgresql://me:hidden@mine/tests\n');
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.read('.env.test')).toBe('DATABASE_URL=postgresql://me:hidden@mine/tests\n');
+    expect(p.read('package.json')).toContain('--env-file-if-exists=.env.test');
+    expect(p.out.join('\n')).toContain('their own database, the one .env.test names.');
+    expect(p.out.join('\n')).not.toContain('was not written');
+  });
+
   it('claims no test database when the configuration loads .env.test', async () => {
     const p = await project();
     const config = p.read('setu.config.ts');
@@ -122,6 +136,8 @@ describe('setu add database and the test database', () => {
     expect(p.read('setu.config.ts')).not.toBe(config);
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.has('.env.test')).toBe(false);
+    // Following the printed advice must work: the scripts already load the file.
+    expect(p.read('package.json')).toContain('--env-file-if-exists=.env.test');
     expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
   });
 
@@ -270,6 +286,19 @@ describe('the generated files, run', () => {
       expect(text.includes('DATABASE_URL is not the test database'), text).toBe(!starts);
       expect(text).not.toContain('hidden');
     }
+  });
+
+  it('says how to write a $ in the address, which Deno and Bun expand', async () => {
+    await files({
+      '.env.test': 'DATABASE_URL=postgresql://u:pa$word@db/tests\n',
+      'setu.config.ts': 'export const createApp = () => {};\n',
+      'test/support/server.ts': renderTestServer('node'),
+      'run.ts':
+        "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+    });
+    const { text } = node('run.ts', { DATABASE_URL: 'postgresql://u:pa@db/tests' });
+    expect(text).toContain('Write each $ in the address as %24');
+    expect(text).not.toContain('pa$word');
   });
 
   /** A stand-in for the schema tool, which records the command and the address it got. */
