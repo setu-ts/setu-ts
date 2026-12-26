@@ -45,6 +45,8 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - Missing keys yield `undefined`; commit nested changes with `set`.
 - `csrf: {}` checks unsafe methods: use the _csrf form field or send `getCsrfToken(ctx)` in the
   x-csrf-token header.
+- `csrf.signInPage: '/login'` sends a browser there, not a 403, when its session ended before the
+  form.
 - `csrf.exemptBearer` defaults true: a strategy-authenticated header credential (Bearer, X-API-Key)
   that restored no session skips CSRF, sets no cookie, even on excluded paths; not beside non-Bearer
   Authorization. Token-to-cookie exchanges need false.

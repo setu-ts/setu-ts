@@ -527,6 +527,7 @@ allowlist for baggage before forwarding it.
 | `isMissingFileError`                  | function  |
 | `isNone`                              | function  |
 | `isOk`                                | function  |
+| `isPageNavigation`                    | function  |
 | `isPromiseLike`                       | function  |
 | `isScopeType`                         | function  |
 | `isSecretNotFound`                    | function  |
@@ -552,6 +553,7 @@ allowlist for baggage before forwarding it.
 | `ok`                                  | function  |
 | `openGivenRedisClient`                | function  |
 | `optionChecks`                        | function  |
+| `pageDataRequestOf`                   | function  |
 | `parseAcceptHeader`                   | function  |
 | `parseBaggage`                        | function  |
 | `parseBatchSubscribeOptions`          | function  |
@@ -561,6 +563,7 @@ allowlist for baggage before forwarding it.
 | `parseEventFrame`                     | function  |
 | `parseFormBody`                       | function  |
 | `parseJsonBody`                       | function  |
+| `parsePagePath`                       | function  |
 | `parsePublishOptions`                 | function  |
 | `parseTraceparentToContext`           | function  |
 | `publicRequestUrl`                    | function  |
@@ -713,6 +716,7 @@ allowlist for baggage before forwarding it.
 | `NO_ACKNOWLEDGEMENT`                  | const     |
 | `ORDERING_KEY_HEADER`                 | const     |
 | `OUTBOX_RECORD_KIND`                  | const     |
+| `PAGE_DATA_REQUEST_STATE_KEY`         | const     |
 | `PER_VISITOR_RESPONSE_STATE_KEY`      | const     |
 | `PLUGIN_PRIORITY`                     | const     |
 | `PRIVATE_NO_STORE`                    | const     |
@@ -1009,6 +1013,7 @@ allowlist for baggage before forwarding it.
 | `OutboxKey`                           | interface |
 | `OutboxRecord`                        | interface |
 | `OutboxStoreStats`                    | interface |
+| `PageDataRequest`                     | interface |
 | `PageResult`                          | interface |
 | `ParsedBatchBounds`                   | interface |
 | `ParsedPublishOptions`                | interface |

@@ -423,10 +423,26 @@ the header is read FIRST, so a client that sends it triggers no body parse at al
 `multipart/form-data`, whose FIELD carries the token too since M94b, while a token arriving as a
 multipart FILE part is refused (a client chooses freely whether a part carries a `filename`, so a
 non-string value never reaches the comparison)), `ignoreMethods` (default `GET`/`HEAD`/`OPTIONS`),
-`exclude` (exact paths or regular expressions that skip form CSRF), and `exemptBearer` (default
-`true`). `exclude` is only for a surface no browser session ever reaches — a separately mounted
-machine surface such as Connect/gRPC, or an unauthenticated machine endpoint such as a webhook
-receiver — never use it for an application form route.
+`exclude` (exact paths or regular expressions that skip form CSRF), `exemptBearer` (default `true`)
+and `signInPage` (below). `exclude` is only for a surface no browser session ever reaches — a
+separately mounted machine surface such as Connect/gRPC, or an unauthenticated machine endpoint such
+as a webhook receiver — never use it for an application form route.
+
+**A form sent after the session ended** is answered `403`. With `signInPage: '/login'` (0.15.0) the
+browser goes to that page instead, with `303`:
+
+```typescript
+import { SessionPlugin } from '@setu-ts/session-plugin';
+
+declare const secret: string;
+export const sessions = SessionPlugin({ secret, csrf: { signInPage: '/login' } });
+```
+
+It applies when the request restored no session and a browser sent the form, with or without React
+Router's client. What the visitor typed is lost. A wrong token in a live session, a `fetch` call and
+a webhook keep the `403`. The value is a same-origin absolute path of at most 256 characters;
+anything else is refused when the plugin is built. The redirect shows that the session was missing,
+which the `403` hides.
 
 <!-- version:history -->
 
@@ -655,6 +671,7 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 | `cookie.httpOnly`        | `true`           |                                                                                                                                                                                                                                                                                            |
 | `csrf`                   | —                | Presence enables form CSRF                                                                                                                                                                                                                                                                 |
 | `csrf.exemptBearer`      | `true`           | Only header credentials (Bearer or X-API-Key) with no non-Bearer Authorization that a header-credential strategy authenticated AND that restored no session (a new session) skips form CSRF; a valid session cookie still needs a token even with a valid bearer token; `Basic` never does |
+| `csrf.signInPage`        | —                | Page a browser is sent to, with `303`, when it submits a form without a live session (0.15.0)                                                                                                                                                                                              |
 | `tenantBinding`          | `true`           | Seal the tenant on commit and refuse a session presented under another                                                                                                                                                                                                                     |
 | `storeCommit`            | `'changes'`      | Store strategy only: `'changes'` writes this request's changes onto the current row; `'snapshot'` writes its whole payload. A `TypeError` without `store`                                                                                                                                  |
 | `restoreRevocationCheck` | `false`          | Store strategy only: read the revocation markers on every store-held restore, closing the one-round-trip window. A `TypeError` without `store`                                                                                                                                             |

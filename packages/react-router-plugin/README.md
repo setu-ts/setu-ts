@@ -53,7 +53,7 @@ await app.start({ port: 3000 });
 | --------------------- | ------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `serverBuildPath`     | `string`                                   | —              | Absolute path to the compiled `ServerBuild`. Exactly one of `serverBuildPath`/`serverBuild` is supplied (a union `type` since 0.10.0). Correct for the socket targets; on Cloudflare Workers supply `serverBuild` — a bundled Worker cannot resolve `new URL(…, import.meta.url)`.                                                                                                                                |
 | `serverBuild`         | `unknown`                                  | —              | The namespace of the compiled `ServerBuild`, supplied as a module (0.10.0) — the form a bundled Cloudflare Worker uses; the generated full-stack entry imports `../build/server/index.js` and passes it.                                                                                                                                                                                                          |
-| `basename`            | `string`                                   | `'/'`          | Mount point for the SSR catch-all. Must start with `/`; an empty string mounts at `/`. Must match the app's `react-router.config.ts` `basename`.                                                                                                                                                                                                                                                                  |
+| `basename`            | `string`                                   | `'/'`          | Mount point for the SSR catch-all. Must start with `/`; an empty string mounts at `/`. See Pages under a basename.                                                                                                                                                                                                                                                                                                |
 | `assetsDir`           | `string`                                   | —              | Directory served as static assets. Omitted → no asset route is registered at all.                                                                                                                                                                                                                                                                                                                                 |
 | `assetUrlPrefix`      | `string`                                   | `'/assets/'`   | URL prefix the asset route claims. Must start with `/`; a trailing slash is added when omitted. Used only when `assetsDir` is set.                                                                                                                                                                                                                                                                                |
 | `publicFiles`         | `boolean \| ReactRouterPublicFilesOptions` | `true`         | Also serve files from the client build ROOT (Vite copies `public/` there — `robots.txt`, `favicon.ico`, model and WASM files) with validators, ranges and sidecars (see Static assets). `{ cacheControl }` sets their `Cache-Control` (default `public, max-age=0, must-revalidate`: those files are not content-hashed). `false` restores prefix-only behaviour. A `cacheControl` callback may return a promise. |
@@ -281,6 +281,11 @@ export const frontend = ReactRouterPlugin({
   request a policy applies to answer `500` (the server log names the missing id) until the policy is
   removed or the page restored, rather than silently leaving the page unguarded. A `requirePolicy`
   naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
+- **Redirects reach the browser (0.15.0).** React Router's client loads a page's data from
+  `/reports.data`. When a policy, or any middleware at priority 255 or later, answers that request
+  with a redirect, the plugin rewrites it into the answer the client follows, and the browser loads
+  the target as a full page. Middleware before 255 is not covered. In your own middleware,
+  `pageDataRequestOf(ctx)?.path` from `@setu-ts/common` names the page such a request is for.
 - **Public files** (`/robots.txt`) are served before policies run, as before.
 - **Cost.** With no `pagePolicies`, nothing changes. With them, a request whose method no policy
   applies to (a page view, with only `on: 'action'` policies) skips matching, and one that cannot
@@ -296,6 +301,14 @@ export const frontend = ReactRouterPlugin({
 
 The catch-all is mounted on all seven verbs at `joinWildcard(basename)`. `flatRoutes` and file-based
 routing work transparently — they are resolved by the compiled build, not by this plugin.
+
+### Pages under a basename
+
+Set the same path in three places: `basename: '/app'` for this plugin, `basename: '/app'` in
+`react-router.config.ts`, and `base: '/app/'` in `vite.config.ts`. A file in `public/` then answers
+under the basename: `public/robots.txt` is `/app/robots.txt` (0.15.0). Outside it, for example at
+`/robots.txt`, the plugin serves nothing. A production start logs one `warn` when the build still
+loads its files from `/`.
 
 Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted. A client
 disconnect settles at once: React's `cancel()` is synchronous and aborts render work without

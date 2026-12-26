@@ -1258,12 +1258,12 @@ interface GuardedFetchOptions { // since 0.14.0
 }
 
 type OutboundRefusalReason =
-  | 'protocol'
-  | 'address'
-  | 'redirect'
-  | 'response-too-large'
-  | 'request-too-large'
-  | 'credentials';
+ | 'protocol'
+ | 'address'
+ | 'redirect'
+ | 'response-too-large'
+ | 'request-too-large'
+ | 'credentials';
 
 class OutboundRequestRefusedError extends Error {
   readonly reason: OutboundRefusalReason;
@@ -4754,7 +4754,8 @@ what changed is that the refusal is legible.
 > keeps unchanged, else `AuthPluginConfigurationError` when the guard is built), an unauthenticated
 > `GET`/`HEAD` that is not `X-Requested-With: XMLHttpRequest` and carries `Sec-Fetch-Mode: navigate`
 > (or, without that header, an `Accept` naming `text/html` or `application/xhtml+xml`) is answered
-> `302` to `signInPage` with `returnTo=safeReturnTo(path + query)` added to its query; every other
+> `302` to `signInPage` with `returnTo=safeReturnTo(path + query)` added to its query, and so is a
+> `GET` for a React Router page's data (0.15.0), with the page's path in `returnTo`; every other
 > unauthenticated request, and a request for `signInPage`'s own path, gets the existing 401. Both
 > unauthenticated answers append `Accept`, `Sec-Fetch-Mode` and `X-Requested-With` to `Vary`.
 > `safeReturnTo(value: string | undefined, fallback = '/'): string` is exported unchanged: it
@@ -7028,7 +7029,7 @@ package README's "What `SameSite` does not separate".
 | `SessionMode`                   | type      | `'encrypt' \| 'sign'`                                                                                                                                                                                                                                                    |
 | `SessionPluginOptions`          | interface | The factory's parameter                                                                                                                                                                                                                                                  |
 | `SessionCookieOptions`          | interface | The `cookie` block                                                                                                                                                                                                                                                       |
-| `CsrfFormOptions`               | interface | The `csrf` block, and `verifyCsrfToken`'s options                                                                                                                                                                                                                        |
+| `CsrfFormOptions`               | interface | The `csrf` block, and `verifyCsrfToken`'s options. `signInPage` (0.15.0): the page a browser is sent to with `303` when it submits a form without a live session; `verifyCsrfToken` ignores it                                                                           |
 | `SessionServiceDeps`            | interface | Runtime capabilities the service is constructed with                                                                                                                                                                                                                     |
 | `SessionCommitPolicy`           | interface | The optional third argument of `SessionService.commit` (0.14.0): `{ refresh?, reservedOnlyNew? }`, both default `true`; the middleware passes `false` for both on a shared-cacheable response, and `reservedOnlyNew: false` on a `404` that is not a document navigation |
 | `SessionCommitOutcome`          | type      | What `SessionService.commit` returns since 0.14.0 (was `void`): `'written' \| 'refused' \| 'skipped'`                                                                                                                                                                    |
@@ -8199,16 +8200,16 @@ backend answers, a refused credential included.
   documented rather than removed: making `set()` mean one thing is the ROADMAP's X20-3, a contract
   question deliberately ungrouped.
 
-  | Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                        |
-  | --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-  | `env`           | rejects                       | rejects                                                                                             | yes — `readonly-status.test.ts` pins the `501` refusal |
-  | `vault` (KV v2) | writes a new version          | **creates** the secret                                                                              | yes — real HashiCorp Vault (X20)                       |
-  | `aws-kms`       | writes a new version          | **refuses** — `PutSecretValueCommand` requires the secret to exist; the provider has no create path | yes — real LocalStack (X20 addendum)                   |
-  | `gcp`           | adds a new version            | **refuses** — `addSecretVersion` requires the secret container to pre-exist                         | no — no local emulator; stated, not claimed            |
-  | `azure`         | writes a new version          | **creates** the secret                                                                              | no — no local emulator; stated, not claimed            |
+| Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                        |
+| --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `env`           | rejects                       | rejects                                                                                             | yes — `readonly-status.test.ts` pins the `501` refusal |
+| `vault` (KV v2) | writes a new version          | **creates** the secret                                                                              | yes — real HashiCorp Vault (X20)                       |
+| `aws-kms`       | writes a new version          | **refuses** — `PutSecretValueCommand` requires the secret to exist; the provider has no create path | yes — real LocalStack (X20 addendum)                   |
+| `gcp`           | adds a new version            | **refuses** — `addSecretVersion` requires the secret container to pre-exist                         | no — no local emulator; stated, not claimed            |
+| `azure`         | writes a new version          | **creates** the secret                                                                              | no — no local emulator; stated, not claimed            |
 
-  A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for
-  `aws-kms` and `gcp`. On those two, create the secret out of band before the first `set()`.
+A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for `aws-kms`
+and `gcp`. On those two, create the secret out of band before the first `set()`.
 
 <!-- version:history -->
 
@@ -9304,14 +9305,14 @@ interface CustomMessagingOptions extends MessagingCommonOptions {
 
 /** The factory's single options parameter. */
 type MessagingPluginOptions =
-  | MemoryMessagingOptions
-  | RedisStreamsMessagingOptions
-  | RabbitMqMessagingOptions
-  | NatsMessagingOptions
-  | KafkaMessagingOptions
-  | PubSubMessagingOptions
-  | ServiceBusMessagingOptions
-  | CustomMessagingOptions;
+ | MemoryMessagingOptions
+ | RedisStreamsMessagingOptions
+ | RabbitMqMessagingOptions
+ | NatsMessagingOptions
+ | KafkaMessagingOptions
+ | PubSubMessagingOptions
+ | ServiceBusMessagingOptions
+ | CustomMessagingOptions;
 ```
 
 Broker-specific `logger` options remain string sinks (`{ error: (message: string) => void }`). When
@@ -17730,6 +17731,11 @@ empty string is allowed.
 | `PER_VISITOR_RESPONSE_STATE_KEY`                       | const     | `session-plugin:per-visitor-response` (0.14.0), the `ctx.state` key a component sets to `true` once the response belongs to one visitor whatever its headers say; `session-plugin` sets it at a request's first application write, a CSRF token read and a read of a restored session holding application data, and `cache-plugin`'s `cacheMiddleware` never stores a response captured with it set                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `PRIVATE_NO_STORE`                                     | const     | `'private, no-store'` (0.14.0), the one `Cache-Control` value a per-visitor response is sent with; `session-plugin` marks its responses with this same value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `markPerVisitorResponse(ctx)`                          | function  | (0.14.0) Sets `PER_VISITOR_RESPONSE_STATE_KEY` to `true` and `Cache-Control: private, no-store`, replacing any `Cache-Control` the response carried; `cspNonceOf` and `http-security-plugin` call it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `isPageNavigation(headers)`                            | function  | (0.15.0) Whether a browser sent the request to load a page: not `X-Requested-With: XMLHttpRequest`, and `Sec-Fetch-Mode: navigate`, or without that header an `Accept` that names `text/html` or `application/xhtml+xml`. The caller checks the method                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `parsePagePath(value)`                                 | function  | (0.15.0) The configured page as a `URL` against a placeholder origin, or `undefined` unless `value` is a same-origin absolute path of at most 256 characters that the URL parser returns unchanged                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `PAGE_DATA_REQUEST_STATE_KEY`                          | const     | `react-router-plugin:page-data-request` (0.15.0), the `ctx.state` key of a `PageDataRequest`; read it through `pageDataRequestOf`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `PageDataRequest`                                      | interface | `{ readonly path: string }` (0.15.0): path and query of the page that React Router's client loads data for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `pageDataRequestOf(ctx)`                               | function  | (0.15.0) The `PageDataRequest` of this request, or `undefined`; set from priority 255 on. A redirect answered to such a request reaches the browser                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `CSP_NONCE_STATE_KEY`                                  | const     | `http-security-plugin:csp-nonce` (0.14.0), the `ctx.state` key under which the security-headers middleware publishes the request's `CspNonceSlot`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `CspNonceSlot`                                         | interface | `{ readonly value: string; read: boolean }` (0.14.0); `read` turns `true` when `cspNonceOf` hands the value out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `cspNonceOf(ctx)`                                      | function  | (0.14.0) The request's CSP nonce, or `undefined` when none is published. Reading it calls `markPerVisitorResponse`, so a body that embeds a nonce is never cached; React Router's `cspNonceContext`, Swagger UI, GraphiQL and generated views read it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -20087,14 +20093,14 @@ interface ClientRequest<TBody = unknown> {
   path: string;
   query?: Record<
     string,
-    | string
-    | number
-    | boolean
-    | bigint
-    | Date
-    | (string | number | boolean | bigint | Date)[]
-    | null
-    | undefined
+ | string
+ | number
+ | boolean
+ | bigint
+ | Date
+ | (string | number | boolean | bigint | Date)[]
+ | null
+ | undefined
   >;
   headers?: HeadersInit;
   json?: TBody;
@@ -20392,8 +20398,8 @@ the generator emits a union discriminated on the literal `status`, plus a narrow
 
 ```typescript
 export type GetUserByIdError =
-  | (HttpClientError<NotFound> & { readonly status: 404 })
-  | (HttpClientError<GetUserByIdError409Body> & { readonly status: 409 });
+ | (HttpClientError<NotFound> & { readonly status: 404 })
+ | (HttpClientError<GetUserByIdError409Body> & { readonly status: 409 });
 export function isGetUserByIdError(e: unknown): e is GetUserByIdError { … }
 ```
 
