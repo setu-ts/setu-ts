@@ -193,8 +193,8 @@ stop.
 - **ApiKeyStrategy** — passive API-key authentication. Reads the key from a configurable header
   (default `X-API-Key`) and calls the app-supplied `apiKey.validate(key, request)` callback.
   `cookie` in any case is refused with `AuthPluginConfigurationError` at registration: cookies are
-  ambient credentials. Since 0.13.0, a thrown validator failure becomes
-  `AuthenticationUnavailableError`, retaining the cause with the fixed detail
+  ambient credentials. Since 0.13.0, a thrown validator failure, and since 0.15.0 no answer within
+  five seconds, becomes `AuthenticationUnavailableError`, retaining the cause with the fixed detail
   `Authentication is temporarily unavailable.` Register `errorHandler()` to answer 503; its log
   names only the validator failure's class, and the original cause stays on `error.cause`. The
   response contains only the fixed detail. This applies to public routes too, only when the API-key
@@ -262,12 +262,16 @@ This covers the access-token revocation store, an issuer's keys and `toPrincipal
 `session.toPrincipal`, `signIn.refreshPrincipal`, the session stamp and the session store. Each
 callback and store read has five seconds; keys have their own `keySet.fetchTimeoutMs`. So let a
 database error leave these callbacks, and answer `null` only for "no user". An API-key validator
-that throws answers `503` on public routes too, as described above.
+that throws or takes longer than five seconds answers `503` on public routes too, as described
+above.
 
 A strategy of your own that throws ends the chain, is logged, and leaves a guarded route at `401`.
 To report an outage it throws `AuthenticationUnavailableError`, which answers `503` on public routes
 too, like a failed API-key validator. WebSocket guards and GraphQL resolvers see a request without a
 user and refuse it in their own way.
+
+The five seconds do not cover a strategy of your own or `local.verify`. Give a slow lookup there its
+own limit.
 
 Middleware that writes its own `401` asks `authenticationFailureInit` first:
 

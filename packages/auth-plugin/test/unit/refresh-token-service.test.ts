@@ -6,13 +6,18 @@
  * invalid/expired/tampered-token null paths.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IPrincipal, IRequest } from '@setu-ts/common';
 import { JwtStrategy } from '../../src/strategies/jwt-strategy.ts';
 import { RefreshTokenService } from '../../src/services/refresh-token-service.ts';
 import type { TokenPair } from '../../src/services/refresh-token-service.ts';
 import { MemoryRefreshTokenStore } from '../../src/stores/refresh-token-store.ts';
+import type {
+  RefreshTokenRecord,
+  RefreshTokenStore,
+} from '../../src/stores/refresh-token-store.ts';
 import { MemoryAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
+import type { IAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -523,6 +528,44 @@ describe('RefreshTokenService', () => {
       expect(await service.revoke(second!.refreshToken)).toBe(true);
       expect(await accessTokenRevocationStore.isRevoked(firstAccessJti)).toBe(true);
     });
+
+    it.each([null, new Date(3_600_000).toISOString(), NaN])(
+      'refuses a sign-out and a rotation when the store answers with the expiry %j',
+      async (accessTokenExpiresAt) => {
+        const runtime = createFakeRuntime(0);
+        const inner = new MemoryRefreshTokenStore(runtime);
+        let broken = false;
+        const damage = (record: RefreshTokenRecord): RefreshTokenRecord =>
+          broken ? ({ ...record, accessTokenExpiresAt } as unknown as RefreshTokenRecord) : record;
+        const store: RefreshTokenStore = {
+          save: (record) => inner.save(record),
+          rotate: (jti, successor) => inner.rotate(jti, successor),
+          revoke: (jti) => inner.revoke(jti),
+          get: async (jti) => {
+            const record = await inner.get(jti);
+            return record === null ? null : damage(record);
+          },
+          revokeFamily: async (jti) => (await inner.revokeFamily(jti)).map(damage),
+        };
+        const revoke = vi.fn<IAccessTokenRevocationStore['revoke']>().mockResolvedValue();
+        const service = new RefreshTokenService({
+          resolvePrincipal: (stored) => stored,
+          jwt: new JwtService(runtime, {
+            algorithm: 'HS256',
+            secret: 'test-secret-at-least-32-characters',
+          }),
+          store,
+          runtime,
+          accessToken: { expiresIn: '1h' },
+          accessTokenRevocationStore: { revoke, isRevoked: () => Promise.resolve(false) },
+        });
+        const pair = await service.issue({ id: 'user-123' });
+        broken = true;
+        await expect(service.refresh(pair.refreshToken)).rejects.toThrow('must be a finite number');
+        await expect(service.revoke(pair.refreshToken)).rejects.toThrow('must be a finite number');
+        expect(revoke).not.toHaveBeenCalled();
+      },
+    );
 
     it('returns false for a token that does not verify (tampered)', async () => {
       const { service } = makeService();

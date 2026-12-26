@@ -880,8 +880,9 @@ app.router.get('/account/bank', {
   behind its own authorization. A PASSKEY is a second factor too: with `signIn.mfa` configured, a
   one-factor session cannot register one — not even the first — unless `PasskeyOptions.mayRegister`
   admits it, so a stolen password cannot add a passkey beside a TOTP factor (see Passkeys).
-- **`mfa.required` must answer.** When it throws or takes longer than five seconds, the sign-in
-  answers `503` and nothing is recorded; it is never read as "no second factor".
+- **`mfa.required` must answer `true` or `false`.** When it answers anything else, throws or takes
+  longer than five seconds, the sign-in answers `503` and nothing is recorded; it is never read as
+  "no second factor". For a column that can be empty, return `user.mfaEnabled === true`.
 - **Pending sign-in.** When `mfa.required` returns `true`, `signIn` does NOT sign the session in. It
   stores a `PendingSignIn` record under a private session key and returns `second-factor-required`.
   The session is anonymous until `completeSignIn` (or `completeSignInWithRecoveryCode`) succeeds, at

@@ -38,7 +38,11 @@ export interface RefreshTokenRecord {
   readonly familyId?: string;
   /** Identifier of the paired access token, when issued by the current service. */
   readonly accessTokenJti?: string;
-  /** Absolute expiry timestamp for the paired access token. */
+  /**
+   * Absolute expiry timestamp for the paired access token (ms since epoch).
+   * With an access-token revocation store, anything but a finite number here
+   * makes `refresh()` and `revoke()` reject.
+   */
   readonly accessTokenExpiresAt?: number;
   /**
    * The session-stamp digest recorded at issue when

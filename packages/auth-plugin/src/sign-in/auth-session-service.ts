@@ -495,7 +495,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
    * @throws {TypeError} For `methods` that is not a list of known methods
    * @throws {InvalidPrincipalError} For an unusable user; nothing is recorded
    * @throws {AuthCheckError} When `sessionStamp` or `mfa.required` fails or does not
-   *   answer in time; it carries a `503` hint, and nothing is recorded
+   *   answer in time, or `mfa.required` answers neither `true` nor `false`; it carries a `503` hint, and nothing is recorded
    */
   async signIn(
     ctx: IRequestContext,
@@ -560,7 +560,12 @@ export class AuthSessionService implements IFederatedSignInOwner {
       const hasSecondFactor = methods.some((m) => m === 'otp' || m === 'pop');
       if (!hasSecondFactor) {
         const policy = this.#mfa;
-        const required = await check('signIn.mfa.required', () => policy.required(given, methods));
+        const required = await check('signIn.mfa.required', async () => {
+          // Answering nothing must not read as "no second factor".
+          const answer: unknown = await policy.required(given, methods);
+          if (typeof answer !== 'boolean') throw new TypeError('required must answer a boolean');
+          return answer;
+        });
         if (required) {
           persist();
           const pending: PendingSignIn = { principal, methods, at: this.#now() };

@@ -174,6 +174,25 @@ describe('AuthSessionService', () => {
     expect(session.get(PENDING_MFA_SESSION_KEY)).toBeUndefined();
   });
 
+  it.each([undefined, null, 0, 1, '', 'no', {}])(
+    'records nothing when mfa.required answers %j instead of true or false',
+    async (answer) => {
+      const session = createFakeSession();
+      const impl = new AuthSessionService({
+        sessionService: createFakeSessionService(session),
+        now: () => NOW,
+        mfa: { required: () => answer as unknown as boolean, pendingTtlMs: 300_000 },
+      });
+      const error = await impl
+        .signIn(CTX, PRINCIPAL, { methods: ['pwd'] })
+        .catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({ source: 'signIn.mfa.required' });
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+      expect(session.get(AUTH_SESSION_KEY)).toBeUndefined();
+      expect(session.get(PENDING_MFA_SESSION_KEY)).toBeUndefined();
+    },
+  );
+
   it('MFA with otp in methods: skips the MFA check entirely', async () => {
     const session = createFakeSession();
     let called = false;

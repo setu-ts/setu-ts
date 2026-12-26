@@ -478,7 +478,11 @@ export class RefreshTokenService {
     return wasLive;
   }
 
-  /** Revoke one access credential when ordinary refresh rotation replaces it. */
+  /**
+   * Revoke one access credential, on rotation or with its family.
+   * An expiry that is not a number is refused, so a store that answers with
+   * text or `null` cannot make a sign-out look complete.
+   */
   private revokeAccessToken(record: {
     readonly accessTokenJti?: string;
     readonly accessTokenExpiresAt?: number;
@@ -489,6 +493,11 @@ export class RefreshTokenService {
       record.accessTokenExpiresAt === undefined
     ) {
       return Promise.resolve();
+    }
+    if (!Number.isFinite(record.accessTokenExpiresAt)) {
+      return Promise.reject(
+        new TypeError('RefreshTokenService: a stored accessTokenExpiresAt must be a finite number'),
+      );
     }
     return this.accessTokenRevocationStore.revoke(
       record.accessTokenJti,
@@ -508,7 +517,8 @@ export class RefreshTokenService {
       records
         .filter(
           ({ accessTokenExpiresAt }) =>
-            accessTokenExpiresAt === undefined || accessTokenExpiresAt > now,
+            // Skips only a number in the past; anything else must reach the check.
+            !(typeof accessTokenExpiresAt === 'number' && accessTokenExpiresAt <= now),
         )
         .map(async (record) => await this.revokeAccessToken(record)),
     );

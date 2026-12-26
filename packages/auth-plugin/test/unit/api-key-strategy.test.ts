@@ -7,6 +7,8 @@ import { ApiKeyStrategy } from '../../src/strategies/api-key-strategy.ts';
 import type { IPrincipal, IRequest } from '@setu-ts/common';
 import { httpStatusHintOf, serializeError } from '@setu-ts/common';
 import { AuthenticationUnavailableError, AuthPluginConfigurationError } from '../../src/index.ts';
+import { AUTH_CHECK_TIMEOUT_MS, createAuthCheck } from '../../src/utils/auth-check.ts';
+import { flush, manualTiming } from '../fixtures/scoped.ts';
 
 /** An instance of an Error subclass whose class name is the given text. */
 function named(name: string): Error {
@@ -86,6 +88,26 @@ describe('ApiKeyStrategy', () => {
     const request = createRequest({ 'X-API-Key': 'invalid-key' });
     const principal = await strategy.authenticate(request);
     expect(principal).toBeNull();
+  });
+
+  it('answers 503 when validate takes longer than five seconds', async () => {
+    const timing = manualTiming();
+    const strategy = new ApiKeyStrategy({
+      validate: () => new Promise(() => {}),
+      check: createAuthCheck(timing),
+    });
+    let settled: unknown;
+    void strategy.authenticate(createRequest({ 'X-API-Key': 'some-key' })).catch((error) => {
+      settled = error;
+    });
+    timing.advance(AUTH_CHECK_TIMEOUT_MS - 1);
+    await flush();
+    expect(settled).toBeUndefined();
+    timing.advance(1);
+    await flush();
+    expect(settled).toBeInstanceOf(AuthenticationUnavailableError);
+    expect(httpStatusHintOf(settled)?.status).toBe(503);
+    expect(timing.pending()).toBe(0);
   });
 
   it('V12-138 preserves validator failures as fixed 503 errors', async () => {

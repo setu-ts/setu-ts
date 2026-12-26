@@ -4128,11 +4128,12 @@ in parentheses, `(DatabaseError)`, never the cause's text, and it carries the se
 redact-cause brand, so a serialized log replaces the cause with a generic class name and that
 message. Authentication middleware rethrows by name; a strategy that throws anything else ends the
 chain and the request continues without a user. With `errorHandler()` this answers 503 on every
-key-bearing route, public routes included, with only the fixed detail in the response. A missing
-header never calls validate, and a null result remains an invalid key. `apiKey.header` and
-`jwt.header` (also the API-key, JWT and issuer strategy constructors) refuse `cookie` in any case
-with `AuthPluginConfigurationError` at construction/registration; configure session authentication
-for cookies instead.
+key-bearing route, public routes included, with only the fixed detail in the response. Since 0.15.0
+a validator that takes longer than five seconds counts as failed; custom strategies and
+`local.verify` have no such limit. A missing header never calls validate, and a null result remains
+an invalid key. `apiKey.header` and `jwt.header` (also the API-key, JWT and issuer strategy
+constructors) refuse `cookie` in any case with `AuthPluginConfigurationError` at
+construction/registration; configure session authentication for cookies instead.
 
 **Checks that cannot answer (0.15.0).** When the access-token revocation store, an issuer's keys or
 `toPrincipal`, `session.toPrincipal`, `signIn.refreshPrincipal`, the session stamp or the session
@@ -4436,17 +4437,18 @@ what changed is that the refusal is legible.
 > `toPrincipal` returning `null` answers `403` `principal-refused`. A sign-in nobody could decide
 > answers `503` (or the same redirect) with `provider-unavailable` (0.15.0): the provider did not
 > answer or reported `server_error` or `temporarily_unavailable`, or `toPrincipal`, `sessionStamp`
-> or `mfa.required` threw or took longer than five seconds. The attempt is consumed before the
-> exchange. The ID token is verified by the M100b verifier with `audience = clientId`, plus
-> `iss === issuer`, `nonce` equality and, for several audiences, `azp === clientId`. Discovered
-> endpoints must be `https` (or loopback `http`) and printable ASCII — an endpoint with a space,
-> control character or non-ASCII code point answers the login `503` and drops RP-initiated logout to
-> a local one — and the `oauth2` userinfo read sends the access token as `Authorization: Bearer`. On
-> success the callback calls `IAuthSessionService.signIn(ctx, principal, { methods: ['fed'] })`
-> (session id regenerated), hands the tokens to `onTokens` (a throwing `onTokens` does not undo the
-> sign-in), and redirects to the stored `returnTo`. Logout calls `signOut` and redirects to `/`, or
-> — for the one provider allowed to set `rpInitiatedLogout`, and only when the session signed in
-> through it (`IAuthSessionService.signIn` clears that marker) — to its `end_session_endpoint` with
+> or `mfa.required` threw or took longer than five seconds, or `mfa.required` answered neither
+> `true` nor `false`. The attempt is consumed before the exchange. The ID token is verified by the
+> M100b verifier with `audience = clientId`, plus `iss === issuer`, `nonce` equality and, for
+> several audiences, `azp === clientId`. Discovered endpoints must be `https` (or loopback `http`)
+> and printable ASCII — an endpoint with a space, control character or non-ASCII code point answers
+> the login `503` and drops RP-initiated logout to a local one — and the `oauth2` userinfo read
+> sends the access token as `Authorization: Bearer`. On success the callback calls
+> `IAuthSessionService.signIn(ctx, principal, { methods: ['fed'] })` (session id regenerated), hands
+> the tokens to `onTokens` (a throwing `onTokens` does not undo the sign-in), and redirects to the
+> stored `returnTo`. Logout calls `signOut` and redirects to `/`, or — for the one provider allowed
+> to set `rpInitiatedLogout`, and only when the session signed in through it
+> (`IAuthSessionService.signIn` clears that marker) — to its `end_session_endpoint` with
 > `client_id`, `post_logout_redirect_uri` and, only when `idTokenHint: true` stored one,
 > `id_token_hint`. `refreshPrincipal(stored)` re-reads the principal per request (`null` or a
 > principal for another `id` → anonymous; a throw, or no answer within five seconds → no user, and
@@ -17819,21 +17821,21 @@ owner of "this session is signed in as this principal".
 `{ principal, methods, at }` in the request's session and regenerates the session id (session
 fixation); `SignInOptions.methods` is a list of `AuthMethod` (`'pwd' | 'otp' | 'pop' | 'fed'`, RFC
 8176 values). `SignInOutcome` is `{ status: 'signed-in' } | { status: 'second-factor-required' }`
-(M100d): when `signIn.mfa.required(principal, methods)` returns true the record is NOT written, the
-principal is instead held in a `PendingSignIn`, and the second arm is returned — so a caller must
-branch on the status rather than assume success. `current(ctx)` reads the recorded principal without
-running the strategy chain, `pending(ctx)` reads the held-back `PendingSignIn`
-(`{ principal, methods, at }`, or `null` when none is stored or it has expired), and `signOut(ctx)`
-destroys the session. All three require the session middleware to have run (`signIn` rejects, the
-others throw). What `signOut` revokes depends on the session strategy: the store strategy deletes
-the entry, while the default encrypted-cookie strategy leaves a copied cookie valid until its
-`maxAge`. Promotion out of the pending state is package-internal (`promotePending`) and is NOT part
-of `IAuthSessionService`: an exported promotion would let a caller assert it verified a factor, and
-a caller-supplied method is not evidence. Only the package's own verifiers reach it — a guarantee
-about the framework's surface, not a sandbox: application code can still call `signIn` with
-`methods: ['pwd', 'otp']` and is trusted to record only methods it verified — and
-`signIn.mfa.pendingTtlMs` (default 300 000 ms) is the single owner of how long a pending record
-survives — `TotpService` has no TTL option of its own.
+(M100d): when `signIn.mfa.required(principal, methods)` returns `true` (an answer other than `true`
+or `false` rejects with a `503` hint) the record is NOT written, the principal is instead held in a
+`PendingSignIn`, and the second arm is returned — so a caller must branch on the status rather than
+assume success. `current(ctx)` reads the recorded principal without running the strategy chain,
+`pending(ctx)` reads the held-back `PendingSignIn` (`{ principal, methods, at }`, or `null` when
+none is stored or it has expired), and `signOut(ctx)` destroys the session. All three require the
+session middleware to have run (`signIn` rejects, the others throw). What `signOut` revokes depends
+on the session strategy: the store strategy deletes the entry, while the default encrypted-cookie
+strategy leaves a copied cookie valid until its `maxAge`. Promotion out of the pending state is
+package-internal (`promotePending`) and is NOT part of `IAuthSessionService`: an exported promotion
+would let a caller assert it verified a factor, and a caller-supplied method is not evidence. Only
+the package's own verifiers reach it — a guarantee about the framework's surface, not a sandbox:
+application code can still call `signIn` with `methods: ['pwd', 'otp']` and is trusted to record
+only methods it verified — and `signIn.mfa.pendingTtlMs` (default 300 000 ms) is the single owner of
+how long a pending record survives — `TotpService` has no TTL option of its own.
 
 <!-- version:history -->
 

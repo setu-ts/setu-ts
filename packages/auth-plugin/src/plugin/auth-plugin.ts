@@ -20,8 +20,8 @@ import {
   resolveProbeTiming,
   SCOPED_RBAC_POLICY,
 } from '@setu-ts/common';
-import type { IAuthStrategy, IPrincipal, ISessionService } from '@setu-ts/common';
-import type { AuthPluginOptions } from '../interfaces/index.ts';
+import type { IAuthStrategy, ISessionService } from '@setu-ts/common';
+import type { ApiKeyOptions, AuthPluginOptions } from '../interfaces/index.ts';
 import { JwtService } from '../services/jwt-service.ts';
 import { AuthService, LocalStrategy } from '../services/auth-service.ts';
 import { RbacService } from '../services/rbac-service.ts';
@@ -406,8 +406,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     if (options.apiKey) {
       const apiKeyOpts: {
         header?: string;
-        validate: (key: string) => Promise<IPrincipal | null>;
-      } = { validate: options.apiKey.validate };
+        validate: ApiKeyOptions['validate'];
+        check: RunAuthCheck;
+      } = { validate: options.apiKey.validate, check };
       if (options.apiKey.header !== undefined) {
         apiKeyOpts.header = options.apiKey.header;
       }

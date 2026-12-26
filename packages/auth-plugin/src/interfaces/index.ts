@@ -76,7 +76,8 @@ export interface ApiKeyOptions {
    * Callback to validate the API key and return a principal.
    * Return `null` if the key is invalid. Under multi-tenancy, bind the key to
    * `request.tenant`: `tenantClaim` covers bearer tokens only.
-   * A thrown failure becomes AuthenticationUnavailableError (503 with errorHandler).
+   * A thrown failure, or no answer within five seconds, becomes
+   * AuthenticationUnavailableError (503 with errorHandler).
    * @param key - The key from the configured header
    * @param request - The request being authenticated
    * @returns The principal, or `null` when the key is invalid
@@ -1035,7 +1036,8 @@ export interface MfaOptions {
    * The principal is the one `toPrincipal` built (or the application's password
    * login produced), and `methods` are the methods that produced it so far.
    * An application whose provider already enforced MFA can answer `false` from
-   * the provider's claims.
+   * the provider's claims. Any other answer, `undefined` and `null` included,
+   * stops the sign-in with a `503`.
    */
   readonly required: (
     principal: IPrincipal,
