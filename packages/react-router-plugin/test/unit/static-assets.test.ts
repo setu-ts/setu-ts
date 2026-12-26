@@ -177,9 +177,9 @@ describe('static-assets', () => {
 
   it('returns correct Content-Type per extension', async () => {
     const testCases: [string, string][] = [
-      ['/assets/index.html', 'text/html'],
-      ['/assets/data.json', 'application/json'],
-      ['/assets/logo.svg', 'image/svg+xml'],
+      ['/assets/index.html', 'text/html; charset=utf-8'],
+      ['/assets/data.json', 'application/json; charset=utf-8'],
+      ['/assets/logo.svg', 'image/svg+xml; charset=utf-8'],
       ['/assets/font.woff2', 'font/woff2'],
       ['/assets/image.png', 'image/png'],
       ['/assets/unknown.xyz', 'application/octet-stream'],
