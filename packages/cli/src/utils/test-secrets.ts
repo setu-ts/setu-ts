@@ -12,6 +12,7 @@ import type { TargetRuntime } from '../constants.ts';
 import {
   renderTestServer,
   renderWorkersTestServerWithoutSecrets,
+  TEST_SERVER_PATH,
 } from '../schematics/test-harness.ts';
 import {
   configNamesEnvTest,
@@ -27,9 +28,6 @@ import { assignedEnvValue } from './env-assignment.ts';
 import { type IEnvPlanningDependencies, readProjectText } from './env-planning.ts';
 import { type GeneratedFile, joinPath } from './file-writer.ts';
 import { decidingRule, ignoreRulesOf } from './git-ignore.ts';
-
-/** The Workers test server a generated test boots the application with. */
-const TEST_SERVER = 'test/support/server.ts';
 
 /** What to do when the application loads the test file. */
 const STOP_LOADING = 'Take it out of setu.config.ts, then run this command again.';
@@ -189,14 +187,14 @@ async function planWorkersTestServer(
   deps: IEnvPlanningDependencies,
   request: TestSecretsRequest,
 ): Promise<boolean> {
-  const current = await currentText(deps, request, TEST_SERVER);
+  const current = await currentText(deps, request, TEST_SERVER_PATH);
   if (current === null) return false;
   if (current === undefined) return true;
   if (sameButFormatted(current, renderWorkersTestServerWithoutSecrets())) {
-    plan(request, TEST_SERVER, renderTestServer(request.runtime));
+    plan(request, TEST_SERVER_PATH, renderTestServer(request.runtime));
   } else if (!current.includes(ENV_TEST_FILE)) {
     deps.log(
-      `${TEST_SERVER} was edited, so it was left alone: pass the values of ${ENV_TEST_FILE} as \`secrets\` to createTestHarness().`,
+      `${TEST_SERVER_PATH} was edited, so it was left alone: pass the values of ${ENV_TEST_FILE} as \`secrets\` to createTestHarness().`,
     );
   }
   return true;

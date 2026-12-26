@@ -112,6 +112,9 @@ import {
   MODULE_CONTEXT_PATH,
   renderModuleContextSupport,
   renderTestAppSupport,
+  renderTestServer,
+  renderTestServerWithoutDatabaseCheck,
+  TEST_SERVER_PATH,
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { envFileDeclaration, isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
@@ -6349,15 +6352,28 @@ async function addOne(
         edits,
       });
       if (testValues === undefined) return EXIT_ERROR;
-      // In-process tests check the address too, through the one file that builds their app.
-      const appPath = joinPath(dir, APP_SUPPORT_PATH);
-      const appSupport = await readExistingText(deps.fs, appPath);
-      if (appSupport !== undefined && !appSupport.includes('assertTestDatabase')) {
-        if (sameButFormatted(appSupport, renderTestAppSupport()))
-          edits.push({ path: appPath, contents: renderTestAppSupport(true) });
+      // Both files that start the application for tests check the address first.
+      for (const [file, written, checked] of [
+        [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
+        [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer(runtime)],
+      ] as const) {
+        const path = joinPath(dir, file);
+        const current = await readExistingText(deps.fs, path);
+        if (current === undefined || current.includes('assertTestDatabase')) continue;
+        // A formatter adds brackets too, so the text as the project lays it out counts as well.
+        const [laidOut] = await formatForTarget(
+          [{ path, contents: written }],
+          runtime,
+          dir,
+          () => {},
+          undefined,
+          deps,
+        );
+        if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text)))
+          edits.push({ path, contents: checked });
         else
           deps.log(
-            `  ${APP_SUPPORT_PATH} was edited, so it was left alone: throw there, before createApp(), when process.env.DATABASE_URL is not the address in .env.test.`,
+            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when process.env.DATABASE_URL is not the address in .env.test.`,
           );
       }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
@@ -6381,8 +6397,14 @@ async function addOne(
                 : 'the one .env.test names'
             }. Run db:migrate:test before them, and again after every new migration.`,
       );
-      // A file database lives in the project: never committed, never copied into an image.
-      for (const url of config.localUrl.startsWith('file:') ? [config.localUrl, testUrl] : []) {
+      // A file database lives in the project: never committed, never copied into an image. The
+      // one a project's own .env.test names counts when it is a plain path inside the project.
+      const ownFile = /^file:(?:\.\/)?(?!.*\.\.)[\w][\w./-]*$/.test(testAddress ?? '')
+        ? [testAddress!]
+        : [];
+      for (const url of config.localUrl.startsWith('file:')
+        ? new Set([config.localUrl, testUrl, ...ownFile])
+        : []) {
         const file = url.slice('file:'.length).replace(/^\.\//, '');
         for (const ignore of ['.gitignore', '.dockerignore'] as const)
           if (

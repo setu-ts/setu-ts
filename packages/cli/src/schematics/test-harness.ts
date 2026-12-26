@@ -100,6 +100,9 @@ export function renderEquals(runtime: TargetRuntime, actual: string, expected: s
  */
 export const APP_SUPPORT_PATH = 'test/support/app.ts';
 
+/** Path of the CLI-owned file every end-to-end test starts the real application through. */
+export const TEST_SERVER_PATH = 'test/support/server.ts';
+
 /**
  * Renders the application-owned test-application helper.
  *
@@ -315,17 +318,30 @@ function assertTestDatabase(): void {
 }
 `;
 
+/**
+ * Renders the test server of a Node, Bun or Deno project as earlier releases wrote
+ * it, without the test-database check, so that `setu add database` can recognize an
+ * unedited one.
+ *
+ * @returns The earlier `test/support/server.ts` contents
+ */
+export function renderTestServerWithoutDatabaseCheck(): string {
+  return renderSocketTestServer(false);
+}
+
 /** Renders the test server that starts the application on a free loopback port. */
-function renderSocketTestServer(): string {
-  return `import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:net';
-import process from 'node:process';
+function renderSocketTestServer(checked = true): string {
+  return `${checked ? "import { existsSync, readFileSync } from 'node:fs';\n" : ''}import { createServer } from 'node:net';
+${
+  checked
+    ? `import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
-import { createApp } from '../../setu.config.ts';
+`
+    : ''
+}import { createApp } from '../../setu.config.ts';
 
-${ASSERT_TEST_DATABASE}
-async function freePort(): Promise<number> {
+${checked ? `${ASSERT_TEST_DATABASE}\n` : ''}async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -344,8 +360,7 @@ async function freePort(): Promise<number> {
 export async function startTestServer(): Promise<
   { readonly baseUrl: string; readonly stop: () => Promise<void> }
 > {
-  assertTestDatabase();
-  for (let attempt = 0;; attempt++) {
+${checked ? '  assertTestDatabase();\n' : ''}  for (let attempt = 0;; attempt++) {
     const port = await freePort();
     const app = await createApp();
     try {

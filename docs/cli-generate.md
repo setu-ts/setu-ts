@@ -473,7 +473,8 @@ module.
 
 - `setu new` writes `test/support/server.ts` (CLI-owned; boots the real `createApp()` on a free
   loopback port, or the real Worker on workerd through wrangler) and `test/e2e/app.e2e.test.ts`.
-  `setu g module` re-emits `test/support/server.ts`, so an older project gains it.
+  `setu g module` re-emits `test/support/server.ts`, so an older project gains it, and
+  `setu add database` adds its test-database check to one you have not edited.
 - `test/support/app.ts` is written by `setu new` and `g module` when absent, and is the one place
   every in-process test builds the app (`createTestApplication()` with `inject`). The
   `*.e2e.test.ts` files boot `test/support/server.ts` instead, so a backend they connect to stays

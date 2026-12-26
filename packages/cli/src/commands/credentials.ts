@@ -129,8 +129,9 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  * this process. When the project loads a dotenv file it is written there — a
  * file this command creates is owner-only (0600), an existing one keeps its
  * mode — listed in `.gitignore`, and never printed — beside the empty row its
- * committed example carries; a project that loads none (a Deno one whose
- * configuration declares no `envFilePath`) gets the key printed exactly once,
+ * committed example carries. That file is never `.env.test`, which is committed; a
+ * project that loads no other (a Deno one whose configuration declares no
+ * `envFilePath`, or one that lists only `.env.test`) gets the key printed exactly once,
  * only when this run created the file. In a workspace member whose dotenv file
  * is a custom name the generated `.env`/`.env.*` rules miss, the path is
  * recorded in `setu.workspace.json` so the root `.dockerignore` lists it. An

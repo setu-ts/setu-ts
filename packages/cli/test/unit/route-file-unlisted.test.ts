@@ -103,6 +103,23 @@ describe('findUnlistedRouteFiles', () => {
     ).toEqual([]);
   });
 
+  it.each(['routes/_app', 'routes\\\\_app', '.\\\\routes\\\\_app\\\\'])(
+    'is quiet about a file in the folder flatRoutes names as %s',
+    async (root) => {
+      const routesTs = `export default [await flatRoutes({ rootDirectory: '${root}' })];\n`;
+      expect(
+        await unlisted(seedWith(routesTs, ['app/routes/_app/orphan.tsx', 'app/routes/lost.tsx'])),
+      ).toEqual(['app/routes/lost.tsx']);
+    },
+  );
+
+  it('reads a computed key that spells out file', async () => {
+    const routesTs = "export default [{ path: 'orphan', ['file']: 'routes/orphan.tsx' }];\n";
+    expect(
+      await unlisted(seedWith(routesTs, ['app/routes/orphan.tsx', 'app/routes/lost.tsx'])),
+    ).toEqual(['app/routes/lost.tsx']);
+  });
+
   it.each(['routes', './routes/', './routes/.', '.'])(
     'is quiet when flatRoutes names routes itself, as %s',
     async (root) => {
@@ -225,6 +242,14 @@ describe('findUnlistedRouteFiles', () => {
       "const dir = 'routes/';\nexport default [{ path: 'orphan', 'file': dir + 'orphan.tsx' }];\n",
     ],
     [
+      'a computed file key with a file built from parts',
+      "const target = 'routes/' + 'orphan.tsx';\nexport default [{ path: 'orphan', ['file']: target }];\n",
+    ],
+    [
+      'a key worked out at run time',
+      "const key = 'fi' + 'le';\nexport default [{ path: 'orphan', [key]: 'routes/' + 'orphan.tsx' }];\n",
+    ],
+    [
       'a renamed helper',
       "import { flatRoutes as files } from '@react-router/fs-routes';\nexport default [await files()];\n",
     ],
@@ -255,10 +280,13 @@ describe('findUnlistedRouteFiles', () => {
     expect(found).toHaveLength(1);
   });
 
-  it.each(['../shared', '/routes'])('stays silent when flatRoutes reads %s', async (root) => {
-    const routesTs = `export default [await flatRoutes({ rootDirectory: '${root}' })];\n`;
-    expect(await unlisted(seedWith(routesTs, ['app/routes/orphan.tsx']))).toEqual([]);
-  });
+  it.each(['../shared', '..\\\\shared', '/routes', 'C:\\\\app\\\\routes'])(
+    'stays silent when flatRoutes reads %s',
+    async (root) => {
+      const routesTs = `export default [await flatRoutes({ rootDirectory: '${root}' })];\n`;
+      expect(await unlisted(seedWith(routesTs, ['app/routes/orphan.tsx']))).toEqual([]);
+    },
+  );
 
   it.each([
     ['the root does not resolve', 'realPath', '/p'],

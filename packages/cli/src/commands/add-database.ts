@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
+import { localDotenvPath } from '../templates/env-file.ts';
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { escapeName } from '../utils/names.ts';
@@ -621,6 +622,8 @@ export function databaseConfig(
       readonly localUrl: string;
     }
   | undefined {
+  // The error names the file the project's own values go in, never the committed `.env.test`.
+  const local = localDotenvPath(envFiles);
   // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
   // against the file's database instead: there the file fills only what is unset.
   const loadEnv =
@@ -662,7 +665,7 @@ export default ${runtime === 'deno' ? '{' : 'defineConfig({'}
     get url() {
       const url = process.env.DATABASE_URL;
       if (url) return url;
-      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${envFiles.join(' or ')} (.env.example shows it) or in the environment.`)});
+      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${local === undefined ? '' : `${local} (${local}.example shows it) or in `}the environment.`)});
     },
   },
 ${runtime === 'deno' ? '};' : '});'}

@@ -106,14 +106,14 @@ function literalString(node: AstNode | undefined): string | undefined {
 
 /**
  * Normalizes a `rootDirectory` value to a path below `app/`, dropping `.` and
- * empty segments.
+ * empty segments. A backslash separates folders too, as it does on Windows.
  *
  * @param value - The literal `rootDirectory` value
  * @returns The normalized path, or `undefined` when it climbs or is absolute
  */
 function normalizeBelowApp(value: string): string | undefined {
-  const segments = value.split('/');
-  if (value.startsWith('/') || segments.includes('..')) return undefined;
+  const segments = value.split(/[\\/]/);
+  if (/^(?:[\\/]|[A-Za-z]:)/.test(value) || segments.includes('..')) return undefined;
   return segments.filter((segment) => segment !== '' && segment !== '.').join('/');
 }
 
@@ -194,11 +194,15 @@ function readsAnotherModule(node: AstNode): boolean {
   return value !== undefined && !ROUTE_MODULES.has(value);
 }
 
-/** Whether a node is a plain route object's `file` that is not spelled out. */
+/** Whether a node is a plain route object's `file`, or may be, that is not spelled out. */
 function isComputedFile(node: AstNode): boolean {
-  if (node.type !== 'ObjectProperty' || field(node, 'computed') === true) return false;
+  if (node.type !== 'ObjectProperty') return false;
   const key = field(node, 'key');
-  const name = identifierName(key) ?? (isNode(key) ? stringValue(key) : undefined);
+  const spelled = literalString(isNode(key) ? key : undefined);
+  const computed = field(node, 'computed') === true;
+  // A key worked out at run time may be `file`.
+  if (computed && spelled === undefined) return true;
+  const name = computed ? spelled : (identifierName(key) ?? spelled);
   const value = field(node, 'value');
   return name === 'file' && literalString(isNode(value) ? value : undefined) === undefined;
 }

@@ -26,7 +26,7 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
   `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
   application against another database. Not breaking: a project keeps its files until it runs the
-  command again
+  command again, or `setu g module`, which adds the check to `test/support/server.ts`
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
 - **cli** (#PENDING) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
   full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the

@@ -72,6 +72,17 @@ it('returns no generated database config for an unsupported tool arm', () => {
   expect(databaseConfig('memory', 'postgresql')).toBeUndefined();
 });
 
+it('names only the file a project keeps its own values in when the URL is missing', () => {
+  for (const [files, where] of [
+    [['.env'], '.env (.env.example shows it) or in the environment.'],
+    [['.env.local', '.env', '.env.test'], '.env (.env.example shows it) or in the environment.'],
+    [['.env.test'], 'the environment.'],
+  ] as const)
+    expect(databaseConfig('drizzle', 'postgresql', files)!.contents, files.join()).toContain(
+      `"DATABASE_URL is not set: set it in ${where}"`,
+    );
+});
+
 it.each(['optionalDependencies', 'peerDependencies'] as const)(
   'refuses Prisma pinned only in %s',
   async (field) => {

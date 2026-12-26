@@ -363,6 +363,30 @@ describe('rendered submitForm', () => {
     }
   });
 
+  it('sends a value given for a hidden input in place of the rendered one', async () => {
+    const { submitForm } = await loadPagesSupport();
+    const server = await startRecordingServer();
+    try {
+      const html =
+        '<form method="post"><input type="hidden" name="_csrf" value="rendered" />' +
+        '<input type="hidden" name="version" value="1" />' +
+        '<input name="name" /><button>Go</button></form>';
+      const response = await submitForm(
+        server.baseUrl,
+        '/target',
+        html,
+        { name: 'Example', _csrf: 'given' },
+        { cookie: 'session=abc' },
+      );
+      await response.text();
+      expect(new URLSearchParams(server.requests[0]!.body)).toEqual(
+        new URLSearchParams({ _csrf: 'given', version: '1', name: 'Example' }),
+      );
+    } finally {
+      await server.stop();
+    }
+  });
+
   it('falls back to the given path when the form has no action', async () => {
     const { submitForm } = await loadPagesSupport();
     const server = await startRecordingServer();

@@ -404,15 +404,17 @@ import { requireAuth } from '@setu-ts/auth-plugin';
 
 ## Sign in inside the tests
 
-Tests read `.env.test` after `.env`. Point the database URL there at `:memory:`, so each test
-process gets its own empty SQLite database and your local bookmarks stay untouched. A `DATABASE_URL`
-set in your shell wins over both files, so unset it before you run the tests.
+Tests read `.env.test` after `.env`. `setu add database` named the file `test.db` there. Point the
+database URL at `:memory:` instead, so each test process gets its own empty SQLite database. The
+last `DATABASE_URL` in the file wins, so one more line is enough. A `DATABASE_URL` set in your shell
+wins over both files, so unset it before you run the tests.
 
 ```bash
 printf 'DATABASE_URL=:memory:\n' >> .env.test
 ```
 
-Create a helper that runs your migrations on that database.
+Create a helper that runs your migrations on that database. It replaces the `db:migrate:test`
+command, which prepares a test database that outlives the test process.
 
 ```typescript
 // test/support/database.ts

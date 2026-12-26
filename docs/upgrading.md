@@ -97,13 +97,12 @@ Drizzle or Prisma.
 
 Run `setu add database --type <type>` (again). It names a test database in `.env.test`, makes the
 test scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
-which Deno prints instead. It keeps files you edited and prints what to add to them. Then:
+which Deno prints instead. `test/support/server.ts` and `app.ts` then refuse a `DATABASE_URL` that
+is not the address in `.env.test`. It keeps files you edited and prints what to add to them. Then
+run `db:migrate:test`, and again after each new migration.
 
-1. Run `db:migrate:test`, and again after each new migration.
-2. Run `setu g module` for any module, or copy `assertTestDatabase` from a new project.
-
-`test/support/server.ts` then refuses a `DATABASE_URL` that is not the address in `.env.test`, or
-that `.env.test` does not name at all.
+`setu g module` adds the check to `test/support/server.ts` as well, for any project whose
+`.env.test` already names a `DATABASE_URL`.
 
 Tests that relied on development records now start with an empty database.
 

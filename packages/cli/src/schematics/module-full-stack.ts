@@ -932,11 +932,8 @@ export function submitForm(
   const params = new URLSearchParams();
   for (const control of chosen.controls) {
     if (control.disabled) continue;
-    if (control.type === 'hidden') {
-      if (!(control.name in values)) params.set(control.name, control.value);
-      continue;
-    }
     if (control.name in values) params.set(control.name, values[control.name]!);
+    else if (control.type === 'hidden') params.set(control.name, control.value);
   }
   const action = parseTagAttributes(chosen.opening)['action'];
   // An empty action is the page's own address.

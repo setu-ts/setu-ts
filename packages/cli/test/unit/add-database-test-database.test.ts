@@ -7,6 +7,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import process from 'node:process';
+import { format } from 'prettier';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import {
@@ -20,6 +21,8 @@ import {
   renderModuleContextSupport,
   renderTestAppSupport,
   renderTestServer,
+  renderTestServerWithoutDatabaseCheck,
+  TEST_SERVER_PATH,
 } from '../../src/schematics/test-harness.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 
@@ -163,24 +166,57 @@ describe('setu add database and the test database', () => {
     expect(p.read('package.json')).toContain('--env-file-if-exists=.env.test');
   });
 
-  it('checks the address in the in-process tests, unless their file was edited', async () => {
-    const plain = renderTestAppSupport();
-    const checked = renderTestAppSupport(true);
+  it.each([
+    [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
+    // As `setu new` wrote it before the check existed.
+    [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer('node')],
+  ])('checks the address in %s, unless the file was edited', async (file, plain, checked) => {
+    expect(plain).not.toContain('assertTestDatabase');
+    expect(plain).not.toContain('parseEnv');
+    const layout = { parser: 'typescript', printWidth: 100, singleQuote: true } as const;
+    const added = await format(checked, layout);
     const cases = [
-      ['formatted differently', plain.replaceAll("'", '"'), checked, false],
+      // As every release that wrote it laid it out in a project.
+      ['formatted', await format(plain, layout), added, false],
+      ['formatted differently', plain.replaceAll("'", '"'), added, false],
       ['edited', `${plain}// mine\n`, `${plain}// mine\n`, true],
       ['edited, with the check', `${checked}// mine\n`, `${checked}// mine\n`, false],
     ] as const;
     for (const [name, before, after, told] of cases) {
       const p = await project();
-      await p.write(APP_SUPPORT_PATH, before);
+      await p.write(file, before);
       expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
-      expect(p.read(APP_SUPPORT_PATH), name).toBe(after);
-      expect(p.out.join('\n').includes(`${APP_SUPPORT_PATH} was edited`), name).toBe(told);
+      expect(p.read(file), name).toBe(after);
+      expect(p.out.join('\n').includes(`${file} was edited`), name).toBe(told);
       // A second run changes nothing and says nothing new.
       p.out.length = 0;
       expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
-      expect(p.read(APP_SUPPORT_PATH), name).toBe(after);
+      expect(p.read(file), name).toBe(after);
+    }
+  });
+
+  it('ignores the SQLite file a project names for its tests itself', async () => {
+    const args = ['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'];
+    for (const [address, ignored] of [
+      ['file:./integration.db', 'integration.db'],
+      ['file:data/tests.db', 'data/tests.db'],
+      // Outside the project, or no file: nothing to list.
+      ['file:../shared.db', undefined],
+      ['file:/var/shared.db', undefined],
+      [':memory:', undefined],
+    ] as const) {
+      const p = await project();
+      await p.write('.env.test', `DATABASE_URL=${address}\n`);
+      expect(await p.run(args), p.out.join('\n')).toBe(0);
+      for (const file of ['.gitignore', '.dockerignore']) {
+        const lines = p.read(file).split('\n');
+        if (ignored !== undefined)
+          expect(
+            lines.filter((line) => line.endsWith(ignored) || line.endsWith(`${ignored}-*`)),
+            `${address} ${file}`,
+          ).toHaveLength(2);
+        expect(p.read(file), `${address} ${file}`).not.toContain('shared.db');
+      }
     }
   });
 
