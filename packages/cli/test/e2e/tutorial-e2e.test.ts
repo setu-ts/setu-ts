@@ -188,7 +188,7 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
         if (result !== undefined) created = result;
         continue;
       }
-      // `npm create` keeps its install in the npm cache under the version it ran, so the
+      // `npm create` reuses its install in the npm cache while the version is unchanged, so the
       // machine's own cache can pair this build of one package with another build of the next.
       const scaffolding = cwd === root ? { npm_config_cache: join(root, 'npm-cache') } : {};
       await pageCommands(cwd, fence, overlay, undefined, scaffolding);
