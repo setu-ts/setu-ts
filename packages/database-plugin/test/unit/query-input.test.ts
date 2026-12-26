@@ -247,7 +247,11 @@ describe('query input', () => {
         seen.push(query);
         return Promise.resolve([]);
       };
-      const source = checkedReads({ findAll: read, findPage: read } as unknown as IDataSource);
+      const source = checkedReads({
+        findAll: read,
+        count: read,
+        findPage: read,
+      } as unknown as IDataSource);
       const options = {
         where: { a: 1 },
         filter: { type: 'comparison', field: 'a', operator: 'eq', value: 1 },
