@@ -57,6 +57,10 @@ export async function assertWindowShell(page: Page): Promise<void> {
     anchor.id = 'shell-anchor';
     anchor.style.height = '100px';
     content.append(anchor);
+    // Room below the anchor, so the window can bring it to the top.
+    const trailing = document.createElement('div');
+    trailing.style.height = '2000px';
+    content.append(trailing);
     const sidebar = document.querySelector<HTMLElement>('[data-shell=sidebar]')!;
     const sidebarFiller = document.createElement('div');
     sidebarFiller.style.height = '6000px';
@@ -88,12 +92,14 @@ export async function assertWindowShell(page: Page): Promise<void> {
   expect(scrolled.windowY).toBeGreaterThanOrEqual(3000);
   expect(scrolled.tops).toEqual([0, 56]);
   expect(Math.abs(scrolled.sidebarHeight - (800 - 56))).toBeLessThanOrEqual(1);
-  await page.evaluate(() => {
-    globalThis.location.hash = '#shell-anchor';
+  // Not through the address: on a page with a saved scroll position, React Router restores that
+  // position when the hash changes.
+  await page.evaluate(() => document.querySelector('#shell-anchor')!.scrollIntoView());
+  // Below the sticky header, and brought up from about 3000 pixels further down.
+  await page.waitForFunction(() => {
+    const { top } = document.querySelector('#shell-anchor')!.getBoundingClientRect();
+    return top >= 56 && top < 200;
   });
-  await page.waitForFunction(
-    () => document.querySelector('#shell-anchor')!.getBoundingClientRect().top >= 56,
-  );
   await page.setViewportSize({ width: 375, height: 812 });
   await page.evaluate(() => globalThis.scrollTo(0, 3000));
   expect(
