@@ -208,7 +208,9 @@ export async function startRegistryOverlay(
       );
       res.statusCode = answer.status;
       res.setHeader('content-type', answer.contentType);
-      res.end(path.endsWith('.tgz') ? answer.body : throughOverlay(answer.body, upstream, base));
+      // Only a packument has links to rewrite; editing an archive as text would damage it.
+      const isPackument = answer.contentType.includes('json');
+      res.end(isPackument ? throughOverlay(answer.body, upstream, base) : answer.body);
       return;
     }
     const forwarded = await doFetch(`${upstream}${url}`, { headers: { accept } });

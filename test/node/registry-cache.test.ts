@@ -46,7 +46,7 @@ function registry(state: { body: string; etag?: string; status?: number }) {
       new Response(unchanged ? null : new TextEncoder().encode(state.body), {
         status,
         headers: {
-          'content-type': 'application/json',
+          'content-type': url.includes('/-/') ? 'application/octet-stream' : 'application/json',
           ...(state.etag === undefined ? {} : { etag: state.etag }),
         },
       }),
@@ -67,7 +67,7 @@ describe('fetchCached', () => {
       const answer = await fetchCached(dir, TARBALL, accept, remote.doFetch, now);
       expect(answer).toEqual({
         status: 200,
-        contentType: 'application/json',
+        contentType: 'application/octet-stream',
         body: Buffer.from('bytes'),
       });
     }
@@ -286,6 +286,22 @@ describe('the overlay with a cache', () => {
       }
     }
     expect(remote.calls.map((call) => call.url)).toEqual([LIST, TARBALL]);
+  });
+
+  it('serves an archive byte for byte whatever its name', async () => {
+    const bytes = new Uint8Array([0x1f, 0x8b, 0xff, 0xfe, 0x00, 0x80]);
+    const overlay = await startRegistryOverlay({
+      packs: new Map(),
+      fetch: (() =>
+        Promise.resolve(
+          new Response(bytes, { headers: { 'content-type': 'application/octet-stream' } }),
+        )) as typeof fetch,
+      cacheDirectory: await directory(),
+    });
+    const response = await fetch(`${overlay.url}react/-/react-19.0.0.tar.gz`);
+    const served = new Uint8Array(await response.arrayBuffer());
+    await overlay.close();
+    expect(served).toEqual(bytes);
   });
 
   it('forwards anything but a GET', async () => {
