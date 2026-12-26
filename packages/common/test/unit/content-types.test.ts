@@ -11,9 +11,9 @@ describe('contentTypeFor', () => {
     expect(contentTypeFor('test.jpg')).toBe('image/jpeg');
     expect(contentTypeFor('test.gif')).toBe('image/gif');
     expect(contentTypeFor('test.webp')).toBe('image/webp');
-    expect(contentTypeFor('test.svg')).toBe('image/svg+xml; charset=utf-8');
+    expect(contentTypeFor('test.svg')).toBe('image/svg+xml');
     expect(contentTypeFor('test.txt')).toBe('text/plain; charset=utf-8');
-    expect(contentTypeFor('test.xml')).toBe('application/xml; charset=utf-8');
+    expect(contentTypeFor('test.xml')).toBe('application/xml');
     expect(contentTypeFor('test.map')).toBe('application/json; charset=utf-8');
     expect(contentTypeFor('test.wasm')).toBe('application/wasm');
     expect(contentTypeFor('test.mp4')).toBe('video/mp4');

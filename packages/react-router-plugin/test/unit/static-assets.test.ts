@@ -179,7 +179,7 @@ describe('static-assets', () => {
     const testCases: [string, string][] = [
       ['/assets/index.html', 'text/html; charset=utf-8'],
       ['/assets/data.json', 'application/json; charset=utf-8'],
-      ['/assets/logo.svg', 'image/svg+xml; charset=utf-8'],
+      ['/assets/logo.svg', 'image/svg+xml'],
       ['/assets/font.woff2', 'font/woff2'],
       ['/assets/image.png', 'image/png'],
       ['/assets/unknown.xyz', 'application/octet-stream'],
