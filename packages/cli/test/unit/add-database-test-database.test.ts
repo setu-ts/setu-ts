@@ -113,9 +113,23 @@ describe('setu add database and the test database', () => {
     await p.write('.env.test', 'OTHER=1\n');
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.read('.env.test')).toBe('OTHER=1\n');
-    expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there`);
+    expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there.\n`);
     expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+    expect(p.out.join('\n')).toContain('those that start the application stop with an error.');
+    expect(p.out.join('\n')).not.toContain('when DATABASE_URL is set');
     expect(p.out.join('\n')).not.toContain('The tests use their own database');
+  });
+
+  it('does not say the tests stop when an edited file checks no address', async () => {
+    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
+      const p = await project();
+      await p.write('.env.test', 'OTHER=1\n');
+      await p.write(file, 'export {};\n');
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.out.join('\n')).toContain('when .env.test names no DATABASE_URL or');
+      expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+      expect(p.out.join('\n')).not.toContain('stop with an error');
+    }
   });
 
   it.each(['#DATABASE_URL=', 'DATABASE_URL= # '])(

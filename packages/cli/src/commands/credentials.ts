@@ -132,11 +132,11 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  * committed example carries. That file is never `.env.test`, which is committed; a
  * project that loads no other (a Deno one whose configuration declares no
  * `envFilePath`, or one that lists only `.env.test`), or whose
- * `envFilePath` the CLI finds it cannot read (`envFilePath: file` or a call, for example),
- * gets the key printed exactly once, only when this run created the file. An
- * expression that begins with a string (`'.env.' + name`) is read as that string
- * alone, so the key goes into the file the string names. In a workspace member whose dotenv file
- * is a custom name the generated `.env`/`.env.*` rules miss, the path is
+ * `envFilePath` the CLI finds it cannot read (`envFilePath: file`, for example), gets the
+ * key printed exactly once, only when this run created the file. The two
+ * forms `envFileDeclaration` in `templates/env-file.ts` does not recognize can send
+ * the key to a file the application does not load. In a workspace member whose
+ * dotenv file is a custom name the generated `.env`/`.env.*` rules miss, the path is
  * recorded in `setu.workspace.json` so the root `.dockerignore` lists it. An
  * existing target is refused, never overwritten, so values change only through
  * the editing script in the secrets-plugin README — or, when the key is lost, by

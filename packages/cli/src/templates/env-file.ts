@@ -136,6 +136,10 @@ export function localDotenvPath(paths: readonly string[]): string | undefined {
  * elsewhere in the file is read past; a regex as the whole `envFilePath` value is
  * `unreadable`.
  *
+ * Two forms are not recognized. An expression that begins with a valid path, or with a
+ * list of them (`'.env.' + name`, `['.env'].concat(more)`), counts as that part alone.
+ * The shorthand `{ envFilePath }` counts as `absent`.
+ *
  * @param configSource - The project's `setu.config.ts` text
  * @returns The declaration's kind, with its validated paths when it has them
  */
