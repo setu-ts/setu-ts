@@ -1,7 +1,7 @@
 # @setu-ts/session-plugin — cookie sessions and form CSRF
 
-**Add it:** `setu add session` prints registration. Use `SessionPlugin({ csrf: {} })` for
-`CAPABILITIES.SESSION` (`ISessionService`).
+**Add it:** `setu add session` writes `SessionPlugin()` and a SESSION_SECRET, or prints the call.
+Pass `csrf: {}` for form CSRF. Provides `CAPABILITIES.SESSION` (`ISessionService`).
 
 ## Save and read a cart
 

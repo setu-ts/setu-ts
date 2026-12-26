@@ -16,6 +16,7 @@ import {
   APP_SUPPORT_PATH,
   renderTestAppSupport,
 } from './test-harness.ts';
+import { assertDistinctIdentifiers } from '../utils/template-identifiers.ts';
 import { API_REQUIRES_PAGE, generateFullStackModule } from './module-full-stack.ts';
 
 function classModule(names: DerivedNames): string {
@@ -55,13 +56,15 @@ export function generateModule(
   }
   // Full-stack pages and optional API controllers share a request-bound service.
   if (options.plugins.has('react-router-plugin') && !classBased)
-    return generateFullStackModule(names, {
-      runtime: options.runtime,
-      ...(options.modules === undefined ? {} : { modules: options.modules }),
-      ...(options.page === undefined ? {} : { page: options.page }),
-      ...(options.api === undefined ? {} : { api: options.api }),
-      ...(options.fields === undefined ? {} : { fields: options.fields }),
-    });
+    return assertDistinctIdentifiers(
+      generateFullStackModule(names, {
+        runtime: options.runtime,
+        ...(options.modules === undefined ? {} : { modules: options.modules }),
+        ...(options.page === undefined ? {} : { page: options.page }),
+        ...(options.api === undefined ? {} : { api: options.api }),
+        ...(options.fields === undefined ? {} : { fields: options.fields }),
+      }),
+    );
   const dir = `${MODULES_DIR}/${names.kebab}`;
   const validation = options.plugins.has('validation-plugin');
   const exceptions = options.plugins.has('exceptions');
@@ -125,5 +128,5 @@ export function generateModule(
       ? []
       : [{ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() }]),
   );
-  return files;
+  return assertDistinctIdentifiers(files);
 }

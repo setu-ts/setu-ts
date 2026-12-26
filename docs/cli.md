@@ -87,6 +87,10 @@ The rules for each flag are on its command's page and under [Details](#details).
 | `143` | Interrupted by SIGTERM; rolled back as for `130`                                                        |
 | `129` | Interrupted by SIGHUP; rolled back as for `130`                                                         |
 
+A command whose output is closed early, as in `setu adopt | head -1`, still finishes with its usual
+code. Two cases differ: a question that cannot be shown ends the run with `129`, and
+`workspace build` and `workspace deploy` fail when a tool they start cannot write.
+
 ## Not yet supported
 
 - **A general `--starter` flag.** `full-stack` composes through `@setu-ts/full-stack-starter`, but
@@ -150,7 +154,8 @@ it prints one warning to stderr and continues. Bun and Deno hosts skip both chec
   the removed `--transport` flags on `new`, and the broker flags and `--runtime` on `generate app`.
 - Plugin-registered commands accept only `--dir` and `--config`: a handler receives positionals
   only.
-- A valued built-in option without a value exits `2` before writing.
+- A valued built-in option without a value exits `2` before writing, and so does a value on an
+  option that takes none (`--dry-run=true`).
 - Exit `2` also covers a missing argument, an unknown `--runtime`, an unknown package, a duplicate,
   an unknown value of a fixed-set flag, a `--dialect` the `--type` does not take, a malformed
   `--module` name, a name that cannot form an identifier (empty after normalization, or
@@ -162,25 +167,31 @@ it prints one warning to stderr and continues. Bun and Deno hosts skip both chec
 ### The target of `setu new`
 
 `new` accepts an absent target or an empty directory, including a directory containing only `.git`.
-It refuses a file anywhere in the target path and reports the entry count for a non-empty target.
-Dry runs print `WOULD REFUSE` for these cases and write nothing.
+It refuses a file anywhere in the target path and reports the entry count for a non-empty target. It
+locks the folder while it writes, so two runs cannot fill the same one, and a run that fails removes
+the folders it created. Dry runs print `WOULD REFUSE` for these cases and write nothing.
 
 ### The write lock
 
-`add`, `generate` and `sync` hold `.setu-ts/write.lock/` while changing a project, using the
-workspace root for members. Dry runs skip the lock. A second writer exits `1` and names the lock
-path; it never removes or replaces an existing lock. If a killed command leaves a lock behind,
-confirm no Setu command is running before deleting the named directory.
+Every command that changes a project's files holds `.setu-ts/write.lock/` while it runs, using the
+workspace root for members: `new`, `add`, `generate`, `sync`, `adopt`, `agents`, `client`,
+`credentials init`, `devtool enable`, and `workspace broker`, `rpc` and `ports`. Dry runs and
+`--check` skip the lock, and `setu build`, which writes only `dist/`, takes none. A second writer
+exits `1` and names the lock path; it never removes or replaces an existing lock. If a killed
+command leaves a lock behind, confirm no Setu command is running before deleting the named
+directory.
 
 ### Interrupts and rollback
 
 - SIGINT (Ctrl+C, exit 130), SIGTERM (exit 143), SIGHUP (exit 129) and caught errors roll back the
   files the run wrote. Incomplete recovery is reported.
-- A second signal ends the run at once with the first signal's status. A repeat of the same signal
-  within 100 ms counts as one. Inside a file transaction — a real `setu adopt` from its first move
-  on, the module switch in `g module --adopt-controllers`, and the `writeFiles` writes and restores
-  — a second signal waits so the rollback completes; waiting on project code there (the formatter)
-  is cut short by the first signal.
+- A terminal that closes, at a question or during a write, is a SIGHUP.
+- A second signal ends the run at once with the first signal's status, except a repeated SIGHUP,
+  which a closing terminal can send more than once. A repeat of the same signal within 100 ms counts
+  as one. Inside a file transaction — a real `setu adopt` from its first move on, the module switch
+  in `g module --adopt-controllers`, and the `writeFiles` writes and restores — a second signal
+  waits so the rollback completes; waiting on project code there (the formatter) is cut short by the
+  first signal.
 - `build`, `check`, `--help` and `--version` have nothing to roll back (the next `build` rewrites
   `dist/`): a signal ends them at once with the same codes.
 - SIGKILL (`kill -9`) and power loss end the command without rollback and can leave files behind,

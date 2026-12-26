@@ -372,6 +372,69 @@ describe('signals through the command-level claim', () => {
     expect(await run, err.text()).toBe(130);
   });
 
+  it('a terminal that hangs up twice never cuts the rollback short, and another signal still does', async () => {
+    // The kernel, the shell and the end of the input each report a closed
+    // terminal, at no fixed interval: past the duplicate window a repeat used
+    // to end the process with the project lock still held.
+    const handlers = new Map<RuntimeSignal, () => void>();
+    const exits: number[] = [];
+    const err = createRecorder();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const base = createFakeFs();
+    let fired = false;
+    let clock = 0;
+    const fs = {
+      ...base,
+      readFile: (path: string) => {
+        if (!fired) {
+          fired = true;
+          handlers.get('SIGHUP')?.();
+        }
+        return gate.then(() => base.readFile(path));
+      },
+    };
+    const process: MainProcess = {
+      args: ['add', 'cache', '--dry-run'],
+      cwd: () => '/app',
+      isTerminal: () => false,
+      prompt: () => Promise.resolve(null),
+      log: () => {},
+      error: err.sink,
+      portAvailable: () => Promise.resolve(true),
+      exit: (code) => exits.push(code),
+    };
+    const run = runMain(
+      {
+        fs,
+        now: () => 0,
+        // Every delivery falls outside the duplicate window.
+        hrtime: () => (clock += 1_000),
+        onSignal: (registered: RuntimeSignal, handler) => {
+          handlers.set(registered, handler);
+        },
+      },
+      process,
+    );
+    for (let turn = 0; turn < 50 && !fired; turn++) await new Promise<void>((r) => setImmediate(r));
+    expect(fired, 'the command reached its first read').toBe(true);
+    handlers.get('SIGHUP')?.();
+    expect(exits).toEqual([]);
+    handlers.get('SIGTERM')?.();
+    expect(exits).toEqual([129]);
+    let completed = false;
+    void run.then(() => {
+      completed = true;
+    });
+    for (let turn = 0; turn < 5; turn++) await new Promise<void>((r) => setImmediate(r));
+    expect(completed, 'the run is still hung on the gated read').toBe(false);
+    release();
+    // Once the gate lifts, the run drains and reports the first signal's status.
+    expect(await run, err.text()).toBe(129);
+  });
+
   it('a second signal during an in-flight write does nothing: the rollback runs and the tree is restored', async () => {
     // One Ctrl-C can arrive twice under npm (its script runner forwards the
     // signal and the terminal sends it, milliseconds apart): the second copy

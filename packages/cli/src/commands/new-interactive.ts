@@ -4,16 +4,19 @@
  * Answers fill in absent flags. Scaffold planning consumes the resulting
  * arguments just as it consumes flags supplied on the command line.
  *
- * The command checks the supplied flags before asking and validates each
- * answer before the next question. A sole choice is applied without a question.
- * Broker and queue questions use the same overlay checks as scaffold planning.
+ * The command checks the supplied flags before asking, and each question offers
+ * only the answers the command would accept beside them, so no answer ends the
+ * run. The first of those is the default. A sole choice is applied without a
+ * question, and named when the supplied flags or earlier answers ruled out the
+ * others. Broker and queue questions use the same overlay checks as scaffold
+ * planning.
  *
  * @module
  */
 import type { ParsedArgs } from '../args.ts';
 import { isTargetRuntime, TARGET_RUNTIMES } from '../constants.ts';
 import { isWorkspaceRuntime } from '../workspace/runtime-profile.ts';
-import type { PromptChoice, Prompter } from '../prompt.ts';
+import type { PromptChoice, Prompter, PromptSelection } from '../prompt.ts';
 import { standaloneOverlayRefusal } from '../templates/broker.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { resolveHost } from '../templates/project-files.ts';
@@ -52,7 +55,9 @@ const TEMPLATE_PROMPT_DEFAULT = 'minimal';
  * @param args - The parsed arguments
  * @param prompter - The prompt seam; when absent, nothing is ever asked
  * @param log - Echoes each accepted answer as normal output
- * @param validate - Checks the options after each answer, before the next question
+ * @param refusal - Why the command would refuse these options, given the flags already
+ *   settled; `undefined` when they, or some answer to the questions left, are accepted
+ * @param error - Prints the refusal that stops the run
  * @returns The filled-in arguments, cancellation, or a refusal
  * @since 0.14.1
  */
@@ -60,7 +65,8 @@ export async function resolveNewChoices(
   args: ParsedArgs,
   prompter: Prompter | undefined,
   log: (message: string) => void,
-  validate?: (args: ParsedArgs, settled: ReadonlySet<string>) => boolean,
+  refusal: (args: ParsedArgs, settled: ReadonlySet<string>) => string | undefined = () => undefined,
+  error: (message: string) => void = () => {},
 ): Promise<
   | { readonly kind: 'resolved'; readonly args: ParsedArgs }
   | { readonly kind: 'cancelled' }
@@ -80,9 +86,31 @@ export async function resolveNewChoices(
 
   function accept(flag: string): boolean {
     settled.add(flag);
-    if (validate?.({ positionals: args.positionals, flags }, settled) !== false) return true;
+    const message = refusal({ positionals: args.positionals, flags }, settled);
+    if (message === undefined) return true;
+    error(message);
     stopped = 'refused';
     return false;
+  }
+
+  /**
+   * The answers the command would accept beside the flags supplied and settled so
+   * far, silently. The template's default arm stands for an absent flag.
+   */
+  function accepted(flag: string, choices: readonly PromptChoice[]): readonly PromptChoice[] {
+    return choices.filter(
+      ({ value }) =>
+        refusal(
+          {
+            positionals: args.positionals,
+            flags:
+              flag === 'template' && value === TEMPLATE_PROMPT_DEFAULT
+                ? flags
+                : { ...flags, [flag]: value },
+          },
+          new Set([...settled, flag]),
+        ) === undefined,
+    );
   }
 
   /**
@@ -95,12 +123,17 @@ export async function resolveNewChoices(
   async function ask(
     flag: string,
     question: string,
-    choices: readonly PromptChoice[],
+    all: readonly PromptChoice[],
   ): Promise<boolean> {
     if (flags[flag] !== undefined) return true;
-    if (choices.length === 1) {
-      flags[flag] = choices[0]!.value;
-      return accept(flag);
+    const choices = accepted(flag, all);
+    // Nothing is accepted: the first answer's own refusal says why.
+    const sole = choices.length === 0 ? all[0] : choices.length === 1 ? choices[0] : undefined;
+    if (sole !== undefined) {
+      flags[flag] = sole.value;
+      if (!accept(flag)) return false;
+      if (all.length > 1) log(`${question} ${sole.value}`);
+      return true;
     }
     const selection = await select.select(question, choices);
     if (selection.kind === 'cancelled') return false;
@@ -148,7 +181,7 @@ export async function resolveNewChoices(
   // one project with nothing telling them apart is exactly what the alias
   // annotation exists to prevent.
   if (flags['template'] === undefined) {
-    const selection = await select.select('Template?', [
+    const choices = accepted('template', [
       {
         value: TEMPLATE_PROMPT_DEFAULT,
         label: 'Runtime plugin alone — the scaffold --yes produces',
@@ -160,6 +193,10 @@ export async function resolveNewChoices(
           label: template.description,
         })),
     ]);
+    const selection: PromptSelection =
+      choices.length === 1
+        ? { kind: 'answer', value: choices[0]!.value }
+        : await select.select('Template?', choices);
     if (selection.kind === 'cancelled') return { kind: stopped };
     if (selection.kind === 'answer') {
       // The default arm records NOTHING: an absent flag is exactly how the

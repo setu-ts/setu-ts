@@ -4,6 +4,7 @@ import type { Field } from '../utils/fields.ts';
 import { routeRegistrarSymbol } from '../seams/http.ts';
 import { renderImport, renderSeamImports } from '../seams/seam-spec.ts';
 import { renderMethodSignature } from '../utils/render-declaration.ts';
+import { templateIdentifiers } from '../utils/template-identifiers.ts';
 
 function schemaImport(names: DerivedNames, symbols: readonly string[], typeOnly = false): string {
   return renderImport(symbols, `./${names.kebab}.schemas.ts`, typeOnly);
@@ -16,7 +17,13 @@ function cleanSource(source: string): string {
     .trimStart();
 }
 
-/** The Zod rule one `--fields` entry renders to; optional appends `.optional()`. */
+/**
+ * The Zod rule one `--fields` entry renders to.
+ *
+ * An optional field is `.nullish()`: the response schema extends the create body, and a store
+ * answers an unset field either by leaving the key out or, as SQL does, with `null`. In a request
+ * `null` stores an unset field, so a PATCH can clear it.
+ */
 function zodField(field: Field): string {
   const base =
     field.type === 'string'
@@ -24,7 +31,7 @@ function zodField(field: Field): string {
       : field.type === 'number'
         ? 'z.number()'
         : 'z.boolean()';
-  return `${field.name}: ${base}${field.optional ? '.optional()' : ''}`;
+  return `${field.name}: ${base}${field.optional ? '.nullish()' : ''}`;
 }
 
 /** Request and response shapes emitted only with validation installed. */
@@ -148,6 +155,12 @@ export function moduleRoutes(
     `${p}Response`,
     `${p}ListResponse`,
   ];
+  const functions = [`list${p}`, `get${p}`, `create${p}`, `update${p}`];
+  // A module named `body` exports `createBody`, the template's own constant.
+  const own = templateIdentifiers([...functions, ...schemas]);
+  const createBody = own.local('createBody', 'createBodySchema');
+  const updateBody = own.local('updateBody', 'updateBodySchema');
+  const listQuery = own.local('listQuery', 'listQuerySchema');
   const options = (validator: string, response: string, status = 200): string =>
     validation
       ? `middleware: [${validator}],\n      schema: { response: { ${status}: ${response} } },`
@@ -156,20 +169,20 @@ export function moduleRoutes(
 ${exceptions ? "import { notFound } from '@setu-ts/exceptions';\n" : ''}${validation ? `import { validateBody, validateParams, validateQuery } from '@setu-ts/validation-plugin';\n${schemaImport(names, schemas)}\n` : ''}
 ${renderSeamImports(
   [names.kebab],
-  () => [`list${p}`, `get${p}`, `create${p}`, `update${p}`],
+  () => functions,
   (name) => `./${name}.service.ts`,
 )}
 
-${validation ? `const createBody = validateBody(Create${p}Body);\nconst updateBody = validateBody(Update${p}Body);\nconst listQuery = validateQuery(List${p}Query);\nconst params = validateParams(${p}Params);\n` : ''}
+${validation ? `const ${createBody} = validateBody(Create${p}Body);\nconst ${updateBody} = validateBody(Update${p}Body);\nconst ${listQuery} = validateQuery(List${p}Query);\nconst params = validateParams(${p}Params);\n` : ''}
 /** Registers the ${names.kebab} feature routes. */
 export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IServiceRegistry): void {
   void services;
   router.group('/${names.kebab}', (routes) => {
     routes.get('/', {
-      ${options('listQuery', `${p}ListResponse`)}
+      ${options(listQuery, `${p}ListResponse`)}
       handler: (ctx) =>
         ctx.response.json({
-          items: list${p}(${validation ? 'listQuery.value(ctx)' : ''}),
+          items: list${p}(${validation ? `${listQuery}.value(ctx)` : ''}),
         }),
     });
     routes.get('/:id', {
@@ -182,17 +195,17 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
       },
     });
     routes.post('/', {
-      ${options('createBody', `${p}Response`, 201)}
+      ${options(createBody, `${p}Response`, 201)}
       handler: ${validation ? '' : 'async '}(ctx) =>
         ctx.response.status(201).json(
-          create${p}(${validation ? 'createBody.value(ctx)' : 'await ctx.request.json<Record<string, unknown>>()'}),
+          create${p}(${validation ? `${createBody}.value(ctx)` : 'await ctx.request.json<Record<string, unknown>>()'}),
         ),
     });
     routes.patch('/:id', {
-      ${validation ? `middleware: [params, updateBody],\n      schema: { response: { 200: ${p}Response } },` : ''}
+      ${validation ? `middleware: [params, ${updateBody}],\n      schema: { response: { 200: ${p}Response } },` : ''}
       handler: ${validation ? '' : 'async '}(ctx) => {
         const id = ${validation ? 'params.value(ctx).id' : "ctx.params['id'] ?? ''"};
-        const record = update${p}(id, ${validation ? 'updateBody.value(ctx)' : 'await ctx.request.json<Record<string, unknown>>()'});
+        const record = update${p}(id, ${validation ? `${updateBody}.value(ctx)` : 'await ctx.request.json<Record<string, unknown>>()'});
         if (record === undefined) ${notFoundStatement(p, exceptions)}
         return ctx.response.json(record);
       },
@@ -209,7 +222,19 @@ export function moduleController(
   exceptions: boolean,
 ): string {
   const p = names.pascal;
-  const responseDecorator = p === 'Api' ? 'apiResponse' : 'ApiResponse';
+  const schemas = [
+    `Create${p}Body`,
+    `Update${p}Body`,
+    `List${p}Query`,
+    `${p}Params`,
+    `${p}Response`,
+    `${p}ListResponse`,
+  ];
+  // A module named `api` exports `ApiResponse`, and one named `validate`
+  // exports `ValidateParams`: both are decorators this file imports.
+  const own = templateIdentifiers(validation ? schemas : []);
+  const responseDecorator = own.local('ApiResponse', 'apiResponse');
+  const paramsDecorator = own.local('ValidateParams', 'validateParams');
   const record = validation ? `${p}Response` : 'Record<string, unknown>';
   const create = validation ? `Create${p}Body` : 'Record<string, unknown>';
   const update = validation ? `Update${p}Body` : 'Record<string, unknown>';
@@ -227,11 +252,11 @@ export function moduleController(
       'Post',
       ...(validation
         ? [
-            p === 'Api' ? 'ApiResponse as apiResponse' : 'ApiResponse',
+            own.specifier('ApiResponse', 'apiResponse'),
             'Query',
             'ValidateBody',
             'ValidateQuery',
-            'ValidateParams',
+            own.specifier('ValidateParams', 'validateParams'),
           ]
         : []),
     ],
@@ -239,7 +264,7 @@ export function moduleController(
   )}
 ${exceptions ? "import { notFound } from '@setu-ts/exceptions';\n" : ''}import type { IRequestContext } from '@setu-ts/common';
 import type { ${p}Service } from './${names.kebab}.service.ts';
-${validation ? schemaImport(names, [`Create${p}Body`, `Update${p}Body`, `List${p}Query`, `${p}Params`, `${p}Response`, `${p}ListResponse`]) : ''}
+${validation ? schemaImport(names, schemas) : ''}
 
 /** HTTP controller for the ${names.kebab} feature. */
 @Controller('/${names.kebab}')
@@ -254,7 +279,7 @@ export class ${p}Controller {
   }
 
   @Get('/:id')
-  ${validation ? `@ValidateParams(${p}Params)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })` : ''}
+  ${validation ? `@${paramsDecorator}(${p}Params)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })` : ''}
   @Params(Param('id'), Ctx())
   get(id: string, ctx: IRequestContext): unknown {
     const record = this.service.get(id);
@@ -270,7 +295,7 @@ export class ${p}Controller {
   }
 
   @Patch('/:id')
-  ${validation ? `@ValidateParams(${p}Params)\n  @ValidateBody(Update${p}Body)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })` : ''}
+  ${validation ? `@${paramsDecorator}(${p}Params)\n  @ValidateBody(Update${p}Body)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })` : ''}
   @Params(Param('id'), Body<${update}>(), Ctx())
   update(id: string, body: ${update}, ctx: IRequestContext): unknown {
     const record = this.service.update(id, body);

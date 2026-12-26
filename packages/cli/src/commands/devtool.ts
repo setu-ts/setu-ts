@@ -20,6 +20,7 @@
  * @module
  */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import {
   exactFrameworkSpecifier,
   FRAMEWORK_RANGE,
@@ -27,7 +28,7 @@ import {
 } from '../templates/framework-specifier.ts';
 import { DENO_CLI_IMPORTS } from '../templates/root-settings.ts';
 import type { IFileSystem } from '@setu-ts/common';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
 import {
   DOCKERFILE,
   DOCKERIGNORE,
@@ -64,7 +65,8 @@ import {
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import type { NodeDevtoolEnvFileFlag } from '../devtool/npm-manifest.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { devEntryPort, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
 import {
   DEFAULT_DEVTOOL_PORT,
@@ -116,7 +118,7 @@ const DEVTOOL_DEPENDENCY = '@setu-ts/diagnostics-plugin';
 const DEVTOOL_IMPORT = frameworkSpecifier('diagnostics-plugin', 'deno');
 
 /** Dependencies reached by the devtool command. */
-export interface DevtoolCommandDependencies {
+export interface DevtoolCommandDependencies extends IProjectLockDependencies {
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** The filesystem all reads and writes go through. */
@@ -146,6 +148,16 @@ interface PlannedWrite {
   readonly creating: boolean;
   /** Written only when it does not exist — an existing file is left byte for byte. */
   readonly createOnly?: boolean;
+}
+
+/** Appends the agent briefs the planned files make stale, so they are written together. */
+async function planBriefWrites(
+  fs: IFileSystem,
+  dir: string,
+  planned: PlannedWrite[],
+): Promise<void> {
+  for (const brief of (await withRefreshedBriefs(fs, dir, [...planned])).slice(planned.length))
+    planned.push({ path: brief.path, contents: brief.contents, creating: false });
 }
 
 /** Reads the target manifest and dotenv declaration and plans its conservative merge. */
@@ -291,9 +303,7 @@ async function readWritableDenoManifest(
     } catch (cause) {
       return {
         kind: 'refused',
-        message: `Cannot read ${escapeName(path)}: ${escapeName(
-          cause instanceof Error ? cause.message : String(cause),
-        )}`,
+        message: `Cannot read ${escapeName(path)}: ${failureText(cause)}`,
       };
     }
   }
@@ -493,29 +503,37 @@ export async function runDevtoolCommand(
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const memberName = args.positionals[1];
 
-  const read = await readWorkspaceManifest(deps.fs, dir);
-  if (read.ok) {
-    for (const warning of read.warnings) deps.error(`warning: ${warning}`);
-    return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
-  }
-  // An unusable manifest may still govern this directory. Only absence allows
-  // planning standalone files.
-  if (read.problem.kind === 'unreadable') return reportInapplicable(deps, read.problem.message);
-  if (read.problem.kind !== 'absent') {
-    deps.error(
-      `A ${WORKSPACE_MANIFEST} exists in ${escapeName(dir)} but cannot be read (version` +
-        ` ${
-          read.problem.kind === 'unsupported-version'
-            ? escapeName(String(read.problem.version))
-            : 'unknown or invalid'
-        }),` +
-        ` so the devtool cannot tell whether this is a workspace. Fix or remove the manifest first.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
-    return EXIT_ERROR;
-  }
-  return enableStandalone(dir, memberName, requestedPort.port, args, deps);
+  return await runWithProjectLock(
+    deps,
+    dir,
+    args.flags['dry-run'] !== true,
+    'devtool enable',
+    async () => {
+      const read = await readWorkspaceManifest(deps.fs, dir);
+      if (read.ok) {
+        for (const warning of read.warnings) deps.error(`warning: ${warning}`);
+        return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
+      }
+      // An unusable manifest may still govern this directory. Only absence allows
+      // planning standalone files.
+      if (read.problem.kind === 'unreadable') return reportInapplicable(deps, read.problem.message);
+      if (read.problem.kind !== 'absent') {
+        deps.error(
+          `A ${WORKSPACE_MANIFEST} exists in ${escapeName(dir)} but cannot be read (version` +
+            ` ${
+              read.problem.kind === 'unsupported-version'
+                ? escapeName(String(read.problem.version))
+                : 'unknown or invalid'
+            }),` +
+            ` so the devtool cannot tell whether this is a workspace. Fix or remove the manifest first.`,
+        );
+        const detail = manifestProblemDetail(read.problem);
+        if (detail !== undefined) deps.error(detail);
+        return EXIT_ERROR;
+      }
+      return enableStandalone(dir, memberName, requestedPort.port, args, deps);
+    },
+  );
 }
 
 /** Why an inapplicable project was refused, worded the way the plan names. */
@@ -820,6 +838,7 @@ async function enableInWorkspace(
       if (write.createOnly !== true) planned[index] = { ...write, creating: true };
     }
   }
+  await planBriefWrites(deps.fs, dir, planned);
   if (args.flags['dry-run'] === true) {
     if (await refusedDryRunContainment(deps, planned as readonly GeneratedFile[], dir))
       return EXIT_ERROR;
@@ -845,11 +864,7 @@ async function enableInWorkspace(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to enable the devtool: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to enable the devtool: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -869,8 +884,20 @@ async function enableInWorkspace(
     `  SETU_DEVTOOL_MEMBER=${escapeName(member.name)} ${workspaceProfile(manifest.runtime).runScript('dev')}`,
   );
   deps.log('The launcher supplies the session credentials through the environment.');
-  if (!(await reportAgentsHint(deps, dir, manifest.runtime)))
-    await reportAgentsHint(deps, joinPath(dir, memberRoot), manifest.runtime);
+  if (
+    !(await reportAgentsHint(
+      deps,
+      dir,
+      manifest.runtime,
+      dirArgument(stringFlag(args.flags, 'dir')),
+    ))
+  )
+    await reportAgentsHint(
+      deps,
+      joinPath(dir, memberRoot),
+      manifest.runtime,
+      dirArgument(stringFlag(args.flags, 'dir')),
+    );
   return EXIT_OK;
 }
 
@@ -1010,6 +1037,7 @@ async function enableStandalone(
     planned.push({ path: entryPath, contents: entry, creating: existingEntry === undefined });
   }
 
+  await planBriefWrites(deps.fs, dir, planned);
   if (args.flags['dry-run'] === true) {
     // Classified like the first path's plan: a byte-identical file is a no-op,
     // which is what the real write reports for it too.
@@ -1036,11 +1064,7 @@ async function enableStandalone(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to enable the devtool: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to enable the devtool: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -1058,7 +1082,7 @@ async function enableStandalone(
   }
   deps.log(`  ${workspaceProfile(runtime).runScript('dev')}`);
   deps.log('The launcher supplies the session credentials through the environment.');
-  await reportAgentsHint(deps, dir, runtime);
+  await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
   return EXIT_OK;
 }
 

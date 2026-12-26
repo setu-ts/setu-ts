@@ -40,7 +40,9 @@ describe('seam registry', () => {
       'middleware',
       'plugin',
       'query-handler',
+      'responder',
       'service',
+      'subscription',
     ]);
   });
 

@@ -1,4 +1,5 @@
 /** Generates a typed client or checks its drift without writing. @module */
+import { failureMessage } from '../utils/filesystem-errors.ts';
 import { isAbsolute } from 'node:path';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -23,11 +24,15 @@ import {
   throwIfInterrupted,
 } from '../utils/interruption.ts';
 import { escapeName } from '../utils/names.ts';
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 
 /** External effects and the installed-package loading seam. */
-export interface IClientCommandDependencies extends IClientDocumentDependencies {
+export interface IClientCommandDependencies
+  extends IClientDocumentDependencies, IProjectLockDependencies {
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
+  /** The filesystem the project is read and the client written through. */
+  readonly fs: IClientDocumentDependencies['fs'];
   readonly importFromProject?: ClientPackageLoader;
   /**
    * The shell's logical working directory, when it is absolute and resolves to
@@ -128,110 +133,114 @@ export async function runClientCommand(
     deps.error(cause instanceof Error ? cause.message : String(cause));
     return EXIT_USAGE;
   }
-  // The write phase below is the only one that writes: an interrupt before it
-  // leaves nothing behind, and one inside it reaches the rollback's own
-  // message.
-  let writing = false;
-  try {
-    throwIfInterrupted(deps.interrupt);
-    const project = await detectProject(deps.fs, dir);
-    if (project.kind === 'none') {
-      deps.error(
-        `${escapeName(dir)} holds no deno.json, deno.jsonc or package.json — run this inside a project, or pass --dir.`,
+  // Held over the read of the application too: the client is written from it.
+  const enabled = args.flags['dry-run'] !== true && args.flags.check !== true;
+  return await runWithProjectLock(deps, dir, enabled, 'client', async () => {
+    // The write phase below is the only one that writes: an interrupt before it
+    // leaves nothing behind, and one inside it reaches the rollback's own
+    // message.
+    let writing = false;
+    try {
+      throwIfInterrupted(deps.interrupt);
+      const project = await detectProject(deps.fs, dir);
+      if (project.kind === 'none') {
+        deps.error(
+          `${escapeName(dir)} holds no deno.json, deno.jsonc or package.json — run this inside a project, or pass --dir.`,
+        );
+        return EXIT_ERROR;
+      }
+      if (project.kind === 'unreadable') {
+        deps.error(`Cannot read ${escapeName(project.path)}: ${escapeName(project.reason)}`);
+        return EXIT_ERROR;
+      }
+      if (project.kind === 'workspace-root') {
+        deps.error('Run `setu client` in a member, or pass `--dir <member>`.');
+        return EXIT_ERROR;
+      }
+      // Generation imports the project's sdk on every path, so an uninstalled Deno
+      // project is refused here too, not only by the boot path. Deno projects only:
+      // Workers installs and resolves its sdk through package.json and npm.
+      const runtime = await detectTargetRuntime(deps.fs, dir);
+      const refusal = runtime === 'deno' ? await denoInstallRefusal(deps.fs, dir) : undefined;
+      if (refusal !== undefined) {
+        deps.error(refusal);
+        return EXIT_ERROR;
+      }
+      if (args.flags.check !== true) {
+        const existing = await readExistingText(deps.fs, path);
+        if (existing !== undefined && existing.split(/\r\n?|\n/)[0] !== CLIENT_MARKER) {
+          deps.error(
+            `${escapeName(output)} was not written by \`setu client\`; move it or choose another \`--output\`.`,
+          );
+          return EXIT_ERROR;
+        }
+      }
+      const document = await readClientDocument(deps, dir, config, input, documentName);
+      const factoryName = stringFlag(args.flags, 'factory');
+      const apiTypeName = stringFlag(args.flags, 'type-name');
+      const file = await generateClientFile(
+        document,
+        {
+          ...(factoryName === undefined ? {} : { factoryName }),
+          ...(apiTypeName === undefined ? {} : { apiTypeName }),
+        },
+        runtime,
+        dir,
+        path,
+        deps.error,
+        deps.importFromProject,
       );
-      return EXIT_ERROR;
-    }
-    if (project.kind === 'unreadable') {
-      deps.error(`Cannot read ${escapeName(project.path)}: ${escapeName(project.reason)}`);
-      return EXIT_ERROR;
-    }
-    if (project.kind === 'workspace-root') {
-      deps.error('Run `setu client` in a member, or pass `--dir <member>`.');
-      return EXIT_ERROR;
-    }
-    // Generation imports the project's sdk on every path, so an uninstalled Deno
-    // project is refused here too, not only by the boot path. Deno projects only:
-    // Workers installs and resolves its sdk through package.json and npm.
-    const runtime = await detectTargetRuntime(deps.fs, dir);
-    const refusal = runtime === 'deno' ? await denoInstallRefusal(deps.fs, dir) : undefined;
-    if (refusal !== undefined) {
-      deps.error(refusal);
-      return EXIT_ERROR;
-    }
-    if (args.flags.check !== true) {
-      const existing = await readExistingText(deps.fs, path);
-      if (existing !== undefined && existing.split(/\r\n?|\n/)[0] !== CLIENT_MARKER) {
-        deps.error(
-          `${escapeName(output)} was not written by \`setu client\`; move it or choose another \`--output\`.`,
-        );
-        return EXIT_ERROR;
+      throwIfInterrupted(deps.interrupt);
+      if (args.flags.check === true) {
+        const existing = await readExistingText(deps.fs, path);
+        if (existing === undefined) {
+          deps.error(`${escapeName(output)} does not exist; run \`setu client\`.`);
+          return EXIT_ERROR;
+        }
+        if (existing !== file.contents) {
+          // Retain terminators so an EOL-only change still differs on its own line.
+          const before = existing.split(/(?<=\n)|(?<=\r)(?!\n)/);
+          const after = file.contents.split(/(?<=\n)|(?<=\r)(?!\n)/);
+          let line = 0;
+          while (before[line] === after[line]) line++;
+          deps.error(
+            `${escapeName(output)} is out of date; run \`setu client\` (first differing line ${line + 1}).`,
+          );
+          return EXIT_ERROR;
+        }
+        deps.log(`${escapeName(output)} is up to date`);
+        return EXIT_OK;
       }
-    }
-    const document = await readClientDocument(deps, dir, config, input, documentName);
-    const factoryName = stringFlag(args.flags, 'factory');
-    const apiTypeName = stringFlag(args.flags, 'type-name');
-    const file = await generateClientFile(
-      document,
-      {
-        ...(factoryName === undefined ? {} : { factoryName }),
-        ...(apiTypeName === undefined ? {} : { apiTypeName }),
-      },
-      runtime,
-      dir,
-      path,
-      deps.error,
-      deps.importFromProject,
-    );
-    throwIfInterrupted(deps.interrupt);
-    if (args.flags.check === true) {
-      const existing = await readExistingText(deps.fs, path);
-      if (existing === undefined) {
-        deps.error(`${escapeName(output)} does not exist; run \`setu client\`.`);
-        return EXIT_ERROR;
-      }
-      if (existing !== file.contents) {
-        // Retain terminators so an EOL-only change still differs on its own line.
-        const before = existing.split(/(?<=\n)|(?<=\r)(?!\n)/);
-        const after = file.contents.split(/(?<=\n)|(?<=\r)(?!\n)/);
-        let line = 0;
-        while (before[line] === after[line]) line++;
-        deps.error(
-          `${escapeName(output)} is out of date; run \`setu client\` (first differing line ${line + 1}).`,
-        );
-        return EXIT_ERROR;
-      }
-      deps.log(`${escapeName(output)} is up to date`);
+      if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, [file], dir);
+      writing = true;
+      const outcomes = await withFileTransaction(
+        deps.fs,
+        (fs) =>
+          writeFiles(fs, [file], {
+            root: dir,
+            ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
+          }),
+        deps.interrupt,
+      );
+      for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
       return EXIT_OK;
+    } catch (cause) {
+      const interrupted = interruptionMessage(cause);
+      if (
+        interrupted !== undefined ||
+        (isStartCancelled(cause) && deps.interrupt?.aborted === true)
+      ) {
+        // Inside the write phase the rollback already restored what was written,
+        // so its message stands; before it — or on a start OUR signal cancelled —
+        // nothing was written, and the rollback message would claim otherwise. A
+        // cancelled start no signal caused is a boot failure, not an interrupt.
+        deps.error(
+          writing && interrupted !== undefined ? interrupted : 'Interrupted; nothing was written.',
+        );
+        return EXIT_INTERRUPTED;
+      }
+      deps.error(failureMessage(cause));
+      return EXIT_ERROR;
     }
-    if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, [file], dir);
-    writing = true;
-    const outcomes = await withFileTransaction(
-      deps.fs,
-      (fs) =>
-        writeFiles(fs, [file], {
-          root: dir,
-          ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
-        }),
-      deps.interrupt,
-    );
-    for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    return EXIT_OK;
-  } catch (cause) {
-    const interrupted = interruptionMessage(cause);
-    if (
-      interrupted !== undefined ||
-      (isStartCancelled(cause) && deps.interrupt?.aborted === true)
-    ) {
-      // Inside the write phase the rollback already restored what was written,
-      // so its message stands; before it — or on a start OUR signal cancelled —
-      // nothing was written, and the rollback message would claim otherwise. A
-      // cancelled start no signal caused is a boot failure, not an interrupt.
-      deps.error(
-        writing && interrupted !== undefined ? interrupted : 'Interrupted; nothing was written.',
-      );
-      return EXIT_INTERRUPTED;
-    }
-    deps.error(cause instanceof Error ? cause.message : String(cause));
-    return EXIT_ERROR;
-  }
+  });
 }

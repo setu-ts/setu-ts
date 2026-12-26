@@ -488,6 +488,26 @@ describe('workspaceContainerFiles', () => {
         lines.filter((line) => line.startsWith('apps/') && !line.startsWith('apps/*')),
       ).toEqual(['apps/api/secrets.env']);
     });
+
+    it('renders each member’s own rules under its folder, after the generic ones', () => {
+      const lines = contentsOf(
+        workspaceContainerFiles(
+          {
+            ...manifestOf([]),
+            members: [
+              { name: 'api', port: 3000, deploy: { dockerignore: ['secrets/', '*.sqlite'] } },
+              { name: 'web', port: 3001 },
+            ],
+          },
+          brokerSpec('memory'),
+        ),
+        DOCKERIGNORE,
+      ).split('\n');
+      expect(
+        lines.filter((line) => line.startsWith('apps/') && !line.startsWith('apps/*')),
+      ).toEqual(['apps/api/secrets/', 'apps/api/*.sqlite']);
+      expect(lines.indexOf('apps/api/secrets/')).toBeGreaterThan(lines.indexOf('!**/.env.example'));
+    });
   });
 
   describe('deploy settings', () => {
@@ -501,7 +521,12 @@ describe('workspaceContainerFiles', () => {
         resources?: { cpuRequest?: string; memoryRequest?: string; memoryLimit?: string };
         readiness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
         liveness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
-        healthcheck?: { interval?: string; retries?: number; startPeriod?: string };
+        healthcheck?: {
+          interval?: string;
+          timeout?: string;
+          retries?: number;
+          startPeriod?: string;
+        };
       };
     }) => {
       const manifest: WorkspaceManifest = {
@@ -544,13 +569,13 @@ describe('workspaceContainerFiles', () => {
       );
     });
 
-    it('renders each healthcheck field: interval, retries, start period and URL path', () => {
+    it('renders each healthcheck field: interval, timeout, retries, start period and URL path', () => {
       const block = serviceFor({
         name: 'orders',
         port: 3000,
         healthProbes: true,
         deploy: {
-          healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+          healthcheck: { interval: '10s', timeout: '8s', retries: 20, startPeriod: '45s' },
           readiness: { path: '/ready-check' },
         },
       });
@@ -558,7 +583,7 @@ describe('workspaceContainerFiles', () => {
         "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready-check']",
       );
       expect(block).toContain('interval: 10s\n');
-      expect(block).toContain('timeout: 3s\n');
+      expect(block).toContain('timeout: 8s\n');
       expect(block).toContain('retries: 20\n');
       expect(block).toContain('start_period: 45s');
     });

@@ -1,4 +1,5 @@
 /** Creates the encrypted credentials file `setu credentials init` writes. @module */
+import { failureMessage } from '../utils/filesystem-errors.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin';
 import type { ParsedArgs } from '../args.ts';
@@ -23,13 +24,13 @@ import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.t
 import { escapeName } from '../utils/names.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import {
-  assignedEnvValue,
   planAddEnvVariable,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
   readProjectText,
   resolveEnvFile,
 } from '../utils/env-planning.ts';
+import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { isCoveredDotenvName } from '../templates/env-file.ts';
 import { workspaceManifestRefusal, workspaceMemberOf } from '../app-loader.ts';
 import type { EnvVariable } from '../templates/registry.ts';
@@ -440,7 +441,7 @@ async function credentialsUnlocked(
     return EXIT_OK;
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
-    deps.error(interrupted ?? (cause instanceof Error ? cause.message : String(cause)));
+    deps.error(interrupted ?? failureMessage(cause));
     return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
   }
 }

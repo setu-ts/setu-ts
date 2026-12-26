@@ -25,6 +25,7 @@ import {
   toPickerKey,
   type PickerKey,
 } from '../../src/terminal-keys.ts';
+import { watchTerminal } from '../../src/terminal-watch.ts';
 
 const CHOICES = [
   { value: 'memory', label: 'memory' },
@@ -324,6 +325,76 @@ describe('createKeyReader', () => {
     expect(await reader.read(already.signal)).toBeNull();
     expect(interrupts).toBe(1);
   });
+});
+
+describe('createPicker on a terminal that closes', () => {
+  it('leaves the input paused when it closes as raw mode starts', async () => {
+    const { input } = fakeInput();
+    let flowing = false;
+    Object.assign(input, {
+      resume: () => (flowing = true),
+      pause: () => (flowing = false),
+      setRawMode: () => {
+        throw new Error('EIO');
+      },
+    });
+    const interruption = new AbortController();
+    const watch = watchTerminal(input, new EventEmitter(), () => interruption.abort('SIGHUP'));
+    const reader = createKeyReader(input as never, () => {}, undefined, watch)!;
+    expect(await reader.read(interruption.signal)).toBeNull();
+    expect(flowing).toBe(false);
+  });
+
+  /** How a closed terminal answers the next raw-mode change or write. */
+  for (const failure of ['emitted', 'thrown'] as const)
+    for (const part of ['setRawMode', 'write'] as const)
+      it(`cancels through onClosed when ${part} fails with an ${failure} error`, async () => {
+        const { input } = fakeInput();
+        const output = Object.assign(new EventEmitter(), { isTTY: true, write: () => true });
+        const interruption = new AbortController();
+        let interrupts = 0;
+        let closed = 0;
+        const watch = watchTerminal(input, output, () => {
+          closed++;
+          interruption.abort('SIGHUP');
+        });
+        const picker = createPicker(
+          input as never,
+          output,
+          () => (interrupts += 1),
+          {},
+          undefined,
+          watch,
+        )!;
+        const prompter = createTerminalPrompter(
+          () => true,
+          () => Promise.reject(new Error('the typed question is not asked')),
+          () => {},
+          interruption.signal,
+          picker,
+        );
+        const choices = [
+          { value: 'rest', label: 'rest' },
+          { value: 'full-stack', label: 'full-stack' },
+        ];
+        const answer = prompter.select('Template?', choices);
+        const stream = part === 'write' ? output : input;
+        Object.assign(stream, {
+          [part]: () => {
+            if (failure === 'thrown') throw new Error('EIO');
+            stream.emit('error', new Error('EIO'));
+          },
+        });
+        // A key redraws the list: raw mode off, then on, and a write between.
+        input.emit('keypress', undefined, { name: 'down' });
+        expect(await answer).toEqual({ kind: 'cancelled' });
+        expect(closed).toBe(1);
+        expect(interrupts).toBe(0);
+        expect(interruption.signal.reason).toBe('SIGHUP');
+        // A later question is not asked on the terminal that is gone.
+        expect(await picker.keys.read()).toBeNull();
+        expect(closed).toBe(1);
+      });
 });
 
 describe('supportsColor', () => {

@@ -75,6 +75,52 @@ describe('generated code and guidance', () => {
     expect(h.out.text()).toContain('  --api');
     expect(commandFlagsFor('generate', undefined)!.documented).toContain('api');
   });
+  it.each(['pubsub', 'service-bus'] as const)(
+    'names every variable %s needs, and no dotenv file a minimal project has not got',
+    async (broker) => {
+      const h = harness();
+      expect(await h.run(['new', 'svc', '--runtime', 'node', '--yes'])).toBe(0);
+      expect(h.fs.has('/work/svc/.env.example')).toBe(false);
+      const add = ['add', 'messaging', '--broker', broker, '--dir', '/work/svc'];
+      expect(await h.run(add), h.err.text()).toBe(0);
+      const [connection, emulator] = brokerEnvVariables(brokerSpec(broker));
+      expect(h.out.text()).toContain(
+        `loads no dotenv file (no envFilePath); set ${connection!.name} and ${emulator!.name} where the app reads them.`,
+      );
+      expect(h.out.text()).toContain(
+        `${emulator!.name} names the local emulator (${emulator!.develop}); leave it unset`,
+      );
+      const readme = h.fs.read('/work/svc/README.md').replace(/\s+/g, ' ');
+      expect(readme).toContain('Each connection variable has a local default for these services.');
+      expect(readme).not.toContain('.env');
+    },
+  );
+  it('names the dotenv file a project does have in its README', async () => {
+    const h = harness();
+    const flags = ['--template', 'rest', '--dotenv', 'local.env', '--yes'];
+    expect(await h.run(['new', 'svc', '--runtime', 'node', ...flags]), h.err.text()).toBe(0);
+    expect(await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc'])).toBe(0);
+    expect(
+      await h.run([
+        'new',
+        'other',
+        '--broker',
+        'redis',
+        '--runtime',
+        'node',
+        ...flags,
+        '--template',
+        'microservice',
+      ]),
+    ).toBe(0);
+    for (const project of ['svc', 'other']) {
+      const readme = h.fs.read(`/work/${project}/README.md`).replace(/\s+/g, ' ');
+      expect(readme).toContain(
+        'Each connection variable in `local.env.example` has a local default for these services. A container does not read `local.env`.',
+      );
+      expect(h.fs.has(`/work/${project}/local.env.example`)).toBe(true);
+    }
+  });
   it('registers validation on minimal and diagnoses its missing registration', async () => {
     expect(ZERO_CONFIG_WIRINGS.get('validation-plugin')).toEqual({ symbol: 'ValidationPlugin' });
     const installed = new Set(['validation-plugin']);
@@ -84,7 +130,7 @@ describe('generated code and guidance', () => {
     expect(
       await unregisteredPluginFindings(
         await parseConfigAst(
-          "import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});",
+          `import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});`,
         ),
         installed,
       ),

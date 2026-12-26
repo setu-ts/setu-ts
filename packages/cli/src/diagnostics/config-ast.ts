@@ -4,13 +4,16 @@ import type { ParserOptions, ParseResult } from '@babel/parser';
 import { isRecognizedSpecifier, UNDECIDABLE_IDENTIFIERS } from '../devtool/sources.ts';
 import {
   identifierName,
+  isFunctionNode,
   isNode,
   lineOf,
   nodeList,
   stringLiteral,
   stringValue,
+  unwrapValue,
   type AstNode,
 } from './ast.ts';
+import { findDelegatedCreateApp, type DelegatedCreateApp } from './delegated-create-app.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** The Babel surface this module uses; tests may inject it at the loader seam. */
@@ -134,6 +137,17 @@ export interface ConfigAst {
    */
   readonly cloudflareMessaging: boolean;
   /**
+   * Whether that `messaging` option has an `rpc` property: `unknown` when the
+   * option is not an object literal whose keys are all visible.
+   */
+  readonly cloudflareMessagingRpc: 'set' | 'absent' | 'unknown';
+  /**
+   * Whether a `ServiceDiscoveryPlugin` call's argument is the microservice
+   * template's own literal: `provider: 'static'` with an empty `services` map,
+   * and nothing else.
+   */
+  readonly emptyStaticDiscovery: boolean;
+  /**
    * Whether the configuration's auth registration already sets `signedValues`.
    * Only a direct, inline registration is read: the starter's `auth` arm (an
    * object literal in the starter call), an element of a `plugins: [ … ]` list,
@@ -169,6 +183,8 @@ export interface ConfigAst {
   readonly sessionOptions: SessionOptionsFact;
   readonly undecidable?: ConfigUndecidable;
   readonly reexportedCreateApp?: ReexportedCreateApp;
+  /** Another project module that builds the application `createApp` returns. */
+  readonly delegatedCreateApp?: DelegatedCreateApp;
 }
 
 /** Mutable byte accounting shared by every parser call in one diagnosis. */
@@ -298,7 +314,8 @@ interface WalkState {
   readonly functionReturns: Map<number, FunctionReturns>;
   readonly pendingFactoryCalls: PendingFactoryCall[];
   readonly pendingStarterCalls: PendingStarterCall[];
-  readonly starterOwnedPackages: Set<string>;
+  /** The value names a file imports from each starter package. */
+  readonly starterImports: Map<string, Set<string>>;
   workers: boolean;
   stop: LocatedStop | undefined;
 }
@@ -391,14 +408,6 @@ function importedFactory(callee: unknown, state: WalkState): ImportedFactory | u
   const factory = identifierName(callee.property);
   const pkg = namespace === undefined ? undefined : state.namespaceImports.get(namespace);
   return pkg === undefined || factory === undefined ? undefined : { pkg, factory };
-}
-
-function isFunctionNode(node: AstNode): boolean {
-  return (
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'FunctionExpression' ||
-    node.type === 'ArrowFunctionExpression'
-  );
 }
 
 function startOf(node: AstNode): number {
@@ -562,14 +571,18 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
 
   if (node.type === 'ImportDeclaration') {
     const pkg = frameworkPackage(stringValue(node.source));
-    const importedStarter = STARTER_ARMS.find((starter) => starter.pkg === pkg);
-    if (importedStarter !== undefined)
-      for (const owned of importedStarter.arms.keys()) state.starterOwnedPackages.add(owned);
     for (const entry of nodeList(node.specifiers)) {
       const imported = identifierName(entry.imported);
       const local = identifierName(entry.local);
       if (imported !== undefined) state.imports.add(imported);
       if (local !== undefined) state.imports.add(local);
+      if (
+        node.importKind !== 'type' &&
+        entry.importKind !== 'type' &&
+        local !== undefined &&
+        STARTER_ARMS.some((starter) => starter.pkg === pkg)
+      )
+        state.starterImports.set(pkg!, (state.starterImports.get(pkg!) ?? new Set()).add(local));
       if (
         node.importKind !== 'type' &&
         entry.type === 'ImportSpecifier' &&
@@ -788,32 +801,6 @@ function nameFromObjectFact(object: ObjectFact | undefined): PluginNameFact {
   if (value === undefined) return { kind: 'absent' };
   const literal = stringValue(value);
   return literal === undefined ? { kind: 'opaque' } : { kind: 'literal', value: literal };
-}
-
-/** Wrappers that leave a value as it is: `x as T`, `x satisfies T`, `x!`, `(x)`, `<T>x`. */
-const VALUE_WRAPPERS: ReadonlySet<string> = new Set([
-  'TSAsExpression',
-  'TSSatisfiesExpression',
-  'TSNonNullExpression',
-  'TSTypeAssertion',
-  'ParenthesizedExpression',
-]);
-
-/**
- * The expression a type or non-null wrapper annotates, unwrapped to the
- * innermost expression.
- *
- * @param node - The node to unwrap
- * @returns The innermost expression, or `undefined` when a wrapper holds no node
- */
-function unwrapValue(node: AstNode | undefined): AstNode | undefined {
-  let current = node;
-  while (isNode(current) && VALUE_WRAPPERS.has(current.type)) {
-    const inner = current.expression;
-    if (!isNode(inner)) return undefined;
-    current = inner;
-  }
-  return current;
 }
 
 /**
@@ -1087,21 +1074,54 @@ function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
 }
 
 /**
- * Whether a `CloudflarePlugin` factory call's first argument is an object
- * literal with a `messaging` property.
+ * The `messaging` property of a `CloudflarePlugin` factory call whose first
+ * argument is an object literal, or undefined when no call has one.
  *
  * Read from the walked objects, whose entries skip spread elements: the Workers
  * scaffold's call carries a conditional `waitUntil` spread, which a
  * literal-entries reader refuses and this walk reads past. A computed key never
  * reaches `properties`, so it does not count.
  */
-function hasCloudflareMessaging(state: WalkState): boolean {
-  return state.pendingFactoryCalls.some((call) => {
-    if (call.pkg !== 'cloudflare-plugin' || call.factory !== 'CloudflarePlugin') return false;
+function cloudflareMessagingOption(state: WalkState): AstNode | undefined {
+  for (const call of state.pendingFactoryCalls) {
+    if (call.pkg !== 'cloudflare-plugin' || call.factory !== 'CloudflarePlugin') continue;
     const argument = call.argument;
-    if (argument === undefined || argument.type !== 'ObjectExpression') return false;
-    const fact = state.objects.get(startOf(argument));
-    return fact !== undefined && fact.properties.has('messaging');
+    if (argument === undefined || argument.type !== 'ObjectExpression') continue;
+    const option = state.objects.get(startOf(argument))?.properties.get('messaging');
+    if (option !== undefined) return option;
+  }
+  return undefined;
+}
+
+/** Whether the Workers `messaging` option configures request/reply. */
+function cloudflareRpcFact(
+  option: AstNode | undefined,
+  state: WalkState,
+): ConfigAst['cloudflareMessagingRpc'] {
+  if (option === undefined) return 'absent';
+  const fact = option.type === 'ObjectExpression' ? state.objects.get(startOf(option)) : undefined;
+  if (fact?.properties.has('rpc') === true) return 'set';
+  return fact?.complete === true ? 'absent' : 'unknown';
+}
+
+/**
+ * Whether a `ServiceDiscoveryPlugin` call still passes the template's empty
+ * static map. A map the project filled in is its own and does not count.
+ */
+function hasEmptyStaticDiscovery(state: WalkState): boolean {
+  return state.pendingFactoryCalls.some((call) => {
+    if (call.pkg !== 'service-discovery-plugin' || call.factory !== 'ServiceDiscoveryPlugin')
+      return false;
+    const options =
+      call.argument === undefined ? undefined : state.objects.get(startOf(call.argument));
+    if (options === undefined || !options.complete || options.properties.size !== 2) return false;
+    const provider = options.properties.get('provider');
+    const services = options.properties.get('services');
+    return (
+      stringLiteral(provider)?.value === 'static' &&
+      services?.type === 'ObjectExpression' &&
+      nodeList(services.properties).length === 0
+    );
   });
 }
 
@@ -1168,11 +1188,24 @@ function failedAst(reason: string, line: number): ConfigAst {
     starterOwnedPackages: new Set(),
     workers: false,
     cloudflareMessaging: false,
+    cloudflareMessagingRpc: 'unknown',
+    emptyStaticDiscovery: false,
     authSignedValues: 'unknown',
     authSignedValuesSource: 'unconfirmed',
     sessionOptions: unknownSessionOptions('unconfirmed'),
     undecidable: { reason, line },
   };
+}
+
+/**
+ * The packages the starters this file uses register. Importing a starter, or a type
+ * of it, registers nothing; `buildRestPlugins()` counts as much as `createRestApp()`.
+ */
+function starterOwnedPackages(state: WalkState): ReadonlySet<string> {
+  const used = STARTER_ARMS.filter(({ pkg }) =>
+    [...(state.starterImports.get(pkg) ?? [])].some((local) => state.references.has(local)),
+  );
+  return new Set(used.flatMap(({ arms }) => [...arms.keys()]));
 }
 
 function syntaxErrorLine(error: SyntaxError): number {
@@ -1215,7 +1248,7 @@ export async function parseConfigAst(
     functionReturns: new Map(),
     pendingFactoryCalls: [],
     pendingStarterCalls: [],
-    starterOwnedPackages: new Set(),
+    starterImports: new Map(),
     workers: false,
     stop: undefined,
   };
@@ -1225,7 +1258,10 @@ export async function parseConfigAst(
     if (!isNode(program)) throw new Error('Babel returned no program AST');
     walkNode(program, ROOT_CONTEXT, state);
     const reexportedCreateApp = findReexportedCreateApp(program);
+    const delegatedCreateApp =
+      reexportedCreateApp === undefined ? findDelegatedCreateApp(program) : undefined;
     const authSignedValues = authSignedValuesFact(state);
+    const cloudflareMessaging = cloudflareMessagingOption(state);
     return {
       references: state.references,
       calls: state.calls,
@@ -1233,9 +1269,11 @@ export async function parseConfigAst(
       importLocals: state.importLocals,
       factoryCalls: finalizeFactoryCalls(state),
       starterCalls: finalizeStarterCalls(state),
-      starterOwnedPackages: state.starterOwnedPackages,
+      starterOwnedPackages: starterOwnedPackages(state),
       workers: state.workers,
-      cloudflareMessaging: hasCloudflareMessaging(state),
+      cloudflareMessaging: cloudflareMessaging !== undefined,
+      cloudflareMessagingRpc: cloudflareRpcFact(cloudflareMessaging, state),
+      emptyStaticDiscovery: hasEmptyStaticDiscovery(state),
       authSignedValues: authSignedValues.state,
       authSignedValuesSource: authSignedValues.source,
       sessionOptions: sessionOptionsFact(state),
@@ -1243,6 +1281,7 @@ export async function parseConfigAst(
         ? {}
         : { undecidable: { reason: state.stop.reason, line: state.stop.line } }),
       ...(reexportedCreateApp === undefined ? {} : { reexportedCreateApp }),
+      ...(delegatedCreateApp === undefined ? {} : { delegatedCreateApp }),
     };
   } catch (error) {
     if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;

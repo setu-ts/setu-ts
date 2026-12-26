@@ -12,7 +12,7 @@ function scan(seed: Record<string, string>, config = '', budget = createConfigPa
 }
 
 function unlisted(path: string, ...registrars: string[]) {
-  return { kind: 'artifact-unlisted', path, missing: [], reason: 'unlisted-registrar', registrars };
+  return { kind: 'artifact-unlisted', path, registrars };
 }
 
 describe('findUnlistedRegistrars', () => {

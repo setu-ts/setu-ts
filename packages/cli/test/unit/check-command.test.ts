@@ -116,7 +116,7 @@ it('fails E019 and silences it by bare id or config path', async () => {
       },
     }),
     '/app/setu.config.ts':
-      "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+      `import { createRestApp } from '@setu-ts/rest-starter';\n` +
       "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
       'const app = createRestApp({});\n' +
       'app.register(ConfigPlugin());',
@@ -286,12 +286,12 @@ it('L1 prints the collapsed config warning for g module dry-run', async () => {
     '/app/package.json': '{}',
     '/app/setu.config.ts': 'const label = globalThis;',
   });
-  const before = h.fs.writes.length;
+  const before = h.fs.projectWrites.length;
   expect(await h.run(['g', 'module', 'orders', '--dry-run'])).toBe(0);
   expect(
     h.err.lines.filter((line) => line.includes('could not classify setu.config.ts')),
   ).toHaveLength(1);
-  expect(h.fs.writes).toHaveLength(before);
+  expect(h.fs.projectWrites).toHaveLength(before);
 });
 
 it('X91-3 fails import-only config wiring and a registerModules value that is never called', async () => {
@@ -400,17 +400,17 @@ it('V11-8 emits one located config warning and silences it by the config path', 
   }
 });
 
-it('X93-10 warns about an unlisted plain service but still refuses a missing registrar', async () => {
+it('says nothing about a hand-written service but refuses a missing registrar', async () => {
   const plain = harness({
     '/app/package.json': '{}',
     '/app/src/services/plain.service.ts': 'export function work() {}',
   });
   expect(await plain.run(['check'])).toBe(0);
-  expect(plain.err.text()).toContain('setu.W005');
-  expect(plain.err.text()).toContain(
-    'not re-exported from src/services/index.ts: it does not export describePlain',
-  );
-  expect(plain.err.text()).not.toContain('nothing registers it');
+  expect(plain.err.lines).toEqual([]);
+  // Beside a generated service too, whose barrel lists only that one.
+  expect(await plain.run(['g', 'service', 'stock'])).toBe(0);
+  expect(plain.err.lines).toEqual([]);
+  expect(plain.fs.read('/app/src/services/index.ts')).not.toContain('plain.service');
   const route = harness({
     '/app/package.json': '{}',
     '/app/src/controllers/plain.controller.ts': 'export function work() {}',
@@ -467,7 +467,6 @@ it('renders each stable id with its severity and strict counts', () => {
     'Two controller files share a base name and would bind one symbol: src/controllers/a/orders.controller.ts, src/controllers/b/orders.controller.ts.',
     'app/routes/_app/products._index.tsx:7 imports ~kernel/modules/products/products.service.ts by value, which would carry kernel code into the browser bundle.',
     'Cannot read the imports of app/routes/broken.tsx, so whether it imports kernel code by value cannot be checked.',
-    'src/services/plain.service.ts is not re-exported from src/services/index.ts: it does not export describePlain.',
     'Installed @setu-ts/mcp-plugin has no McpPlugin call in setu.config.ts.',
     "app/routes/_app/products._index.tsx:12 fetches /api/products, the application's own API.",
     'CachePlugin is registered by hand at line 4, and createFullStackAppFromConfig already registers it through its `cache` option; configure it there instead (a second registration is a "Duplicate plugin name" error at startup).',
@@ -475,6 +474,9 @@ it('renders each stable id with its severity and strict counts', () => {
     'src/controllers/legacy.ts is not a `.controller.ts` file, so no barrel lists it; rename it to `legacy.controller.ts`, the file name its export registerLegacyRoutes matches.',
     'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
     'AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+    'src/controllers/index.ts registers src/controllers/billing.routes.ts, and setu no longer lists `.routes.ts` files: rewriting it would drop its routes.',
+    'src/modules/orders/index.ts does not export registerOrdersModule, which src/modules/index.ts imports from it.',
+    'setu.config.ts imports nothing from src/transport/index.ts, so `setu workspace broker`, and `setu workspace rpc` for this member or one it calls, can refuse; add:',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {
@@ -1530,7 +1532,7 @@ it.each(['--json=x', '--json=1', '--json=false'])(
   async (flag) => {
     const h = harness();
     expect(await h.run(['check', flag])).toBe(2);
-    expect(h.err.lines).toEqual(['--json takes no value: pass it bare, as setu check --json.']);
+    expect(h.err.lines).toEqual(['Option --json takes no value; write the flag alone.']);
     expect(h.log.lines).toEqual([]);
     expect(h.fs.writes).toEqual([]);
   },

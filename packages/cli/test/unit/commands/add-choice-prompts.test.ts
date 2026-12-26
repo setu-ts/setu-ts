@@ -126,11 +126,31 @@ describe('setu add choice prompts', () => {
       },
     ]);
     expect(fs.read('/work/svc/setu.config.ts')).toContain(
-      "RealtimeBackplanePlugin({ transport: 'messaging' })",
+      "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' })",
     );
     expect(messagingRun.out.join('\n')).toContain(
-      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging' }).",
+      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' }).",
     );
+  });
+
+  it('names the missing NATS topic only while the backplane stays on the broker', async () => {
+    const fs = createFakeFs();
+    const scaffold = deps(fs, undefined, '/work');
+    const argv = ['new', 'svc', '--template', 'microservice', '--runtime', 'node'];
+    expect(await runCli([...argv, '--broker', 'nats'], scaffold.deps)).toBe(0);
+    const note = async (...flags: readonly string[]): Promise<boolean> => {
+      const run = deps(fs, undefined, '/work/svc');
+      expect(await runCli(['add', 'realtime-backplane', ...flags], run.deps)).toBe(0);
+      return run.out.join('\n').includes('On NATS the realtime backplane needs a topic');
+    };
+    expect(await note('--backplane', 'messaging')).toBe(false);
+    const path = '/work/svc/setu.config.ts';
+    const without = fs.read(path).replace(", topic: 'app.realtime'", '');
+    await fs.writeFile(path, new TextEncoder().encode(without));
+    expect(await note()).toBe(true);
+    expect(await note('--backplane', 'messaging')).toBe(true);
+    expect(await note('--backplane', 'redis')).toBe(false);
+    expect(await note('--backplane', 'memory')).toBe(false);
   });
 
   it('lists memory (or log, or no) first, so Enter keeps the documented default', () => {
@@ -316,7 +336,7 @@ describe('setu add choice prompts', () => {
       name: '--dialect with a non-drizzle --type',
       argv: ['add', 'mail', 'database', '--type', 'prisma', '--dialect', 'sqlite'],
       refusal:
-        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3@7 (@prisma/adapter-libsql@7 on Bun) by hand (database-plugin README, Prisma 7 setup).',
     },
     {
       name: 'an unknown --provider beside another package',
@@ -444,7 +464,7 @@ describe('setu add choice prompts', () => {
     // Past the 32-combination cap nothing is narrowed by the dry run.
     expect(await offeredTo(['mail', 'storage', ...batch])).toEqual(['memory', 'redis']);
     expect(await offeredTo(batch)).toEqual(['memory', 'redis']);
-    // An unreadable config names no broker, and silences no question.
+    // An unreadable config stops the add before any question is asked.
     const unreadable = createFakeFs({ '/app/package.json': '{}', '/app/setu.config.ts': 'x' });
     const readFile = unreadable.readFile.bind(unreadable);
     unreadable.readFile = (path) =>
@@ -452,9 +472,10 @@ describe('setu add choice prompts', () => {
         ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
         : readFile(path);
     const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
-    await runCli(['add', ...batch], deps(unreadable, prompt.ask).deps);
-    expect(prompt.asked).toHaveLength(4);
-    expect(prompt.asked.at(-1)!.values).toEqual(['memory', 'redis']);
+    const stopped = deps(unreadable, prompt.ask);
+    expect(await runCli(['add', ...batch], stopped.deps)).toBe(1);
+    expect(prompt.asked).toEqual([]);
+    expect(stopped.err.join('\n')).toContain('Cannot read setu.config.ts: Error: EACCES');
     // An installed broker, or one the same batch adds, keeps it.
     expect(
       await offeredTo(batch, '{"dependencies":{"@setu-ts/messaging-plugin":"^0.14.0"}}'),
@@ -534,7 +555,7 @@ it('names the escaped write target when ENOSPC supplies no path', async () => {
   const run = deps(fs, undefined, '/app\u202e');
   expect(await runCli(['add', 'cache'], run.deps)).toBe(1);
   expect(run.err).toEqual([
-    'Failed to update the project files at /app\\u202e/package.json: disk full',
+    'Failed to update the project files: /app\\u202e/package.json: disk full',
   ]);
   expect(base.read(path)).toBe('{}');
 });

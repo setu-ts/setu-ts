@@ -46,13 +46,7 @@ import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
  * shipped only in a newer wrangler leaves it green: when wrangler releases,
  * check whether its miniflare still needs the entry, and move the pin.
  */
-const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
-  // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 release pins ws
-  // between 8.18.0 and 8.21.0, and so does the miniflare 5 beta the latest wrangler
-  // uses, so no scaffold pin clears it. ws runs inside `wrangler dev` on the
-  // developer's machine, never in the deployed Worker.
-  ['GHSA-37g9-w4hg-h9qr', 'ws through miniflare; no miniflare release pins ws >= 8.23.0 yet'],
-]);
+const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map();
 
 /** Whether `npm` can be spawned on this machine. */
 async function npmAvailable(): Promise<boolean> {

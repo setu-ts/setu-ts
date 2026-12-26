@@ -656,7 +656,7 @@ describe('full-stack module --fields', () => {
     const types = byPath(files, 'src/modules/articles/articles.types.ts');
     expect(types).toContain('readonly title: string;');
     expect(types).toContain('readonly price: number;');
-    expect(types).toContain('readonly active?: boolean;');
+    expect(types.match(/readonly active\?: boolean \| null;/g)).toHaveLength(2);
     expect(types).toContain('readonly id: string;');
     expect(types).not.toContain('readonly name: string;');
   });
@@ -808,9 +808,17 @@ describe('full-stack module --fields', () => {
     expect(svc.parsePatch({ flag: 'on' })).toStrictEqual({ flag: true });
     expect(svc.parsePatch({ note: 42 })).toBe('Text is required for note.');
     expect(svc.parsePatch({ count: true })).toBe('A number is required for count.');
-    // Absent, null and blank stay absent, as documented.
-    expect(svc.parsePatch({ note: null, count: '', flag: '' })).toStrictEqual({});
-    expect(svc.parsePatch({ note: '  ', count: null, flag: null })).toStrictEqual({});
+    // In a PATCH, null and blank clear an optional field; an absent one is left out.
+    const cleared = { note: null, count: null, flag: null };
+    expect(svc.parsePatch({ note: null, count: '', flag: '' })).toStrictEqual(cleared);
+    expect(svc.parsePatch({ note: '  ', count: null, flag: null })).toStrictEqual(cleared);
+    expect(svc.parsePatch({})).toStrictEqual({});
+    // On create, null is stored as sent and blank is a field that was not given.
+    const base = { title: 'A', done: false };
+    expect(svc.parse({ title: 'A', ...cleared })).toStrictEqual({ ...base, ...cleared });
+    expect(svc.parse({ title: 'A', note: ' ', count: ' ', flag: '' })).toStrictEqual(base);
+    // A required field takes no null.
+    expect(svc.parsePatch({ title: null })).toBe('A non-empty title is required.');
   });
 
   it('is byte-identical to the default without --fields', () => {
@@ -890,8 +898,9 @@ describe('full-stack module --fields rendering arms', () => {
     expect(service).toContain(
       "if (typeof _raw.so !== 'string') return 'Text is required for so.';",
     );
-    expect(service).toContain('if (_raw.no !== undefined');
-    expect(service).toContain('if (_raw.bo !== undefined');
+    for (const field of ['so', 'no', 'bo']) {
+      expect(service).toContain(`if (_raw.${field} === null) {\n      _input.${field} = null;`);
+    }
     const parse = await parseOf(value);
     // Required boolean is always present (absent = false); optional keys absent.
     expect(parse({ s: 'x', n: 1 })).toStrictEqual({ s: 'x', n: 1, b: false });

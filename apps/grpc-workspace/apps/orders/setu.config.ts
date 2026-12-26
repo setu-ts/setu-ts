@@ -29,6 +29,7 @@ import { CUSTOM_METRICS } from './src/metrics/index.ts';
 import { COMMAND_HANDLERS, QUERY_HANDLERS } from './src/cqrs/index.ts';
 import { EVENT_HANDLERS } from './src/events/index.ts';
 import { QUEUE_PROCESSORS } from './src/jobs/index.ts';
+import { messageHandlers } from './src/messaging/index.ts';
 import { discoveryOptions } from './src/discovery/services.ts';
 import {
   messagingOptions,
@@ -130,6 +131,7 @@ export function createApp(
       // Per-client gRPC options live here, not in the CLI-owned transport
       // module, so `setu sync` never drops them.
       ...transportPlugins({ grpc: { clients: { billing: { interceptors: [stampCaller] } } } }),
+      messageHandlers(),
       ...GENERATED_PLUGINS,
       ...(devtool?.plugins ?? []),
     ],

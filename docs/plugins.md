@@ -1454,9 +1454,10 @@ The table describes the importable package. The `setu` command itself is a Node 
   `--template rest --style class-based`
 - `setu new <name> --workspace` - Create a monorepo root (`--port`, `--broker`);
   `setu workspace broker|rpc` changes it later
-- `setu generate <type> <name>` - Generate code; 18 schematics, every one except `guard`, `policy`,
+- `setu generate <type> <name>` - Generate code; 20 schematics, every one except `guard`, `policy`,
   `migration`, `schema` and (in a functional project) `service`, and `job` without `queue-plugin`,
-  wired into a registration site with no edit to a file you own
+  wired into a registration site with no edit to a file you own (`subscription` and `responder`
+  print the `messageHandlers()` lines when `setu.config.ts` lacks them)
 - `setu generate app <name>` - Add a service to a workspace, allocating its port and registering it
   in every sibling's discovery map
 - `setu commands` - List the commands this project's plugins provide

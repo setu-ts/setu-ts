@@ -122,7 +122,9 @@ describe('setu add backend guidance', () => {
     ] as const) {
       const p = await project();
       expect(await p.run(['add', 'mail', '--provider', provider]), p.err.text()).toBe(0);
-      expect(p.out.text()).toContain(`MailPlugin({ provider: '${provider}', ${line} })`);
+      expect(p.out.text()).toContain(
+        `MailPlugin({ provider: '${provider}', ${line}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })`,
+      );
       for (const [name, value] of Object.entries(variables)) {
         expect(p.read('.env')).toContain(`\n${name}=${value}\n`);
         expect(p.read('.env.example')).toContain(`\n${name}=\n`);
@@ -332,9 +334,7 @@ describe('setu add backend guidance', () => {
     expect(await p.run(['add', 'database', '--type', 'drizzle']), p.err.text()).toBe(0);
     // The kept config is the dialect the project runs: the run's missing flag
     // does not turn a file database into a service one.
-    expect(p.out.text()).toContain(
-      "left drizzle.config.ts unchanged: it uses dialect 'sqlite', not 'postgresql'.",
-    );
+    expect(p.out.text()).toContain('left drizzle.config.ts unchanged: already present.');
     expect(p.fs.has('/work/shop/docker/compose.yaml')).toBe(false);
     const manifest = JSON.parse(p.read('package.json')) as {
       devDependencies: Record<string, string>;
@@ -468,7 +468,7 @@ describe('setu add backend guidance', () => {
     const mkdirs = p.fs.projectMkdirs.length;
     expect(await p.run(argv)).toBe(1);
     expect(p.err.text()).toContain(
-      "drizzle.config.ts runs dialect 'mysql', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand",
+      "drizzle.config.ts runs dialect 'mysql', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register it by hand with that dialect's Drizzle instance, as DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } })",
     );
     expect(p.err.text()).toContain('packages/database-plugin/#drizzle-on-mysql).');
     expect(p.fs.projectWrites.slice(writes)).toEqual([]);
@@ -485,7 +485,7 @@ describe('setu add backend guidance', () => {
     await p.fs.writeFile('/work/shop/drizzle.config.ts', new TextEncoder().encode(config));
     expect(await p.run(['add', 'database', '--type', 'drizzle'])).toBe(1);
     expect(p.err.text()).toContain(
-      "drizzle.config.ts runs dialect 'turso', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand.",
+      "drizzle.config.ts runs dialect 'turso', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register it by hand with that dialect's Drizzle instance, as DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }).",
     );
   });
 
@@ -637,7 +637,7 @@ describe('setu add backend guidance', () => {
     expect(p.read('docker/compose.yaml')).toContain('  mailpit:');
     expect(p.read('.env')).toContain('\nSMTP_PORT=1025\n');
     expect(p.out.text()).toContain(
-      "createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] })",
+      "createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin({ defaults: { from: 'no-reply@example.com' } })] })",
     );
     // The provider is replaced in the one app-owned file every generated test
     // builds the application through (V12-70).
@@ -812,8 +812,7 @@ describe('setu add backend guidance', () => {
     expect(p.out.text()).toContain('Each marked route also needs a security guard');
     (p.out.lines as string[]).length = 0;
     expect(await p.run(['add', 'di']), p.err.text()).toBe(0);
-    expect(p.out.text()).toContain('Register DiPlugin() in setu.config.ts.');
-    expect(p.out.text()).toContain("Import { DiPlugin } from '@setu-ts/di-plugin' for it.");
+    expect(p.out.text()).toContain('setu.config.ts now registers DiPlugin().');
     (p.out.lines as string[]).length = 0;
     expect(await p.run(['add', 'sdk']), p.err.text()).toBe(0);
     expect(p.out.text()).toContain('The client script boots the app and writes its typed client');
@@ -898,7 +897,7 @@ describe('setu add backend guidance', () => {
     expect(wrapped.indexOf('## Run')).toBeGreaterThan(wrapped.indexOf('- `/assets`'));
   });
 
-  it('adds the local services section for Mailpit and Qdrant, and no test override on full-stack', async () => {
+  it('adds the local services section for Mailpit and Qdrant, and the test override on full-stack too', async () => {
     for (const [args, service] of [
       [['add', 'mail', '--provider', 'smtp'], 'mailpit'],
       [['add', 'vector-store', '--adapter', 'qdrant'], 'qdrant'],
@@ -920,7 +919,7 @@ describe('setu add backend guidance', () => {
       0,
     );
     expect(fullStack.out.text()).toContain('Local mail goes to Mailpit');
-    expect(fullStack.out.text()).not.toContain('createTestApp');
+    expect(fullStack.out.text()).toContain("without: ['mail-plugin']");
   });
 
   it('writes the Mailpit README claims only when the smtp registration was written', async () => {

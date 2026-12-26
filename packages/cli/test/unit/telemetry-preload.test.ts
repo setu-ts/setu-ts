@@ -63,7 +63,7 @@ it('V12-47 scopes the hook to the instrumentation module table', () => {
     mongodb: [],
   } satisfies Record<InstrumentationKind, readonly string[]>;
   expect(TELEMETRY_HOOK_MODULES).toEqual(Object.values(modules).flat());
-  expect(TELEMETRY_PRELOAD_CONTENTS).toContain('data: {\n      include: [');
+  expect(TELEMETRY_PRELOAD_CONTENTS).toContain('data: {\n        include: [');
   for (const name of TELEMETRY_HOOK_MODULES)
     expect(TELEMETRY_PRELOAD_CONTENTS).toContain(`'${name}',`);
 });
@@ -110,20 +110,74 @@ describe('the OpenTelemetry preload (M131a X88-4)', () => {
     expect(manifest).not.toContain(TELEMETRY_PRELOAD_PATH);
   });
 
-  it('the generated preload starts cleanly without the instrumentation package', async () => {
+  it('registers the hook once, on the main thread, however many workers start', async () => {
     const dir = await tempDir({ prefix: 'setu-preload-' });
     try {
+      // A stand-in for the instrumentation's hook that records each registration.
+      const hook = nodePath.join(dir, 'node_modules/@opentelemetry/instrumentation');
+      await nodeFs.mkdir(hook, { recursive: true });
+      await nodeFs.writeFile(
+        nodePath.join(hook, 'package.json'),
+        '{ "name": "@opentelemetry/instrumentation", "type": "module" }\n',
+      );
+      await nodeFs.writeFile(
+        nodePath.join(hook, 'hook.mjs'),
+        `import { appendFileSync } from 'node:fs';
+export function initialize(data) {
+  appendFileSync(${JSON.stringify(nodePath.join(dir, 'hooks.log'))}, data.include.join(' ') + '\\n');
+}
+`,
+      );
       await nodeFs.writeFile(
         nodePath.join(dir, TELEMETRY_PRELOAD_PATH),
         TELEMETRY_PRELOAD_CONTENTS,
       );
-      await nodeFs.writeFile(nodePath.join(dir, 'main.mjs'), "console.log('started');\n");
+      await nodeFs.writeFile(nodePath.join(dir, 'worker.mjs'), '');
+      await nodeFs.writeFile(
+        nodePath.join(dir, 'main.mjs'),
+        `import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+for (let i = 0; i < 2; i += 1)
+  await once(new Worker(new URL('./worker.mjs', import.meta.url)), 'exit');
+console.log('started');
+`,
+      );
       const { stdout } = await run(
         process.execPath,
         ['--import', `./${TELEMETRY_PRELOAD_PATH}`, 'main.mjs'],
         { cwd: dir },
       );
       expect(stdout.trim()).toBe('started');
+      const registrations = await nodeFs.readFile(nodePath.join(dir, 'hooks.log'), 'utf8');
+      expect(registrations).toBe(`${TELEMETRY_HOOK_MODULES.join(' ')}\n`);
+    } finally {
+      await nodeFs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('starts cleanly without the instrumentation package, in worker threads too', async () => {
+    const dir = await tempDir({ prefix: 'setu-preload-' });
+    try {
+      await nodeFs.writeFile(
+        nodePath.join(dir, TELEMETRY_PRELOAD_PATH),
+        TELEMETRY_PRELOAD_CONTENTS,
+      );
+      await nodeFs.writeFile(nodePath.join(dir, 'worker.mjs'), "console.log('worker');\n");
+      await nodeFs.writeFile(
+        nodePath.join(dir, 'main.mjs'),
+        `import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+const [code] = await once(new Worker(new URL('./worker.mjs', import.meta.url)), 'exit');
+console.log('started', code);
+`,
+      );
+      const { stdout, stderr } = await run(
+        process.execPath,
+        ['--import', `./${TELEMETRY_PRELOAD_PATH}`, 'main.mjs'],
+        { cwd: dir },
+      );
+      expect(stdout.trim()).toBe('worker\nstarted 0');
+      expect(stderr).toBe('');
     } finally {
       await nodeFs.rm(dir, { recursive: true, force: true });
     }

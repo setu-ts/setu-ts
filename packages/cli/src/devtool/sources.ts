@@ -196,7 +196,7 @@ function normalizedSegments(path: string): readonly string[] {
 
 /**
  * Whether an import target is the framework package `pkg` itself: the npm
- * specifier this CLI writes, or a pre-0.9 `jsr:` or npm-compatibility one
+ * specifier this CLI writes, or a `jsr:` or npm-compatibility one
  * (optionally versioned or with a subpath),
  * or a filesystem path whose last `packages/` segment is that package's
  * directory (a workspace checkout). Anything else — another package, a path that

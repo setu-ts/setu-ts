@@ -42,6 +42,7 @@ import {
 import type { GeneratedFile, WriteOutcome } from '../utils/file-writer.ts';
 import { classifyFiles, formatDryRunOutcome } from '../utils/file-writer.ts';
 import { hostVariable } from './discovery-module.ts';
+import { spelledForFolder } from './libs-ignore.ts';
 import { LIBS_DIR } from './library.ts';
 import {
   MEMBERS_DIR,
@@ -456,8 +457,9 @@ CMD ["run", "--frozen", "--allow-net", "--allow-env", "--allow-read", "--allow-s
  *
  * @param kind - The project kind: `'workspace'` (the build context is the workspace root) or
  *   `'standalone'` (the build context is this project's directory)
- * @param envFilePaths - Custom dotenv paths, relative to the build context, excluded beside
- *   `.env`: a single project's own path, or each member's `apps/<member>/<path>`
+ * @param envFilePaths - Paths and rules relative to the build context, excluded beside
+ *   `.env`: a single project's own dotenv path, or each member's dotenv paths and recorded
+ *   rules under `apps/<member>/` and `libs/`
  * @returns The ignore file's contents
  */
 export function renderDockerignore(
@@ -664,7 +666,7 @@ ${[...dependsOn]
     healthcheck:
       test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:${port}${member.deploy?.readiness?.path ?? '/ready'}']
       interval: ${member.deploy?.healthcheck?.interval ?? '5s'}
-      timeout: 3s
+      timeout: ${member.deploy?.healthcheck?.timeout ?? '3s'}
       retries: ${member.deploy?.healthcheck?.retries ?? 10}
       start_period: ${member.deploy?.healthcheck?.startPeriod ?? '30s'}`
       : '';
@@ -793,12 +795,15 @@ secrets:
     { path: DOCKERFILE, contents: renderDockerfile(profile), managed: true },
     {
       path: DOCKERIGNORE,
-      contents: renderDockerignore(
-        'workspace',
-        members.flatMap((member) =>
-          (member.envFilePaths ?? []).map((path) => `${MEMBERS_DIR}/${member.name}/${path}`),
+      contents: renderDockerignore('workspace', [
+        ...members.flatMap((member) =>
+          [
+            ...(member.envFilePaths ?? []),
+            ...(member.deploy?.dockerignore ?? []).map(spelledForFolder),
+          ].map((path) => `${MEMBERS_DIR}/${member.name}/${path}`),
         ),
-      ),
+        ...(manifest.libsDockerignore ?? []).map((rule) => `${LIBS_DIR}/${spelledForFolder(rule)}`),
+      ]),
       managed: true,
     },
     { path: COMPOSE_FILE, contents: compose, managed: true },

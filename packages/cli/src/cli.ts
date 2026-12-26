@@ -423,6 +423,7 @@ async function dispatchCommand(
     case 'new':
     case 'n':
       return await runNewCommand(rest, {
+        ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
         warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
         secret: deps.secret ?? generateSecret,
         fs: deps.fs,
@@ -433,6 +434,7 @@ async function dispatchCommand(
         ...(deps.ask === undefined ? {} : { ask: deps.ask }),
         ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
         ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+        ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
       });
 
     case 'generate':
@@ -476,6 +478,7 @@ async function dispatchCommand(
 
     case 'devtool':
       return await runDevtoolCommand(rest, {
+        ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
         warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
         fs: deps.fs,
         cwd: deps.cwd,
@@ -488,6 +491,8 @@ async function dispatchCommand(
 
     case 'adopt':
       return await runAdoptCommand(rest, {
+        ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
+        ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
         fs: deps.fs,
         cwd: deps.cwd,
         log: deps.log,
@@ -498,6 +503,7 @@ async function dispatchCommand(
 
     case 'workspace':
       return await runWorkspaceCommand(rest, {
+        ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
         fs: deps.fs,
         cwd: deps.cwd,
         log: deps.log,

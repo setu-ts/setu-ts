@@ -1,3 +1,4 @@
+import { failureText } from '../utils/filesystem-errors.ts';
 import { maskUrlUserinfo } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -37,8 +38,8 @@ import {
 } from '../utils/file-writer.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.ts';
-import { runAgentsCommand } from '../commands/agents.ts';
-import { newTargetRefusal } from '../utils/new-target.ts';
+import { writeAgentBriefs } from '../commands/agents.ts';
+import { newTargetRefusal, withNewTarget } from '../utils/new-target.ts';
 
 /** How long one example file may take to download, body included, before the run gives up. */
 export const FETCH_TIMEOUT_MS = 30_000;
@@ -173,16 +174,18 @@ export async function runExampleNew(
   }
   const root = joinPath(resolveDir(deps.cwd, stringFlag(args.flags, 'dir')), names.kebab);
   try {
-    const refusal = await newTargetRefusal(deps.fs, root);
+    const refusal = await newTargetRefusal(
+      deps.fs,
+      root,
+      deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive },
+    );
     if (refusal.length > 0) {
       for (const message of refusal)
         deps.error(`${args.flags['dry-run'] === true ? 'WOULD REFUSE: ' : ''}${message}`);
       return EXIT_ERROR;
     }
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   const paths = examplePaths(example);
@@ -200,9 +203,7 @@ export async function runExampleNew(
     }
     existing = await findExisting(deps.fs, placeholders);
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   if (existing.length > 0) {
@@ -260,7 +261,7 @@ export async function runExampleNew(
         return EXIT_INTERRUPTED;
       }
       deps.error(
-        `Failed to fetch ${currentUrl}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}. Nothing was written. Try npx @setu-ts/cli new ${names.kebab} --template ${exampleTemplate(example)}.${nestedCause(cause)}`,
+        `Failed to fetch ${currentUrl}: ${failureText(cause)}. Nothing was written. Try npx @setu-ts/cli new ${names.kebab} --template ${exampleTemplate(example)}.${nestedCause(cause)}`,
       );
       return EXIT_ERROR;
     }
@@ -270,27 +271,28 @@ export async function runExampleNew(
   };
   const downloadCode = await download();
   if (downloadCode !== undefined) return downloadCode;
-  try {
-    const outcomes = await writeFiles(deps.fs, files, {
-      root,
-      ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
-    });
-    for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    if (args.flags['agents'] === true) {
-      const code = await runAgentsCommand(
-        { positionals: [], flags: {} },
-        { ...deps, cwd: root, installPending: true },
-      );
-      if (code !== EXIT_OK) return code;
+  const written = await withNewTarget(deps, root, async () => {
+    try {
+      const outcomes = await writeFiles(deps.fs, files, {
+        root,
+        ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
+      });
+      for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+      if (args.flags['agents'] === true) {
+        const code = await writeAgentBriefs(
+          { positionals: [], flags: {} },
+          { ...deps, cwd: root, installPending: true },
+        );
+        if (code !== EXIT_OK) return code;
+      }
+    } catch (cause) {
+      const interrupted = interruptionMessage(cause);
+      deps.error(interrupted ?? `Failed to write: ${failureText(cause)}`);
+      return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
     }
-  } catch (cause) {
-    const interrupted = interruptionMessage(cause);
-    deps.error(
-      interrupted ??
-        `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
-    return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
-  }
+    return EXIT_OK;
+  });
+  if (written !== EXIT_OK) return written;
   deps.log(`Created ${names.kebab} from ${example}. Next:`);
   deps.log(`  cd ${scaffoldCdPath(deps.cwd, root)} && npm install`);
   deps.log("  npm run smoke   # the example's own proof; exits when done");

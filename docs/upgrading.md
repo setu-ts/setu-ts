@@ -356,6 +356,135 @@ two seconds. Raise `drainTimeoutMs` by a second if your jobs need all of it.
 Frames now carry one ordering key per instance, and Pub/Sub accepts 1 MB a second per key. Add
 instances or use the `'redis'` transport if one instance sends more.
 
+### Commit `.env.test` so a fresh clone's tests run
+
+**Who:** projects with a `JWT_SECRET` or `SESSION_SECRET` made by an earlier CLI (`@setu-ts/cli`).
+
+Run `setu add auth` or `setu add session` again. It writes `.env.test` with test-only secrets,
+allows it in `.gitignore` and, on Node and Deno, adds it to the generated test scripts; commit those
+files. On Workers it updates `test/support/server.ts` instead. A script or server you edited is
+named with what to add. A `.env.test` of your own is left alone.
+
+### Accept `null` in optional `--fields` fields
+
+**Who:** modules generated with an optional field (`note:string?`) before 0.15 (`@setu-ts/cli`).
+
+- **With a `<name>.schemas.ts`:** replace `.optional()` with `.nullish()` on those fields. Without
+  it a module whose database returns `null` for one answers `500`, even after it saved the row. Then
+  run the `client` script if there is one.
+- **Full-stack:** a PATCH ignores `null`. Generate the same module in a scratch project and copy its
+  `<name>.types.ts` and the `_apply` function of its `<name>.service.ts`. A blank value or `null` in
+  a PATCH then clears the field. `form.get()` answers `null` for an input the form lacks, so pass
+  `form.get('note') ?? undefined` there, or `?? 'false'` for a checkbox.
+- **Any other module:** nothing.
+
+### Repair the files `setu.E021` and `setu.E022` name
+
+**Who:** projects whose `src/controllers/index.ts` or a module's `index.ts` registers a `.routes.ts`
+file, and class-based modules scaffolded before 0.11 (`@setu-ts/cli`).
+
+`setu sync` no longer drops their routes; it stops. A `.routes.ts` file outside the barrel's folder
+is not covered, so move it in first. For `setu.E021`, rename each `.routes.ts` file to
+`.controller.ts`. For `setu.E022`, delete the module's old `index.ts`. Then run `setu sync`.
+
+### Register or rename your own `.subscription.ts` and `.responder.ts` files
+
+**Who:** functional and full-stack projects that have messaging, and hand-written files of those
+names in `src/messaging/` (`@setu-ts/cli`).
+
+They are now generated artifacts, and `setu check` fails on them. Export
+`register<Name>Subscription` or `register<Name>Responder` from each, run `setu sync`, and add the
+`messageHandlers()` lines `setu check` prints to `setu.config.ts`. Or move them out of the folder,
+or keep an `src/messaging/index.ts` of your own.
+
+### Write `--dry-run`, not `--dry-run=true`, and no value on any plain flag
+
+**Who:** scripts that pass `--dry-run=true` or another value to a flag that takes none
+(`@setu-ts/cli`).
+
+It is refused with exit `2`. Write `--dry-run`, or leave the flag out where the script relied on a
+real run: any value used to turn it off.
+
+### Call the transport module where `setu.W009` asks for it
+
+**Who:** workspace members made before 0.12, or by `setu adopt` (`@setu-ts/cli`).
+
+`setu check` reports a member that imports nothing from `src/transport/index.ts`, or that still
+registers the empty service map, as `setu.W009`, and `setu check --strict` fails. Run `setu sync`
+first if that file is missing, then make the changes the finding prints.
+
+### Check a project `setu adopt` converted with 0.14
+
+**Who:** workspaces made with `setu adopt` from a project with a broker, or with its own `docker/`,
+`k8s/`, `public/`, ORM or credentials files (`@setu-ts/cli`).
+
+- `adopt` replaced files in `docker/` and `k8s/`. Take yours back from git history: the Docker ones
+  into `apps/<member>/docker/`, where `compose.yaml` needs a `name:` other than the root one's, and
+  the `k8s/` ones under another name.
+- It left `public/`, `prisma/`, `drizzle/`, their config files and the credentials file at the root.
+  Move them into `apps/<member>/` with their ignore rules, such as `/prisma/dev.db`.
+- It recorded the `memory` broker. Make the changes `setu.W009` prints, import `messagingOptions`
+  from `src/transport/index.ts`, pass `messagingOptions()` (full-stack: `messagingOptions(config)`)
+  to the messaging call, then run `setu workspace broker <name>`.
+
+### Restore the `.dockerignore` rules `setu adopt` dropped
+
+**Who:** workspaces made with `setu adopt` before 0.15 from a project with rules of its own in
+`.dockerignore` (`@setu-ts/cli`).
+
+Take your own rules from git history, without comments and the lines the CLI wrote. A `!` rule is
+refused: name what to leave out instead. In `setu.workspace.json`:
+
+- list them in the member's `deploy.dockerignore`, without a leading `/`;
+- when the root has a `libs/` folder, list each rule that can match inside it in the top-level
+  `libsDockerignore` too, relative to it: `libs/a.key` becomes `a.key`, and `**/*.key` stays.
+
+Then run `setu sync`, and use CLI 0.15 or later from then on: an older one drops these rules. Until
+then an image can hold files they kept out.
+
+### Move Wrangler and `compatibility_date` together on Workers
+
+**Who:** Workers projects that raise Wrangler to `~4.172.1` (`@setu-ts/cli`).
+
+Set `compatibility_date = "2026-12-07"` and remove `enable_request_signal`, which that date turns on
+and Wrangler warns about when both are there. A project that keeps its Wrangler needs no change.
+
+### Name the topic of a `messaging` backplane on NATS
+
+**Who:** projects where `setu add realtime-backplane --backplane messaging` wrote the call, on a
+NATS broker (`@setu-ts/cli`).
+
+Add `topic: 'app.realtime'` to `RealtimeBackplanePlugin`. NATS has no stream for the default topic.
+
+### Serve `public/` from the full-stack development server
+
+**Who:** full-stack projects on Node, Deno or Bun with files in `public/`, such as a favicon
+(`@setu-ts/cli`).
+
+In `dev.ts`, add `assetsDir: './public/assets'` beside `loadRequestHandler`. In `setu.config.ts`,
+add `'assetsDir'` to the `Pick<ReactRouterPluginOptions, …>` that `createApp` takes.
+
+### Refresh `instrumentation.mjs`
+
+**Who:** Node projects with telemetry and a `pg`, `mysql2` or `mongodb` driver, or with worker
+threads (`@setu-ts/cli`).
+
+With one of the drivers, run `setu add telemetry` again. The file then hooks the driver and does
+nothing in worker threads; spans also need the `instrumentations` option the command names. In a
+file you edited, add the driver modules it prints. There, and in a project without those drivers,
+register the hook only when `isMainThread` from `node:worker_threads` is true.
+
+### Copy the new `scripts/dev.mjs`
+
+**Who:** Node and Bun workspaces whose members have a `start:dev` script (`@setu-ts/cli`).
+
+No command rewrites this file. Run `setu new` with `--workspace` and the same `--runtime` in an
+empty folder, then copy its `scripts/dev.mjs` over yours. It stops on the first service whose
+command exits with an error or cannot start. It also stops every service when its terminal closes,
+even under `nohup`: to keep a run going without a terminal, use a terminal multiplexer such as
+`tmux`. In watch mode a command can outlive a crash and wait for an edit, as `tsx watch` does; the
+runner does not see that crash.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

@@ -80,7 +80,7 @@ describe.each(bins)('the built %s Node floor', (name) => {
       bindings !== undefined && ts.isNamedImports(bindings)
         ? bindings.elements.map((entry) => entry.name.text)
         : [],
-    ).toEqual(['nodeFloorRefusal']);
+    ).toEqual(['nodeFloorRefusal', 'workingDirectoryRefusal']);
   });
 
   it.each(['18.20.8', '20.20.2', '21.7.3', '22.8.0', '22.14.9'])(
@@ -102,6 +102,31 @@ describe.each(bins)('the built %s Node floor', (name) => {
       expect(result.stderr).toBe(
         `setu needs Node 22.15.0 or newer; this is Node ${version}. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n`,
       );
+    },
+  );
+
+  // Windows refuses to remove a directory a process is in.
+  it.skipIf(process.platform === 'win32')(
+    'says that the working directory was deleted, without a stack trace',
+    async () => {
+      const gone = `${root}/${name}-gone`;
+      await mkdir(gone);
+      // The shell removes its own working directory, then becomes the executable.
+      const result = await runNode([
+        '-e',
+        `process.chdir(${JSON.stringify(gone)});
+         require('node:fs').rmdirSync(${JSON.stringify(gone)});
+         const run = require('node:child_process').spawnSync(process.execPath,
+           [${JSON.stringify(`${workspace}packages/${name}/dist/bin.js`)}, 'new', 'shop'],
+           { stdio: 'inherit' });
+         process.exitCode = run.status ?? 99;`,
+      ]);
+      expect(result).toEqual({
+        status: 1,
+        stdout: '',
+        stderr:
+          'The current directory no longer exists; change to one that does and run setu again.\n',
+      });
     },
   );
 

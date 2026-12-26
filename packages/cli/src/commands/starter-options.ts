@@ -144,21 +144,56 @@ function walkTopLevel(object: IReturnedObject, visit: (at: number, depth: number
  */
 export function starterOptionValue(source: string, key: string): string | undefined {
   const object = returnedObject(source) ?? callObject(source);
-  if (object === undefined) return undefined;
+  const span = object === undefined ? undefined : optionSpan(object, key);
+  return span === undefined ? undefined : source.slice(span.start, span.end).trim();
+}
+
+/** Where a top-level property's value sits: after its colon, up to its comma or the object's end. */
+function optionSpan(
+  object: IReturnedObject,
+  key: string,
+): { readonly start: number; readonly end: number } | undefined {
   const property = new RegExp(`^(['"]?)${key}\\1\\s*:`);
-  let valueStart: number | undefined;
-  let valueEnd = object.end;
+  let start: number | undefined;
+  let end = object.end;
   walkTopLevel(object, (at, depth) => {
     if (depth !== 0) return;
-    if (valueStart === undefined) {
+    if (start === undefined) {
       if (/[\w$'"]/.test(object.visible[at - 1] ?? '')) return;
       const match = property.exec(object.visible.slice(at));
-      if (match !== null) valueStart = at + match[0].length;
-    } else if (at >= valueStart && object.code[at] === ',' && valueEnd === object.end) {
-      valueEnd = at;
+      if (match !== null) start = at + match[0].length;
+    } else if (at >= start && object.code[at] === ',' && end === object.end) {
+      end = at;
     }
   });
-  return valueStart === undefined ? undefined : source.slice(valueStart, valueEnd).trim();
+  return start === undefined ? undefined : { start, end };
+}
+
+/**
+ * Replaces the value of an option the generated callback already sets.
+ *
+ * For a value the caller has recognised as the CLI's own; the caller decides that,
+ * this only edits. Read through {@linkcode returnedObject}, as {@linkcode withStarterOption} is.
+ * @param source - Developer-owned configuration
+ * @param key - Undotted starter option
+ * @param literal - Its new value, on one line
+ * @returns Edited source, or undefined when the option cannot be located
+ */
+export function withStarterOptionReplaced(
+  source: string,
+  key: string,
+  literal: string,
+): string | undefined {
+  const object = returnedObject(source);
+  if (object === undefined || object.otherReturns === true) return undefined;
+  const span = optionSpan(object, key);
+  if (span === undefined) return undefined;
+  const text = source.slice(span.start, span.end);
+  const start = span.start + text.length - text.trimStart().length;
+  const end = span.end - (text.length - text.trimEnd().length);
+  const line = source.lastIndexOf('\n', start - 1) + 1;
+  const indent = /^ */.exec(source.slice(line))![0].length;
+  return `${source.slice(0, start)}${renderArgument(literal, indent, start - line, 1)}${source.slice(end)}`;
 }
 
 /** A value that leaves a gated starter arm off. */

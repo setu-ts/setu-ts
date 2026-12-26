@@ -144,7 +144,7 @@ describe('scaffold logger choice', () => {
     expect(await h.run(['generate', 'app', '--help'])).toBe(0);
     expect(h.out.text().match(/--logger <name>/g)).toHaveLength(2);
     expect(await h.run(['new', 'mono', '--workspace'])).toBe(0);
-    const writes = h.fs.writes.length;
+    const writes = h.fs.projectWrites.length;
     expect(
       await h.run([
         'generate',
@@ -160,7 +160,7 @@ describe('scaffold logger choice', () => {
       ]),
     ).toBe(0);
     expect(h.out.text()).toContain('Logger: console');
-    expect(h.fs.writes).toHaveLength(writes);
+    expect(h.fs.projectWrites).toHaveLength(writes);
   });
 
   for (const runtime of ['node', 'deno', 'bun', 'cloudflare-workers']) {

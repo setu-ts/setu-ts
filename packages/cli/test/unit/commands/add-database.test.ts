@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+import { denoBinary } from '../../../../../test/node-helpers.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 import { databaseConfig, otherSchemaToolRefusal } from '../../../src/commands/add-database.ts';
 
@@ -18,6 +19,12 @@ it('detects a db: script that names the schema tool as a whole word, however it 
     ['drizzle', 'npx -y prisma generate', true],
     ['drizzle', 'bunx prisma generate', true],
     ['drizzle', 'deno run -A npm:prisma generate', true],
+    ['drizzle', 'deno run -A npm:prisma@7 generate', true],
+    [
+      'prisma',
+      'deno run --allow-env --allow-read --allow-sys --allow-net npm:drizzle-kit@0.31 migrate',
+      true,
+    ],
     ['drizzle', 'FOO=1 prisma generate', true],
     ['prisma', 'pnpm exec drizzle-kit generate', true],
     ['prisma', 'pnpm dlx drizzle-kit generate', true],
@@ -76,7 +83,61 @@ it.each(['optionalDependencies', 'peerDependencies'] as const)(
   },
 );
 
-it('loads each generated config without DATABASE_URL, leaving the check to the tool', async () => {
+// Deno's process.loadEnvFile replaces a variable that is set, where Node's and Bun's keep it.
+it.each([
+  ['drizzle', 'node'],
+  ['prisma', 'node'],
+  ['drizzle', 'deno'],
+  ['prisma', 'deno'],
+] as const)(
+  'lets the shell choose the database in a %s config on %s',
+  async (type, runtime) => {
+    const dir = await mkdtemp(join(tmpdir(), 'setu-db-shell-'));
+    try {
+      const config = databaseConfig(type, 'postgresql', ['first.env', 'second.env'], runtime);
+      if (config === undefined) throw new Error(`no ${type} config`);
+      const file = join(dir, 'tool.config.mts');
+      await writeFile(
+        file,
+        config.contents.replace(
+          "import { defineConfig } from 'drizzle-kit';",
+          'const defineConfig = (value: unknown) => value;',
+        ),
+      );
+      await writeFile(join(dir, 'first.env'), 'DATABASE_URL=postgresql://first/app\n');
+      await writeFile(join(dir, 'second.env'), 'DATABASE_URL=postgresql://second/app\n');
+      const script = join(dir, 'read.mts');
+      await writeFile(
+        script,
+        "const { default: c } = await import('./tool.config.mts');\n" +
+          'console.log(c.dbCredentials?.url ?? c.datasource?.url);\n',
+      );
+      const read = (shell: Record<string, string>): string => {
+        const env: NodeJS.ProcessEnv = { ...process.env, ...shell };
+        if (shell['DATABASE_URL'] === undefined) delete env['DATABASE_URL'];
+        const [command, args] =
+          runtime === 'deno'
+            ? [denoBinary(), ['run', '--no-config', '--no-check', '-A', script]]
+            : [process.execPath, [script]];
+        const result = spawnSync(command, args, {
+          cwd: dir,
+          env,
+          encoding: 'utf8',
+          timeout: 60_000,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      expect(read({ DATABASE_URL: 'postgresql://shell/app' })).toBe('postgresql://shell/app');
+      expect(read({})).toBe('postgresql://first/app');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+it('loads each generated config without DATABASE_URL, and names it when drizzle-kit reads the URL', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'setu-db-config-'));
   try {
     for (const type of ['drizzle', 'prisma'] as const) {
@@ -91,7 +152,9 @@ it('loads each generated config without DATABASE_URL, leaving the check to the t
       await writeFile(file, source);
       const env: NodeJS.ProcessEnv = { ...process.env };
       delete env['DATABASE_URL'];
-      const script = `const c = await import(${JSON.stringify(pathToFileURL(file).href)}); console.log(JSON.stringify(c.default));`;
+      const script = `const { default: c } = await import(${JSON.stringify(pathToFileURL(file).href)});
+let error; try { c.dbCredentials?.url; } catch (cause) { error = cause.message; }
+console.log(JSON.stringify({ dialect: c.dialect, datasource: c.datasource, error }));`;
       const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
         cwd: dir,
         env,
@@ -99,12 +162,20 @@ it('loads each generated config without DATABASE_URL, leaving the check to the t
       });
       expect(result.status, result.stderr).toBe(0);
       const loaded = JSON.parse(result.stdout) as {
-        dbCredentials?: { url?: string };
+        dialect?: string;
         datasource?: { url?: string };
+        error?: string;
       };
-      // drizzle-kit types the URL as a string, so it gets ''; Prisma names a missing one.
-      if (type === 'drizzle') expect(loaded.dbCredentials?.url).toBe('');
-      else expect(loaded.datasource).toEqual({});
+      // Prisma names a missing URL itself; drizzle-kit names only its option.
+      expect(loaded).toEqual(
+        type === 'drizzle'
+          ? {
+              dialect: 'postgresql',
+              error:
+                'DATABASE_URL is not set: set it in .env (.env.example shows it) or in the environment.',
+            }
+          : { datasource: {} },
+      );
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -10,6 +10,8 @@
  * @module
  */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
+import type { CommandRunner } from '../utils/run-command.ts';
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
 import { formatForTarget, loadPrettier, type PrettierLoader } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -31,7 +33,7 @@ import {
   interruptionMessage,
   throwIfInterrupted,
 } from '../utils/interruption.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
 import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   assertInsideProject,
@@ -60,7 +62,7 @@ import {
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { detectPluginsWith } from '../utils/plugin-detector.ts';
 import { parseJsonc } from '../utils/manifest-reader.ts';
-import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import { COMPOSE_FILE, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
   DISCOVERY_MODULE,
@@ -71,6 +73,10 @@ import {
 import {
   DEFAULT_BASE_PORT,
   allocateDevPort,
+  allocateDevtoolPort,
+  devtoolRangeStart,
+  isUsablePort,
+  recordedPorts,
   type WorkspaceManifest,
   MEMBERS_DIR,
   MEMBER_NAME_RULE,
@@ -91,11 +97,18 @@ import {
   isWorkspaceRuntime,
   workspaceProfile,
 } from '../workspace/runtime-profile.ts';
-import { DEFAULT_BROKER, brokerSpec } from '../workspace/transport.ts';
+import { brokerSpec } from '../workspace/transport.ts';
+import { planAdoptedBus, readDevEntryPort } from '../workspace/adopt-config.ts';
+import { composeFileName, composeHostPorts } from '../workspace/compose-name.ts';
+import { loadConfigParser } from '../diagnostics/config-ast.ts';
+import { DEVTOOL_ENTRY_MODULE, devEntryPort, renderDevEntry } from '../devtool/dev-entry.ts';
+import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
+import { nodeRedisModuleFile } from '../templates/node-redis.ts';
 
 import { cliInvocation } from '../templates/project-files.ts';
 import {
   renderFullStackDevEntry,
+  servesPublicFiles,
   fullStackDevEntryVariants,
 } from '../templates/full-stack-build-files.ts';
 import { planInspectorRewrite } from '../workspace/development-ports.ts';
@@ -124,7 +137,9 @@ class AdoptAbortedError extends Error {
 }
 
 /** Everything `runAdoptCommand` reaches the outside world through. */
-export interface AdoptDependencies {
+export interface AdoptDependencies extends IProjectLockDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** The filesystem to read the project through and write the workspace with. */
   readonly fs: ICliFileSystem;
   /** The working directory `--dir` resolves against (absolute). */
@@ -156,7 +171,7 @@ function printUsage(log: (message: string) => void): void {
   log(`first member: its own files move into ${MEMBERS_DIR}/<name>/ and a workspace`);
   log('root is written above them.');
   log('');
-  log('Only files this CLI emits are moved. Anything else — .git, CI configuration,');
+  log('Only files of the service are moved. Anything else — .git, CI configuration,');
   log('deno.lock, node_modules — stays at the root, which is where a workspace');
   log('wants them.');
   log('');
@@ -371,6 +386,66 @@ function inspectionPath(cause: unknown, fallback: string): string {
     : fallback;
 }
 
+/** The project's agent brief, which describes the root it was written for. */
+const BRIEF_FILE = 'AGENTS.md';
+
+/** Compose files Docker finds at a project's root without being told. */
+const ROOT_COMPOSE_FILES = [
+  'compose.yaml',
+  'compose.yml',
+  'docker-compose.yaml',
+  'docker-compose.yml',
+] as const;
+
+/**
+ * The Compose name the new workspace runs under.
+ *
+ * The project's own Compose files keep their name, and with it their containers
+ * and volumes, so the workspace takes another one when they would meet.
+ *
+ * @param fs - The filesystem to read through
+ * @param project - The project directory (absolute)
+ * @param compose - The project's `docker/compose.yaml`, when it has one
+ * @returns The directory's name, or that name with `-workspace` after it
+ */
+async function adoptedWorkspaceName(
+  fs: IFileSystem,
+  project: string,
+  compose: string | undefined,
+): Promise<string> {
+  const own = workspaceProjectSlugOf(project);
+  if (compose !== undefined && composeFileName(compose) === own) return `${own}-workspace`;
+  for (const name of ROOT_COMPOSE_FILES) {
+    const path = joinPath(project, name);
+    await assertInsideProject(fs, project, path);
+    const text = await readExistingText(fs, path);
+    // Without a name of its own, Compose names the project after this folder.
+    if (text !== undefined && (composeFileName(text) ?? own) === own) return `${own}-workspace`;
+  }
+  return own;
+}
+
+/**
+ * The top-level entries a conversion leaves where they are.
+ *
+ * Printed, so a file the member needs and this command does not know is seen
+ * rather than discovered by a service that cannot start.
+ *
+ * @param fs - The filesystem to read through
+ * @param project - The project directory (absolute)
+ * @param handled - Root-relative paths the conversion moves or writes
+ * @returns The names, sorted
+ */
+async function entriesLeftAtRoot(
+  fs: IFileSystem,
+  project: string,
+  handled: readonly string[],
+): Promise<readonly string[]> {
+  const known = new Set(['.git', '.setu-ts', MEMBERS_DIR, ...ADOPTED_DIRECTORIES]);
+  for (const path of handled) known.add(path.split('/')[0]!);
+  return (await fs.readdir(project)).filter((name) => !known.has(name)).sort();
+}
+
 /**
  * The first way a parsed `[install]` table falls short of the workspace
  * settings, phrased as the sentence a refusal names, or `undefined` when the
@@ -426,7 +501,24 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   }
 
   const project = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  return await runWithProjectLock(deps, project, args.flags['dry-run'] !== true, 'adopt', () =>
+    adoptProject(args, deps, project),
+  );
+}
 
+/**
+ * Plans the conversion and writes it, under the project's lock unless nothing is written.
+ *
+ * @param args - Arguments after the verb, already parsed
+ * @param deps - Filesystem, working directory, and output sinks
+ * @param project - The project directory (absolute)
+ * @returns `0` on success, `1` on a runtime error, `2` on a usage error
+ */
+async function adoptProject(
+  args: ParsedArgs,
+  deps: AdoptDependencies,
+  project: string,
+): Promise<number> {
   // Refused before anything is planned: converting a workspace into a workspace
   // would write a second root over the first.
   const existing = await readWorkspaceManifest(deps.fs, project);
@@ -524,6 +616,27 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   }
   const support = probeSupport(plugins);
 
+  // The bus the project's own config names. The members a workspace gains later
+  // meet on it, and the transport module's lines would otherwise move this
+  // service to another backend.
+  const parser = await loadConfigParser();
+  const bus = planAdoptedBus(parser, plan.config, plugins);
+
+  // Every fact below comes from a file that is about to move.
+  let devEntry: string | undefined;
+  let projectCompose: string | undefined;
+  let workspaceName: string;
+  try {
+    devEntry = moves.some((file) => file.from === DEVTOOL_ENTRY_MODULE)
+      ? await readExistingText(deps.fs, joinPath(project, DEVTOOL_ENTRY_MODULE))
+      : undefined;
+    projectCompose = await readExistingText(deps.fs, joinPath(project, COMPOSE_FILE));
+    workspaceName = await adoptedWorkspaceName(deps.fs, project, projectCompose);
+  } catch (cause) {
+    deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
+    return EXIT_ERROR;
+  }
+
   // The toolchain the project already uses, not a choice: a project with a
   // package.json is a Node or Bun one, and converting it into a Deno workspace
   // would leave a root whose members its toolchain cannot install.
@@ -561,21 +674,25 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     version: WORKSPACE_VERSION,
     // The root this project becomes, not the --name member: the Compose project
     // name and the <name>-<member>:dev tags must survive a later rename, so the
-    // directory's own basename is what gets recorded.
-    name: workspaceProjectSlugOf(project),
+    // directory's own basename is what gets recorded, unless a Compose file the
+    // project keeps already runs under it.
+    name: workspaceName,
     runtime: profile.runtime,
     basePort,
-    // The default, deliberately: a project being converted has whatever broker its
-    // own config already names, and rewriting that here would change how a running
-    // service talks without being asked to. `--broker` belongs to a workspace
+    // Read from the project's own config, never asked for: recording another one
+    // would change how a running service talks. `--broker` belongs to a workspace
     // created fresh.
-    broker: DEFAULT_BROKER,
+    broker: bus.broker,
+    ...(bus.brokerUrl === undefined ? {} : { brokerUrl: bus.brokerUrl }),
+    ...(bus.redisClient === undefined ? {} : { redisClient: bus.redisClient }),
+    ...(plan.libsDockerignore.length === 0 ? {} : { libsDockerignore: plan.libsDockerignore }),
     members: [
       {
         name: names.kebab,
         port: basePort,
         ...support,
         ...(plan.envFilePath === undefined ? {} : { envFilePaths: [plan.envFilePath] }),
+        ...(plan.dockerignore.length === 0 ? {} : { deploy: { dockerignore: plan.dockerignore } }),
       },
     ],
   };
@@ -592,7 +709,34 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       members: manifest.members.map((member) => ({ ...member, [field]: port })),
     };
   }
-  const transport = brokerSpec(DEFAULT_BROKER);
+  // An entry this CLI rendered is rendered again for the member, on a port from
+  // the workspace's own range. An edited one keeps its port when nothing here
+  // uses it, so the launcher still finds the listener.
+  const generatedDevEntry =
+    devEntry !== undefined &&
+    devtoolRuntimeRefusal(profile.runtime, 'enable') === undefined &&
+    devEntryPort(devEntry) !== undefined;
+  let devtoolPort: number | undefined;
+  if (generatedDevEntry) {
+    devtoolPort = allocateDevtoolPort(manifest);
+    if (devtoolPort === undefined) {
+      deps.error('No devtool ports remain; choose a lower --port.');
+      return EXIT_ERROR;
+    }
+    manifest = { ...manifest, devtoolBasePort: devtoolRangeStart(manifest) };
+  } else if (devEntry !== undefined) {
+    const stated = readDevEntryPort(parser, devEntry);
+    if (stated !== undefined && isUsablePort(stated) && !recordedPorts(manifest).has(stated))
+      devtoolPort = stated;
+  }
+  if (devtoolPort !== undefined) {
+    const recorded = devtoolPort;
+    manifest = {
+      ...manifest,
+      members: manifest.members.map((member) => ({ ...member, devtoolPort: recorded })),
+    };
+  }
+  const transport = brokerSpec(bus.broker, bus.redisClient);
 
   // The root's own files, minus the one the project keeps at this level.
   // `.gitignore` is NOT adopted, so a project that has one keeps it exactly where
@@ -621,7 +765,13 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     }
   }
 
-  const created: GeneratedFile[] = workspaceRootFiles(names.kebab, basePort, transport, profile)
+  const created: GeneratedFile[] = workspaceRootFiles(
+    names.kebab,
+    basePort,
+    transport,
+    profile,
+    bus.brokerUrl,
+  )
     .filter((file) => !present.has(file.path))
     // A kept `.npmrc` is the generated file already at the root, byte for byte:
     // the root write is skipped rather than re-written.
@@ -662,6 +812,17 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   created.push(
     await memberTransportModule(deps.fs, project, manifest, manifest.members[0]!, plugins),
   );
+  // The generated module builds its node-redis clients through this helper. A
+  // project that has one keeps its own.
+  if (
+    bus.redisClient === 'node-redis' &&
+    (plugins.has('full-stack-starter') ||
+      plugins.has('messaging-plugin') ||
+      plugins.has('queue-plugin'))
+  ) {
+    const helper = nodeRedisModuleFile();
+    created.push({ ...helper, path: joinPath(memberRoot, helper.path), createOnly: true });
+  }
   for (const file of workspaceContainerFiles(manifest, transport, profile)) created.push(file);
   for (const file of workspaceK8sFiles(manifest, transport)) created.push(file);
 
@@ -724,7 +885,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // classified nor written — so the developer's file stays exactly as it is.
   const planned = (
     keptRootBunfig ? created.filter((file) => file.path !== BUNFIG_FILE) : created
-  ).map((file) => ({ ...file, path: joinPath(project, file.path) }));
+  ).map((file) => {
+    const path = joinPath(project, file.path);
+    // Nothing at the root is this workspace's yet, so a file at a path the CLI
+    // will own belongs to the project: it is moved, kept, or refused, never
+    // replaced. The two exceptions had their contents read above.
+    if (file.path === BUNFIG_FILE || plan.creates?.includes(file) === true)
+      return { ...file, path };
+    const { managed: _managed, ...unowned } = file;
+    return { ...unowned, path };
+  });
   const movedDestinations = new Set(moves.map((file) => joinPath(project, file.to)));
   const moveWriteCollisions = planned.flatMap((file) => {
     if (file.createOnly === true) return [];
@@ -753,10 +923,11 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // collision refusal stay ahead of every read below.
   let collisions: readonly string[];
   try {
-    collisions = await findExisting(
-      deps.fs,
-      planned.filter((file) => !vacated.has(file.path)),
-    );
+    collisions = await findExisting(deps.fs, [
+      ...planned.filter((file) => !vacated.has(file.path)),
+      // Where each file lands, so a dry run refuses what the move itself would.
+      ...moves.map((file) => ({ path: joinPath(project, file.to), contents: '' })),
+    ]);
   } catch (cause) {
     // Only a stat that failed reaches here: the list is built from metadata
     // alone. Name the errno's own path so the line says which file, falling back
@@ -844,6 +1015,17 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     }
   }
 
+  let left: readonly string[];
+  try {
+    left = await entriesLeftAtRoot(deps.fs, project, [
+      ...moves.map((file) => file.from),
+      ...planned.map((file) => file.path.slice(project.length + 1)),
+    ]);
+  } catch (cause) {
+    deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
+    return EXIT_ERROR;
+  }
+
   if (args.flags['dry-run'] === true) {
     for (const file of moves) {
       deps.log(`would move ${escapeName(file.from)} -> ${escapeName(file.to)}`);
@@ -865,6 +1047,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       project,
       deps.error,
       deps.loadPrettier ?? loadPrettier,
+      deps,
     );
     const outcomes: WriteOutcome[] = [];
     for (const file of formatted) {
@@ -885,6 +1068,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       if (movedDestinations.has(file.path)) continue;
       deps.log(formatDryRunOutcome(outcomes[index]!));
     }
+    if (left.length > 0) deps.log(`would leave at the root: ${left.map(escapeName).join(', ')}`);
     return EXIT_OK;
   }
 
@@ -916,7 +1100,10 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     // The directories those files came out of: `moveFile` removes files, so an
     // emptied `src/` would otherwise sit beside `apps/` looking like a second place
     // source lives.
-    const kept = await pruneAdoptedDirectories(deps.fs, project, ADOPTED_DIRECTORIES);
+    const kept = await pruneAdoptedDirectories(deps.fs, project, [
+      ...ADOPTED_DIRECTORIES,
+      ...(plan.credentialsFolder === undefined ? [] : [plan.credentialsFolder]),
+    ]);
     for (const directory of kept) {
       deps.log(`kept ${directory}/ — it still holds files this did not move`);
     }
@@ -937,6 +1124,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               project,
               deps.error,
               deps.loadPrettier ?? loadPrettier,
+              deps,
             ),
           deps.interrupt,
         ),
@@ -949,9 +1137,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       if (interrupted !== undefined) {
         throw cause;
       }
-      throw new AdoptAbortedError([
-        `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      ]);
+      throw new AdoptAbortedError([`Failed to write: ${failureText(cause)}`]);
     }
     for (const outcome of outcomes) {
       if (outcome.outcome !== 'created') continue;
@@ -970,9 +1156,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     } catch (cause) {
       if (!isMissingPath(cause)) {
         throw new AdoptAbortedError([
-          `Failed to read ${escapeName(entryPath)}: ${escapeName(
-            cause instanceof Error ? cause.message : String(cause),
-          )}`,
+          `Failed to read ${escapeName(entryPath)}: ${failureText(cause)}`,
         ]);
       }
       // No main.ts to rewrite.
@@ -989,6 +1173,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
                 project,
                 deps.error,
                 deps.loadPrettier ?? loadPrettier,
+                deps,
               ),
             deps.interrupt,
           ),
@@ -1002,9 +1187,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
           throw cause;
         }
         throw new AdoptAbortedError([
-          `Failed to rewrite ${escapeName(entryPath)}: ${escapeName(
-            cause instanceof Error ? cause.message : String(cause),
-          )}`,
+          `Failed to rewrite ${escapeName(entryPath)}: ${failureText(cause)}`,
         ]);
       }
     }
@@ -1026,6 +1209,26 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
             ? { root: project }
             : { root: project, signal: deps.interrupt },
         );
+      if (generatedDevEntry && devtoolPort !== undefined)
+        await writeFiles(
+          deps.fs,
+          [
+            {
+              path: joinPath(memberDir, DEVTOOL_ENTRY_MODULE),
+              contents: renderDevEntry(
+                {
+                  devtoolPort,
+                  port: { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER },
+                },
+                profile.runtime,
+              ),
+              managed: true,
+            },
+          ],
+          deps.interrupt === undefined
+            ? { root: project }
+            : { root: project, signal: deps.interrupt },
+        );
       if (plugins.has('react-router-plugin')) {
         const devPath = joinPath(memberDir, 'dev.ts');
         const source = await readExistingText(deps.fs, devPath);
@@ -1038,6 +1241,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               memberDir,
               deps.error,
               deps.loadPrettier ?? loadPrettier,
+              deps,
             ),
           deps.interrupt,
         );
@@ -1045,7 +1249,9 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
           // No dev.ts: nothing reads a Vite port to rewrite or to point at.
         } else if (
           [...variants, ...formattedStandalone].some((variant) => source === variant.contents)
-        )
+        ) {
+          // createApp accepts the option only in a project generated with it.
+          const publicFiles = servesPublicFiles(source);
           await writeFiles(
             deps.fs,
             await awaitInterruptibly(
@@ -1060,6 +1266,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
                           from: DISCOVERY_SPECIFIER,
                         },
                         profile.runtime,
+                        { publicFiles },
                       ).contents,
                       managed: true,
                     },
@@ -1068,6 +1275,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
                   memberDir,
                   deps.error,
                   deps.loadPrettier ?? loadPrettier,
+                  deps,
                 ),
               deps.interrupt,
             ),
@@ -1075,7 +1283,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               ? { root: project }
               : { root: project, signal: deps.interrupt },
           );
-        else {
+          if (!publicFiles) {
+            deps.log(
+              `The development server does not serve ${joinPath(memberRoot, 'public')} yet. To serve it as production does, make two edits:`,
+            );
+            deps.log(
+              `  ${CONFIG_MODULE}: Pick<ReactRouterPluginOptions, 'assetsDir' | 'loadRequestHandler' | 'mode'>`,
+            );
+            deps.log("  dev.ts: assetsDir: './public/assets', beside mode: 'development'");
+          }
+        } else {
           deps.log(
             `Set the two development port lines in ${escapeName(devPath)} from the discovery module:`,
           );
@@ -1086,11 +1303,11 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     } catch (cause) {
       if (interruptionMessage(cause) !== undefined) throw cause;
       throw new AdoptAbortedError([
-        `Failed to rewrite member development entries: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+        `Failed to rewrite member development entries: ${failureText(cause)}`,
       ]);
     }
 
-    // A pre-0.9 project pins the framework through JSR or its npm alias, which
+    // A project may pin the framework through JSR or its npm alias, as the CLI did before 0.9, which
     // the workspace root no longer maps. Its manifest moves onto the npm names.
     const manifestKind = profile.manifestKind;
     // A Deno member's manifest is `deno.json` or `deno.jsonc` (both move), the
@@ -1135,6 +1352,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               project,
               deps.error,
               deps.loadPrettier ?? loadPrettier,
+              deps,
             ),
           deps.interrupt,
         ),
@@ -1155,6 +1373,40 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     // beside a conversion that was refused or rolled back would describe work
     // the developer never has to do.
     for (const note of plan.notes ?? []) deps.log(note);
+    for (const note of bus.notes) deps.log(note);
+    if (projectCompose !== undefined) {
+      const own = joinPath(memberRoot, COMPOSE_FILE);
+      const shared = [...composeHostPorts(projectCompose)].filter((candidate) =>
+        composeHostPorts(created.find((file) => file.path === COMPOSE_FILE)?.contents ?? '').has(
+          candidate,
+        ),
+      );
+      if (shared.length > 0)
+        deps.log(
+          `${own} and ${COMPOSE_FILE} both publish ${shared.length === 1 ? 'port' : 'ports'} ${shared.join(', ')}: stop one stack before you start the other.`,
+        );
+      for (const file of transport.compose?.files ?? [])
+        if (movedDestinations.has(joinPath(project, memberRoot, file.path)))
+          deps.log(
+            `The project's stack reads ${joinPath(memberRoot, file.path)} and the workspace's reads ${file.path}: declare each topic in both.`,
+          );
+    }
+    if (devEntry !== undefined && !generatedDevEntry) {
+      deps.log(
+        `${joinPath(memberRoot, DEVTOOL_ENTRY_MODULE)} was edited, so it moved unchanged. Bind the member's own port in it:`,
+      );
+      deps.log(`  import { ${SERVICE_PORT_EXPORT} } from '${DISCOVERY_SPECIFIER}';`);
+      deps.log(`  await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+      if (devtoolPort === undefined)
+        deps.log(
+          '  Its diagnostics port is not recorded: it is taken here, or not a literal the CLI can read.',
+        );
+    }
+    if (left.length > 0) deps.log(`Left at the root: ${left.map(escapeName).join(', ')}`);
+    if (left.includes(BRIEF_FILE))
+      deps.log(
+        `${BRIEF_FILE} describes the project as it was: run \`${cliInvocation(profile.runtime)} agents\` to describe the workspace.`,
+      );
     if (rewritten === undefined) {
       deps.log('');
       deps.log(`Its entry does not carry the start line this rewrites, so bind the allocated`);
@@ -1165,10 +1417,15 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     // The lines the config is missing to call the transport module, printed once
     // — after a successful conversion, like the other post-success notes, and
     // never written into the config: adopt writes no source.
-    const missing = await missingModuleCalls(deps.fs, project, manifest, manifest.members[0]!);
+    const missing = await missingModuleCalls(deps.fs, project, manifest, manifest.members[0]!, {
+      omitted: bus.omitted,
+      emptyStaticDiscovery: plan.emptyStaticDiscovery,
+    });
     if (missing.length > 0) {
       deps.log('');
-      deps.log(`Before a broker or RPC switch, add to ${joinPath(memberRoot, CONFIG_MODULE)}:`);
+      deps.log(
+        `Add to ${joinPath(memberRoot, CONFIG_MODULE)}; without these lines the service keeps its own connections, and a broker or RPC switch can refuse:`,
+      );
       for (const line of missing) deps.log(`  ${line}`);
     }
     deps.log('');
@@ -1197,9 +1454,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       deps.error('Nothing was changed: every move was undone.');
       return EXIT_ERROR;
     }
-    deps.error(
-      `Failed to adopt: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Failed to adopt: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 }

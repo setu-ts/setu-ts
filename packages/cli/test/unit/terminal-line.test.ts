@@ -1,6 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { createLineReader } from '../../src/terminal-line.ts';
+import { watchTerminal } from '../../src/terminal-watch.ts';
 
 /** A reader over in-memory streams, with what it wrote and how often Ctrl+C fired. */
 function harness(terminal = false) {
@@ -135,5 +136,48 @@ describe('createLineReader', () => {
     h.input.write('done\n');
     expect(await third).toBe('done');
     h.reader.close();
+  });
+
+  it('reports a terminal that ends or errors at a question, and never Ctrl-D', async () => {
+    for (const [lose, expected] of [
+      [(input: PassThrough) => input.end(), 1],
+      [(input: PassThrough) => input.destroy(new Error('EIO')), 1],
+      [(input: PassThrough) => input.write('\x04'), 0],
+    ] as const) {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      let closed = 0;
+      const reader = createLineReader({
+        input,
+        output,
+        terminal: true,
+        onInterrupt: () => {},
+        watch: watchTerminal(input, output, () => closed++),
+      });
+      const answer = reader.read('Q? ');
+      lose(input);
+      expect(await answer).toBeNull();
+      expect(closed).toBe(expected);
+      reader.close();
+    }
+  });
+
+  it('settles a question whose terminal cannot be opened or written', async () => {
+    const input = Object.assign(new PassThrough(), {
+      setRawMode: () => {
+        throw new Error('EIO');
+      },
+    });
+    const output = new PassThrough();
+    const interruption = new AbortController();
+    const reader = createLineReader({
+      input,
+      output,
+      terminal: true,
+      onInterrupt: () => {},
+      watch: watchTerminal(input, output, () => interruption.abort('SIGHUP')),
+    });
+    expect(await reader.read('Q? ', interruption.signal)).toBeNull();
+    expect(interruption.signal.reason).toBe('SIGHUP');
   });
 });

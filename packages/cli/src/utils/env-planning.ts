@@ -25,6 +25,7 @@ import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
+import { ENV_TEST_IGNORE_LINE, isEnvTestPath } from '../templates/env-test-file.ts';
 import type { EnvVariable } from '../templates/registry.ts';
 import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
@@ -36,6 +37,7 @@ import {
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 import { brokerSpec } from '../workspace/transport.ts';
 import { type GeneratedFile, joinPath, readExistingText } from './file-writer.ts';
+import { assignedEnvValue } from './env-assignment.ts';
 import { escapeName } from './names.ts';
 
 /** The effects the dotenv planners read and write through. */
@@ -69,32 +71,6 @@ export async function readProjectText(
     deps.error(`Cannot read ${escapeName(name)}: ${escapeName(String(cause))}`);
     return null;
   }
-}
-
-/**
- * The value a dotenv file assigns to a variable, or `undefined` when it does
- * not assign it.
- *
- * A line scan, not a regular expression built from the name: nothing here can
- * backtrack, whatever a developer's file holds. A leading BOM is ignored, a
- * commented-out assignment is read past, an `export` prefix is stripped, and
- * the first assignment wins. An assignment with no value answers the empty
- * string.
- *
- * @param text - The current file contents
- * @param name - The variable to look for
- * @returns The assigned value, or `undefined` when unassigned
- */
-export function assignedEnvValue(text: string, name: string): string | undefined {
-  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    let rest = line.trimStart();
-    if (rest.startsWith('#')) rest = rest.slice(1).trimStart();
-    if (/^export[ \t]/.test(rest)) rest = rest.slice('export'.length).trimStart();
-    if (rest.startsWith(name) && rest.slice(name.length).trimStart().startsWith('=')) {
-      return rest.slice(rest.indexOf('=') + 1).trim();
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -214,7 +190,8 @@ export async function planAddEnvVariable(
  * match it. No pattern is evaluated: any `!` line counts as possibly matching,
  * except one ending in the literal `.example`, which can only match a
  * `.example` file and so never the env file (`readEnvFilePath` refuses an env
- * path ending in `.example`). When this is false, an exact entry
+ * path ending in `.example`), and the anchored `!/.env.test` the CLI writes,
+ * which matches that one file. When this is false, an exact entry
  * appended at the end ignores the file whatever precedes it.
  *
  * @param text - The ignore file's current contents
@@ -227,7 +204,12 @@ function listedLast(text: string, entries: readonly string[]): boolean {
   let negation = -1;
   lines.forEach((line, index) => {
     if (entries.includes(line)) entry = index;
-    else if (line.startsWith('!') && !/\.example$/i.test(line)) negation = index;
+    else if (
+      line.startsWith('!') &&
+      !/\.example$/i.test(line) &&
+      (line !== ENV_TEST_IGNORE_LINE || entries.some(isEnvTestPath))
+    )
+      negation = index;
   });
   return entry > negation;
 }

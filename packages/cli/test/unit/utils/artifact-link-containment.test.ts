@@ -478,8 +478,6 @@ describe('W005 never learns what a directory a link places outside the project h
         {
           kind: 'artifact-unlisted',
           path: 'src/modules/orders/extra.ts',
-          missing: [],
-          reason: 'unlisted-registrar',
           registrars: ['registerExtraRoutes'],
         },
       ]);

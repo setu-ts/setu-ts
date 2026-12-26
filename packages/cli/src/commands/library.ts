@@ -9,7 +9,9 @@
  * @module
  */
 
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { failureText } from '../utils/filesystem-errors.ts';
+import type { CommandRunner } from '../utils/run-command.ts';
+import { reportAgentsHint } from '../agents/refresh.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
@@ -57,6 +59,8 @@ import { workspaceProfile } from '../workspace/runtime-profile.ts';
 
 /** Everything `runLibraryCommand` reaches the outside world through. */
 export interface LibraryDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** The filesystem to read the workspace through and write the library with. */
   readonly fs: IFileSystem;
   /** The workspace root to operate on (absolute, already `--dir`-resolved). */
@@ -185,7 +189,7 @@ export async function runLibraryCommand(
     } catch (cause) {
       // A linked, oversized or non-regular bunfig.toml is refused like any other
       // unreadable input — a named error, not an uncaught stack (M120 re-audit N1).
-      deps.error(escapeName(cause instanceof Error ? cause.message : String(cause)));
+      deps.error(failureText(cause));
       return EXIT_ERROR;
     }
     const linker = planBunWorkspaceLinker(bunfig);
@@ -256,7 +260,7 @@ export async function runLibraryCommand(
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(planned, profile.runtime, deps.dir, deps.error),
+      await formatForTarget(planned, profile.runtime, deps.dir, deps.error, undefined, deps),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },
@@ -268,9 +272,7 @@ export async function runLibraryCommand(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Failed to write: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 

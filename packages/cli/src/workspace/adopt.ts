@@ -6,8 +6,8 @@
  * conversion has to MOVE files — which is the reason this was left out of M62 and
  * the reason it is written the way it is here.
  *
- * **It moves only what the CLI itself emits.** The list comes from the project
- * renderer, not from a directory walk, and that is a correctness property rather
+ * **It moves only what belongs to the service.** The list is fixed and not a walk
+ * of the directory, and that is a correctness property rather
  * than caution: `.git` must stay at the repository root, so must a CI
  * configuration, and so must `deno.lock` — a workspace has ONE lockfile, at the
  * top. A conversion that moved "everything" would relocate the repository's
@@ -27,21 +27,39 @@
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import { CONFIG_MODULE } from '../constants.ts';
+import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
 import { configuredEnvFilePath, isCoveredDotenvName } from '../templates/env-file.ts';
+import {
+  configNamesEnvTest,
+  ENV_TEST_FILE,
+  ENV_TEST_IGNORE_LINE,
+  isEnvTestPath,
+  isGeneratedEnvTest,
+} from '../templates/env-test-file.ts';
 import {
   assertInsideProject,
   joinPath,
   MAX_EXISTING_FILE_BYTES,
+  readExistingText,
   type ICliFileSystem,
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { ignoreRulesOf, ruleHidingFolder } from '../utils/git-ignore.ts';
 import { escapeName } from '../utils/names.ts';
+import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
+import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
+import { LIBS_DIR } from './library.ts';
+import { cannotBeCarried, leavesNothing, rulesInsideLibs } from './libs-ignore.ts';
+import { dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
 
 /**
  * The files and directories a conversion relocates into the member.
  *
- * Every entry is one the CLI emits itself (`templates/project-files.ts` and the
- * seam barrels), plus `deno.jsonc`: Deno reads it as the project's manifest
+ * Every entry is one the CLI emits itself (`templates/project-files.ts`, the
+ * seam barrels and what `setu add` writes), or a file that belongs to the service
+ * rather than the repository, whoever wrote it: the workspace root writes its own
+ * `docker/` and `.dockerignore`, so the project's move out of the way whole.
+ * `deno.jsonc` is here because Deno reads it as the project's manifest
  * exactly as it reads `deno.json`, so a project that renamed its manifest still
  * has one, and leaving it at the root would put it beside the workspace's new
  * `deno.json` — two manifests in one directory, the project's own ignored —
@@ -49,6 +67,10 @@ import { escapeName } from '../utils/names.ts';
  * where it is, which is what keeps `.git`, `.github`, `deno.lock`, `node_modules`
  * and any file a developer added at the repository root — where they belong for
  * a workspace.
+ *
+ * The order is what an interrupted run depends on. While {@linkcode CONFIG_MODULE}
+ * is at the root, a second run finds every fact it records there too, so the
+ * entries those facts come from follow it.
  */
 export const ADOPTED_ENTRIES: readonly string[] = [
   'deno.json',
@@ -70,6 +92,18 @@ export const ADOPTED_ENTRIES: readonly string[] = [
   'src',
   'app',
   'test',
+  'docker',
+  'Dockerfile',
+  DOCKERIGNORE,
+  ENV_TEST_FILE,
+  'main.dev.ts',
+  'public',
+  'drizzle.config.ts',
+  'drizzle',
+  'prisma.config.ts',
+  'prisma',
+  'components.json',
+  '.setu-ts/check.json',
 ];
 
 /**
@@ -79,7 +113,18 @@ export const ADOPTED_ENTRIES: readonly string[] = [
  * then the directories are empty and a `stat` cannot tell which of them this
  * command was responsible for.
  */
-export const ADOPTED_DIRECTORIES: readonly string[] = ['src', 'app', 'test'];
+export const ADOPTED_DIRECTORIES: readonly string[] = [
+  'src',
+  'app',
+  'test',
+  'docker',
+  'public',
+  'drizzle',
+  'prisma',
+];
+
+/** Where the credentials file is when the configuration does not say. */
+const DEFAULT_CREDENTIALS_FILE = 'config/credentials.json';
 
 /**
  * Describes a path a conversion could not inspect, as the command reports it.
@@ -166,6 +211,16 @@ export type AdoptPlan =
        * it, recorded on the member so the managed root `.dockerignore` lists it.
        */
       readonly envFilePath?: string;
+      /** What the configuration registers, read before it moves. */
+      readonly config: AdoptedConfig;
+      /** Whether it still registers the microservice template's empty static map. */
+      readonly emptyStaticDiscovery: boolean;
+      /** The `.dockerignore` lines the project added, relative to the member. */
+      readonly dockerignore: readonly string[];
+      /** Those lines that also reach the `libs/` folder left at the root, relative to it. */
+      readonly libsDockerignore: readonly string[];
+      /** The credentials file's top-level folder, pruned once it is empty. */
+      readonly credentialsFolder?: string;
     }
   | { readonly ok: false; readonly message: string };
 
@@ -235,7 +290,27 @@ export async function planAdoption(
   }
 
   const files: AdoptedFile[] = [];
-  for (const entry of ADOPTED_ENTRIES) {
+  const notes: string[] = [];
+  let source: string;
+  try {
+    source = new TextDecoder().decode(await fs.readFile(configPath));
+  } catch (cause) {
+    // Raced away after the `stat`: the move reports it, and no fact is recorded.
+    if (!isMissingPath(cause)) {
+      return { ok: false, message: inspectionFailureMessage(configPath, cause) };
+    }
+    source = '';
+  }
+  const config = readAdoptedConfig(await loadConfigParser(), source);
+  const { emptyStaticDiscovery } = await parseConfigAst(source);
+  const credentials = credentialsEntry(config, memberRoot);
+  if (credentials.note !== undefined) notes.push(credentials.note);
+  const entries =
+    credentials.path === undefined || ADOPTED_ENTRIES.includes(credentials.path)
+      ? ADOPTED_ENTRIES
+      : [...ADOPTED_ENTRIES, credentials.path];
+  for (const entry of entries) {
+    if (files.some((file) => file.from === entry)) continue;
     const entryPath = joinPath(project, entry);
     let isDirectory: boolean;
     try {
@@ -263,6 +338,16 @@ export async function planAdoption(
       continue;
     }
 
+    // A configured credentials FILE that is a folder is not one: moving it would take
+    // everything in it, a repository or installed packages included.
+    if (entry === credentials.path) {
+      notes.push(
+        `The credentials file "${escapeName(entry)}" is a folder, so it was not moved: ` +
+          `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} name the file, relative to ${memberRoot}.`,
+      );
+      continue;
+    }
+
     // A walk fails on an entry it cannot stat — a dangling symlink, which git
     // commits happily, or an unreadable directory. Reported as a refusal, not
     // left to escape as an uncaught error that prints the raw path.
@@ -286,14 +371,27 @@ export async function planAdoption(
   // `envFilePath`. It moves with the member because each member runs in
   // `apps/<member>/`, where `envFilePath: '.env'` would otherwise read nothing —
   // and the miss is silent because the generated config sets `envFileOptional`.
-  const notes: string[] = [];
   let envFilePath: string | undefined;
   const creates: AdoptCreatedFile[] = [];
-  const configured = await readConfiguredEnvPath(fs, project);
-  if (!configured.ok) return { ok: false, message: configured.message };
-  const configuredPath = configured.path;
-  if (configuredPath !== undefined) {
-    if (configuredPath.includes('/')) {
+  const ignoreRules: string[] = [];
+  const configuredPath = configuredEnvFilePath(source);
+  // Inside a folder that moves, the file goes with it and its path still holds.
+  const movesWithFolder =
+    configuredPath?.includes('/') === true &&
+    ADOPTED_DIRECTORIES.includes(configuredPath.split('/')[0] ?? '');
+  if (movesWithFolder && files.some((file) => file.from === configuredPath)) {
+    // The rule that hides it may be outside the project's own .gitignore files, such as in
+    // `.git/info/exclude`, and would name the old path.
+    ignoreRules.push(`/${configuredPath}`);
+  }
+  if (configuredPath !== undefined && !movesWithFolder) {
+    if (configuredPath.split('/').some(isToolFolder)) {
+      // `.git` is a file in a linked worktree, and moving it ends the repository.
+      notes.push(
+        `The configured envFilePath "${escapeName(configuredPath)}" belongs to Git or a tool, so it was not moved: ` +
+          `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
+      );
+    } else if (configuredPath.includes('/')) {
       // A `.gitignore` pattern WITH a slash is anchored to its directory, so the
       // root rule would stop matching after the move. Left in place, with the step
       // named rather than silently unignored.
@@ -305,7 +403,11 @@ export async function planAdoption(
     } else {
       const planned = new Set(files.map((file) => file.from));
       for (const [index, name] of [configuredPath, `${configuredPath}.example`].entries()) {
-        if (planned.has(name)) continue;
+        if (planned.has(name)) {
+          // `.env.test` always moves; here it is the file the application loads.
+          if (index === 0 && isEnvTestPath(name)) ignoreRules.push(`/${name}`);
+          continue;
+        }
         const envPath = joinPath(project, name);
         let isDirectory: boolean;
         try {
@@ -326,13 +428,55 @@ export async function planAdoption(
         files.push({ from: name, to: joinPath(memberRoot, name) });
         // Only the dotenv file itself, never its `.example`, which stays committed.
         if (index === 0) {
-          const gitignore = await memberGitignore(fs, project, memberRoot, name);
-          if (!gitignore.ok) return { ok: false, message: gitignore.message };
-          creates.push(gitignore.file);
+          ignoreRules.push(`/${name}`);
           if (!isCoveredDotenvName(name)) envFilePath = name;
         }
       }
     }
+  }
+
+  // The root's anchored exception stops matching once the test file has moved, so
+  // it is carried over, and only when the project still has it: a developer who
+  // took the line out gets no other one.
+  if (files.some((file) => file.from === ENV_TEST_FILE) && !configNamesEnvTest(source)) {
+    let ignore: string | undefined;
+    let test: string | undefined;
+    try {
+      ignore = await readExistingText(fs, joinPath(project, '.gitignore'));
+      test = await readExistingText(fs, joinPath(project, ENV_TEST_FILE));
+    } catch (cause) {
+      return { ok: false, message: inspectionFailureMessage(project, cause) };
+    }
+    const kept = ignoreRulesOf(ignore ?? '').includes(ENV_TEST_IGNORE_LINE);
+    if (kept && test !== undefined && isGeneratedEnvTest(test))
+      ignoreRules.push(ENV_TEST_IGNORE_LINE);
+    else if (kept && test !== undefined)
+      notes.push(
+        `The root .gitignore line ${ENV_TEST_IGNORE_LINE} does not cover ` +
+          `${joinPath(memberRoot, ENV_TEST_FILE)}: to keep the file committed, add the line to ` +
+          `${joinPath(memberRoot, '.gitignore')}.`,
+      );
+  }
+  const carried = await carriedIgnoreRules(
+    fs,
+    project,
+    files.map((file) => file.from),
+    memberRoot,
+  );
+  if (!carried.ok) return carried;
+  if (carried.hidesMembers !== undefined)
+    notes.push(
+      `The rule ${escapeName(carried.hidesMembers)} in .gitignore makes Git ignore the moved project ` +
+        'under apps/. Change it before you commit: a list of exceptions starts with /* and needs ' +
+        '!/apps/ and the new root files.',
+    );
+  // In an ignore file the last match decides: the conversion's own rules come last,
+  // and of a repeated rule the last copy is the one kept.
+  const memberRules = [...new Set([...carried.lines, ...ignoreRules].reverse())].reverse();
+  if (memberRules.length > 0) {
+    const gitignore = await memberGitignore(fs, project, memberRoot, memberRules);
+    if (!gitignore.ok) return { ok: false, message: gitignore.message };
+    creates.push(gitignore.file);
   }
 
   // A member's own generated file can land on a path a repository committed as a
@@ -346,12 +490,130 @@ export async function planAdoption(
     }
   }
 
+  const ignored = await projectDockerignoreLines(
+    fs,
+    project,
+    envFilePath === undefined ? [] : [envFilePath],
+  );
+  if (!ignored.ok) return ignored;
+  // Stays at the root, where npm resolves it as shared packages and every image copies it.
+  const libsPath = joinPath(project, LIBS_DIR);
+  let ownLibs: boolean;
+  try {
+    // Behind a link the rules name the folder it points at, and none of them would name libs/.
+    if (ignored.lines.length > 0) await assertInsideProject(fs, project, libsPath);
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    return {
+      ok: false,
+      message: `${reason} If ${LIBS_DIR}/ is a link, the rules of the project's ${DOCKERIGNORE} cannot be carried to it.`,
+    };
+  }
+  try {
+    ownLibs = (await fs.stat(libsPath)).isDirectory;
+  } catch (cause) {
+    if (!isMissingPath(cause)) {
+      return { ok: false, message: inspectionFailureMessage(libsPath, cause) };
+    }
+    ownLibs = false;
+  }
+  const libsDockerignore: string[] = [];
+  let recorded = 0;
+  for (const line of ownLibs ? ignored.lines : []) {
+    for (const rule of rulesInsideLibs(line)) {
+      const problem = dockerignoreLineProblem(rule);
+      if (problem !== undefined) return dockerignoreLineRefusal(project, line, problem);
+      if (libsDockerignore.includes(rule)) continue;
+      recorded += rule.length;
+      if (recorded > MAX_RECORDED_LIBS_RULES) {
+        return {
+          ok: false,
+          message:
+            `${escapeName(joinPath(project, DOCKERIGNORE))} needs more than ${MAX_RECORDED_LIBS_RULES / 1024} KiB of rules for ${LIBS_DIR}/. ` +
+            `Use fewer rules, or fewer ** in one rule, then run setu adopt again.`,
+        };
+      }
+      libsDockerignore.push(rule);
+    }
+  }
+  const whole = libsDockerignore.filter(leavesNothing);
+  if (whole.length > 0)
+    notes.push(
+      `Your ${DOCKERIGNORE} leaves out all of ${LIBS_DIR}/, so no image gets it: before a member uses ` +
+        `code from ${LIBS_DIR}/, remove ${whole.map((rule) => `"${rule}"`).join(' and ')} from libsDockerignore in setu.workspace.json and run setu sync.`,
+    );
+
   return {
     ok: true,
     files,
+    config,
+    emptyStaticDiscovery,
+    dockerignore: ignored.lines,
+    libsDockerignore,
+    ...(credentials.path?.includes('/') === true
+      ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }
+      : {}),
     ...(envFilePath === undefined ? {} : { envFilePath }),
     ...(notes.length === 0 ? {} : { notes }),
     ...(creates.length === 0 ? {} : { creates }),
+  };
+}
+
+/** The lines a project's own ignore file contributes, or why it cannot be read. */
+type IgnoreLines =
+  | {
+      readonly ok: true;
+      readonly lines: readonly string[];
+      /** The root rule that ignores the member's folder, when one does. */
+      readonly hidesMembers?: string;
+    }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * The root `.gitignore` rules the moved files still need.
+ *
+ * A rule with a slash before its end is anchored to the folder of its file, so
+ * `/prisma/dev.db` stops matching once the database is `apps/<member>/prisma/dev.db`,
+ * and the next `git add` would commit it. When the project has such a rule for
+ * something that moves, all of its rules are repeated in the member, in order:
+ * a later rule can undo an earlier one, so a selection could answer differently.
+ *
+ * @param fs - The filesystem to read through
+ * @param project - The project directory (absolute)
+ * @param moved - The files that move, relative to the project
+ * @param memberRoot - The folder they move to, relative to the project
+ * @returns The rules, none when nothing anchored moves, or the refusal to print
+ */
+async function carriedIgnoreRules(
+  fs: IFileSystem,
+  project: string,
+  moved: readonly string[],
+  memberRoot: string,
+): Promise<IgnoreLines> {
+  const path = joinPath(project, '.gitignore');
+  let text: string | undefined;
+  try {
+    // Git does not follow a linked ignore file either.
+    await assertInsideProject(fs, project, path);
+    text = await readExistingText(fs, path);
+  } catch (cause) {
+    return { ok: false, message: inspectionFailureMessage(path, cause) };
+  }
+  const lines = ignoreRulesOf(text ?? '')
+    // Carried by its own rule, which also asks whose file `.env.test` is.
+    .filter((line) => line !== ENV_TEST_IGNORE_LINE);
+  const folders = new Set(moved.map((file) => file.split('/')[0]));
+  const reachesAMove = lines.some((line) => {
+    const pattern = line.replace(/^!/, '').trimEnd();
+    if (!/\/[^/]/.test(pattern)) return false;
+    const [first = ''] = pattern.replace(/^\//, '').split('/');
+    return first !== '**' && (folders.has(first) || /[*?[\\]/.test(first));
+  });
+  const hides = ruleHidingFolder(lines, memberRoot);
+  return {
+    ok: true,
+    lines: reachesAMove ? lines : [],
+    ...(hides === undefined ? {} : { hidesMembers: hides }),
   };
 }
 
@@ -371,7 +633,7 @@ type MemberGitignorePlan =
   | { readonly ok: false; readonly message: string };
 
 /**
- * Plans the member's own `.gitignore` for a dotenv file the conversion moves.
+ * Plans the member's own `.gitignore` for the ignored files the conversion moves.
  *
  * A root rule such as `/.env` is anchored to the repository root and stops
  * matching the file once it lives under `apps/<member>/`. A nested `.gitignore`
@@ -390,14 +652,14 @@ type MemberGitignorePlan =
  * @param fs - The filesystem to read the member path through
  * @param project - The project root (absolute)
  * @param memberRoot - Where the member lands, relative to the workspace root
- * @param name - The moved dotenv file's name
+ * @param rules - The rules the moved files need, in order
  * @returns The file the conversion should write, or the refusal to print
  */
 async function memberGitignore(
   fs: IFileSystem,
   project: string,
   memberRoot: string,
-  name: string,
+  rules: readonly string[],
 ): Promise<MemberGitignorePlan> {
   const path = joinPath(memberRoot, '.gitignore');
   const target = joinPath(project, path);
@@ -447,46 +709,160 @@ async function memberGitignore(
     }
   }
   const comment =
-    '# Generated by `setu adopt`: the moved dotenv file is anchored to this member directory.';
+    '# Generated by `setu adopt`: rules for files that moved here, anchored to this folder.';
+  const added = rules.map((rule) => `${rule}\n`).join('');
   const contents =
     existing === ''
-      ? `${comment}\n/${name}\n`
-      : `${existing.endsWith('\n') ? existing : `${existing}\n`}/${name}\n`;
+      ? `${comment}\n${added}`
+      : `${existing.endsWith('\n') ? existing : `${existing}\n`}${added}`;
   return { ok: true, file: { path, contents, managed: true } };
 }
 
 /**
- * What reading the config's dotenv declaration produced: a path, or a refusal.
+ * Where the credentials file is, as a path that can move with the member.
  *
- * A refusal is carried rather than thrown so `planAdoption` can report it on the
- * command's error sink like every other planning refusal.
+ * `SecretsPlugin` opens the path relative to the process's directory, which is the
+ * member's own once the project is one, so the file has to move with it.
+ *
+ * @param config - What the configuration says
+ * @param memberRoot - Where the member lands, relative to the workspace root
+ * @returns The path to move when it is there, or the step to take by hand
  */
-type ConfiguredEnvPath =
-  | { readonly ok: true; readonly path: string | undefined }
+function credentialsEntry(
+  config: AdoptedConfig,
+  memberRoot: string,
+): { readonly path?: string; readonly note?: string } {
+  const { credentials } = config;
+  if (credentials.kind === 'default') return { path: DEFAULT_CREDENTIALS_FILE };
+  if (credentials.kind === 'unreadable') {
+    return {
+      note:
+        `setu could not tell from ${CONFIG_MODULE} which credentials file the app reads, so none was moved: ` +
+        `move it under ${memberRoot} by hand if its path is relative.`,
+    };
+  }
+  // An absolute path names the same file wherever the process starts.
+  if (credentials.path.startsWith('/')) return {};
+  const segments = credentials.path.split('/').filter((segment) => segment !== '.');
+  if (segments.length === 0 || segments.some((segment) => segment === '..' || segment === '')) {
+    return {
+      note:
+        `The credentials file "${escapeName(credentials.path)}" is outside the project, so it was not moved: ` +
+        `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
+    };
+  }
+  // Inside a folder that moves whole, the file goes along and its path still holds.
+  if (ADOPTED_DIRECTORIES.includes(segments[0] ?? '')) return {};
+  if (segments.some(isToolFolder)) {
+    return {
+      note:
+        `The credentials file "${escapeName(credentials.path)}" is in a folder that Git or a tool owns, so it was not moved: ` +
+        `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
+    };
+  }
+  return { path: segments.join('/') };
+}
+
+/** Folders of Git, this CLI and the package manager: a configured credentials path adds no move out of one. */
+const TOOL_FOLDERS: ReadonlySet<string> = new Set(['.git', '.setu-ts', 'node_modules']);
+
+/**
+ * Whether a path segment names one of those folders.
+ *
+ * Compared as the most forgiving filesystem would: macOS and Windows ignore letter
+ * case, and Windows drops trailing dots and spaces and splits on a backslash.
+ */
+function isToolFolder(segment: string): boolean {
+  return segment
+    .split('\\')
+    .some((name) => TOOL_FOLDERS.has(name.toLowerCase().replace(/[. ]+$/, '')));
+}
+
+/** The lines a project added to its `.dockerignore`, or why it cannot be adopted. */
+type DockerignoreLines =
+  | { readonly ok: true; readonly lines: readonly string[] }
   | { readonly ok: false; readonly message: string };
 
 /**
- * Reads a project's configured dotenv path.
+ * The most text `libsDockerignore` may hold. Each `**` of a rule can add a rule nearly as long, and
+ * the manifest reader refuses a file over 1 MiB.
+ */
+const MAX_RECORDED_LIBS_RULES = 64 * 1024;
+
+/** Leaves out the examples that the root's ignore file keeps. */
+const EXAMPLE_RULE = '**/.env.example';
+
+/** The refusal for a line of the project's own that the root's ignore file cannot carry. */
+function dockerignoreLineRefusal(
+  project: string,
+  line: string,
+  problem: string,
+): { readonly ok: false; readonly message: string } {
+  return {
+    ok: false,
+    message:
+      `${escapeName(joinPath(project, DOCKERIGNORE))} has the line "${escapeName(line.length > 200 ? `${line.slice(0, 200)}…` : line)}", which ${problem}. ` +
+      `Docker reads only the workspace root's ${DOCKERIGNORE}, which this CLI writes, so adopt cannot carry that line there. ` +
+      `Rewrite it as plain rules naming what to leave out, then run setu adopt again.`,
+  };
+}
+
+/**
+ * Reads the lines a project added to its own `.dockerignore`.
  *
- * Only a missing config reads as "no configured dotenv path". Any other failure
- * refuses planning: the config is about to be read again by its own move, so a
- * plan that skipped the dotenv pair would be one the real run refuses.
+ * Docker reads only the ignore file at the root of the build context, which a
+ * workspace renders from its manifest, so the project's own lines have to be
+ * recorded there or the image would gain the files they keep out.
+ *
+ * A line that negates a rule is refused. Rendered at the root it could copy a
+ * secret back into an image, and dropped it would empty the image of a project
+ * that ignores everything and lists what to keep.
  *
  * @param fs - The filesystem to read through
- * @param project - The project directory
- * @returns The validated path, or the refusal to print
+ * @param project - The project directory (absolute)
+ * @param envFilePaths - Dotenv names the manifest already records
+ * @returns The lines, relative to the member, or the refusal to print
  */
-async function readConfiguredEnvPath(fs: IFileSystem, project: string): Promise<ConfiguredEnvPath> {
-  const path = joinPath(project, CONFIG_MODULE);
+async function projectDockerignoreLines(
+  fs: IFileSystem,
+  project: string,
+  envFilePaths: readonly string[],
+): Promise<DockerignoreLines> {
+  const path = joinPath(project, DOCKERIGNORE);
+  let text: string | undefined;
   try {
-    return {
-      ok: true,
-      path: configuredEnvFilePath(new TextDecoder().decode(await fs.readFile(path))),
-    };
+    text = await readExistingText(fs, path);
   } catch (cause) {
-    if (isMissingPath(cause)) return { ok: true, path: undefined };
     return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
+  // Every release rendered these rules; only the comments between them changed.
+  const generated = new Set(
+    [renderDockerignore('standalone'), renderDockerignore('workspace')].flatMap((rendered) =>
+      rendered.split('\n'),
+    ),
+  );
+  const lines: string[] = [];
+  let leavesOutExample = false;
+  for (const raw of (text ?? '').replace(/^\uFEFF/, '').split('\n')) {
+    const line = raw.trim();
+    if (line === '**/.env.*') leavesOutExample = true;
+    if (line === '!**/.env.example') leavesOutExample = false;
+    if (line === '' || line.startsWith('#') || generated.has(line)) continue;
+    const relative = line.replace(/^\/+/, '');
+    // Docker ignores this rule, so the project never had it.
+    if (namesOwnFolder(relative)) continue;
+    if (envFilePaths.includes(relative) || lines.includes(relative)) continue;
+    const problem =
+      dockerignoreLineProblem(relative) ??
+      (cannotBeCarried(relative)
+        ? 'uses pattern syntax this CLI cannot carry to another folder'
+        : undefined);
+    if (problem !== undefined) return dockerignoreLineRefusal(project, line, problem);
+    lines.push(relative);
+  }
+  // The root file keeps every `.env.example` for the image; this project did not.
+  if (leavesOutExample && !lines.includes(EXAMPLE_RULE)) lines.push(EXAMPLE_RULE);
+  return { ok: true, lines };
 }
 
 /** What a single move did. */
@@ -573,7 +949,7 @@ export async function moveFile(
   } catch (cause) {
     return {
       ok: false,
-      message: `Failed to move ${escapeName(file.from)}: ${escapeName(
+      message: `Failed to move ${escapeName(file.from)} to ${escapeName(file.to)}: ${escapeName(
         cause instanceof Error ? cause.message : String(cause),
       )}`,
     };

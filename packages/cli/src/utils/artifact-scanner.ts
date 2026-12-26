@@ -131,8 +131,6 @@ export interface WiringFacts {
 
 /** One candidate the scan rejected, and what it was missing. */
 export interface SkippedArtifact {
-  /** This seam only re-exports names and registers nothing. */
-  readonly listingOnly?: true;
   /** The path, relative to the project root. */
   readonly path: string;
   /** The symbols the barrel would have imported but the module does not export. */
@@ -432,8 +430,9 @@ export async function readArtifactNames(
       alternative.every((symbol) => exportsSymbol(source, symbol));
     if (useAlternative) symbols = alternative;
     if (missing.length > 0 && !useAlternative) {
+      // Nothing is lost when a file is left out of a barrel that only re-exports.
+      if (spec.listingOnly === true) continue;
       skipped.push({
-        ...(spec.listingOnly === true ? { listingOnly: true as const } : {}),
         path: relative,
         missing:
           alternative === undefined

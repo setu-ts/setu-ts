@@ -6,7 +6,7 @@
 
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
-import { isMissingPath } from './filesystem-errors.ts';
+import { isMissingPath, failureMessage, withFailedPath } from './filesystem-errors.ts';
 import { InterruptedError, throwIfInterrupted, withWritePhaseClaim } from './interruption.ts';
 import { escapeName } from './names.ts';
 
@@ -144,6 +144,12 @@ export interface GeneratedFile {
    * regular-file writer the CLI binary installs; a filesystem without it writes as before.
    */
   readonly secret?: boolean;
+  /**
+   * The developer's own text this file was edited from. The edit is formatted
+   * only when that text already matched the project's formatter, so an edit
+   * never reformats lines it did not touch.
+   */
+  readonly original?: string;
 }
 
 /**
@@ -881,11 +887,6 @@ async function restoreFile(fs: ICliFileSystem, undo: FileUndo): Promise<void> {
   await fs.writeFile(undo.path, before);
 }
 
-/** Describes both the original error and each path whose recovery failed. */
-function failureMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
 /**
  * The containment check {@link writeFiles} runs on a batch before its first
  * write, for a dry run that must refuse exactly what the real run refuses: every
@@ -957,8 +958,10 @@ async function writeBatch(
     const known = new Set<string>();
     const attempted: FileUndo[] = [];
     const outcomes: WriteOutcome[] = [];
+    let writing: string | undefined;
     try {
       for (const file of files) {
+        writing = file.path;
         throwIfInterrupted(options.signal);
         if (await keepCreateOnly(fs, file)) {
           outcomes.push({ path: file.path, outcome: 'unchanged' });
@@ -1014,7 +1017,11 @@ async function writeBatch(
       // that arrived during its last check still rolls the batch back here.
       throwIfInterrupted(options.signal);
       return outcomes;
-    } catch (cause) {
+    } catch (error) {
+      const cause =
+        error instanceof InterruptedError || writing === undefined
+          ? error
+          : withFailedPath(error, writing);
       // Already under the phase claim taken above: a signal during the
       // rollback does nothing, so it completes and the tree is back before
       // the run ends.
@@ -1036,7 +1043,7 @@ async function writeBatch(
         throw new AggregateError(
           [cause, ...failures],
           `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
-          { cause },
+          { cause: error },
         );
       }
       throw cause;

@@ -650,20 +650,79 @@ describe('M139d add request and backend contracts', () => {
     ).toBe(0);
     return h;
   }
-  it.each([{ flags: [] as string[] }, { flags: ['--redis-client', 'node-redis'] }])(
-    'H1 refuses factory transport insertion %j',
-    async ({ flags }) => {
+  /** The factory's part of a config, on one line, so a formatter's breaks do not matter. */
+  const oneLine = (source: string): string => source.replace(/\s+/g, ' ');
+  it.each([
+    { flags: [] as string[], value: "url: process.env.REDIS_URL || 'redis://127.0.0.1:6379'" },
+    {
+      flags: ['--redis-client', 'node-redis'],
+      value: "client: nodeRedisClient(process.env.REDIS_URL || 'redis://127.0.0.1:6379')",
+    },
+  ])(
+    'registers a plugin the full-stack starter has no arm for after the factory $flags',
+    async ({ flags, value }) => {
       const h = await stack();
-      const before = h.read('/app/shop/setu.config.ts');
+      const path = '/app/shop/setu.config.ts';
       expect(await h.run(['idempotency', '--store', 'redis', ...flags, '--dir', '/app/shop'])).toBe(
         0,
       );
-      expect(h.read('/app/shop/setu.config.ts')).toBe(before);
-      expect(h.out.join('\n')).toContain('where config is in scope');
-      expect(h.out.join('\n')).not.toContain('app.register(IdempotencyPlugin');
+      const wired = h.read(path);
+      // After the factory returns, where the callback's `config` is out of scope.
+      const at = wired.indexOf('app.register(\n    IdempotencyPlugin({');
+      expect(at).toBeGreaterThan(wired.indexOf('const app = await createFullStackAppFromConfig('));
+      expect(oneLine(wired.slice(at))).toContain(
+        `store: { type: 'redis', namespace: 'setu', ${value}, }, }), );`,
+      );
+      expect(wired.slice(at)).not.toContain('config.get');
+      expect(wired).toContain("import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';");
+      expect(h.fs.has('/app/shop/src/node-redis.ts')).toBe(flags.length > 0);
+      expect(wired.includes("import { nodeRedisClient } from './src/node-redis.ts';")).toBe(
+        flags.length > 0,
+      );
+      expect(h.out.join('\n')).not.toContain('Register ');
+      // The same command again finds its own call and writes nothing.
+      h.out.length = 0;
+      expect(await h.run(['idempotency', '--store', 'redis', ...flags, '--dir', '/app/shop'])).toBe(
+        0,
+      );
+      expect(h.read(path)).toBe(wired);
+      expect(h.out).toContain(
+        '  setu.config.ts already passes these options to IdempotencyPlugin.',
+      );
     },
   );
-  it('H1 refuses workspace-derived factory transport insertion', async () => {
+  it('gives the bare full-stack registration a store on a re-run, and keeps a configured one', async () => {
+    const h = await stack();
+    const path = '/app/shop/setu.config.ts';
+    expect(await h.run(['idempotency', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read(path)).toContain('  app.register(IdempotencyPlugin());');
+    expect(await h.run(['idempotency', '--store', 'redis', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read(path).split('IdempotencyPlugin(')).toHaveLength(2);
+    expect(oneLine(h.read(path))).toContain("IdempotencyPlugin({ store: { type: 'redis'");
+    const configured = h.read(path).replace("namespace: 'setu'", "namespace: 'mine'");
+    await h.fs.writeFile(path, new TextEncoder().encode(configured));
+    h.out.length = 0;
+    expect(await h.run(['idempotency', '--store', 'redis', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read(path)).toBe(configured);
+    expect(h.out.join('\n')).toContain('the existing call was preserved.');
+  });
+  it('combines the transactional store with Redis beside agent-runs on full-stack', async () => {
+    const h = await stack();
+    const at = ['--dir', '/app/shop'];
+    expect(await h.run(['database', ...at])).toBe(0);
+    // `setu add` does not carry agent-runs: the project installed it itself.
+    const manifestPath = '/app/shop/package.json';
+    const manifest = JSON.parse(h.read(manifestPath)) as { dependencies: Record<string, string> };
+    manifest.dependencies['@setu-ts/agent-runs-plugin'] = `^${VERSION}`;
+    await h.fs.writeFile(manifestPath, new TextEncoder().encode(JSON.stringify(manifest, null, 2)));
+    expect(await h.run(['idempotency', '--store', 'redis', ...at]), h.err.join('\n')).toBe(0);
+    const wired = oneLine(h.read('/app/shop/setu.config.ts'));
+    expect(wired).toMatch(
+      /app\.register\( IdempotencyPlugin\(\{ store: \{ type: 'redis'.*?\}, transactional: \{ store: createDatabaseIdempotencyStore\(\)/,
+    );
+    expect(wired).toContain('createDatabaseIdempotencyStore } from');
+  });
+  it('registers the workspace store after the factory of a full-stack member', async () => {
     const h = harness();
     const deps = { fs: h.fs, cwd: '/app', now: () => 0, log: () => {}, error: () => {} };
     expect(await runCli(['new', 'ws', '--workspace', '--broker', 'redis'], deps)).toBe(0);
@@ -671,10 +730,10 @@ describe('M139d add request and backend contracts', () => {
       await runCli(['g', 'app', 'portal', '--template', 'full-stack', '--dir', '/app/ws'], deps),
     ).toBe(0);
     const path = '/app/ws/apps/portal/setu.config.ts';
-    const before = h.read(path);
     expect(await h.run(['idempotency', '--dir', '/app/ws/apps/portal'])).toBe(0);
-    expect(h.read(path)).toBe(before);
-    expect(h.out.join('\n')).toContain('where config is in scope');
+    expect(oneLine(h.read(path))).toMatch(
+      /app\.register\( IdempotencyPlugin\(\{ store: \{ type: 'redis', namespace: 'setu', url: process\.env/,
+    );
   });
   // Each add that wires a plugin extends the member's import of its transport
   // module. The three-name form still fits the generated width; the four-name
@@ -1078,7 +1137,7 @@ describe('M139d add request and backend contracts', () => {
       expect(
         await runCli(['add', 'mail', 'database', 'vector-store', ...(yes ? ['--yes'] : [])], deps),
       ).toBe(0);
-      expect(fs.read('/app/setu.config.ts')).toContain('MailPlugin()');
+      expect(fs.read('/app/setu.config.ts')).toContain("provider: 'log'");
       for (const peer of ['nodemailer', 'drizzle-orm', 'drizzle-kit'])
         expect(fs.read('/app/package.json')).not.toContain(peer);
     }
@@ -1325,7 +1384,7 @@ describe('M139d add request and backend contracts', () => {
   it('prints Deno schema scripts without writing them; mongodb has none', async () => {
     const h = harness({ '/app/deno.json': '{}' });
     expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
-    expect(h.out.join('\n')).toContain('db:generate: drizzle-kit generate');
+    expect(h.out.join('\n')).toMatch(/^db:generate: deno run .* npm:drizzle-kit@[\d.]+ generate$/m);
     expect(h.read('/app/deno.json')).not.toContain('db:generate');
     const mongo = harness({ '/app/package.json': '{}' });
     expect(await mongo.run(['database', '--type', 'mongodb'])).toBe(0);
@@ -1461,13 +1520,12 @@ describe('M139d add request and backend contracts', () => {
     expect(await h.run(['database', '--type', 'mongodb']), h.err.join('\n')).toBe(0);
     expect(h.err.join('\n')).not.toContain('Cannot add database');
   });
-  it('writes both schema configs reading DATABASE_URL and leaving its check to the tool', async () => {
+  it('writes both schema configs reading DATABASE_URL, checked only when a command connects', async () => {
     const h = harness({ '/app/package.json': '{}' });
     expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
     const drizzle = h.read('/app/drizzle.config.ts');
-    expect(drizzle).toContain("const url = process.env.DATABASE_URL ?? '';");
-    expect(drizzle).toContain('dbCredentials: { url }');
-    expect(drizzle).not.toContain('throw new Error');
+    expect(drizzle).toContain('get url() {');
+    expect(drizzle).toContain("'DATABASE_URL is not set: set it in .env");
     const p = harness({ '/app/package.json': '{}' });
     expect(await p.run(['database', '--type', 'prisma']), p.err.join('\n')).toBe(0);
     const prisma = p.read('/app/prisma.config.ts');
@@ -1506,7 +1564,9 @@ describe('M139d add request and backend contracts', () => {
     // Deno gets the printed scripts only: no manifest pin is written.
     const deno = harness({ '/app/deno.json': '{}' });
     expect(await deno.run(['database', '--type', 'drizzle']), deno.err.join('\n')).toBe(0);
-    expect(deno.out.join('\n')).toContain('db:generate: drizzle-kit generate');
+    expect(deno.out).toContain(
+      'db:generate: deno run --no-lock --allow-env --allow-read --allow-sys --allow-write=drizzle npm:drizzle-kit@0.31 generate',
+    );
     expect(deno.fs.has('/app/package.json')).toBe(false);
     // A pin the project already holds is kept as it is, whatever its range.
     const pinned = harness({
@@ -1527,12 +1587,12 @@ describe('M139d add request and backend contracts', () => {
       [
         ['--type', 'prisma', '--dialect', 'mysql'],
         2,
-        '--dialect mysql is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect mysql is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb@7 by hand (database-plugin README, Prisma 7 setup).',
       ],
       [
         ['--type', 'prisma', '--dialect', 'sqlite'],
         2,
-        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3@7 (@prisma/adapter-libsql@7 on Bun) by hand (database-plugin README, Prisma 7 setup).',
       ],
       [
         ['--type', 'prisma', '--dialect', 'oracle'],
@@ -1722,7 +1782,7 @@ export function createApp(): IKernelApplication {
     );
     expect(out).not.toContain('already passes these options');
     expect(h.read('/app/setu.config.ts').replace(/\s+/g, ' ')).toContain(
-      "const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379', };",
+      "const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' };",
     );
   });
   // PR #519 review: an existing Compose file is never rewritten, and a selected service it
@@ -2202,7 +2262,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
     }
   });
 
-  it('fails before writing when a dotenv or Compose file cannot be read, and guesses no file for an unreadable config', async () => {
+  it('fails before writing when a dotenv file, the Compose file or the configuration cannot be read', async () => {
     const scaffold = async (): Promise<ReturnType<typeof harness>> => {
       const h = harness();
       expect(
@@ -2256,15 +2316,24 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
       'Cannot read docker/compose.yaml: Error: EACCES: permission denied',
     ]);
 
-    // A configuration that exists but cannot be read is not an absent one: no `.env` guess.
-    const config = await scaffold();
-    const env = config.read('/app/portal/.env');
-    denying(config, '/app/portal/setu.config.ts');
-    expect(await config.run(['queue', '--queue', 'redis', '--dir', '/app/portal'])).toBe(0);
-    expect(config.read('/app/portal/.env')).toBe(env);
-    expect(config.out.join('\n')).toContain(
-      'setu.config.ts could not be read; set REDIS_URL where the app reads it.',
-    );
+    // A configuration that exists but cannot be read is not an absent one: one
+    // package or several, the run stops before it writes anything.
+    for (const packages of [['queue', '--queue', 'redis'], ['cache', 'resilience'], ['mcp']]) {
+      const config = await scaffold();
+      const before = new Map(
+        ['.env', '.env.example', 'package.json'].map((file) => [
+          file,
+          config.read(`/app/portal/${file}`),
+        ]),
+      );
+      denying(config, '/app/portal/setu.config.ts');
+      expect(await config.run([...packages, '--dir', '/app/portal'])).toBe(1);
+      expect(config.err).toHaveLength(1);
+      expect(config.err[0]).toContain(
+        'Cannot read setu.config.ts: Error: EACCES: permission denied',
+      );
+      for (const [file, text] of before) expect(config.read(`/app/portal/${file}`)).toBe(text);
+    }
   });
 
   it('keeps the .env convention for a project with no configuration', async () => {
@@ -2913,7 +2982,6 @@ describe('resolveAddablePackage', () => {
     ['secrets', 'SecretsPlugin'],
     ['storage', 'StoragePlugin'],
     ['audit', 'AuditPlugin'],
-    ['mail', 'MailPlugin'],
     ['resilience', 'ResiliencePlugin'],
     ['view', 'ViewPlugin'],
     ['idempotency', 'IdempotencyPlugin'],
@@ -2931,6 +2999,18 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(config);
     });
   }
+  it('inserts MailPlugin with a sender once and a second add is idempotent', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['mail'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config.match(/MailPlugin\(\{/g)).toHaveLength(1);
+    expect(config).toContain("from: process.env.MAIL_FROM || 'no-reply@example.com'");
+    expect(await h.run(['mail'])).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
   it('registers LoggerPlugin() and imports its package on add logger', async () => {
     const h = harness({
       '/app/deno.json': DENO_MANIFEST,
@@ -3534,6 +3614,11 @@ describe('runAddCommand', () => {
         const seam = addSeam(bare, new Set([bare]));
         if (bare === 'messaging-plugin' || bare === 'queue-plugin') {
           expect(h.out.join('\n'), bare).toContain('in memory by default');
+        } else if (bare === 'mail-plugin') {
+          // Written with a sender, so it is printed as the arm to add, not as a default.
+          expect(h.out.join('\n')).toContain(
+            "In setu.config.ts: mail: { provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
+          );
         } else if (seam === undefined) {
           expect(h.out.join('\n'), bare).toContain(
             GATED_STARTER_ARMS.has(bare)
@@ -3544,8 +3629,8 @@ describe('runAddCommand', () => {
           expect(h.out.join('\n'), bare).toContain(`configure its ${arm} arm`);
         }
         // Scoped: a gated arm registers nothing until configured, so an
-        // unconditional "would fail" was false for it.
-        if (!['messaging', 'queue'].includes(arm))
+        // unconditional "would fail" was false for it. The mail arm is printed whole.
+        if (!['messaging', 'queue', 'mail'].includes(arm))
           expect(h.out.join('\n'), bare).toContain(
             'Once that arm is configured, registering a second instance with app.register fails',
           );
@@ -3623,8 +3708,8 @@ describe('runAddCommand', () => {
     ]) {
       const h = harness({ '/app/deno.json': DENO_MANIFEST });
       expect(await h.run([pkg!]), h.err.join('\n')).toBe(0);
-      // The memory vector store is the one §3.1 backend the CLI never writes:
-      // its print names the remaining step instead.
+      // The memory vector store's length is the application's: its print names
+      // the remaining step instead.
       expect(h.out.join('\n')).toContain(
         pkg === 'vector-store' ? `one step left: ${factory}({` : `Register ${factory}({`,
       );
@@ -3717,7 +3802,7 @@ describe('runAddCommand', () => {
   // is a duplicate plugin name at boot.
   it('never inserts beside a starter import or a retargeted import map', async () => {
     const starter =
-      "import { buildRestPlugins } from '@setu-ts/rest-starter';\n" +
+      `import { buildRestPlugins } from '@setu-ts/rest-starter';\n` +
       CLASS_BASED_INGRESS_CONFIG.replace(
         'DecoratorPlugin({',
         '...buildRestPlugins(),\n      DecoratorPlugin({',
@@ -5157,6 +5242,10 @@ describe('starter handler-arm wiring', () => {
     'database-plugin': "{ type: 'memory' }",
     'auth-plugin': '{ jwt: {}, rbac: { roles: {} } }',
     'websocket-plugin': '{ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }',
+    'mail-plugin':
+      "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
+    'di-plugin': '{}',
+    'feature-flags-plugin': "{ provider: 'memory' }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {
     const seam = addSeam(bare, new Set([bare]));
@@ -5242,10 +5331,10 @@ describe('starter handler-arm wiring', () => {
       if (rule === 1) {
         const [parent, child] = arm.split('.');
         const value = literal ?? '{}';
-        // The websocket bounds render wrapped at the config's line width;
-        // whitespace and the trailing commas a wrapped literal carries removed.
+        // The websocket bounds and the mail sender render wrapped at the config's line
+        // width; whitespace and the trailing commas a wrapped literal carries removed.
         expect(
-          bare === 'websocket-plugin'
+          bare === 'websocket-plugin' || bare === 'mail-plugin'
             ? after.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1')
             : after,
         ).toContain(child === undefined ? `${arm}: ${value}` : `${parent}: { ${child}: ${value} }`);
@@ -5523,9 +5612,8 @@ describe('starter handler-arm wiring', () => {
     await h.fs.writeFile(path, new TextEncoder().encode(source));
     expect(await h.run(['events', '--dir', '/app/shop'])).toBe(0);
     expect(h.read(path)).toContain(
-      'events: {\n          custom: { handlers: EVENT_HANDLERS },\n          handlers: EVENT_HANDLERS,',
+      'events: {\n        custom: { handlers: EVENT_HANDLERS },\n        handlers: EVENT_HANDLERS,',
     );
-    expect(h.read(path)).toContain('custom: { handlers: EVENT_HANDLERS }');
   });
   it('reuses an existing complete named barrel import while adding the absent arm', async () => {
     const h = await fullStack();
@@ -5744,7 +5832,6 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
   const arms: readonly (readonly [string, string])[] = [
     ['graphql', "graphql: { typeDefs: '<your-schema>', resolvers: {} }"],
     ['static', "static: { root: '<public-directory>', urlPrefix: '/files' }"],
-    ['feature-flags', "featureFlags: { provider: 'memory' }"],
     // The websocket arm the CLI can build whole is written, not printed.
     [
       'websocket',
@@ -5752,20 +5839,26 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
     ],
     // The database arm the CLI can build whole is written, not printed.
     ['database', "database: { type: 'memory' }"],
+    ['feature-flags', "featureFlags: { provider: 'memory' }"],
+    ['di', 'di: {}'],
   ];
+  const written: Readonly<Record<string, string>> = {
+    websocket: 'realtime.websocket',
+    database: 'database',
+    'feature-flags': 'featureFlags',
+    di: 'di',
+  };
   for (const [pkg, arm] of arms) {
     h.out.length = 0;
     expect(await h.run([pkg, '--dir', '/app/shop', '--yes']), h.err.join('\n')).toBe(0);
-    if (pkg === 'websocket' || pkg === 'database') {
+    if (written[pkg] !== undefined) {
       const config = h.read('/app/shop/setu.config.ts');
       // The websocket literal is rendered wrapped; whitespace and the trailing
       // commas a wrapped literal carries removed.
       expect(
         pkg === 'websocket' ? config.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1') : config,
       ).toContain(arm);
-      expect(h.out).toContain(
-        `wired ${pkg === 'websocket' ? 'realtime.websocket' : 'database'} in setu.config.ts`,
-      );
+      expect(h.out).toContain(`wired ${written[pkg]} in setu.config.ts`);
     } else expect(h.out).toContain(`  Its arm: ${arm}`);
     expect(h.out.some((line) => line.includes('The urlPrefix is required here'))).toBe(
       pkg === 'static',
@@ -5798,7 +5891,7 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
 
 it('prints the auth arm on a hand-written REST starter config', async () => {
   const config =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     'export function createApp() {\n  return createRestApp({});\n}\n';
   const h = harness({ '/app/deno.json': DENO_MANIFEST, '/app/setu.config.ts': config });
   expect(await h.run(['auth'])).toBe(0);
@@ -5808,14 +5901,14 @@ it('prints the auth arm on a hand-written REST starter config', async () => {
 
 describe('the complete registrations are written', () => {
   const SMTP_CALL =
-    "MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } })";
+    "MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })";
   // A non-starter config: the plain `createApp` the rest and microservice
   // scaffolds emit, with the plugin list `withRegistration` inserts into.
   const plainNode = (config = FUNCTIONAL_CONFIG) =>
     harness({ '/app/package.json': '{}', '/app/setu.config.ts': config });
   const withCall = (config: string, symbol: string, pkg: string, call: string): string =>
     config
-      .replace('...(devtool?.plugins ?? []),', `      ${call},\n      ...(devtool?.plugins ?? []),`)
+      .replace('...(devtool?.plugins ?? []),', `${call},\n      ...(devtool?.plugins ?? []),`)
       .replace(
         "import { createApplication } from '@setu-ts/kernel';",
         `import { createApplication } from '@setu-ts/kernel';\nimport { ${symbol} } from '@setu-ts/${pkg}';`,
@@ -5837,7 +5930,7 @@ describe('the complete registrations are written', () => {
       'mail --provider ses',
       ['mail', '--provider', 'ses'],
       'mail-plugin',
-      "MailPlugin({ provider: 'ses', options: {} })",
+      "MailPlugin({ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })",
     ],
     ['telemetry', ['telemetry'], 'telemetry-plugin', 'TelemetryPlugin()'],
   ] as const)(
@@ -6629,6 +6722,7 @@ describe('the complete registrations are written', () => {
         "          host: process.env.SMTP_HOST || '127.0.0.1',",
         "          port: Number(process.env.SMTP_PORT || '1025'),",
         '        },',
+        "        defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' },",
         '      })',
       ].join('\n'),
     );
@@ -6833,7 +6927,7 @@ describe('the complete registrations are written', () => {
     expect(await h.run(['mail', '--provider', 'sendgrid']), h.err.join('\n')).toBe(0);
     expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
     expect(h.out.join('\n')).toContain(
-      "In setu.config.ts: MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' } })",
+      "In setu.config.ts: MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })",
     );
     expect(h.read('/app/.env')).toContain(
       'SENDGRID_API_KEY is required: the SendGrid provider refuses every send without it. MailPlugin refuses to start while it is empty.',
@@ -8683,11 +8777,6 @@ export function createApp() {
   });
 
   it('prints rememberMaxAge wherever the session registration is printed', async () => {
-    const workers = project({ files: { '/app/wrangler.toml': 'name = "edge"\n' } });
-    expect(await workers.run(['session', '--remember', '86400']), workers.err.join('\n')).toBe(0);
-    expect(workers.out.join('\n')).toContain(
-      'Register SessionPlugin({ rememberMaxAge: 86400 }) in setu.config.ts.',
-    );
     const bare = harness({ '/app/package.json': '{}' });
     expect(await bare.run(['session', '--remember', '86400']), bare.err.join('\n')).toBe(0);
     expect(bare.out.join('\n')).toContain(
@@ -8728,16 +8817,8 @@ export function createApp() {
     }
   });
 
-  it('takes --signed-values as a plain flag, refuses a value for it, and still asks yes/no', async () => {
-    for (const argv of [
-      ['auth', '--signed-values=maybe'],
-      ['auth', '--signed-values=yes'],
-    ]) {
-      const h = project();
-      expect(await h.run(argv), argv.join(' ')).toBe(2);
-      expect(h.err.join('\n')).toContain('--signed-values');
-      expect(h.fs.projectWrites).toEqual([]);
-    }
+  // The dispatcher refuses `--signed-values=yes`: test/unit/flags.test.ts covers every plain flag.
+  it('takes --signed-values as a plain flag and still asks yes/no', async () => {
     const help = project();
     expect(await help.run(['--help'])).toBe(0);
     const text = help.out.join('\n');
@@ -8873,6 +8954,7 @@ describe('add --dry-run reports what the real run writes (V13-156)', () => {
       '/app/setu.config.ts': FUNCTIONAL_CONFIG,
       '/app/.env': `JWT_SECRET=${'j'.repeat(64)}\n`,
       '/app/.env.example': 'JWT_SECRET=\n',
+      '/app/.env.test': 'JWT_SECRET=mine\n',
       '/app/.gitignore': '.env\n',
     });
     expect(await h.run(['auth', '--dry-run']), h.err.join('\n')).toBe(0);

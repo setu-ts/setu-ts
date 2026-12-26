@@ -304,6 +304,111 @@ it('collapses all createApp re-export spellings into one located W001', async ()
   }
 });
 
+it('reports what a createApp built elsewhere hides, and still what it holds', async () => {
+  const fs = createFakeFs({
+    '/app/package.json': '{}',
+    '/app/setu.config.ts':
+      "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
+      "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+      "import { build } from './src/app.ts';\n" +
+      'export async function createApp() {\n' +
+      '  const app = await build(createFullStackAppFromConfig(() => ({ cache: {} })));\n' +
+      '  app.register(CachePlugin());\n' +
+      '  return app;\n' +
+      '}\n',
+    '/app/src/modules/index.ts': '',
+  });
+  const { findings } = await diagnoseProject(fs, '/app', new Set(['view-plugin', 'cache-plugin']));
+  const ids = findings.map(findingId);
+  expect(ids.filter((id) => id === 'setu.W001')).toHaveLength(1);
+  expect(ids).not.toContain('setu.E006');
+  expect(ids).not.toContain('setu.W006');
+  // Found in the text itself, so it stays.
+  expect(ids).toContain('setu.E019');
+  const printed: string[] = [];
+  renderCheckFindings(findings, (text) => printed.push(text));
+  expect(printed.join('\n')).toContain(
+    'setu.config.ts has a createApp that returns build() from ./src/app.ts at line 5; ' +
+      'setu check cannot tell whether it registers registerModules, and ' +
+      'setu check cannot check installed providers @setu-ts/view-plugin.',
+  );
+});
+
+it('lists no plugin the file registers, and says nothing when none is left', async () => {
+  const compose = async (body: string, installed: readonly string[], barrel = {}) =>
+    (
+      await diagnoseProject(
+        createFakeFs({
+          '/app/package.json': '{}',
+          '/app/setu.config.ts':
+            "import { createApplication } from '@setu-ts/kernel';\n" +
+            "import { cacheMiddleware, CachePlugin } from '@setu-ts/cache-plugin';\n" +
+            "import { buildFullStackPlugins, createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
+            "import { withErrors } from './src/errors.ts';\n" +
+            `export async function createApp() {\n  ${body}\n  return withErrors(app);\n}\n`,
+          ...barrel,
+        }),
+        '/app',
+        new Set(installed),
+      )
+    ).findings.filter((finding) => finding.kind === 'unwired');
+  const check = (plugins: string, installed: readonly string[], barrel = {}) =>
+    compose(`const app = createApplication({ plugins: [${plugins}] });`, installed, barrel);
+  expect(await check('CachePlugin()', ['cache-plugin'])).toEqual([]);
+  expect(await check('CachePlugin()', ['cache-plugin', 'view-plugin'])).toMatchObject([
+    { uncheckedProviders: ['@setu-ts/view-plugin'] },
+  ]);
+  expect(await check('', ['cache-plugin'])).toMatchObject([
+    { uncheckedProviders: ['@setu-ts/cache-plugin'] },
+  ]);
+  // A call counts when its value is used; a bare one does not.
+  for (const [body, unchecked] of [
+    ['const plugins = [CachePlugin()]; const app = createApplication({ plugins });', []],
+    ['const c = CachePlugin(); const app = createApplication({ plugins: [c] });', []],
+    ['const l = [CachePlugin()]; const app = createApplication({ plugins: [...l] });', []],
+    ['CachePlugin(); const app = createApplication({});', ['@setu-ts/cache-plugin']],
+    ['const c = CachePlugin(); const app = createApplication({});', ['@setu-ts/cache-plugin']],
+    // A helper of the package registers nothing.
+    [
+      'const app = createApplication({}); app.middleware.add(cacheMiddleware({}));',
+      ['@setu-ts/cache-plugin'],
+    ],
+  ] as const) {
+    const found = await compose(body, ['cache-plugin']);
+    expect(
+      found.flatMap((finding) => finding.uncheckedProviders ?? []),
+      body,
+    ).toEqual(unchecked);
+  }
+  // A starter registers its own plugins, and an optional one only when its option is set.
+  for (const [options, unchecked] of [
+    ['{}', ['@setu-ts/sse-plugin']],
+    ['{ realtime: { sse: undefined } }', ['@setu-ts/sse-plugin']],
+    ['{ realtime: { sse: {} } }', []],
+  ] as const) {
+    const found = await compose(
+      `const app = await createFullStackAppFromConfig(() => (${options}));`,
+      ['full-stack-starter', 'sse-plugin', 'cache-plugin'],
+    );
+    expect(
+      found.flatMap((finding) => finding.uncheckedProviders ?? []),
+      options,
+    ).toEqual(unchecked);
+  }
+  // The options of a starter's plugin list are not read, so its optional arms are unknown.
+  expect(
+    await check('...buildFullStackPlugins({ realtime: { sse: {} } })', [
+      'full-stack-starter',
+      'cache-plugin',
+      'sse-plugin',
+    ]),
+  ).toMatchObject([{ uncheckedProviders: ['@setu-ts/sse-plugin'] }]);
+  // A generated barrel nothing here calls is still named.
+  expect(
+    await check('CachePlugin()', ['cache-plugin'], { '/app/src/modules/index.ts': '' }),
+  ).toMatchObject([{ symbols: ['registerModules'], uncheckedProviders: [] }]);
+});
+
 it('keeps a local createApp and unrelated re-export on the normal wiring path', async () => {
   const local = createFakeFs({
     '/app/package.json': '{}',
@@ -521,8 +626,6 @@ it('reports unlisted registrars in flat and module layouts but not helpers, impo
   expect((await diagnoseProject(flat, '/app', new Set())).findings).toContainEqual({
     kind: 'artifact-unlisted',
     path: 'src/controllers/legacy.ts',
-    missing: [],
-    reason: 'unlisted-registrar',
     registrars: ['registerLegacyRoutes'],
   });
 
@@ -536,8 +639,6 @@ it('reports unlisted registrars in flat and module layouts but not helpers, impo
   expect((await diagnoseProject(module, '/app', new Set())).findings).toContainEqual({
     kind: 'artifact-unlisted',
     path: 'src/modules/orders/legacy.ts',
-    missing: [],
-    reason: 'unlisted-registrar',
     registrars: ['registerLegacyRoutes'],
   });
 

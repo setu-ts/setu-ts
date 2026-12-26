@@ -5,6 +5,7 @@ import {
   HARD_FLOOR_NODE,
   isNodeBelowFloor,
   nodeFloorRefusal,
+  workingDirectoryRefusal,
 } from '../../src/utils/node-version.ts';
 import { readFile } from 'node:fs/promises';
 
@@ -112,5 +113,31 @@ describe('supported Node versions', () => {
     ['22.23.3', false],
   ])('matches the declared range for %s', (version, supported) => {
     expect(isSupportedNode(version)).toBe(supported);
+  });
+});
+
+describe('the working directory check', () => {
+  it.each([
+    [() => '/work', undefined],
+    [
+      () => {
+        throw Object.assign(new Error('uv_cwd'), { code: 'ENOENT' });
+      },
+      'The current directory no longer exists; change to one that does and run setu again.',
+    ],
+    [
+      () => {
+        throw Object.assign(new Error('EACCES: permission denied, uv_cwd'), { code: 'EACCES' });
+      },
+      'The current directory cannot be read: EACCES: permission denied, uv_cwd',
+    ],
+    [
+      () => {
+        throw 'odd';
+      },
+      'The current directory cannot be read: odd',
+    ],
+  ])('reads %s as %j', (cwd, refusal) => {
+    expect(workingDirectoryRefusal(cwd)).toBe(refusal);
   });
 });

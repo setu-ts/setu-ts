@@ -140,10 +140,24 @@
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue020"
   },
   {
+    "id": "setu.E021",
+    "severity": "error",
+    "trigger": "A barrel registers a `.routes.ts` file from its own folder, a suffix setu no longer lists, so rewriting the barrel would drop its routes; rename the file to `.controller.ts`, or move its routes there when that file exists. `setu sync` leaves the barrel alone, and `setu generate` and `setu add view` refuse to add to it",
+    "repair": "Rename each named `.routes.ts` file to `.controller.ts`, then run `setu sync`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue021"
+  },
+  {
+    "id": "setu.E022",
+    "severity": "error",
+    "trigger": "A class-based module's `index.ts` has no CLI marker line and does not export the registrar `src/modules/index.ts` imports; delete that index and run `setu sync`. Nothing is reported when the index has an `export * from`. `setu sync` leaves `src/modules/index.ts` alone until then",
+    "repair": "Delete the named module `index.ts` and run `setu sync` to write it again.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue022"
+  },
+  {
     "id": "setu.W001",
     "severity": "warning",
-    "trigger": "`setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or it re-exports `createApp` from another module (the warning names the module, and `setu.W006` and `setu.E019` are not checked for it)",
-    "repair": "Rewrite the named construct so the config classifies — a dynamic `import()` becomes a static import, a config that re-exports `createApp` from another module defines and calls it in `setu.config.ts` instead, and a refusal the check names is rewritten into plain `name: value` wiring.",
+    "trigger": "`setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or another module of the project composes the application: the file re-exports `createApp`, exports an imported function as `createApp` or as the default, or returns the result of calling one (the warning names the module; `setu.E006` and `setu.W006` are not reported for it, and where `createApp` returns that result, nothing is reported when the file itself registers everything the check looks for)",
+    "repair": "Rewrite the named construct so the config classifies — a dynamic `import()` becomes a static import, a config that takes `createApp` from another module, or returns what that module built, composes the application in `setu.config.ts` instead, and a refusal the check names is rewritten into plain `name: value` wiring.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw001"
   },
   {
@@ -170,8 +184,8 @@
   {
     "id": "setu.W005",
     "severity": "warning",
-    "trigger": "A plain-function service is not re-exported from `src/services/index.ts` because it lacks `describe<Name>`; or a file in `src/controllers/` or a module directory exports `register<Name>Routes` but is not a `.controller.ts` file and nothing uses it, so no barrel lists it. The finding names the `.controller.ts` file to rename it to, also the export rename when the registrar's name does not map back from that file (some all-capitals runs, such as `HTTP` in `registerHTTPRoutes`; a capital after a lowercase letter or a digit starts a word, so `registerOrdersV2Routes` maps from `orders-v2.controller.ts` and `registerOrders2FaRoutes` from `orders2-fa.controller.ts`, as written), and asks for a split when the file exports several registrars, whether declared with `export` or listed in an `export { … }`. Only a registrar the file plainly defines counts (a function declaration, or a `const` holding a function or arrow expression, exported where it is defined or by name; never a class, which the barrel cannot call); any other `register…Routes` export is left alone, a file that names another route file (a `.controller.ts` file, or a file that exports a `register…Routes` name, under `src/controllers/` or a scanned module directory) through any import that runs, `export … from`, `export *` or a string-literal `import()`, is an aggregator and is not reported; a type-only import does not count, and a file that `setu.config.ts` or any scanned file (a `.ts` file other than a test, directly in `src/controllers/` or a module directory) reaches the same ways counts as used. When `setu.config.ts` or a file in a scanned directory cannot be read, W005 reports nothing. So a registrar defined indirectly, an aggregator, or one reached only through a re-export chain that nothing lists is not reported: known gaps, chosen over advice that would register routes twice. A file named with another generated family's suffix (`.service.ts` and the like) is not judged here",
-    "repair": "Add the export the barrel lists, or rename the file — and its export, when named — to the `.controller.ts` name the finding prints.",
+    "trigger": "A file in `src/controllers/` or a module directory exports `register<Name>Routes` but is not a `.controller.ts` file and nothing uses it, so no barrel lists it. The finding names the `.controller.ts` file to rename it to, also the export rename when the registrar's name does not map back from that file (some all-capitals runs, such as `HTTP` in `registerHTTPRoutes`; a capital after a lowercase letter or a digit starts a word, so `registerOrdersV2Routes` maps from `orders-v2.controller.ts` and `registerOrders2FaRoutes` from `orders2-fa.controller.ts`, as written), and asks for a split when the file exports several registrars, whether declared with `export` or listed in an `export { … }`. Only a registrar the file plainly defines counts (a function declaration, or a `const` holding a function or arrow expression, exported where it is defined or by name; never a class, which the barrel cannot call); any other `register…Routes` export is left alone, a file that names another route file (a `.controller.ts` file, or a file that exports a `register…Routes` name, under `src/controllers/` or a scanned module directory) through any import that runs, `export … from`, `export *` or a string-literal `import()`, is an aggregator and is not reported; a type-only import does not count, and a file that `setu.config.ts` or any scanned file (a `.ts` file other than a test, directly in `src/controllers/` or a module directory) reaches the same ways counts as used. When `setu.config.ts` or a file in a scanned directory cannot be read, W005 reports nothing. So a registrar defined indirectly, an aggregator, or one reached only through a re-export chain that nothing lists is not reported: known gaps, chosen over advice that would register routes twice. A file named with another generated family's suffix (`.service.ts` and the like) is not judged here",
+    "repair": "Rename the file — and its export, when named — to the `.controller.ts` name the finding prints.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw005"
   },
   {
@@ -194,5 +208,12 @@
     "trigger": "An `AGENTS.md` holds a `setu agents` section that differs from what this CLI renders; run `setu agents` to rewrite it. A difference only in the heading's version stamp passes. Checked only when the brief's markers are present; the workspace root's own brief only when the run targets the root",
     "repair": "Run `setu agents` to rewrite the brief.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw008"
+  },
+  {
+    "id": "setu.W009",
+    "severity": "warning",
+    "trigger": "In a workspace member, `setu.config.ts` imports nothing from `src/transport/index.ts`, or still registers the microservice template's empty static service map; the finding prints what to change, as `setu adopt` does. Nothing is reported for a configuration that cannot be classified, that takes `createApp` from another module, or that calls neither `createApplication` nor a starter",
+    "repair": "Make the changes the finding prints in the member's `setu.config.ts`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw009"
   }
 ]

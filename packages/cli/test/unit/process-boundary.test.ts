@@ -2,6 +2,7 @@ import * as nodeFs from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { createServer } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { tempDir } from '../../../../test/node-helpers.ts';
 import { emitInterrupt, type MainProcess, nodeProcess, runMain } from '../../src/main.ts';
 import type { RuntimeSignal } from '@setu-ts/common';
@@ -131,7 +132,7 @@ describe('the process boundary of packages/cli/src', () => {
       for (let turn = 0; turn < 5; turn++) await new Promise<void>((r) => setImmediate(r));
       expect(completed).toBe(false);
       expect(err.text()).toBe('');
-      expect(base.writes).toEqual([]);
+      expect(base.projectWrites).toEqual([]);
       release();
     });
   }
@@ -316,7 +317,7 @@ describe('the process boundary of packages/cli/src', () => {
       ),
     ).toBe(130);
     expect(handlers.has('SIGINT')).toBe(true);
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(err.text()).toContain('Cancelled; nothing was written.');
   });
 
@@ -403,6 +404,22 @@ describe('the process boundary of packages/cli/src', () => {
     }
   });
 
+  it('drops the error of output nobody reads, and throws any other', () => {
+    nodeProcess(() => {});
+    const listeners = process.stderr.listeners('error');
+    nodeProcess(() => {});
+    // One listener serves every host built in the process.
+    expect(process.stderr.listeners('error')).toEqual(listeners);
+    const failWith = (code: string, isTTY: boolean) => () =>
+      listeners.at(-1)!.call({ isTTY }, Object.assign(new Error(code), { code }));
+    expect(failWith('EPIPE', false)).not.toThrow();
+    expect(failWith('EPIPE', true)).not.toThrow();
+    expect(failWith('EIO', true)).not.toThrow();
+    expect(failWith('EIO', false)).toThrow('EIO');
+    expect(failWith('ENOSPC', false)).toThrow('ENOSPC');
+    expect(failWith('ENOSPC', true)).toThrow('ENOSPC');
+  });
+
   it("routes the Node host's prompt through its reader, and releases it on dispose", async () => {
     const host = nodeProcess(() => {});
     const interrupted = new AbortController();
@@ -412,6 +429,39 @@ describe('the process boundary of packages/cli/src', () => {
     host.dispose?.();
     // Disposed: every later question answers "no answer" rather than reading.
     expect(await host.prompt('Again? ')).toBeNull();
+  });
+
+  it('delivers a terminal that closes at a question as one SIGHUP event', async () => {
+    const streams = {
+      stdin: Object.getOwnPropertyDescriptor(process, 'stdin')!,
+      stdout: Object.getOwnPropertyDescriptor(process, 'stdout')!,
+    };
+    const terminal = () =>
+      Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, columns: 80 });
+    const input = terminal();
+    let hangups = 0;
+    const handler = (): void => {
+      hangups++;
+    };
+    process.on('SIGHUP', handler);
+    const replace = (name: 'stdin' | 'stdout', value: unknown): void => {
+      Object.defineProperty(process, name, { value, configurable: true });
+    };
+    try {
+      replace('stdin', input);
+      replace('stdout', terminal());
+      const host = nodeProcess(() => {});
+      const answer = host.prompt('Name? ');
+      input.emit('end');
+      input.emit('close');
+      expect(hangups).toBe(1);
+      host.dispose?.();
+      expect(await answer).toBeNull();
+    } finally {
+      Object.defineProperty(process, 'stdin', streams.stdin);
+      Object.defineProperty(process, 'stdout', streams.stdout);
+      process.off('SIGHUP', handler);
+    }
   });
 
   it('disposes the host after the run, so an open terminal reader cannot keep it alive', async () => {
@@ -597,7 +647,7 @@ describe('the shell logical working directory', () => {
       };
       expect(await runMain({ fs: linked, now: () => 0, hrtime: () => 0 }, host)).toBe(1);
       expect(errors.join('\n')).toContain('is a symlinked member of the workspace at');
-      expect(linked.writes).toEqual([]);
+      expect(linked.projectWrites).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
       else process.env['PWD'] = previous;
@@ -621,7 +671,7 @@ describe('the shell logical working directory', () => {
         portAvailable: () => Promise.resolve(true),
       };
       expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(0);
-      expect(fs.writes).toEqual([`${root}/AGENTS.md`]);
+      expect(fs.projectWrites).toEqual([`${root}/AGENTS.md`]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
       else process.env['PWD'] = previous;

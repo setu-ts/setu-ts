@@ -1,4 +1,5 @@
 import { denoBinary, spawnProcess, tempDir } from '../../../../test/node-helpers.ts';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as nodeFs from 'node:fs/promises';
 /**
@@ -545,6 +546,258 @@ describe('the generated dev runner, executed', () => {
 
     expect(await observed()).toBeUndefined();
   });
+});
+
+/** Whether a member left the named file in the workspace root. */
+async function marked(name: string): Promise<boolean> {
+  return await nodeFs.stat(`${root}/${name}`).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * Writes members that signal each other through files in the workspace root, and the runner.
+ *
+ * Each body may call `mark(name)`, which records its process id in a file, and `until(name)`, which
+ * waits for a file. The cases below order events with those, never with a guess at how long a start
+ * takes, so a slow machine cannot fail them.
+ *
+ * @param runtime - The workspace runtime whose runner is rendered
+ * @param members - The manifest entries, each with the source its service runs
+ * @returns The running runner
+ */
+async function launchMembers(
+  runtime: 'node' | 'bun' | 'deno',
+  members: readonly (Member & { readonly body: string; readonly folderMissing?: boolean })[],
+): Promise<ReturnType<typeof launchGroup>> {
+  await nodeFs.writeFile(
+    `${root}/setu.workspace.json`,
+    JSON.stringify({
+      members: members.map(({ body: _body, folderMissing: _missing, ...member }) => member),
+    }),
+  );
+  const runner = workspaceDevRunner(workspaceProfile(runtime));
+  await nodeFs.mkdir(`${root}/scripts`, { recursive: true });
+  await nodeFs.writeFile(`${root}/${runner.path}`, runner.contents);
+  const command = `"${process.execPath}" server.mjs`;
+  for (const member of members) {
+    if (member.folderMissing === true) continue;
+    const dir = `${root}/apps/${member.name}`;
+    await nodeFs.mkdir(dir, { recursive: true });
+    await (runtime === 'deno'
+      ? nodeFs.writeFile(`${dir}/deno.json`, JSON.stringify({ tasks: { start: command } }))
+      : nodeFs.writeFile(
+          `${dir}/package.json`,
+          JSON.stringify({ private: true, scripts: { 'start:dev': command } }),
+        ));
+    await nodeFs.writeFile(
+      `${dir}/server.mjs`,
+      `import { existsSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+const mark = (name) => writeFileSync(${JSON.stringify(root)} + '/' + name, String(process.pid));
+const until = async (name) => {
+  while (!existsSync(${JSON.stringify(root)} + '/' + name)) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+${member.body}
+`,
+    );
+  }
+  const [executable, args] = {
+    node: [process.execPath, ['scripts/dev.mjs']] as const,
+    bun: ['bun', ['scripts/dev.mjs']] as const,
+    deno: [denoBinary(), ['run', '-A', 'scripts/dev.ts']] as const,
+  }[runtime];
+  return launchGroup(executable, args, root, {});
+}
+
+/** A service that records itself once it listens, and that `SIGTERM` ends. */
+const listeningBody = (port: number, name: string) =>
+  `createServer((_request, response) => response.end()).listen(${port}, '127.0.0.1', () => mark('${name}'));`;
+
+describe.each([
+  { runtime: 'node', installed: true },
+  { runtime: 'bun', installed: spawnSync('bun', ['--version']).status === 0 },
+  { runtime: 'deno', installed: true },
+] as const)('the $runtime dev runner, once a service fails', ({ runtime, installed }) => {
+  it.skipIf(!installed)(
+    'starts no dependent of a prerequisite that answers /ready while it drains',
+    { timeout: 60_000 },
+    async () => {
+      const api = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        {
+          name: 'api',
+          port: api,
+          // Not ready until it is told to stop, then ready while it drains. The
+          // drain ends when the dependent starts, or by itself.
+          body: `let draining = false;
+createServer((_request, response) => {
+  response.statusCode = draining ? 200 : 503;
+  response.end();
+}).listen(${api}, '127.0.0.1', () => mark('api-listening'));
+process.on('SIGTERM', async () => {
+  if (draining) return;
+  draining = true;
+  const limit = new Promise((resolve) => setTimeout(resolve, 2_000));
+  await Promise.race([until('web-started'), limit]);
+  process.exit(0);
+});`,
+        },
+        {
+          name: 'worker',
+          port: await unusedPort(),
+          body: `await until('api-listening');\nprocess.exit(7);`,
+        },
+        {
+          name: 'web',
+          port: await unusedPort(),
+          dependsOn: ['api'],
+          body: `mark('web-started');`,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(7);
+        expect(await marked('web-started')).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  it.skipIf(!installed)(
+    'ends with the code of a prerequisite that dies before it listens, not a readiness error',
+    { timeout: 60_000 },
+    async () => {
+      const worker = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        {
+          name: 'api',
+          port: await unusedPort(),
+          body: `await until('worker-listening');\nprocess.exit(7);`,
+        },
+        { name: 'worker', port: worker, body: listeningBody(worker, 'worker-listening') },
+        {
+          name: 'web',
+          port: await unusedPort(),
+          dependsOn: ['api'],
+          body: `mark('web-started');`,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(7);
+        expect(launched.output()).not.toContain('did not become ready');
+        expect(await marked('web-started')).toBe(false);
+        expect(await listening(worker)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  it.skipIf(!installed)(
+    'keeps the first code when the services it stops end with their own',
+    { timeout: 60_000 },
+    async () => {
+      const api = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        { name: 'api', port: api, body: listeningBody(api, 'api-listening') },
+        {
+          name: 'worker',
+          port: await unusedPort(),
+          body: `await until('api-listening');\nprocess.exit(7);`,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(7);
+        expect(await listening(api)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  it.skipIf(!installed)(
+    'stops the services it started when another cannot start at all, and exits 1',
+    { timeout: 60_000 },
+    async () => {
+      const api = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        { name: 'api', port: api, body: listeningBody(api, 'api-listening') },
+        {
+          name: 'worker',
+          port: await unusedPort(),
+          dependsOn: ['api'],
+          body: `mark('worker-started');`,
+          folderMissing: true,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(1);
+        expect(await marked('api-listening')).toBe(true);
+        if (runtime !== 'deno') expect(launched.output()).toContain('failed in apps/worker');
+        expect(await listening(api)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  // Deno's task runner turns the signal into a code of its own.
+  it.skipIf(!installed || runtime === 'deno')(
+    'exits 1 when a signal ended the first service to fail',
+    { timeout: 60_000 },
+    async () => {
+      const api = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        { name: 'api', port: api, body: listeningBody(api, 'api-listening') },
+        {
+          name: 'worker',
+          port: await unusedPort(),
+          // The group is the command the runner started and everything under it.
+          body: `await until('api-listening');\nprocess.kill(0, 'SIGKILL');`,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(1);
+        expect(await listening(api)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  it.skipIf(!installed).each([
+    ['Ctrl-C', 'SIGINT', 0],
+    ['a closed terminal', 'SIGHUP', 129],
+  ] as const)(
+    'stops every service on %s (%s) while it waits for one, and exits %i',
+    { timeout: 60_000 },
+    async (_name, signal, exitCode) => {
+      const worker = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        { name: 'api', port: await unusedPort(), body: `setInterval(() => {}, 1_000);` },
+        { name: 'worker', port: worker, body: listeningBody(worker, 'worker-listening') },
+        {
+          name: 'web',
+          port: await unusedPort(),
+          dependsOn: ['api'],
+          body: `mark('web-started');`,
+        },
+      ]);
+      try {
+        await eventually(() => marked('worker-listening'), 'The worker must start');
+        process.kill(launched.pid, signal);
+        expect(await launched.status).toBe(exitCode);
+        expect(await marked('web-started')).toBe(false);
+        expect(await listening(worker)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
 });
 
 /**

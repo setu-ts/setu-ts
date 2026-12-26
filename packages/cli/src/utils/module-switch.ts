@@ -123,6 +123,8 @@ export interface IModuleSwitchMove {
   readonly to: string;
   /** The contents to write at `to`: the original bytes, or its text with imports rewritten. */
   readonly contents: string | Uint8Array;
+  /** The text before its imports were rewritten; absent when nothing changed. */
+  readonly original?: string;
 }
 
 /** Everything the switch writes, moves and removes. */
@@ -439,18 +441,24 @@ export async function planModuleSwitch(input: IModuleSwitchInput): Promise<Modul
       const quote = source[span.start]!;
       contents = `${contents.slice(0, span.start)}${quote}${value}${quote}${contents.slice(span.end)}`;
     }
-    if (moved.has(path)) moves.push({ from: path, to: from, contents });
+    if (moved.has(path))
+      moves.push({
+        from: path,
+        to: from,
+        contents,
+        ...(contents === source ? {} : { original: source }),
+      });
     else if (path !== 'setu.config.ts' && contents !== source)
-      writes.push({ path, contents, managed: true });
+      writes.push({ path, contents, managed: true, original: source });
     else if (path === 'setu.config.ts' && contents !== original)
-      writes.push({ path, contents, managed: true });
+      writes.push({ path, contents, managed: true, original: original! });
   }
   // Moved files nobody had to read (no imports at all) still move, byte for byte.
   for (const [path, to] of moved)
     if (!moves.some((move) => move.from === path))
       moves.push({ from: path, to, contents: await fs.readFile(joinPath(dir, path)) });
   if (edited !== undefined && !writes.some((file) => file.path === 'setu.config.ts'))
-    writes.push({ path: 'setu.config.ts', contents: edited, managed: true });
+    writes.push({ path: 'setu.config.ts', contents: edited, managed: true, original: original! });
 
   for (const move of moves) {
     await assertInsideProject(fs, dir, joinPath(dir, move.from));

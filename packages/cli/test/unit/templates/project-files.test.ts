@@ -164,9 +164,9 @@ describe('functional hosts and generated test tasks', () => {
         }
         const env =
           target === 'node'
-            ? '--env-file-if-exists=.env '
+            ? `--env-file-if-exists=.env ${name === 'full-stack' ? '--env-file-if-exists=.env.test ' : ''}`
             : target === 'deno' && files.some(({ path }) => path === '.env')
-              ? '--env-file=.env '
+              ? `--env-file=.env ${name === 'full-stack' ? '--env-file=.env.test ' : ''}`
               : '';
         const unit =
           target === 'deno'
@@ -589,7 +589,7 @@ describe('a template with a frontend build, on a Deno target', () => {
   it('hands the development SSR runtime to the plugin in place of assetsDir', () => {
     const config = contentsOf([...projectFiles('shop', 'deno', host)], 'setu.config.ts');
     expect(config).toContain(
-      "  ssr?: { serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'loadRequestHandler' | 'mode'>,",
+      "  ssr?: { serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'assetsDir' | 'loadRequestHandler' | 'mode'>,",
     );
     expect(config).toContain(
       "...(ssr === undefined ? { assetsDir: './build/client/assets' } : ssr),",
@@ -644,7 +644,7 @@ describe('a template with a frontend build, on a Deno target', () => {
     // server build, so the parameter is READ (M113d §3.10) and the arm is
     // chosen at runtime.
     expect(workers).toContain(
-      "  ssr?: { serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'loadRequestHandler' | 'mode'>,",
+      "  ssr?: { serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'assetsDir' | 'loadRequestHandler' | 'mode'>,",
     );
     expect(workers).toContain("'serverBuild' in ssr");
     const scripts = (
@@ -771,9 +771,9 @@ describe('the Cloudflare Workers target', () => {
       devDependencies: Record<string, string>;
     };
 
-    // Measured: wrangler 4.153.0 declares peerOptional
-    // `@cloudflare/workers-types@^5.20261023.1` (4.148.0 declared
-    // `^5.20261006.1`), and the `^4.0.0` wrangler range
+    // Measured: wrangler declares a peerOptional range on
+    // `@cloudflare/workers-types` (4.153.0 `^5.20261023.1`; 4.172.1 depends on
+    // the package itself), and the `^4.0.0` wrangler range
     // beside a `^4.x` types pin made `npm install` fail with ERESOLVE on every
     // new Workers project. A floating `^4` is refused because wrangler moved
     // that peer's MAJOR inside its own 4.x line; the guarded npm install in
@@ -795,7 +795,7 @@ describe('the Cloudflare Workers target', () => {
       'utf8',
     );
     expect(example).toContain(`compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"`);
-    expect(example).toContain('compatibility_flags = ["nodejs_compat", "enable_request_signal"]');
+    expect(example).toContain('compatibility_flags = ["nodejs_compat"]');
     expect(example).toContain('max_batch_size = 10');
     expect(pkg.devDependencies['@cloudflare/workers-types']).toBe('^5.20261023.1');
   });
@@ -1115,9 +1115,7 @@ describe('M140b runtime output', () => {
       expect(readme.includes('only the isolate that answers')).toBe(name !== 'minimal');
       const wrangler = contentsOf(files, 'wrangler.toml');
       expect(wrangler).toContain(`compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"`);
-      expect(wrangler).toContain(
-        'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
-      );
+      expect(wrangler).toContain('compatibility_flags = ["nodejs_compat"]');
       expect(wrangler).toContain(
         '# [[services]]\n# binding = "BILLING"\n# service = "billing-worker"',
       );

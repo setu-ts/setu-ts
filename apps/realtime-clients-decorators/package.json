@@ -14,7 +14,7 @@
     "tsx": "^4.20.6"
   },
   "devDependencies": {
-    "wrangler": "~4.153.0"
+    "wrangler": "~4.172.1"
   },
   "scripts": {
     "start": "tsx main.ts",

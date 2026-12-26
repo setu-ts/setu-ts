@@ -25,8 +25,9 @@ setu g service billing --dry-run  # print the plan, write nothing
 ```
 
 - A file that registers something (a controller, a handler, a job) lands in a barrel
-  `setu.config.ts` already imports, so it is wired with no edit to a file you own. A functional
-  service or a schema registers nothing: import it where you use it.
+  `setu.config.ts` already imports, so it is wired with no edit to a file you own. The first
+  `subscription` or `responder` prints the `messageHandlers()` lines when the config lacks them. A
+  functional service or a schema registers nothing: import it where you use it.
 - Nothing is ever overwritten. If any planned file exists, the whole generate writes nothing.
 - Any casing of the name gives the same output: `user-profile` and `UserProfile` are one name.
 - A schematic that needs a plugin you don't have refuses and names the `setu add` command:
@@ -52,6 +53,8 @@ Run `setu add auth`, then this command again.
 | `command-handler`  | `cqrs-plugin`                                       | `src/cqrs/<name>.command-handler.ts`; class-based: `src/ingress/<name>-command-handler.ingress.ts` | `CqrsPlugin({ commandHandlers })`, or `DecoratorPlugin({ ingress })` in class mode                                                              |
 | `query-handler`    | `cqrs-plugin`                                       | `src/cqrs/<name>.query-handler.ts`; class-based: `src/ingress/<name>-query-handler.ingress.ts`     | `CqrsPlugin({ queryHandlers })`, or `DecoratorPlugin({ ingress })` in class mode                                                                |
 | `event-handler`    | `events-plugin`                                     | `src/events/<name>.event-handler.ts`; class-based: `src/ingress/<name>-event-handler.ingress.ts`   | `EventsPlugin({ handlers })`, or `DecoratorPlugin({ ingress })` in class mode                                                                   |
+| `subscription`     | `messaging-plugin`                                  | `src/messaging/<name>.subscription.ts`; class-based: `src/ingress/<name>-subscription.ingress.ts`  | The `messageHandlers()` plugin, or `DecoratorPlugin({ ingress })` in class mode                                                                 |
+| `responder`        | `messaging-plugin`                                  | `src/messaging/<name>.responder.ts`; class-based: `src/ingress/<name>-responder.ingress.ts`        | The `messageHandlers()` plugin, or `DecoratorPlugin({ ingress })` in class mode                                                                 |
 | `guard`            | `auth-plugin`                                       | `src/guards/`                                                                                      | Nothing — attach it per route                                                                                                                   |
 | `policy`           | —                                                   | `src/policies/`                                                                                    | Nothing — attach it per route or through `pagePolicies`                                                                                         |
 | `job`              | `queue-plugin` (class mode or queue-owning starter) | `src/jobs/<name>.job.ts`; class-based: `src/ingress/<name>-job.ingress.ts`                         | Functional + queue: `QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`; standalone without queue; class-based: `DecoratorPlugin({ ingress })` |
@@ -87,6 +90,9 @@ src/modules/index.ts              # CLI-owned; registerModules(router, services?
 - `--fields` names the record's fields instead of the default `name`. Types are `string`, `number`
   and `boolean`; a trailing `?` marks a field optional. Quote the list in a shell that globs `?`, as
   zsh does: `--fields 'title:string,note:string?'`.
+- An optional field may be missing or `null`, in a request and in a response, so the module fits a
+  SQL table whose empty columns read as `null`. A PATCH with `null` clears the field; a PATCH
+  without the field leaves it alone.
 - **The first module switches the project to modules.** Empty flat barrels are removed. The
   untouched greeting example moves into the module. Any other controllers or services under
   `src/controllers/` and `src/services/` make it refuse, unless you pass `--adopt-controllers`,
@@ -109,8 +115,9 @@ setu g route summary --module invoices
 
 **A file that belongs to one feature goes in the feature; an app-wide file goes in its top-level
 folder.** The app-wide kinds — `middleware`, `plugin`, `health-indicator`, `metric`, `migration`,
-`guard`, `policy`, `command-handler`, `query-handler`, `event-handler`, `job`, `ws-route` — stay
-top-level, which is why they refuse `--module`. Code several modules use goes in `src/shared/`.
+`guard`, `policy`, `command-handler`, `query-handler`, `event-handler`, `subscription`, `responder`,
+`job`, `ws-route` — stay top-level, which is why they refuse `--module`. Code several modules use
+goes in `src/shared/`.
 
 | Layout              | Controllers and services                      | `setu.config.ts` registers                                                                      |
 | ------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -215,6 +222,8 @@ I/O itself, so `--dry-run` is exact.
   `/health`, `/metrics` and `/`. Attach it per route (`@UseGuards`, a route's `middleware` list).
   Generated guards use `requirePermission` from auth-plugin, which needs `AuthPlugin`'s `rbac`
   option: without it, every authenticated request to a guarded route answers `501`.
+- `setu g plugin <name>` refuses a name whose plugin name or capability an installed package, the
+  starter or the application already uses, because the kernel refuses to start with two.
 - `setu g migration <name>` refuses a name an existing migration already uses (the part after the
   timestamp), writing nothing.
 - A functional `service` is a plain exported function. `src/services/index.ts` re-exports it and
@@ -228,6 +237,12 @@ I/O itself, so `--dry-run` is exact.
   barrel.
 - On Workers, where queue-plugin cannot run, `g job` prints that restriction instead of an
   `add queue` command that would refuse.
+- `g subscription` writes a typed handler with its topic and a queue named after the service
+  (`shop.order-placed`), so its replicas share the messages and another service gets its own copy.
+  `g responder` does the same for request and reply. On NATS the topic must be inside the stream's
+  subjects, which is why it starts with `app.`.
+- A functional project that has no `messageHandlers()` in its plugin list yet is told the two lines
+  to add. A `src/messaging/index.ts` you wrote yourself is not replaced.
 - `g job --fields` and `g event-handler --fields` list those fields in the payload interface instead
   of the default `id`, with the same grammar as `g module --fields`.
 - In a full-stack project, run `setu add events`, `setu add cqrs` or `setu add queue` before the
@@ -263,10 +278,10 @@ I/O itself, so `--dry-run` is exact.
   resolve it with `resolveRequestService`.
 - The module's `<name>.test.ts` drives the service through `createTestContext()` and boots no
   application: `parse` (and its refusals when a field is required), then create, get and list, and
-  with `--fields` `parsePatch` and `update`. Its e2e test creates a record with a signed-in session
-  and reads it back, and with `/api` routes checks that an anonymous session gets 401 on every
-  method. The e2e tests use `signedInSession()` and `anonymousSession()` from
-  `test/support/session.ts`.
+  with `--fields` `parsePatch` and `update`, `null` included when a field is optional. Its e2e test
+  creates a record with a signed-in session and reads it back, and with `/api` routes checks that an
+  anonymous session gets 401 on every method. The e2e tests use `signedInSession()` and
+  `anonymousSession()` from `test/support/session.ts`.
 - The page's e2e test signs in through `test/support/sign-in.ts`. The application owns that file:
   `setu` writes it once and never overwrites it, so change it when the app replaces the placeholder
   sign-in. `setu` refuses to overwrite a `test/support/pages.ts` or `session.ts` that does not start
@@ -292,6 +307,68 @@ I/O itself, so `--dry-run` is exact.
   example, `setu g route products` conflicts with the scaffold's `/products` page.
 - Every target gets both module tests, except a full-stack module on Cloudflare Workers, which gets
   only the e2e test.
+
+### One module calling another
+
+Call the other module through its service, never through its store, so its rules still apply. The
+form depends on the project's style. Here `orders` reserves stock when it creates an order.
+
+In a functional project a module's service file exports plain functions, so import one:
+
+```ts
+// src/modules/orders/orders.service.ts
+import { reserveStock } from '../stock/stock.service.ts';
+
+export function placeOrder(sku: string): { readonly sku: string } {
+  reserveStock(sku);
+  return { sku };
+}
+```
+
+In a functional full-stack project a service is built once per request. Resolve the other one with
+its token inside the factory, so both share that request's user, tenant and abort signal:
+
+```ts
+// src/modules/orders/orders.service.ts
+import { type IRequestContext, resolveRequestService } from '@setu-ts/common';
+import { STOCK } from '../stock/stock.token.ts';
+
+export function ordersService(ctx: IRequestContext) {
+  const stock = resolveRequestService(ctx, STOCK);
+  return {
+    place(sku: string): { readonly sku: string } {
+      stock.reserve(sku);
+      return { sku };
+    },
+  };
+}
+```
+
+A test that builds this service itself registers the other one first:
+`ctx.services.register(STOCK, requestService(stockService))` on the `createTestContext()` it passes.
+
+In a class-based project inject the other service by the token `setu g module` gave it:
+
+```ts
+// src/modules/orders/orders.service.ts
+import { Inject, Injectable } from '@setu-ts/decorator-plugin';
+import type { StockService } from '../stock/stock.service.ts';
+
+@Injectable({ token: 'orders-service' })
+@Inject('stock-service')
+export class OrdersService {
+  constructor(private readonly stock: StockService) {}
+
+  place(sku: string): { readonly sku: string } {
+    this.stock.reserve(sku);
+    return { sku };
+  }
+}
+```
+
+Two modules must not need each other this way. A class-based application with such a cycle refuses
+to start and names it, and a full-stack one fails the request. Move the part both need into a third
+module.
 
 ### Module paths and registration
 
@@ -326,6 +403,9 @@ I/O itself, so `--dry-run` is exact.
   unverifiable. Otherwise it is left unchanged, and one `Held src/modules/index.ts: …` line names
   each blocking path and says the new module is not active yet. The new module's own files are still
   written, and the refused paths print as `setu.E013` findings.
+- `src/controllers/index.ts` is held the same way while it still registers a `.routes.ts` file of
+  its folder (`setu.E021`: rename the file to `.controller.ts`), and so is a class module's
+  `index.ts` in the form written before 0.11 (`setu.E022`: delete it and run `setu sync`).
 - A module whose index lacks its registrar export stays listed when the barrel already imports that
   registrar, and is never newly added without it.
 - `setu generate --module` and `setu add view --module` refuse a module whose recognition is
@@ -360,13 +440,17 @@ I/O itself, so `--dry-run` is exact.
   is refused.
 - With `validation-plugin`, fields render into `Create<P>Body` (`string` →
   `z.string().min(1).max(200)`, `number` → `z.number()`, `boolean` → `z.boolean()`, optional appends
-  `.optional()`). Without it, a non-full-stack module has no schema and the fields shape only its
-  tests' example payload.
+  `.nullish()`, which accepts a missing value and `null`). Without it, a non-full-stack module has
+  no schema and the fields shape only its tests' example payload.
 - In full-stack, fields render into the module's `types`, its `parse` and `parsePatch` rules, the
-  page form and list, and the example payloads. A PATCH sets only the fields its body sends and
-  cannot clear an optional one: an empty or `null` value reads as absent. A wrong-typed value is
-  refused with the field's message, and a boolean takes only `true`, `false`, `'true'`, `'false'` or
-  a checkbox's `'on'`.
+  page form and list, and the example payloads. A PATCH sets only the fields its body sends: `null`
+  clears an optional field, and so does a blank value, which is what a form sends for an emptied
+  input (for a boolean, only an empty string). On create a blank optional value is left out.
+  `form.get()` answers `null` for an input the form does not have, so an edit action of your own
+  passes `form.get('note') ?? undefined` to `parsePatch` to leave that field alone. An unticked
+  checkbox answers `null` too, so for one the form does have, pass `form.get('done') ?? 'false'`. A
+  wrong-typed value is refused with the field's message, and a boolean takes only `true`, `false`,
+  `'true'`, `'false'` or a checkbox's `'on'`.
 - `--fields` is accepted by `g module`, `g job` and `g event-handler`, and refused on every other
   schematic.
 

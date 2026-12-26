@@ -1,5 +1,6 @@
 /** Dotenv flag validation shared by project and workspace-member scaffolding. */
 import { codeView } from '../build/task-entries.ts';
+import { ENV_TEST_FILE, isEnvTestPath } from './env-test-file.ts';
 
 /**
  * Renders the ConfigPlugin option literal for a generated dotenv path.
@@ -80,6 +81,27 @@ export function readEnvFilePath(
     };
   }
   return { ok: true, path: value };
+}
+
+/**
+ * Reads the `--dotenv` flag, whose file a new project will load everywhere.
+ *
+ * {@linkcode readEnvFilePath} also reads existing configurations, which may name
+ * any file; only the flag refuses `.env.test`, because the CLI commits that one.
+ *
+ * @param value - The flag's value
+ * @returns The path, or why it is refused
+ */
+export function readDotenvFlag(
+  value: string | boolean | readonly string[] | undefined,
+): EnvFilePathResult {
+  const read = readEnvFilePath(value);
+  return read.ok && read.path !== undefined && isEnvTestPath(read.path)
+    ? {
+        ok: false,
+        message: `--dotenv must not be ${ENV_TEST_FILE}: that file is committed, with secrets for the tests only.`,
+      }
+    : read;
 }
 
 /**

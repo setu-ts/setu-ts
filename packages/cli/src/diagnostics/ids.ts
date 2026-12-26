@@ -30,6 +30,9 @@ export const FINDING_IDS = {
   'plugin-registered-twice': 'setu.E019',
   'module-declaration-missing': 'setu.E020',
   'agent-brief-stale': 'setu.W008',
+  'retired-suffix': 'setu.E021',
+  'module-registrar-missing': 'setu.E022',
+  'member-unwired': 'setu.W009',
 } as const;
 
 /** Looks up an identity without parsing rendered prose. */

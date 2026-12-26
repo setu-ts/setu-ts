@@ -1,4 +1,8 @@
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
+import type { IProjectLockFileSystem } from '../../src/utils/project-lock.ts';
 import { runMain, nodeProcess, type MainProcess } from '../../src/main.ts';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
@@ -23,6 +27,33 @@ it('installs the bounded reader and writer that both executables share', async (
     fs: expect.objectContaining({ readRegularFile, writeRegularFile }),
   });
   expect(nodeRuntime().fs).toMatchObject({ invokingPid: process.pid });
+});
+
+it('removes a held lock when the process ends inside the command, unless it was released', async () => {
+  const { nodeRuntime } = await import('../../src/main.ts');
+  services.createNodeRuntimeServices.mockReturnValue({ fs: createFakeFs() });
+  const { releaseOnExit } = nodeRuntime().fs as IProjectLockFileSystem;
+  await mkdir('.tmp', { recursive: true });
+  const root = await mkdtemp(resolve('.tmp/exit-release-'));
+  const lock = join(root, '.setu-ts/write.lock');
+  const exits = process.listeners('exit');
+  const added = () => process.listeners('exit').filter((listener) => !exits.includes(listener));
+  try {
+    await mkdir(lock, { recursive: true });
+    const cancel = releaseOnExit!(lock);
+    const [release] = added();
+    cancel();
+    expect(added()).toEqual([]);
+    release!(0);
+    expect(existsSync(join(root, '.setu-ts'))).toBe(false);
+    // Settings beside the lock stay, and a lock already gone is no error.
+    await mkdir(join(root, '.setu-ts'));
+    await writeFile(join(root, '.setu-ts/check.json'), '{}');
+    release!(0);
+    expect(existsSync(join(root, '.setu-ts/check.json'))).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('passes a runtime without a filesystem through unchanged', async () => {
@@ -293,23 +324,27 @@ it('rejects an invalid typed Workers name at the name question and accepts the r
   expect(fs.has('/work/good-name/wrangler.toml')).toBe(true);
 });
 
-it('refuses a Workers name as soon as that runtime is chosen', async () => {
+it('does not offer a runtime the given name rules out, and refuses it as a flag', async () => {
   const fs = createFakeFs();
+  const out = createRecorder();
   const err = createRecorder();
-  const prompt = vi.fn(() => Promise.resolve('cloudflare-workers'));
-  const host: MainProcess = {
-    args: ['new', 'bad.name'],
+  const answers = ['cloudflare-workers', 'bun'];
+  const host = (...args: readonly string[]): MainProcess => ({
+    args: ['new', 'bad.name', ...args],
     cwd: () => '/work',
     isTerminal: () => true,
-    prompt,
-    log: () => {},
+    prompt: () => Promise.resolve(answers.shift() ?? ''),
+    log: out.sink,
     error: err.sink,
     portAvailable: () => Promise.resolve(true),
-  };
-  expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(2);
-  expect(prompt.mock.calls).toHaveLength(1);
+  });
+  const services = { fs, now: () => 0, hrtime: () => 0 };
+  expect(await runMain(services, host('--runtime', 'cloudflare-workers'))).toBe(2);
   expect(err.text()).toContain('Invalid Workers project name');
   expect(fs.writes).toEqual([]);
+  expect(await runMain(services, host())).toBe(0);
+  expect(out.text()).toContain('"cloudflare-workers" is not one of: node, deno, bun.');
+  expect(out.text()).toContain('Runtime? bun');
 });
 
 it('cancels an unanswered project name without asking later questions', async () => {

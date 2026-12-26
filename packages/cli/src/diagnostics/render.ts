@@ -1,8 +1,10 @@
 /** Plain diagnostic rendering; generate's historic stderr stays pinned. @module */
 import type { BarrelHoldReason } from './barrel-hold.ts';
+import { blockingLegacyRegistrations } from './legacy-registrations.ts';
 import type { Finding, ProjectDiagnosis } from './diagnose.ts';
 import { findingId, findingPath } from './ids.ts';
 import { findingDocsUrl, findingRepairPath } from './pointers.ts';
+import { MESSAGING_BARREL } from '../seams/messaging.ts';
 import { STARTER_SEAMS, starterSeamLiteral } from '../templates/seam.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 import { deriveNames, escapeName } from '../utils/names.ts';
@@ -65,10 +67,7 @@ function lines(finding: Finding): readonly string[] {
         ...policyHint(f.path),
       ];
     case 'artifact-unlisted':
-      if (f.reason === 'unlisted-registrar') return [unlistedRegistrarLine(f.path, f.registrars)];
-      return [
-        `${escapeName(f.path)} is not re-exported from src/services/index.ts: it does not export ${escapeName(f.missing.join(', '))}.`,
-      ];
+      return [unlistedRegistrarLine(f.path, f.registrars)];
     case 'manual-registration':
       return [
         `Skipped ${escapeName(f.path)}: ${escapeName(f.symbol)} is already registered by hand in ${escapeName(f.wiredIn)}, so listing it in the generated barrel would register it twice.`,
@@ -120,6 +119,14 @@ function lines(finding: Finding): readonly string[] {
           'setu.config.ts does not call registerModules; add:',
           "  import { registerModules } from './src/modules/index.ts';",
           '  registerModules(app.router, app.services);',
+        ];
+      if (f.barrel === MESSAGING_BARREL)
+        return [
+          `setu.config.ts does not register ${symbol}(), so no generated subscription or responder runs; add:`,
+          `  import { ${symbol} } from './${f.barrel}';`,
+          f.starter === undefined
+            ? `  ${symbol}(),  // in the plugins array`
+            : `  app.register(${symbol}());  // before createApp() returns app`,
         ];
       const seam = STARTER_SEAMS.find((entry) => entry.barrel === f.barrel);
       const owner = STARTER_ARMS.find((entry) => entry.symbol === f.starter);
@@ -286,6 +293,28 @@ function lines(finding: Finding): readonly string[] {
       return [
         `Two ${escapeName(f.family)} files share a base name and would bind one symbol: ${escapeName(f.paths.join(', '))}.`,
         '  Rename one of them.',
+      ];
+    case 'retired-suffix': {
+      const one = f.files.length === 1;
+      return [
+        `${escapeName(f.path)} registers ${escapeName(f.files.join(', '))}, and setu no longer lists \`.routes.ts\` files: rewriting it would drop ${one ? 'its routes' : 'their routes'}.`,
+        `  Rename ${one ? 'it' : 'each'} to \`.controller.ts\`, keeping its export — or move its routes there when that file exists — then run \`setu sync\`.`,
+      ];
+    }
+    case 'module-registrar-missing':
+      return [
+        `${escapeName(f.path)} does not export ${escapeName(f.symbol)}, which src/modules/index.ts imports from it.`,
+        '  Delete that index and run `setu sync` to write it again; code that imported anything else from it imports those files instead.',
+      ];
+    case 'member-unwired':
+      return [
+        f.transport
+          ? `${f.path} imports nothing from src/transport/index.ts, so \`setu workspace broker\`, and \`setu workspace rpc\` for this member or one it calls, can refuse; add:`
+          : `${f.path} still registers an empty static service map, so this member finds no other member; change:`,
+        ...(f.transport && f.discovery
+          ? ['  Its static service map is empty too, so this member finds no other member.']
+          : []),
+        ...f.lines.map((line) => `    ${line}`),
       ];
     case 'agent-brief-stale':
       return [
@@ -574,6 +603,29 @@ export function refuseHeldModule(
 }
 
 /**
+ * Refuses a command whose files include a barrel an earlier layout holds
+ * (setu.E021, setu.E022), before anything is written.
+ *
+ * A generated file its barrel cannot list would answer 404, and a second run
+ * after the repair would stop at that file, so nothing is written first.
+ *
+ * @param diagnosis - The project's diagnosis
+ * @param paths - The project-relative files the command would write or remove
+ * @param error - The command's error channel
+ * @returns True after reporting a refusal
+ */
+export function refuseLegacyRegistrations(
+  diagnosis: ProjectDiagnosis,
+  paths: readonly string[],
+  error: (line: string) => void,
+): boolean {
+  const blocking = blockingLegacyRegistrations(diagnosis.findings, paths);
+  for (const finding of blocking) for (const line of lines(finding)) error(line);
+  if (blocking.length > 0) error('Nothing was written.');
+  return blocking.length > 0;
+}
+
+/**
  * How one hold cause reads in a generator's hold line: the check finding's own
  * wording for the same cause, so no second wording exists for it.
  *
@@ -592,6 +644,10 @@ function holdReasonPhrase(reason: BarrelHoldReason): string {
       return reason.syncRestores === true
         ? `${path} is missing; setu sync restores it`
         : `${path} is missing`;
+    case 'retired-suffix':
+      return `${path} has the retired suffix .routes.ts, so a rewrite would drop it`;
+    case 'module-registrar-missing':
+      return `${path} does not export its module's registrar`;
     case 'not-a-file':
       return `${path} is not a regular file`;
     case 'unclassifiable':

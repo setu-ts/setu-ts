@@ -5,7 +5,7 @@
  */
 
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
 import { dirArgument } from '../utils/dir-argument.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { moduleRouteBase } from '../schematics/module-route-base.ts';
@@ -22,7 +22,13 @@ import {
   planBarrel,
   type BarrelPlan,
 } from '../diagnostics/barrel-hold.ts';
+import { HTTP_SEAM_BARREL } from '../seams/http.ts';
+import { MESSAGING_BARREL, MESSAGING_BARREL_MARKER } from '../seams/messaging.ts';
 import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
+import { detectMessagingHost, type MessagingHost } from '../diagnostics/messaging-host.ts';
+import { brokerSetupNote } from '../schematics/messaging-files.ts';
+import { generatorMode, type GeneratorMode } from '../utils/generator-mode.ts';
+import { serviceIdentity } from '../utils/service-name.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
@@ -30,6 +36,7 @@ import {
   refuseHeldModule,
   renderEditWarnings,
   renderGenerateFindings,
+  refuseLegacyRegistrations,
   renderHeldBarrel,
 } from '../diagnostics/render.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -82,7 +89,11 @@ import {
   type SchematicOptions,
 } from '../schematics/registry.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
-import { planModuleSwitch, type IModuleSwitch } from '../utils/module-switch.ts';
+import {
+  planModuleSwitch,
+  type IModuleSwitch,
+  type IModuleSwitchMove,
+} from '../utils/module-switch.ts';
 import { pruneAdoptedDirectories } from '../workspace/adopt.ts';
 import {
   withModuleDeclarationEntry,
@@ -110,7 +121,7 @@ import {
 
 import { createCommandRunner, type CommandRunner } from '../utils/run-command.ts';
 import { kernelShadows, readPagePaths } from '../utils/react-router-routes.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 
 /**
@@ -151,15 +162,73 @@ export interface GenerateDependencies extends IProjectLockDependencies {
  * Selects the schematic metadata available to this installed plugin set.
  *
  * @param installed - The `@setu-ts` packages detected in the project
+ * @param messaging - Whether the project has messaging, and who owns its barrel
  * @returns The available schematics, in registry order
  */
 export function availableSchematics(
   installed: ReadonlySet<string>,
+  messaging: MessagingHost,
 ): ReturnType<typeof listSchematics> {
-  return listSchematics().filter(({ requiresPlugin: fixed, requiresPluginWhen }) => {
-    const required = fixed ?? requiresPluginWhen?.(installed);
-    return required === undefined || installed.has(required);
-  });
+  return listSchematics().filter(
+    ({ name, requiresPlugin: fixed, requiresPluginWhen, requiresMessaging }) => {
+      if (requiresMessaging === true)
+        return (
+          messaging.state === 'served' &&
+          (generatorMode(installed) === 'class-based' || messaging.ownsBarrel) &&
+          (name !== 'responder' || messaging.workersRpc !== 'absent')
+        );
+      const required = fixed ?? requiresPluginWhen?.(installed);
+      return required === undefined || installed.has(required);
+    },
+  );
+}
+
+/**
+ * Why a subscription or responder cannot be generated here, or undefined when it can.
+ *
+ * @param schematic - `subscription` or `responder`
+ * @param kebab - The handler's kebab-case name
+ * @param host - The project's messaging facts
+ * @param project - The project's mode, runtime and command spelling
+ * @returns The refusal's lines
+ */
+function messagingRefusal(
+  schematic: string,
+  kebab: string,
+  host: MessagingHost,
+  project: {
+    readonly mode: GeneratorMode;
+    readonly runtime: TargetRuntime;
+    readonly cli: string;
+    readonly at: string;
+  },
+): readonly string[] | undefined {
+  if (schematic === 'subscription' && kebab === 'dead')
+    return [
+      'Cannot generate subscription "dead": its queue name would end in `.dead`, which RabbitMQ keeps for messages it could not deliver. Choose a different name.',
+    ];
+  if (host.state === 'unreadable')
+    return [
+      `Cannot tell whether this project has messaging: setu.config.ts cannot be read, and only it says so here. Nothing was written.`,
+      `Run \`${project.cli} check${project.at}\` for the reason.`,
+    ];
+  const workers = project.runtime === 'cloudflare-workers';
+  // An installed messaging-plugin registers no broker on Workers.
+  if (host.state === 'absent' || (workers && host.workersRpc === undefined && !host.starter))
+    return [
+      `The "${schematic}" schematic needs messaging, which this project does not have.`,
+      `Run \`${project.cli} add messaging${project.at}\`${workers ? ' for the registration to add' : ''}, then this command again.`,
+    ];
+  if (schematic === 'responder' && host.workersRpc === 'absent')
+    return [
+      "Cannot generate a responder: the CloudflarePlugin messaging option has no `rpc`, so its broker refuses to register one and the application would not start. Set messaging.rpc: { binding: '<Durable Object binding>' } first (cloudflare-plugin README, Messaging).",
+    ];
+  if (project.mode === 'functional' && !host.ownsBarrel)
+    return [
+      `Refusing to write ${MESSAGING_BARREL}: it is this project's own file, not one setu wrote (its first line is not \`${MESSAGING_BARREL_MARKER}\`).`,
+      'Move your code to another file in src/messaging/ and run the command again, or write the handler by hand.',
+    ];
+  return undefined;
 }
 
 /** The sentence after `g middleware` writes: its middleware runs on every request. */
@@ -168,21 +237,28 @@ const MIDDLEWARE_SEAM_NOTE =
 
 function printSchematics(
   installed: ReadonlySet<string>,
+  messaging: MessagingHost,
   log: (message: string) => void,
   at: string,
 ): void {
   log(`Usage: ${PROGRAM_NAME} generate <schematic> <name> [options]`);
   log('');
   log('Schematics:');
-  const available = new Set(availableSchematics(installed).map((entry) => entry.name));
+  const available = new Set(availableSchematics(installed, messaging).map((entry) => entry.name));
   for (const { name, requiresPlugin: fixed, requiresPluginWhen } of listSchematics()) {
     const requiresPlugin = fixed ?? requiresPluginWhen?.(installed);
     if (available.has(name)) {
       log(`  ${name}`);
+    } else if (requiresPlugin === undefined) {
+      log(
+        messaging.state === 'absent'
+          ? `  ${name}  (unavailable — run \`${PROGRAM_NAME} add messaging${at}\`)`
+          : `  ${name}  (unavailable — run the command for the reason)`,
+      );
     } else {
       log(
         `  ${name}  (unavailable — run \`${PROGRAM_NAME} add ` +
-          `${requiresPlugin!.replace(/-plugin$/, '')}${at}\`)`,
+          `${requiresPlugin.replace(/-plugin$/, '')}${at}\`)`,
       );
     }
   }
@@ -289,6 +365,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // installs nothing) would say nothing about the member being created.
   if (args.positionals[0] === APP_VERB) {
     return await runAppCommand(args, {
+      ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
       ...(deps.secret === undefined ? {} : { secret: deps.secret }),
       fs: deps.fs,
       cwd: deps.cwd,
@@ -306,6 +383,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // say nothing about a library that depends on no plugin at all.
   if (args.positionals[0] === LIBRARY_VERB) {
     return await runLibraryCommand(args, {
+      ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
       fs: deps.fs,
       dir,
       at,
@@ -318,7 +396,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // `--help` is never an error, with or without a schematic named.
   if (args.flags['help'] === true || args.flags['h'] === true) {
     const installed = await detectPlugins(deps.fs, dir);
-    printSchematics(installed, deps.log, at);
+    printSchematics(installed, await detectMessagingHost(deps.fs, dir, installed), deps.log, at);
     return EXIT_OK;
   }
 
@@ -401,7 +479,8 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   if (schematicName === undefined) {
     // A missing schematic is a usage error. Explicit help prints the same
     // listing on stdout and succeeds.
-    printSchematics(await detectPlugins(deps.fs, dir), deps.error, at);
+    const installed = await detectPlugins(deps.fs, dir);
+    printSchematics(installed, await detectMessagingHost(deps.fs, dir, installed), deps.error, at);
     return EXIT_USAGE;
   }
 
@@ -438,7 +517,13 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       );
       // The listing follows the bare form's stderr path: a usage error prints
       // its guidance where the exit code sends it.
-      printSchematics(await detectPlugins(deps.fs, dir), deps.error, at);
+      const installed = await detectPlugins(deps.fs, dir);
+      printSchematics(
+        installed,
+        await detectMessagingHost(deps.fs, dir, installed),
+        deps.error,
+        at,
+      );
       return EXIT_USAGE;
     }
 
@@ -545,6 +630,18 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   if (schematicName === 'job' && diagnosis.starter?.arms.has('queue-plugin') === true) {
     requiredPlugin = 'queue-plugin';
   }
+  if (getSchematic(schematicName)?.requiresMessaging === true) {
+    const refusal = messagingRefusal(schematicName, names.kebab, diagnosis.messaging, {
+      mode: diagnosis.mode,
+      runtime,
+      cli: cliInvocation(runtime),
+      at,
+    });
+    if (refusal !== undefined) {
+      for (const line of refusal) deps.error(line);
+      return EXIT_ERROR;
+    }
+  }
 
   // Resolve project-owned code and plugin gates only after the target has been
   // established as a readable project. Otherwise a missing plugin or custom
@@ -564,7 +661,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         deps.error('Interrupted; nothing was written.');
         return EXIT_INTERRUPTED;
       }
-      deps.error(escapeName(cause instanceof Error ? cause.message : String(cause)));
+      deps.error(failureText(cause));
       return EXIT_ERROR;
     }
   } else if (requiredPlugin !== undefined && !installed.has(requiredPlugin)) {
@@ -798,6 +895,10 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     return EXIT_ERROR;
   }
 
+  const service =
+    schematicName === 'subscription' || schematicName === 'responder'
+      ? await serviceIdentity(deps.fs, dir, project.manifests)
+      : undefined;
   const options: SchematicOptions = {
     runtime,
     plugins: installed,
@@ -811,19 +912,29 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     ...(page ? { page: true } : {}),
     ...(api ? { api: true } : {}),
     ...(fields === undefined ? {} : { fields }),
+    ...(service === undefined ? {} : { service: service.name }),
   };
 
   let generated: readonly GeneratedFile[];
   try {
     generated = schematic(names, options);
   } catch (cause) {
-    deps.error(
-      `Schematic "${escapeName(schematicName)}" failed: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Schematic "${escapeName(schematicName)}" failed: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
+
+  // The first module also removes the flat controllers barrel.
+  if (
+    refuseLegacyRegistrations(
+      diagnosis,
+      [
+        ...generated.map((file) => file.path),
+        ...(schematicName === 'module' && modules.length === 0 ? [HTTP_SEAM_BARREL] : []),
+      ],
+      deps.error,
+    )
+  )
+    return EXIT_ERROR;
 
   // A class controller or service generated into a class-based module joins the
   // module's own `@Module` declaration. A declaration the
@@ -894,9 +1005,6 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // The first module switches the project from flat to modular (§4.7): it takes
   // the flat controllers and services with it, or refuses.
   let moduleSwitch: IModuleSwitch | undefined;
-  // The switch's config and importer edits are the developer's files with only
-  // their import lines changed, so they are written verbatim, never reformatted.
-  const verbatim = new Set<string>();
   if (schematicName === 'module' && modules.length === 0) {
     let planned: Awaited<ReturnType<typeof planModuleSwitch>>;
     try {
@@ -914,9 +1022,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       });
     } catch (cause) {
       // A linked directory under src/ or an unreadable file: nothing was written.
-      deps.error(
-        `Cannot plan the switch to modules: ${escapeName(cause instanceof Error ? cause.message : String(cause))}. Nothing was changed.`,
-      );
+      deps.error(`Cannot plan the switch to modules: ${failureText(cause)}. Nothing was changed.`);
       return EXIT_ERROR;
     }
     if (planned.kind === 'refused') {
@@ -924,8 +1030,6 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       return EXIT_ERROR;
     }
     moduleSwitch = planned.plan;
-    for (const file of moduleSwitch.writes)
-      if (!generated.some((own) => own.path === file.path)) verbatim.add(joinPath(dir, file.path));
     generated = moduleSwitch.writes;
   } else if (adoptControllers) {
     deps.error(
@@ -1009,7 +1113,17 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         deps.error(
           "  A module index there is the project's own: it does not start with setu's CLI-owned marker line. Restore the marker line and run the command again, or write the file by hand and register it in that index yourself.",
         );
-      if (owned.some((file) => file.ownedMarker !== MODULE_INDEX_MARKER))
+      if (owned.some((file) => file.ownedMarker === MESSAGING_BARREL_MARKER))
+        deps.error(
+          `  ${MESSAGING_BARREL} there is the project's own: it does not start with setu's marker line. Move your code to another file in src/messaging/ and run the command again.`,
+        );
+      if (
+        owned.some(
+          (file) =>
+            file.ownedMarker !== MODULE_INDEX_MARKER &&
+            file.ownedMarker !== MESSAGING_BARREL_MARKER,
+        )
+      )
         deps.error(
           '  A test support file there is the project\'s own: not a plain text file starting with setu\'s "Regenerated by setu" line. Rename or remove it to let setu write its helper.',
         );
@@ -1018,15 +1132,11 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   }
 
   try {
-    const formatted = [
-      ...(await formatForTarget(
-        files.filter((file) => !verbatim.has(file.path)),
-        runtime,
-        dir,
-        deps.error,
-      )),
-      ...files.filter((file) => verbatim.has(file.path)),
-    ];
+    const formatted = await withRefreshedBriefs(
+      deps.fs,
+      dir,
+      await formatForTarget(files, runtime, dir, deps.error, undefined, deps),
+    );
     renderEditWarnings(
       diagnosis.rewriteLosses,
       dir,
@@ -1074,7 +1184,15 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     const outcomes =
       moduleSwitch === undefined
         ? await write(deps.fs)
-        : await applyModuleSwitch(deps, dir, moduleSwitch, write);
+        : await applyModuleSwitch(
+            deps,
+            dir,
+            {
+              ...moduleSwitch,
+              moves: await formattedMoves(moduleSwitch.moves, runtime, dir, deps),
+            },
+            write,
+          );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
     if (schematicName === 'schema') {
       const file = generated.find((entry) => entry.path.endsWith('.schemas.ts'))!;
@@ -1085,6 +1203,15 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     if (schematicName === 'middleware')
       deps.log(
         `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy${at} <name>.`,
+      );
+    if (service?.broker !== undefined && runtime !== 'cloudflare-workers')
+      deps.log(
+        brokerSetupNote(
+          service.broker,
+          schematicName === 'responder' ? 'responder' : 'subscription',
+          names.kebab,
+          service.name,
+        ),
       );
     if (schematicName === 'job' && !installed.has('queue-plugin')) {
       // The same runtime restriction `add queue` would refuse with: a hint that
@@ -1161,9 +1288,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `${dryRun ? 'Cannot plan' : 'Failed to write'}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`${dryRun ? 'Cannot plan' : 'Failed to write'}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -1245,6 +1370,45 @@ function moduleDeclarationTarget(
 
 /** Schematics whose artifact lives in `src/controllers`/`src/services` or in a module. */
 const PLACED_SCHEMATICS: readonly string[] = ['controller', 'route', 'service', 'sse'];
+
+/**
+ * Formats each moved file whose imports were rewritten, when it matched the
+ * project's formatter before the move. A longer specifier can pass the line width.
+ *
+ * @param moves - The planned moves
+ * @param runtime - The project's runtime target
+ * @param dir - The project root
+ * @param deps - The command's dependencies
+ * @returns The moves, in order
+ */
+async function formattedMoves(
+  moves: readonly IModuleSwitchMove[],
+  runtime: TargetRuntime,
+  dir: string,
+  deps: GenerateDependencies,
+): Promise<readonly IModuleSwitchMove[]> {
+  const rewritten = moves.filter(
+    (move): move is IModuleSwitchMove & { readonly contents: string } =>
+      typeof move.contents === 'string' && move.original !== undefined,
+  );
+  const formatted = await formatForTarget(
+    rewritten.map((move) => ({
+      path: joinPath(dir, move.to),
+      contents: move.contents,
+      original: move.original!,
+    })),
+    runtime,
+    dir,
+    deps.error,
+    undefined,
+    deps,
+  );
+  const contents = new Map(formatted.map((file) => [file.path, file.contents]));
+  return moves.map((move) => ({
+    ...move,
+    contents: contents.get(joinPath(dir, move.to)) ?? move.contents,
+  }));
+}
 
 /**
  * Applies the flat-to-modular switch and the module's files as one transaction:

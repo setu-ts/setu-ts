@@ -3957,7 +3957,7 @@
       "jsr:@setu-ts/cloudflare-plugin@0.14.1": {
         "dependencies": [
           "npm:vitest@5.0.3",
-          "npm:wrangler@4.153"
+          "npm:wrangler@~4.172.1"
         ]
       },
       "jsr:@setu-ts/common@0.14.1": {

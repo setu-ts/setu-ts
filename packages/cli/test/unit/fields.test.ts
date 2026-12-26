@@ -4,7 +4,14 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { parseFields, RESERVED_FIELD_NAMES, type Field } from '../../src/utils/fields.ts';
+import {
+  clearedFieldExample,
+  fieldInterfaceMembers,
+  parseFields,
+  recordInterfaceMembers,
+  RESERVED_FIELD_NAMES,
+  type Field,
+} from '../../src/utils/fields.ts';
 
 /** The field list a parse must return, or the test fails on the refusal. */
 function fieldsOf(value: string): readonly Field[] {
@@ -150,5 +157,28 @@ describe('refusal messages escape the input', () => {
     const message = refusalOf('title\r:string');
     expect(message).toContain('\\u000d');
     expect(message).not.toContain('\r');
+  });
+});
+
+describe('stored field types', () => {
+  const parsed = parseFields('title:string,note:string?,count:number?');
+  if ('message' in parsed) throw new Error(parsed.message);
+
+  it('marks an optional field of a record nullable, and keeps a payload type as it is', () => {
+    expect(recordInterfaceMembers(parsed.fields)).toBe(
+      '  readonly title: string;\n  readonly note?: string | null;\n  readonly count?: number | null;',
+    );
+    expect(fieldInterfaceMembers(parsed.fields)).toBe(
+      '  readonly title: string;\n  readonly note?: string;\n  readonly count?: number;',
+    );
+  });
+
+  it('gives a test the first optional field to clear, set beside every required one', () => {
+    expect(clearedFieldExample(parsed.fields)).toEqual({
+      name: 'note',
+      value: "'Example'",
+      payload: "{ title: 'Example', note: 'Example' }",
+    });
+    expect(clearedFieldExample(parsed.fields.slice(0, 1))).toBeUndefined();
   });
 });

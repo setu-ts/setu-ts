@@ -313,7 +313,7 @@ describe('module --fields', () => {
       const files = generateModule(names, { ...options(plugins), fields });
       const schemas = files.find((f) => f.path.endsWith('products.schemas.ts'))!.contents;
       expect(schemas).toContain(
-        'z.object({ title: z.string().min(1).max(200), price: z.number(), active: z.boolean().optional() })',
+        'z.object({ title: z.string().min(1).max(200), price: z.number(), active: z.boolean().nullish() })',
       );
       expect(schemas).toContain('UpdateProductsBody = CreateProductsBody.partial()');
       expect(schemas).toContain('ProductsResponse = CreateProductsBody.extend({ id: z.string() })');

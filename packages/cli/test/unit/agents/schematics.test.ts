@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { detectMessagingHost } from '../../../src/diagnostics/messaging-host.ts';
 import { availableSchematics } from '../../../src/commands/generate.ts';
 import { runCli } from '../../../src/cli.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
@@ -26,7 +27,9 @@ describe('one schematic availability inventory', () => {
         }),
       ).toBe(0);
       const listed = lines.filter((line) => /^ {2}[\w-]+$/.test(line)).map((line) => line.trim());
-      expect(listed).toEqual(availableSchematics(new Set(plugins)).map((s) => s.name));
+      const installed = new Set(plugins);
+      const messaging = await detectMessagingHost(fs, '/app', installed);
+      expect(listed).toEqual(availableSchematics(installed, messaging).map((s) => s.name));
     });
   }
 });

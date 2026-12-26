@@ -222,7 +222,7 @@ describe('the one devtool planner', () => {
     expect(await h.runDevtool(['enable', '--devtool-port', '4919'], '/ws/shop'), h.err.text()).toBe(
       0,
     );
-    const writes = h.fs.writes.length;
+    const writes = h.fs.projectWrites.length;
     const beforeDryRun = h.out.text().length;
     expect(
       await h.runDevtool(['enable', '--devtool-port', '4919', '--dry-run'], '/ws/shop'),
@@ -231,7 +231,7 @@ describe('the one devtool planner', () => {
     const out = h.out.text().slice(beforeDryRun);
     expect(out).not.toContain('would update');
     expect(out).not.toContain('would create');
-    expect(h.fs.writes).toHaveLength(writes);
+    expect(h.fs.projectWrites).toHaveLength(writes);
   });
 
   // A file whose bytes WOULD change is classified as an update, and nothing is
@@ -253,7 +253,7 @@ describe('the one devtool planner', () => {
       '/ws/shop/deno.json',
       new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
     );
-    const writes = h.fs.writes.length;
+    const writes = h.fs.projectWrites.length;
     const beforeDryRun = h.out.text().length;
     expect(
       await h.runDevtool(['enable', '--devtool-port', '4919', '--dry-run'], '/ws/shop'),
@@ -261,7 +261,7 @@ describe('the one devtool planner', () => {
     ).toBe(0);
     const out = h.out.text().slice(beforeDryRun);
     expect(out).toContain('would update /ws/shop/deno.json');
-    expect(h.fs.writes).toHaveLength(writes);
+    expect(h.fs.projectWrites).toHaveLength(writes);
   });
 
   // PR #415 review: a configuration the CLI declines to edit gets the binding its

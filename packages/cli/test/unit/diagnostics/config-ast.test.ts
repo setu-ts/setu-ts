@@ -134,7 +134,7 @@ const PARITY: readonly ParityRow[] = [
   },
   {
     sourceTest: 'check-wiring.test.ts — returns missing symbols only',
-    source: "import { createRestApp } from '@setu-ts/rest-starter';",
+    source: `import { createRestApp } from '@setu-ts/rest-starter';`,
     symbol: 'APP_CONTROLLERS',
   },
   {
@@ -731,7 +731,7 @@ it('reads the auth signedValues state from the starter auth arm', async () => {
 
 it('reads a starter arm set to undefined as unset, so a direct call beside it is read', async () => {
   const fact = await parseConfigAst(
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
       "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
       'const app = createRestApp({ auth: undefined });\n' +
       'app.register(AuthPlugin({ jwt: {} }));\n',
@@ -771,7 +771,7 @@ it('counts a registration only where it is written directly', async () => {
 
 it('answers unconfirmed for a spread starter and a const-bound session call', async () => {
   const auth =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
     'const app = createRestApp({ ...shared });\n' +
     'app.register(AuthPlugin({ jwt: {} }));\n';
@@ -954,7 +954,7 @@ it('reads the session numbers from the starter session arm', async () => {
 
 it('reads a direct SessionPlugin call when the starter session arm is unset', async () => {
   const source =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     "import { SessionPlugin } from '@setu-ts/session-plugin';\n" +
     'const app = createRestApp({ logger: {} });\n' +
     'app.register(SessionPlugin({ maxAge: 86400 }));\n' +
@@ -970,7 +970,7 @@ it('reads a direct SessionPlugin call when the starter session arm is unset', as
 
 it('reads a direct AuthPlugin call when the starter auth arm is unset', async () => {
   const source =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
     'const app = createRestApp({ logger: {} });\n' +
     'app.register(AuthPlugin({ jwt: {}, signedValues: {} }));\n' +

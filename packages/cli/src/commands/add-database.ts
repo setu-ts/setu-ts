@@ -1,7 +1,8 @@
 /** Additive schema-migration tooling; data migrations remain a separate CLI seam. @module */
+import { posix } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
-import { CLIENT_RANGES } from '../templates/client-dependencies.ts';
+import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { escapeName } from '../utils/names.ts';
@@ -23,6 +24,43 @@ const SCHEMA_TOOLS: Readonly<
   drizzle: { tool: 'drizzle-kit', config: 'drizzle.config.ts' },
   prisma: { tool: 'prisma', config: 'prisma.config.ts' },
 };
+
+/**
+ * A package at the release line a {@linkcode CLIENT_RANGES} entry pins, for a command the
+ * user runs: `@7` for `^7.10.0`, `@0.31` for `^0.31.11`. It holds no character a shell reads.
+ */
+function atPinnedLine(name: string, pin: ClientPackage): string {
+  const [, major, minor] = /(\d+)\.(\d+)/.exec(CLIENT_RANGES[pin]!)!;
+  return `${name}@${major === '0' ? `0.${minor}` : major}`;
+}
+
+/** A Prisma package at the major of the tool: its client and adapters must share it. */
+export function prismaSpec(name: string): string {
+  return atPinnedLine(name, 'prisma');
+}
+
+/**
+ * A schema tool's command as Deno runs it, where nothing installs the tool. `--no-lock` keeps the
+ * tool out of the project's `deno.lock`.
+ *
+ * drizzle-kit gets the permissions it uses: it writes migrations to one folder, and
+ * migrates over the network, or through a native library for a SQLite file. Prisma
+ * downloads and starts a native engine, which named permissions would not contain.
+ *
+ * @param output - The folder migrations are written to, when it is known
+ */
+function denoCommand(command: string, dialect: string, output: string | undefined): string {
+  const [tool, ...rest] = command.split(' ');
+  if (tool === 'prisma')
+    return `deno run -A --no-lock npm:${prismaSpec('prisma')} ${rest.join(' ')}`;
+  const needs =
+    rest[0] === 'generate'
+      ? `--allow-write${output === undefined ? '' : `=${output}`}`
+      : dialect === 'sqlite'
+        ? '--allow-ffi'
+        : '--allow-net';
+  return `deno run --no-lock --allow-env --allow-read --allow-sys ${needs} npm:${atPinnedLine('drizzle-kit', 'drizzle-kit')} ${rest.join(' ')}`;
+}
 
 /** Manifest sections that can pin a package. */
 const DEPENDENCY_FIELDS = [
@@ -64,15 +102,109 @@ function dbCommandNames(map: Record<string, unknown>, binary: string): readonly 
 }
 
 /**
- * The refusal `setu add database --type <arm>` earns when the project already
- * holds the OTHER schema tool, or `undefined` when it holds none of it: the
- * other tool's config file in the project, its package pinned in any npm
- * dependency field, or a `db:` script (npm) or `db:` task (Deno) whose command
- * runs its binary (see {@linkcode runsBinary}). The refusal names every trace
- * found, so the developer can remove them all.
+ * Every trace a schema tool left in the project: its config file, its package
+ * pinned in any npm dependency field, and each `db:` script (npm) or `db:` task
+ * (Deno) whose command runs its binary (see {@linkcode runsBinary}). Empty for a
+ * folder with no manifest at all: the command's own not-a-project refusal comes
+ * first, so a stray config file alone says nothing.
+ */
+async function schemaToolTraces(
+  fs: IFileSystem,
+  dir: string,
+  arm: SchemaToolArm,
+): Promise<readonly string[]> {
+  const { tool, config } = SCHEMA_TOOLS[arm];
+  const npm = await readJsonManifest(fs, joinPath(dir, 'package.json'));
+  const denoJson = await readJsonManifest(fs, joinPath(dir, 'deno.json'));
+  const deno =
+    denoJson.kind === 'missing'
+      ? await readJsonManifest(fs, joinPath(dir, 'deno.jsonc'))
+      : denoJson;
+  if (npm.kind === 'missing' && deno.kind === 'missing') return [];
+  const found: string[] = [];
+  if ((await readExistingText(fs, joinPath(dir, config))) !== undefined) found.push(config);
+  if (npm.kind === 'ok' && typeof npm.value === 'object' && npm.value !== null) {
+    const parsed = npm.value as Record<string, unknown>;
+    for (const field of DEPENDENCY_FIELDS)
+      if (pins(parsed[field], tool)) found.push(`${field} ${tool}`);
+    const scripts = parsed['scripts'];
+    if (scripts !== null && typeof scripts === 'object' && !Array.isArray(scripts))
+      for (const name of dbCommandNames(scripts as Record<string, unknown>, tool))
+        found.push(`script ${escapeName(name)}`);
+  }
+  if (deno.kind === 'ok' && typeof deno.value === 'object' && deno.value !== null) {
+    const tasks = (deno.value as Record<string, unknown>)['tasks'];
+    if (tasks !== null && typeof tasks === 'object' && !Array.isArray(tasks))
+      for (const name of dbCommandNames(tasks as Record<string, unknown>, tool))
+        found.push(`task ${escapeName(name)}`);
+  }
+  return found;
+}
+
+/** Whether a manifest section names a package. */
+function pins(section: unknown, name: string): boolean {
+  return section !== null && typeof section === 'object' && Object.hasOwn(section, name);
+}
+
+/**
+ * Whether a manifest declares `@prisma/client`, the part of Prisma an
+ * application imports, in an npm dependency field or a Deno import map.
+ */
+async function declaresPrismaClient(fs: IFileSystem, dir: string): Promise<boolean> {
+  for (const file of ['package.json', 'deno.json', 'deno.jsonc']) {
+    const manifest = await readJsonManifest(fs, joinPath(dir, file));
+    if (manifest.kind !== 'ok' || typeof manifest.value !== 'object' || manifest.value === null)
+      continue;
+    const parsed = manifest.value as Record<string, unknown>;
+    if ([...DEPENDENCY_FIELDS, 'imports'].some((field) => pins(parsed[field], '@prisma/client')))
+      return true;
+  }
+  return false;
+}
+
+/** The schema tool a project already uses, for `setu add database` without `--type`. */
+export type ExistingSchemaTool =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'arm'; readonly arm: SchemaToolArm }
+  | { readonly kind: 'both'; readonly refusal: string };
+
+/**
+ * Reads which schema tool a project already uses, so `setu add database`
+ * without `--type` keeps it instead of registering the memory store beside it.
  *
- * A folder with no manifest at all earns nothing here: the command's own
- * not-a-project refusal comes first, so a stray config file alone does not.
+ * A tool is in use when {@linkcode otherSchemaToolRefusal} would name a trace of
+ * it. `@prisma/client` alone selects Prisma; beside Drizzle's own tool it does
+ * not count. `drizzle-orm` selects nothing: the pgvector store installs it.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @returns The tool, `none`, or the refusal when the project holds both
+ */
+export async function existingSchemaTool(
+  fs: IFileSystem,
+  dir: string,
+): Promise<ExistingSchemaTool> {
+  const drizzle = await schemaToolTraces(fs, dir, 'drizzle');
+  const prisma = await schemaToolTraces(fs, dir, 'prisma');
+  if (drizzle.length > 0 && prisma.length > 0)
+    return {
+      kind: 'both',
+      refusal:
+        'Cannot choose a database --type: this project uses two schema tools, ' +
+        `drizzle-kit (${drizzle.join(', ')}) and prisma (${prisma.join(', ')}). ` +
+        'Remove one of them, or pass --type for a database that uses neither.',
+    };
+  if (drizzle.length > 0) return { kind: 'arm', arm: 'drizzle' };
+  if (prisma.length > 0 || (await declaresPrismaClient(fs, dir)))
+    return { kind: 'arm', arm: 'prisma' };
+  return { kind: 'none' };
+}
+
+/**
+ * The refusal `setu add database --type <arm>` earns when the project already
+ * holds the OTHER schema tool, or `undefined` when it holds none of it (see
+ * {@linkcode schemaToolTraces}). The refusal names every trace found, so the
+ * developer can remove them all.
  *
  * @param fs - The filesystem to read through
  * @param dir - The project directory
@@ -85,41 +217,14 @@ export async function otherSchemaToolRefusal(
   type: string,
 ): Promise<string | undefined> {
   if (type !== 'drizzle' && type !== 'prisma') return undefined;
-  const other = SCHEMA_TOOLS[type === 'drizzle' ? 'prisma' : 'drizzle'];
-  const npm = await readJsonManifest(fs, joinPath(dir, 'package.json'));
-  const denoJson = await readJsonManifest(fs, joinPath(dir, 'deno.json'));
-  const deno =
-    denoJson.kind === 'missing'
-      ? await readJsonManifest(fs, joinPath(dir, 'deno.jsonc'))
-      : denoJson;
-  if (npm.kind === 'missing' && deno.kind === 'missing') return undefined;
-  const found: string[] = [];
-  if ((await readExistingText(fs, joinPath(dir, other.config))) !== undefined)
-    found.push(other.config);
-  if (npm.kind === 'ok' && typeof npm.value === 'object' && npm.value !== null) {
-    const parsed = npm.value as Record<string, unknown>;
-    for (const field of DEPENDENCY_FIELDS) {
-      const value = parsed[field];
-      if (value !== null && typeof value === 'object' && Object.hasOwn(value, other.tool))
-        found.push(`${field} ${other.tool}`);
-    }
-    const scripts = parsed['scripts'];
-    if (scripts !== null && typeof scripts === 'object' && !Array.isArray(scripts))
-      for (const name of dbCommandNames(scripts as Record<string, unknown>, other.tool))
-        found.push(`script ${escapeName(name)}`);
-  }
-  if (deno.kind === 'ok' && typeof deno.value === 'object' && deno.value !== null) {
-    const tasks = (deno.value as Record<string, unknown>)['tasks'];
-    if (tasks !== null && typeof tasks === 'object' && !Array.isArray(tasks))
-      for (const name of dbCommandNames(tasks as Record<string, unknown>, other.tool))
-        found.push(`task ${escapeName(name)}`);
-  }
+  const other = type === 'drizzle' ? 'prisma' : 'drizzle';
+  const found = await schemaToolTraces(fs, dir, other);
   if (found.length === 0) return undefined;
   // One trace named is one thing to remove; the plural is for several.
   const remove = found.length === 1 ? 'it' : 'them';
   return (
-    `Cannot add database --type ${type}: this project already uses ${other.tool} ` +
-    `(${found.join(', ')}). Remove ${remove} first, or keep --type ${type === 'drizzle' ? 'prisma' : 'drizzle'}.`
+    `Cannot add database --type ${type}: this project already uses ${SCHEMA_TOOLS[other].tool} ` +
+    `(${found.join(', ')}). Remove ${remove} first, or keep --type ${other}.`
   );
 }
 
@@ -132,7 +237,8 @@ export async function otherSchemaToolRefusal(
  * `satisfies` or `as`, whose properties are all plain `key: value` pairs with
  * one `dialect` string. These shapes name none, and the caller says so: a
  * binding (its object can be changed after it is declared), a spread, a
- * computed or quoted key, a getter, another or a local `defineConfig`, any
+ * computed or quoted key, a `__proto__` key, a getter, another or a local
+ * `defineConfig`, any
  * mention of `module` or `exports` anywhere in the file (drizzle-kit loads
  * `default ?? module`, so they may hand it another config), or no default
  * export. The reader trusts the inline literal it reads: a change made to it at
@@ -155,7 +261,36 @@ export async function existingDrizzleDialect(
   dir: string,
 ): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
-  if (existing === undefined) return undefined;
+  return existing === undefined ? undefined : await configString(existing, 'dialect');
+}
+
+/**
+ * The folder drizzle-kit writes migrations to: the one a kept `drizzle.config.ts` names, or
+ * `drizzle`, which is the tool's default and the one the CLI's own config names.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @returns The folder without a trailing slash, or `undefined` when a kept config cannot be
+ *   read, or names a folder with anything but ASCII letters, digits, `_`, `.`, `/` and `-`
+ */
+export async function drizzleOutput(fs: IFileSystem, dir: string): Promise<string | undefined> {
+  const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
+  if (existing === undefined) return 'drizzle';
+  const output = await configString(existing, 'out', 'drizzle');
+  if (output === undefined || !/^[\w./-]+$/.test(output)) return undefined;
+  return posix.normalize(`${output}/`).slice(0, -1) || '/';
+}
+
+/**
+ * One string a `drizzle.config.ts` sets, under the rules of {@linkcode existingDrizzleDialect}.
+ *
+ * @param absent - What a config that can be read and does not set the name gives
+ */
+async function configString(
+  existing: string,
+  name: string,
+  absent?: string,
+): Promise<string | undefined> {
   const file = parseFile(await loadConfigParser(), existing);
   if (file === undefined || mentionsModule(file.program)) return undefined;
   const body = nodeList(field(file.program, 'body'));
@@ -163,32 +298,34 @@ export async function existingDrizzleDialect(
   const declaration = declared === undefined ? undefined : field(declared, 'declaration');
   if (!isNode(declaration)) return undefined;
   const value = unwrapExpression(declaration);
-  if (value.type === 'ObjectExpression') return objectLiteralDialect(value);
+  if (value.type === 'ObjectExpression') return literalString(value, name, absent);
   if (value.type !== 'CallExpression') return undefined;
   const callee = identifierName(field(value, 'callee'));
   if (callee === undefined || callee !== importedDefineConfig(body)) return undefined;
   const [argument, ...rest] = nodeList(field(value, 'arguments'));
   return argument?.type === 'ObjectExpression' && rest.length === 0
-    ? objectLiteralDialect(argument)
+    ? literalString(argument, name, absent)
     : undefined;
 }
 
 /**
- * The `dialect` string literal an object literal names, when every property is
- * a plain, non-computed `name: value` pair and exactly one is `dialect`. A
- * spread, a computed or quoted key, a method or getter may set the dialect
- * itself, so a literal holding one names none.
+ * The string literal an object literal gives one name, when every property is
+ * a plain, non-computed `name: value` pair and exactly one has that name. A
+ * spread, a computed or quoted key, a method, getter or `__proto__` may set the name
+ * itself, so a literal holding one gives none. `absent` answers for a literal
+ * that plainly does not set the name.
  */
-function objectLiteralDialect(object: AstNode): string | undefined {
-  const dialects: unknown[] = [];
+function literalString(object: AstNode, name: string, absent?: string): string | undefined {
+  const values: unknown[] = [];
   for (const property of nodeList(field(object, 'properties'))) {
     if (property.type !== 'ObjectProperty' || field(property, 'computed') === true)
       return undefined;
     const key = identifierName(field(property, 'key'));
-    if (key === undefined) return undefined;
-    if (key === 'dialect') dialects.push(field(property, 'value'));
+    if (key === undefined || key === '__proto__') return undefined;
+    if (key === name) values.push(field(property, 'value'));
   }
-  return dialects.length === 1 ? stringValue(dialects[0]) : undefined;
+  if (values.length === 0) return absent;
+  return values.length === 1 ? stringValue(values[0]) : undefined;
 }
 
 /**
@@ -269,6 +406,36 @@ function mentionsModule(node: unknown): boolean {
 }
 
 /**
+ * Keeps `deno fmt` off the folder drizzle-kit writes: the tool lays out its JSON snapshots in
+ * its own way, which a format check would reject.
+ *
+ * @returns The new manifest, or `undefined` when an `exclude` list already names the folder,
+ *   or when `fmt` holds something this cannot add to
+ */
+function withoutDenoFormatting(
+  source: string,
+  folder: string,
+  log: (line: string) => void,
+): string | undefined {
+  const parsed = JSON.parse(source) as Record<string, unknown>;
+  const fmt = parsed['fmt'] ?? {};
+  if (typeof fmt !== 'object' || Array.isArray(fmt)) return undefined;
+  const excluded = (fmt as Record<string, unknown>)['exclude'] ?? [];
+  if (!Array.isArray(excluded)) return undefined;
+  const everywhere = parsed['exclude'];
+  const names = (entry: unknown): boolean =>
+    typeof entry === 'string' && posix.normalize(`${entry}/`) === `${folder}/`;
+  if (excluded.some(names) || (Array.isArray(everywhere) && everywhere.some(names)))
+    return undefined;
+  log(`Added ${folder}/ to fmt.exclude: drizzle-kit writes the migrations there.`);
+  const next = {
+    ...parsed,
+    fmt: { ...fmt, exclude: [...(excluded as unknown[]), `${folder}/`] },
+  };
+  return `${JSON.stringify(next, null, 2)}\n`;
+}
+
+/**
  * Adds missing backend scripts and its CLI, preserving every existing script
  * and pin, and pins `@types/pg` beside the tool for the PostgreSQL dialects.
  */
@@ -278,6 +445,8 @@ export function withDatabaseScripts(
   dialect: string,
   runtime: TargetRuntime,
   log: (line: string) => void,
+  output?: string,
+  dryRun = false,
 ): string | undefined {
   if (!['drizzle', 'prisma'].includes(type) || runtime === 'cloudflare-workers') return undefined;
   const commands =
@@ -289,8 +458,12 @@ export function withDatabaseScripts(
           'db:deploy': 'prisma migrate deploy',
         };
   if (runtime === 'deno') {
-    for (const [name, command] of Object.entries(commands)) log(`${name}: ${command}`);
-    return undefined;
+    for (const [name, command] of Object.entries(commands))
+      log(`${name}: ${denoCommand(command, dialect, output)}`);
+    // Only a relative folder inside the project, and never the project itself, is left out.
+    return type === 'drizzle' && output !== undefined && /^(?!\.\.?(\/|$)|\/)/.test(output)
+      ? withoutDenoFormatting(source, output, dryRun ? () => {} : log)
+      : undefined;
   }
   const parsed = JSON.parse(source) as Record<string, unknown>;
   const scripts = parsed['scripts'];
@@ -339,15 +512,19 @@ export function withDatabaseScripts(
 /**
  * Create-only config the chosen schema tool reads; schemas belong to the application.
  *
- * Each config reads `DATABASE_URL` and leaves the check to the tool: with no URL, Prisma 7 and
- * drizzle-kit 0.31 run the commands that never connect and refuse the ones that do
- * (Prisma names the command, drizzle-kit the missing `url`).
+ * With no `DATABASE_URL`, both tools run the commands that never connect. Prisma 7 refuses the
+ * others itself. drizzle-kit 0.31 reads `dbCredentials.url` only for a command that connects and
+ * names the option rather than the variable, so its config throws an error that names the variable.
  * `add-database-tools.test.ts` runs both installed tools to keep that true.
+ *
+ * On Deno the drizzle config is a plain object: `drizzle-kit` is no dependency there, so
+ * its `defineConfig` cannot be imported.
  */
 export function databaseConfig(
   type: string,
   dialect: string,
   envFiles: readonly string[] = ['.env'],
+  runtime: TargetRuntime = 'node',
 ):
   | {
       readonly path: string;
@@ -356,7 +533,23 @@ export function databaseConfig(
       readonly localUrl: string;
     }
   | undefined {
-  const loadEnv = `import { existsSync } from 'node:fs';
+  // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
+  // against the file's database instead: there the file fills only what is unset.
+  const loadEnv =
+    runtime === 'deno'
+      ? `import { existsSync, readFileSync } from 'node:fs';
+import process from 'node:process';
+import { parseEnv } from 'node:util';
+
+// Fills only what is unset, so a DATABASE_URL from the shell wins.
+for (const file of ${JSON.stringify(envFiles)}) {
+  if (!existsSync(file)) continue;
+  for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
+    process.env[name] ??= value;
+  }
+}
+`
+      : `import { existsSync } from 'node:fs';
 import process from 'node:process';
 
 for (const file of ${JSON.stringify(envFiles)}) {
@@ -371,17 +564,20 @@ for (const file of ${JSON.stringify(envFiles)}) {
         dialect === 'sqlite'
           ? 'file:./local.db'
           : 'postgresql://postgres:postgres@127.0.0.1:5432/app',
-      contents: `import { defineConfig } from 'drizzle-kit';
-${loadEnv}
-// Unset in a fresh checkout: copy .env.example to .env. generate and check never connect;
-// drizzle-kit refuses a command that does when the URL is empty.
-const url = process.env.DATABASE_URL ?? '';
-export default defineConfig({
+      contents: `${runtime === 'deno' ? '' : "import { defineConfig } from 'drizzle-kit';\n"}${loadEnv}
+export default ${runtime === 'deno' ? '{' : 'defineConfig({'}
   dialect: '${dialect}',
   schema: './src/database/schema.ts',
   out: './drizzle',
-  dbCredentials: { url },
-});
+  dbCredentials: {
+    // Read only by a command that connects: generate and check run without it.
+    get url() {
+      const url = process.env.DATABASE_URL;
+      if (url) return url;
+      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${envFiles.join(' or ')} (.env.example shows it) or in the environment.`)});
+    },
+  },
+${runtime === 'deno' ? '};' : '});'}
 `,
     };
   if (type === 'prisma')
