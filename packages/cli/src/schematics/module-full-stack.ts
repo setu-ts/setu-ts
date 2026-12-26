@@ -481,21 +481,26 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
 `;
 }
 
+const INPUT_CLASS = 'h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs';
+const LABEL_CLASS = 'grid gap-2 text-sm font-medium';
+const CHECKBOX_LABEL_CLASS = 'flex items-center gap-2 text-sm font-medium';
+
 /** The form's inputs: one labelled input per field, the default name otherwise. */
 function formInputs(fields?: readonly Field[]): string {
   if (fields === undefined) {
-    return "          <label>\n            Name\n            <input name='name' />\n          </label>";
+    return `          <label className='${LABEL_CLASS}'>\n            Name\n            <input name='name' className='${INPUT_CLASS}' />\n          </label>`;
   }
   return fields
     .map((field) => {
       const label = field.name.charAt(0).toUpperCase() + field.name.slice(1);
+      if (field.type === 'boolean') {
+        return `          <label className='${CHECKBOX_LABEL_CLASS}'>\n            ${label}\n            <input type='checkbox' name='${field.name}' />\n          </label>`;
+      }
       const input =
         field.type === 'string'
-          ? `<input name='${field.name}'${field.optional ? '' : ' required'} />`
-          : field.type === 'number'
-            ? `<input type='number' name='${field.name}'${field.optional ? '' : ' required'} step='any' />`
-            : `<input type='checkbox' name='${field.name}' />`;
-      return `          <label>\n            ${label}\n            ${input}\n          </label>`;
+          ? `<input name='${field.name}'${field.optional ? '' : ' required'} className='${INPUT_CLASS}' />`
+          : `<input type='number' name='${field.name}'${field.optional ? '' : ' required'} step='any' className='${INPUT_CLASS}' />`;
+      return `          <label className='${LABEL_CLASS}'>\n            ${label}\n            ${input}\n          </label>`;
     })
     .join('\n');
 }
@@ -527,18 +532,28 @@ function listItem(fields?: readonly Field[]): string {
 
 function page(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
-  const own = templateIdentifiers([p, names.screaming]);
+  const own = templateIdentifiers([p, names.camel, names.screaming]);
   const Form = own.local('Form', 'RouterForm');
+  const Button = own.local('Button', 'UiButton');
   const Card = own.local('Card', 'UiCard');
   const CardContent = own.local('CardContent', 'UiCardContent');
   const AppLoadContext = own.local('AppLoadContext', 'RouteLoadContext');
   const Request = own.global('Request');
+  const navigation = own.local('navigation', 'routerNavigation');
   // `x` and `v2` spell their type and their token alike.
   const type = templateIdentifiers([names.screaming]);
   const record = type.local(p, `${p}Record`);
-  return `import { ${own.specifier('Form', 'RouterForm')}, redirect, useActionData, useLoaderData } from 'react-router';
+  return `import {
+  ${own.specifier('Form', 'RouterForm')},
+  redirect,
+  useActionData,
+  useFormAction,
+  useLoaderData,
+  useNavigation,
+} from 'react-router';
 import { getService } from '@setu-ts/react-router-plugin';
 
+import { ${own.specifier('Button', 'UiButton')} } from '~/components/ui/button.tsx';
 import { ${own.specifier('Card', 'UiCard')}, ${own.specifier('CardContent', 'UiCardContent')} } from '~/components/ui/card.tsx';
 import type { ${own.specifier('AppLoadContext', 'RouteLoadContext')} } from '~/lib/load-context.ts';
 import { requireUser } from '~/server/require-user.server.ts';
@@ -580,6 +595,10 @@ export async function action({ request, context }: { request: ${Request}; contex
 export default function ${p}Page() {
   const { items, csrfToken } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
+  const ${navigation} = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = ${navigation}.formAction === formAction;
   return (
     <${Card}>
       <${CardContent} className='grid gap-4'>
@@ -590,8 +609,10 @@ export default function ${p}Page() {
         <${Form} method='post'>
           <input type='hidden' name='_csrf' value={csrfToken} />
 ${formInputs(fields)}
-          <button type='submit'>Create</button>
-          {result?.error && <p role='alert'>{result.error}</p>}
+          <${Button} type='submit' disabled={submitting}>{submitting ? 'Creating…' : 'Create'}</${Button}>
+          {result?.error
+            ? <p role='alert' className='text-sm text-destructive'>{result.error}</p>
+            : null}
         </${Form}>
       </${CardContent}>
     </${Card}>
@@ -766,6 +787,161 @@ export function postForm(
   });
 }
 
+/** Decodes the entities React escapes in rendered HTML attribute values. */
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]+|#\\d+|amp|lt|gt|quot|apos);/g, (whole, entity: string) => {
+    if (entity === 'amp') return '&';
+    if (entity === 'lt') return '<';
+    if (entity === 'gt') return '>';
+    if (entity === 'quot') return '"';
+    if (entity === 'apos') return "'";
+    const code = entity.startsWith('#x')
+      ? Number.parseInt(entity.slice(2), 16)
+      : Number.parseInt(entity.slice(1), 10);
+    return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+      ? String.fromCodePoint(code)
+      : whole;
+  });
+}
+
+/** One tag's attributes, decoded; one written without a value holds ''. */
+type TagAttributes = Readonly<Record<string, string>>;
+
+function parseTagAttributes(tag: string): TagAttributes {
+  const values: Record<string, string> = {};
+  const rest = tag.replace(/^<[a-zA-Z][^\\s>]*\\s*/, '');
+  const pattern = /([^\\s"'=<>/]+)(?:\\s*=\\s*"([^"]*)")?/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(rest)) !== null) {
+    values[match[1]!.toLowerCase()] = decodeHtmlEntities(match[2] ?? '');
+  }
+  return values;
+}
+
+/** A form control as rendered: its name, type, value and whether it is disabled. */
+interface IFormControl {
+  readonly name: string;
+  readonly type: string;
+  readonly value: string;
+  readonly disabled: boolean;
+}
+
+function formControls(body: string): IFormControl[] {
+  const controls: IFormControl[] = [];
+  const pattern = /<(input|select|textarea)\\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(body)) !== null) {
+    const attrs = parseTagAttributes(match[0]);
+    const name = attrs['name'];
+    const tag = match[1]!.toLowerCase();
+    if (name === undefined) continue;
+    controls.push({
+      name,
+      type: tag === 'input' ? (attrs['type'] ?? 'text').toLowerCase() : tag,
+      value: attrs['value'] ?? '',
+      disabled: 'disabled' in attrs,
+    });
+  }
+  return controls;
+}
+
+function hasEnabledSubmit(body: string): boolean {
+  const pattern = /<(button|input)\\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(body)) !== null) {
+    const attrs = parseTagAttributes(match[0]);
+    const type = (
+      attrs['type'] ?? (match[1]!.toLowerCase() === 'button' ? 'submit' : 'text')
+    ).toLowerCase();
+    if (type !== 'submit' || 'disabled' in attrs) continue;
+    return true;
+  }
+  return false;
+}
+
+/** The POST form chosen for submission, with its controls parsed. */
+interface IChosenForm {
+  readonly opening: string;
+  readonly body: string;
+  readonly controls: readonly IFormControl[];
+}
+
+/**
+ * Submits the first POST form in the page's HTML that has a control for
+ * every value given, the way a browser submits it: the form's hidden
+ * inputs and the values given, a checkbox only when it is among the
+ * values, urlencoded and without following redirects. This parser is made
+ * for the HTML React renders: attributes in double quotes with entities
+ * escaped, which it decodes. Throws, naming the reason, when no such form
+ * exists, a key has no control, a named control is disabled, or the form
+ * has no enabled submit button.
+ */
+export function submitForm(
+  baseUrl: string,
+  path: string,
+  html: string,
+  values: Record<string, string>,
+  session: Pick<PageSession, 'cookie'>,
+): Promise<Response> {
+  const formPattern = /<form\\b[^>]*>([\\s\\S]*?)<\\/form\\s*>/gi;
+  const postForms: { readonly opening: string; readonly body: string }[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = formPattern.exec(html)) !== null) {
+    const opening = match[0].slice(0, match[0].indexOf('>') + 1);
+    const attrs = parseTagAttributes(opening);
+    if ((attrs['method'] ?? 'get').toLowerCase() !== 'post') continue;
+    postForms.push({ opening, body: match[1]! });
+  }
+  if (postForms.length === 0) {
+    throw new Error('submitForm: no POST form found in the page HTML.');
+  }
+  let chosen: IChosenForm | undefined;
+  let missingKey: string | undefined;
+  for (const form of postForms) {
+    const controls = formControls(form.body);
+    const missing = Object.keys(values).filter(
+      (key) => !controls.some((control) => control.name === key),
+    );
+    if (missing.length === 0) {
+      chosen = { opening: form.opening, body: form.body, controls };
+      break;
+    }
+    missingKey ??= missing[0];
+  }
+  if (chosen === undefined) {
+    throw new Error('submitForm: no POST form has a control named "' + missingKey + '".');
+  }
+  for (const key of Object.keys(values)) {
+    const control = chosen.controls.find((candidate) => candidate.name === key);
+    if (control?.disabled === true) {
+      throw new Error('submitForm: the control named "' + key + '" is disabled.');
+    }
+  }
+  if (!hasEnabledSubmit(chosen.body)) {
+    throw new Error('submitForm: the form has no enabled submit button.');
+  }
+  const params = new URLSearchParams();
+  for (const control of chosen.controls) {
+    if (control.disabled) continue;
+    if (control.type === 'hidden') {
+      if (!(control.name in values)) params.set(control.name, control.value);
+      continue;
+    }
+    if (control.name in values) params.set(control.name, values[control.name]!);
+  }
+  const action = parseTagAttributes(chosen.opening)['action'];
+  const url =
+    action === undefined || action === ''
+      ? baseUrl + path
+      : new URL(action, baseUrl + path).toString();
+  return fetch(url, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: params,
+  });
+}
+
 /**
  * Reads one route's loader data as the browser's router does: GET
  * \`<path>.data?_routes=<routeId>\`, decoded with React Router's own decoder.
@@ -808,6 +984,7 @@ function fsTestPieces(fields: readonly Field[]): {
   readonly assertActual: string;
   readonly assertExpected: string;
   readonly strictMessage: string | undefined;
+  readonly invalidForm: string;
 } {
   // The generated test asserts on the field it posts. The form posts the
   // REQUIRED fields (moduleExample picks the same way), so the asserted field is
@@ -830,6 +1007,15 @@ function fsTestPieces(fields: readonly Field[]): {
       : strict.type === 'string'
         ? `A non-empty ${strict.name} is required.`
         : `A number is required for ${strict.name}.`;
+  const invalidForm =
+    strict === undefined
+      ? '{ }'
+      : `{ ${posted
+          .map(
+            (field) =>
+              `${field.name}: '${field === strict ? (strict.type === 'string' ? '' : 'abc') : field.type === 'string' ? 'Example' : field.type === 'number' ? '1' : 'on'}'`,
+          )
+          .join(', ')} }`;
   return {
     payloadJson: examplePayloadObject(fields),
     payloadForm,
@@ -839,6 +1025,7 @@ function fsTestPieces(fields: readonly Field[]): {
     assertActual: first.optional ? 'typeof record.id' : `record.${first.name}`,
     assertExpected: first.optional ? "'string'" : fieldExampleValue(first),
     strictMessage,
+    invalidForm,
   };
 }
 
@@ -850,14 +1037,21 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
     const invalid =
       t.strictMessage === undefined
         ? ''
-        : `      const invalid = await fetch(${actionUrl}, {
-        method: 'POST',
-        headers,
-        body: new URLSearchParams({ _csrf: session.token }),
+        : `      const invalidPage = await fetch(${url}, {
+        headers: { cookie: session.cookie },
       });
+      ${eq('invalidPage.status', '200')}
+      const invalid = await submitForm(
+        server.baseUrl,
+        '/${names.kebab}?index',
+        await invalidPage.text(),
+        ${t.invalidForm},
+        session,
+      );
       ${eq('invalid.status', '200')}
       const invalidHtml = await invalid.text();
-      ${eq(`invalidHtml.includes('${t.strictMessage}')`, 'true')}
+      const alertText = /<[^>]*\\brole="alert"[^>]*>([^<]*)<\\/[^>]+>/.exec(invalidHtml)?.[1] ?? '';
+      ${eq('alertText', `'${t.strictMessage}'`)}
 `;
     return `  it('creates through the page action and checks validation, CSRF and sign-in', async () => {
     const server = await startTestServer();
@@ -867,9 +1061,14 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
-      const created = await postForm(
+      const page = await fetch(${url}, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('page.status', '200')}
+      const created = await submitForm(
         server.baseUrl,
         '/${names.kebab}?index',
+        await page.text(),
         ${t.payloadForm},
         session,
       );
@@ -882,7 +1081,9 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
       ${eq('read.status', '200')}
       const html = await read.text();
       // Read the module's own list, not the first <li> a layout may render.
-      ${eq(`/data-list="${names.kebab}"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? ''`, `'${t.display}'`)}
+      const firstItem =
+        /data-list="${names.kebab}"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? '';
+      ${eq('firstItem', `'${t.display}'`)}
       const loaded = await pageData<{ items: readonly { ${t.first.name}: ${t.first.type} }[] }>(
         server.baseUrl,
         '/${names.kebab}',
@@ -930,9 +1131,14 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
-      const created = await postForm(
+      const page = await fetch(${url}, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('page.status', '200')}
+      const created = await submitForm(
         server.baseUrl,
         '/${names.kebab}?index',
+        await page.text(),
         { name: 'Example' },
         session,
       );
@@ -943,7 +1149,11 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         headers: { cookie: session.cookie },
       });
       ${eq('read.status', '200')}
-      ${eq("(await read.text()).includes('Example')", 'true')}
+      const html = await read.text();
+      // Read the module's own list, not the first <li> a layout may render.
+      const firstItem =
+        /data-list="${names.kebab}"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? '';
+      ${eq('firstItem', `'Example'`)}
       // The loader data the page renders, read as the browser's router reads it.
       const loaded = await pageData<{ items: readonly { name: string }[] }>(
         server.baseUrl,
@@ -953,14 +1163,21 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
       );
       const loadedNames = loaded.items.map((item) => item.name);
       ${eq("loadedNames.includes('Example')", 'true')}
-      const invalid = await fetch(${actionUrl}, {
-        method: 'POST',
-        headers,
-        body: new URLSearchParams({ name: '', _csrf: session.token }),
+      const invalidPage = await fetch(${url}, {
+        headers: { cookie: session.cookie },
       });
+      ${eq('invalidPage.status', '200')}
+      const invalid = await submitForm(
+        server.baseUrl,
+        '/${names.kebab}?index',
+        await invalidPage.text(),
+        { name: '' },
+        session,
+      );
       ${eq('invalid.status', '200')}
       const invalidHtml = await invalid.text();
-      ${eq("invalidHtml.includes('A non-empty name is required.')", 'true')}
+      const alertText = /<[^>]*\\brole="alert"[^>]*>([^<]*)<\\/[^>]+>/.exec(invalidHtml)?.[1] ?? '';
+      ${eq('alertText', `'A non-empty name is required.'`)}
       const refused = await fetch(${actionUrl}, {
         method: 'POST',
         headers,
@@ -1268,7 +1485,7 @@ describe('${names.kebab} module', () => {
   return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
 import { anonymousSession, signedInSession } from '../../../test/support/session.ts';
-${page ? "import { pageData, postForm } from '../../../test/support/pages.ts';\n" : ''}
+${page ? "import { pageData, submitForm } from '../../../test/support/pages.ts';\n" : ''}
 describe('${names.kebab} e2e', () => {
 ${[...(page ? [pageCase(names, eq, fields)] : []), ...(api ? [apiCase(base, eq, fields)] : [])].join('')}});
 `;

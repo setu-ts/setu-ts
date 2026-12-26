@@ -419,16 +419,18 @@ describe('generateModule in a full-stack project', () => {
         expect(test).toContain(fragment);
       expect(test).toContain("created.headers.get('location'), '/articles'");
       expect(test).toContain(
-        "import { pageData, postForm } from '../../../test/support/pages.ts';",
+        "import { pageData, submitForm } from '../../../test/support/pages.ts';",
       );
-      expect(test).toContain("postForm(\n        server.baseUrl,\n        '/articles?index',");
+      expect(test).toContain("submitForm(\n        server.baseUrl,\n        '/articles?index',");
       expect(test).toContain("'routes/_app/articles._index',\n        session,");
       expect(test).toContain("loadedNames.includes('Example')");
-      for (const request of ['invalid', 'refused', 'unsigned']) {
+      for (const request of ['refused', 'unsigned']) {
         expect(test).toContain(
           `const ${request} = await fetch(server.baseUrl + '/articles?index',`,
         );
       }
+      expect(test).toContain('const invalid = await submitForm(');
+      expect(test).toContain("alertText, 'A non-empty name is required.'");
       expect(test).not.toContain('${names.');
     }
   });
@@ -688,9 +690,14 @@ describe('full-stack module --fields', () => {
 
   it('page renders one input per field and passes them to parse', () => {
     const page = byPath(files, modulePagePath(names));
-    expect(page).toContain("<input name='title' required />");
-    expect(page).toContain("<input type='number' name='price' required step='any' />");
+    expect(page).toContain(
+      "<input name='title' required className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+    );
+    expect(page).toContain(
+      "<input type='number' name='price' required step='any' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+    );
     expect(page).toContain("<input type='checkbox' name='active' />");
+    expect(page).toContain("<label className='flex items-center gap-2 text-sm font-medium'>");
     expect(page).toContain(
       "service.parse({ title: form.get('title'), price: form.get('price'), active: form.get('active') ?? undefined })",
     );
@@ -1070,8 +1077,10 @@ describe('full-stack module --fields rendering arms', () => {
     const files = render('so:string?', { page: true, api: true });
     const page = byPath(files, modulePagePath(names));
     expect(page).toContain("{String(item.so ?? '')}");
-    expect(page).toContain("<input name='so' />");
-    expect(page).not.toContain("<input name='so' required />");
+    expect(page).toContain(
+      "<input name='so' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+    );
+    expect(page).not.toContain("<input name='so' required");
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).toContain('const record: { id: string } = await created.json();');
     expect(e2e).toContain('typeof record.id');

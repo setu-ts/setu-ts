@@ -1,4 +1,4 @@
-import { Form, redirect, useLoaderData } from 'react-router';
+import { Form, redirect, useFormAction, useLoaderData, useNavigation } from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import { Card, CardContent } from '~/components/ui/card.tsx';
@@ -46,6 +46,10 @@ export function action({ context }: { context: AppLoadContext }) {
 
 export default function LogoutRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Card>
@@ -53,7 +57,9 @@ export default function LogoutRoute() {
         <h1 className="text-2xl font-semibold">Sign out</h1>
         <Form method="post" className="flex gap-3">
           <input type="hidden" name="_csrf" value={csrfToken} />
-          <Button type="submit">Sign out</Button>
+          <Button type="submit" disabled={submitting}>
+            {submitting ? 'Signing out…' : 'Sign out'}
+          </Button>
         </Form>
       </CardContent>
     </Card>

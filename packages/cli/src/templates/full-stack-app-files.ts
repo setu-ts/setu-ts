@@ -667,7 +667,7 @@ export default function IndexRoute() {
   );
 }
 `;
-const productsRoute = `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+const productsRoute = `import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
 import { getService, pageAction } from '@setu-ts/react-router-plugin';
 
 import { Button } from '~/components/ui/button.tsx';
@@ -736,6 +736,10 @@ function formatPrice(product: Product): string {
 export default function ProductsRoute() {
   const { products, total, signedInAs, csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Card>
@@ -770,7 +774,7 @@ export default function ProductsRoute() {
               className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
             />
           </label>
-          <Button type='submit'>Add product</Button>
+          <Button type='submit' disabled={submitting}>{submitting ? 'Adding…' : 'Add product'}</Button>
         </Form>
         {actionData?.error
           ? <p role='alert' className='text-sm text-destructive'>{actionData.error}</p>
@@ -780,7 +784,7 @@ export default function ProductsRoute() {
   );
 }
 `;
-const logoutRoute = `import { Form, redirect, useLoaderData } from 'react-router';
+const logoutRoute = `import { Form, redirect, useFormAction, useLoaderData, useNavigation } from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import { Card, CardContent } from '~/components/ui/card.tsx';
@@ -828,6 +832,10 @@ export function action({ context }: { context: AppLoadContext }) {
 
 export default function LogoutRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Card>
@@ -835,14 +843,14 @@ export default function LogoutRoute() {
         <h1 className='text-2xl font-semibold'>Sign out</h1>
         <Form method='post' className='flex gap-3'>
           <input type='hidden' name='_csrf' value={csrfToken} />
-          <Button type='submit'>Sign out</Button>
+          <Button type='submit' disabled={submitting}>{submitting ? 'Signing out…' : 'Sign out'}</Button>
         </Form>
       </CardContent>
     </Card>
   );
 }
 `;
-const loginRoute = `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+const loginRoute = `import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
@@ -899,6 +907,10 @@ export async function action({ request, context }: { request: Request; context: 
 export default function LoginRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Form method='post' className='grid gap-4'>
@@ -924,7 +936,7 @@ export default function LoginRoute() {
           className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
         />
       </label>
-      <Button type='submit'>Sign in</Button>
+      <Button type='submit' disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
     </Form>
   );
 }

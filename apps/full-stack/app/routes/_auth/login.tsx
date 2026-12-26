@@ -1,4 +1,11 @@
-import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+import {
+  Form,
+  redirect,
+  useActionData,
+  useFormAction,
+  useLoaderData,
+  useNavigation,
+} from 'react-router';
 
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
@@ -55,6 +62,10 @@ export async function action({ request, context }: { request: Request; context: 
 export default function LoginRoute() {
   const { csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Form method="post" className="grid gap-4">
@@ -82,7 +93,9 @@ export default function LoginRoute() {
           className="h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs"
         />
       </label>
-      <Button type="submit">Sign in</Button>
+      <Button type="submit" disabled={submitting}>
+        {submitting ? 'Signing in…' : 'Sign in'}
+      </Button>
     </Form>
   );
 }
