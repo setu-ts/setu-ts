@@ -1133,7 +1133,9 @@ describe('full-stack styling foundation (M123)', () => {
     expect(contentsOf('app/components/layouts/LoginLayout.tsx')).toContain('<Card>');
     for (const route of ['_index', 'products._index'])
       expect(contentsOf(`app/routes/_app/${route}.tsx`)).toContain('<Card>');
-    expect(contentsOf('app/routes/_auth/login.tsx')).toContain("<Button type='submit'>");
+    expect(contentsOf('app/routes/_auth/login.tsx')).toContain(
+      "<Button type='submit' disabled={submitting}>",
+    );
     expect(contentsOf('app/components/theme-toggle.tsx')).toContain("variant='ghost'");
     expect(contentsOf('app/components/theme-toggle.tsx')).toContain(
       "media.removeEventListener('change', apply)",
