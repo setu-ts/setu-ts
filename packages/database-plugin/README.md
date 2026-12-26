@@ -240,7 +240,10 @@ inside a JSON field. DynamoDB takes as instances only a `Date` with a declared e
 number that is not whole with `InvalidFieldValueError` (400), but drops the fraction in the data of
 a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the point, and no `_`
 after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the data of one Prisma
-write hold at most 10,000 members together, where each JSON value of the model itself counts as one.
+write hold at most 10,000 members together, where each JSON value of the model itself counts as one
+and each field name inside the data of a related record as one more; a time that would not be read
+back is refused, see
+[What a refused query returns to the client](https://setu-ts.dev/docs/database-errors-health/#what-a-refused-query-returns-to-the-client).
 A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
 with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
 may begin with `$`. Drizzle on PostgreSQL, CockroachDB and MySQL, Prisma and D1 also refuse a
@@ -398,10 +401,12 @@ to 7.7 always keep up to 1,000 query plans in memory for single queries and as m
 which is also the default. Prisma keeps one plan for each form of a query. Some values are part of
 that form, such as `limit`, `offset`, an enum value, a value compared inside a JSON field (except
 with `contains`), the names in a JSON path and a whole number below -2,147,483,648 or above
-2,147,483,647 on an `Int` or `Float` field. The option limits how many plans of each kind are kept.
-The plugin logs one warning for each Prisma connection at start when the client is created without
-the option or with more than 100; `0` turns the cache off. An application with more than 100
-different queries in regular use pays a little time to compile them again.
+2,147,483,647 on an `Int` or `Float` field. In the data of a related record, so are text for a
+`BigInt`, `Decimal`, `DateTime` or `Bytes` field and a number for a `Decimal` field. The option
+limits how many plans of each kind are kept. The plugin logs one warning for each Prisma connection
+at start when the client is created without the option or with more than 100; `0` turns the cache
+off. An application with more than 100 different queries in regular use pays a little time to
+compile them again.
 
 For Drizzle, wrap a configured Promise-aware driver and explicit transaction bridge with
 `createDrizzleDatabase()` and pass that opaque configuration beside a table registry. Every field

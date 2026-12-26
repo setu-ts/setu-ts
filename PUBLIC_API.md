@@ -2755,10 +2755,17 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   number; `null` and a boolean are refused with `InvalidFieldValueError` (400). The lists in the
   data of one write through Prisma hold at most 10,000 members together, related records included,
   and a `Date` in a condition, a key or the data has a year from 0000 to 9999; anything else is
-  refused with `InvalidFieldValueError` (400). Data for a JSON field of the model itself counts as
-  one value, and each member of a list of JSON as one; a `Date` there is not checked, so pass it as
-  text. The lists and dates inside JSON of a related record are checked too. An object in the data
-  of a write through Prisma may not have a reserved name at any depth; it is refused with
+  refused with `InvalidFieldValueError` (400). Each field name inside the data of a related record
+  counts as one more member; split a larger write into several in one transaction. In the data of a
+  write, a time that would not be read back is refused the same way: on MySQL one before the year
+  0100, and one that a column with fewer than three decimals would round to the year 10000.
+  `@db.Date` and `@db.Time` columns take both. The column is read from the schema the client
+  carries; without it, only the rule for MySQL applies, to every column. Of these two rules, only
+  the one for MySQL holds in the data of a related record, and only for a `Date`: validate text and
+  the last half second of 9999 there. Data for a JSON field of the model itself counts as one value,
+  and each member of a list of JSON as one; a `Date` there is not checked, so pass it as text. The
+  lists and dates inside JSON of a related record are checked too. An object in the data of a write
+  through Prisma may not have a reserved name at any depth; it is refused with
   `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its column: a
   number, bigint or boolean is sent as text to a text column, and a number column refuses a `Date`
   and text that is not a number (a whole number for an integer column) with `InvalidFieldValueError`

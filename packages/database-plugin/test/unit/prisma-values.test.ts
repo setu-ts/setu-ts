@@ -12,6 +12,7 @@ function setup(
   keys: readonly string[] = ['id'],
   fields?: Record<string, { typeName: string; modelName?: string }>,
   schema?: string,
+  provider: 'postgresql' | 'mysql' = 'postgresql',
 ) {
   const wheres: unknown[] = [];
   const created: unknown[] = [];
@@ -41,7 +42,7 @@ function setup(
         ...(schema === undefined ? {} : { _engineConfig: { inlineSchema: schema } }),
       } as never,
       'Row',
-      'postgresql',
+      provider,
       keys,
       keys.length > 1 ? keys.join('_') : undefined,
     ),
@@ -501,7 +502,29 @@ model Row {
       (count) => ({ list: inherited({}, { set: Array(count).fill(1) }) }),
     ],
     ['a push of JSON', 'list', (count) => ({ list: { push: Array(count).fill([1, 2]) } })],
-    ['related records', 'owner', (count) => ({ owner: { create: Array(count).fill({}) } })],
+    // The name `create` counts as one, and so does each field of a related record.
+    ['related records', 'owner', (count) => ({ owner: { create: Array(count - 1).fill({}) } })],
+    [
+      'the fields of related records',
+      'owner',
+      (count) => ({
+        owner: {
+          create: [
+            ...Array.from({ length: 2_499 }, () => ({ a: 1, b: null, c: 'x' })),
+            Object.fromEntries(Array.from({ length: count - 9_998 }, (_, i) => [`f${i}`, i])),
+          ],
+        },
+      }),
+    ],
+    [
+      'JSON of a related record',
+      'owner',
+      (count) => ({
+        owner: {
+          update: { js: Object.fromEntries(Array.from({ length: count - 2 }, (_, i) => [i, i])) },
+        },
+      }),
+    ],
     ['two fields', 'n', (count) => ({ n: Array(count - 1).fill('1'), i: [1] })],
   ])('takes 10,000 members in the lists of one write: %s', async (_label, field, data) => {
     const f = setup(['id'], { ...fields, ...JSON_LIST }, SCHEMA);
@@ -638,6 +661,103 @@ describe('the values and times of a Prisma condition', () => {
       }
     }
     expect([f.created.length, f.wheres.length]).toEqual([2, 2]);
+  });
+});
+
+describe('a time Prisma stores', () => {
+  const at = (attribute: string): string =>
+    `model Row {\n  id Int @id\n  at DateTime? ${attribute}\n}`;
+  const DATE_TIME = { at: { typeName: 'DateTime', modelName: 'Row' } };
+  /** Whether each way to write `time` into `at` is taken; they all agree. */
+  async function taken(
+    time: string,
+    attribute: string | undefined,
+    provider: 'postgresql' | 'mysql',
+  ): Promise<boolean> {
+    const f = setup(
+      ['id'],
+      DATE_TIME,
+      attribute === undefined ? undefined : at(attribute),
+      provider,
+    );
+    const answers = new Set<boolean>();
+    for (const value of [
+      new Date(time),
+      time,
+      { set: time },
+      [time],
+      { push: [new Date(time)] },
+      new Json(time),
+    ]) {
+      for (const run of [
+        () => f.source.create({ at: value }),
+        () => f.source.update('1', { at: value }),
+      ]) {
+        answers.add(
+          await run().then(
+            () => true,
+            (error: unknown) => {
+              expect(error).toBeInstanceOf(InvalidFieldValueError);
+              return false;
+            },
+          ),
+        );
+      }
+    }
+    expect(answers.size).toBe(1);
+    return answers.has(true);
+  }
+
+  it.each([
+    ['@db.Timestamp(0)', 'postgresql', '23:59:59.499', '23:59:59.500'],
+    ['@db.Timestamptz( 1 )', 'postgresql', '23:59:59.949', '23:59:59.950'],
+    ['@pg.Timestamp(2)', 'postgresql', '23:59:59.994', '23:59:59.995'],
+    ['@db.DateTime(0)', 'mysql', '23:59:59.499', '23:59:59.500'],
+    ['@db.DateTime', 'mysql', '23:59:59.499', '23:59:59.500'],
+    ['@map("a // @db.Date") @db.Timestamp', 'mysql', '23:59:59.499', '23:59:59.500'],
+  ] as const)(
+    'refuses one that %s on %s rounds past 9999',
+    async (column, provider, last, over) => {
+      expect(await taken(`9999-12-31T${last}Z`, column, provider)).toBe(true);
+      expect(await taken(`9999-12-31T${over}Z`, column, provider)).toBe(false);
+      expect(await taken('2026-12-31T23:59:59.999Z', column, provider)).toBe(true);
+    },
+  );
+
+  it.each([
+    [undefined, 'postgresql'],
+    ['', 'postgresql'],
+    ['', 'mysql'],
+    ['@db.Timestamp', 'postgresql'],
+    ['@db.Timestamptz(3)', 'postgresql'],
+    ['@db.Date', 'mysql'],
+    ['@db.Time(0)', 'postgresql'],
+    ['@map("@db.Timestamp(0)") // @db.Timestamp(0)', 'postgresql'],
+  ] as const)('takes the last time of 9999 for %s on %s', async (column, provider) => {
+    expect(await taken('9999-12-31T23:59:59.999Z', column, provider)).toBe(true);
+  });
+
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['@db.DateTime(6)', false],
+    ['@db.Date', true],
+    ['@db.Time(0)', true],
+  ] as const)('takes a time before the year 0100 for %s on MySQL: %s', async (column, answer) => {
+    expect(await taken('0099-12-31T23:59:59.999Z', column, 'mysql')).toBe(answer);
+    expect(await taken('0100-01-01T00:00:00.000Z', column, 'mysql')).toBe(true);
+    expect(await taken('0000-01-01T00:00:00.000Z', column, 'postgresql')).toBe(true);
+  });
+
+  it('checks a Date of a related record, and takes any in a condition', async () => {
+    const f = setup(['id'], DATE_TIME, at(''), 'mysql');
+    const early = new Date('0099-12-31T00:00:00Z');
+    await expect(f.source.create({ owner: { create: { at: early } } })).rejects.toBeInstanceOf(
+      InvalidFieldValueError,
+    );
+    await f.source.create({ owner: { create: { at: '0099-12-31T00:00:00Z' } } });
+    await f.source.count({ at: early });
+    expect([f.created.length, f.wheres.length]).toEqual([1, 1]);
   });
 });
 

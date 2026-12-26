@@ -219,20 +219,42 @@ function inlineSchemaOf(client: unknown): string | undefined {
 }
 
 /**
- * Whether the schema declares `field` of `model` as `Json[]`. Prisma's own field
- * references name the type `Json` for a list too. A schema that cannot be read
- * declares none. The first block of the name counts, one in a block comment too.
+ * The line of the schema that declares `field` of `model`, or `undefined` when
+ * the schema shows none. The first block of the name counts, one in a block
+ * comment too.
  */
-function isJsonList(client: unknown, model: unknown, field: string): boolean {
-  if (typeof model !== 'string') return false;
+function fieldLineOf(client: unknown, model: unknown, field: string): string | undefined {
+  if (typeof model !== 'string') return undefined;
   let open = false;
   for (const line of inlineSchemaOf(client)?.split('\n') ?? []) {
-    const [, name, type] = /^\s*(\w+)\s+(\w+\s*\[|\w+)/.exec(line) ?? [];
     if (!open) open = /^\s*(?:model|view)\s+(\w+)\s*\{/.exec(line)?.[1] === model;
-    else if (/^\s*\}/.test(line)) return false;
-    else if (name === field) return /^Json\s*\[$/.test(type!);
+    else if (/^\s*\}/.test(line)) return undefined;
+    else if (/^\s*(\w+)\s+\w/.exec(line)?.[1] === field) return line;
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Whether the schema declares `field` of `model` as `Json[]`. Prisma's own field
+ * references name the type `Json` for a list too.
+ */
+function isJsonList(client: unknown, model: unknown, field: string): boolean {
+  return /^\s*\w+\s+Json\s*\[/.test(fieldLineOf(client, model, field) ?? '');
+}
+
+/** The column type a field declares, such as `Timestamp` with 0 decimals, as far as the schema shows it. */
+function columnTypeOf(
+  client: unknown,
+  model: unknown,
+  field: string,
+): { readonly name?: string; readonly decimals?: number } {
+  // Text in quotes and a comment can hold an attribute that is none.
+  const line = fieldLineOf(client, model, field)
+    ?.replace(/"(?:[^"\\]|\\.)*"/g, '')
+    .split('//')[0];
+  const [, name, decimals] = /@\w+\.(\w+)(?:\s*\(\s*(\d+)\s*\))?/.exec(line ?? '') ?? [];
+  if (name === undefined) return {};
+  return decimals === undefined ? { name } : { name, decimals: Number(decimals) };
 }
 
 /**
@@ -1508,6 +1530,7 @@ function createPrismaDataSourceInner(
       : await client.$transaction(run, { maxWait: 2000, timeout: transactionTimeout });
   };
 
+  const target: IWriteTarget = { client, entity, fields: delegate.fields, provider };
   return checkedSource({
     [KEY_COLUMNS]: keyColumns,
     async findById(id) {
@@ -1557,11 +1580,11 @@ function createPrismaDataSourceInner(
       ),
 
     async create(data) {
-      return await delegate.create({ data: checkedData(client, entity, delegate.fields, data) });
+      return await delegate.create({ data: checkedData(target, data) });
     },
 
     async update(id, data) {
-      data = checkedData(client, entity, delegate.fields, withoutKeyColumns(id, data));
+      data = checkedData(target, withoutKeyColumns(id, data));
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(
           'composite-key',
@@ -1628,7 +1651,7 @@ function createPrismaDataSourceInner(
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'prisma', checked.problem);
       }
-      data = checkedData(client, entity, delegate.fields, withoutKeyColumns(id, checked.data));
+      data = checkedData(target, withoutKeyColumns(id, checked.data));
       const condition = preconditionOf(checked.where);
       try {
         if (conditionalPath === 'count') {
@@ -1733,6 +1756,47 @@ function isDate(value: unknown): value is Date {
 function timeMisfit(value: unknown): string | undefined {
   return isDate(value) && !hasFourDigitYear(value.getTime())
     ? 'takes a time in the years 0000 to 9999.'
+    : undefined;
+}
+
+/** What the data of a write is checked against. */
+interface IWriteTarget {
+  readonly client: unknown;
+  readonly entity: string;
+  readonly fields: PrismaFields | undefined;
+  readonly provider: PrismaSqlProvider | undefined;
+}
+
+/** The first time Prisma reads back from MySQL as it was written. */
+const FIRST_MYSQL_TIME = Date.parse('0100-01-01T00:00:00.000Z');
+
+/** The first time after the year 9999. */
+const YEAR_10000 = Date.parse('+010000-01-01T00:00:00.000Z');
+
+/** The column types that keep only the day or only the time of day. */
+const PARTIAL_TIMES: ReadonlySet<string | undefined> = new Set(['Date', 'Time', 'Timetz']);
+
+/**
+ * Why a stored `value` would not be read back as a time, or `undefined` when it
+ * would or is no `Date`. The column of a field of a related model is not known.
+ */
+function storedTimeMisfit(
+  { client, fields, provider }: IWriteTarget,
+  field: string,
+  value: unknown,
+): string | undefined {
+  if (!isDate(value)) return undefined;
+  const time = value.getTime();
+  const early = provider === 'mysql' && time < FIRST_MYSQL_TIME;
+  // No column rounds by more than half a second.
+  if (!early && time < YEAR_10000 - 500) return undefined;
+  const { name, decimals } = columnTypeOf(client, fields?.[field]?.modelName, field);
+  if (PARTIAL_TIMES.has(name)) return undefined;
+  if (early) return 'takes a time from the year 0100 on MySQL.';
+  // MySQL keeps no decimals in a type declared without their number.
+  const kept = decimals ?? (provider === 'mysql' && name !== undefined ? 0 : undefined);
+  return kept !== undefined && time >= YEAR_10000 - 500 / 10 ** kept
+    ? 'keeps fewer decimals than this time, which would round to the year 10000.'
     : undefined;
 }
 
@@ -1873,19 +1937,18 @@ function checkedValue(
 /**
  * A copy of the own fields of a write's data, checked at every depth for what
  * Prisma cannot take as data: an object with the name Prisma reserves, a
- * decimal with too many digits, a `Date` whose year does not have four digits,
- * and lists with too many members together. Text is read as a decimal only below
- * a `Decimal` field of this model; the fields of a related model are not known
- * here. Data for a JSON field of this model is one value: the lists and dates
+ * decimal with too many digits, a time that would not be read back, and lists
+ * with too many members together, where each name inside the data of a related
+ * record counts as one more. Text is read as a decimal or a time only below such
+ * a field of this model; the fields of a related model are not known here. Data for a JSON field of this model is one value: the lists and dates
  * inside are not looked at. The answer of a `toJSON()` is not counted, and an
  * object used twice in one field counts once.
  */
 function checkedData(
-  client: unknown,
-  entity: string,
-  fields: PrismaFields | undefined,
+  target: IWriteTarget,
   data: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
+  const { client, entity, fields } = target;
   // Prisma answers data that is no object: it refuses a JSON `null` from a request.
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return data;
   const copy = { ...data };
@@ -1893,8 +1956,15 @@ function checkedData(
   let members = 0;
   const jsonMembers: [field: string, count: number][] = [];
   for (const [field, value] of Object.entries(copy)) {
-    const decimal = fields?.[field]?.typeName === 'Decimal';
-    const json = fields?.[field]?.typeName === 'Json';
+    const type = fields?.[field]?.typeName;
+    const decimal = type === 'Decimal';
+    const json = type === 'Json';
+    /** Refuses text of a `DateTime` field of this model as the time it names. */
+    const checkTimeText = (text: unknown): void => {
+      if (type === 'DateTime') {
+        refuseMisfit(entity, field, storedTimeMisfit(target, field, valueForm(type, text)));
+      }
+    };
     if (json) jsonMembers.push([field, outerMembers(value)]);
     const open: unknown[] = [value];
     const seen = new Set<unknown>();
@@ -1902,6 +1972,7 @@ function checkedData(
       const one = open.pop();
       if (isDecimal(one) || typeof one !== 'object' || one === null) {
         if (decimal || isDecimal(one)) refuseMisfit(entity, field, digitMisfit(one));
+        checkTimeText(one);
         continue;
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
@@ -1911,17 +1982,25 @@ function checkedData(
         members += one.length;
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
       }
-      if (!json) refuseMisfit(entity, field, timeMisfit(one));
+      if (!json) {
+        refuseMisfit(entity, field, timeMisfit(one) ?? storedTimeMisfit(target, field, one));
+      }
       const { toJSON } = one as { toJSON?: unknown };
       if (typeof toJSON === 'function') {
         if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
+        else if (type === 'DateTime' && !isDate(one)) checkTimeText(toJSON.call(one));
         continue;
       }
       assertUnreserved(entity, one);
+      // A relation has no type here. The members of a list are counted above.
+      const named = type === undefined && !Array.isArray(one);
       // Inherited fields too, as Prisma reads them.
-      for (const name in one) open.push((one as Record<string, unknown>)[name]);
+      for (const name in one) {
+        if (named && ++members > MAX_PRISMA_VALUES) refuseLongLists(entity);
+        open.push((one as Record<string, unknown>)[name]);
+      }
     }
-    copy[field] = dataForm(fields?.[field]?.typeName, value);
+    copy[field] = dataForm(type, value);
   }
   // The schema is read only when the lists of JSON decide.
   if (jsonMembers.reduce((sum, [, count]) => sum + count, members) > MAX_PRISMA_VALUES) {
@@ -1948,7 +2027,9 @@ function outerMembers(value: unknown): number {
 /** Refuses data whose lists hold more members than one write takes. */
 function refuseLongLists(entity: string): never {
   throw new InvalidFieldValueError(entity, {
-    cause: new Error(`The lists in one write hold at most ${MAX_PRISMA_VALUES} members together.`),
+    cause: new Error(
+      `The lists and the fields of related records in one write are at most ${MAX_PRISMA_VALUES} together.`,
+    ),
   });
 }
 
