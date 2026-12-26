@@ -456,7 +456,8 @@ describe('generateModule in a full-stack project', () => {
         'A non-empty name is required.',
         'session.token',
         "created.headers.get('location')",
-        'Data example',
+        "name: unique + ' data', _csrf: session.token",
+        "(await afterData.text()).includes(unique + ' data'), true",
         'import { anonymousSession, signedInSession }',
         'unsigned.status, 302',
         "unsigned.headers.get('location'), '/login'",
@@ -732,7 +733,7 @@ describe('full-stack module --fields', () => {
     const html =
       '<nav><ul><li>Dashboard</li></ul></nav>' +
       '<ul data-list="articles" class="list-disc"><li>Example</li></ul>';
-    expect(pattern.exec(html)?.[1]).toBe('Example');
+    expect(pattern.exec(html)?.[1]).toBe('<li>Example</li>');
   });
 
   it('page renders one input per field and passes them to parse', () => {
@@ -1075,7 +1076,7 @@ describe('full-stack module --fields rendering arms', () => {
     // that merely contains the same digits cannot satisfy the assertion.
     expect(e2e).toContain('const html = await read.text();');
     expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
-    expect(e2e).toContain('const unique = String(Date.now());');
+    expect(e2e).toContain('const unique = String(1 + Math.floor(Math.random() * 2_000_000_000));');
     expect(e2e).toContain('{ count: unique }');
     expect(e2e).toContain("list.includes('>' + unique + '</li>')");
     expect(e2e).toContain('String(item.count)');

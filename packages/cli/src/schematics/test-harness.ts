@@ -297,10 +297,13 @@ function assertTestDatabase(): void {
   }
   const expected = parseEnv(text).DATABASE_URL;
   if (!expected || process.env.DATABASE_URL === expected) return;
+  const literal = expected.includes('$')
+    ? ' Write each $ in the address as %24: some runtimes expand $NAME.'
+    : '';
   throw new Error(
     'DATABASE_URL is not the test database .env.test names. Unset it in this shell, ' +
       'and run the tests through the test scripts, which load .env.test.' +
-      (expected.includes('$') ? ' Write each $ in the address as %24: some runtimes expand $NAME.' : ''),
+      literal,
   );
 }
 `;
