@@ -497,12 +497,11 @@ describe('generated page test', () => {
     );
     expect(test).toContain('const page = await fetch(server.baseUrl');
     expect(test).toContain(
-      "await submitForm(\n        server.baseUrl,\n        '/articles?index',\n        await page.text(),\n        { name: 'Example' },",
+      "await submitForm(\n        server.baseUrl,\n        '/articles?index',\n        await page.text(),\n        { name: unique },",
     );
     expect(test).toContain('created.status, 303');
-    expect(test).toContain(
-      `/data-list="articles"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? ''`,
-    );
+    expect(test).toContain(`/data-list="articles"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
+    expect(test).toContain("list.includes('>' + unique + '</li>')");
     expect(test).not.toContain('postForm(');
     expect(test).not.toContain("(await read.text()).includes('Example')");
   });
