@@ -793,7 +793,9 @@ describe('a time Prisma stores', () => {
     };
     const source = createPrismaDataSource(client as never, 'Row', 'postgresql', ['id'], undefined);
     reads = 0;
-    await source.create({ at: Array(100).fill('9999-12-31T23:59:59.999Z') });
+    for (const at of [Array(100).fill('9999-12-31T23:59:59.999Z'), '2026-01-01T23:59:59.999Z']) {
+      await source.create({ at });
+    }
     expect(reads).toBe(1);
   });
 

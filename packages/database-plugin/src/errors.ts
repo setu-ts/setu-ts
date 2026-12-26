@@ -573,8 +573,8 @@ export class UnsupportedQueryFeatureError extends Error {
  * 10,000.
  *
  * It is raised before any query runs and answers `400 Bad Request` with a fixed
- * detail, one for query options and keys and one for the data of a write,
- * because the value usually comes from the request. The message names the
+ * detail, one for query options and keys and two for the data of a write (no
+ * object, or too many fields), because the value usually comes from the request. The message names the
  * option and the rule, never the field or the value. Drizzle on PostgreSQL,
  * CockroachDB and MySQL, and Prisma, also raise it for a condition with too
  * many values; on Prisma for SQLite and SQL Server, earlier reads of the same

@@ -53,6 +53,7 @@ import {
   D1_COUNT_ALIAS,
   assertD1WriteData,
   assertD1WriteNames,
+  updatedRow,
   D1_WRITE_REFUSED_DETAILS,
   assertD1Limit,
   d1CallerRefusal,
@@ -580,7 +581,7 @@ export function createD1TransactionDataSource(
         });
       }
       buffer.add(buildUpdate(target, id, data), writeContext(target, data));
-      return { ...current, ...data };
+      return updatedRow(current, data);
     },
 
     async delete(id: EntityKey): Promise<boolean> {
@@ -606,7 +607,7 @@ export function createD1TransactionDataSource(
         buildOwnWriteCheck(target, id, condition),
         writeContext(target, patch),
       );
-      return { ...current, ...patch };
+      return updatedRow(current, patch);
     },
 
     async deleteWhere(id, where) {

@@ -25,7 +25,7 @@ import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
 import { FieldEncryptionConfigError } from '../encryption/errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
 import { stampedNames, stampWriteData, type WriteStamps } from './write-stamps.ts';
-import { checkWriteData, tooManyValues } from '../query/query-input.ts';
+import { checkWriteData, isPlainObject, tooManyValues } from '../query/query-input.ts';
 
 /**
  * The field-level encryption a {@linkcode DatabaseService} applies: the
@@ -1332,10 +1332,17 @@ export class DatabaseService implements IDatabaseService {
       fieldKeyOf(this._adapter),
       stampedNames(writeStamps, entity),
     );
-    /** The checks every write's data passes before anything reads it. */
-    const checkData = (data: Partial<Record<string, unknown>>): void => {
+    /**
+     * Checks the data of a write and copies its own fields, so a caller that
+     * changes its object during the write changes nothing that was checked.
+     */
+    const checkedCopy = (
+      data: Partial<Record<string, unknown>>,
+    ): Partial<Record<string, unknown>> => {
       checkWriteData(data);
-      checkStampNames(Object.keys(data));
+      const copy = { ...data };
+      checkStampNames(Object.keys(copy));
+      return copy;
     };
     // The outer write path opens its OWN transaction — it calls
     // `openTransaction`, never the public `transaction()`, which would JOIN an
@@ -1504,7 +1511,9 @@ export class DatabaseService implements IDatabaseService {
         ? {}
         : {
             async updateWhere(id, where, data) {
-              checkData(data);
+              // A class instance is no payload here; the adapter refuses it.
+              const copy = checkedCopy(data);
+              if (isPlainObject(data)) data = copy;
               // An outer write on a watched entity runs through its own
               // transaction — or is refused with `OuterWriteInTransactionError`
               // inside an open transaction — so the write and its
@@ -1641,7 +1650,7 @@ export class DatabaseService implements IDatabaseService {
         }
       },
       async create(data) {
-        checkData(data);
+        data = checkedCopy(data);
         // An outer write on a watched entity runs through its own
         // transaction — or is refused with `OuterWriteInTransactionError`
         // inside an open transaction — so the write and its listeners
@@ -1671,7 +1680,7 @@ export class DatabaseService implements IDatabaseService {
         return result;
       },
       async update(id, data) {
-        checkData(data);
+        data = checkedCopy(data);
         if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity, entityKey)) {
           return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
             (await scopedDataSourceOf(uow, entity)).update(id, data),

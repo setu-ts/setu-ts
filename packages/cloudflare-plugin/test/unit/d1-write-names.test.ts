@@ -49,8 +49,15 @@ describe('the field names of a D1 write', () => {
   });
 
   it('takes another column in any spelling', async () => {
-    const [source] = setup().sources;
-    expect(await source.update('a', { NAME: 'Bo' })).toEqual({ id: 'a', name: 'Bo' });
+    for (const source of setup().sources) {
+      expect(await source.update('a', { NAME: 'Bo' })).toEqual({ id: 'a', name: 'Bo' });
+    }
+    for (const source of setup().sources) {
+      expect(await source.updateWhere!('a', { name: 'Ann' }, { Name: 'Bo' })).toEqual({
+        id: 'a',
+        name: 'Bo',
+      });
+    }
   });
 
   it('keys a field name by its ASCII lower case, before connect()', () => {

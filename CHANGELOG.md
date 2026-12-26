@@ -42,6 +42,10 @@ All notable changes to this project are documented here. The format follows
   stamped or encrypted column takes its configured spelling, and a write names a column once. A
   custom adapter opts in with `IDatabaseAdapter.fieldKey`
   ([upgrade step](docs/upgrading.md#spell-field-names-on-d1-as-they-are-configured-and-implement-fieldkey-in-a-custom-adapter)).
+- **BREAKING — database-plugin, cloudflare-plugin, multi-tenancy-plugin** (PR pending) — `create`,
+  `update` and `updateWhere` of a tenant store take an object of fields. Text, a list, bytes, `null`
+  and `undefined` are refused with a 400
+  ([upgrade step](docs/upgrading.md#pass-create-and-update-an-object-of-fields)).
 - **BREAKING — database-plugin** (PR pending) — One write names at most 10,000 fields, and Cloud
   Bigtable refuses a column named like a member of every object, such as `toString`, with a 400
   ([upgrade step](docs/upgrading.md#name-at-most-10000-fields-in-one-create-or-update)).
@@ -169,9 +173,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **database-plugin, cloudflare-plugin, multi-tenancy-plugin** (PR pending) — `create`, `update` and
-  `updateWhere` of a tenant store take an object of fields. Text, a list, bytes, `null` and
-  `undefined` are refused with a 400.
 - **database-plugin** (PR pending) — A statement the database cancelled (PostgreSQL `57014`, MySQL
   `3024`) answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).

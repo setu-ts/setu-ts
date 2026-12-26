@@ -148,23 +148,22 @@ Split longer lists, or use your own Prisma client. Keep other times in a text or
 **Who:** applications on Prisma that write thousands of related records at once, or times at the
 edges of the calendar.
 
-In the data of one write, each object inside related data counts as five of the 10,000 members and
-each name as one, `create` and `where` included: 999 new records of four fields fit. Split more into
-several writes in one transaction.
+Each object inside related data counts as five of the 10,000 members of a write, and each name and
+each list member as one: 999 new records of four fields fit in one `create` list. Split larger
+writes.
 
-On MySQL, a stored date and time starts at the year 0100. A column with fewer than three decimals,
-such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would round to the year 10000, and
-`@db.Time(0)` one that would round to midnight: send whole seconds. Validate times in related
-records yourself. A refused write answers `InvalidFieldValueError` (400).
+On MySQL, a `DateTime` column starts at the year 0100, except `@db.Date` and `@db.Time`. A column
+with fewer than three decimals, such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would
+round to the year 10000, and `@db.Time(0)` one that would round to midnight: send whole seconds.
+Validate times in related records yourself. A refused write answers `InvalidFieldValueError` (400).
 
 ### Pass a tenant store the model's own columns, without a Prisma `connect` or `create`
 
-**Who:** applications on Prisma that keep all tenants in one table and write related records through
+**Who:** applications on Prisma with one table for all tenants that write related records through
 the tenant store.
 
 In a store with a tenant column, `create`, `update` and `updateWhere` take the columns of the model.
-A relation answers `UnknownPayloadFieldError` (400). Write each record through the store, in one
-transaction:
+A relation answers `UnknownPayloadFieldError` (400). Write each record through the store:
 
 ```typescript
 await db.transaction(async (uow) => {
@@ -174,17 +173,27 @@ await db.transaction(async (uow) => {
 });
 ```
 
-A foreign key can name any row: check that the row belongs to the tenant first.
+A foreign key can name any row: check that the row belongs to the tenant first. Through the
+multi-tenancy plugin, pass `uow` as the last argument of `getRepository`.
 
 ### Spell field names on D1 as they are configured, and implement `fieldKey` in a custom adapter
 
 **Who:** applications on D1 that write a column in other capitals than the key, tenant, stamp or
-encryption settings, and authors of adapters for a database that ignores the case of a column name.
+encryption settings, and authors of adapters that send field names as column names to a database
+that ignores their case.
 
 A write that names such a column in another spelling, or one column twice, answers
-`UnknownPayloadFieldError` (400). A query does so for an encrypted field. Use the configured
-spelling. In a custom adapter, return equal keys from `fieldKey(field)` for names that reach one
-column.
+`UnknownPayloadFieldError` (400). A query does so for the encrypted, blind-index and tenant columns
+of field encryption. Use the configured spelling. In a custom adapter, return equal keys from
+`fieldKey(field)` for names that reach one column.
+
+### Pass `create` and `update` an object of fields
+
+**Who:** applications that pass a request body to a repository or a tenant store without validating
+it.
+
+`create` and `update`, and `updateWhere` of a tenant store, answer 400 for text, a list, bytes,
+`null` or `undefined`. Validate the body with a schema first.
 
 ### Name at most 10,000 fields in one `create` or `update`
 
@@ -193,7 +202,7 @@ Bigtable with a column named like a member of every object, such as `toString`.
 
 More fields answer `InvalidQueryError` (400). Keep them in one object field, or split the update. On
 Cloud Bigtable, a column with such a name answers `UnknownPayloadFieldError` (400): give the field
-another name.
+another name, or map it to another column with `columns`.
 
 ### Create the Prisma client with `queryPlanCacheMaxSize: 100`
 

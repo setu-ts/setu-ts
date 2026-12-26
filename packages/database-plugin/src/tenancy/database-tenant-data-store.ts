@@ -34,8 +34,8 @@
  * spread/stamped LAST so a caller's filter or payload cannot override it, and
  * every `update` payload has the tenant column STRIPPED. `update` and
  * `delete` look the row up under the tenant, so a foreign tenant's id is a
- * no-op. A payload names the entity's own columns only; any other name is
- * refused. In the schema and database arms a row simply does not exist in
+ * no-op. On Prisma a payload names the model's own columns only; a
+ * relation is refused. In the schema and database arms a row simply does not exist in
  * another tenant's schema or database, so the plain repository call is the
  * isolation.
  *
@@ -451,8 +451,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   /**
-   * Refuses write data that names anything but the entity's own columns, or the
-   * tenant column in another spelling than the configured one.
+   * Refuses write data that names a relation or an unknown field on Prisma, or the
+   * tenant column in another spelling on an adapter with `fieldKey`.
    *
    * @throws {UnknownPayloadFieldError} For that name (400)
    */
@@ -721,6 +721,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    // Read once: what is checked is what is written.
+    data = { ...data };
     this.#checkColumns(entity, data);
     // The tenant column is stamped LAST so a caller's payload cannot override it.
     const created = await this.#repo(entity).create({ ...data, [col]: tenantId });
@@ -744,6 +746,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    // Read once: what is checked is what is written.
+    data = { ...data };
     this.#checkColumns(entity, data);
     const repo = this.#repo(entity);
     // Strip the tenant column from the payload so no update can move a row
@@ -843,8 +847,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    *   conditional update
    * @throws {InvalidQueryError} When `data` is not an object of fields, or names
    *   more than 10,000
-   * @throws {UnknownPayloadFieldError} When `data` names anything but the
-   *   entity's own columns, or the tenant column in another spelling
+   * @throws {UnknownPayloadFieldError} When `data` names a relation or an
+   *   unknown field on Prisma, or the tenant column in another spelling on an
+   *   adapter with `fieldKey` (column arm)
    */
   async updateWhere<E, Id>(
     tenantId: string,
@@ -862,6 +867,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       });
     }
     const { col, where: checked } = this.#precondition(entity, where);
+    data = { ...data };
     this.#checkColumns(entity, data);
     // `Object.fromEntries` defines own data properties: assigning an own
     // `__proto__` key from JSON would run the prototype setter and drop it,

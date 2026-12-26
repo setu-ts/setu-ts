@@ -105,6 +105,34 @@ describe('a tenant store over a database that ignores the case of a column name'
       }
     });
     expect(db.executed).toHaveLength(before);
+  });
+
+  it('keeps a condition and a record key within the tenant, in any spelling', async () => {
+    const service = await serviceOver(new D1Adapter(new SqliteD1(DDL)));
+    const store = new DatabaseTenantDataStore(service, 'tenant_id');
+    await store.create('a', 'docs', { id: '1', title: 'x' });
+    await store.create('b', 'docs', { id: '2', title: 'y' });
+    const before = await service.getRepository('docs').findAll();
+    expect(await store.find('a', 'docs', { TENANT_ID: 'a' })).toHaveLength(1);
+    expect(await store.find('a', 'docs', { TENANT_ID: 'b' })).toEqual([]);
+    for (const TENANT_ID of ['a', 'b']) {
+      expect(await store.updateWhere!('a', 'docs', '2', { TENANT_ID }, { title: 'z' })).toBeNull();
+      expect(await store.deleteWhere!('a', 'docs', '2', { TENANT_ID })).toBe(false);
+    }
+    for (const run of [
+      () => store.findById('a', 'docs', { ID: '2' }),
+      () => store.update('a', 'docs', { ID: '2' }, { title: 'z' }),
+      () => store.delete('a', 'docs', { ID: '2' }),
+    ]) {
+      await expect(run()).rejects.toThrow("missing required column 'id'");
+    }
+    expect(await service.getRepository('docs').findAll()).toEqual(before);
+  });
+
+  it('takes another column in any spelling', async () => {
+    const service = await serviceOver(new D1Adapter(new SqliteD1(DDL)));
+    const store = new DatabaseTenantDataStore(service, 'tenant_id');
+    await store.create('a', 'docs', { id: '1', title: 'x' });
     expect(await store.update('a', 'docs', '1', { TITLE: 'y' })).toMatchObject({
       tenant_id: 'a',
       title: 'y',
@@ -134,6 +162,16 @@ describe('write stamps over a database that ignores the case of a column name', 
       await refusal(() => repo.updateWhere!('1', { created_by: 'ann' }, { CREATED_BY: 'bo' })),
     ).toContain('CREATED_BY');
     expect(await repo.findById('1')).toMatchObject({ created_by: 'ann', updated_by: 'ann' });
+    for (const run of [
+      (data: Record<string, unknown>) => repo.update('1', data),
+      (data: Record<string, unknown>) => repo.updateWhere!('1', { id: '1' }, data),
+    ]) {
+      const data: Record<string, unknown> = { title: 'x' };
+      const write = run(data);
+      data['CREATED_BY'] = 'bo';
+      await write;
+      expect(await repo.findById('1')).toMatchObject({ created_by: 'ann', title: 'x' });
+    }
   });
 });
 
@@ -219,6 +257,41 @@ describe('a tenant store on Prisma', () => {
     expect(calls).toEqual([]);
     await store.create('a', 'docs', { id: '1', title: 'x', lines: undefined });
     expect(calls).toMatchObject([{ id: '1', title: 'x', tenant_id: 'a' }]);
+  });
+
+  it('writes the data it checked', async () => {
+    const { calls, store } = await prismaStore(columns);
+    const changing = () => {
+      let reads = 0;
+      return Object.defineProperty({ title: 'x' }, 'lines', {
+        enumerable: true,
+        get: () => (reads++ === 0 ? undefined : { create: {} }),
+      }) as Record<string, unknown>;
+    };
+    await store.create('a', 'docs', changing());
+    await store.update('a', 'docs', '1', changing());
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    for (const data of calls) expect((data as { lines?: unknown }).lines).toBeUndefined();
+  });
+
+  it('takes an object Prisma reads as one value when the client lists no columns', async () => {
+    const { calls, store } = await prismaStore();
+    class Lines {
+      readonly create = { title: 'x' };
+    }
+    expect(
+      await refusal(() => store.create('a', 'docs', { id: '1', lines: new Lines() })),
+    ).toContain('lines');
+    const one = {
+      at: new Date(0),
+      bytes: new Uint8Array(1),
+      n: { d: [1], e: 0, s: 1, toFixed: () => '1' },
+      js: { _getName: () => 'DbNull' },
+      none: null,
+      tags: ['x'],
+    };
+    await store.create('a', 'docs', { id: '1', ...one });
+    expect(Object.keys(calls[0] as object)).toEqual(expect.arrayContaining(Object.keys(one)));
   });
 
   it('leaves relations to a repository', async () => {

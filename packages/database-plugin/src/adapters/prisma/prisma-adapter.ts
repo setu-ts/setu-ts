@@ -16,7 +16,6 @@ import {
   checkedSource,
   checkExpandedPathLists,
   PRISMA_RESERVED_NAME,
-  isPlainObject,
   isWellFormedText,
 } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
@@ -253,8 +252,23 @@ interface IColumnType {
   readonly decimals?: number;
 }
 
-/** The column type `field` of `model` declares. */
+/** The column types read so far, per configuration of a client: its transactions share it. */
+const COLUMN_TYPES = new WeakMap<object, Map<string, IColumnType>>();
+
+/** The column type `field` of `model` declares. The schema is read once for each column. */
 function columnTypeOf(client: unknown, model: unknown, field: string): IColumnType {
+  const config = (client as { _engineConfig?: unknown } | null | undefined)?._engineConfig;
+  if (typeof config !== 'object' || config === null) return {};
+  let types = COLUMN_TYPES.get(config);
+  if (types === undefined) COLUMN_TYPES.set(config, (types = new Map()));
+  const column = `${String(model)}.${field}`;
+  let type = types.get(column);
+  if (type === undefined) types.set(column, (type = declaredType(client, model, field)));
+  return type;
+}
+
+/** The column type the schema shows for `field` of `model`. */
+function declaredType(client: unknown, model: unknown, field: string): IColumnType {
   const [, name, decimals] =
     /@\w+\.(\w+)(?:\s*\(\s*(\d+)\s*\))?/.exec(fieldLineOf(client, model, field) ?? '') ?? [];
   if (name === undefined) return {};
@@ -1816,6 +1830,17 @@ function storedTimeMisfit(
     : undefined;
 }
 
+/** Whether Prisma reads `value` as one value: a time, bytes, a decimal, `Prisma.DbNull` and its like. */
+function isOneValue(value: object | null): boolean {
+  return (
+    value === null ||
+    isDate(value) ||
+    ArrayBuffer.isView(value) ||
+    isDecimal(value) ||
+    typeof (value as { _getName?: unknown })._getName === 'function'
+  );
+}
+
 /** Whether `value` has the shape Prisma reads as a decimal. */
 function isDecimal(value: unknown): value is { d: unknown[]; e?: number; toFixed(): string } {
   const { d, toFixed } = (value ?? {}) as Record<string, unknown>;
@@ -1911,7 +1936,8 @@ function fitsInt64(value: number | bigint): boolean {
 /**
  * Refuses write data that names anything but a column of the model. A client
  * that does not list its fields cannot tell a relation from a JSON column, so
- * there an object is refused as the value of either.
+ * there an object is refused as the value of either, unless Prisma reads it as
+ * one value.
  */
 function checkOwnColumns(
   entity: string,
@@ -1924,7 +1950,10 @@ function checkOwnColumns(
     checkColumns(entity, fields, names);
     return;
   }
-  const nested = names.find((name) => isPlainObject(data[name]));
+  const nested = names.find((name) => {
+    const value = data[name];
+    return typeof value === 'object' && !Array.isArray(value) && !isOneValue(value);
+  });
   if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
 }
 
@@ -1977,9 +2006,9 @@ function checkedValue(
  * with too many members together, where inside the data of a related record each
  * object counts as five more and each name as one more. Text is read as a
  * decimal or a time, and the column of a time is looked at, only for a field of
- * this model: those of a related model are not known here. Data for a JSON field of this model is one value: the
- * lists and dates inside are not looked at. The answer of a `toJSON()` is not
- * counted, and an object used twice in one field counts once.
+ * this model: those of a related model are not known here. Data for a JSON field
+ * of this model is one value: the lists and dates inside are not looked at. The
+ * answer of a `toJSON()` is not counted, and an object used twice in one field counts once.
  */
 function checkedData(
   target: IWriteTarget,
@@ -2089,13 +2118,10 @@ function prismaValue(value: unknown): unknown {
     throw new InvalidQueryError('Prisma takes only well-formed Unicode text as a value.');
   }
   if (typeof value !== 'object' || value === null) return value;
-  const { toJSON, _getName, modelName, typeName } = value as Record<string, unknown>;
+  const { toJSON, modelName, typeName } = value as Record<string, unknown>;
   if (
-    isDate(value) ||
-    ArrayBuffer.isView(value) ||
-    // A Decimal, `Prisma.DbNull` and its like, and a `prisma.model.fields` reference.
-    isDecimal(value) ||
-    typeof _getName === 'function' ||
+    isOneValue(value) ||
+    // A `prisma.model.fields` reference.
     (typeof modelName === 'string' && typeof typeName === 'string')
   ) {
     return value;

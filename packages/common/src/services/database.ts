@@ -442,11 +442,13 @@ export interface IDatabaseAdapter extends IOrmAdapter, Partial<ITransactionIsola
   /**
    * The key of the column a field name reaches (optional). Two names that reach
    * the same column MUST return equal keys. Pure and synchronous, like
-   * {@linkcode IDatabaseAdapter.entityKey}. An adapter for a database that ignores the
-   * case of a column name implements it; one that omits it is matched by exact name.
+   * {@linkcode IDatabaseAdapter.entityKey}. An adapter that sends field names as
+   * column names to a database that ignores their case implements it; one that omits
+   * it is matched by exact name.
    *
-   * Tenant stores, write stamps and field encryption refuse a name whose key is that
-   * of one of their columns but which is spelled another way.
+   * Tenant stores and write stamps refuse a name whose key is that of one of their
+   * columns, but which is spelled another way, in the data of a write. Field
+   * encryption refuses it in the data, a query, a condition and a record key.
    *
    * @param field - The field name of a write or a query
    * @returns The key of the column that name reaches

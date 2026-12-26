@@ -121,7 +121,8 @@ export function foldName(name: string): string {
  *
  * @param target - The table and primary key the write addresses
  * @param data - The fields of the write
- * @throws {UnknownPayloadFieldError} For the name in the other spelling (400)
+ * @throws {UnknownPayloadFieldError} For a key column in the other spelling, or
+ *   the second name of one column (400)
  * @internal
  */
 export function assertD1WriteNames(
@@ -136,6 +137,25 @@ export function assertD1WriteNames(
     }
     spellings.set(key, name);
   }
+}
+
+/**
+ * The row an update leaves, with each column under the name the row has.
+ *
+ * @param current - The row before the update
+ * @param data - The fields of the update
+ * @returns A new row
+ * @internal
+ */
+export function updatedRow(
+  current: Readonly<Record<string, unknown>>,
+  data: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const columns = new Map(Object.keys(current).map((column) => [foldName(column), column]));
+  const written = Object.entries(data).map(
+    ([name, value]) => [columns.get(foldName(name)) ?? name, value] as const,
+  );
+  return { ...current, ...Object.fromEntries(written) };
 }
 
 /**

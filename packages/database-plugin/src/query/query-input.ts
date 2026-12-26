@@ -460,9 +460,10 @@ function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
 }
 
 /**
- * Puts the check in front of a data source's reads and writes, so a caller that holds the source itself — a custom repository, an
- * exported factory — meets the same rules as a repository. A limit of `0` is
- * answered here with no rows, without asking the database.
+ * Puts the check in front of a data source's reads and writes, so a caller that
+ * holds the source itself — a custom repository, an exported factory — meets the
+ * same rules as a repository. A limit of `0` is answered here with no rows,
+ * without asking the database.
  *
  * @typeParam S - The data source's own type, so members an adapter adds are kept
  * @param source - The data source an adapter built

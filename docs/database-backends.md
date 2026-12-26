@@ -370,6 +370,10 @@ behind `query(sql, params)` — its data plane is ReadRows, MutateRow and CheckA
 `IDatabaseService.query()` is unavailable on this arm and an application reaches the injected client
 directly.
 
+**Column names.** A write that names a column like a member every object has, such as `toString`, is
+refused with `UnknownPayloadFieldError` (400), because the client library cannot read it back. Map
+the field to another column with `columns`.
+
 **Transactions are one row.** Bigtable's only atomicity unit is the single row: a multi-row batch is
 atomic per entry and not as a whole. So `beginTransaction()` buffers writes, refuses a second row
 key **at the write that crosses the bound** with `BigtableTransactionScopeError`, and commits the

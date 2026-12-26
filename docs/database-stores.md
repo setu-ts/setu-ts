@@ -164,7 +164,7 @@ key go through the repository's own `findById`, so an entity whose primary key i
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back.
 
-The data of a write names the entity's own columns. On Prisma a relation, such as
+In this arm the data of a write names the entity's own columns. On Prisma a relation, such as
 `items: { create: … }`, is refused with `UnknownPayloadFieldError` (400), and so is the tenant
 column in other capitals on D1. Write each related record through the store, in one transaction with
 `withUnitOfWork`. A foreign key is an ordinary value to the store: check that the row it names is
@@ -220,11 +220,11 @@ the
 
 The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
 so a tenant repository supports conditional writes and `updateVersioned`. Your `where` and the
-tenant column become one precondition; a `where` naming the tenant column is refused; and there is
-no ownership-read fallback — a data source without conditional writes answers `conditional-write`
-instead. `DatabaseTenantDataStore` is also exported for an application that holds its own
-`IDatabaseService` and constructs the store directly; its optional second constructor argument names
-the column for a store used outside the multi-tenancy plugin.
+tenant column become one precondition; a `where` naming the tenant column, in its configured
+spelling, is refused; and there is no ownership-read fallback — a data source without conditional
+writes answers `conditional-write` instead. `DatabaseTenantDataStore` is also exported for an
+application that holds its own `IDatabaseService` and constructs the store directly; its optional
+second constructor argument names the column for a store used outside the multi-tenancy plugin.
 
 ## Tenant registry
 

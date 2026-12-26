@@ -2725,15 +2725,19 @@ per `FieldOf<Entity>` name and `select` an array of them. For `Record<string, un
 **Data of a write (since 0.15.0).** `create` and `update` take an object of fields on every adapter.
 Text, a list, bytes and `null` are refused with `InvalidQueryError` (400) and the fixed detail
 `The write is not an object of fields.` `updateVersioned` and `updateWhere` of a tenant store refuse
-the same data. One write names at most 10,000 fields; more is refused with the detail
-`The write names too many fields.` D1's own data source answers `CloudflareUnsupportedError`, and
+the same data. For it, D1's own data source answers `CloudflareUnsupportedError`, and
 `MemoryTenantDataStore` a `TypeError`, with the same status and detail.
+
+One write through a repository, a data source of this package or `DatabaseTenantDataStore` names at
+most 10,000 fields; more is refused with `InvalidQueryError` (400) and the detail
+`The write names too many fields.` The tenant column, stamped fields and blind-index columns the
+framework adds count too. D1's own data source keeps its limit of 100 values.
 
 The names are the entity's own. `UnknownPayloadFieldError` (400) refuses: a relation in the data of
 a tenant store with a tenant column on Prisma; on an adapter with `fieldKey`, such as D1, the tenant
-column, a stamped field or an encrypted field in another spelling; on D1 also a key column in
-another spelling and one column named twice; and on Cloud Bigtable a column named like a member
-every object has, such as `toString`.
+column, a stamped field, or an encrypted or blind-index field in another spelling; on D1 also a key
+column in another spelling and one column named twice; and on Cloud Bigtable a column named like a
+member every object has, such as `toString`.
 
 **Refused query options (since 0.15.0).** `InvalidQueryError` answers `400 Bad Request` with the
 fixed detail `The query options are not valid.`, before any query runs and on every adapter:
@@ -2770,19 +2774,19 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   and those inside JSON included; split a larger write into several in one transaction. In the data
   of a write, a time that would not be read back is refused the same way: on MySQL one before the
   year 0100, and one that a column with fewer than three decimals would round to the year 10000 or,
-  for `@db.Time` and `@db.Timetz`, to midnight. The year does not matter to a `@db.Time` column, and
-  a `@db.Date` column takes every time. The column is read from the schema the client carries;
-  without it, only the rule for MySQL applies, to every column. The columns of a related record are
-  not known here, so neither rule holds for its data: validate such times first. What is inside a
-  JSON value of the model itself is not counted, and each member of a `Json[]` list counts as one; a
-  `Date` there is not checked, so pass it as text. The lists and dates inside JSON of a related
-  record are checked too. An object in the data of a write through Prisma may not have a reserved
-  name at any depth; it is refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a
-  value in the type of its column: a number, bigint or boolean is sent as text to a text column, and
-  a number column refuses a `Date` and text that is not a number (a whole number for an integer
-  column) with `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or
-  text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value
-  with a `TypeError`, a masked 500.
+  for `@db.Time` and `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not
+  matter to a `@db.Time` column, and a `@db.Date` column takes every time. The column is read from
+  the schema the client carries; without it, only the rule for MySQL applies, to every column. The
+  columns of a related record are not known here, so neither rule holds for its data: validate such
+  times first. What is inside a JSON value of the model itself is not counted, and each member of a
+  `Json[]` list counts as one; a `Date` there is not checked, so pass it as text. The lists and
+  dates inside JSON of a related record are checked too. An object in the data of a write through
+  Prisma may not have a reserved name at any depth; it is refused with `InvalidFieldValueError`
+  (400). Drizzle on MySQL compares a value in the type of its column: a number, bigint or boolean is
+  sent as text to a text column, and a number column refuses a `Date` and text that is not a number
+  (a whole number for an integer column) with `InvalidFieldValueError` (400). A `timestamp` or
+  `datetime` column takes a `Date`, or text when it is declared with `mode: 'string'`. Without that
+  mode, Drizzle refuses any other value with a `TypeError`, a masked 500.
 - `where`, `orderBy`, `select` and a write condition name at most 1,000 fields each; a write
   condition over the limit is refused with `UnsupportedQueryFeatureError` (400). `filter` takes the
   operators `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, grouped with `and` and `or`, nests
@@ -2966,10 +2970,11 @@ can see: Drizzle's key is a table object's declared schema and name, so two obje
 or MySQL table that differ only in letter case get two keys. An adapter that omits the member is
 matched by exact name.
 
-An adapter for a database that ignores the case of a column name implements the optional
-`fieldKey(field)` (since 0.15.0): two names that reach one column return equal keys. Tenant stores,
-write stamps and field encryption then refuse a name that reaches one of their columns in another
-spelling. An adapter that omits the member is matched by exact name.
+An adapter that sends field names as column names to a database that ignores their case implements
+the optional `fieldKey(field)` (since 0.15.0): two names that reach one column return equal keys.
+Tenant stores and write stamps then refuse a name that reaches one of their columns in another
+spelling in the data of a write; field encryption refuses it in the data, a query, a condition and a
+record key. An adapter that omits the member is matched by exact name.
 
 <!-- version:history -->
 
@@ -3228,7 +3233,8 @@ Scope is a correctness check, not authorization; tenant predicates remain requir
 `UnknownPayloadFieldError(entity: string, field: string, options?: ErrorOptions)` has name
 `UnknownPayloadFieldError`, a capped, single-line field diagnostic and the fixed hint
 `{ status: 400, title: 'Bad Request', detail: 'The request names a field this resource does not have.' }`.
-On Prisma, a `select` name that is no column of the model is refused with it too.
+On Prisma, a `select` name that is no column of the model is refused with it too, and so is, on an
+adapter with `fieldKey`, a column in another spelling than the configured one.
 `InvalidFieldValueError(entity: string, options?: ErrorOptions)` has name `InvalidFieldValueError`
 and hint
 `{ status: 400, title: 'Bad Request', detail: 'A supplied value does not fit the type of its field.' }`.
@@ -3885,7 +3891,7 @@ bound:
 | `ForeignKeyViolationError`, `NotNullViolationError`                                                                                                                                                                                                                                                                     | classes; Constraint refusals, 409 and 400, with optional entity/cause and condition-specific problem identities. Since 0.14.0.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `CheckConstraintViolationError`                                                                                                                                                                                                                                                                                         | class (since 0.15.0); a CHECK constraint refused the write: 400, the problem type `check-violation`, the fixed detail `The write did not satisfy a database check constraint.` and optional entity/cause. The detail names no constraint; the cause keeps its name and no row data.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `SerializationConflictError`, `DatabaseUnavailableError`, `DatabaseTimeoutError`, `UnknownPayloadFieldError`, `MissingKeyColumnError`, `TenantColumnUnresolvedError`, `VersionConflictError`                                                                                                                            | classes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `InvalidQueryError`                                                                                                                                                                                                                                                                                                     | class (since 0.15.0); a query option no adapter accepts — a `where` value that is not plain, an unknown `filter` operator or node type, another sort direction than `'asc'` or `'desc'`, a `limit` that is not a whole number, a field name that is empty, begins with `$` or is a reserved name such as `__proto__`, a `where`, `orderBy` or `select` over 1,000 fields, a `filter` over 50 levels, 1,000 conditions or 10,000 path names, or a record key that is not text, a finite number or a record, or that has a member `where` would refuse, except `undefined`: 400 with the fixed detail `The query options are not valid.`, raised before any query runs and rejecting the promise. Data of a `create`, an `update`, an `updateVersioned` or `updateWhere` of `DatabaseTenantDataStore` that is not an object of fields: 400 with the fixed detail `The write is not an object of fields.` Drizzle on PostgreSQL, CockroachDB and MySQL, and Prisma, also raise it for a condition with too many values; on Prisma for SQLite and SQL Server, earlier reads of the same call may have run. The message names the option and the rule, never the field or the value.                                                                                                                                                                                                                                          |
+| `InvalidQueryError`                                                                                                                                                                                                                                                                                                     | class (since 0.15.0); a query option no adapter accepts — a `where` value that is not plain, an unknown `filter` operator or node type, another sort direction than `'asc'` or `'desc'`, a `limit` that is not a whole number, a field name that is empty, begins with `$` or is a reserved name such as `__proto__`, a `where`, `orderBy` or `select` over 1,000 fields, a `filter` over 50 levels, 1,000 conditions or 10,000 path names, or a record key that is not text, a finite number or a record, or that has a member `where` would refuse, except `undefined`: 400 with the fixed detail `The query options are not valid.`, raised before any query runs and rejecting the promise. Data of a `create`, an `update`, an `updateVersioned` or `updateWhere` of `DatabaseTenantDataStore` that is not an object of fields: 400 with the fixed detail `The write is not an object of fields.`; one that names more than 10,000: 400 with `The write names too many fields.` Drizzle on PostgreSQL, CockroachDB and MySQL, and Prisma, also raise it for a condition with too many values; on Prisma for SQLite and SQL Server, earlier reads of the same call may have run. The message names the option and the rule, never the field or the value.                                                                                                                                                            |
 | `TransactionRollbackOnlyError`, `NestedTransactionOptionsError`, `TenantSchemaConflictError`, `OuterWriteInTransactionError`                                                                                                                                                                                            | classes (since 0.14.0): the nested-transaction join refuses a caught inner failure and a changed isolation level; the tenant schema arm refuses a second schema in one unit of work; a watched entity's `db.getRepository()` write refuses to run inside an open transaction. All four carry no status hint (masked 500). `TransactionRollbackOnlyError.reason` is `'nested-failure'`, or `'failed-statement'` (since 0.15.0) when a failed statement on PostgreSQL or CockroachDB, or a deadlock or a full lock table (`1206`) on MySQL, ended the transaction.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `TenantIdRefusedError`                                                                                                                                                                                                                                                                                                  | class (since 0.14.0): the tenant data store's database arm refuses a tenant id outside `^[A-Za-z0-9_-]{1,128}$` with this error BEFORE `databases(tenantId)` runs — no build, no LRU slot, no `onClose` call. Carries a `404 Not Found` hint — the same status the registry answers `Unknown Tenant` with by default (`unknownTenantStatus` is configurable; this error is always `404`); the message names the grammar and never echoes the id. Since 0.15.0 the store also throws it, on every arm and before any database call, for an id that holds an unpaired surrogate (its constructor's `grammar` is optional).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `createDatabaseTenantDataStore(options?)`, `DatabaseTenantDataStore`, `DatabaseTenantDataStoreOptions`                                                                                                                                                                                                                  | the tenant data-store bridge: `column` conjoins and stamps the tenant column; `schema` runs `SET LOCAL search_path` per transaction (Drizzle on PostgreSQL, or `databases`); `database` and Prisma's `schema` case run the `databases(tenantId)` per-tenant services under the `maxOpen` LRU (default 16; building, open and still-closing entries all count; an idle service is closed for another tenant only once it has been open for `minOpenMs`, default 100, an integer from 0 to 2147483647, since 0.15.0; at capacity tenants wait in line, in order of arrival, for a slot up to `acquireTimeoutMs` (default 30 000, an integer from 1 to 2147483647) and then refuses `DatabaseUnavailableError` `reason: 'pool-saturated'`, a 503 through `errorHandler` naming `maxOpen` and `acquireTimeoutMs` but never the tenant id; when every open service is leased and nothing is closing or building it builds past the bound, and otherwise waits), refusing a tenant id outside the grammar with `TenantIdRefusedError` before `databases(tenantId)` runs; `onClose(tenantId, options)` runs after a tenant's service closes — or after a build that failed once `databases(tenantId)` returned its options — so the application ends the pool it built — without it a closed Drizzle service keeps its connections. `maxOpen` is not a connection bound: the all-leased overshoot builds past it. Since 0.14.0. |
@@ -4086,11 +4092,11 @@ twice over. The split is an allowlist of `feature` values (`attribute-value`, `c
 `mapping`, `endpoint`, `date-encoding` and `transaction` are excluded, and **an unclassified value
 is not branded**. One feature is branded differently: `write-precondition`, a refused
 conditional-write predicate or payload (including `updateVersioned`'s expected version and a
-tenant-scoped precondition naming the tenant column), is caller input and answers `400 Bad Request`
-with the fixed detail "The write precondition or its payload is invalid." (since M128; it was a
-masked `500`). The memory tenant store refuses a precondition and an empty payload with the same
-hint; data that is not an object of fields has its own detail. A feature name added later keeps its
-masked `500` until someone decides otherwise.
+tenant-scoped precondition naming the tenant column in its configured spelling), is caller input and
+answers `400 Bad Request` with the fixed detail "The write precondition or its payload is invalid."
+(since M128; it was a masked `500`). The memory tenant store refuses a precondition and an empty
+payload with the same hint; data that is not an object of fields has its own detail. A feature name
+added later keeps its masked `500` until someone decides otherwise.
 
 The four transaction and concurrency errors — `MongoTransactionUnavailableError`,
 `CosmosTransactionScopeError`, `CosmosConcurrentModificationError` and
@@ -20489,7 +20495,8 @@ buffer and sends nothing. Three consequences, all deliberate:
   refusal answers `400` with a fixed caller-safe `detail`, as do data of a `create()` or `update()`
   that is not an object of fields, an empty `create()` and a write (an insert, an update or a
   conditional write) that binds more than 100 values (the fields, plus the key and precondition
-  values of an update or conditional write).
+  values of an update or conditional write). A write that names one column twice, or a key column in
+  other capitals, is refused with `UnknownPayloadFieldError` (400).
 
 **Identifiers and limits.** Values are always bound (`?N`); identifiers cannot be, so table and
 column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted, throwing
