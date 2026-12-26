@@ -27,9 +27,9 @@ export interface IQuotaStore {
   /**
    * Adjusts an existing window, keeping its usage between zero and MAX_SAFE_INTEGER.
    *
-   * `adjustmentId` names one settlement. The store applies each id once and remembers it for an
-   * hour: a call repeated with the same id inside that hour changes nothing and resolves, so a
-   * caller that lost the first answer can ask again without charging twice.
+   * `adjustmentId` names one settlement. The store applies each id once and remembers it for
+   * at least an hour: a call repeated with the same id inside that hour changes nothing and
+   * resolves, so a caller that lost the first answer can ask again without charging twice.
    */
   adjust(
     key: string,
@@ -54,7 +54,7 @@ export type QuotaOptions = {
   readonly limit: number | ((key: string) => number | undefined | Promise<number | undefined>);
   /** Positive epoch-aligned milliseconds or a UTC billing period. */
   readonly window: number | 'utc-day' | 'utc-month';
-  /** Wall clock used for window selection and expiry, and the source of settlement ids. */
+  /** Clocks for window selection, expiry and settlement retries, and the source of settlement ids. */
   readonly runtime: IRuntimeServices;
 };
 
@@ -68,8 +68,9 @@ export interface IQuota {
    * Settles an issued receipt once; fabricated or foreign receipts throw TypeError.
    * A call that fails leaves the receipt open, and the next call tries again under the same id.
    * The first amount the store applied stands: when only its answer was lost, a later call
-   * resolves and changes nothing, whatever amount it names, for as long as the store remembers
-   * the id (one hour in the shipped stores).
+   * resolves and changes nothing, whatever amount it names. A receipt can be tried again for 30
+   * minutes after its first attempt; a later call rejects without reaching the store, which may
+   * have forgotten the id by then, and the window keeps what it counted.
    */
   settle(reservation: QuotaReservation, actual: number): Promise<void>;
   /** Refunds an issued receipt once, with the same retry rule as {@linkcode IQuota.settle}. */
@@ -89,6 +90,11 @@ export type QuotaUsage = {
 };
 
 const DAY_MS = 86_400_000;
+/**
+ * How long after its first attempt a settlement may be tried again. Half of the hour a store
+ * remembers the id, so a slow retry still arrives while the store knows it.
+ */
+const SETTLEMENT_RETRY_MS = 1_800_000;
 const UNITS_MESSAGE = 'Quota amounts and limits must be non-negative safe integers';
 const encoder = new TextEncoder();
 
@@ -145,6 +151,8 @@ function currentWindow(now: number, window: QuotaOptions['window']) {
 interface Receipt {
   readonly expireAt: number;
   readonly adjustmentId: string;
+  /** Monotonic time of the first attempt, once there was one. */
+  firstAttemptAt?: number;
 }
 
 /**
@@ -192,6 +200,13 @@ export function createQuota(options: QuotaOptions): IQuota {
     // A settlement already in flight answers for this call too; a completed one means there is
     // nothing left to do.
     if (running !== undefined) return running;
+    const now = runtime.hrtime();
+    receipt.firstAttemptAt ??= now;
+    if (now - receipt.firstAttemptAt > SETTLEMENT_RETRY_MS) {
+      return Promise.reject(
+        new Error('Quota settlement was first tried over 30 minutes ago and cannot be repeated'),
+      );
+    }
     // The store is called inside an async function, so one that throws synchronously rejects
     // like one that returns a rejected promise.
     const attempt = (async (): Promise<void> => {

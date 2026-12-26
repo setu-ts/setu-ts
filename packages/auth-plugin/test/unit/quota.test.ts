@@ -298,6 +298,41 @@ describe('createQuota', () => {
       expect(await quota.usage('tenant')).toMatchObject({ used: 4 });
     });
 
+    it('tries a receipt again for 30 minutes after its first attempt, and then refuses', async () => {
+      const { options, runtime, store } = setup({ window: 'utc-month' });
+      let loseAnswer = true;
+      const adjust = vi.fn<IQuotaStore['adjust']>(async (...args) => {
+        await store.adjust(...args);
+        if (loseAnswer) throw new Error('answer lost');
+      });
+      const quota = createQuota({
+        ...options,
+        store: {
+          read: (key, windowId) => store.read(key, windowId),
+          reserve: (...args) => store.reserve(...args),
+          adjust,
+        },
+      });
+      const start = runtime.now();
+      const at = (elapsed: number) => {
+        runtime.setNow(start + elapsed);
+        runtime.setHrtime(elapsed);
+      };
+      const receipt = await quota.reserve('tenant', 10);
+      // Work may take longer than the retry time: it starts with the first attempt.
+      at(7_200_000);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('answer lost');
+      at(7_200_000 + 1_800_000);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('answer lost');
+      loseAnswer = false;
+      // By now the store has forgotten the id and would apply the difference again.
+      at(7_200_000 + 3_600_001);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
+      await expect(quota.release(receipt)).rejects.toThrow('cannot be repeated');
+      expect(adjust).toHaveBeenCalledTimes(2);
+      expect(await store.read('spend:tenant', receipt.windowId)).toBe(6);
+    });
+
     it('joins two settlements of one receipt that start together', async () => {
       const adjust = vi.fn<IQuotaStore['adjust']>().mockRejectedValue(new Error('store down'));
       const quota = withAdjust(adjust);

@@ -74,7 +74,8 @@ afterEach(async () => {
 function fromStatus(status: number, text = ''): Outcome {
   if (status === 200 || status === 302) return { result: 'accepted', text };
   if (status === 401 || status === 403) return { result: 'nobody', text };
-  return { result: status === 500 ? 'error' : 'nobody', text };
+  expect(status).toBe(500);
+  return { result: 'error', text };
 }
 
 /** Reads a method call: it answers something, `null` for nobody, or throws. */

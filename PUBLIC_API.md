@@ -5000,8 +5000,9 @@ Reserve atomically admits `used + amount <= limit` and returns a frozen receipt,
 `Number.MAX_SAFE_INTEGER`, to the reserved window; release settles zero. Fabricated or foreign
 receipts throw `TypeError`. Once a settlement succeeded, further settle/release calls on the receipt
 are no-ops, concurrent calls included. When the store fails, the receipt stays open and either call
-can be repeated: every attempt passes the same `adjustmentId`, which a store applies once and the
-shipped stores remember for one hour (0.15.0).
+can be repeated: every attempt passes the same `adjustmentId`, which a store applies once and
+remembers for at least one hour. From 30 minutes after the first attempt, a call rejects without
+reaching the store (0.15.0).
 
 Numeric windows are epoch-aligned, with string ids of `floor(runtime.now() / window)`; calendar ids
 are UTC `YYYY-MM-DD` or `YYYY-MM`. Windows expire at their end plus one day. A quota prefixes the

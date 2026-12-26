@@ -238,9 +238,11 @@ keeping usage between zero and `Number.MAX_SAFE_INTEGER`. `release(receipt)` set
 Settlement is idempotent, including concurrent calls; fabricated and foreign receipts throw
 `TypeError`. When the store fails during `settle` or `release`, the receipt stays open (since
 0.15.0): call either one again with the same receipt. Every attempt carries the same id and the
-store applies an id once, so a retry within an hour never charges twice, and the first amount the
-store applied stands. A store failure fails closed with `QuotaStoreUnavailableError`, which carries
-a value-free 503 status hint like `RateLimitStoreUnavailableError`.
+store applies an id once, so a retry never charges twice, and the first amount the store applied
+stands. A receipt can be tried again for 30 minutes after its first attempt; a later call is refused
+and the window keeps what it counted. A store failure fails closed with
+`QuotaStoreUnavailableError`, which carries a value-free 503 status hint like
+`RateLimitStoreUnavailableError`.
 
 `name` matches `[a-z0-9-]+`; keys are non-empty, well-formed Unicode strings of at most 512 UTF-8
 bytes. `limit` is a number or an asynchronous per-key callback returning a number or undefined
@@ -257,8 +259,8 @@ key, `remaining` never goes below zero, and `windowEndsAt` is the window's end i
 milliseconds. It checks the key and resolves the limit exactly as `reserve` does, so a budget meter
 built on it cannot disagree with what the quota admits. A custom `IQuotaStore` implements
 `read(key, windowId)`, answering `0` for a window it has no counter for, and
-`adjust(key, windowId, delta, expireAt, adjustmentId)`, which applies each `adjustmentId` once. The
-shipped stores remember an id for one hour.
+`adjust(key, windowId, delta, expireAt, adjustmentId)`, which applies each `adjustmentId` once. A
+store remembers an id for at least one hour.
 
 Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ client, namespace })`
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and

@@ -221,6 +221,15 @@ function textOf(node: unknown): string | undefined {
     : undefined;
 }
 
+/** Whether an xml2js element has child elements; `_` is its text and `$` its attributes. */
+function hasChildElements(node: unknown): boolean {
+  return (
+    typeof node === 'object' &&
+    node !== null &&
+    Object.keys(node).some((key) => key !== '_' && key !== '$')
+  );
+}
+
 /** The only confirmation method the browser sign-in profile accepts (SAML Profiles §4.1.4.2). */
 const BEARER = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
 
@@ -284,8 +293,8 @@ interface AssertionFacts {
 
 /**
  * The `AttributeStatement` values by `Name`, always as lists. Two attributes
- * with one name add up. A value that is not text (nested elements, an empty
- * element) is left out, so an attribute without text is an empty list.
+ * with one name add up. A value that is not text alone (nested elements, also
+ * beside text, or an empty element) is left out, so an attribute without text is an empty list.
  */
 function attributesOf(assertion: unknown): Readonly<Record<string, readonly string[]>> {
   const values = new Map<string, string[]>();
@@ -295,7 +304,7 @@ function attributesOf(assertion: unknown): Readonly<Record<string, readonly stri
       if (name === undefined) continue;
       const list = values.get(name) ?? [];
       for (const value of childrenOf(attribute, 'AttributeValue')) {
-        const text = textOf(value);
+        const text = hasChildElements(value) ? undefined : textOf(value);
         if (text !== undefined) list.push(text);
       }
       values.set(name, list);

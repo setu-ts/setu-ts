@@ -4,12 +4,19 @@
  * @module
  */
 
-/** The command that turns a key of another PEM kind into the kind that is read here. */
-const CONVERSIONS: Readonly<Record<string, string>> = {
-  'RSA PRIVATE KEY': 'openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem',
-  'ENCRYPTED PRIVATE KEY': 'openssl pkcs8 -in key.pem -out key-pkcs8.pem',
-  'RSA PUBLIC KEY': 'openssl rsa -RSAPublicKey_in -in key.pem -pubout -out key-spki.pem',
-  CERTIFICATE: 'openssl x509 -in cert.pem -pubkey -noout -out key-spki.pem',
+/** The two kinds of key that are read here. */
+type KeyLabel = 'PUBLIC KEY' | 'PRIVATE KEY';
+
+/** For each kind that is read, the commands that make it from another PEM kind. */
+const CONVERSIONS: Readonly<Record<KeyLabel, Readonly<Record<string, string>>>> = {
+  'PRIVATE KEY': {
+    'RSA PRIVATE KEY': 'openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem',
+    'ENCRYPTED PRIVATE KEY': 'openssl pkcs8 -in key.pem -out key-pkcs8.pem',
+  },
+  'PUBLIC KEY': {
+    'RSA PUBLIC KEY': 'openssl rsa -RSAPublicKey_in -in key.pem -pubout -out key-spki.pem',
+    CERTIFICATE: 'openssl x509 -in cert.pem -pubkey -noout > key-spki.pem',
+  },
 };
 
 /**
@@ -38,7 +45,7 @@ export function withRealLineBreaks(pem: string): string {
  * const key = await subtle.importKey('spki', der, ...);
  * ```
  */
-export function pemToDer(pem: string, label: 'PUBLIC KEY' | 'PRIVATE KEY'): Uint8Array {
+export function pemToDer(pem: string, label: KeyLabel): Uint8Array {
   // Blank lines are dropped so the standard trailing newline of a PEM key
   // file (and any surrounding blank lines) is tolerated.
   const lines = withRealLineBreaks(pem)
@@ -52,7 +59,7 @@ export function pemToDer(pem: string, label: 'PUBLIC KEY' | 'PRIVATE KEY'): Uint
   if (lines[0] !== expectedBegin) {
     // Only the kind is quoted, never the text: it may be a private key.
     const found = /^-----BEGIN ([A-Z0-9 ]+)-----$/.exec(lines[0] ?? '')?.[1];
-    const command = found === undefined ? undefined : CONVERSIONS[found];
+    const command = found === undefined ? undefined : CONVERSIONS[label][found];
     throw new Error(
       `PEM must start with "${expectedBegin}"` +
         (found === undefined ? '' : `, but this is a ${found}`) +

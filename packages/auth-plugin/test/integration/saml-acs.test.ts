@@ -127,6 +127,8 @@ describe('SAML ACS (real node-saml)', () => {
       '</saml:AttributeStatement>',
       attribute('groups', value('g2') + value('g3')) +
         attribute('nested', value('<saml:NameID>x</saml:NameID>') + value('')) +
+        attribute('mixed', value('admin<saml:NameID>x</saml:NameID>') + value('plain')) +
+        attribute('typed', '<saml:AttributeValue Lang="en">text</saml:AttributeValue>') +
         attribute('none', '') +
         attribute('__proto__', value('odd')) +
         '</saml:AttributeStatement>',
@@ -140,6 +142,8 @@ describe('SAML ACS (real node-saml)', () => {
     expect(Object.entries(seen?.attributes ?? {})).toEqual([
       ['groups', ['g1', 'g2', 'g3']],
       ['nested', []],
+      ['mixed', ['plain']],
+      ['typed', ['text']],
       ['none', []],
       ['__proto__', ['odd']],
     ]);
