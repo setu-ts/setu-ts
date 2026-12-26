@@ -185,7 +185,13 @@ request-bound service that writes the kernel's own error response and hands it b
 
 A file arrives in the action as a `File` in `request.formData()`. Bound it before the action runs:
 register `createUploadMiddleware` from `@setu-ts/storage-plugin` as a page policy on the route's
-action, which refuses an oversized file with 413 and a wrong type with 400.
+action, which refuses an oversized file with 413 and a wrong type with 415. A 400 is for a malformed
+multipart body, or a request the middleware cannot accept, such as more files than `maxFiles`.
+
+A page policy's refusal ends the request before the action runs, so the answer replaces the page and
+what was typed is lost. With JavaScript, the route's error page shows the status; without it, the
+browser shows the JSON. Use the policy as the outer bound, and check size and type again in the
+action to answer in the form.
 
 ```ts
 import { createUploadMiddleware } from '@setu-ts/storage-plugin';
@@ -230,10 +236,15 @@ export async function action({
 }) {
   const file = (await request.formData()).get('file');
   if (!(file instanceof File)) return { error: 'Choose a PDF to attach.' };
+  if (file.size > 5 * 1024 * 1024) return { error: 'Choose a PDF under 5 MiB.' };
+  if (file.type !== 'application/pdf') return { error: 'Choose a PDF to attach.' };
   const orders = getService(context, ORDERS);
   return pageAction('attach', () => orders.attach(params.id ?? '', file));
 }
 ```
+
+The action's 5 MiB and PDF checks sit below the policy's 10 MiB bound, so the ordinary mistake gets
+the form's answer and only a file past 10 MiB is refused before the action runs.
 
 ## Downloads and images: resource routes
 
@@ -331,8 +342,11 @@ refusal would move up to the layout's error boundary.
 
 ## Testing pages
 
-`setu generate module <name> --page` writes `test/support/pages.ts` beside the session helpers. Its
-`postForm(baseUrl, path, fields, session)` posts a form as a browser without JavaScript does, and
+`setu generate module <name> --page` writes `test/support/pages.ts` beside the session helpers. It
+exports `PageSession`, `postForm`, `submitForm` and `pageData`.
+`submitForm(baseUrl, path, html, values, session)` reads the rendered form from `html`, refuses to
+send one whose submit button is disabled, and sends its hidden fields with the values given.
+`postForm(baseUrl, path, fields, session)` posts a form as a browser without JavaScript does.
 `pageData(baseUrl, path, routeId, session)` reads one route's loader data from
 `<path>.data?_routes=<routeId>`, decoded with React Router's own decoder. A test drives the page the
 way the browser does, with no JSON API kept for it. `session.ts` exports `anonymousSession()`, a

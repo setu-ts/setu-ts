@@ -334,9 +334,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 20,
-    ts: 18,
-    compile: 18,
+    total: 23,
+    ts: 21,
+    compile: 21,
     external: 0,
     pseudocode: 0,
     skipped: 2,

@@ -192,9 +192,20 @@ app.router.get('/account', (ctx) =>
 ### In the full-stack template
 
 The generated `/login` page is a placeholder: it stores the typed email in the session and checks no
-password. To sign in for real, give the starter's `auth` arm a password-only `signIn` and a
-`local.verify` — `signIn` alone satisfies the plugin's passive-strategy rule, and without
-`local.verify` the `verifyCredentials` call below always answers `null`:
+password. Six files read or write that placeholder's `userEmail`. Change all six, or a signed-in
+user still looks signed out on the home page and every `/api` route a generated module writes
+answers 401:
+
+1. `setu.config.ts` — add the `auth` arm below.
+2. `app/routes/_auth/login.tsx` — call the account service with the email and password.
+3. `app/server/require-user.server.ts` — read the principal from `userContext`, not the session.
+4. `app/routes/_app/_index.tsx` — read the principal from `userContext`, not the session.
+5. `src/shared/require-signed-in.ts` — test `ctx.request.user`, not the session.
+6. `test/support/sign-in.ts` — post an email and a password of a user the test directory knows.
+
+To sign in for real, give the starter's `auth` arm a password-only `signIn` and a `local.verify` —
+`signIn` alone satisfies the plugin's passive-strategy rule, and without `local.verify` the
+`verifyCredentials` call below always answers `null`:
 
 ```typescript
 import type { IPrincipal } from '@setu-ts/common';
@@ -206,7 +217,9 @@ declare function findUser(
   password: string,
 ): Promise<IPrincipal | null>;
 
-// The `auth` arm of the options `createFullStackAppFromConfig` reads.
+// The `auth` arm of the object the callback passed to
+// `createFullStackAppFromConfig` returns (the `FullStackStarterOptions` in
+// `setu.config.ts`), beside `reactRouter` and `session`.
 export const auth: AuthPluginOptions = {
   signIn: { providers: [] },
   // `request` is the one the sign-in service passes below. Under multi-tenancy, look the user up
@@ -321,6 +334,63 @@ export function requireUser({ context }: { context: Context }, next: () => Promi
 `principal.id` is the id your `local.verify` returned. Once the action no longer writes the session,
 remove `getSession` from the login route's imports: React Router refuses to build a route that keeps
 an import from a `.server.ts` module no loader or action uses.
+
+The home page's loader (`app/routes/_app/_index.tsx`) reads the same principal. To greet the user by
+email, return it from `local.verify` as `claims: { email }` beside the stable `id`; without it, the
+page shows the id:
+
+```typescript
+import { userContext } from '@setu-ts/react-router-plugin';
+import type { RouterContextKey } from '@setu-ts/react-router-plugin';
+
+export function loader({ context }: { context: { get<V>(key: RouterContextKey<V>): V } }) {
+  const principal = context.get(userContext);
+  const email = principal?.claims?.email;
+  return { signedInAs: typeof email === 'string' ? email : (principal?.id ?? null) };
+}
+```
+
+A generated module's `/api` routes guard on `src/shared/require-signed-in.ts`. Test
+`ctx.request.user` — the principal the auth middleware set — and keep the 401 answer exactly as
+rendered:
+
+```typescript
+import type { MiddlewareFunction } from '@setu-ts/common';
+import { unauthorized } from '@setu-ts/exceptions';
+
+export const requireSignedIn: MiddlewareFunction = async (ctx, next) => {
+  if (ctx.request.user === undefined) throw unauthorized('Sign in first.');
+  await next();
+};
+```
+
+`test/support/sign-in.ts` posts the placeholder form. Post an email and a password of a user
+`findUser` knows, with the same defaults in both places:
+
+```typescript
+/** Signs in through the login form and returns the rotated cookie. */
+export async function signIn(
+  baseUrl: string,
+  session: { readonly cookie: string; readonly token: string },
+  email = 'e2e@example.test',
+  password = 'e2e-password',
+): Promise<string> {
+  const signedIn = await fetch(baseUrl + '/login', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ email, password, _csrf: session.token }),
+  });
+  await signedIn.text();
+  if (signedIn.status !== 302 && signedIn.status !== 303) {
+    throw new Error('POST /login did not redirect after sign-in.');
+  }
+  const cookies = signedIn.headers.getSetCookie();
+  const cookie = cookies.map((line) => line.split(';', 1)[0]).join('; ');
+  if (cookie.length === 0) throw new Error('POST /login returned no rotated session cookie.');
+  return cookie;
+}
+```
 
 ### Remember me
 
