@@ -1043,6 +1043,8 @@ export {
 export type { BackendFault } from './errors/backend-fault.ts';
 // Storage object not found (M143r) — the 404-hinted error every storage backend throws
 export { StorageObjectNotFoundError } from './errors/storage-object-not-found.ts';
+// Whether a rejection is the answer to an abort, for work that is stopped by its signal
+export { isAbortRejection } from './abort-rejection.ts';
 // Background work and app services (M149): named refusals shared by the queue,
 // messaging and storage implementations
 export {
