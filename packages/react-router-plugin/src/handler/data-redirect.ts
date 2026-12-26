@@ -11,8 +11,8 @@
 import type { IRequest, IRouterApi, MiddlewareFunction, PageDataRequest } from '@setu-ts/common';
 import { PAGE_DATA_REQUEST_STATE_KEY } from '@setu-ts/common';
 
-/** A base for resolving a `Location` that names no host. */
-const URL_BASE = 'http://localhost';
+/** A base for resolving a `Location` that names no host: a host no real address has. */
+const URL_BASE = 'http://setu.invalid';
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
@@ -114,15 +114,21 @@ function pageDataRequest(
  * basename before every address that names no host, so a page loses its basename
  * here, and any other address on this site climbs out of it again with `%2e%2e`,
  * which the client keeps and a browser resolves as `..`. No host is named: behind
- * a proxy this server may know neither the public host nor the scheme.
+ * a proxy this server may know neither the public host nor the scheme. The client
+ * turns repeated slashes in the path of such an address into one.
  *
  * @param location - The `Location` a middleware answered
  * @param page - The path of the page the request is for
  * @param prefix - The basename without a trailing slash, or `/`
  */
 function clientLocation(location: string, page: string, prefix: string): string {
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(location)) return location;
-  const target = new URL(location, `${URL_BASE}${page}`);
+  // A browser reads the address without these characters.
+  const address = location.replace(/[\t\n\r]/g, '');
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(address)) return address;
+  // An address no browser can read: the client reports it, like a plain redirect's.
+  if (!URL.canParse(address, URL_BASE + page)) return address;
+  const target = new URL(address, URL_BASE + page);
+  if (target.protocol !== 'http:') return target.href;
   const { pathname } = target;
   const rest = target.search + target.hash;
   // A backslash after the first slash names another host, for a browser too.

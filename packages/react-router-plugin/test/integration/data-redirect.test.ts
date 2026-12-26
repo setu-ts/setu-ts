@@ -241,6 +241,7 @@ describe('a redirect answered to a page-data request', () => {
     ['/app', '/app//evil.test', '/app/reports', '/%2e//evil.test'],
     ['/app', '/x/..//evil.test', '/app/reports', '/%2e%2e//evil.test'],
     ['/app', '/\\idp.test/x?y', '/app/reports', '//idp.test/x?y'],
+    ['/app', '/\\localhost/x', '/app/reports', '//localhost/x'],
     ['/app', '//idp.test/x', '/app/reports', '//idp.test/x'],
     ['/app', 'https://idp.test/x?y', '/app/reports', 'https://idp.test/x?y'],
   ];
@@ -248,12 +249,35 @@ describe('a redirect answered to a page-data request', () => {
     const app = await start({ basename, policy: redirectTo(to) });
     const response = await app.fetch(new Request(`http://shop.test${page}.data`));
     expect(response.headers.get('x-remix-redirect')).toBe(sent);
-    // The client puts the basename before it, and the browser then loads what a plain redirect names.
-    const prefix =
-      sent.startsWith('//') || !sent.startsWith('/') ? '' : basename.replace(/\/$/, '');
-    const loaded = (address: string) =>
-      new URL(address, `http://shop.test${page}`).href.replace(/\/$/, '');
-    expect(loaded(prefix + sent)).toBe(loaded(to));
+    // The client puts the basename before an address without a host and joins repeated slashes;
+    // the browser then loads what a plain redirect names, but for those slashes.
+    const named = sent.startsWith('//') || !sent.startsWith('/');
+    const read = named ? sent : (basename + sent).replace(/\/{2,}/g, '/');
+    const loaded = (address: string) => {
+      const url = new URL(address, `http://shop.test${page}`);
+      return url.origin + url.pathname.replace(/\/{2,}/g, '/').replace(/\/$/, '') + url.search;
+    };
+    expect(loaded(read)).toBe(loaded(to));
+  });
+
+  /** A raw `Location`, which `redirect()` would have encoded, and the address the client is given. */
+  const RAW: readonly (readonly [string, string])[] = [
+    ['java\tscript:evil.test/x', 'javascript:evil.test/x'],
+    ['ht\ttps://idp.test/x', 'https://idp.test/x'],
+    ['\x01https://idp.test/x', 'https://idp.test/x'],
+    ['/\\', '/\\'],
+    ['/\\[x', '/\\[x'],
+  ];
+  it.each(RAW)('a raw Location %j becomes %j', async (to, sent) => {
+    const app = await start({
+      policy: (ctx) => {
+        ctx.response.status(302).header('location', to).send();
+        return Promise.resolve();
+      },
+    });
+    const response = await app.fetch(new Request('http://shop.test/reports.data'));
+    expect(response.status).toBe(204);
+    expect(response.headers.get('x-remix-redirect')).toBe(sent);
   });
 
   it('leaves an address outside the basename alone', async () => {
