@@ -129,6 +129,8 @@ describe('a redirect answered to a page-data request', () => {
       ['/api/*', '/api/x/y.data'],
       ['/raw/pre*', '/raw/prefix.data'],
       ['/x/*/z.data', '/x/y/z.data'],
+      ['bare.data', '/bare.data'],
+      ['/slash/:name/', '/slash/a.data'],
     ];
     // Near misses of the same patterns, which the pages answer.
     const pages = [
@@ -190,6 +192,59 @@ describe('a redirect answered to a page-data request', () => {
     expect(seen.length).toBe(12);
     for (const entry of seen) expect(entry).toMatch(/^page true$|^\/.* false$/);
     expect(new Set(seen).size).toBe(5);
+  });
+
+  it('agrees with the router about every route beside pages under a basename', async () => {
+    const seen: string[] = [];
+    const app = await start({
+      basename: '/app',
+      policy: (ctx, next) => {
+        seen.push(`page ${pageDataRequestOf(ctx) !== undefined}`);
+        return next();
+      },
+      configure: (kernel) => {
+        for (const pattern of ['/*', '/:tenant/:page', '/app/api/*', 'app/x.data', '/app/f/:n/']) {
+          kernel.router.get(pattern, (ctx) => {
+            seen.push(`${pattern} ${pageDataRequestOf(ctx) !== undefined}`);
+            return ctx.response.text('app');
+          });
+        }
+      },
+    });
+    for (const [path, answered] of [
+      ['/app/reports.data', 'page true'],
+      ['/app/a/b.data', 'page true'],
+      ['/app/_.data', 'page true'],
+      ['/app/x.data', 'app/x.data false'],
+      ['/app/f/a.data', '/app/f/:n/ false'],
+      ['/app/api/a.data', '/app/api/* false'],
+      ['/other/a.data', '/:tenant/:page false'],
+      ['/a.data', '/* false'],
+    ] as const) {
+      await (await call(app, path)).text();
+      expect(seen.pop(), path).toBe(answered);
+    }
+  });
+
+  /** basename, `Location`, the page it answers, and the address the client is given. */
+  const TARGETS: readonly (readonly [string, string, string, string])[] = [
+    ['/', '/login?returnTo=%2Fa#top', '/reports', '/login?returnTo=%2Fa#top'],
+    ['/', 'login', '/reports/open', '/reports/login'],
+    ['/', '?page=2', '/reports', '/reports?page=2'],
+    ['/', '/x/..//evil.test', '/reports', '//shop.test//evil.test'],
+    ['/app', '/app/login?returnTo=%2Fapp', '/app/reports', '/login?returnTo=%2Fapp'],
+    ['/app/', '/app', '/app/reports', '/'],
+    ['/app', '/login', '/app/reports', '//shop.test/login'],
+    ['/app', '/application', '/app/reports', '//shop.test/application'],
+    ['/app', '/app//evil.test', '/app/reports', '//shop.test/app//evil.test'],
+    ['/app', '/\\idp.test/x?y', '/app/reports', '//idp.test/x?y'],
+    ['/app', '//idp.test/x', '/app/reports', '//idp.test/x'],
+    ['/app', 'https://idp.test/x?y', '/app/reports', 'https://idp.test/x?y'],
+  ];
+  it.each(TARGETS)('under %s, Location %s of %s becomes %s', async (basename, to, page, sent) => {
+    const app = await start({ basename, policy: redirectTo(to) });
+    const response = await app.fetch(new Request(`http://shop.test${page}.data`));
+    expect(response.headers.get('x-remix-redirect')).toBe(sent);
   });
 
   it('leaves an address outside the basename alone', async () => {

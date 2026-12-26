@@ -306,9 +306,9 @@ routing work transparently — they are resolved by the compiled build, not by t
 
 Set the same path in three places: `basename: '/app'` for this plugin, `basename: '/app'` in
 `react-router.config.ts`, and `base: '/app/'` in `vite.config.ts`. A file in `public/` then answers
-under the basename: `public/robots.txt` is `/app/robots.txt` (0.15.0). Outside it, for example at
-`/robots.txt`, the plugin serves nothing. A production start logs one `warn` when the build still
-loads its files from `/`.
+under the basename: `public/robots.txt` is `/app/robots.txt` (0.15.0), and wins over
+`public/app/robots.txt` when both exist. Outside it, for example at `/robots.txt`, the plugin serves
+nothing. A production start logs one `warn` when the build still loads its files from `/`.
 
 Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted. A client
 disconnect settles at once: React's `cancel()` is synchronous and aborts render work without

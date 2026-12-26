@@ -5,11 +5,12 @@
  * @module
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { PAGE_DATA_REQUEST_STATE_KEY } from '@setu-ts/common';
+import { CAPABILITIES, PAGE_DATA_REQUEST_STATE_KEY } from '@setu-ts/common';
+import type { ILogger } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { getCsrfToken, SessionPlugin } from '../../src/index.ts';
+import { getCsrfToken, getSession, SessionPlugin } from '../../src/index.ts';
 import type { CsrfFormOptions } from '../../src/index.ts';
 
 const secret = 'a-test-secret-that-is-at-least-32-bytes-long';
@@ -62,6 +63,11 @@ describe('csrf.signInPage', () => {
     ['a session cookie nobody can open', { ...NAVIGATE, cookie: 'setu_session=garbage' }, true],
     ['a fetch call', { 'sec-fetch-mode': 'cors', accept: 'text/html' }, false],
     ['a webhook', { accept: '*/*' }, false],
+    [
+      'a JSON call whose client accepts text/html',
+      { accept: 'text/html, image/gif, */*; q=0.2', 'content-type': 'application/json' },
+      false,
+    ],
     ['a request without either header', {}, false],
     ['XMLHttpRequest', { ...NAVIGATE, 'x-requested-with': 'XMLHttpRequest' }, false],
   ];
@@ -89,6 +95,40 @@ describe('csrf.signInPage', () => {
       new URLSearchParams({ _csrf: token }).toString(),
     );
     expect(await accepted.text()).toBe('saved');
+  });
+
+  it('sends a form there whose session authentication ended in this request', async () => {
+    const target = await start({ signInPage: '/login' });
+    // What auth-plugin does at 300 when the session stamp of the user changed.
+    target.middleware.add(
+      (ctx, next) => {
+        if (ctx.request.headers.has('x-test-ended')) getSession(ctx).regenerate();
+        return next();
+      },
+      { priority: 300 },
+    );
+    const page = await target.fetch(new Request('http://localhost/form'));
+    const body = new URLSearchParams({ _csrf: await page.text() }).toString();
+    const headers = { ...NAVIGATE, cookie: page.headers.getSetCookie()[0]!.split(';')[0]! };
+    expect(await (await send(target, headers, 'POST', body)).text()).toBe('saved');
+    const ended = await send(target, { ...headers, 'x-test-ended': '1' }, 'POST', body);
+    expect(ended.status).toBe(303);
+    expect(ended.headers.get('location')).toBe('/login');
+  });
+
+  it.each([
+    ['/form?expired=1', {}, 1],
+    ['/form', { 'x-test-page-data': '1' }, 1],
+    ['/login', {}, 0],
+  ] as const)('warns once when the page %s reloads itself', async (signInPage, extra, count) => {
+    const target = await start({ signInPage });
+    const warnings: string[] = [];
+    const logger: Pick<ILogger, 'warn'> = { warn: (message) => void warnings.push(message) };
+    target.services.register(CAPABILITIES.LOGGER, logger as ILogger);
+    for (let sent = 0; sent < 3; sent++) {
+      expect((await send(target, { ...NAVIGATE, ...extra })).status).toBe(303);
+    }
+    expect(warnings).toHaveLength(count);
   });
 
   it('answers 403 without the option', async () => {

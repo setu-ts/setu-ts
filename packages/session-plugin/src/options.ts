@@ -129,10 +129,12 @@ export interface CsrfFormOptions {
    * after its session ended: a same-origin absolute path such as `'/login'`.
    * Omitted (default), that form is answered `403` like every other refusal.
    *
-   * It applies to a request that restored no session and is a page load by its
-   * `Sec-Fetch-Mode` or `Accept` header, or a form sent by React Router's
+   * It applies when the request restored no session, or authentication ended it
+   * in this request, and a browser sent the form: a form body with the
+   * `Sec-Fetch-Mode` or `Accept` header of a page load, or React Router's
    * client. What was typed is lost. A wrong token in a live session, a `fetch`
-   * call and a webhook keep the `403`. The redirect shows that the session was
+   * call and a JSON request keep the `403`. The first sign-in form that arrives
+   * without a session logs one `warn`. The redirect shows that the session was
    * missing, which the `403` hides. {@linkcode verifyCsrfToken} ignores this
    * option and throws.
    *

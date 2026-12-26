@@ -12,12 +12,15 @@
 import type {
   HandlerResult,
   ICsrfTokenAccess,
+  ILogger,
   IRequestContext,
   MiddlewareFunction,
   NextFunction,
 } from '@setu-ts/common';
 import {
+  CAPABILITIES,
   CSRF_TOKEN_ACCESS_STATE_KEY,
+  formEncodingOf,
   isPageNavigation,
   pageDataRequestOf,
   respondWithError,
@@ -28,6 +31,7 @@ import type { CsrfFormOptions } from '../options.ts';
 import { resolveCsrfConfig } from '../options.ts';
 import { CSRF_CONFIG_STATE_KEY, getCsrfToken } from '../csrf/token.ts';
 import { getSession } from '../services/get-session.ts';
+import { Session } from '../services/session.ts';
 import type { PublishedCsrfConfig } from '../csrf/token.ts';
 import { applyCsrfExemption } from '../csrf/exclude.ts';
 import { verifyWithConfig } from '../csrf/verify.ts';
@@ -35,8 +39,34 @@ import { verifyWithConfig } from '../csrf/verify.ts';
 /** Status returned when verification fails. */
 const FORBIDDEN = 403;
 
+/** A base for parsing a path as a URL. */
+const URL_BASE = 'http://localhost';
+
 /** Makes the browser load the target with `GET`, whatever method sent the form. */
 const SEE_OTHER = 303;
+
+/**
+ * Whether the session the form was rendered in is over: the request restored
+ * none, or authentication ended it in this request, which gives it a new id.
+ */
+function sessionEnded(ctx: IRequestContext): boolean {
+  const session = getSession(ctx);
+  return session.isNew || (session instanceof Session && session.wasRegenerated);
+}
+
+/** Whether a browser sent a form, itself or through React Router's client. */
+function isBrowserForm(ctx: IRequestContext): boolean {
+  if (pageDataRequestOf(ctx) !== undefined) return true;
+  const { headers } = ctx.request;
+  // Some HTTP clients name `text/html` in `Accept` by default, so the body decides too.
+  return isPageNavigation(headers) && formEncodingOf(headers.get('content-type')) !== undefined;
+}
+
+/** Whether the refused form was sent to the sign-in page itself. */
+function isSignInForm(ctx: IRequestContext, signInPage: string): boolean {
+  const { pathname } = new URL(pageDataRequestOf(ctx)?.path ?? ctx.request.url, URL_BASE);
+  return pathname === new URL(signInPage, URL_BASE).pathname;
+}
 
 /**
  * Builds the form-CSRF middleware.
@@ -67,6 +97,7 @@ const SEE_OTHER = 303;
 export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFunction {
   // Resolved once at registration rather than per request (AI_GUIDELINES §14).
   const config = resolveCsrfConfig(options);
+  let warned = false;
 
   return async (ctx: IRequestContext, next: NextFunction): Promise<void | HandlerResult> => {
     // Publish the field name BEFORE the short-circuits below (M95c §3.2):
@@ -107,11 +138,21 @@ export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFun
       await verifyWithConfig(ctx, config);
     } catch (error) {
       if (error instanceof CsrfTokenMismatchError) {
-        if (
-          config.signInPage !== undefined &&
-          getSession(ctx).isNew &&
-          (isPageNavigation(ctx.request.headers) || pageDataRequestOf(ctx) !== undefined)
-        ) {
+        if (config.signInPage !== undefined && sessionEnded(ctx) && isBrowserForm(ctx)) {
+          // An expired sign-in form and a browser that keeps no cookie look the
+          // same, and the second reloads the form forever. Once, as anyone can send it.
+          if (!warned && isSignInForm(ctx, config.signInPage)) {
+            warned = true;
+            if (ctx.services.has(CAPABILITIES.LOGGER)) {
+              ctx.services
+                .get<ILogger>(CAPABILITIES.LOGGER)
+                .warn('session-plugin: a sign-in form arrived without a session and was reloaded', {
+                  hint:
+                    'If signing in never works, the browser keeps no session cookie: it may block ' +
+                    'cookies, or the site is on plain HTTP while cookie.secure is true.',
+                });
+            }
+          }
           ctx.response.redirect(config.signInPage, SEE_OTHER);
           return;
         }

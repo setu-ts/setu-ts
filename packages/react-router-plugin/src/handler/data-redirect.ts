@@ -9,7 +9,7 @@
  * @module
  */
 import type { IRequest, IRouterApi, MiddlewareFunction, PageDataRequest } from '@setu-ts/common';
-import { PAGE_DATA_REQUEST_STATE_KEY } from '@setu-ts/common';
+import { PAGE_DATA_REQUEST_STATE_KEY, requestOriginOf } from '@setu-ts/common';
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
@@ -24,6 +24,21 @@ export function pagePathOf(pathname: string): string {
   return pathname.endsWith('/_.data')
     ? pathname.replace(/_\.data$/, '')
     : pathname.replace(/\.data$/, '');
+}
+
+/** The pattern as the router serves it: a leading slash, and no slash after a parameter pattern. */
+function servedPattern(pattern: string): string {
+  const path = pattern.startsWith('/') ? pattern : `/${pattern}`;
+  return path.includes(':') && !path.includes('*') ? path.replace(/\/$/, '') : path;
+}
+
+/** Counts the literal segments and the `*` segments, which rank a route. */
+function rankOf(pattern: string): { readonly literals: number; readonly wildcards: number } {
+  const parts = pattern.replace(/\/+$/, '').split('/').slice(1);
+  return {
+    literals: parts.filter((part) => part !== '*' && !part.startsWith(':')).length,
+    wildcards: parts.filter((part) => part === '*').length,
+  };
 }
 
 /**
@@ -45,18 +60,21 @@ function matchesPattern(pattern: string, pathname: string): boolean {
 }
 
 /**
- * Whether a route other than the pages' catch-all answers the path. Every other
- * route is more specific than the catch-all, so the router prefers it.
+ * Whether a route other than the pages' catch-all answers the path. The router
+ * prefers more literal segments, then fewer `*`: `/*` does not claim a page
+ * under `/app/*`. A tie, and a route of another API version, count as claimed,
+ * which keeps the plain answer rather than risk telling an API client it succeeded.
  */
 function isClaimed(router: IRouterApi, method: string, pathname: string, pages: string): boolean {
-  return router
-    .listRoutes()
-    .some(
-      (route) =>
-        route.path !== pages &&
-        (route.method === method || (method === 'HEAD' && route.method === 'GET')) &&
-        matchesPattern(route.path, pathname),
-    );
+  const page = rankOf(pages);
+  return router.listRoutes().some((route) => {
+    if (route.path === pages) return false;
+    if (route.method !== method && !(method === 'HEAD' && route.method === 'GET')) return false;
+    const pattern = servedPattern(route.path);
+    if (!matchesPattern(pattern, pathname)) return false;
+    const { literals, wildcards } = rankOf(pattern);
+    return literals === page.literals ? wildcards <= page.wildcards : literals > page.literals;
+  });
 }
 
 /** Reads the page a data request under `prefix` is for; `undefined` for any other request. */
@@ -81,6 +99,31 @@ function pageDataRequest(
     .split('&')
     .filter((field) => field !== '' && !new URLSearchParams(field).has('_routes'));
   return Object.freeze({ path: fields.length === 0 ? path : `${path}?${fields.join('&')}` });
+}
+
+/**
+ * Writes a `Location` the way React Router's client reads it. The client puts the
+ * basename before every address that names no host, so a page loses its basename
+ * here. Any other address on this site gets the host and no scheme: behind a
+ * proxy this server may not know that the browser uses HTTPS.
+ *
+ * @param location - The `Location` a middleware answered
+ * @param page - The path of the page the request is for
+ * @param host - The public host of the request
+ * @param prefix - The basename without a trailing slash, or `/`
+ */
+function clientLocation(location: string, page: string, host: string, prefix: string): string {
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(location)) return location;
+  const target = new URL(location, `http://${host}${page}`);
+  const { pathname } = target;
+  const rest = target.search + target.hash;
+  // A backslash after the first slash names another host, for a browser too.
+  if (target.host !== new URL(`http://${host}`).host) return `//${target.host}${pathname}${rest}`;
+  const base = prefix === '/' ? '' : prefix;
+  const inside = pathname === base || pathname.startsWith(`${base}/`);
+  const path = pathname.slice(base.length) || '/';
+  // `/app//host` without its basename would name another host.
+  return inside && !path.startsWith('//') ? path + rest : `//${host}${pathname}${rest}`;
 }
 
 /**
@@ -113,9 +156,14 @@ export function dataRedirectMiddleware(
     const { status, headers } = ctx.response.snapshot();
     const location = headers.get('location');
     if (location === null || !REDIRECT_STATUSES.has(status)) return;
+    // The router has the last word on which route answers.
+    if (ctx.route !== undefined && ctx.route !== pages) return;
     ctx.response
       .status(204)
-      .header('X-Remix-Redirect', location)
+      .header(
+        'X-Remix-Redirect',
+        clientLocation(location, request.path, requestOriginOf(ctx).host, prefix),
+      )
       .header('X-Remix-Status', String(status))
       .header('X-Remix-Reload-Document', 'true')
       // A 204 may be stored without being asked to, unlike a 302.

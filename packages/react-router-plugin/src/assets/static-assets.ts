@@ -281,8 +281,8 @@ export function buildPublicFileHandler(options: {
         if (decodedPath === '' || decodedPath === '/') return undefined;
         // Strip the single leading slash so the remainder is root-relative.
         // isLexicallyContained rejects absolute paths outright.
-        // Under a basename, `/app/robots.txt` is `public/robots.txt`; a file that
-        // was put in `public/app/` keeps its address.
+        // Under a basename, `/app/robots.txt` is `public/robots.txt`, or
+        // `public/app/robots.txt` when the first does not exist.
         const file =
           (prefix !== '' && decodedPath.startsWith(`${prefix}/`)
             ? await resolve(decodedPath.slice(prefix.length + 1))
