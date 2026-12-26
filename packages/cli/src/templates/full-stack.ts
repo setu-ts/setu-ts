@@ -361,7 +361,7 @@ An edit under \`src/\` or in \`setu.config.ts\` restarts the server, and records
       `
 ## Typed route modules
 
-Import a page's generated types as \`import type { Route } from './+types/<file>.ts'\`, with the extension: \`deno check\` accepts only that form.
+Import a page's generated types as \`import type { Route } from './+types/<file>.ts'\`.
 `,
     envFilePath: '.env',
     // `fullStackArgs` emits `config.getOrThrow<string>('SESSION_SECRET')`, so

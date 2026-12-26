@@ -32,9 +32,10 @@ Workers has no `dev.ts`: `wrangler dev` is unchanged.
 
 **Who:** full-stack projects whose pages import `./+types/…`, on any runtime.
 
-Prefix `check`, and `build` on Node and Bun, with `react-router typegen && `. On Deno, prefix the
-`check:app` task with `deno task install && react-router typegen && `. Then add the generated types
-beside the project's own roots:
+Prefix `check`, and `build` on Node and Bun, with `react-router typegen && `. On Deno, set
+`check:app` to
+`deno task install && react-router typegen && deno check src/**/*.ts && deno check --unstable-sloppy-imports app/**/*.ts app/**/*.tsx`.
+Then add the generated types beside the project's own roots:
 
 ```json
 // tsconfig.json, in "compilerOptions" (deno.json: only this entry)

@@ -427,11 +427,14 @@ export const FULL_STACK_DENO_COMPILER_OPTIONS: Readonly<Record<string, unknown>>
  * service was clean under both.
  *
  * `react-router typegen` runs first, so the `./+types/…` imports a page may
- * make resolve against freshly generated types.
+ * make resolve against freshly generated types. Those files name `root.tsx` as
+ * `root.js`, which Deno resolves only with `--unstable-sloppy-imports`. `src/`
+ * is checked on its own without the flag: Deno runs it directly and refuses an
+ * import without its extension, while Vite bundles `app/`.
  */
 export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
   'check:app':
-    'deno task install && react-router typegen && deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
+    'deno task install && react-router typegen && deno check src/**/*.ts && deno check --unstable-sloppy-imports app/**/*.ts app/**/*.tsx',
 };
 
 /**

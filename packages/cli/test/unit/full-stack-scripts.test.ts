@@ -136,7 +136,7 @@ describe('full-stack development scripts', () => {
 
   it('documents the generated route-type import form on every runtime', () => {
     const sentence =
-      "Import a page's generated types as `import type { Route } from './+types/<file>.ts'`, with the extension: `deno check` accepts only that form.";
+      "Import a page's generated types as `import type { Route } from './+types/<file>.ts'`.";
     for (const runtime of ['node', 'bun', 'deno', 'cloudflare-workers'] as const) {
       expect(contentsOf(rendered(runtime), 'README.md'), runtime).toContain(sentence);
     }
@@ -165,7 +165,7 @@ describe('full-stack typed route modules', () => {
     };
     expect(deno.compilerOptions?.['rootDirs']).toEqual(['.', './.react-router/types']);
     expect(deno.tasks['check:app']).toBe(
-      'deno task install && react-router typegen && deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
+      'deno task install && react-router typegen && deno check src/**/*.ts && deno check --unstable-sloppy-imports app/**/*.ts app/**/*.tsx',
     );
   });
 
