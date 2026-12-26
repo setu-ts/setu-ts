@@ -104,6 +104,9 @@ them. Then:
 2. Run `setu g module` for any module, or copy `assertTestDatabase` from a new project, so
    `test/support/server.ts` refuses another database.
 
+That helper also refuses a `DATABASE_URL` while `.env.test` names no address, in a project without
+the plugin too: put the address the tests may write to in `.env.test`.
+
 Tests that relied on records in your development database now start with an empty one.
 
 ### `serverBuild` and `serverBuildPath` are checked at start

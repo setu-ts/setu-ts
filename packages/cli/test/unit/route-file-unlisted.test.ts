@@ -244,6 +244,16 @@ describe('findUnlistedRouteFiles', () => {
     });
   }
 
+  it('reads a long expression without exhausting the call stack', async () => {
+    const terms = '1+'.repeat(20_000);
+    const routesTs =
+      "import { flatRoutes } from '@react-router/fs-routes';\n" +
+      `export const n = ${terms}1;\n` +
+      "export default flatRoutes({ rootDirectory: 'routes/_app' });\n";
+    const found = await unlisted(seedWith(routesTs, ['app/routes/orphan.tsx']));
+    expect(found).toHaveLength(1);
+  });
+
   it('stays silent when app/routes.ts is missing', async () => {
     expect(await unlisted(seedWith('', ['app/routes/orphan.tsx']))).toEqual([]);
   });

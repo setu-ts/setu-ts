@@ -115,6 +115,19 @@ describe('setu add database and the test database', () => {
     expect(p.out.join('\n')).not.toContain('The tests use their own database');
   });
 
+  it('does not take a commented-out address for one the tests use', async () => {
+    const p = await project();
+    const add = ['add', 'database', '--type', 'drizzle', '--yes'];
+    expect(await p.run(add)).toBe(0);
+    const off = p.read('.env.test').replace('\nDATABASE_URL=', '\n#DATABASE_URL=');
+    await p.write('.env.test', off);
+    p.out.length = 0;
+    expect(await p.run(add)).toBe(0);
+    expect(p.read('.env.test')).toBe(off);
+    expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+    expect(p.out.join('\n')).not.toContain('The tests use their own database');
+  });
+
   it('loads an address the configuration reads too, without changing the file', async () => {
     const p = await project();
     await p.write(
@@ -271,8 +284,11 @@ describe('the generated files, run', () => {
     ['the test database', `DATABASE_URL=${POSTGRES}\n`, POSTGRES, true],
     ['another one', `DATABASE_URL=${POSTGRES}\n`, 'postgresql://u:hidden@db/app', false],
     ['none', `DATABASE_URL=${POSTGRES}\n`, undefined, false],
-    ['a file that names none', 'SESSION_SECRET=x\n', 'postgresql://db/app', true],
-    ['no file', undefined, 'postgresql://db/app', true],
+    ['a file that names none', 'SESSION_SECRET=x\n', 'postgresql://u:hidden@db/app', false],
+    ['a file that has it commented out', `#DATABASE_URL=${POSTGRES}\n`, POSTGRES, false],
+    ['no file', undefined, 'postgresql://u:hidden@db/app', false],
+    ['no file, and no address', undefined, undefined, true],
+    ['a file that names none, and no address', 'SESSION_SECRET=x\n', '', true],
   ])('boots the application only on the test database: %s', async (_name, file, url, starts) => {
     await files({
       ...(file === undefined ? {} : { '.env.test': file }),
@@ -289,7 +305,10 @@ describe('the generated files, run', () => {
     for (const script of ['run.ts', 'in-process.ts']) {
       const { text } = node(script, url === undefined ? {} : { DATABASE_URL: url });
       expect(text.includes('Error: started'), text).toBe(starts);
-      expect(text.includes('DATABASE_URL is not the test database'), text).toBe(!starts);
+      const refusal = file?.startsWith('DATABASE_URL')
+        ? 'DATABASE_URL is not the test database'
+        : '.env.test names no test database';
+      expect(text.includes(refusal), text).toBe(!starts);
       expect(text).not.toContain('hidden');
     }
   });
@@ -342,6 +361,20 @@ describe('the generated files, run', () => {
     const { code, text } = node(MIGRATE_TEST_PATH, { ...env, DATABASE_URL: POSTGRES });
     expect(code).toBe(1);
     expect(text).toContain('Set DATABASE_URL in .env.test');
+    await expect(readFile(join(dir, 'called'))).rejects.toThrow('ENOENT');
+  });
+
+  it('refuses a malformed address without printing it', async () => {
+    await files({
+      '.env.test': 'DATABASE_URL=postgres://u:hidden@bad host/app_test\n',
+      [MIGRATE_TEST_PATH]: migrateTestScript('drizzle', 'postgresql', 'node'),
+      'node_modules/pg/package.json': '{"type":"module","main":"index.js"}',
+      'node_modules/pg/index.js': 'export default {};\n',
+    });
+    const { code, text } = node(MIGRATE_TEST_PATH, await tool('drizzle-kit'));
+    expect(code).toBe(1);
+    expect(text).toContain('DATABASE_URL in .env.test is not a valid address.');
+    expect(text).not.toContain('hidden');
     await expect(readFile(join(dir, 'called'))).rejects.toThrow('ENOENT');
   });
 

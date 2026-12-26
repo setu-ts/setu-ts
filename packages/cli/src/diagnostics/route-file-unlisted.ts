@@ -211,24 +211,25 @@ function collectCoverage(program: AstNode): RouteCoverage {
     uncertain: false,
   };
   const seen = new Set<object>();
-  const visit = (value: unknown): void => {
-    if (typeof value !== 'object' || value === null || seen.has(value)) return;
+  // A list, not recursion: a long expression nests deeper than the call stack.
+  const pending: unknown[] = [program];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value !== 'object' || value === null || seen.has(value)) continue;
     seen.add(value);
     if (Array.isArray(value)) {
-      for (const entry of value) visit(entry);
-      return;
-    }
-    if (isNode(value)) {
+      for (const entry of value) pending.push(entry);
+    } else if (isNode(value)) {
       if (value.type === 'CallExpression') readCall(value, coverage);
       if (readsAnotherModule(value) || isComputedFile(value)) coverage.uncertain = true;
       const text = literalString(value);
       const named = text === undefined ? undefined : normalizeBelowApp(text);
       if (named !== undefined) coverage.named.add(`app/${named}`);
       for (const [key, child] of Object.entries(value))
-        if (key !== 'loc' && key !== 'range' && key !== 'start' && key !== 'end') visit(child);
+        if (key !== 'loc' && key !== 'range' && key !== 'start' && key !== 'end')
+          pending.push(child);
     }
-  };
-  visit(program);
+  }
   return coverage;
 }
 

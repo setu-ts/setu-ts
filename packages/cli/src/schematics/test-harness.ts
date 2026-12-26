@@ -287,16 +287,21 @@ const ASSERT_TEST_DATABASE = `/**
  * A variable exported in the shell wins over the file, and these tests write records.
  */
 function assertTestDatabase(): void {
-  let text: string;
+  let text = '';
   try {
     const file = new URL('../../.env.test', import.meta.url);
     text = readFileSync(fileURLToPath(file.href), 'utf8');
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
-    throw error;
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
   const expected = parseEnv(text).DATABASE_URL;
-  if (!expected || process.env.DATABASE_URL === expected) return;
+  if ((process.env.DATABASE_URL || undefined) === (expected || undefined)) return;
+  if (!expected) {
+    throw new Error(
+      'DATABASE_URL is set, but .env.test names no test database, and these tests write records. ' +
+        'Set DATABASE_URL in .env.test to a database they may change.',
+    );
+  }
   const literal = expected.includes('$')
     ? ' Write each $ in the address as %24: some runtimes expand $NAME.'
     : '';

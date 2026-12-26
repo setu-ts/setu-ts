@@ -569,7 +569,9 @@ if (!url) throw new Error('Set DATABASE_URL in .env.test to the address of the t
 ${
   creates
     ? `
-const target = new URL(url);
+// Not new URL(): its error prints the address, and with it the password.
+const target = URL.parse(url);
+if (!target) throw new Error('DATABASE_URL in .env.test is not a valid address.');
 const name = decodeURIComponent(target.pathname.slice(1));
 target.pathname = '/postgres';
 const client = new pg.Client({ connectionString: target.href });

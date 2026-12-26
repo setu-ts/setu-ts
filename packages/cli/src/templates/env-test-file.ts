@@ -57,8 +57,9 @@ export function isEnvTestPath(path: string): boolean {
 /**
  * Whether a configuration names a `.env.test` file anywhere in its text.
  *
- * Read as text rather than as an option, so a path built at run time counts too:
- * a project that loads the file in production must never be given one.
+ * Read as text rather than as an option, so the name counts wherever it stands:
+ * a project that loads the file in production must never be given one. A name put
+ * together from parts at run time is not seen.
  *
  * @param config - The `setu.config.ts` text
  * @returns True when the name occurs
