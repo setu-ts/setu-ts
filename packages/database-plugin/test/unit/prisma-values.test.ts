@@ -541,6 +541,16 @@ model Row {
     );
   });
 
+  it('takes a field without a model as one JSON value', async () => {
+    const f = setup(
+      ['id'],
+      { ...fields, list: { typeName: 'Json' } },
+      'enum Kind {\n  list Json[]\n}',
+    );
+    await f.source.create({ list: Array(10_001).fill(1) });
+    expect(f.created).toHaveLength(1);
+  });
+
   it('counts the lists of JSON of the model only', async () => {
     const long = { list: Array(10_001).fill(1) };
     const other = setup(
