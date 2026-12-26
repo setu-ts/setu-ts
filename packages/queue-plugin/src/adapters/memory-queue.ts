@@ -123,15 +123,16 @@ export class MemoryQueue implements QueueAdapter {
   }
 
   // eslint-disable-next-line require-await
-  async enqueue<T>(job: StoredJob<T>): Promise<void> {
+  async enqueue<T>(job: StoredJob<T>, waitMs?: number): Promise<void> {
     if (!this.#connected) {
       throw new Error('MemoryQueue is not connected');
     }
 
     // Stored as JSON text, exactly as RedisQueue writes it, so a payload JSON
     // cannot write rejects here with that same error before anything is kept.
-    this.#getOrCreateReady(job.name).add(this.#asText(job));
-    this.#recordsOf(job.name)?.added(job);
+    const stored = this.#asText(this.#waitingUntil(job, waitMs));
+    this.#getOrCreateReady(job.name).add(stored);
+    this.#recordsOf(job.name)?.added(stored);
   }
 
   // eslint-disable-next-line require-await
@@ -187,6 +188,7 @@ export class MemoryQueue implements QueueAdapter {
     availableAtMs: number,
     attempts: number,
     _claimToken?: string,
+    waitMs?: number,
   ): Promise<void> {
     if (!this.#connected) {
       throw new Error('MemoryQueue is not connected');
@@ -209,7 +211,7 @@ export class MemoryQueue implements QueueAdapter {
     // Re-serialize with the new attempt count and availability, as RedisQueue
     // does, so the stored text never goes stale; the payload text is unchanged.
     const updated: StoredJob = { ...this.#parseJob(job), availableAtMs, attempts };
-    this.#getOrCreateReady(name).add(this.#asText(updated));
+    this.#getOrCreateReady(name).add(this.#asText(this.#waitingUntil(updated, waitMs)));
   }
 
   // eslint-disable-next-line require-await
@@ -395,6 +397,24 @@ export class MemoryQueue implements QueueAdapter {
    */
   #parseJob<T>(job: StoredJob): StoredJob<T> {
     return JSON.parse(job.data as string) as StoredJob<T>;
+  }
+
+  /**
+   * The job as it waits: when a wait was given, `waitMs` from this store's own
+   * clock, so the stored time no longer depends on the caller's clock. Left
+   * out — the exported class can be called directly — the job keeps the time
+   * it carries. A store built without a clock has no "now" to measure a wait
+   * from, and keeps the carried time there too.
+   *
+   * @typeParam T - The job payload type
+   * @param job - The job as received
+   * @param waitMs - The wait the caller asked for, when it did
+   * @returns The job with the time it becomes available
+   * @since 0.15.0
+   */
+  #waitingUntil<T>(job: StoredJob<T>, waitMs: number | undefined): StoredJob<T> {
+    if (waitMs === undefined || this.#now === undefined) return job;
+    return { ...job, availableAtMs: this.#now() + waitMs };
   }
 
   #getOrCreateReady(name: string): ReadyJobs {

@@ -38,7 +38,14 @@ import {
   encodeJobResult,
   type QueueResultsOptions,
 } from '../state/job-record.ts';
-import { checkAddOptions, checkJobData, checkJobName, checkProcessor, checks } from '../options.ts';
+import {
+  checkAddOptions,
+  checkJobData,
+  checkJobName,
+  checkProcessor,
+  checks,
+  roundWaitMs,
+} from '../options.ts';
 import { SqsDeadLetterTargetMissingError } from '../errors.ts';
 import { toReportableError } from './reportable-error.ts';
 import type { JobOutcome } from '../processors/job-processor.ts';
@@ -684,8 +691,14 @@ export class QueueService implements IQueue {
     const { headers, maxAttempts = this.#defaultMaxAttempts } = checkAddOptions(options);
     const id = this.#runtime.uuid();
     const now = this.#runtime.now();
-    const availableAtMs =
-      options?.delayMs === undefined ? now : now + resolveDelayMs(options.delayMs);
+    // The delay is rounded up to whole milliseconds in one helper, and the
+    // job waits exactly that long from now. A negative delay leaves the job
+    // due at once, so its wait is 0.
+    const waitMs =
+      options?.delayMs === undefined
+        ? 0
+        : Math.max(0, roundWaitMs(resolveDelayMs(options.delayMs)));
+    const availableAtMs = options?.delayMs === undefined ? now : now + waitMs;
     // Whole 1–2147483647; refused before anything is enqueued (plan M149 D1).
     const timeoutMs =
       options?.timeoutMs === undefined
@@ -712,7 +725,7 @@ export class QueueService implements IQueue {
     };
 
     try {
-      await this.#adapter.enqueue(job);
+      await this.#adapter.enqueue(job, waitMs);
     } catch (error) {
       // M131a X88-5: a backend fault says whether the job was applied. A
       // refusal before any send (503) means the job was NOT applied; a lost
@@ -1523,15 +1536,19 @@ export class QueueService implements IQueue {
       // the name's recurring deliveries too (plan M149 D1).
       const reg = this.#processors.get(rec.name);
       try {
-        await this.#adapter.enqueue({
-          id: this.#runtime.uuid(),
-          name: rec.name,
-          data: rec.data,
-          attempts: 0,
-          maxAttempts: this.#defaultMaxAttempts,
-          availableAtMs: now,
-          ...(reg?.timeoutMs === undefined ? {} : { timeoutMs: reg.timeoutMs }),
-        });
+        // A recurring delivery waits none: it is due now.
+        await this.#adapter.enqueue(
+          {
+            id: this.#runtime.uuid(),
+            name: rec.name,
+            data: rec.data,
+            attempts: 0,
+            maxAttempts: this.#defaultMaxAttempts,
+            availableAtMs: now,
+            ...(reg?.timeoutMs === undefined ? {} : { timeoutMs: reg.timeoutMs }),
+          },
+          0,
+        );
       } catch (error) {
         if (generation === this.#generation) {
           this.#loopFailed(

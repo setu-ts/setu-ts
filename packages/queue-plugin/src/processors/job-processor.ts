@@ -16,6 +16,7 @@ import type {
 } from '@setu-ts/common';
 import { composeBehaviorChain, QueueShutdownError } from '@setu-ts/common';
 import type { StoredJob } from '../interfaces/index.ts';
+import { roundWaitMs } from '../options.ts';
 import { computeBackoffMs } from '../retry/retry-strategy.ts';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { AttemptTimeout } from './job-timeout.ts';
@@ -38,6 +39,7 @@ interface JobRunnerAdapter {
     availableAtMs: number,
     attempts: number,
     claimToken: string,
+    waitMs?: number,
   ): Promise<void>;
   deadLetter(
     name: string,
@@ -265,12 +267,14 @@ export async function runJob<T>(
         'retryable-error',
         'requeued',
         () =>
+          // The job waits none: the next connection can take it at once.
           adapter.requeue(
             storedJob.name,
             storedJob.id,
             runtime.now(),
             storedJob.attempts,
             claimToken,
+            0,
           ),
         report,
       );
@@ -296,7 +300,7 @@ export async function runJob<T>(
           hooks?.warn?.(
             'queue retryDelayMs function failed or returned a non-finite value; retrying without delay',
           );
-        } else backoffMs = Math.max(0, Math.min(result, 2147483647));
+        } else backoffMs = Math.max(0, Math.min(roundWaitMs(result), 2147483647));
       }
       const availableAtMs = runtime.now() + backoffMs;
       report?.('queue job failed — retrying', error, {
@@ -311,7 +315,14 @@ export async function runJob<T>(
         'retryable-error',
         'requeued',
         () =>
-          adapter.requeue(storedJob.name, storedJob.id, availableAtMs, nextAttempts, claimToken),
+          adapter.requeue(
+            storedJob.name,
+            storedJob.id,
+            availableAtMs,
+            nextAttempts,
+            claimToken,
+            backoffMs,
+          ),
         report,
       );
       notifyOutcome(hooks, storedJob.name, 'retried', report);

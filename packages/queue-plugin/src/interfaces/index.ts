@@ -287,8 +287,13 @@ export interface QueuePluginOptions {
     /** Probe bound in integer ms, 1–2147483647, default 2000. @since 0.14.0 */
     probeTimeoutMs?: number;
   };
-  /** Redis key namespace, default `queue:`. Non-empty, at most 128 characters,
-   * without control characters. Does not read the RabbitMQ `prefix` option.
+  /**
+   * Redis key namespace. Default `queue:`, or `queue@<name>:` when the plugin
+   * has a `name` and no prefix is given. A given prefix is used as written,
+   * also `queue:` itself beside a name. Non-empty, at most 128 characters,
+   * without control characters — a name whose derived prefix breaks that is
+   * refused when `QueuePlugin(...)` is called. Does not read the RabbitMQ
+   * `prefix` option.
    * @since 0.10.0
    */
   keyPrefix?: string;
@@ -300,7 +305,11 @@ export interface QueuePluginOptions {
   visibilityTimeoutMs?: number;
   /** The adapter type to use (default 'memory'). */
   adapter?: QueueAdapterType;
-  /** Instance name for multi-instance support. */
+  /**
+   * Instance name for multi-instance support. On Redis and RabbitMQ it also
+   * namespaces this instance's keys or queue names when no prefix is given:
+   * `queue@<name>:` and `he.queue@<name>:`.
+   */
   name?: string;
   /** Connection URL (used when adapter is 'redis' or 'rabbitmq'). */
   url?: string;
@@ -317,10 +326,13 @@ export interface QueuePluginOptions {
    */
   drainTimeoutMs?: number;
   /**
-   * Queue name prefix for RabbitMQ adapter (default 'he.queue'). Queue names are
-   * `<prefix>.<name>.ready|.delay|.dead`, each at most 255 UTF-8 bytes; a prefix
-   * over 247 bytes is refused at construction, and a job name that does not fit
-   * is refused before the channel is touched.
+   * Queue name prefix for RabbitMQ adapter. Default `he.queue`, or
+   * `he.queue@<name>:` when the plugin has a `name` and no prefix is given; a
+   * given prefix is used as written. Queue names are
+   * `<prefix>.<name>.ready|.delay|.dead`, each at most 255 UTF-8 bytes; a
+   * prefix over 247 bytes is refused at construction, and a job name that
+   * does not fit is refused before the channel is touched — a name whose
+   * derived prefix breaks that is refused when `QueuePlugin(...)` is called.
    */
   prefix?: string;
   /**

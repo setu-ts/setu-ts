@@ -20,6 +20,19 @@ const CONTROL = /\p{Cc}/u;
 export const MAX_JOB_ATTEMPTS: number = 1_000_000;
 
 /**
+ * Rounds a millisecond wait up to whole milliseconds. Every wait the queue
+ * computes — a job's `delayMs` and a retry's `retryDelayMs` — goes through
+ * this one helper, so no store receives a fraction of a millisecond.
+ *
+ * @param ms - The wait as given; a fraction is legal
+ * @returns The wait in whole milliseconds, rounded up
+ * @since 0.15.0
+ */
+export function roundWaitMs(ms: number): number {
+  return Math.ceil(ms);
+}
+
+/**
  * Refuses a job name that is not text, is blank, or holds a control character
  * such as a line break. Every adapter's names go through here.
  *

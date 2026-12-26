@@ -196,11 +196,15 @@ export interface QueueAdapter {
    * Enqueues a job.
    *
    * @param job - The job to enqueue
+   * @param waitMs - How long from now the job waits, in whole milliseconds, 0
+   *   for none. Left out — the exported store classes can be called directly —
+   *   the store goes by `availableAtMs`. Adapters whose backend
+   *   keeps its own clock may use the wait instead of the caller's time.
    * @returns Resolves when enqueued
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
    */
-  enqueue<T>(job: StoredJob<T>): Promise<void>;
+  enqueue<T>(job: StoredJob<T>, waitMs?: number): Promise<void>;
 
   /**
    * Reserves up to `limit` due jobs. Redis scripts use server time; adapters
@@ -255,6 +259,10 @@ export interface QueueAdapter {
    * @param availableAtMs - When the job becomes available again
    * @param attempts - Updated attempt count
    * @param claimToken - Opaque claim token returned from reserve (prevents stale settlement)
+   * @param waitMs - How long from now the job waits, in whole milliseconds, 0
+   *   for none. Left out — the exported store classes can be called directly —
+   *   the store goes by `availableAtMs`. Adapters whose backend
+   *   keeps its own clock may use the wait instead of the caller's time.
    * @returns Resolves when requeued
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
@@ -265,6 +273,7 @@ export interface QueueAdapter {
     availableAtMs: number,
     attempts: number,
     claimToken: string,
+    waitMs?: number,
   ): Promise<void>;
 
   /**

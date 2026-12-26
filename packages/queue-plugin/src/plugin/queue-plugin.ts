@@ -135,13 +135,22 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
       integer: true,
     }) ?? 3;
   const pollIntervalMs = checks.timerMs('pollIntervalMs', options?.pollIntervalMs) ?? 1000;
+  // A named instance without a prefix gets one from its name. No name contains
+  // a colon, so the one at the end keeps the job `b.x` of `a` apart from the
+  // job `x` of `a.b`. The checks below see the prefix the store will use, so a
+  // name that makes it too long is refused here and not at start().
+  const named = options !== undefined && name !== undefined;
+  const redisKeyPrefix =
+    named && options.keyPrefix === undefined ? `queue@${name}:` : options?.keyPrefix;
+  const rabbitPrefix =
+    named && options.prefix === undefined ? `he.queue@${name}:` : options?.prefix;
   // Refused here, before any application exists, rather than at `start()`.
   switch (adapterType) {
     case 'redis':
-      checkRedisQueueOptions(options as RedisQueueOptions | undefined);
+      checkRedisQueueOptions({ ...options, keyPrefix: redisKeyPrefix } as RedisQueueOptions);
       break;
     case 'rabbitmq':
-      checkRabbitMqQueueOptions(options as RabbitMqQueueOptions | undefined);
+      checkRabbitMqQueueOptions({ ...options, prefix: rabbitPrefix } as RabbitMqQueueOptions);
       break;
     case 'sqs':
       if (options?.sqs === undefined) {
@@ -265,7 +274,7 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
             ...(options?.visibilityTimeoutMs === undefined
               ? {}
               : { visibilityTimeoutMs: options.visibilityTimeoutMs }),
-            ...(options?.keyPrefix === undefined ? {} : { keyPrefix: options.keyPrefix }),
+            ...(redisKeyPrefix === undefined ? {} : { keyPrefix: redisKeyPrefix }),
             url: options?.url ?? 'redis://localhost:6379',
             ...(client === undefined ? {} : { client }),
             ...(options?.deadLetterTtlMs === undefined
@@ -292,7 +301,7 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
           adapter = new RabbitMqQueue(ctx.runtime, {
             url: options?.url ?? 'amqp://localhost:5672',
             ...(client === undefined ? {} : { client }),
-            ...(options?.prefix !== undefined ? { prefix: options.prefix } : {}),
+            ...(rabbitPrefix === undefined ? {} : { prefix: rabbitPrefix }),
             ...(options?.persistentMessages !== undefined
               ? { persistentMessages: options.persistentMessages }
               : {}),
