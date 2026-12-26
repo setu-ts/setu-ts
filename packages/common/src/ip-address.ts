@@ -1,8 +1,7 @@
 /**
  * Canonical text and numeric value of an IP address.
  *
- * Pure and dependency-free, so every package that compares, masks or publishes an address
- * goes through this one normalizer instead of a copy of its own.
+ * Pure and dependency-free, for a package that compares, masks or publishes an address.
  *
  * @module
  */

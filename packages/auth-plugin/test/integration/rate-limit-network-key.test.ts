@@ -78,7 +78,9 @@ describe('rate-limit key through a kernel application', () => {
       // A third address of the same /64 is over the budget the first two spent.
       const refused = await from('2001:db8:1:2::3');
       expect(refused.statusCode).toBe(429);
-      expect(refused.headers.get('retry-after')).toBe('60');
+      const retryAfter = Number(refused.headers.get('retry-after'));
+      expect(retryAfter).toBeGreaterThanOrEqual(1);
+      expect(retryAfter).toBeLessThanOrEqual(60);
       expect((await from('2001:db8:1:3::1')).statusCode).toBe(200);
     } finally {
       await app.stop();

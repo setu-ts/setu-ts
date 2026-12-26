@@ -54,7 +54,7 @@ export type QuotaOptions = {
   readonly limit: number | ((key: string) => number | undefined | Promise<number | undefined>);
   /** Positive epoch-aligned milliseconds or a UTC billing period. */
   readonly window: number | 'utc-day' | 'utc-month';
-  /** Wall clock used for window selection and expiry. */
+  /** Wall clock used for window selection and expiry, and the source of settlement ids. */
   readonly runtime: IRuntimeServices;
 };
 
@@ -66,8 +66,9 @@ export interface IQuota {
   reserve(key: string, amount: number): Promise<QuotaReservation>;
   /**
    * Settles an issued receipt once; fabricated or foreign receipts throw TypeError.
-   * A call that fails leaves the receipt open: the next call repeats the same adjustment, which
-   * the store applies at most once.
+   * A call that fails leaves the receipt open, and the next call tries again under the same id.
+   * The first amount the store applied stands: when only its answer was lost, a later call
+   * resolves and changes nothing, whatever amount it names.
    */
   settle(reservation: QuotaReservation, actual: number): Promise<void>;
   /** Refunds an issued receipt once, with the same retry rule as {@linkcode IQuota.settle}. */

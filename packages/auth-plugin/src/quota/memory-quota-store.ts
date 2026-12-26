@@ -11,6 +11,7 @@ const ADJUSTMENT_MEMORY_MS = 3_600_000;
  * In-process quota storage with a synchronous atomic critical section.
  * An expired window reads as empty; amortised sweeps reclaim expired windows,
  * keeping memory proportional to live windows plus the sweep slack (minimum 1,024).
+ * The id of each settlement is kept for an hour and swept the same way.
  * @since 0.12.0
  */
 export class MemoryQuotaStore implements IQuotaStore {

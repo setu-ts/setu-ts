@@ -1011,6 +1011,9 @@ export interface RequireAuthOptions {
    * lacks `authenticateWithSource` records no strategy, so every request on a
    * `strategies` route is refused with `401`.
    *
+   * With AuthPlugin's own authentication service, a name no configured strategy
+   * has refuses the start with `AuthPluginConfigurationError` (since 0.15.0).
+   *
    * @since 0.14.0
    */
   readonly strategies?: readonly string[];

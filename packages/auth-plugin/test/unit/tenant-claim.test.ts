@@ -27,6 +27,14 @@ describe('tenantClaimMatches', () => {
     expect(tenantClaimMatches({ tid: claim }, 'tid', { id })).toBe(expected);
   });
 
+  it.each([{}, { tid: undefined }, { tid: 2 ** 53 }, { tid: 'acme' }])(
+    'refuses %j on a tenant whose id is missing',
+    (claims) => {
+      // What a resolver written without types answers for a row that lacks the column.
+      expect(tenantClaimMatches(claims, 'tid', {} as { id: string })).toBe(false);
+    },
+  );
+
   it('refuses a token without the claim on a tenant', () => {
     expect(tenantClaimMatches({}, 'tid', { id: 'acme' })).toBe(false);
   });

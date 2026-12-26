@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemoryQuotaStore } from '../../src/index.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -152,8 +152,17 @@ describe('MemoryQuotaStore', () => {
     // the ids do, and only they are swept.
     for (let i = 0; i < 1_024; i++) await store.adjust('tenant', '0', 0, 7_200_000, `id-${i}`);
     runtime.setNow(3_600_000);
-    await store.adjust('tenant', '0', 0, 7_200_000, 'id-new');
-    // The sweep forgot every id the hour passed, so an old one applies again.
+    const removed = vi.spyOn(Map.prototype, 'delete');
+    try {
+      await store.adjust('tenant', '0', 0, 7_200_000, 'id-new');
+      // Every id the hour passed is removed, not only ignored.
+      expect(removed.mock.calls.filter(([key]) => String(key).includes(':adj:'))).toHaveLength(
+        1_024,
+      );
+    } finally {
+      removed.mockRestore();
+    }
+    // The sweep forgot them, so an old one applies again.
     await store.adjust('tenant', '0', 1, 7_200_000, 'id-0');
     expect(await store.read('tenant', '0')).toBe(1);
     // The id set just after the sweep is still remembered, so its repeat changes nothing.

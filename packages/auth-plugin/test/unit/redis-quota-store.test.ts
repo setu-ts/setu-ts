@@ -140,13 +140,16 @@ describe('RedisQuotaStore', () => {
     expect(reserve![1]).toBe(1);
     expect(adjust![1]).toBe(2);
     // The adjust script consults its marker before touching the counter, and sets it last.
-    const script = String(adjust![0]);
-    expect(script.indexOf("redis.call('EXISTS', KEYS[2])")).toBeLessThan(
-      script.indexOf("redis.call('INCRBY', KEYS[1]"),
-    );
-    expect(script.indexOf("redis.call('PEXPIREAT', KEYS[1]")).toBeLessThan(
-      script.indexOf("redis.call('SET', KEYS[2], '1', 'PX', 3600000)"),
-    );
+    const commands = [...String(adjust![0]).matchAll(/redis\.call\('(\w+)', (KEYS\[\d\])/g)];
+    expect(commands.map(([, command, key]) => `${command} ${key}`)).toEqual([
+      'EXISTS KEYS[2]',
+      'INCRBY KEYS[1]',
+      'SET KEYS[1]',
+      'SET KEYS[1]',
+      'PEXPIREAT KEYS[1]',
+      'SET KEYS[2]',
+    ]);
+    expect(String(adjust![0])).toContain("redis.call('SET', KEYS[2], '1', 'PX', 3600000)");
     // No caller value is ever spliced into a script.
     const hostile = "'; redis.call('FLUSHALL'); --";
     await store.adjust(hostile, '2', 1, 2000, hostile);

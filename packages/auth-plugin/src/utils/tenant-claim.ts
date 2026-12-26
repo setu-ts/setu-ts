@@ -8,8 +8,7 @@ import type { ITenant } from '@setu-ts/common';
 
 /**
  * Reads a tenant id from a claim: non-empty text as it is, and a whole number from zero up as its
- * decimal text, which is how the multi-tenancy plugin reads the same claim. A number too large to
- * be exact is no id, because two tenants could share it.
+ * decimal text. A number too large to be exact is no id, because two tenants could share it.
  */
 function tenantIdOf(claim: unknown): string | undefined {
   if (typeof claim === 'string') return claim === '' ? undefined : claim;
@@ -24,7 +23,7 @@ function tenantIdOf(claim: unknown): string | undefined {
  * @param claims - The verified claims
  * @param name - The configured `tenantClaim`
  * @param tenant - The tenant of the request
- * @returns `false` when the token must be refused
+ * @returns `false` when the token must be refused, also when the claim is not usable as an id
  */
 export function tenantClaimMatches(
   claims: Readonly<Record<string, unknown>>,
@@ -32,5 +31,6 @@ export function tenantClaimMatches(
   tenant: ITenant | undefined,
 ): boolean {
   if (tenant === undefined) return !Object.hasOwn(claims, name);
-  return tenantIdOf(claims[name]) === tenant.id;
+  const id = tenantIdOf(claims[name]);
+  return id !== undefined && id === tenant.id;
 }
