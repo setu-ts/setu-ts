@@ -934,8 +934,9 @@ export interface PrismaAdapterOptions extends DatabaseAdapterOptions {
    * `relationMode = "prisma"` Prisma drops the write's predicate
    * (prisma/orm#30758). When the mode cannot be read, they are refused too, and
    * one `warn` is logged. Set this option only once you have confirmed the
-   * schema uses `foreignKeys`; it lifts that refusal and nothing else. A schema
-   * read as `"prisma"` stays refused with it.
+   * schema uses `foreignKeys`; it lifts that refusal, and an object in the data
+   * of related records then counts by the columns of its model, not as at least
+   * 100, or 1,000 for a `deleteMany` condition. A schema read as `"prisma"` stays refused with it.
    *
    * @since 0.14.0
    */

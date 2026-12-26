@@ -13,6 +13,8 @@ function setup(
   fields?: Record<string, { typeName: string; modelName?: string }>,
   schema?: string,
   provider: 'postgresql' | 'mysql' = 'postgresql',
+  models?: Record<string, unknown>,
+  relationMode?: 'foreignKeys',
 ) {
   const wheres: unknown[] = [];
   const created: unknown[] = [];
@@ -40,11 +42,13 @@ function setup(
       {
         row,
         ...(schema === undefined ? {} : { _engineConfig: { inlineSchema: schema } }),
+        ...(models === undefined ? {} : { _runtimeDataModel: { models } }),
       } as never,
       'Row',
       provider,
       keys,
       keys.length > 1 ? keys.join('_') : undefined,
+      relationMode === undefined ? undefined : { relationMode },
     ),
   };
 }
@@ -460,6 +464,12 @@ model Row {
   list Json[]
 }
 `;
+  const FOREIGN_KEYS = 'datasource db {\n  provider = "postgresql"\n}\n';
+  const column = (name: string, type = 'Int') => ({ name, kind: 'scalar', type });
+  const MODELS = {
+    Row: { fields: [column('id'), { name: 'owner', kind: 'object', type: 'Owner' }] },
+    Owner: { fields: [column('a'), column('b'), column('c'), column('js', 'Json')] },
+  };
   const reserved = (values: unknown) => ({ [PRISMA_RESERVED_NAME]: true, values });
   const names = (count: number) =>
     Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, i]));
@@ -498,15 +508,16 @@ model Row {
       (count) => ({ list: inherited({}, { set: Array(count).fill(1) }) }),
     ],
     ['a push of JSON', 'list', (count) => ({ list: { push: Array(count).fill([1, 2]) } })],
-    // Inside the value of a relation, each object counts as five and each name as one.
+    // Inside the value of a relation, an object counts as five and the four columns of its
+    // model, one inside JSON as five, and each name as one.
     [
       'related records',
       'owner',
       (count) => ({
         owner: {
-          create: Array.from({ length: 1_600 }, () => ({})),
+          create: Array.from({ length: 900 }, () => ({})),
           connect: { a: 1 },
-          ...names(count - 9_613),
+          ...names(count - 9_021),
         },
       }),
     ],
@@ -516,8 +527,8 @@ model Row {
       (count) => ({
         owner: {
           create: [
-            ...Array.from({ length: 1_109 }, () => ({ a: 1, b: null, c: 'x' })),
-            names(count - 9_993),
+            ...Array.from({ length: 700 }, () => ({ a: 1, b: null, c: 'x' })),
+            names(count - 9_120),
           ],
         },
       }),
@@ -527,13 +538,19 @@ model Row {
       'owner',
       (count) => ({
         owner: {
-          update: { js: names(count - 17) },
+          update: { js: names(count - 25) },
         },
       }),
     ],
     ['two fields', 'n', (count) => ({ n: Array(count - 1).fill('1'), i: [1] })],
   ])('takes 10,000 members in the lists of one write: %s', async (_label, field, data) => {
-    const f = setup(['id'], { ...fields, ...JSON_LIST }, SCHEMA);
+    const f = setup(
+      ['id'],
+      { ...fields, ...JSON_LIST },
+      `${FOREIGN_KEYS}${SCHEMA}`,
+      'postgresql',
+      MODELS,
+    );
     await f.source.create(data(10_000));
     expect(Object.keys(f.created[0] as object)).toContain(field);
     for (const run of [
@@ -544,6 +561,57 @@ model Row {
       await expect(run()).rejects.toBeInstanceOf(InvalidFieldValueError);
     }
     expect(f.created).toHaveLength(1);
+  });
+
+  it.each([
+    ['foreign keys in the schema', FOREIGN_KEYS, undefined, 9],
+    ['foreign keys the application states', undefined, 'foreignKeys', 9],
+    [
+      'relations Prisma emulates',
+      FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'),
+      undefined,
+      100,
+    ],
+    [
+      'an option that differs from the schema',
+      FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'),
+      'foreignKeys',
+      100,
+    ],
+    ['a mode that cannot be read', undefined, undefined, 100],
+  ] as const)(
+    'counts an object of a related record by the mode: %s',
+    async (_label, schema, mode, members) => {
+      const f = setup(['id'], fields, schema, 'postgresql', MODELS, mode);
+      const records = (count: number) => ({
+        owner: {
+          create: Array(count)
+            .fill(0)
+            .map(() => ({})),
+        },
+      });
+      const most = Math.floor((10_000 - members - 1) / (members + 1));
+      await f.source.create(records(most));
+      expect(f.created).toHaveLength(1);
+      await expect(f.source.create(records(most + 1))).rejects.toBeInstanceOf(
+        InvalidFieldValueError,
+      );
+    },
+  );
+
+  it.each([
+    ['relations Prisma emulates', FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}')],
+    ['a mode that cannot be read', undefined],
+  ])('takes nine deleteMany conditions in one write with %s', async (_label, schema) => {
+    const f = setup(['id'], fields, schema, 'postgresql', MODELS);
+    const conditions = (count: number) => ({
+      owner: { update: { rows: { deleteMany: Array.from({ length: count }, (_, a) => ({ a })) } } },
+    });
+    await f.source.create(conditions(9));
+    // One condition with a list of ids is one, whatever its length.
+    await f.source.create({ owner: { deleteMany: { id: { in: Array(8_000).fill(1) } } } });
+    expect(f.created).toHaveLength(2);
+    await expect(f.source.create(conditions(10))).rejects.toBeInstanceOf(InvalidFieldValueError);
   });
 
   it('takes the lists and the dates inside JSON as one value', async () => {

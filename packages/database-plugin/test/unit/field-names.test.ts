@@ -301,6 +301,9 @@ describe('a tenant store on Prisma', () => {
     expect(
       await refusal(() => store.create('a', 'docs', { id: '1', lines: new Lines() })),
     ).toContain('lines');
+    // Prisma sends the answer of the data's own `toJSON()`.
+    const own = { id: '1', toJSON: () => ({ id: '1', lines: { create: {} } }) };
+    expect(await refusal(() => store.create('a', 'docs', own))).toContain('toJSON');
     const one = {
       at: new Date(0),
       bytes: new Uint8Array(1),

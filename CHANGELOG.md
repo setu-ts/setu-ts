@@ -32,9 +32,13 @@ All notable changes to this project are documented here. The format follows
   a JSON value of the model itself is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **BREAKING — database-plugin** (PR pending) — In the data of a Prisma write, each object inside a
-  related record counts as five of the 10,000 members and each name as one, and a time that would
-  not be read back is refused with `InvalidFieldValueError` (400)
-  ([upgrade step](docs/upgrading.md#keep-the-related-records-and-times-of-a-prisma-create-or-update-in-range)).
+  related record counts as five plus the columns of its model toward the 10,000 members, or at least
+  100 with `relationMode = "prisma"` (1,000 for a `deleteMany` condition); more is refused with
+  `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#keep-the-related-records-of-a-prisma-create-or-update-within-its-10000-members)).
+- **BREAKING — database-plugin** (PR pending) — A time that a Prisma `DateTime` column would not
+  give back is refused with `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#write-times-that-a-prisma-datetime-column-can-give-back)).
 - **BREAKING — database-plugin** (PR pending) — `DatabaseTenantDataStore` with a tenant column takes
   the model's own columns on Prisma; a relation is refused with `UnknownPayloadFieldError` (400)
   ([upgrade step](docs/upgrading.md#pass-a-tenant-store-the-models-own-columns-without-a-prisma-connect-or-create)).

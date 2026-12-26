@@ -143,14 +143,27 @@ from 0000 to 9999; anything else answers `InvalidFieldValueError` (400). JSON of
 not counted, except each member of a `Json[]` list. A `Date` in it is not checked: pass it as text.
 Split longer lists, or use your own Prisma client. Keep other times in a text or `BigInt` column.
 
-### Keep the related records and times of a Prisma `create` or `update` in range
+### Keep the related records of a Prisma `create` or `update` within its 10,000 members
 
-**Who:** applications on Prisma that write thousands of related records at once, or times at the
-edges of the calendar.
+**Who:** applications on Prisma that write hundreds of related records at once, or, with
+`relationMode = "prisma"`, about a hundred.
 
-Each object inside related data counts as five of the 10,000 members of a write, and each name and
-each list member as one: 999 new records of four fields fit in one `create` list. Split larger
-writes.
+Each object inside related data counts as five plus the columns of its model, and each name and list
+member as one. With 16 columns, one write takes about 380 new records of four fields or 430
+`connect` ids. With `relationMode = "prisma"`, or when the client does not show the mode, an object
+counts as at least 100 and a `deleteMany` condition as 1,000: about 95 records, or nine conditions.
+More answers `InvalidFieldValueError` (400).
+
+Use several writes in one transaction. To delete many related records, use `delete` with each id, or
+list the ids once:
+
+```typescript
+await orders.update(orderId, { lines: { deleteMany: { id: { in: lineIds } } } });
+```
+
+### Write times that a Prisma `DateTime` column can give back
+
+**Who:** applications on Prisma that write times at the edges of the calendar.
 
 On MySQL, a `DateTime` column starts at the year 0100, except `@db.Date` and `@db.Time`. A column
 with fewer than three decimals, such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would
