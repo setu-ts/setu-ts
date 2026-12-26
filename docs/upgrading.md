@@ -12,6 +12,106 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### `start:dev` restarts on server edits
+
+**Who:** full-stack projects on Node, Bun or Deno that run `start:dev`.
+
+Add the watcher to the existing command: `tsx watch` on Node, `bun --watch run` on Bun, and
+`--watch` after `deno run` on Deno. Edits under `src/` or in `setu.config.ts` then restart the
+server, and records held in memory are lost. Edits under `app/` still update the page without a
+restart, except in a file `setu.config.ts` imports. Workers has no `dev.ts`: `wrangler dev` is
+unchanged.
+
+```json
+// Node: "start:dev": "tsx --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts"
+// becomes:
+"start:dev": "tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts"
+```
+
+### `react-router typegen` runs before `check` and `build`
+
+**Who:** full-stack projects whose pages import `./+types/…`, on any runtime.
+
+Prefix both commands with `react-router typegen && ` (on Deno, add `react-router typegen && ` to the
+`check:app` task, after `deno task install`). Then add the generated types beside the project's own
+roots:
+
+```json
+// tsconfig.json
+"rootDirs": [".", "./.react-router/types"],
+// and in "include":
+".react-router/types/**/*"
+// deno.json: only the rootDirs entry, in compilerOptions
+```
+
+### The layout scrolls the window (`AppLayout.tsx`)
+
+**Who:** full-stack projects with the generated `app/components/layouts/AppLayout.tsx`.
+
+Remove the `useEffect`/`useRef` pair that reset a content region's `scrollTop`, and drop the frame's
+`flex h-dvh flex-col overflow-hidden`. Make the header `sticky top-0 z-40 … bg-background`, the
+sidebar `sticky top-14 h-[calc(100dvh-3.5rem)] …`, and the content wrapper a plain `flex`; give
+`main` no `ref` or `overflow-y-auto`, but add `[&_[id]]:scroll-mt-14`.
+
+### `handleError` logs route errors of 500 and above
+
+**Who:** full-stack projects with the generated `app/entry.server.tsx`.
+
+Every route error except a 404 was logged as a failure, a 403 included. Replace the 404-only early
+return with the status check below; one of 500 or above is logged with its `status` and
+`statusText`, not its data:
+
+```ts
+if (isRouteErrorResponse(error)) {
+  if (error.status < 500) return;
+  getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
+    path: new URL(request.url).pathname,
+    requestId: context.get(requestIdContext),
+    status: error.status,
+    statusText: error.statusText,
+  });
+  return;
+}
+```
+
+### `vite.config.ts` writes compressed copies and lists first-load packages
+
+**Who:** full-stack projects on Node, Bun or Deno that serve the client build themselves.
+
+Copy the `compressClientFiles` function from a new project's `vite.config.ts` (or from
+`apps/full-stack/vite.config.ts` in this repository), add it to the `plugins` array, and add the
+imports it uses (`existsSync`, `writeFileSync`, `join`, `resolve`, `brotliCompressSync`, `gzipSync`,
+and `type Plugin`). Then add this line to the config:
+
+```ts
+optimizeDeps: { include: ['class-variance-authority', 'cn', 'radix-ui'] },
+```
+
+Workers projects get neither: the platform compresses the files and there is no `dev.ts`.
+
+### A test database of its own (`.env.test`, `db:migrate:test`)
+
+**Who:** projects on Node, Bun or Deno with `@setu-ts/database-plugin` and Drizzle or Prisma.
+
+Run `setu add database --type <type>` again. It names a test database in `.env.test`, makes the test
+scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command, which
+Deno prints instead. Files you wrote or edited are kept, and the run prints what to add to them.
+Then:
+
+1. Run `db:migrate:test`, and again after each new migration.
+2. Run `setu g module` for any module, or copy `assertTestDatabase` from a new project, so
+   `test/support/server.ts` refuses another database.
+
+Tests that relied on records in your development database now start with an empty one.
+
+### `serverBuild` and `serverBuildPath` are checked at start
+
+**Who:** applications that pass `serverBuild` or `serverBuildPath` to `ReactRouterPlugin`.
+
+The start now refuses a build with no `routes`, `entry.module` or `assets`, naming the missing parts
+and the server file to use (such as `build/server/index.js`). Point the option at that file instead
+of the client build or a wrong path.
+
 ### Stay on `prisma` 7
 
 **Who:** applications with `@setu-ts/database-plugin` and Prisma.

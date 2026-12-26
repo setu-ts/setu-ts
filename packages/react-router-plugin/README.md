@@ -65,7 +65,10 @@ await app.start({ port: 3000 });
 On Cloudflare Workers leave `assetsDir` unset — there is no `runtime.fs`, so the asset handler has
 nothing to read, and omitting it registers no route rather than throwing. The server build arrives
 as a module: supply `serverBuild` (the generated full-stack Workers entry does this) rather than
-`serverBuildPath`, whose `new URL(…, import.meta.url)` form cannot resolve in a bundled Worker.
+`serverBuildPath`, whose `new URL(…, import.meta.url)` form cannot resolve in a bundled Worker. The
+default loader refuses a `serverBuild` or `serverBuildPath` whose build lacks `routes`,
+`entry.module` or `assets` at start, naming the server file to use, instead of failing every
+request.
 
 ## Toolchain note
 
@@ -320,8 +323,10 @@ export const pages = ReactRouterPlugin({
 });
 ```
 
-Writing the `.br`/`.gz` files is the build's job; a Vite compression plugin or a short script over
-`node:zlib` after `react-router build` produces them.
+The full-stack template's `vite.config.ts` writes the `.br`/`.gz` files itself, through a
+`compressClientFiles` plugin. An application that did not start from the template must produce them
+itself, with a Vite compression plugin or a short script over `node:zlib` after
+`react-router build`.
 
 Reads use **symlink-safe containment** via the optional `IFileSystem.realPath`, for the file and for
 a negotiated sidecar alike. Where a runtime does not implement `realPath`, containment degrades to
