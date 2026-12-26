@@ -40,20 +40,21 @@ describe('sectionCounts', () => {
     expect(sectionCounts('dependency injection', GUIDES_SECTION, 100, totals)).toEqual(totals);
   });
 
-  it('counts only the shown section for an exact phrase', () => {
-    expect(sectionCounts('"dependency injection"', GUIDES_SECTION, 14, totals)).toEqual({
-      Guides: 14,
-    });
-  });
+  it.each(['"dependency injection"', ' "dependency injection" '])(
+    'counts only the shown section for the exact phrase %j',
+    (term) => {
+      expect(sectionCounts(term, GUIDES_SECTION, 14, totals)).toEqual({ Guides: 14 });
+    },
+  );
 
-  it.each(['"dependency injection', 'dependency "injection"'])(
+  it.each(['"dependency injection', 'dependency "injection"', '"dependency injection" x'])(
     'counts both sections for %s, which is not an exact phrase',
     (term) => {
       expect(sectionCounts(term, GUIDES_SECTION, 100, totals)).toEqual(totals);
     },
   );
 
-  it('counts nothing until the library reports totals', () => {
+  it('counts nothing when the library reports no totals', () => {
     expect(sectionCounts('x', API_SECTION, 0, undefined)).toBeUndefined();
   });
 });

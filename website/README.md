@@ -43,11 +43,12 @@ Search is local and static. The build runs Pagefind **after** the API graft, pro
 `dist/pagefind/`; the header search box therefore covers the rendered guides and API reference and
 the package and example pages without a search service, credentials, or runtime backend. The modal
 offers two sections, **Guides** and **API**, and every opening starts on Guides. Each option shows
-its result count while a search term is present, so an empty Guides result with API hits is visible
-on the API option. A quoted phrase shows only the selected section's count, because Pagefind counts
-the other section before it applies the phrase. The section names, filter key and the API body
-weight live in `src/lib/search-sections.ts`, shared by the page markup, the modal and the graft; the
-lower API weight makes guides tend to rank higher in a search that covers both sections.
+its result count for a search with letters or digits, so an empty Guides result with API hits is
+visible on the API option. A search entirely in double quotes shows only the selected section's
+count, because Pagefind counts the other section before it applies the phrase. The section names,
+filter key and the API body weight live in `src/lib/search-sections.ts`, shared by the page markup,
+the modal and the graft; the lower API weight makes guides tend to rank higher in a search that
+covers both sections.
 
 CI runs `.github/workflows/website.yml`: build with link validation, unit tests, and Lighthouse
 assertions (performance/accessibility/best-practices/SEO ≥ 0.9) over the built output. The weekly

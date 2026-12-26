@@ -26,9 +26,9 @@ export const API_SEARCH_WEIGHT = '0.2';
 const EXACT_PHRASE = /^\s*".+"\s*$/;
 
 /**
- * The result count per section, or nothing until the library reports totals. It
- * counts the other section before it applies an exact phrase, so for such a search
- * only the shown section's count is known.
+ * The result count per section, or nothing when the library reports no totals, as
+ * for a search with only symbols. It counts the other section before it applies an
+ * exact phrase, so for such a search only the shown section's count is known.
  */
 export function sectionCounts(
   term: string,
