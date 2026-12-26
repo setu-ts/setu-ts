@@ -138,8 +138,8 @@ All notable changes to this project are documented here. The format follows
   `radix-ui` in `optimizeDeps.include`, so the dev server no longer discovers them on the first page
   load and reloads it.
 - **common, static-plugin, react-router-plugin** (#PENDING) — Text file types are sent with
-  `charset=utf-8` (`text/*`, JavaScript, JSON), so a browser no longer guesses the encoding of a
-  served file.
+  `charset=utf-8` (`text/*`, JavaScript, `application/json`), so a browser no longer guesses the
+  encoding of a served file.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records

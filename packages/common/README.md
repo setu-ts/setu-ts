@@ -93,8 +93,8 @@ Three helpers two or more plugins share, so none imports another:
   `ETag`/`Last-Modified` and 304, a single `Range` on `GET`, a `.br`/`.gz` sidecar chosen from
   `Accept-Encoding` (when a `contains` check is given, only a sidecar it allows; without one, every
   sidecar), `Vary: Accept-Encoding`, a stream above `maxBufferBytes` (1 MiB) when `fs.readStream`
-  exists, and text, JavaScript and JSON types with `charset=utf-8`. `static-plugin` and
-  `react-router-plugin` both serve through it.
+  exists, and `text/*`, JavaScript and `application/json` types with `charset=utf-8`.
+  `static-plugin` and `react-router-plugin` both serve through it.
 - `cspNonceOf(ctx)` returns the Content-Security-Policy nonce `http-security-plugin` published for
   the request (`CSP_NONCE_STATE_KEY`, a `CspNonceSlot`), or `undefined`. Reading it calls
   `markPerVisitorResponse(ctx)`: the response is sent `Cache-Control: private, no-store`

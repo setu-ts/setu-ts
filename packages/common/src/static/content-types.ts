@@ -50,8 +50,8 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 } as const;
 
 /**
- * Returns the content type for a file based on its extension. Text, JavaScript and
- * JSON types carry `charset=utf-8`; SVG and XML do not.
+ * Returns the content type for a file based on its extension. `text/*`, JavaScript and
+ * `application/json` types carry `charset=utf-8`; the others, SVG and XML among them, do not.
  *
  * @param path - The file path
  * @returns The content type, or 'application/octet-stream' if unknown
