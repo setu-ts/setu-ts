@@ -18,6 +18,7 @@ import {
   type RegistryOverlay,
   startRegistryOverlay,
 } from '../../../../scripts/registry-overlay.ts';
+import { registryCacheDirectory } from '../../../../scripts/lib/registry-cache.ts';
 import { REPO_ROOT, unusedPort } from './generated-project.ts';
 
 export type { RegistryOverlay };
@@ -29,7 +30,11 @@ export type { RegistryOverlay };
  * @returns The running overlay; close it after the suite
  */
 export function startOverlay(publishedAt: 'default' | 'now' = 'default'): Promise<RegistryOverlay> {
-  return startRegistryOverlay({ root: REPO_ROOT, publishedAt });
+  return startRegistryOverlay({
+    root: REPO_ROOT,
+    publishedAt,
+    cacheDirectory: registryCacheDirectory(),
+  });
 }
 
 /** What a command run inside a project reported. */

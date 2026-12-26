@@ -108,6 +108,14 @@ directory is mounted read-only for local history checks. Coverage remains under 
 each member's report paths and generated app files are shared. Host dependencies must be compatible
 with Linux containers.
 
+Most scaffold tests install through a local registry that keeps what it downloads in
+`~/.cache/setu-ts/registry`, on the host and in the runners. A package file it holds is not
+downloaded again. A package's version list is checked with npm after four hours and sent again only
+if it changed. Tests that run a Deno project against this repository's source still download from
+npm directly. `ci:local` deletes entries unused for 30 days when it starts. Delete the directory to
+start from nothing. `SETU_REGISTRY_CACHE=<directory>` moves the cache and an empty value turns it
+off; GitHub CI does not use one.
+
 Each runner also mounts its own scratch directory at `/tmp`. Its files still live under the
 worktree's `.tmp/local-ci/<run-id>/`, while subprocesses see short Unix socket paths and temporary
 directories outside the repository, as they do in CI.
