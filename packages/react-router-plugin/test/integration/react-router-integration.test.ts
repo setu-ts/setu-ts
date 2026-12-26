@@ -221,6 +221,7 @@ describe('react-router integration (real socket)', () => {
       },
       health: { register() {} },
       lifecycle: { onClose() {} },
+      middleware: { add(): void {} },
       runtime: {
         platform: () => 'deno' as const,
         version: () => '2',
@@ -362,6 +363,7 @@ describe('react-router integration (real socket)', () => {
         },
       },
       lifecycle: { onClose(_fn: () => void) {} },
+      middleware: { add(): void {} },
       runtime: {
         platform: () => 'deno' as const,
         version: () => '2',

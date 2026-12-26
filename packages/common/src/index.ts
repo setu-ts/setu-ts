@@ -179,10 +179,12 @@ export {
   CSRF_EXEMPT_STATE_KEY,
   CSP_NONCE_STATE_KEY,
   TENANT_HEADERS_STATE_KEY,
+  PAGE_DATA_REQUEST_STATE_KEY,
+  pageDataRequestOf,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
 } from './state-keys.ts';
-export type { AuthenticationFailure } from './state-keys.ts';
+export type { AuthenticationFailure, PageDataRequest } from './state-keys.ts';
 export { usablePrincipal } from './usable-principal.ts';
 export { publicRequestUrl, requestOriginOf } from './request-origin.ts';
 export type { RequestOrigin } from './request-origin.ts';

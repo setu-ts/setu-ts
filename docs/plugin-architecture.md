@@ -158,6 +158,7 @@ The default middleware priority order:
 | 120      | Client address resolution                                      | `HttpSecurityPlugin`                                |
 | 125      | CORS                                                           | `HttpSecurityPlugin`                                |
 | 180      | Request size limit                                             | `HttpSecurityPlugin`                                |
+| 255      | Redirects for page-data requests                               | `ReactRouterPlugin`                                 |
 | 260      | Session load and commit                                        | `SessionPlugin`                                     |
 | 270      | Origin-based CSRF check                                        | `HttpSecurityPlugin`                                |
 | 300      | Authentication                                                 | `AuthPlugin`                                        |

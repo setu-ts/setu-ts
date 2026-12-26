@@ -284,6 +284,7 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
             },
           },
           health: { register(): void {} },
+          middleware: { add(): void {} },
           lifecycle: { onClose(): void {} },
           router: routerApi,
         } as never);

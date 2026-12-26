@@ -10,6 +10,7 @@ import {
   authenticationFailureInit,
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
+  pageDataRequestOf,
   respondWithAuthorizationFailure,
   usablePrincipal,
   withSecurityMetadata,
@@ -411,12 +412,15 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
       refuseWithStrategies(ctx);
       return;
     }
-    const requested = new URL(ctx.request.url, URL_BASE);
+    // React Router's client asks for the data of a page it navigates to. The
+    // plugin that serves pages turns this redirect into one the client follows.
+    const pageData = ctx.request.method === 'GET' ? pageDataRequestOf(ctx) : undefined;
+    const requested = new URL(pageData?.path ?? ctx.request.url, URL_BASE);
     // The sign-in page's own path is never redirected: a guarded sign-in page
     // would otherwise send the browser to itself forever.
     if (
       requested.pathname === page.pathname ||
-      !isNavigation(ctx.request.method, ctx.request.headers)
+      (pageData === undefined && !isNavigation(ctx.request.method, ctx.request.headers))
     ) {
       refuseWithStrategies(ctx);
       return;

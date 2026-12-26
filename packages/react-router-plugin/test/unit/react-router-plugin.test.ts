@@ -190,6 +190,7 @@ describe('react-router-plugin', () => {
         },
       },
       router: routerApi,
+      middleware: { add(): void {} },
       health: {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
         register(_name: string, _fn: Function) {
@@ -771,6 +772,7 @@ describe('the module arm (M113d §3.10)', () => {
       router,
       runtime: { platform: () => 'deno' as const },
       health: { register(): void {} },
+      middleware: { add(): void {} },
     } as Any;
   }
 

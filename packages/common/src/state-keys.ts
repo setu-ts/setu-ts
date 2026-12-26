@@ -33,9 +33,11 @@
  * | cookie-dependent response | `session-plugin`       | `session-plugin:cookie-dependent-response` |
  * | access decided            | `auth-plugin`          | `auth-plugin:access-decided`               |
  * | CSP nonce                 | `http-security-plugin` | `http-security-plugin:csp-nonce`           |
+ * | page data request         | `react-router-plugin`  | `react-router-plugin:page-data-request`    |
  *
  * @module
  */
+import type { IRequestContext } from './http.ts';
 
 /**
  * The `ctx.state` key under which `http-security-plugin`'s
@@ -175,3 +177,43 @@ export const CSP_NONCE_STATE_KEY = 'http-security-plugin:csp-nonce';
  * @since 0.15.0
  */
 export const TENANT_HEADERS_STATE_KEY = 'multi-tenancy-plugin:tenant-headers';
+
+/**
+ * The page a React Router data request is for, published by
+ * `react-router-plugin` and read through {@linkcode pageDataRequestOf}.
+ *
+ * React Router's client loads the data of `/reports` from `/reports.data`.
+ *
+ * @since 0.15.0
+ */
+export interface PageDataRequest {
+  /** The path and query of the page, without `.data` and React Router's `_routes`. */
+  readonly path: string;
+  /** The pattern of the route that serves the application's pages. */
+  readonly route: string;
+}
+
+/**
+ * The `ctx.state` key of a {@linkcode PageDataRequest}. Read it through
+ * {@linkcode pageDataRequestOf}, which also checks the matched route.
+ *
+ * @since 0.15.0
+ */
+export const PAGE_DATA_REQUEST_STATE_KEY = 'react-router-plugin:page-data-request';
+
+/**
+ * The page this request loads data for, or `undefined` when it is no page-data
+ * request. A request for an application route that itself ends in `.data` is none.
+ *
+ * @param ctx - The request context, after routing
+ * @returns The page's path and the route that serves pages
+ * @example
+ * ```typescript
+ * const page = pageDataRequestOf(ctx)?.path ?? new URL(ctx.request.url).pathname;
+ * ```
+ * @since 0.15.0
+ */
+export function pageDataRequestOf(ctx: IRequestContext): PageDataRequest | undefined {
+  const request = ctx.state.get(PAGE_DATA_REQUEST_STATE_KEY) as PageDataRequest | undefined;
+  return request !== undefined && request.route === ctx.route ? request : undefined;
+}

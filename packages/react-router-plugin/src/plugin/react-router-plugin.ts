@@ -24,6 +24,7 @@ import {
   readPublicCacheControl,
 } from '../assets/static-assets.ts';
 import { SsrService } from '../services/ssr-service.ts';
+import { dataRedirectMiddleware } from '../handler/data-redirect.ts';
 import {
   assertSsrRuntime,
   loadRequestHandler,
@@ -44,6 +45,9 @@ const DEFAULT_MODE = 'production';
 
 /** All HTTP verbs for the catch-all. */
 const ALL_VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+
+/** Outside the session (260), both CSRF checks (270, 325) and authentication (300), which may redirect. */
+const DATA_REDIRECT_PRIORITY = 255;
 
 /**
  * Joins a prefix with `/*`, handling trailing slashes safely.
@@ -208,6 +212,11 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       // built once (hoisted) and captures the service — no per-request lookup.
       const catchAllPattern = joinWildcard(basename);
       const renderRoute: RouteHandler = (routeCtx) => ssrService.render(routeCtx);
+
+      ctx.middleware.add(dataRedirectMiddleware(basename, catchAllPattern), {
+        priority: DATA_REDIRECT_PRIORITY,
+        name: 'react-router-data-redirect',
+      });
 
       // M70n X5-5: Vite copies `public/` into the client-build ROOT — the
       // PARENT of the assets dir — outside `assetUrlPrefix`, so `/robots.txt`

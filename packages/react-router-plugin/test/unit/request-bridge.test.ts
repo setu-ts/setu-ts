@@ -332,10 +332,10 @@ describe('request-bridge', () => {
     expect(receivedSignal).toBeDefined();
     expect(receivedSignal!.aborted).toBe(false);
   });
-  it('sends an empty buffered body for a bodyless 204 response', async () => {
+  it('sends no body for a bodyless 204 response', async () => {
     const { ctx, respState } = buildCtx();
-    let sent: unknown;
-    ctx.response.send = (body) => {
+    let sent: readonly unknown[] | undefined;
+    ctx.response.send = (...body) => {
       sent = body;
       return { __handlerResult: true } as HandlerResult;
     };
@@ -345,7 +345,8 @@ describe('request-bridge', () => {
       createFakeLoadContextFactory(),
     );
     expect(respState.status).toBe(204);
-    expect(sent).toEqual(new Uint8Array());
+    // An empty byte array would be given a content type.
+    expect(sent).toEqual([]);
     expect(respState.streamed).toBe(false);
   });
 });
