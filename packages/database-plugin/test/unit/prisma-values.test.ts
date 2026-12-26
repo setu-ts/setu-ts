@@ -495,6 +495,11 @@ model Row {
     ['a list', 'n', (count) => ({ n: Array(count).fill('1') })],
     ['an operation', 'n', (count) => ({ n: { set: Array(count).fill('1') } })],
     ['a list of JSON', 'list', (count) => ({ list: Array(count).fill([1, 2]) })],
+    [
+      'an inherited set of JSON',
+      'list',
+      (count) => ({ list: inherited({}, { set: Array(count).fill(1) }) }),
+    ],
     ['a push of JSON', 'list', (count) => ({ list: { push: Array(count).fill([1, 2]) } })],
     ['related records', 'owner', (count) => ({ owner: { create: Array(count).fill({}) } })],
     ['two fields', 'n', (count) => ({ n: Array(count - 1).fill('1'), i: [1] })],
@@ -526,6 +531,14 @@ model Row {
       await f.source.create({ js: 'text' });
       expect(f.created).toHaveLength(3);
     }
+  });
+
+  it('takes a relation named model for a field', async () => {
+    const schema = `model Car {\n  model Row @relation(fields: [id], references: [id])\n  list Json\n}\n${SCHEMA}`;
+    const f = setup(['id'], { ...fields, ...JSON_LIST }, schema);
+    await expect(f.source.create({ list: Array(10_001).fill(1) })).rejects.toBeInstanceOf(
+      InvalidFieldValueError,
+    );
   });
 
   it('counts the lists of JSON of the model only', async () => {
@@ -585,7 +598,12 @@ describe('the values and times of a Prisma condition', () => {
   });
 
   it('takes a Date of the years 0000 to 9999', async () => {
-    const f = setup(['id'], { at: { typeName: 'DateTime' }, name: { typeName: 'String' } });
+    const f = setup(['id'], {
+      at: { typeName: 'DateTime' },
+      name: { typeName: 'String' },
+      i: { typeName: 'Int' },
+      n: { typeName: 'Decimal' },
+    });
     const [first, last] = ['0000-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z'].map(Date.parse);
     for (const time of [first, last]) {
       await f.source.create({ at: new Date(time) });
@@ -600,6 +618,8 @@ describe('the values and times of a Prisma condition', () => {
         () => f.source.findById(at as never),
         () => f.source.count({ at }),
         () => f.source.count({ name: at }),
+        () => f.source.count({ i: at }),
+        () => f.source.count({ n: at }),
         () => f.source.count({}, { type: 'comparison', field: 'at', operator: 'in', value: [at] }),
       ]) {
         await expect(Promise.resolve().then<unknown>(run)).rejects.toBeInstanceOf(

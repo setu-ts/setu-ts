@@ -221,13 +221,14 @@ function inlineSchemaOf(client: unknown): string | undefined {
 /**
  * Whether the schema declares `field` of `model` as `Json[]`. Prisma's own field
  * references name the type `Json` for a list too. A schema that cannot be read
- * declares none.
+ * declares none. The first block of the name counts, one in a block comment too.
  */
 function isJsonList(client: unknown, model: unknown, field: string): boolean {
+  if (typeof model !== 'string') return false;
   let open = false;
   for (const line of inlineSchemaOf(client)?.split('\n') ?? []) {
     const [, name, type] = /^\s*(\w+)\s+(\w+\s*\[|\w+)/.exec(line) ?? [];
-    if (!open) open = (name === 'model' || name === 'view') && type === model;
+    if (!open) open = /^\s*(?:model|view)\s+(\w+)\s*\{/.exec(line)?.[1] === model;
     else if (/^\s*\}/.test(line)) return false;
     else if (name === field) return /^Json\s*\[$/.test(type!);
   }
@@ -1773,9 +1774,11 @@ function misfitOf(
   field: string | undefined,
   value: unknown,
 ): string | undefined {
+  const time = timeMisfit(value);
+  if (time !== undefined) return time;
   const type = field === undefined ? undefined : fields?.[field]?.typeName;
   if (type === 'Decimal' || (type !== 'Int' && isDecimal(value))) return digitMisfit(value);
-  if (type !== 'Int') return timeMisfit(value);
+  if (type !== 'Int') return undefined;
   const whole =
     typeof value === 'number'
       ? Number.isInteger(value)
@@ -1873,7 +1876,9 @@ function checkedValue(
  * decimal with too many digits, a `Date` whose year does not have four digits,
  * and lists with too many members together. Text is read as a decimal only below
  * a `Decimal` field of this model; the fields of a related model are not known
- * here. JSON data is one value: its own lists and dates are not looked at.
+ * here. Data for a JSON field of this model is one value: the lists and dates
+ * inside are not looked at. The answer of a `toJSON()` is not counted, and an
+ * object used twice in one field counts once.
  */
 function checkedData(
   client: unknown,
@@ -1931,11 +1936,13 @@ function checkedData(
 /** The members a list field is given: those of `value`, or of the lists of its operations. */
 function outerMembers(value: unknown): number {
   if (Array.isArray(value)) return value.length;
-  if (typeof value !== 'object' || value === null) return 0;
-  return Object.values(value).reduce<number>(
-    (sum, one) => sum + (Array.isArray(one) ? one.length : 0),
-    0,
-  );
+  if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return 0;
+  let members = 0;
+  for (const name in value) {
+    const one: unknown = (value as Record<string, unknown>)[name];
+    if (Array.isArray(one)) members += one.length;
+  }
+  return members;
 }
 
 /** Refuses data whose lists hold more members than one write takes. */

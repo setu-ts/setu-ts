@@ -405,14 +405,17 @@ function refuseKeyValue(): never {
 
 /** Checks a query a data source received; `smallest` is the method's least limit. */
 function checkQuery(query: NormalizedQuery, smallest: 0 | 1): NormalizedQuery {
-  const { filter, ...rest } = query;
+  // Read by name, so a query whose options are inherited keeps them.
+  const { where, filter, orderBy, limit, offset, cursor, select, ...rest } = query;
   return {
     ...rest,
-    where: checkWhere(rest.where),
+    where: checkWhere(where),
     ...(filter === undefined ? {} : { filter: checkFilter(filter) }),
-    orderBy: checkOrderBy(rest.orderBy),
-    limit: checkLimit(rest.limit, smallest),
-    select: checkSelect(rest.select),
+    orderBy: checkOrderBy(orderBy),
+    limit: checkLimit(limit, smallest),
+    offset,
+    ...(cursor === undefined ? {} : { cursor }),
+    select: checkSelect(select),
   };
 }
 
@@ -448,7 +451,7 @@ export function checkedReads<S extends IDataSource>(source: S): S {
 }
 
 /**
- * The values one condition may hold on PostgreSQL and MySQL. A PostgreSQL
+ * The values one condition may hold through Drizzle on PostgreSQL and MySQL. A PostgreSQL
  * statement and a prepared MySQL statement take 65,535; the rest is left for the
  * limit, the offset, a cursor and the columns of a write.
  */

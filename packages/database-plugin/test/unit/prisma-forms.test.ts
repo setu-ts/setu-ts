@@ -132,6 +132,15 @@ describe('the form of data for Prisma', () => {
     },
   );
 
+  it('sends bytes without listing them', () => {
+    const bytes = new Proxy(new Uint8Array(2), {
+      ownKeys: () => {
+        throw new Error('lists every byte');
+      },
+    });
+    expect(dataForm('Bytes', bytes)).toBe(bytes);
+  });
+
   it('leaves null, instances, JSON and an unknown field as they are', () => {
     const date = new Date(0);
     const list = ['1'];

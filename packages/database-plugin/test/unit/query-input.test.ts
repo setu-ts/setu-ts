@@ -239,6 +239,29 @@ describe('query input', () => {
     expect([reads, calls]).toEqual([1, 0]);
   });
 
+  it.each(['findAll', 'findPage'] as const)(
+    '%s reads the options a query inherits',
+    async (method) => {
+      const seen: unknown[] = [];
+      const read = (query: unknown) => {
+        seen.push(query);
+        return Promise.resolve([]);
+      };
+      const source = checkedReads({ findAll: read, findPage: read } as unknown as IDataSource);
+      const options = {
+        where: { a: 1 },
+        filter: { type: 'comparison', field: 'a', operator: 'eq', value: 1 },
+        orderBy: { a: 'asc' },
+        limit: 2,
+        offset: 3,
+        cursor: 'next',
+        select: ['a'],
+      };
+      await source[method]!(Object.create(options) as NormalizedQuery);
+      expect(seen).toEqual([options]);
+    },
+  );
+
   it('counts the members it copies', () => {
     /** A list whose length says one member and whose iterator gives 11,000. */
     const uneven = (member: unknown): unknown[] =>

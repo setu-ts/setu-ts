@@ -211,9 +211,10 @@ export function dataForm(type: unknown, value: unknown): unknown {
   if (Array.isArray(value)) return { set: each(value) };
   if (typeof value !== 'object' || value === null) return each(value);
   const prototype: unknown = Object.getPrototypeOf(value);
+  // Bytes are an instance: their entries are not listed.
+  if (prototype !== Object.prototype && prototype !== null) return value;
   const entries = Object.entries(value);
-  return (prototype === Object.prototype || prototype === null) &&
-    entries.every(([name]) => FIELD_OPERATIONS.has(name))
+  return entries.every(([name]) => FIELD_OPERATIONS.has(name))
     ? Object.fromEntries(
         entries.map(([name, one]) => [name, listAsGiven && name === 'push' ? one : each(one)]),
       )
