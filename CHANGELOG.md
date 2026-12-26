@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **BREAKING — react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a
+  `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
+  at start, naming the server file to use, instead of failing every request
+  ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
+
 ### Added
 
 - **cli** (#PENDING) — `setu g module --page` refuses a page name whose first path segment a plugin
@@ -18,15 +25,18 @@ All notable changes to this project are documented here. The format follows
   generated page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
 - **cli** (#PENDING) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
   `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
-  application against another database
+  application against another database. Not breaking: a project keeps its files until it runs the
+  command again
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
 - **cli** (#PENDING) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
   full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
-  matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include)
+  matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include). Not breaking: an
+  existing project keeps its files
   ([upgrade step](docs/upgrading.md#react-router-typegen-runs-before-check-and-build)).
 - **cli** (#PENDING) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each
   text file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not
-  Workers), which the server sends in place of the larger file
+  Workers), which the server sends in place of the larger file. Not breaking: an existing project
+  keeps its files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
 - **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
   an optional parameter, so that Swagger UI shows a field for it.
@@ -106,10 +116,12 @@ All notable changes to this project are documented here. The format follows
 
 - **cli** (#PENDING) — `start:dev` restarts the full-stack server on edits under `src/` or
   `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
-  `wrangler dev` ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
+  `wrangler dev`. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
 - **cli** (#PENDING) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header
   and sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route
-  errors ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
+  errors. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
 - **cli** (#PENDING) — Generated full-stack module unit tests run through `withModuleContext` in
   `test/support/context.ts`, which gives each test an empty in-memory database when
   `@setu-ts/database-plugin` is installed.
@@ -119,10 +131,6 @@ All notable changes to this project are documented here. The format follows
 - **common, static-plugin, react-router-plugin** (#PENDING) — Text file types are sent with
   `charset=utf-8` (`text/*`, JavaScript, JSON, SVG, XML), so a browser no longer guesses the
   encoding of a served file.
-- **react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a `serverBuild`
-  object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets` at start,
-  naming the server file to use, instead of failing every request
-  ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records
@@ -188,7 +196,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **cli** (#PENDING) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
-  500, such as a 403, as a failure; one of 500 or above is logged with its status and status text
+  500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
+  Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
 - **cli** (#PENDING) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
