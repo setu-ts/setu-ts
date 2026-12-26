@@ -440,11 +440,12 @@ export const sessions = SessionPlugin({ secret, csrf: { signInPage: '/login' } }
 
 It applies when a browser sent the form, with or without React Router's client, and its session
 expired or was ended, for example by a password reset. What the visitor typed is lost. A wrong token
-in a live session, a `fetch` call and a JSON request keep the `403`. If the sign-in page only
-reloads when you submit it, the browser keeps no session cookie: it blocks cookies, or the site is
-on plain HTTP while `cookie.secure` is `true`. The plugin logs one `warn` that says so. The value is
-a same-origin absolute path of at most 256 characters; anything else is refused when the plugin is
-built. The redirect shows that the session was missing, which the `403` hides.
+in a live session, a `fetch` call and an API client's JSON request keep the `403`. If the sign-in
+page only reloads when you submit it, the browser keeps no session cookie: it blocks cookies, or the
+site is on plain HTTP while `cookie.secure` is `true`. When the form posts to the sign-in page's own
+address, the plugin logs one `warn` that says so. The value is a same-origin absolute path of at
+most 256 characters; anything else is refused when the plugin is built. The redirect shows that the
+session was missing, which the `403` hides.
 
 <!-- version:history -->
 

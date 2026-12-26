@@ -9,7 +9,10 @@
  * @module
  */
 import type { IRequest, IRouterApi, MiddlewareFunction, PageDataRequest } from '@setu-ts/common';
-import { PAGE_DATA_REQUEST_STATE_KEY, requestOriginOf } from '@setu-ts/common';
+import { PAGE_DATA_REQUEST_STATE_KEY } from '@setu-ts/common';
+
+/** A base for resolving a `Location` that names no host. */
+const URL_BASE = 'http://localhost';
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
@@ -46,6 +49,11 @@ function rankOf(pattern: string): { readonly literals: number; readonly wildcard
  * `:name?`, and `*`, which matches the rest when it ends the pattern.
  */
 function matchesPattern(pattern: string, pathname: string): boolean {
+  // The router serves an optional parameter as two patterns.
+  if (pattern.endsWith('?')) {
+    const end = pattern.lastIndexOf('/');
+    if (matchesPattern(pattern.slice(0, end) || '/', pathname)) return true;
+  }
   const parts = pattern.split('/');
   const segments = pathname.split('/');
   for (const [index, part] of parts.entries()) {
@@ -53,7 +61,7 @@ function matchesPattern(pattern: string, pathname: string): boolean {
     if (part.endsWith('*') && index === parts.length - 1) {
       return segments.slice(index).join('/').startsWith(part.slice(0, -1));
     }
-    if (segment === undefined) return part.startsWith(':') && part.endsWith('?');
+    if (segment === undefined) return false;
     if (part !== '*' && !part.startsWith(':') && part !== segment) return false;
   }
   return segments.length === parts.length;
@@ -104,26 +112,28 @@ function pageDataRequest(
 /**
  * Writes a `Location` the way React Router's client reads it. The client puts the
  * basename before every address that names no host, so a page loses its basename
- * here. Any other address on this site gets the host and no scheme: behind a
- * proxy this server may not know that the browser uses HTTPS.
+ * here, and any other address on this site climbs out of it again with `%2e%2e`,
+ * which the client keeps and a browser resolves as `..`. No host is named: behind
+ * a proxy this server may know neither the public host nor the scheme.
  *
  * @param location - The `Location` a middleware answered
  * @param page - The path of the page the request is for
- * @param host - The public host of the request
  * @param prefix - The basename without a trailing slash, or `/`
  */
-function clientLocation(location: string, page: string, host: string, prefix: string): string {
+function clientLocation(location: string, page: string, prefix: string): string {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(location)) return location;
-  const target = new URL(location, `http://${host}${page}`);
+  const target = new URL(location, `${URL_BASE}${page}`);
   const { pathname } = target;
   const rest = target.search + target.hash;
   // A backslash after the first slash names another host, for a browser too.
-  if (target.host !== new URL(`http://${host}`).host) return `//${target.host}${pathname}${rest}`;
+  if (target.origin !== URL_BASE) return `//${target.host}${pathname}${rest}`;
   const base = prefix === '/' ? '' : prefix;
   const inside = pathname === base || pathname.startsWith(`${base}/`);
-  const path = pathname.slice(base.length) || '/';
-  // `/app//host` without its basename would name another host.
-  return inside && !path.startsWith('//') ? path + rest : `//${host}${pathname}${rest}`;
+  const path = inside
+    ? pathname.slice(base.length) || '/'
+    : base.replace(/[^/]+/g, '%2e%2e') + pathname;
+  // Read alone, `//host` would name another host.
+  return (path.startsWith('//') ? '/%2e' : '') + path + rest;
 }
 
 /**
@@ -160,10 +170,7 @@ export function dataRedirectMiddleware(
     if (ctx.route !== undefined && ctx.route !== pages) return;
     ctx.response
       .status(204)
-      .header(
-        'X-Remix-Redirect',
-        clientLocation(location, request.path, requestOriginOf(ctx).host, prefix),
-      )
+      .header('X-Remix-Redirect', clientLocation(location, request.path, prefix))
       .header('X-Remix-Status', String(status))
       .header('X-Remix-Reload-Document', 'true')
       // A 204 may be stored without being asked to, unlike a 302.

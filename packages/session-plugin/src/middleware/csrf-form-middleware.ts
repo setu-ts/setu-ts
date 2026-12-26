@@ -62,6 +62,22 @@ function isBrowserForm(ctx: IRequestContext): boolean {
   return isPageNavigation(headers) && formEncodingOf(headers.get('content-type')) !== undefined;
 }
 
+/** Says why a sign-in form may reload forever. A failing logger never breaks the answer. */
+function warnAboutSignInForm(ctx: IRequestContext): void {
+  try {
+    if (!ctx.services.has(CAPABILITIES.LOGGER)) return;
+    ctx.services
+      .get<ILogger>(CAPABILITIES.LOGGER)
+      .warn('session-plugin: a sign-in form arrived without a session and was reloaded', {
+        hint:
+          'If signing in never works, the browser keeps no session cookie: it may block ' +
+          'cookies, or the site is on plain HTTP while cookie.secure is true.',
+      });
+  } catch {
+    // The redirect matters more than the log line.
+  }
+}
+
 /** Whether the refused form was sent to the sign-in page itself. */
 function isSignInForm(ctx: IRequestContext, signInPage: string): boolean {
   const { pathname } = new URL(pageDataRequestOf(ctx)?.path ?? ctx.request.url, URL_BASE);
@@ -143,15 +159,7 @@ export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFun
           // same, and the second reloads the form forever. Once, as anyone can send it.
           if (!warned && isSignInForm(ctx, config.signInPage)) {
             warned = true;
-            if (ctx.services.has(CAPABILITIES.LOGGER)) {
-              ctx.services
-                .get<ILogger>(CAPABILITIES.LOGGER)
-                .warn('session-plugin: a sign-in form arrived without a session and was reloaded', {
-                  hint:
-                    'If signing in never works, the browser keeps no session cookie: it may block ' +
-                    'cookies, or the site is on plain HTTP while cookie.secure is true.',
-                });
-            }
+            warnAboutSignInForm(ctx);
           }
           ctx.response.redirect(config.signInPage, SEE_OTHER);
           return;

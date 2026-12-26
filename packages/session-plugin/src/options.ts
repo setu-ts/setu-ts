@@ -133,8 +133,8 @@ export interface CsrfFormOptions {
    * in this request, and a browser sent the form: a form body with the
    * `Sec-Fetch-Mode` or `Accept` header of a page load, or React Router's
    * client. What was typed is lost. A wrong token in a live session, a `fetch`
-   * call and a JSON request keep the `403`. The first sign-in form that arrives
-   * without a session logs one `warn`. The redirect shows that the session was
+   * call and an API client's JSON request keep the `403`. The first form sent to
+   * the sign-in page's own address without a session logs one `warn`. The redirect shows that the session was
    * missing, which the `403` hides. {@linkcode verifyCsrfToken} ignores this
    * option and throws.
    *

@@ -131,6 +131,17 @@ describe('csrf.signInPage', () => {
     expect(warnings).toHaveLength(count);
   });
 
+  it('sends the browser there when the logger throws', async () => {
+    const target = await start({ signInPage: '/form' });
+    const logger: Pick<ILogger, 'warn'> = {
+      warn: () => {
+        throw new Error('disk full');
+      },
+    };
+    target.services.register(CAPABILITIES.LOGGER, logger as ILogger);
+    expect((await send(target, NAVIGATE)).status).toBe(303);
+  });
+
   it('answers 403 without the option', async () => {
     expect((await send(await start({}), NAVIGATE)).status).toBe(403);
   });

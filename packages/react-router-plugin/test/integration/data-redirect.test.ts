@@ -131,6 +131,7 @@ describe('a redirect answered to a page-data request', () => {
       ['/x/*/z.data', '/x/y/z.data'],
       ['bare.data', '/bare.data'],
       ['/slash/:name/', '/slash/a.data'],
+      ['/star/*/:rest?', '/star/a.data'],
     ];
     // Near misses of the same patterns, which the pages answer.
     const pages = [
@@ -231,12 +232,14 @@ describe('a redirect answered to a page-data request', () => {
     ['/', '/login?returnTo=%2Fa#top', '/reports', '/login?returnTo=%2Fa#top'],
     ['/', 'login', '/reports/open', '/reports/login'],
     ['/', '?page=2', '/reports', '/reports?page=2'],
-    ['/', '/x/..//evil.test', '/reports', '//shop.test//evil.test'],
+    ['/', '/x/..//evil.test', '/reports', '/%2e//evil.test'],
     ['/app', '/app/login?returnTo=%2Fapp', '/app/reports', '/login?returnTo=%2Fapp'],
     ['/app/', '/app', '/app/reports', '/'],
-    ['/app', '/login', '/app/reports', '//shop.test/login'],
-    ['/app', '/application', '/app/reports', '//shop.test/application'],
-    ['/app', '/app//evil.test', '/app/reports', '//shop.test/app//evil.test'],
+    ['/app', '/login', '/app/reports', '/%2e%2e/login'],
+    ['/a/b', '/login?x=1', '/a/b/reports', '/%2e%2e/%2e%2e/login?x=1'],
+    ['/app', '/application', '/app/reports', '/%2e%2e/application'],
+    ['/app', '/app//evil.test', '/app/reports', '/%2e//evil.test'],
+    ['/app', '/x/..//evil.test', '/app/reports', '/%2e%2e//evil.test'],
     ['/app', '/\\idp.test/x?y', '/app/reports', '//idp.test/x?y'],
     ['/app', '//idp.test/x', '/app/reports', '//idp.test/x'],
     ['/app', 'https://idp.test/x?y', '/app/reports', 'https://idp.test/x?y'],
@@ -245,6 +248,12 @@ describe('a redirect answered to a page-data request', () => {
     const app = await start({ basename, policy: redirectTo(to) });
     const response = await app.fetch(new Request(`http://shop.test${page}.data`));
     expect(response.headers.get('x-remix-redirect')).toBe(sent);
+    // The client puts the basename before it, and the browser then loads what a plain redirect names.
+    const prefix =
+      sent.startsWith('//') || !sent.startsWith('/') ? '' : basename.replace(/\/$/, '');
+    const loaded = (address: string) =>
+      new URL(address, `http://shop.test${page}`).href.replace(/\/$/, '');
+    expect(loaded(prefix + sent)).toBe(loaded(to));
   });
 
   it('leaves an address outside the basename alone', async () => {
