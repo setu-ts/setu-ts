@@ -7,17 +7,17 @@ Three stores ship: `MemoryStore` (LRU with per-entry TTL, zero-dependency defaul
 wraps an application-built `ICacheStore` (see
 [Application-built stores](#application-built-stores)).
 
-**TTL and values.** The memory and Redis stores read a `ttlSeconds` of zero or less as "store
-nothing" — any existing entry under that key is removed (`NoopStore` stores nothing anyway). A
-fractional TTL is kept to the millisecond (Redis receives `PX <ms rounded up>` for a fractional TTL
-and `EX <seconds>` for a whole one). On those two stores `NaN` or an infinite TTL throws
-`RangeError`; a non-finite `defaultTtl` throws `RangeError` when `CachePlugin(...)` is called or
-`CacheService` is constructed, and a non-finite `ttlSeconds` when `cacheMiddleware(...)` is called.
-An injected Redis client's `set` receives `'EX'` or `'PX'` as its third argument. The memory store
-keeps a JSON copy of each value and returns a fresh parse on each `get`, the same round trip the
-Redis store makes: mutating an object after `set`, or mutating a `get` result, does not change the
-cache, and a `Date` reads back as its ISO string. A value with no JSON form (`undefined`, a
-function, a `BigInt`, a cycle) makes `set` throw `TypeError`.
+**TTL and values.** TTLs are seconds; a fraction is kept to the millisecond.
+
+- Zero or less stores nothing and removes the entry under that key.
+- Without a TTL and without `defaultTtl`, an entry has no end. It stays until it is deleted or
+  evicted.
+- `NaN`, an infinite TTL and one above 8,640,000,000,000 throw `RangeError`. A bad `defaultTtl` is
+  refused when `CachePlugin(...)` is called, a bad `ttlSeconds` when `cacheMiddleware(...)` is.
+- The memory and Redis stores keep a JSON copy: changing an object after `set`, or a `get` result,
+  does not change the cache, and a `Date` reads back as its ISO string. A value with no JSON form
+  (`undefined`, a function, a `BigInt`, a cycle) makes `set` throw `TypeError`. What a store of your
+  own keeps is up to it.
 
 ## Installation
 
@@ -61,11 +61,36 @@ if (cache instanceof CacheService) {
 | `options`          | `CacheStoreOptions`                         | —           | Store-specific configuration.                                                                                                                                                                                                                                                                                                                                                                 |
 | `diagnostics`      | `CacheDiagnosticsOptions`                   | —           | Opt-in operation counters (M98i).                                                                                                                                                                                                                                                                                                                                                             |
 | `transactionScope` | `string`                                    | —           | Capability token of the transaction scope this cache defers through; the bare `CAPABILITIES.TRANSACTION_SCOPE` by default, `transaction-scope.<name>` for a named database instance. When set, the token is also added to the plugin's `dependencies`: startup fails with the kernel's missing-dependency error when no database instance provides it; the default bare token stays optional. |
+| `joinTimeoutMs`    | `number`                                    | `5000`      | How long a caller waits for another caller's load of the same key, in milliseconds.                                                                                                                                                                                                                                                                                                           |
 
-With `store: 'redis'`, connection errors of the `ioredis` client the store builds go to the
-application logger — the first error of an outage at `warn`, identical repeats at `debug`, the
-recovery at `info` — instead of `ioredis` printing every reconnect failure to `console.error`. An
-injected client gets no listener: it belongs to the caller.
+Fields of `options`:
+
+| Field              | Store    | Default                              | Description                                                                         |
+| ------------------ | -------- | ------------------------------------ | ----------------------------------------------------------------------------------- |
+| `prefix`           | all      | Redis: `cache:<name>:`; others: none | Put before every key.                                                               |
+| `defaultTtl`       | all      | none                                 | TTL in seconds when a call gives none.                                              |
+| `maxSize`          | `memory` | `1000`                               | The most entries.                                                                   |
+| `maxBytes`         | `memory` | 64 MiB                               | The most bytes, at two per character of key and JSON text. `Infinity` for no limit. |
+| `url`              | `redis`  | `redis://localhost:6379`             | Where Redis is.                                                                     |
+| `client`           | `redis`  | —                                    | A client your application created, used instead of `url`.                           |
+| `commandTimeoutMs` | `redis`  | `15000`                              | The bound on one command.                                                           |
+| `store`            | `custom` | —                                    | Your own `ICacheStore`.                                                             |
+
+**Memory limits.** When either limit is reached, expired entries leave first, then the ones unused
+for the longest time. A value larger than `maxBytes` is not stored. Expired entries are also removed
+once a minute.
+
+**Redis keys.** The default cache keeps its entries under `cache:default:`, a named one under
+`cache:<name>:`. `clear()` removes the keys under that prefix only. With `prefix: ''` reads and
+writes work, and `clear()` rejects, because every key on the server would match. Two applications on
+one Redis need different prefixes.
+
+**Your own Redis client.** The plugin opens a client that is not connected yet (`lazyConnect`) and
+does not close it: your application does. A client from a factory, `fromNodeRedis(() => client)`,
+belongs to the plugin, which closes it.
+
+Connection errors of the client go to the application logger: the first error of an outage at
+`warn`, identical repeats at `debug`, the recovery at `info`.
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `options: { client: fromNodeRedis(createClient({ url })) }` (`fromNodeRedis` from `@setu-ts/common`,
@@ -84,75 +109,78 @@ outside `0`–`2147483647` throws `RangeError` when `CachePlugin(...)` is called
 A `name` other than `'default'` derives the capability token as `cache.<name>`, so several caches
 can coexist in one application.
 
-## Stale-while-revalidate reads
+## Loading a value once
 
-`getOrSet(key, factory, ttlOrOptions)` takes a plain number — the produced value's TTL, as before —
-or a `GetOrSetOptions` object `{ ttlSeconds?, staleSeconds? }`, for example
-`cache.getOrSet('profile:1', loadProfile, { ttlSeconds: 60, staleSeconds: 600 })`. `staleSeconds`
-stores the entry as a stale-while-revalidate envelope whose store TTL covers BOTH windows
-(`ttlSeconds + staleSeconds`), so the entry outlives the window it must keep serving. `get()`
-unwraps the envelope: callers receive the value, never the envelope, and a plain value stored
-without `staleSeconds` passes through untouched — the read returns exactly what `set()` or the
-`getOrSet` factory produced, whatever shape the value has.
+`getOrSet(key, loader, ttl)` returns the cached value, or runs the loader and stores its result. All
+callers in one process that ask for the same key at the same time share one load:
 
-Inside an open database transaction the miss paths leave the coalescer behind — an uncommitted read
-must never reach another caller's concurrent miss: the miss registers its settle callback ONCE,
-before its loader runs, and the loader runs JOINED — it sees the caller's own writes and its value
-goes back to the caller. The settle callback alone decides the cache write: the value is written
-only when that callback reports a commit, whichever of "the loader resolved" and "the transaction
-settled" comes second — a transaction that ends while the loader is still running is decided by the
-callback, never by a second check — and a rollback drops the write. Every queued after-commit entry
-— write, follow-up delete, follow-up clear — is handed to the runtime's `waitUntil` when it is
-QUEUED, and runs through the service's serial queue — one entry at a time, in order; a write that
-fails is reported at `warn` — the fixed message and the key only — and never reaches a caller. An
-SWR stale hit returns the stale value and starts its background refresh only after the transaction
-ends, whatever its outcome — the refresh's own `db.transaction()` then opens a fresh one instead of
-joining one the caller waits on. The seam is `ITransactionScope`: `isOpen()` reports, registering
-nothing, whether any transaction is open in the calling async context and picks a miss's path, and
-`onSettled` does the registering — resolved at call time under the token the plugin is configured
-with: the bare `CAPABILITIES.TRANSACTION_SCOPE` by default — the default database instance registers
-it — or `transactionScope` (e.g. `transaction-scope.<name>`) when every database instance is named.
-With only named database instances and no `transactionScope`, the cache cannot see their
-transactions — a loader inside one can cache data that later rolls back — so pass
-`transactionScope: 'transaction-scope.<name>'`. A plain `getOrSet` miss reads the store once, inside
-or outside a transaction; an SWR miss outside one keeps its existing second read — the coalescer's
-race check. `set`, `delete` and `clear` — inside or outside a transaction — cancel the after-commit
-writes waiting for their key (`clear`: every key), whether still waiting for their commit or already
-queued; a queued follow-up delete or clear is never cancelled. Inside an open transaction `delete`
-and `clear` also run again after the transaction settles, whatever its outcome, so a queued write —
-or an outside reader re-caching between the mutation and the commit — cannot leave the old value
-cached. A follow-up delete (a follow-up clear: every key) also cancels, at the moment it runs, the
-writes from other transactions still pending for its key and the writes already queued behind it.
-That cancel is a trade-off: it can also drop a CORRECT write — one from a transaction that began
-after the delete's change committed, read the new value, and queued its write while the store was
-busy — because a queued write carries no transaction identity to tell the two apart; the key is then
-empty rather than stale, and the next read reloads it. With no transaction open, no token registered
-at call time, or a `CacheService` built by hand without the SWR runtime, the factories run exactly
-as before.
+- A caller waits at most `joinTimeoutMs` for another caller's load. Then one waiting caller starts a
+  load of its own, the others wait for that one, and the first load no longer writes. Set it above
+  the time your slowest loader takes: under steady traffic a slower one is overtaken every time, and
+  its value is never stored.
+- When the load fails, every caller that waited gets the same error, and the next call loads again.
+  When the first caller was cancelled, one of the others loads for all of them; when that one was
+  cancelled too, each of the rest loads for itself. The cache sees a cancellation in an `AbortError`
+  or a text, thrown or as the `cause` of the error. A loader with a time limit of its own should
+  throw another error, as `AbortSignal.timeout` does: a limit that keeps throwing `AbortError` ends
+  with every waiting caller loading for itself.
+- A waiting caller gets its own copy of the value.
+- A loader that gives `undefined` is not stored; a loader that gives `null` counts as a miss at the
+  next call.
+- When the value was loaded but could not be stored, the caller still gets it. The log line is
+  `Cache write failed; the caller was answered without it`, once per outage.
+- A loader that asks for its own key gets `RecursiveCacheLoadError`.
 
-A hit inside the fresh window serves the value. A hit inside the stale window serves it too AND
-starts ONE background refresh through the same per-key coalescer — concurrent stale hits share it,
-and the refresh promise goes to the runtime's `waitUntil` when it has one — while the caller is
-never kept waiting for the factory. A refresh failure keeps serving the stale value, writes nothing,
-and warns `Cache refresh failed; serving the stale value` with the key — once, on the failed
-attempt, never the error text or the value.
+**A write wins over a running load.** After a `set`, `delete` or `clear`, a load that began earlier
+still answers its callers and does not write. This holds inside one process. Another process on the
+same Redis can still store an older value it loaded before the write, so give shared entries a TTL.
 
-A background refresh writes only over the stale entry it replaces: after the factory it re-reads the
-key and writes the new envelope only while that same stale envelope is still there. A `delete`, a
-plain `set` or a `clear` during the factory — or a newer envelope — that lands before the re-read
-wins, the key is left as the application left it, and the next read computes afresh. A `null`
-result, or one whose JSON form is `null` (`NaN`, an invalid `Date`), is a miss here too: it is never
-stored, and a refresh that produces one deletes the stale entry it replaces, under the same check.
-The re-read and the write are two steps with no compare-and-set, so a change landing between them is
-overwritten. A plain miss (no stale entry) is last-writer-wins: a load that started before an
-invalidation can still write its result. A failing `waitUntil` or logger never breaks a stale read:
-the stale value is returned immediately and the refresh runs behind it, a `waitUntil` that throws
-only loses the keep-alive, and a `warn` that throws is swallowed.
+## Serving a stale value while loading
 
-`staleSeconds` must be a finite, non-negative number. With `0`, the entry stays fresh for its TTL
-and has no stale window. `getOrSet` throws `RangeError` for an invalid value or when neither
-`ttlSeconds` nor the service's default TTL supplies a fresh window. The service also requires the
-SWR runtime the plugin assembles from `ctx.runtime`.
+```typescript
+import type { ICacheService } from '@setu-ts/common';
+
+declare const cache: ICacheService;
+declare function loadRates(): Promise<Record<string, number>>;
+
+const rates = await cache.getOrSet('rates', loadRates, { ttlSeconds: 60, staleSeconds: 600 });
+```
+
+For 60 seconds the value is fresh. For ten minutes after that, callers get the old value at once and
+one refresh runs behind them; the runtime's `waitUntil` keeps it alive where there is one.
+
+- When a refresh fails, the old value stays, `Cache refresh failed; serving the stale value` is
+  logged with the key, and the next refresh starts ten seconds later at the earliest.
+- A refresh writes only while the entry it replaces is still there. Between two processes the check
+  and the write are two steps, so a change that lands between them can be overwritten.
+- Past its TTL, only a `getOrSet` with `staleSeconds` sees the entry. `get`, `has` and a `getOrSet`
+  without it treat the entry as absent.
+- `null` is not stored with a stale window; a refresh that gives `null` removes the entry.
+- `staleSeconds` is a finite number from 0 and needs a TTL, from the call or from `defaultTtl`.
+
+## Inside a database transaction
+
+With `@setu-ts/database-plugin`, the cache knows whether the calling code runs inside
+`db.transaction()`:
+
+- **`set`** removes the stored entry now and writes the new value after the commit. Until then the
+  transaction reads its own value. Others find nothing, or what another request has stored
+  meanwhile. After a rollback nothing is written.
+- **`delete` and `clear`** run now, and again when the transaction ends, because another request may
+  have stored the old value meanwhile.
+- **`getOrSet`** runs the loader inside the transaction and does not share it. The value is stored
+  after the commit, unless something changed the key since; a `delete` of the key earlier in the
+  same transaction counts, because it runs again at the end. A refresh of a stale value starts after
+  the transaction.
+- A write after the commit that fails is logged and does not reach the caller.
+
+A session store that uses this cache follows the same rule: a session saved inside a transaction is
+written after the commit.
+
+The cache finds the transaction through `CAPABILITIES.TRANSACTION_SCOPE`, which the default database
+instance registers. When every database instance has a name, pass
+`transactionScope: 'transaction-scope.<name>'`; without it the cache cannot see their transactions,
+and a value that later rolls back can be cached.
 
 ## Application-built stores
 
@@ -167,19 +195,16 @@ middleware, diagnostics and the stale-while-revalidate arm all apply to it uncha
 (`CachePlugin({ store: 'custom' }) requires options.store: the application-built ICacheStore to wrap`),
 and `options.store` on another arm throws
 (`CachePlugin options.store is accepted only with store: 'custom', not '<type>'`). The application
-owns the wrapped store's lifecycle and connections: the plugin never connects or disconnects it,
-`isReady()` is `true` once it is wrapped, and the health indicator forwards an `isHealthy` the store
-itself carries and otherwise reports `reachable: 'unknown'` rather than guessing a lifecycle state
-as reachability. Keys arrive already prefixed, a miss is `null` (a loosely-typed store answering
-`undefined` is normalized to `null`), and `clear()` forwards to the wrapped store's `clear()` — it
-clears the ENTIRE store, not just this plugin's prefixed keys. The wrapped store follows the same
-TTL rule as the built-in stores: a `ttlSeconds` of zero or less calls the wrapped store's `delete`
-instead of `set`, and a `NaN` or infinite TTL throws `RangeError` before the wrapped store sees the
-edge. The transaction-scope deferral's ordering guarantees assume the wrapped store COMPLETES calls
-in the order they are issued, as the memory and Redis stores do: a later `set`/`delete`/`clear` wins
-over a deferred after-commit write only because the store runs them in that order — a store that
-reorders or runs calls concurrently can leave the deferred value cached. A deferred write already
-RUNNING is not cancelled either; the cancel reaches queued work only.
+owns the store and its connections: the plugin neither opens nor closes it. The health indicator
+uses the store's own `isHealthy`, if it has one, and reports `reachable: 'unknown'` otherwise.
+
+What the plugin expects of the store:
+
+- A miss is `null`; `undefined` is read as `null`.
+- `clear()` empties the whole store, not only the keys under this plugin's prefix.
+- Calls complete in the order they were made. Otherwise an older value can land after a newer one.
+
+A TTL of zero or less reaches the store as `delete`, and a TTL that is not finite never reaches it.
 
 ### BentoCache recipe
 
@@ -263,46 +288,90 @@ aggregate every tenant using the instance.
 
 ## Response caching
 
-`cacheMiddleware(options)` transparently caches responses. Streaming responses are skipped — a live
-`ReadableStream` cannot be replayed from a cache, so those requests are marked `X-Cache: MISS` and
-pass straight through.
+`cacheMiddleware(options)` stores complete responses and answers later requests with them, without
+running the handler. Only `GET` and `HEAD` requests are cached, each apart from the other. Any other
+method runs the route untouched.
 
-Only `GET` and `HEAD` requests are cached. A request with any other method runs the route untouched
-— no lookup, no store, no coalescing, and no `X-Cache` header. There is no option to change this:
-the cache key cannot see a request body.
+| Option              | Default              | Description                                                                     |
+| ------------------- | -------------------- | ------------------------------------------------------------------------------- |
+| `ttlSeconds`        | the store's, then 60 | How long a response is stored. A shorter lifetime in the response wins.         |
+| `key(ctx)`          | the full request URL | Names the response. Method, tenant and locale are added to it.                  |
+| `vary(ctx)`         | —                    | Values that tell responses apart when no header does.                           |
+| `bypass(ctx)`       | —                    | `true` runs the handler without the cache.                                      |
+| `store`             | `CAPABILITIES.CACHE` | The token of another cache, such as `cache.pages`.                              |
+| `cacheableStatuses` | `[200]`              | The statuses that may be stored.                                                |
+| `credentialCookies` | every cookie         | The cookies that identify a visitor.                                            |
+| `credentialHeaders` | —                    | Request headers that identify a caller, beside `Authorization` and `X-API-Key`. |
 
-Concurrent misses for the same key are coalesced within one process, for requests carrying no cookie
-and no `Authorization` (one carrying either runs its own origin): one request reaches a cacheable,
-buffered origin response and waiters replay it with `X-Cache: COALESCED`. A failed, streaming, or
-otherwise uncacheable leader is not replayed; every waiter runs the origin itself. Separate
-processes do not coordinate, so one overlapping successful batch can produce at most one origin call
-per process. `CacheService.getOrSet()` applies the same per-store coalescing to programmatic
-read-through calls; the capability is typed as `ICacheStore`, so narrow it with
-`instanceof CacheService` first.
+`X-Cache` tells what happened: `MISS` (the handler ran), `HIT` (a stored response) or `COALESCED`
+(the response of an equal request that was running). A stored response also carries `Age`. When the
+request's `If-None-Match` matches its `ETag`, the answer is a `304`.
+
+**How long.** The response's own `s-maxage`, `max-age` or `Expires` counts, less the `Age` it came
+with; the shorter of that and `ttlSeconds` wins. A response that is stale at once is not stored.
+
+**Where to put it.** Register it after the middleware that sets the tenant (40) and the locale (45),
+and on a protected route after the guard: a `HIT` runs nothing behind the cache. When the tenant or
+the locale changes after the lookup, the response is not stored and one warning says so.
+
+**Equal requests.** Requests that carry no cookie and no credential share one run of the handler in
+one process, and wait at most `joinTimeoutMs` for it. An error, a stream or a response that may not
+be stored is never passed on; every waiting request then runs the handler itself.
+
+**Never stored:** a stream, a response that sets a cookie, `Cache-Control` with `private`,
+`no-store` or `no-cache` or one that cannot be read, `Vary: *`, and a response that varies on more
+than ten headers or on a header value longer than 1,024 characters.
+
+**A cache that is missing.** A route whose `store` nobody registered makes `app.start()` reject with
+`CacheStoreNotRegisteredError`. A `cacheMiddleware` in the global pipeline, or an application
+without any `CachePlugin`, reports it at the first request.
+
+### Responses that depend on a header
+
+When a response names request headers in `Vary`, one entry is kept for each combination of their
+values. A page with `Vary: Accept-Language` has one entry per language header, so prefer few
+distinct values: the localization plugin sets `ctx.request.locale`, which is part of the key, and
+then `Accept-Language` alone makes no further entries.
+
+### Removing a stored response
+
+```typescript
+import { cachedResponseKey } from '@setu-ts/cache-plugin';
+import type { ICacheStore } from '@setu-ts/common';
+
+declare const cache: ICacheStore;
+
+await cache.delete(cachedResponseKey('https://shop.example/products/7', { tenantId: 'acme' }));
+```
+
+The first argument is the full URL as the server sees it, or what the `key` option returned. Name
+the tenant, the locale and the `vary` values the response was stored under. `GET` and `HEAD`
+responses are stored apart; pass `{ method: 'HEAD' }` for the second. Deleting the key removes every
+`Vary` variant of the response, and a response whose handler is still running in this process is
+then not stored. Another process on the same Redis can still store the one it is producing, unless
+variants of it were stored before; the same holds in this process on a cache that is a plain
+`ICacheStore` instead of `CachePlugin`'s. `set` and `getOrSet` refuse these keys with `TypeError`.
 
 ### Per-visitor responses
 
-`cacheMiddleware` stores nothing it can tell belongs to one visitor; a response the application
-itself marks `public` is the application's claim that it is shared (the exceptions are below):
+A request is **credentialed** when it carries `Authorization`, `X-API-Key`, a header named in
+`credentialHeaders` or a credential cookie, when it has a signed-in principal, or when a guard of
+`@setu-ts/auth-plugin` or an authorization decorator decided about it. This is checked at the lookup
+and again after the handler.
 
-- A response is not stored when its `Cache-Control` holds `private` or `no-store` or is malformed
-  (an unclosed quoted-string), or when it sets a cookie (as before), whatever the request.
-- A request carrying `Authorization`, or a credential cookie, is **credentialed**. It is served a
-  `HIT` only from an entry stored with `Cache-Control: public` whose `Vary` names neither `Cookie`
-  nor `Authorization`, never shares an origin run with another request, and its own response is
-  stored only when that response says `public`, varies on neither, and passes the checks above. A
-  bearer API that marks its responses `public` without `Vary: Authorization` is still cached.
-- A response whose `Vary` names `Cookie` or `Authorization` is stored only from a request carrying
-  no cookie and no `Authorization` at all, so the entry is the cookie-less variant, and it is served
-  only to such requests — also when `credentialCookies` names fewer cookies: a request carrying only
-  cookies it does not name skips such entries and, like a credentialed one, never shares an origin
-  run. A `Vary: *` response is never stored. A localized application, whose responses vary on
-  `Cookie` by default, is still cached for visitors without cookies.
+| The request carries                              | It gets a stored response, and its own is stored, when        |
+| ------------------------------------------------ | ------------------------------------------------------------- |
+| nothing personal                                 | always                                                        |
+| only cookies that `credentialCookies` leaves out | `Vary` names no credential                                    |
+| a credential                                     | `Vary` names no credential, and `Cache-Control` says `public` |
 
-The middleware cannot know which cookie identifies a visitor, so by default **any cookie** makes a
-request credentialed, an analytics or consent cookie included: such a request is taken out of the
-cache. An application whose every visitor carries an unrelated cookie gets nothing shared-cached
-until it marks responses `public` or names its session cookie in `credentialCookies`:
+Credentials in `Vary` are `Cookie`, `Authorization`, `X-API-Key` and your `credentialHeaders`. The
+last two kinds of request never share a run of the handler. A guard of your own that decides by
+something else, such as the client's address, calls `markAccessDecided(ctx)` from `@setu-ts/common`.
+
+By default **any cookie** counts, an analytics or consent cookie included, because the middleware
+cannot know which one identifies a visitor. An application whose visitors all carry such a cookie
+gets nothing from the cache until it marks responses `public` or names its session cookie:
 
 ```typescript
 import { cacheMiddleware } from '@setu-ts/cache-plugin';
@@ -310,8 +379,8 @@ import { cacheMiddleware } from '@setu-ts/cache-plugin';
 export const pageCache = cacheMiddleware({ ttlSeconds: 60, credentialCookies: ['setu_session'] });
 ```
 
-`credentialCookies: []` leaves only `Authorization`. With `@setu-ts/session-plugin`, a response for
-a request that restored a session holding application data, that read a CSRF token, or whose commit
+With `credentialCookies: []` no cookie counts. With `@setu-ts/session-plugin`, a response for a
+request that restored a session holding application data, that read a CSRF token, or whose commit
 writes the session cookie is marked `private` unless the handler sets its own shared-cacheable
 directive (see below; the cookie-writing case is `private` whatever the handler set); an anonymous
 page that only read the session is marked `Vary: Cookie`, so it is stored for visitors without
@@ -326,31 +395,36 @@ no `Vary: Cookie`, so it can be stored and replayed (`RequestCacheMarking.finish
 application directive, as it must for public assets). A page that read the session depends on the
 visitor's cookies even when its handler replaces the plugin's `Vary: Cookie` and sets `public`: the
 session plugin sets `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` at the first read, and `cacheMiddleware`
-stores such a response only for a request carrying no cookie and no `Authorization`, with `Cookie`
-added to the stored `Vary`, whichever side of the session middleware it runs on. Never mark a
-personalised response `public`. Register `cacheMiddleware` outside the session middleware (a
-priority below 260) where you can, so a cached anonymous page is replayed before any session work.
+stores such a response only for a request carrying no cookie and no credential, with `Cookie` added
+to the stored `Vary`, whichever side of the session middleware it runs on. Never mark a personalised
+response `public`. Register `cacheMiddleware` outside the session middleware (a priority below 260)
+where you can, so a cached anonymous page is replayed before any session work.
 
 ## Exports
 
-| Export                       | Kind      |
-| ---------------------------- | --------- |
-| `cacheMiddleware`            | function  |
-| `CachePlugin`                | function  |
-| `CacheService`               | class     |
-| `CacheStoreUnavailableError` | class     |
-| `MemoryStore`                | class     |
-| `NoopStore`                  | class     |
-| `RedisStore`                 | class     |
-| `CacheDiagnosticsOptions`    | interface |
-| `CachedResponsePayload`      | interface |
-| `CacheMiddlewareOptions`     | interface |
-| `CachePluginOptions`         | interface |
-| `CacheStoreOptions`          | interface |
-| `GetOrSetOptions`            | interface |
-| `ICacheStore`                | interface |
-| `IRedisClient`               | interface |
-| `CacheStoreType`             | type      |
+| Export                         | Kind      |
+| ------------------------------ | --------- |
+| `cachedResponseKey`            | function  |
+| `cacheMiddleware`              | function  |
+| `CachePlugin`                  | function  |
+| `CacheClosedError`             | class     |
+| `CacheService`                 | class     |
+| `CacheStoreNotRegisteredError` | class     |
+| `CacheStoreUnavailableError`   | class     |
+| `MemoryStore`                  | class     |
+| `NoopStore`                    | class     |
+| `RecursiveCacheLoadError`      | class     |
+| `RedisStore`                   | class     |
+| `CacheDiagnosticsOptions`      | interface |
+| `CachedResponseKeyOptions`     | interface |
+| `CachedResponsePayload`        | interface |
+| `CacheMiddlewareOptions`       | interface |
+| `CachePluginOptions`           | interface |
+| `CacheStoreOptions`            | interface |
+| `GetOrSetOptions`              | interface |
+| `ICacheStore`                  | interface |
+| `IRedisClient`                 | interface |
+| `CacheStoreType`               | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
@@ -366,3 +440,6 @@ Every export and option is documented in
 `CacheStoreUnavailableError`, preserving the original as `cause`. With the exceptions
 `errorHandler`, this returns 503 and the fixed detail `The cache is temporarily unavailable.` Other
 errors propagate unchanged. Inspect `cause` for driver diagnostics.
+
+After the application has stopped, `get` and `has` answer as if the key were absent, and `set` and
+`clear` reject with `CacheClosedError`.

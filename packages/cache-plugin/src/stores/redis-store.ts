@@ -8,13 +8,16 @@
  */
 import {
   attachConnectionErrorReporter,
+  closeOwnedRedisClient,
+  closesGivenRedisClient,
   isConnectionFault,
+  openGivenRedisClient,
   OptionalDependencyUnavailableError,
   watchConnection,
 } from '@setu-ts/common';
 import type { ConnectionWatch } from '@setu-ts/common';
 import type { ConnectionErrorReporter } from '@setu-ts/common';
-import { CacheStoreUnavailableError } from '../errors.ts';
+import { CacheClosedError, CacheStoreUnavailableError } from '../errors.ts';
 import type { CacheStore } from './cache-store.ts';
 import type { IRedisClient } from '../interfaces/index.ts';
 import { classifyTtl } from '../utils/ttl.ts';
@@ -192,11 +195,11 @@ export class RedisStore implements CacheStore {
 
   /**
    * @param prefix - Key prefix for scoping `clear()` to this instance's keys.
-   *   An empty prefix would scan `*` in clear() — acceptable only for single-
-   *   tenant Redis deployments.
+   *   With an empty prefix reads and writes work and `clear()` rejects.
    * @param options - Redis connection and client options
    * @param options.url - Redis connection URL (default `redis://localhost:6379`)
-   * @param options.client - Injected ioredis-compatible client (bypasses lazy import)
+   * @param options.client - A client the application created. It is opened when its `status` is
+   *   `wait`, and never closed here unless it comes from `fromNodeRedis(() => …)`
    * @param options.connectionErrorReporter - Receives the connection errors
    *   (`'error'` events) of the client this store uses, instead of `ioredis`
    *   printing each one to the console. Since 0.12.0 it is attached to an
@@ -239,37 +242,50 @@ export class RedisStore implements CacheStore {
       },
     );
     this.#client = client;
-    // Only call connect() if the client exposes it (lazy ioredis clients do).
-    if (typeof client.connect === 'function') {
-      try {
-        await client.connect();
-      } catch (error) {
-        // Only this attempt's watch: a concurrent attempt may have replaced it
-        // with its own, which must stay attached (audit R3-2).
-        own?.detach();
-        if (own !== undefined && this.#watch === own) this.#watch = undefined;
-        throw error;
+    try {
+      // A given client may be open already. The one built here is lazy, so its status is `wait`.
+      await openGivenRedisClient(client);
+    } catch (error) {
+      // The client built here keeps reconnecting after a failed connect; stop it before its
+      // listener comes off. A given client is left as it is: `disconnect()` closes one a factory
+      // made, and any other belongs to the application.
+      if (this.#injectedClient === undefined) {
+        (client as { disconnect?: () => void }).disconnect?.();
+        if (this.#client === client) this.#client = null;
       }
+      // Only this attempt's watch: a concurrent attempt may have replaced it
+      // with its own, which must stay attached (audit R3-2).
+      own?.detach();
+      if (own !== undefined && this.#watch === own) this.#watch = undefined;
+      throw error;
     }
     this.#ready = true;
   }
 
+  /**
+   * Stops using the client. It is closed only when this store created it, or when the given one
+   * comes from a factory (`fromNodeRedis(() => …)`); any other given client stays open for the
+   * application, which closes it.
+   */
   async disconnect(): Promise<void> {
     // Detached only after QUIT, in a finally: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
     // console (M131a re-audit N-4), and a shared injected client must not report
     // into this stopped component afterwards.
     const watch = this.#watch;
+    const client = this.#client;
+    const opened = this.#ready;
     this.#watch = undefined;
+    this.#client = null;
+    this.#ready = false;
     try {
-      if (this.#client) {
-        await this.#client.quit();
+      const given = this.#injectedClient;
+      if (client !== null && (given === undefined || closesGivenRedisClient(given))) {
+        await closeOwnedRedisClient(client, opened);
       }
     } finally {
       watch?.detach();
     }
-    this.#client = null;
-    this.#ready = false;
   }
 
   isReady(): boolean {
@@ -325,14 +341,15 @@ export class RedisStore implements CacheStore {
    * `EX`, a fractional one as `PX` in whole milliseconds rounded up, because
    * Redis refuses a non-integer `EX`.
    *
-   * @throws {RangeError} When `ttlSeconds` is `NaN` or infinite
+   * @throws {RangeError} When `ttlSeconds` is not finite or too large
    * @throws {TypeError} When `value` has no JSON form
+   * @throws {CacheClosedError} Before `connect()` and after `disconnect()`
    */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     const ttl = classifyTtl(ttlSeconds);
     try {
       if (!this.#client) {
-        throw new Error('RedisStore is not connected');
+        throw new CacheClosedError();
       }
       if (ttl.kind === 'expired') {
         await this.#client.del(key);
@@ -378,24 +395,42 @@ export class RedisStore implements CacheStore {
     }
   }
 
+  /**
+   * Removes the keys under this store's prefix, and no others.
+   *
+   * @throws {Error} When the prefix is empty: every key on the server would match
+   * @throws {CacheClosedError} Before `connect()` and after `disconnect()`
+   */
   async clear(): Promise<void> {
+    if (this.#prefix === '') {
+      throw new Error(
+        "clear() on a Redis cache needs a key prefix, such as 'cache:'; without one it would delete " +
+          'every key on the server. Set options.prefix, or leave it out to use the default.',
+      );
+    }
     try {
-      if (!this.#client) {
-        return;
+      const client = this.#client;
+      if (!client) {
+        throw new CacheClosedError();
       }
-      // SCAN MATCH ${prefix}* to scope deletion to this instance's keys.
-      // A bare SCAN * would wipe the whole Redis server.
-      const pattern = this.#prefix ? `${this.#prefix}*` : '*';
+      // ioredis puts its own `keyPrefix` in front of every key it is given, but neither into a
+      // SCAN pattern nor off the keys SCAN returns.
+      const clientPrefix = client.options?.keyPrefix ?? '';
+      const pattern = `${escapeGlob(`${clientPrefix}${this.#prefix}`)}*`;
       let cursor = '0';
       do {
-        const [nextCursor, keys] = await this.#client.scan(cursor, 'MATCH', pattern);
-        if (keys.length > 0) {
-          await this.#client.del(...keys);
-        }
-        cursor = nextCursor;
+        const [nextCursor, keys] = await client.scan(cursor, 'MATCH', pattern);
+        // One command per key: a cluster refuses keys of different slots in one command.
+        await Promise.all(keys.map((key) => client.del(key.slice(clientPrefix.length))));
+        cursor = String(nextCursor);
       } while (cursor !== '0');
     } catch (error) {
       throw isConnectionFault(error) ? new CacheStoreUnavailableError(error) : error;
     }
   }
+}
+
+/** Escapes the characters a Redis pattern gives a meaning to. */
+function escapeGlob(text: string): string {
+  return text.replace(/[\\*?[\]]/g, '\\$&');
 }

@@ -13,7 +13,7 @@
  * @module
  */
 
-import { cacheControlDirectives } from '@setu-ts/common';
+import { assessStorable, judgeResponse, varyNames } from '@setu-ts/common/response-cache';
 
 /**
  * Why the edge cache would refuse a response.
@@ -36,7 +36,14 @@ export type CacheRefusal =
    * be read (an unclosed quote): the response belongs to one visitor. Added
    * in 0.14.0.
    */
-  | 'private';
+  | 'private'
+  /** `Cache-Control` says `no-cache`. Added in 0.15.0. */
+  | 'no-cache'
+  /**
+   * `Vary` names a request header the key does not hold, other than `Cookie`, `Authorization`,
+   * `X-API-Key` and `allowedVary`. Added in 0.15.0.
+   */
+  | 'vary';
 
 /** What {@linkcode assessCacheability} needs to decide. */
 export interface CacheabilityInput {
@@ -48,10 +55,31 @@ export interface CacheabilityInput {
   readonly headers: Headers;
   /** Statuses the caller considers cacheable. */
   readonly cacheableStatuses: readonly number[];
+  /**
+   * Whether the key tells locales apart, so that `Vary: Accept-Language` is no refusal. Default
+   * `false`.
+   * @since 0.15.0
+   */
+  readonly localeInKey?: boolean;
+  /**
+   * Further request headers that `Vary` may name. For a header that makes a request credentialed,
+   * and for one whose whole value the key holds.
+   * @since 0.15.0
+   */
+  readonly allowedVary?: readonly string[];
 }
 
 /** HTTP 206 — refused by the platform whatever the caller configured. */
 const PARTIAL_CONTENT = 206;
+
+/**
+ * `Vary` names that keep no two requests apart here: a response that varies on a credential is
+ * stored and served only for requests that carry none.
+ */
+const CREDENTIAL_NAMES: readonly string[] = ['cookie', 'authorization', 'x-api-key'];
+
+/** The refusals decided by the rules both response caches share. */
+const SHARED_REFUSALS = ['status', 'vary-star', 'set-cookie', 'private', 'no-cache'] as const;
 
 /**
  * Lists every reason the edge cache would refuse this response.
@@ -80,40 +108,41 @@ const PARTIAL_CONTENT = 206;
  * @since 0.2.0
  */
 export function assessCacheability(input: CacheabilityInput): readonly CacheRefusal[] {
+  const { method, status, headers, cacheableStatuses, localeInKey = false } = input;
+  const { allowedVary = [] } = input;
+  const nobody = { tenant: undefined, locale: undefined };
+  const reasons = new Set<string>(
+    assessStorable({
+      streaming: false,
+      status,
+      cacheableStatuses,
+      headers,
+      judgement: judgeResponse(headers),
+      perVisitor: false,
+      freshSeconds: undefined,
+      credential: 'none',
+      before: nobody,
+      after: nobody,
+    }),
+  );
   const refusals: CacheRefusal[] = [];
-
-  if (input.method.toUpperCase() !== 'GET') refusals.push('method');
-  if (!input.cacheableStatuses.includes(input.status)) refusals.push('status');
-  if (input.status === PARTIAL_CONTENT) refusals.push('partial-content');
-  if (varyIsStar(input.headers)) refusals.push('vary-star');
-  if (input.headers.has('set-cookie')) refusals.push('set-cookie');
-  if (isPrivate(input.headers.get('cache-control'))) refusals.push('private');
-
+  if (method.toUpperCase() !== 'GET') refusals.push('method');
+  if (status === PARTIAL_CONTENT) refusals.push('partial-content');
+  refusals.push(...SHARED_REFUSALS.filter((reason) => reasons.has(reason)));
+  if (variesBeyondTheKey(headers, localeInKey, allowedVary)) refusals.push('vary');
   return refusals;
 }
 
-/**
- * Reports whether `Vary` is the wildcard.
- *
- * A `Vary` listing real field names is fine; only `*` is refused. The header
- * can carry several comma-separated values, so a bare equality check would miss
- * `Vary: Accept, *`.
- */
-function varyIsStar(headers: Headers): boolean {
-  const vary = headers.get('vary');
-  if (vary === null) return false;
-  return vary.split(',').some((value) => value.trim() === '*');
-}
-
-/**
- * Whether a `Cache-Control` value marks the response as one visitor's:
- * `private` (with or without a field list) or `no-store`, read quote-aware;
- * an unreadable value (an unclosed quote) counts, failing safe. The same rule
- * as `cache-plugin`'s `cacheMiddleware`.
- */
-export function isPrivate(cacheControl: string | null): boolean {
-  if (cacheControl === null) return false;
-  const directives = cacheControlDirectives(cacheControl);
-  if (directives === undefined) return true;
-  return directives.includes('private') || directives.includes('no-store');
+/** Whether `Vary` names a request header that could change the response behind one key. */
+function variesBeyondTheKey(
+  headers: Headers,
+  localeInKey: boolean,
+  allowed: readonly string[],
+): boolean {
+  const names = varyNames(headers.get('vary'), localeInKey);
+  if (names === '*') return false;
+  // An uncompressed body suits every client.
+  const held = [...CREDENTIAL_NAMES, ...allowed.map((name) => name.toLowerCase())];
+  if (!headers.has('content-encoding')) held.push('accept-encoding');
+  return names.some((name) => !held.includes(name));
 }

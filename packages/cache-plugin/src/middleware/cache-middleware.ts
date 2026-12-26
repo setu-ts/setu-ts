@@ -1,339 +1,331 @@
 /**
- * Transparent response-caching middleware.
+ * Transparent response caching.
  *
- * Resolves an {@linkcode ICacheStore} at request time, reads a cached
- * response on HIT (short-circuiting the handler chain), or captures the
- * handler's response on MISS and stores it when the status is cacheable.
+ * On a HIT the stored response answers the request and the handler does not run. On a MISS the
+ * handler runs and its response is stored when it may be shared. Which responses may be stored, and
+ * which callers they may be served to, is decided by the rules in `@setu-ts/common/response-cache`,
+ * twice: at the lookup, and again after the handler, when a guard behind the cache may have signed
+ * the caller in.
  *
- * Only `GET` and `HEAD` requests are cached. Any other method runs the route
- * untouched — no lookup, no store, no coalescing, no `X-Cache` header —
- * because the key cannot see a request body, and replaying one `POST`'s
- * response to another would hand one caller's result to the next.
- *
- * It never stores a per-visitor response. A response whose `Cache-Control`
- * says `private` or `no-store` is not stored, nor one captured after a
- * component set {@linkcode PER_VISITOR_RESPONSE_STATE_KEY} (the session plugin
- * does at a request's first application write, a CSRF token read and a read of a restored session holding application data). A request carrying
- * `Authorization` or a credential cookie (any cookie by default, see
- * {@linkcode CacheMiddlewareOptions.credentialCookies}) is credentialed: it is
- * served a HIT only from a `public` entry whose `Vary` names neither `Cookie`
- * nor `Authorization`, never shares an origin run with another request, and
- * its own response is stored only when it says `public` and its `Vary` names
- * neither. A response whose `Vary` names `Cookie` or `Authorization` is stored
- * only from a request carrying no cookie and no `Authorization` at all, even
- * one `credentialCookies` does not name, so it is only ever the cookie-less
- * variant, and it is served only to such a request. A request carrying any
- * cookie or `Authorization` never shares an origin run with another request. A `Vary: *` response is never
- * stored. A response captured after a component set
- * {@linkcode COOKIE_DEPENDENT_RESPONSE_STATE_KEY} (the session plugin does at
- * the first application read) is treated as varying on `Cookie` whatever its
- * own `Vary` says: never stored from a request carrying a cookie or
- * `Authorization`, and stored from a cookie-less one with `Cookie` added to
- * the stored `Vary`.
+ * Only `GET` and `HEAD` requests are cached. Any other method runs the route untouched — no lookup,
+ * no store, no sharing, no `X-Cache` header — because the key cannot hold a request body.
  *
  * @module
  */
-import type { ICacheStore, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
+import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
-  cacheControlDirectives,
+  accessWasDecided,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
-  parseCookie,
+  ifNoneMatchMatches,
   PER_VISITOR_RESPONSE_STATE_KEY,
+  routeMiddlewareOf,
 } from '@setu-ts/common';
+import type { RouteInfo } from '@setu-ts/common';
+import type {
+  RequestCredential,
+  ResponseScope,
+  ResponseStoreRefusal,
+} from '@setu-ts/common/response-cache';
+import {
+  ageSeconds,
+  assessStorable,
+  freshnessSeconds,
+  headerDifference,
+  judgeResponse,
+  mergeStoredHeaders,
+  requestCredential,
+  servableTo,
+} from '@setu-ts/common/response-cache';
 import type { CachedResponsePayload, CacheMiddlewareOptions } from '../interfaces/index.ts';
-import { cacheCoalescer } from '../services/coalescer.ts';
-import { composeCacheKey } from '../utils/cache-key.ts';
-import { decodePayload, encodePayload } from '../utils/cache-payload.ts';
+import type { WriteTicket } from '../services/load-registry.ts';
+import { warnSafely } from '../services/write-attempts.ts';
+import type { Placed, Variants } from '../services/response-store.ts';
+import { loggerOf, ResponseStore } from '../services/response-store.ts';
+import { requestCacheKey } from '../utils/cache-key.ts';
+import type { StoredResponse } from '../utils/cache-payload.ts';
+import { encodeBody } from '../utils/cache-payload.ts';
 import { classifyTtl } from '../utils/ttl.ts';
-
-/**
- * Hop-by-hop headers that must NOT be cached or replayed. Per RFC 7230/7231
- * these are connection-specific and meaningless outside the original request.
- */
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
 
 /** The request methods this middleware reads from and writes to the cache. */
 const CACHEABLE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 
-/** Result of one origin execution as observed by cache middleware. */
-type CacheOriginOutcome =
-  | {
-      readonly replayable: true;
-      readonly payload: CachedResponsePayload;
-    }
-  | {
-      readonly replayable: false;
-    };
+/** The headers of a stored response that a 304 carries (RFC 9110 §15.4.5). */
+const NOT_MODIFIED_HEADERS: ReadonlySet<string> = new Set([
+  'cache-control',
+  'content-location',
+  'etag',
+  'expires',
+  'vary',
+]);
+
+/** The cache each middleware uses, for the check at start. */
+const storeTokens = new WeakMap<MiddlewareFunction, string>();
+
+/** What one middleware was configured with. */
+interface Settings {
+  readonly ttlSeconds: number | undefined;
+  readonly cacheableStatuses: readonly number[];
+  readonly credentialCookies: readonly string[] | undefined;
+  readonly credentialHeaders: readonly string[];
+  /** Whether the order warning was logged. */
+  orderWarned: boolean;
+}
+
+/** One request on its way through the cache. */
+interface Exchange {
+  readonly ctx: IRequestContext;
+  readonly next: () => Promise<void>;
+  readonly settings: Settings;
+  readonly responses: ResponseStore;
+  readonly key: string;
+  /** The response headers set before the cache. */
+  readonly before: Headers;
+  /** The tenant and locale in the key. */
+  readonly scope: ResponseScope;
+}
+
+/** A response other requests may be answered with. */
+interface Shareable {
+  readonly response: StoredResponse;
+  readonly placed: Placed;
+}
 
 /**
- * Create a caching middleware function.
+ * Creates the response-caching middleware.
  *
- * All options are optional — the middleware reads them defensively and falls
- * back to sensible defaults.
+ * Register it after the middleware that sets the tenant and the locale, and after the guards of a
+ * protected route: a HIT is answered without anything behind it.
  *
  * @param options - Optional middleware configuration
  * @returns The middleware function
- * @throws {RangeError} When `ttlSeconds` is `NaN` or infinite
+ * @throws {RangeError} When `ttlSeconds` is not finite or too large
  * @since 0.1.0
  */
 export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFunction {
-  const ttlSeconds = options?.ttlSeconds;
   // Refused here, before any request runs a handler whose response could then
   // not be stored (V13-294): a `NaN` from an unset environment variable fails
   // at start-up, not as a 500 after the work is done.
-  classifyTtl(ttlSeconds);
-  const keyFn = options?.key;
-  const varyFn = options?.vary;
-  const bypassFn = options?.bypass;
-  const storeToken = options?.store ?? CAPABILITIES.CACHE;
-  const cacheableStatuses = options?.cacheableStatuses ?? [200];
-  const credentialCookies = options?.credentialCookies;
+  classifyTtl(options?.ttlSeconds);
+  const { key: keyOf, vary, bypass } = options ?? {};
+  const token = options?.store ?? CAPABILITIES.CACHE;
+  const settings: Settings = {
+    ttlSeconds: options?.ttlSeconds,
+    cacheableStatuses: options?.cacheableStatuses ?? [200],
+    credentialCookies: options?.credentialCookies,
+    credentialHeaders: options?.credentialHeaders ?? [],
+    orderWarned: false,
+  };
 
-  return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    // Bypass: skip cache entirely — for any method but GET and HEAD, always.
-    if (
-      !CACHEABLE_METHODS.has(ctx.request.method.toUpperCase()) ||
-      (bypassFn !== undefined && bypassFn(ctx))
-    ) {
+  const middleware: MiddlewareFunction = async (ctx, next) => {
+    if (!CACHEABLE_METHODS.has(ctx.request.method.toUpperCase()) || bypass?.(ctx) === true) {
       await next();
       return;
     }
-
-    // The tenant and vary segments are composed around the base key (custom
-    // `key` or default), so a tenant-aware application stores one entry per
-    // tenant even when the caller supplies its own key function.
-    const baseKey = keyFn !== undefined ? keyFn(ctx) : undefined;
-    const key = composeCacheKey(ctx, baseKey, varyFn);
-
-    // Resolve store at request time (not middleware-creation time).
-    const store = ctx.services.get<ICacheStore>(storeToken);
-
-    // A credentialed request may see a per-visitor response: it is served
-    // only a `public` entry that does not vary on a credential, runs its own
-    // origin outside the coalescer, and stores its response only when that
-    // response says `public` and does not vary on a credential.
-    // A request that is not credentialed but carries a cookie (one `credentialCookies` does not
-    // name) gets the same exclusion from entries that vary on a cookie, without the `public` rule.
-    const credentialed = isCredentialed(ctx.request.headers, credentialCookies);
-    if (credentialed || carriesCookie(ctx.request.headers)) {
-      const entry = await store.get<CachedResponsePayload>(key);
-      if (entry !== null && servableWithCookies(entry, credentialed)) {
-        replayCachedResponse(ctx, entry, 'HIT');
-        return;
-      }
-      await captureOrigin(ctx, next, store, key, ttlSeconds, cacheableStatuses, credentialed, true);
-      ctx.response.header('X-Cache', 'MISS');
-      return;
-    }
-
-    // Try to read a cached HIT.
-    const cached = await store.get<CachedResponsePayload>(key);
-
-    if (cached !== null) {
-      replayCachedResponse(ctx, cached, 'HIT');
-      return;
-    }
-
-    const coalesced = await cacheCoalescer.run(
-      store,
-      key,
-      async (): Promise<CacheOriginOutcome> => {
-        return await captureOrigin(ctx, next, store, key, ttlSeconds, cacheableStatuses);
-      },
-    );
-
-    if (!coalesced.ok) {
-      if (!coalesced.joined) {
-        throw coalesced.error;
-      }
-      await captureOrigin(ctx, next, store, key, ttlSeconds, cacheableStatuses);
-      ctx.response.header('X-Cache', 'MISS');
-      return;
-    }
-
-    if (coalesced.joined) {
-      if (coalesced.value.replayable) {
-        replayCachedResponse(ctx, coalesced.value.payload, 'COALESCED');
-        return;
-      }
-      // A streaming, non-cacheable, or Set-Cookie leader cannot be replayed.
-      // This request gets its own origin execution, as it did before coalescing.
-      await captureOrigin(ctx, next, store, key, ttlSeconds, cacheableStatuses);
-    }
-
-    ctx.response.header('X-Cache', 'MISS');
+    const exchange: Exchange = {
+      ctx,
+      next,
+      settings,
+      responses: new ResponseStore(ctx, token),
+      key: requestCacheKey(ctx, keyOf, vary),
+      before: new Headers(ctx.response.snapshot().headers),
+      scope: scopeOf(ctx),
+    };
+    const answer = await answerFromCache(exchange);
+    if (answer === undefined) ctx.response.header('X-Cache', 'MISS');
+    else replay(exchange, answer.response, answer.status);
   };
+  storeTokens.set(middleware, token);
+  return middleware;
 }
 
 /**
- * Runs the route chain and captures a replayable response only when safe.
- */
-async function captureOrigin(
-  ctx: IRequestContext,
-  next: () => Promise<void>,
-  store: ICacheStore,
-  key: string,
-  ttlSeconds: number | undefined,
-  cacheableStatuses: readonly number[],
-  credentialed = false,
-  withCookies = false,
-): Promise<CacheOriginOutcome> {
-  await next();
-  const snapshot = ctx.response.snapshot();
-  // A response a component flagged as depending on cookies is judged and stored as varying on
-  // `Cookie`, whatever its own `Vary` says; the live response is not changed.
-  const headers =
-    ctx.state.get(COOKIE_DEPENDENT_RESPONSE_STATE_KEY) === true
-      ? withVaryCookie(snapshot.headers)
-      : snapshot.headers;
-  if (
-    snapshot.streaming ||
-    !cacheableStatuses.includes(snapshot.status) ||
-    hasSetCookie(headers) ||
-    ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true ||
-    isPrivate(headers.get('cache-control')) ||
-    varyFields(headers.get('vary')).includes('*') ||
-    (withCookies && !servableWithCookies(headers, credentialed))
-  ) {
-    return { replayable: false };
-  }
-
-  const payload = encodePayload({ ...snapshot, headers });
-  await store.set<CachedResponsePayload>(key, payload, ttlSeconds);
-  return { replayable: true, payload };
-}
-
-/**
- * Applies one cached response to the current request context.
- */
-function replayCachedResponse(
-  ctx: IRequestContext,
-  payload: CachedResponsePayload,
-  cacheStatus: 'HIT' | 'COALESCED',
-): void {
-  const decoded = decodePayload(payload);
-  ctx.response.status(decoded.status);
-  for (const [name, value] of decoded.headers) {
-    if (!HOP_BY_HOP_HEADERS.has(name.toLowerCase())) {
-      ctx.response.header(name, value);
-    }
-  }
-  ctx.response.header('X-Cache', cacheStatus);
-
-  if (decoded.bodyBytes instanceof Uint8Array) {
-    ctx.response.send(decoded.bodyBytes);
-  } else if (typeof decoded.bodyBytes === 'string') {
-    ctx.response.text(decoded.bodyBytes);
-    const cachedCT = decoded.headers.find(([name]) => name.toLowerCase() === 'content-type');
-    if (cachedCT !== undefined) {
-      ctx.response.header('content-type', cachedCT[1]);
-    }
-  } else {
-    ctx.response.send();
-  }
-}
-
-/**
- * Check whether a `Headers` object carries any `Set-Cookie` header.
+ * Checks that every cache named by a route's `cacheMiddleware` is registered. A middleware on the
+ * global pipeline cannot be seen here; it reports a missing cache at its first request.
  *
- * @param headers - The response headers
- * @returns `true` if Set-Cookie is present (including multiple values)
+ * @param routes - The application's routes
+ * @param isRegistered - Whether a token is registered
+ * @returns Every missing token, once
+ * @internal
  */
-function hasSetCookie(headers: Headers): boolean {
-  return headers.has('set-cookie');
+export function missingStoreTokens(
+  routes: readonly RouteInfo[],
+  isRegistered: (token: string) => boolean,
+): readonly string[] {
+  const tokens = routes
+    .flatMap((route) => routeMiddlewareOf(route.definition))
+    .map((middleware) => storeTokens.get(middleware))
+    .filter((token) => token !== undefined);
+  return [...new Set(tokens)].filter((token) => !isRegistered(token));
 }
 
-/**
- * Whether a request carries a credential: `Authorization`, or a cookie that
- * counts — any cookie when `credentialCookies` is omitted, only the named ones
- * otherwise (`[]` leaves `Authorization` alone).
- */
-function isCredentialed(
-  headers: Headers,
-  credentialCookies: readonly string[] | undefined,
-): boolean {
-  if (headers.has('authorization')) {
-    return true;
+/** Finds an answer for a request, or runs its handler and gives `undefined`. */
+async function answerFromCache(
+  exchange: Exchange,
+): Promise<{ response: StoredResponse; status: 'HIT' | 'COALESCED' } | undefined> {
+  const { ctx, settings, responses, key } = exchange;
+  const { headers } = ctx.request;
+  const credential = credentialOf(ctx, settings);
+  const found = await responses.lookUp(key, headers);
+  if (
+    found.response !== undefined &&
+    servableTo(found.response.payload, credential, settings.credentialHeaders)
+  ) {
+    return { response: found.response, status: 'HIT' };
   }
-  if (credentialCookies === undefined) {
-    return carriesCookie(headers);
-  }
-  const cookies = parseCookie(headers.get('cookie'));
-  return credentialCookies.some((name) => Object.hasOwn(cookies, name));
-}
 
-/** Whether a `Cache-Control` value holds `private` or `no-store`. */
-function isPrivate(cacheControl: string | null): boolean {
-  if (cacheControl !== null && cacheControlDirectives(cacheControl) === undefined) {
-    return true;
-  }
-  return hasDirective(cacheControl, 'private') || hasDirective(cacheControl, 'no-store');
-}
-
-/**
- * Whether a request carries any cookie, whether or not it counts as a credential. Any non-blank
- * `Cookie` header counts, a nameless pair included, since an application may read it raw.
- */
-function carriesCookie(headers: Headers): boolean {
-  return (headers.get('cookie') ?? '').trim() !== '';
-}
-
-/** A copy of `headers` whose `Vary` names `Cookie`, added once. */
-function withVaryCookie(headers: Headers): Headers {
-  const copy = new Headers(headers);
-  if (!varyFields(copy.get('vary')).includes('cookie')) {
-    copy.append('vary', 'Cookie');
-  }
-  return copy;
-}
-
-/** The lowercased field names of a `Vary` value. */
-function varyFields(vary: string | null): string[] {
-  return vary === null ? [] : vary.split(',').map((field) => field.trim().toLowerCase());
-}
-
-/**
- * Whether a response, live or stored, may be served to (or stored from) a request carrying a
- * cookie or `Authorization`: its `Vary` names neither `Cookie` nor `Authorization`, and, for a
- * credentialed request, it says `public`.
- */
-function servableWithCookies(
-  source: Headers | CachedResponsePayload,
-  credentialed: boolean,
-): boolean {
-  const read = (name: string): string | null => {
-    if (source instanceof Headers) {
-      return source.get(name);
+  let { variants, at } = found;
+  // Only requests that carry nothing personal share a run, and only with an equal one.
+  while (credential === 'none' && at !== undefined) {
+    const known = variants;
+    const outcome = await responses.share(at, (ticket) => runHandler(exchange, known, ticket));
+    // The handler's own request came back to the same route.
+    if (outcome.ok === 'recursive') break;
+    if (!outcome.joined) {
+      if (!outcome.ok) throw outcome.error;
+      return undefined;
     }
-    const entry = source.headers.find(([header]) => header.toLowerCase() === name);
-    return entry === undefined ? null : entry[1];
-  };
-  if (varyFields(read('vary')).some((field) => field === 'cookie' || field === 'authorization')) {
-    return false;
+    // Another request's failure, or a response that is not for everyone, is never passed on.
+    if (!outcome.ok || outcome.value === undefined) break;
+    const { response, placed } = outcome.value;
+    if (placed.variants === undefined) return { response, status: 'COALESCED' };
+    const mine = await responses.variantAt(key, placed.variants, headers);
+    if (mine === placed.at) return { response, status: 'COALESCED' };
+    // The response depends on a header this request sends differently.
+    variants = placed.variants;
+    at = mine;
   }
-  const cacheControl = read('cache-control');
-  return !credentialed || (hasDirective(cacheControl, 'public') && !isPrivate(cacheControl));
+  await runHandler(exchange, variants);
+  return undefined;
 }
 
 /**
- * Whether a `Cache-Control` value holds a directive, by name and case
- * insensitively (`private="set-cookie"` holds `private`).
+ * Runs the handler, and stores its response when the rules allow it.
+ *
+ * @param exchange - The request
+ * @param known - The names in force at the lookup
+ * @param shared - The ticket of a run other requests wait for
+ * @returns The response, when others may be answered with it
  */
-function hasDirective(cacheControl: string | null, directive: string): boolean {
-  if (cacheControl === null) {
-    return false;
+async function runHandler(
+  exchange: Exchange,
+  known: Variants | undefined,
+  shared?: WriteTicket,
+): Promise<Shareable | undefined> {
+  const { ctx, next, settings, responses, key, before, scope } = exchange;
+  return await responses.withTicket(key, async (own) => {
+    await next();
+    const snapshot = ctx.response.snapshot();
+    // Judged as varying on `Cookie` when a component said so; the live response is not changed.
+    const judgement = judgeResponse(
+      snapshot.headers,
+      ctx.state.get(COOKIE_DEPENDENT_RESPONSE_STATE_KEY) === true,
+    );
+    const now = responses.now();
+    const ttlSeconds = responses.ttlSeconds(settings.ttlSeconds);
+    const freshSeconds = freshnessSeconds(snapshot.headers, ttlSeconds, now) ?? ttlSeconds;
+    const refusals = assessStorable({
+      streaming: snapshot.streaming,
+      status: snapshot.status,
+      cacheableStatuses: settings.cacheableStatuses,
+      headers: snapshot.headers,
+      judgement,
+      perVisitor: ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true,
+      freshSeconds,
+      credential: credentialOf(ctx, settings),
+      credentialHeaders: settings.credentialHeaders,
+      before: scope,
+      after: scopeOf(ctx),
+    });
+    warnAboutOrder(exchange, refusals);
+    if (refusals.length > 0 || snapshot.streaming) return undefined;
+
+    const after = new Headers(snapshot.headers);
+    if (judgement.vary !== null) after.set('vary', judgement.vary);
+    const payload: CachedResponsePayload = {
+      status: snapshot.status,
+      headers: headerDifference(before, after),
+      ...encodeBody(snapshot.body),
+      ...judgement,
+      storedAt: now,
+      expiresAt: now + freshSeconds * 1000,
+      age: ageOf(snapshot.headers),
+    };
+    const placed = await responses.place({
+      key,
+      known,
+      payload,
+      localeInKey: scope.locale !== undefined,
+      freshSeconds,
+      headers: ctx.request.headers,
+      tickets: shared === undefined ? [own] : [own, shared],
+    });
+    return placed && { response: { payload, body: snapshot.body }, placed };
+  });
+}
+
+/** Answers a request with a stored response. */
+function replay(
+  { ctx, responses }: Exchange,
+  { payload, body }: StoredResponse,
+  status: 'HIT' | 'COALESCED',
+): void {
+  const { response, request } = ctx;
+  const headers = mergeStoredHeaders(response.snapshot().headers, payload.headers);
+  const etag = headers.find(([name]) => name === 'etag')?.[1];
+  const wanted = request.headers.get('if-none-match');
+  const unchanged =
+    payload.status < 300 &&
+    etag !== undefined &&
+    wanted !== null &&
+    ifNoneMatchMatches(wanted, etag);
+
+  response.status(unchanged ? 304 : payload.status);
+  if (unchanged || body === null) response.send();
+  else if (typeof body === 'string') response.text(body);
+  else response.send(body);
+  // After the body: `text()` and `send()` set a content type of their own.
+  for (const [name, value] of headers) {
+    if (!unchanged || NOT_MODIFIED_HEADERS.has(name)) response.header(name, value);
   }
-  // A malformed value (an unclosed quote) holds no directive this middleware relies on; `isPrivate`
-  // reads it as private, so it is never stored.
-  return cacheControlDirectives(cacheControl)?.includes(directive) ?? false;
+  response.header('Age', String(ageSeconds(payload.storedAt, responses.now(), payload.age)));
+  response.header('X-Cache', status);
+}
+
+/** What a request carries by now. */
+function credentialOf(ctx: IRequestContext, settings: Settings): RequestCredential {
+  return requestCredential({
+    headers: ctx.request.headers,
+    credentialCookies: settings.credentialCookies,
+    credentialHeaders: settings.credentialHeaders,
+    principal: ctx.request.user !== undefined,
+    accessDecided: accessWasDecided(ctx),
+  });
+}
+
+/** The tenant and locale by now. */
+function scopeOf(ctx: IRequestContext): ResponseScope {
+  return { tenant: ctx.request.tenant?.id, locale: ctx.request.locale };
+}
+
+/** The `Age` a response arrived with, for one passed on from another server. */
+function ageOf(headers: Headers): number {
+  const age = headers.get('age') ?? '';
+  return /^\d{1,10}$/.test(age) ? Number(age) : 0;
+}
+
+/** Says once that the cache runs before the tenant or the locale is known. */
+function warnAboutOrder(
+  { ctx, settings }: Exchange,
+  refusals: readonly ResponseStoreRefusal[],
+): void {
+  const late = refusals.find((reason) => reason === 'tenant' || reason === 'locale');
+  if (late === undefined || settings.orderWarned) return;
+  settings.orderWarned = true;
+  warnSafely(
+    loggerOf(ctx),
+    `cacheMiddleware stores nothing for this route: its ${late} was set after the cache lookup. ` +
+      `Register cacheMiddleware after the ${late} middleware (globally with a higher priority number).`,
+    { path: ctx.request.path },
+  );
 }

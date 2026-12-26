@@ -23,13 +23,17 @@ import type {
 describe('cache-plugin barrel exports', () => {
   it('exports exactly the published runtime surface', () => {
     expect(Object.keys(cache).sort()).toEqual([
+      'CacheClosedError',
       'CachePlugin',
       'CacheService',
+      'CacheStoreNotRegisteredError',
       'CacheStoreUnavailableError',
       'MemoryStore',
       'NoopStore',
+      'RecursiveCacheLoadError',
       'RedisStore',
       'cacheMiddleware',
+      'cachedResponseKey',
     ]);
   });
 

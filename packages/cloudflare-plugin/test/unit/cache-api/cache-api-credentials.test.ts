@@ -145,7 +145,8 @@ describe('the credentialed-request rule on the lookup side', () => {
   /** Seeds one entry with the given headers. */
   async function seeded(headers: Record<string, string>): Promise<FakeCacheApi> {
     const cache = new FakeCacheApi();
-    await cache.put(URL_, new Response('stored', { headers }));
+    await run(cache, {}, (ctx) => ctx.response.setHeaders(headers).text('stored'));
+    expect(cache.puts).toHaveLength(1);
     return cache;
   }
 
@@ -170,7 +171,7 @@ describe('the credentialed-request rule on the lookup side', () => {
         true,
       );
       // The entry stays for the requests it suits.
-      expect(cache.entries.has(URL_)).toBe(true);
+      expect((await run(cache, {}, publicBody)).ran).toBe(false);
     }
   });
 
@@ -279,15 +280,59 @@ describe('the private=Set-Cookie warning (D9)', () => {
   });
 });
 
+describe('warnings for what is never stored', () => {
+  it.each<[string, (ctx: IRequestContext) => void, string]>([
+    [
+      'a tenant set behind the cache',
+      (ctx) => void (ctx.request.tenant = { id: 'acme' }),
+      'its tenant was set',
+    ],
+    [
+      'a locale set behind the cache',
+      (ctx) => void (ctx.request.locale = 'de'),
+      'its locale was set',
+    ],
+    [
+      'a Vary the key does not hold',
+      (ctx) => void ctx.response.header('vary', 'Origin'),
+      'whose Vary names a request header',
+    ],
+  ])('%s: nothing stored, one line with the path only', async (_label, act, text) => {
+    const cache = new FakeCacheApi();
+    const logger = new RecordingLogger();
+    const services = new MockServiceRegistry();
+    services.register(CAPABILITIES.LOGGER, logger);
+    const middleware = cacheApiMiddleware({ cache });
+    for (let i = 0; i < 2; i++) {
+      const ctx = createTestContext({ request: { url: `${URL_}?q=1`, method: 'GET' }, services });
+      await middleware(ctx, () => {
+        act(ctx);
+        publicBody(ctx);
+        return Promise.resolve();
+      });
+    }
+    expect(cache.puts).toEqual([]);
+    expect(logger.records).toEqual([
+      {
+        level: 'warn',
+        message: expect.stringContaining(text) as string,
+        meta: { path: '/catalog' },
+      },
+    ]);
+  });
+});
+
 describe('evicting the edge cache (V13-202)', () => {
   it('builds the same key the middleware stores under', async () => {
     const cache = new FakeCacheApi();
     await run(cache, { locale: 'de' }, publicBody);
     expect(cache.puts[0]?.key).toBe(cacheApiKey({ url: URL_, locale: 'de' }));
-    expect(cacheApiKey({ url: URL_ })).toBe(URL_);
+    expect(cacheApiKey({ url: URL_ })).toBe(`${URL_}?setu-cache-v=1`);
     expect(cacheApiKey({ url: `${URL_}#frag` })).toBeUndefined();
     expect(cacheApiKey({ url: 'not a url' })).toBeUndefined();
-    expect(cacheApiKey({ url: URL_, tenant: 'acme' })).toBe(`${URL_}?setu-cache-tenant=acme`);
+    expect(cacheApiKey({ url: URL_, tenant: 'acme' })).toBe(
+      `${URL_}?setu-cache-tenant=acme&setu-cache-v=1`,
+    );
   });
 
   it('a HIT, then purgeCacheApi, then a MISS with the new body, per locale', async () => {

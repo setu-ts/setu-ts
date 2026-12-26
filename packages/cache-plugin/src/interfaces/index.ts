@@ -4,6 +4,7 @@
  * @module
  */
 
+import type { StoredHeader } from '@setu-ts/common/response-cache';
 import type { ICacheStore, IRequestContext } from '@setu-ts/common';
 
 /** Supported cache store backends. */
@@ -17,14 +18,32 @@ export type CacheStoreType = 'memory' | 'redis' | 'noop' | 'custom';
 export interface CacheStoreOptions {
   /** Redis connection URL (used when store is `'redis'`). */
   url?: string;
-  /** Injected ioredis-compatible client (bypasses lazy import). */
+  /**
+   * A Redis client the application created, used instead of building one from `url`: an ioredis
+   * `Redis`, or `fromNodeRedis(client)`. The plugin opens it when its `status` is `wait` and does
+   * not close it. A client from a factory, `fromNodeRedis(() => client)`, belongs to the plugin,
+   * which closes it.
+   */
   client?: IRedisClient;
-  /** Key prefix applied to all cache keys. */
+  /**
+   * Key prefix applied to all cache keys. Default for store `'redis'`: `cache:default:`, or
+   * `cache:<name>:` for a named instance; for the others `''`. With store `'redis'` and an explicit
+   * `''`, `clear()` rejects, because every key on the server would match.
+   */
   prefix?: string;
-  /** Default TTL in seconds when {@linkcode set} omits ttlSeconds. */
+  /** Default TTL in seconds when `set` omits it. Without one such an entry has no expiry. */
   defaultTtl?: number;
-  /** Maximum entry count for MemoryStore LRU eviction. */
+  /** Maximum entry count of the memory store (default 1000). */
   maxSize?: number;
+  /**
+   * Size limit of the memory store in bytes, beside `maxSize`. Default 67,108,864 (64 MiB); a whole
+   * number from 1, or `Infinity` for no limit. An entry counts two bytes per character of its key
+   * and its JSON text. Expired entries make room first, then the least recently used. An entry
+   * larger than the limit is not stored.
+   *
+   * @since 0.15.0
+   */
+  maxBytes?: number;
   /**
    * Bound on one Redis command, in milliseconds (store `'redis'` only;
    * ignored by `'memory'` and `'noop'`). Default `15000`; `0` disables it.
@@ -103,6 +122,17 @@ export interface CachePluginOptions {
    */
   transactionScope?: string;
   /**
+   * How long a `getOrSet` caller, or a request behind `cacheMiddleware`, waits for another caller's
+   * load of the same key, in milliseconds. Then one of the waiting callers starts a load of its own
+   * and the others wait for that one. Default `5000`; a whole number from 1 to 2147483647.
+   *
+   * A load that was overtaken answers its callers but no longer writes. Set this above the time your
+   * slowest loader takes, or under steady traffic its value is never stored.
+   *
+   * @since 0.15.0
+   */
+  joinTimeoutMs?: number;
+  /**
    * Opt-in cache operation counters for the local diagnostics connector
    * (M98i). Absent (the default) registers an inert `disabled` source under
    * `CAPABILITIES.CACHE_DIAGNOSTICS` and observes nothing: no collector and
@@ -138,18 +168,20 @@ export interface CacheDiagnosticsOptions {
 
 /**
  * Structural shape of an ioredis-compatible client. Used for validation and
- * injection so that the plugin does not hard-depend on ioredis.
+ * injection so that the plugin does not hard-depend on ioredis. An ioredis
+ * `Redis` fits without a cast.
  *
  * @since 0.1.0
  */
 export interface IRedisClient {
   /** Get a string value by key. Returns `null` when missing. */
   get(key: string): Promise<string | null>;
-  /**
-   * Set a key with an optional TTL: `EX` takes whole seconds, `PX` whole
-   * milliseconds (sent for a fractional TTL, since 0.14.0).
-   */
-  set(key: string, value: string, ttlMode?: 'EX' | 'PX', ttl?: number): Promise<string | null>;
+  /** Sets a key without an end. */
+  set(key: string, value: string): Promise<string | null>;
+  /** Sets a key that ends after whole seconds. */
+  set(key: string, value: string, ttlMode: 'EX', seconds: number): Promise<string | null>;
+  /** Sets a key that ends after whole milliseconds. */
+  set(key: string, value: string, ttlMode: 'PX', milliseconds: number): Promise<string | null>;
   /** Delete one or more keys. Returns the count of removed keys. */
   del(...keys: string[]): Promise<number>;
   /** Check if a key exists. Returns `1` or `0`. */
@@ -167,11 +199,15 @@ export interface IRedisClient {
    * Cursor-based scan. Returns `[cursor, keys[]]`. Use `'0'` to start
    * and continue until cursor returns `'0'`.
    */
-  scan(cursor: string, matcher: string, matchValue?: string): Promise<[string, string[]]>;
+  scan(cursor: string, matcher: 'MATCH', pattern: string): Promise<[string, string[]]>;
   /** Gracefully close the connection. */
-  quit(): Promise<void>;
+  quit(): Promise<unknown>;
   /** Establish the connection. */
-  connect?(): Promise<void>;
+  connect?(): Promise<unknown>;
+  /** ioredis's connection state; a client in state `wait` is opened by the plugin. */
+  readonly status?: string;
+  /** ioredis's options, of which `clear()` reads the client's own key prefix. */
+  readonly options?: { readonly keyPrefix?: string | undefined };
 }
 
 /**
@@ -187,23 +223,20 @@ export interface IRedisClient {
  */
 export interface CacheMiddlewareOptions {
   /**
-   * Per-route TTL override in seconds. Zero or less stores nothing; a `NaN` or
-   * infinite value makes `cacheMiddleware(...)` throw `RangeError` when built.
+   * How long a response is stored, in seconds. A shorter lifetime in the response itself
+   * (`s-maxage`, `max-age`, `Expires`) wins. Omitted, the store's default TTL applies, and 60
+   * seconds when it has none. Zero or less stores nothing; a `NaN` or infinite value makes
+   * `cacheMiddleware(...)` throw `RangeError` when built.
    */
   ttlSeconds?: number;
   /**
-   * Custom cache key generator. Defaults to
-   * `${request.method}:${request.url}`.
-   *
-   * The tenant discriminator segment is composed around this key too, so a
-   * tenant-aware application stores one entry per tenant regardless.
+   * Names the response; the complete request URL when omitted. The method, tenant, locale and
+   * `vary` values are added to it, so a custom key need not hold them.
    */
   key?: (ctx: IRequestContext) => string;
   /**
-   * Per-request discriminator values appended to the cache key after the
-   * tenant segment. Each returned string is length-prefixed and joined in
-   * order, so two requests differing in any value never share an entry.
-   * Omitted leaves the key unchanged.
+   * Values that tell responses with the same URL apart, for something the response's `Vary` header
+   * does not name. Two requests that differ in any value never share an entry.
    */
   vary?: (ctx: IRequestContext) => readonly string[];
   /**
@@ -213,7 +246,8 @@ export interface CacheMiddlewareOptions {
   bypass?: (ctx: IRequestContext) => boolean;
   /**
    * Capability token for the cache store to use. Defaults to
-   * `CAPABILITIES.CACHE`.
+   * `CAPABILITIES.CACHE`. A route naming a token nobody registered fails `start()` when a
+   * `CachePlugin` is registered, and its first request otherwise.
    */
   store?: string;
   /**
@@ -221,45 +255,48 @@ export interface CacheMiddlewareOptions {
    */
   cacheableStatuses?: number[];
   /**
-   * The cookie names that make a request credentialed. A credentialed request
-   * is served a HIT only from an entry stored with `Cache-Control: public`
-   * whose `Vary` names neither `Cookie` nor `Authorization`, never shares an
-   * origin run with another request, and its own response is stored only when
-   * it says `public` and varies on neither. A response varying on `Cookie` or
-   * `Authorization` is stored and served only for requests carrying no cookie
-   * and no `Authorization`, whatever this option names, and a request carrying
-   * any cookie never shares an origin run with another request. A response
-   * that read the session (`COOKIE_DEPENDENT_RESPONSE_STATE_KEY`) counts as
-   * varying on `Cookie` whatever its own `Vary` says.
-   * `Authorization` always makes a request credentialed.
+   * The cookies that make a request credentialed. Omitted, ANY cookie does: the middleware cannot
+   * know which one identifies a visitor. An application whose visitors all carry an unrelated
+   * cookie (analytics, consent) stores nothing for them until it names its session cookie here, for
+   * example `['setu_session']`, or marks responses `public`. With `[]` no cookie counts.
    *
-   * Omitted, ANY cookie counts: the middleware cannot know which cookie
-   * identifies a visitor. An application whose every visitor carries an
-   * unrelated cookie (analytics, consent) gets nothing shared-cached until it
-   * names its session cookie here (for example `['setu_session']`) or marks
-   * responses `public`. `[]` means only `Authorization` counts.
+   * A credentialed request is served, and its response is stored, only when the response says
+   * `Cache-Control: public` and its `Vary` names no credential. A request with cookies that do not
+   * count is never served a response that varies on one.
    * @since 0.14.0
    */
   credentialCookies?: readonly string[];
+  /**
+   * Further request headers that make a request credentialed. `Authorization`, `X-API-Key`, a
+   * signed-in principal and a decision by a guard always do.
+   * @since 0.15.0
+   */
+  credentialHeaders?: readonly string[];
 }
 
 /**
- * Serializable cached response payload stored in the cache backend.
- * Body is base64-encoded when binary so that JSON-safe stores (Redis) can
- * persist it without corruption.
+ * A response as `cacheMiddleware` stores it. A binary body is base64-encoded, so that a store
+ * holding JSON keeps it intact.
  *
  * @since 0.1.0
  */
 export interface CachedResponsePayload {
   /** HTTP status code. */
   status: number;
-  /** Headers as `[name, value]` pairs. */
-  headers: Array<[string, string]>;
+  /** What the handler, and everything below the cache, did to the headers. */
+  headers: readonly StoredHeader[];
   /** Body content (decoded string or base64-encoded bytes). */
   body: string | null;
-  /**
-   * Present when the body was base64-encoded during storage. The replay
-   * helper decodes it back to `Uint8Array`.
-   */
+  /** Present when the body was base64-encoded during storage. */
   bodyEncoding?: 'base64';
+  /** The complete `Vary` of the original response. @since 0.15.0 */
+  vary: string | null;
+  /** The complete `Cache-Control` of the original response. @since 0.15.0 */
+  cacheControl: string | null;
+  /** When it was stored, wall clock in milliseconds. @since 0.15.0 */
+  storedAt: number;
+  /** When it ends, wall clock in milliseconds. @since 0.15.0 */
+  expiresAt: number;
+  /** The `Age` in seconds it had when it was stored. @since 0.15.0 */
+  age: number;
 }

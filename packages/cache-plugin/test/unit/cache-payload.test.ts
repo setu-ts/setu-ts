@@ -1,109 +1,79 @@
 import { describe, expect, it } from 'vitest';
 
-import { decodePayload, encodePayload } from '../../src/utils/cache-payload.ts';
+import type { CachedResponsePayload } from '../../src/interfaces/index.ts';
+import { encodeBody, readIndex, readResponse } from '../../src/utils/cache-payload.ts';
 
-describe('cache-payload', () => {
-  describe('encodePayload', () => {
-    it('encodes a Uint8Array body as base64', () => {
-      const bytes = new Uint8Array([72, 101, 108, 108, 111]); // "Hello"
-      const headers = new Headers();
-      headers.set('content-type', 'application/octet-stream');
-      const payload = encodePayload({ status: 200, headers, body: bytes });
+const entry: CachedResponsePayload = {
+  status: 200,
+  headers: [['content-type', 'text/plain', 'set']],
+  body: 'hello',
+  vary: null,
+  cacheControl: 'public',
+  storedAt: 1_000,
+  expiresAt: 2_000,
+  age: 0,
+};
 
-      expect(payload.status).toBe(200);
-      expect(payload.bodyEncoding).toBe('base64');
-      expect(payload.body).toBe('SGVsbG8=');
-      expect(payload.headers).toEqual([['content-type', 'application/octet-stream']]);
-    });
+describe('stored responses', () => {
+  const everyByte = Uint8Array.from({ length: 20_000 }, (_, i) => i % 256);
 
-    it('encodes a string body as-is without encoding flag', () => {
-      const headers = new Headers();
-      headers.set('content-type', 'text/plain');
-      const payload = encodePayload({ status: 200, headers, body: 'plain text' });
-
-      expect(payload.status).toBe(200);
-      expect(payload.bodyEncoding).toBeUndefined();
-      expect(payload.body).toBe('plain text');
-    });
-
-    it('encodes null body', () => {
-      const payload = encodePayload({ status: 204, headers: new Headers(), body: null });
-
-      expect(payload.status).toBe(204);
-      expect(payload.body).toBeNull();
-      expect(payload.bodyEncoding).toBeUndefined();
-    });
-
-    it('copies all headers from the Headers object', () => {
-      const headers = new Headers();
-      headers.set('x-foo', 'bar');
-      headers.set('x-baz', 'qux');
-      const payload = encodePayload({ status: 200, headers, body: null });
-
-      expect(payload.headers.length).toBe(2);
-      expect(payload.headers).toContainEqual(['x-foo', 'bar']);
-      expect(payload.headers).toContainEqual(['x-baz', 'qux']);
-    });
+  it.each<[string, Uint8Array | string | null]>([
+    ['text', 'héllo – ✓'],
+    ['empty text', ''],
+    ['bytes', everyByte],
+    ['no bytes', new Uint8Array(0)],
+    ['no body', null],
+  ])('%s comes back unchanged through JSON', (_, body) => {
+    const stored: unknown = JSON.parse(JSON.stringify({ ...entry, ...encodeBody(body) }));
+    expect(readResponse(stored, 1_500)?.body).toEqual(body);
   });
 
-  describe('decodePayload', () => {
-    it('decodes a base64 payload back to Uint8Array', () => {
-      const payload = {
-        status: 200,
-        headers: [['content-type', 'application/octet-stream']] as Array<[string, string]>,
-        body: 'SGVsbG8=',
-        bodyEncoding: 'base64' as const,
-      };
-      const decoded = decodePayload(payload);
-
-      expect(decoded.status).toBe(200);
-      expect(decoded.headers).toEqual([['content-type', 'application/octet-stream']]);
-      expect(decoded.bodyBytes).toBeInstanceOf(Uint8Array);
-      expect(decoded.bodyBytes).toEqual(new Uint8Array([72, 101, 108, 108, 111]));
-    });
-
-    it('passes string body through without decoding', () => {
-      const payload = {
-        status: 200,
-        headers: [['content-type', 'text/plain']] as Array<[string, string]>,
-        body: 'hello string',
-      };
-      const decoded = decodePayload(payload);
-
-      expect(decoded.bodyBytes).toBe('hello string');
-    });
-
-    it('passes null body through', () => {
-      const payload = {
-        status: 204,
-        headers: [] as Array<[string, string]>,
-        body: null,
-      };
-      const decoded = decodePayload(payload);
-
-      expect(decoded.bodyBytes).toBeNull();
-    });
+  it('ends at its time, whatever the store does', () => {
+    expect(readResponse(entry, 1_999)).toBeDefined();
+    expect(readResponse(entry, 2_000)).toBeUndefined();
   });
 
-  describe('round-trip', () => {
-    it('Uint8Array survives encode→decode round-trip', () => {
-      const original = new Uint8Array([0, 128, 255, 1]);
-      const headers = new Headers();
-      headers.set('content-type', 'application/pdf');
-      const encoded = encodePayload({ status: 200, headers, body: original });
-      const decoded = decodePayload(encoded);
+  it.each<[string, unknown]>([
+    ['nothing', null],
+    ['text', 'GET:/page'],
+    ['a list', []],
+    ['an entry of an older release', { status: 200, headers: [['a', 'b']], body: 'x' }],
+    ['a pair instead of a header', { ...entry, headers: [['content-type', 'text/plain']] }],
+    ['an unknown header mode', { ...entry, headers: [['a', 'b', 'append']] }],
+    ['a header that cannot be sent', { ...entry, headers: [['a b', 'c', 'set']] }],
+    ['a header value that cannot be sent', { ...entry, headers: [['a', 'b\r\nc: d', 'set']] }],
+    ['no headers', { ...entry, headers: undefined }],
+    ['a status outside the range', { ...entry, status: 99 }],
+    ['a text status', { ...entry, status: '200' }],
+    ['an object body', { ...entry, body: {} }],
+    ['an unknown encoding', { ...entry, bodyEncoding: 'gzip' }],
+    ['damaged base64', { ...entry, body: '%%%', bodyEncoding: 'base64' }],
+    ['no end', { ...entry, expiresAt: undefined }],
+    ['an end that is no number', { ...entry, expiresAt: '2000' }],
+    ['a vary that is no text', { ...entry, vary: 1 }],
+    ['no cache-control field', { ...entry, cacheControl: undefined }],
+  ])('%s is a miss', (_, stored) => {
+    expect(readResponse(stored, 1_500)).toBeUndefined();
+  });
+});
 
-      expect(decoded.bodyBytes).toBeInstanceOf(Uint8Array);
-      expect(decoded.bodyBytes).toEqual(original);
-      expect(decoded.status).toBe(200);
-    });
+describe('variant indexes', () => {
+  const index = { variants: 1, names: ['accept'], generation: 'g', expiresAt: 5 };
 
-    it('String body survives encode→decode round-trip', () => {
-      const original = '{"key": "value"}';
-      const encoded = encodePayload({ status: 200, headers: new Headers(), body: original });
-      const decoded = decodePayload(encoded);
+  it('are read back', () => {
+    expect(readIndex(index)).toEqual(index);
+  });
 
-      expect(decoded.bodyBytes).toBe(original);
-    });
+  it.each<[string, unknown]>([
+    ['nothing', null],
+    ['a stored response', entry],
+    ['no names', { ...index, names: [] }],
+    ['names that are no list', { ...index, names: 'accept' }],
+    ['a name no request can have', { ...index, names: ['a b'] }],
+    ['no generation', { ...index, generation: undefined }],
+    ['no end', { ...index, expiresAt: null }],
+    ['another format', { ...index, variants: 2 }],
+  ])('%s is none', (_, stored) => {
+    expect(readIndex(stored)).toBeUndefined();
   });
 });

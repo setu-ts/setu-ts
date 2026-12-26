@@ -41,6 +41,13 @@ export interface CacheStore {
   isHealthy?(): Promise<boolean>;
 
   /**
+   * The TTL in seconds the backend applies by itself when `set` gets none.
+   *
+   * @since 0.15.0
+   */
+  readonly defaultTtlSeconds?: number | undefined;
+
+  /**
    * Read a value. The key is already-prefixed by CacheService.
    * @typeParam T - Expected value type
    * @param key - Already-prefixed cache key

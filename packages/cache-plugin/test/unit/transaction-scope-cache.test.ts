@@ -38,8 +38,9 @@ import type {
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { CachePlugin } from '../../src/plugin/cache-plugin.ts';
-import { CacheService, pendingJoinedWriteCount } from '../../src/services/cache-service.ts';
+import { CacheService } from '../../src/services/cache-service.ts';
 import type { CacheSwrRuntime } from '../../src/services/cache-service.ts';
+import { openTicketCount } from '../../src/services/load-registry.ts';
 import type { CachePluginOptions } from '../../src/interfaces/index.ts';
 import { MemoryStore } from '../../src/stores/memory-store.ts';
 import type { CacheStore } from '../../src/stores/cache-store.ts';
@@ -100,7 +101,10 @@ function createFakeContext(): {
   registered: Map<string, unknown>;
   /** Every promise the service handed to `waitUntil`, in call order. */
   handed: Array<Promise<unknown>>;
+  /** Moves the wall clock forward. */
+  passTime: (ms: number) => void;
 } {
+  let wall = 1_000_000;
   const registered = new Map<string, unknown>();
   const handed: Array<Promise<unknown>> = [];
   const ctx: IPluginContext = {
@@ -166,7 +170,7 @@ function createFakeContext(): {
     runtime: {
       env: {},
       hrtime: (): number => performance.now(),
-      now: (): number => 1_000_000,
+      now: (): number => wall,
       uuid: (): string => 'w-fixed',
       waitUntil: (promise: Promise<unknown>): void => {
         handed.push(promise);
@@ -180,13 +184,14 @@ function createFakeContext(): {
     } as unknown as IPluginContext['runtime'],
     app: null as unknown as IPluginContext['app'],
   };
-  return { ctx, registered, handed };
+  return { ctx, registered, handed, passTime: (ms) => void (wall += ms) };
 }
 
 /** One registered stack: the plugin context's service map and `waitUntil` arms. */
 interface Stack {
   registered: Map<string, unknown>;
   handed: Array<Promise<unknown>>;
+  passTime: (ms: number) => void;
 }
 
 /**
@@ -198,10 +203,10 @@ async function buildStack(options?: {
   database?: DatabasePluginOptions;
   cache?: CachePluginOptions;
 }): Promise<Stack> {
-  const { ctx, registered, handed } = createFakeContext();
+  const { ctx, registered, handed, passTime } = createFakeContext();
   await DatabasePlugin(options?.database).register(ctx);
   await CachePlugin(options?.cache).register(ctx);
-  return { registered, handed };
+  return { registered, handed, passTime };
 }
 
 /** Reads one registered service, by token. */
@@ -492,11 +497,8 @@ describe('cache transaction-scope deferral', () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
-    // Seed 'k' as an immediately stale entry (fresh window 0):
-    await cache.getOrSet('k', async (): Promise<string> => 'stale', {
-      ttlSeconds: 0,
-      staleSeconds: 300,
-    });
+    await cache.getOrSet('k', async (): Promise<string> => 'stale', OPTIONS);
+    stack.passTime(61_000);
 
     let refreshRan = false;
     const refreshFactory = async (): Promise<string> => {
@@ -536,10 +538,8 @@ describe('cache transaction-scope deferral', () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
-    await cache.getOrSet('k', async (): Promise<string> => 'stale', {
-      ttlSeconds: 0,
-      staleSeconds: 300,
-    });
+    await cache.getOrSet('k', async (): Promise<string> => 'stale', OPTIONS);
+    stack.passTime(61_000);
 
     let refreshRan = false;
     const refreshFactory = async (): Promise<string> => {
@@ -572,10 +572,8 @@ describe('cache transaction-scope deferral', () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
-    await cache.getOrSet('k', async (): Promise<string> => 'stale', {
-      ttlSeconds: 0,
-      staleSeconds: 300,
-    });
+    await cache.getOrSet('k', async (): Promise<string> => 'stale', OPTIONS);
+    stack.passTime(61_000);
 
     const refreshFactory = async (): Promise<string> => {
       await db.transaction(async (): Promise<void> => {
@@ -595,7 +593,7 @@ describe('cache transaction-scope deferral', () => {
     // The refresh ran and failed — contained: nothing rejects to anyone.
     await Promise.all(stack.handed);
     // The stale entry is untouched: nothing was written over it.
-    expect(await cache.get('k')).toBe('stale');
+    expect(await cache.getOrSet('k', refreshFactory, OPTIONS)).toBe('stale');
   });
 
   it('an SWR miss inside a committing transaction writes its envelope after the commit', async () => {
@@ -707,8 +705,14 @@ describe('cache transaction-scope deferral', () => {
     // database plugin).
     await CachePlugin({ options: { prefix: 'app:' } }).register(ctx);
     await DatabasePlugin().register(ctx);
-    const db = serviceOf<IDatabaseService>({ registered, handed: [] }, CAPABILITIES.DATABASE);
-    const cache = serviceOf<CacheService>({ registered, handed: [] }, CAPABILITIES.CACHE);
+    const db = serviceOf<IDatabaseService>(
+      { registered, handed: [], passTime: () => {} },
+      CAPABILITIES.DATABASE,
+    );
+    const cache = serviceOf<CacheService>(
+      { registered, handed: [], passTime: () => {} },
+      CAPABILITIES.CACHE,
+    );
     await expect(
       db.transaction(async (uow): Promise<void> => {
         await uow.getRepository<User>('User').create({ id: 'B' });
@@ -893,6 +897,10 @@ describe('cache transaction-scope deferral', () => {
       releaseLoader = resolve;
     });
     const misses: Array<Promise<ReadonlyArray<User>>> = [];
+    let markRead: (() => void) | undefined;
+    const read = new Promise<void>((resolve): void => {
+      markRead = resolve;
+    });
     await expect(
       db.transaction(async (uow): Promise<void> => {
         await uow.getRepository<User>('User').create({ id: 'A' });
@@ -900,12 +908,14 @@ describe('cache transaction-scope deferral', () => {
           'rows',
           async (): Promise<ReadonlyArray<User>> => {
             const rows = await uow.getRepository<User>('User').findAll();
+            markRead?.();
             await gate;
             return [...rows];
           },
           60,
         );
         misses.push(miss);
+        await read;
         // The miss is LEFT RUNNING (never awaited): the transaction rolls back.
         throw new Error('rollback');
       }),
@@ -995,11 +1005,14 @@ describe('cache transaction-scope deferral', () => {
     // The commit fires: the queued write runs and the store rejects.
     callbacks[0]?.(true);
     await settleQueue();
-    // The failure is reported at the cache's own `warn` — fixed message, key
-    // only — and never reached the caller (which already resolved above).
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toBe('Cache write failed');
-    expect(warnings[0]?.meta).toEqual({ key: 'app:k' });
+    // The failure is reported at the cache's own `warn`, without key or value,
+    // and never reached the caller (which already resolved above).
+    expect(warnings).toEqual([
+      {
+        message: 'Cache write failed; the caller was answered without it',
+        meta: { operation: 'set', error: 'Error' },
+      },
+    ]);
   });
 
   it('a delete inside the transaction cancels the miss write — the old row is never cached', async () => {
@@ -1071,6 +1084,8 @@ describe('cache transaction-scope deferral', () => {
     callbacks[1]?.(true);
     // An explicit set cancels the QUEUED write for 'k' and writes its own value.
     await cache.set('k', 'explicit', 60);
+    // The set was made in a transaction too, and is written after its commit.
+    callbacks[2]?.(true);
     await settleQueue();
     // The cancelled write never ran: 'k' holds the explicit value, not 'k-v'.
     expect(await cache.get('k')).toBe('explicit');
@@ -1227,13 +1242,16 @@ describe('cache transaction-scope deferral', () => {
     await cache.getOrSet('commit', async (): Promise<string> => 'v1', 60);
     await cache.getOrSet('rollback', async (): Promise<string> => 'v2', 60);
     await cache.getOrSet('cancel', async (): Promise<string> => 'v3', 60);
-    expect(pendingJoinedWriteCount(cache)).toBe(3);
-    callbacks[0]?.(true); // commit: the write is queued, the record removed
+    expect(openTicketCount(backend)).toBe(3);
+    callbacks[0]?.(true); // commit: the value is written, the record removed
     callbacks[1]?.(false); // rollback: the record removed
     await cache.set('cancel', 'explicit', 60); // cancel: the record removed
-    expect(pendingJoinedWriteCount(cache)).toBe(0);
-    callbacks[2]?.(true); // fires after the cancel: dropped, nothing queued
     await settleQueue();
+    expect(openTicketCount(backend)).toBe(0);
+    callbacks[2]?.(true); // fires after the cancel: dropped, nothing queued
+    callbacks[3]?.(true); // the explicit set's own commit
+    await settleQueue();
+    expect(openTicketCount(backend)).toBe(0);
     expect(await cache.get('cancel')).toBe('explicit');
     expect(await cache.get('commit')).toBe('v1');
   });
@@ -1249,11 +1267,11 @@ describe('cache transaction-scope deferral', () => {
     // records — the map groups by key and each miss adds its own record.
     await cache.getOrSet('k', async (): Promise<string> => 'v1', 60);
     await cache.getOrSet('k', async (): Promise<string> => 'v2', 60);
-    expect(pendingJoinedWriteCount(cache)).toBe(2);
+    expect(openTicketCount(backend)).toBe(2);
     // clear() cancels EVERY pending record — the branch that walks all keys —
     // while the transaction is open and the queue is still empty.
     await cache.clear();
-    expect(pendingJoinedWriteCount(cache)).toBe(0);
+    expect(openTicketCount(backend)).toBe(0);
     callbacks[0]?.(true); // both cancelled: nothing is queued
     callbacks[1]?.(true);
     await settleQueue();

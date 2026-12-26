@@ -61,6 +61,11 @@ export class CustomStore implements CacheStore {
     }
   }
 
+  /** The wrapped store's own default, which it applies when `set` gets no TTL. */
+  get defaultTtlSeconds(): number | undefined {
+    return this.#store.defaultTtlSeconds;
+  }
+
   /** Resolves without touching the wrapped store — the application owns it. */
   connect(): Promise<void> {
     return Promise.resolve();

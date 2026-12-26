@@ -250,6 +250,7 @@ describe('CustomStore (custom store arm)', () => {
         'app:user:1',
         'app:user:1',
         'app:user:1',
+        'app:user:1',
       ]);
     } finally {
       await app.stop();

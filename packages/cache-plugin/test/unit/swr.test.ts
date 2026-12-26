@@ -136,13 +136,12 @@ describe('CacheService stale-while-revalidate', () => {
     expect(calls).toBe(1);
   });
 
-  it('refuses a result with no JSON form, as a plain write does, and stores nothing', async () => {
+  it('hands on a result with no JSON form, stores nothing and warns once', async () => {
     const h = createHarness();
-    const factory = async (): Promise<unknown> => undefined;
-    await expect(h.service.getOrSet('k', factory, OPTIONS)).rejects.toThrow(
-      'cache value has no JSON form (undefined)',
-    );
+    const produced = (): number => 1;
+    await expect(h.service.getOrSet('k', async () => produced, OPTIONS)).resolves.toBe(produced);
     expect(await h.backend.has('app:k')).toBe(false);
+    expect(h.warnings.map((w) => w.meta)).toEqual([{ operation: 'set', error: 'TypeError' }]);
   });
 
   it.each([
@@ -162,24 +161,7 @@ describe('CacheService stale-while-revalidate', () => {
     expect(calls).toBe(2);
   });
 
-  it('a refresh producing a value with no JSON form fails even when the entry was deleted meanwhile', async () => {
-    const h = createHarness();
-    await h.service.getOrSet('k', async (): Promise<unknown> => 'stale', OPTIONS);
-    h.advance((FRESH_SECONDS + 1) * 1000);
-    await h.service.getOrSet(
-      'k',
-      async (): Promise<unknown> => {
-        await h.service.delete('k'); // the entry is gone before the refresh re-reads it
-        return undefined;
-      },
-      OPTIONS,
-    );
-    await h.waitUntilCalls[0];
-    expect(h.warnings).toHaveLength(1);
-    expect(await h.backend.has('app:k')).toBe(false);
-  });
-
-  it('a refresh producing a value with no JSON form fails: stale kept, one warn', async () => {
+  it('a refresh that produces undefined removes the stale entry, without a warning', async () => {
     const h = createHarness();
     await h.service.getOrSet('k', async (): Promise<unknown> => 'stale', OPTIONS);
     h.advance((FRESH_SECONDS + 1) * 1000);
@@ -187,8 +169,8 @@ describe('CacheService stale-while-revalidate', () => {
       h.service.getOrSet('k', async (): Promise<unknown> => undefined, OPTIONS),
     ).resolves.toBe('stale');
     await h.waitUntilCalls[0];
-    expect(h.warnings).toHaveLength(1);
-    await expect(h.service.get('k')).resolves.toBe('stale');
+    expect(h.warnings).toEqual([]);
+    expect(await h.backend.has('app:k')).toBe(false);
   });
 
   it('two concurrent stale hits start ONE refresh', async () => {
@@ -256,7 +238,10 @@ describe('CacheService stale-while-revalidate', () => {
     expect(h.warnings[0]?.message).toBe('Cache refresh failed; serving the stale value');
     expect(Object.keys(h.warnings[0]?.meta ?? {})).toEqual(['key']);
     expect(h.warnings[0]?.meta['key']).toBe('k'); // the caller's key, never the error or the value
-    await expect(h.service.get('k')).resolves.toBe('stale'); // the stale entry was kept
+    // The stale entry was kept.
+    await expect(
+      h.service.getOrSet('k', async (): Promise<string> => 'new', OPTIONS),
+    ).resolves.toBe('stale');
   });
 
   it('waitUntil receives the refresh promise', async () => {
@@ -379,58 +364,19 @@ describe('CacheService stale-while-revalidate', () => {
     ).resolves.toBe('recovered');
   });
 
-  it('a joiner recomputes with its own factory when the leader it joined fails', async () => {
+  it('a caller that waited for a load gets its failure, without a second load', async () => {
     const h = createHarness();
-    let release: (() => void) | undefined;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let markLeaderStarted: (() => void) | undefined;
-    const leaderStarted = new Promise<void>((resolve) => {
-      markLeaderStarted = resolve;
-    });
-    let leaderCalls = 0;
-    let joinerCalls = 0;
-    // Both calls run for the same key on one service, so the first installs the
-    // in-flight work and the second joins it. The leader hangs until released,
-    // then fails; the joiner must recover with its OWN factory afterwards.
-    const a = h.service.getOrSet(
-      'k',
-      async (): Promise<string> => {
-        leaderCalls++;
-        markLeaderStarted?.();
-        await pending;
-        throw new Error('leader failed');
-      },
-      OPTIONS,
-    );
-    const b = h.service.getOrSet(
-      'k',
-      async (): Promise<string> => {
-        joinerCalls++;
-        return 'recovered';
-      },
-      OPTIONS,
-    );
-    // The leader's work starting proves it is in flight; the joiner's path to
-    // the coalescer is strictly shorter in the microtask queue, so by now it
-    // has joined and is waiting — its factory cannot have run yet.
-    await leaderStarted;
-    expect(leaderCalls).toBe(1);
-    expect(joinerCalls).toBe(0);
-    release?.();
-    await expect(a).rejects.toThrow('leader failed');
-    await expect(b).resolves.toBe('recovered'); // the joiner recovered, not rejected
-    expect(joinerCalls).toBe(1); // it ran its own factory once the leader failed
-    // The recovered value is stored as an envelope, with the full store TTL.
-    const stored = await h.backend.get<unknown>('app:k');
-    expect(stored).toEqual({
-      $setuSwr: 1,
-      v: 'recovered',
-      f: expect.any(Number),
-      w: expect.any(String),
-    });
+    let calls = 0;
+    const fail = async (): Promise<string> => {
+      calls++;
+      await new Promise((resolve) => setImmediate(resolve));
+      throw new Error('origin failed');
+    };
+    const both = [h.service.getOrSet('k', fail, OPTIONS), h.service.getOrSet('k', fail, OPTIONS)];
+    for (const caller of both) await expect(caller).rejects.toThrow('origin failed');
+    expect(calls).toBe(1);
   });
+
   /**
    * A backend whose FIRST read of `app:k` misses although an envelope is
    * stored: the shape of a leader that wrote the entry between the caller's
@@ -780,7 +726,10 @@ describe('CacheService stale-while-revalidate', () => {
       await new Promise((resolve) => setTimeout(resolve, 10)); // a stray rejection has its moment
       expect(warnCalls).toBe(1); // the warn was attempted, throwing included
       expect(unhandled).toEqual([]); // …and never escaped as an unhandled rejection
-      await expect(service.get('k')).resolves.toBe('stale'); // the stale entry was kept
+      // The stale entry was kept.
+      await expect(
+        service.getOrSet('k', async (): Promise<string> => 'new', OPTIONS),
+      ).resolves.toBe('stale');
     } finally {
       process.off('unhandledRejection', listener);
     }
