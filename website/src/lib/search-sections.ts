@@ -27,7 +27,7 @@ const EXACT_PHRASE = /^\s*".+"\s*$/;
 
 /**
  * The result count per section, or nothing when the library reports no totals, as
- * for a search with only symbols. It counts the other section before it applies an
+ * for a search like `???`. It counts the other section before it applies an
  * exact phrase, so for such a search only the shown section's count is known.
  */
 export function sectionCounts(
