@@ -121,6 +121,7 @@ export abstract class BaseRepository<
    * @param data - Non-empty update payload
    * @returns The updated entity, or `null` when not matched
    * @throws {UnsupportedQueryFeatureError} For invalid input or an unsupported source, before I/O
+   * @throws {InvalidQueryError} When `data` names more than 10,000 fields
    * @since 0.9.0
    */
   async updateWhere(

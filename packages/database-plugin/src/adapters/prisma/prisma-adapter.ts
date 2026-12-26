@@ -1936,8 +1936,8 @@ function fitsInt64(value: number | bigint): boolean {
 /**
  * Refuses write data that names anything but a column of the model. A client
  * that does not list its fields cannot tell a relation from a JSON column, so
- * there an object is refused as the value of either, unless Prisma reads it as
- * one value.
+ * there an object is refused as the value of either, one with a `toJSON()` too,
+ * unless it is a time, bytes, a decimal or `Prisma.DbNull` and its like.
  */
 function checkOwnColumns(
   entity: string,

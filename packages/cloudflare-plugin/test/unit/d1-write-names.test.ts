@@ -52,8 +52,10 @@ describe('the field names of a D1 write', () => {
     for (const source of setup().sources) {
       expect(await source.update('a', { NAME: 'Bo' })).toEqual({ id: 'a', name: 'Bo' });
     }
-    for (const source of setup().sources) {
-      expect(await source.updateWhere!('a', { name: 'Ann' }, { Name: 'Bo' })).toEqual({
+    for (const path of [0, 1] as const) {
+      expect(
+        await setup().sources[path].updateWhere!('a', { name: 'Ann' }, { Name: 'Bo' }),
+      ).toEqual({
         id: 'a',
         name: 'Bo',
       });

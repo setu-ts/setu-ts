@@ -18,6 +18,7 @@ import {
   entityKeyFunctionOf,
   indexPlansByEntityKey,
 } from '../../src/services/database-service.ts';
+import { DataChangeHooks } from '../../src/services/data-change-hooks.ts';
 import { compileWriteStamps } from '../../src/services/write-stamps.ts';
 import { DatabaseTenantDataStore } from '../../src/tenancy/database-tenant-data-store.ts';
 import type { DatabaseEncryptionOptions, WriteStampOptions } from '../../src/interfaces/index.ts';
@@ -26,10 +27,24 @@ const DDL =
   'CREATE TABLE docs (id TEXT PRIMARY KEY, tenant_id TEXT, title TEXT, secret TEXT,' +
   ' secret_index TEXT, created_by TEXT, updated_by TEXT)';
 const subtle = globalThis.crypto.subtle;
+const STAMPS = {
+  entities: ['docs'],
+  fields: {
+    createdAt: false,
+    updatedAt: false,
+    createdBy: 'created_by',
+    updatedBy: 'updated_by',
+  },
+  actor: () => 'ann',
+} as unknown as WriteStampOptions;
 
 async function serviceOver(
   adapter: IDatabaseAdapter,
-  options: { stamps?: WriteStampOptions; encryption?: DatabaseEncryptionOptions } = {},
+  options: {
+    stamps?: WriteStampOptions;
+    encryption?: DatabaseEncryptionOptions;
+    hooks?: DataChangeHooks;
+  } = {},
 ): Promise<DatabaseService> {
   await adapter.connect();
   const cipher = new FieldCipher(
@@ -51,7 +66,7 @@ async function serviceOver(
     undefined,
     undefined,
     undefined,
-    undefined,
+    options.hooks,
     compileWriteStamps(options.stamps, () => 0, entityKeyFunctionOf(adapter)),
   );
   if (options.encryption !== undefined) {
@@ -142,19 +157,9 @@ describe('a tenant store over a database that ignores the case of a column name'
 
 describe('write stamps over a database that ignores the case of a column name', () => {
   it('take the stamped fields in their configured spelling only', async () => {
-    const stamps = {
-      entities: ['docs'],
-      fields: {
-        createdAt: false,
-        updatedAt: false,
-        createdBy: 'created_by',
-        updatedBy: 'updated_by',
-      },
-      actor: () => 'ann',
-    } as unknown as WriteStampOptions;
-    const repo = (await serviceOver(new D1Adapter(new SqliteD1(DDL)), { stamps })).getRepository<
-      Record<string, unknown>
-    >('docs');
+    const repo = (
+      await serviceOver(new D1Adapter(new SqliteD1(DDL)), { stamps: STAMPS })
+    ).getRepository<Record<string, unknown>>('docs');
     await repo.create({ id: '1' });
     expect(await refusal(() => repo.create({ id: '2', CREATED_BY: 'bo' }))).toContain('CREATED_BY');
     expect(await refusal(() => repo.update('1', { Updated_By: 'bo' }))).toContain('Updated_By');
@@ -162,16 +167,24 @@ describe('write stamps over a database that ignores the case of a column name', 
       await refusal(() => repo.updateWhere!('1', { created_by: 'ann' }, { CREATED_BY: 'bo' })),
     ).toContain('CREATED_BY');
     expect(await repo.findById('1')).toMatchObject({ created_by: 'ann', updated_by: 'ann' });
-    for (const run of [
-      (data: Record<string, unknown>) => repo.update('1', data),
-      (data: Record<string, unknown>) => repo.updateWhere!('1', { id: '1' }, data),
-    ]) {
+  });
+
+  it('are kept when the caller changes its object during the write', async () => {
+    const hooks = new DataChangeHooks();
+    // The row is read before the write, so the write is still running below.
+    hooks.subscribe({ entities: ['docs'], before: true }, () => Promise.resolve());
+    const service = await serviceOver(new D1Adapter(new SqliteD1(DDL)), { stamps: STAMPS, hooks });
+    await service.getRepository('docs').create({ id: '1' });
+    await service.transaction(async (uow) => {
       const data: Record<string, unknown> = { title: 'x' };
-      const write = run(data);
+      const write = uow.getRepository('docs').update('1', data);
       data['CREATED_BY'] = 'bo';
       await write;
-      expect(await repo.findById('1')).toMatchObject({ created_by: 'ann', title: 'x' });
-    }
+    });
+    expect(await service.getRepository('docs').findById('1')).toMatchObject({
+      created_by: 'ann',
+      title: 'x',
+    });
   });
 });
 
@@ -230,6 +243,7 @@ describe('a tenant store on Prisma', () => {
       count: () => Promise.resolve(1),
     };
     const client = {
+      _activeProvider: 'postgresql',
       docs,
       $connect: () => Promise.resolve(),
       $disconnect: () => Promise.resolve(),
@@ -270,7 +284,8 @@ describe('a tenant store on Prisma', () => {
     };
     await store.create('a', 'docs', changing());
     await store.update('a', 'docs', '1', changing());
-    expect(calls.length).toBeGreaterThanOrEqual(2);
+    await store.updateWhere!('a', 'docs', '1', { title: 'q' }, changing());
+    expect(calls).toHaveLength(3);
     for (const data of calls) expect((data as { lines?: unknown }).lines).toBeUndefined();
   });
 

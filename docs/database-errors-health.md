@@ -187,12 +187,12 @@ still bypasses this classifier. Inside transaction work the database-specific ru
 
 ## What a refused query returns to the client
 
-`create` and `update` take an object of fields. Text, a list, bytes and `null` are refused with
-`InvalidQueryError` (400) and the fixed detail `The write is not an object of fields.`
+`create` and `update` take an object of fields. Text, a list, bytes, `null` and `undefined` are
+refused with `InvalidQueryError` (400) and the fixed detail `The write is not an object of fields.`
 `updateVersioned` and `updateWhere` of `DatabaseTenantDataStore` refuse the same data. One write
 names at most 10,000 fields; more is refused with the detail `The write names too many fields.` An
-object in a field counts as one name. The tenant column, stamped fields and blind-index columns the
-framework adds count too. Validate a request body first.
+object in a field counts as one name. The tenant column, stamped fields, blind-index columns and the
+version field of `updateVersioned` that the framework adds count too. Validate a request body first.
 
 A query option that no adapter accepts is refused with `InvalidQueryError`, answered
 **`400 Bad Request`** with the fixed detail `The query options are not valid.`, before any query
