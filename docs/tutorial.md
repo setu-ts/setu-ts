@@ -273,8 +273,13 @@ same reply. Registering an email that is already taken answers 409.
 The rate limit allows 20 requests per minute from one network address, counted across both routes.
 Its `keyGenerator` uses the address because the default counts signed-in callers by user, and a
 caller could then register new accounts to get more password attempts. The count is kept in this
-process. Behind a proxy, every request comes from the proxy's address, so see
-[rate limiting](./auth-limits-events.md#rate-limiting) before you deploy.
+process.
+
+Behind a proxy, `ctx.request.ip` is the proxy's address, so all clients would share one count.
+Before you deploy, configure your trusted proxies as
+[rate limiting](./auth-limits-events.md#rate-limiting) describes. Then, in this `keyGenerator`,
+replace `ctx.request.ip` with `(ctx.state.get(CLIENT_IP_STATE_KEY) as string | undefined)`,
+importing `CLIENT_IP_STATE_KEY` from `@setu-ts/common`.
 
 ```typescript
 // src/auth/routes.ts
@@ -480,6 +485,9 @@ export async function signInOverHttp(baseUrl: string): Promise<{ authorization: 
   return { authorization: `Bearer ${accessToken}` };
 }
 ```
+
+Each account counts toward the limit of 20 requests per minute, so a test file that registers more
+than 20 accounts gets 429 answers. Reuse one account across tests before you reach that.
 
 Replace the generated in-process test. It signs in before reading and writing bookmarks. It also
 checks that an unsigned request gets 401.

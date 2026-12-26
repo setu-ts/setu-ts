@@ -128,8 +128,10 @@ export interface RestStarterOptions {
    */
   metrics?: MetricsPluginOptions;
   /**
-   * Options for {@linkcode OpenApiPlugin}. Omitted → defaults, plus the
-   * `bearerAuth` scheme when a JWT bearer token is the only sign-in in `auth`.
+   * Options for {@linkcode OpenApiPlugin}. When a JWT bearer token is the only
+   * sign-in in `auth`, the starter also sets the `bearerAuth` scheme and
+   * `deriveSecurity`, unless these options or a named document set a security
+   * option.
    */
   openapi?: OpenApiPluginOptions;
   /**
