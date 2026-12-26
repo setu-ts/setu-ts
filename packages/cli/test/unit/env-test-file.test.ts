@@ -238,6 +238,9 @@ describe('a project that gains a secret', () => {
     );
     expect(await run(['add', 'auth'])).toBe(0);
     expect(fs.has('/work/shop/.env.test')).toBe(false);
+    // The same file as `.env.test` on macOS and Windows.
+    expect(fs.has('/work/shop/.ENV.test')).toBe(false);
+    expect(parseEnv(fs.read('/work/shop/.env'))['JWT_SECRET']).toMatch(/^.{32,}$/);
     expect(out.join('\n')).toContain('the application would load a committed value');
   });
 
@@ -257,6 +260,34 @@ describe('a project that gains a secret', () => {
     );
     expect(out.join('\n')).not.toContain('set JWT_SECRET there');
   });
+
+  it.each([
+    [
+      'auth',
+      'Set JWT_SECRET in the environment: setu.config.ts loads no dotenv file but .env.test',
+    ],
+    ['session', 'Set SESSION_SECRET in the environment: setu.config.ts loads no dotenv file but'],
+    [
+      'queue --queue redis',
+      'setu.config.ts loads no dotenv file but .env.test, which is for tests',
+    ],
+  ])(
+    'writes no value of add %s when .env.test is all the configuration loads',
+    async (add, line) => {
+      const { fs, run, out } = await scaffold('node');
+      await fs.writeFile(
+        '/work/shop/setu.config.ts',
+        new TextEncoder().encode(
+          fs.read('/work/shop/setu.config.ts').replace("'.env'", "['.env.test']"),
+        ),
+      );
+      const before = fs.has('/work/shop/.env') ? fs.read('/work/shop/.env') : undefined;
+      expect(await run(['add', ...add.split(' ')])).toBe(0);
+      expect(fs.has('/work/shop/.env.test')).toBe(false);
+      expect(fs.has('/work/shop/.env') ? fs.read('/work/shop/.env') : undefined).toBe(before);
+      expect(out.join('\n')).toContain(line);
+    },
+  );
 
   it('prints the flag for a script that was edited, and for a manifest with comments', async () => {
     const edited = await scaffold('node');

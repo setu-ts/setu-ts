@@ -114,7 +114,7 @@ import {
   renderTestAppSupport,
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
-import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
+import { envFileDeclaration, isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
@@ -3107,17 +3107,17 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
 };
 
 /**
- * The dotenv file a project's variables go in: the last one its configuration
- * lists, because ConfigPlugin lets an earlier file override a later one.
+ * The dotenv file a project's variables go in, by {@linkcode localDotenvPath}.
  *
  * @param configText - The configuration, or undefined for a project without one
  * @returns The file, `.env` without a configuration, or undefined when the
- *   configuration loads none or names it in a form the CLI cannot read
+ *   configuration loads none, loads `.env.test` alone, or names it in a form the
+ *   CLI cannot read
  */
 function dotenvFile(configText: string | undefined): string | undefined {
   if (configText === undefined) return '.env';
   const declaration = envFileDeclaration(configText);
-  return declaration.kind === 'paths' ? declaration.paths.at(-1) : undefined;
+  return declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
 }
 
 /**
@@ -5460,7 +5460,7 @@ async function addOne(
       if (signedValuesRequested) {
         deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
         signedValuesProblem =
-          "This project's config declares no dotenv file, so signedValues was not added.";
+          "This project's config names no dotenv file for its secrets, so signedValues was not added.";
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
@@ -5858,17 +5858,15 @@ async function addOne(
     // The dotenv pair `setu new --broker` writes, appended here only where the
     // variable is absent: an existing value (or a file the project removed) is the
     // developer's, and a re-add finds the row and writes nothing.
-    // The file the app loads, read from its configuration: the last listed one,
-    // because ConfigPlugin lets an earlier file override a later one, so a value
-    // written there never shadows one the developer set. A project with no
-    // configuration keeps the `.env` convention; a configuration that loads no
-    // dotenv file, or names it in a way the CLI cannot read, gets no guess.
+    // The file the app loads, read from its configuration (`localDotenvPath`). A
+    // project with no configuration keeps the `.env` convention; a configuration
+    // that loads no dotenv file but `.env.test`, or names it in a way the CLI
+    // cannot read, gets no guess.
     const declaration =
       configText !== undefined
         ? envFileDeclaration(configText)
         : ({ kind: 'paths', paths: ['.env'] } as const);
-    const envFile =
-      declaration.kind === 'paths' ? declaration.paths[declaration.paths.length - 1] : undefined;
+    const envFile = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
     const updated: string[] = [];
     const lacking: string[] = [];
     const variables = brokerEnvVariables(selected);
@@ -5914,11 +5912,13 @@ async function addOne(
         `  No ${lacking.join(' or ')} here; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
       );
     }
-    if (declaration.kind !== 'paths') {
+    if (envFile === undefined) {
       const reason =
         declaration.kind === 'absent'
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
-          : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
+          : declaration.kind === 'paths'
+            ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
+            : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
       deps.log(
         `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
       );
@@ -7295,7 +7295,7 @@ async function startTaskBlocks(
 
 /**
  * The line a run prints for a signing secret when the project loads no dotenv
- * file at all: where to set it instead, and why the CLI could not write it.
+ * file the CLI may write it in: where to set it instead, and why the CLI could not write it.
  *
  * @param declaration - What the configuration declares, when it could be read
  * @param variableName - The variable the line names
@@ -7308,7 +7308,9 @@ function secretEnvironmentLine(
   return declaration?.kind === 'absent'
     ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
         "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."
-    : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`;
+    : declaration?.kind === 'paths'
+      ? `Set ${variableName} in the environment: ${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests.`
+      : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`;
 }
 
 /**

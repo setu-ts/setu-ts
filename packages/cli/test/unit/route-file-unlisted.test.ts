@@ -137,6 +137,12 @@ describe('findUnlistedRouteFiles', () => {
     ['a default interface', 'types.ts', 'export default interface Props {}\n'],
     ['a default export of a type', 'types.ts', 'type Props = {};\nexport default Props;\n'],
     ['a type exported by name', 'types.ts', 'interface action {}\nexport { action };\n'],
+    ['an imported type', 'types.ts', "import type { P } from '../p.ts';\nexport default P;\n"],
+    [
+      'an inline imported type',
+      'types.ts',
+      "import { type P, q } from '../p.ts';\nexport { P as default, q };\n",
+    ],
     ['everything of another module', 'index.ts', "export * from './columns.ts';\n"],
   ])('is quiet for a helper beside a page: %s', async (_label, file, text) => {
     const seed = { ...seedWith(ROUTES_TS, []), [`/p/app/routes/${file}`]: text };

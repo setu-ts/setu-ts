@@ -105,6 +105,20 @@ export function readDotenvFlag(
 }
 
 /**
+ * The dotenv file the CLI may write a project's own values in.
+ *
+ * It is the last one listed, because ConfigPlugin lets an earlier file override a
+ * later one, so a value written there never shadows one the developer set. A
+ * `.env.test` is skipped wherever it stands: the CLI's own is committed.
+ *
+ * @param paths - The dotenv files a configuration lists
+ * @returns The file, or undefined when only `.env.test` is listed
+ */
+export function localDotenvPath(paths: readonly string[]): string | undefined {
+  return paths.filter((path) => !isEnvTestPath(path)).at(-1);
+}
+
+/**
  * What a configuration's `envFilePath` property says, read without executing it.
  *
  * - `paths`: one string literal, or an array of string literals, each valid by
