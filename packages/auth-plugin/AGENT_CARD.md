@@ -44,7 +44,7 @@ if (principal === null) {
 - `signRoute` binds the method. Sign GET for HEAD.
 - Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
 - Principal `id`: non-empty text, else `InvalidPrincipalError`.
-- API-key `validate`: null = bad; throw → 503. `toPrincipal`/stamp throw: guards 503.
+- API-key `validate`: null = bad; throw/>5s → 503. `toPrincipal`/stamp throw: guards 503.
 - `sign` default: 15m. Login: `hasher.verify(user?.passwordHash, pw)`.
 - JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
 - `requireAuth({ strategies: ['api-key'] })` selects strategies by name.

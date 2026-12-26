@@ -144,6 +144,7 @@ it in the `_csrf` field.
 
 `verifyCredentials` calls your `local.verify`. Pass the hasher the stored hash even when there is no
 such user: `verify` then does the same work and answers `false`, so both answers take the same time.
+`local.verify` has no time limit of its own; give a slow lookup there one.
 
 ```typescript
 import { AuthPlugin, PasswordHasher } from '@setu-ts/auth-plugin';
@@ -245,7 +246,7 @@ to try again. It happens when:
   `error=server_error` or `error=temporarily_unavailable`;
 - a SAML provider's `store` fails;
 - the application's `toPrincipal`, `sessionStamp` or `mfa.required` throws or takes longer than five
-  seconds.
+  seconds, or `mfa.required` answers neither `true` nor `false`.
 
 So let a database error leave `toPrincipal`, and return `null` only to refuse the user. A
 `toPrincipal` that answers with a user that cannot be used, such as one with an empty `id`, throws
@@ -995,8 +996,8 @@ unless `passkeys.userName(principal)` (since 0.15.0) answers another text, such 
 address.
 
 When `resolvePrincipal`, `refreshPrincipal`, `sessionStamp` or `mfa.required` throws or takes longer
-than five seconds, the passkey routes answer `503`. `resolvePrincipal` returning `null` stays a
-refusal.
+than five seconds, or `mfa.required` answers neither `true` nor `false`, the passkey routes answer
+`503`. `resolvePrincipal` returning `null` stays a refusal.
 
 The browser calls the routes with `navigator.credentials` and the CSRF header token the session
 plugin's form CSRF check requires:

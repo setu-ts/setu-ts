@@ -6,7 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { ApiKeyStrategy } from '../../src/strategies/api-key-strategy.ts';
 import type { IPrincipal, IRequest } from '@setu-ts/common';
 import { httpStatusHintOf, serializeError } from '@setu-ts/common';
-import { AuthenticationUnavailableError, AuthPluginConfigurationError } from '../../src/index.ts';
+import {
+  AuthenticationUnavailableError,
+  AuthPluginConfigurationError,
+  InvalidPrincipalError,
+} from '../../src/index.ts';
 import { AUTH_CHECK_TIMEOUT_MS, createAuthCheck } from '../../src/utils/auth-check.ts';
 import { flush, manualTiming } from '../fixtures/scoped.ts';
 
@@ -92,8 +96,12 @@ describe('ApiKeyStrategy', () => {
 
   it('answers 503 when validate takes longer than five seconds', async () => {
     const timing = manualTiming();
+    let failLate: () => void = () => {};
     const strategy = new ApiKeyStrategy({
-      validate: () => new Promise(() => {}),
+      validate: () =>
+        new Promise((_resolve, reject) => {
+          failLate = () => reject(new Error('late'));
+        }),
       check: createAuthCheck(timing),
     });
     let settled: unknown;
@@ -108,6 +116,19 @@ describe('ApiKeyStrategy', () => {
     expect(settled).toBeInstanceOf(AuthenticationUnavailableError);
     expect(httpStatusHintOf(settled)?.status).toBe(503);
     expect(timing.pending()).toBe(0);
+    // Vitest fails the run if this late rejection is left unhandled.
+    failLate();
+    await flush();
+  });
+
+  it('answers 503 when validate throws InvalidPrincipalError', async () => {
+    const cause = new InvalidPrincipalError('apiKey.validate', 'id');
+    const strategy = new ApiKeyStrategy({ validate: () => Promise.reject(cause) });
+    const error = await strategy
+      .authenticate(createRequest({ 'X-API-Key': 'some-key' }))
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AuthenticationUnavailableError);
+    expect(error).toHaveProperty('cause', cause);
   });
 
   it('V12-138 preserves validator failures as fixed 503 errors', async () => {

@@ -357,6 +357,8 @@ export class RefreshTokenService {
    *   revoke the family)
    * @throws {InvalidPrincipalError} When `resolvePrincipal` answers with an unusable user,
    *   with nothing revoked
+   * @throws {TypeError} When the store answers with an unusable `accessTokenJti` or
+   *   `accessTokenExpiresAt`; nothing is rotated
    * @throws Whatever `resolvePrincipal` or a store throws; the presented token stays usable
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
@@ -455,6 +457,15 @@ export class RefreshTokenService {
    * Revoke a refresh token (logout). Returns true if a live record was found
    * and revoked; false when the token does not verify or no live record
    * exists (missing, expired, or already revoked).
+   *
+   * The refresh tokens of the family are revoked first, so they stay revoked when
+   * an access token of the family cannot be.
+   *
+   * @param refreshToken - The presented refresh token
+   * @returns Whether a live record was revoked
+   * @throws {TypeError} When the store answers with an unusable `accessTokenJti` or
+   *   `accessTokenExpiresAt`
+   * @throws Whatever a store throws
    */
   async revoke(refreshToken: string): Promise<boolean> {
     let payload: { type?: string; jti?: string };
@@ -480,8 +491,8 @@ export class RefreshTokenService {
 
   /**
    * Revoke one access credential, on rotation or with its family.
-   * An expiry that is not a number is refused, so a store that answers with
-   * text or `null` cannot make a sign-out look complete.
+   * An id that is present must be non-empty text, and an expiry a finite
+   * number; anything else rejects.
    */
   private revokeAccessToken(record: {
     readonly accessTokenJti?: string;
@@ -493,6 +504,11 @@ export class RefreshTokenService {
       record.accessTokenExpiresAt === undefined
     ) {
       return Promise.resolve();
+    }
+    if (typeof record.accessTokenJti !== 'string' || record.accessTokenJti === '') {
+      return Promise.reject(
+        new TypeError('RefreshTokenService: a stored accessTokenJti must be a non-empty string'),
+      );
     }
     if (!Number.isFinite(record.accessTokenExpiresAt)) {
       return Promise.reject(
@@ -517,8 +533,8 @@ export class RefreshTokenService {
       records
         .filter(
           ({ accessTokenExpiresAt }) =>
-            // Skips only a number in the past; anything else must reach the check.
-            !(typeof accessTokenExpiresAt === 'number' && accessTokenExpiresAt <= now),
+            // Skips only a finite number in the past; anything else must reach the check.
+            !(Number.isFinite(accessTokenExpiresAt) && accessTokenExpiresAt! <= now),
         )
         .map(async (record) => await this.revokeAccessToken(record)),
     );

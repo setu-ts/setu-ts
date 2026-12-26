@@ -561,7 +561,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
       if (!hasSecondFactor) {
         const policy = this.#mfa;
         const required = await check('signIn.mfa.required', async () => {
-          // Answering nothing must not read as "no second factor".
+          // Only `true` or `false` is an answer.
           const answer: unknown = await policy.required(given, methods);
           if (typeof answer !== 'boolean') throw new TypeError('required must answer a boolean');
           return answer;

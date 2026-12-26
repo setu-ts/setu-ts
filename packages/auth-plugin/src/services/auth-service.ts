@@ -67,7 +67,7 @@ export class AuthService implements IAuthService {
    * Run configured passive strategies in order.
    * First non-null principal wins, null if none match.
    * A credential a store could not check counts as no match here, and is logged.
-   * @throws {AuthenticationUnavailableError} When an API-key validator throws
+   * @throws {AuthenticationUnavailableError} When an API-key validator fails or does not answer in time
    * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
@@ -97,7 +97,7 @@ export class AuthService implements IAuthService {
    * `AUTHENTICATION_FAILURE_STATE_KEY`, so a guard that then finds no user, or
    * not the one it needs, answers `503`. Any other throw ends the chain, so a
    * strategy that throws to refuse cannot be overtaken by a later one.
-   * @throws {AuthenticationUnavailableError} When an API-key validator throws
+   * @throws {AuthenticationUnavailableError} When an API-key validator fails or does not answer in time
    * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
   async authenticateWithSource(

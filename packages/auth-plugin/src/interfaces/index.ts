@@ -94,7 +94,7 @@ export interface LocalOptions {
   /**
    * Callback to verify credentials (e.g., username/password).
    * Return `null` if credentials are invalid. Scope application lookups using
-   * the optional request tenant.
+   * the optional request tenant. It has no time limit of its own.
    * @param request - Optional request for application tenant-scoped lookup
    */
   readonly verify: (
