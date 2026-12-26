@@ -219,13 +219,14 @@ runs and on every adapter:
   to the adapter.
 
 Two adapters also refuse a condition with too many values: Drizzle on PostgreSQL, CockroachDB and
-MySQL above 65,000, where a path inside a document counts as one more value, and Prisma above its
-own bound. Prisma splits a long `in` list over several statements when the query has no sort and no
-limit, and answers it. D1 refuses a read that binds more than 100 values, the limit and the offset
-included, with `CloudflareUnsupportedError`, a masked 500. Some databases take fewer than 1,000
-conditions and answer a masked 500 above their own limit: SQLite about 1,000 in one group (the
-`where` fields are a group of their own), and DynamoDB 300 operators in one expression, which is
-about 150 conditions in an `or`, and 100 values in one `in`.
+MySQL above 65,000, where a path inside a document counts as one more value, and Prisma above
+10,000, counted in the same way over `where` and `filter`. Prisma has a lower bound of its own on
+SQLite and SQL Server: there it splits a long `in` list over several statements when the query has
+no sort and no limit, and refuses the query otherwise. D1 refuses a read that binds more than 100
+values, the limit and the offset included, with `CloudflareUnsupportedError`, a masked 500. Some
+databases take fewer than 1,000 conditions and answer a masked 500 above their own limit: SQLite
+about 1,000 in one group (the `where` fields are a group of their own), and DynamoDB 300 operators
+in one expression, which is about 150 conditions in an `or`, and 100 values in one `in`.
 
 Drizzle on MySQL compares a value in the type of its column, in `where`, a `filter`, a key and a
 write condition: a number, bigint or boolean is sent as text to a text column, and a number column
@@ -246,17 +247,19 @@ with `InvalidFieldValueError` (400), and so are text with `_` after the point an
 write, `NaN` and an infinite number. Text in the data of a write to a related model is not checked.
 Validate the length of such input yourself, or write it with your own client. On a Prisma JSON field
 or a path inside one, `gt`, `gte`, `lt` and `lte` take text or a number; `null` and a boolean are
-refused with `InvalidFieldValueError` (400). A `Date` after the year 9999 or before the year 0, sent
-to a Prisma field that is not a date in `where`, a `filter`, a record key or the data of a write, is
-a masked 500. An object in the data of a write through Prisma may not have a reserved name at any
-depth; it is refused with `InvalidFieldValueError` (400). Prisma joins lookups made at the same
-moment into one query. `findById` refuses a `String`, `Int` or `BigInt` key of the wrong type or
-range before that, and before a client extension sees the key. Another key is checked by Prisma or
-the database, together with the lookups joined with it: a number outside the range of a PostgreSQL
-column, text that is not a UUID in a `uuid` column or an unknown enum value answers an error for
-each of them. Validate such a key first. On a Prisma model with one key column, `findById`,
-`exists`, `update` and `delete` answer 501 for a record key; `updateWhere` and `deleteWhere` take
-it.
+refused with `InvalidFieldValueError` (400). The lists in the data of one write through Prisma hold
+at most 10,000 members together, related records included, and a `Date` in a condition, a key or the
+data has a year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400).
+Data for a JSON field counts as one value, and each member of a list of JSON as one. The lists
+inside JSON of a related record count too. An object in the data of a write through Prisma may not
+have a reserved name at any depth; it is refused with `InvalidFieldValueError` (400). Prisma joins
+lookups made at the same moment into one query. `findById` refuses a `String`, `Int` or `BigInt` key
+of the wrong type or range before that, and before a client extension sees the key. Another key is
+checked by Prisma or the database, together with the lookups joined with it: a number outside the
+range of a PostgreSQL column, text that is not a UUID in a `uuid` column or an unknown enum value
+answers an error for each of them. Validate such a key first. On a Prisma model with one key column,
+`findById`, `exists`, `update` and `delete` answer 501 for a record key; `updateWhere` and
+`deleteWhere` take it.
 
 DynamoDB has one text for a lookup with a key of the wrong type and with a key name it does not
 know, so `findById`, `update` and `delete` with a wrong key name in the entity mapping also answer

@@ -27,13 +27,16 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (PR pending) — A Prisma `Int` field refuses a number that is not
   whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
   ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
+- **BREAKING — database-plugin** (PR pending) — The lists in the data of one Prisma write hold at
+  most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999
+  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **BREAKING — database-plugin** (PR pending) — A Prisma `Decimal` field takes at most 1,000 digits
   on either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
   key and the data of a write
   ([upgrade step](docs/upgrading.md#keep-prisma-decimal-values-within-1000-digits)).
 - **BREAKING — database-plugin** (PR pending) — On Prisma, `select` takes the columns of the model;
   another name, such as a relation, is refused with `UnknownPayloadFieldError` (400)
-  ([upgrade step](docs/upgrading.md#read-a-relation-with-your-own-prisma-client)).
+  ([upgrade step](docs/upgrading.md#name-only-columns-in-a-prisma-select)).
 - **BREAKING — database-plugin** (PR pending) — A record key that is not text, a number or a record
   is refused with `InvalidQueryError` (400), and a key type DynamoDB, Cosmos DB or Bigtable refuses
   with `InvalidFieldValueError` (400)
@@ -58,7 +61,8 @@ All notable changes to this project are documented here. The format follows
   accepts, before any query runs and on every adapter. It rejects the promise the method returns.
 - **database-plugin** (PR pending) — A condition with too many values is refused with
   `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
-  where a path inside a document counts as one more value, and above Prisma's own bound.
+  where a path inside a document counts as one more value, and above 10,000 through Prisma
+  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **database-plugin, common** (PR pending) — `where`, `orderBy`, `select` and a write condition name
   up to 1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path
   names. More is refused with a 400. On Prisma some `in` values count as one more each

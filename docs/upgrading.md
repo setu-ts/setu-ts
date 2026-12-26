@@ -132,6 +132,16 @@ Such a value is refused with `InvalidFieldValueError` (400) in a condition, a ke
 write. A repository still reads such a row. To compare with the value or to write it, use your own
 Prisma client.
 
+### Keep a Prisma `where` and the lists of a write within 10,000 values
+
+**Who:** applications on Prisma that query with more than 10,000 values, write more than 10,000 list
+members or related records at once, or use a `Date` outside the years 0000 to 9999.
+
+`where` and `filter` hold at most 10,000 values together; more is refused with `InvalidQueryError`
+(400). The lists in the data of one write hold at most 10,000 members together, and a `Date` has a
+year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400). Split a longer
+list over several calls, or use your own Prisma client.
+
 ### Create the Prisma client with `queryPlanCacheMaxSize: 100`
 
 **Who:** every application on Prisma.
@@ -170,7 +180,7 @@ Another key than text, a number or a record is refused with `InvalidQueryError` 
 type DynamoDB, Cosmos DB or Bigtable refuses, such as a number for a text key, answers
 `InvalidFieldValueError` (400). Pass the key in the type of its column.
 
-### Read a relation with your own Prisma client
+### Name only columns in a Prisma `select`
 
 **Who:** applications on Prisma whose `select` names a relation or a computed field.
 

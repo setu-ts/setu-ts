@@ -442,10 +442,11 @@ well-formed Unicode. In a `filter`, Prisma also takes a `prisma.<model>.fields` 
 encoding and a `Uint8Array`. DynamoDB, D1, Cosmos DB and Bigtable take no bigint. A Prisma `Int`
 field refuses a number that is not whole with `InvalidFieldValueError` (400), but drops the fraction
 in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the
-point, and no `_` after it. A field name in `where`, `orderBy`, `select`, a `filter` or a record key
-may not be empty, begin with `$` or be a reserved name such as `__proto__`; in a `filter` path, the
-names after the first may begin with `$`. Drizzle on PostgreSQL, CockroachDB and MySQL, Prisma and
-D1 also refuse a condition with too many values; see
+point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
+data of one Prisma write hold at most 10,000 members together. A field name in `where`, `orderBy`,
+`select`, a `filter` or a record key may not be empty, begin with `$` or be a reserved name such as
+`__proto__`; in a `filter` path, the names after the first may begin with `$`. Drizzle on
+PostgreSQL, CockroachDB and MySQL, Prisma and D1 also refuse a condition with too many values; see
 [What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
 
 Pass the entity type to `getRepository`. The compiler then refuses a field of `where`, `orderBy` or
