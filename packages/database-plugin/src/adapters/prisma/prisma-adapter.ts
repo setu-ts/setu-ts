@@ -219,14 +219,17 @@ function inlineSchemaOf(client: unknown): string | undefined {
 }
 
 /**
- * The line of the schema that declares `field` of `model`, or `undefined` when
- * the schema shows none. The first block of the name counts, one in a block
- * comment too.
+ * The line of the schema that declares `field` of `model`, without comments and
+ * the text in quotes, or `undefined` when the schema shows none.
  */
 function fieldLineOf(client: unknown, model: unknown, field: string): string | undefined {
   if (typeof model !== 'string') return undefined;
+  const schema = inlineSchemaOf(client)?.replace(
+    /"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (part) => (part.startsWith('"') ? '""' : ''),
+  );
   let open = false;
-  for (const line of inlineSchemaOf(client)?.split('\n') ?? []) {
+  for (const line of schema?.split('\n') ?? []) {
     if (!open) open = /^\s*(?:model|view)\s+(\w+)\s*\{/.exec(line)?.[1] === model;
     else if (/^\s*\}/.test(line)) return undefined;
     else if (/^\s*(\w+)\s+\w/.exec(line)?.[1] === field) return line;
@@ -242,17 +245,16 @@ function isJsonList(client: unknown, model: unknown, field: string): boolean {
   return /^\s*\w+\s+Json\s*\[/.test(fieldLineOf(client, model, field) ?? '');
 }
 
-/** The column type a field declares, such as `Timestamp` with 0 decimals, as far as the schema shows it. */
-function columnTypeOf(
-  client: unknown,
-  model: unknown,
-  field: string,
-): { readonly name?: string; readonly decimals?: number } {
-  // Text in quotes and a comment can hold an attribute that is none.
-  const line = fieldLineOf(client, model, field)
-    ?.replace(/"(?:[^"\\]|\\.)*"/g, '')
-    .split('//')[0];
-  const [, name, decimals] = /@\w+\.(\w+)(?:\s*\(\s*(\d+)\s*\))?/.exec(line ?? '') ?? [];
+/** The type of a column, such as `Timestamp` with 0 decimals, as far as the schema shows it. */
+interface IColumnType {
+  readonly name?: string;
+  readonly decimals?: number;
+}
+
+/** The column type `field` of `model` declares. */
+function columnTypeOf(client: unknown, model: unknown, field: string): IColumnType {
+  const [, name, decimals] =
+    /@\w+\.(\w+)(?:\s*\(\s*(\d+)\s*\))?/.exec(fieldLineOf(client, model, field) ?? '') ?? [];
   if (name === undefined) return {};
   return decimals === undefined ? { name } : { name, decimals: Number(decimals) };
 }
@@ -1777,20 +1779,20 @@ const YEAR_10000 = Date.parse('+010000-01-01T00:00:00.000Z');
 const PARTIAL_TIMES: ReadonlySet<string | undefined> = new Set(['Date', 'Time', 'Timetz']);
 
 /**
- * Why a stored `value` would not be read back as a time, or `undefined` when it
- * would or is no `Date`. The column of a field of a related model is not known.
+ * Why a `DateTime` column would not give `value` back, or `undefined` when it
+ * would or `value` is no `Date`. The schema is read only when the column decides.
  */
 function storedTimeMisfit(
-  { client, fields, provider }: IWriteTarget,
-  field: string,
+  provider: PrismaSqlProvider | undefined,
+  columnType: () => IColumnType,
   value: unknown,
 ): string | undefined {
   if (!isDate(value)) return undefined;
   const time = value.getTime();
   const early = provider === 'mysql' && time < FIRST_MYSQL_TIME;
-  // No column rounds by more than half a second.
+  // No column that holds the year 9999 rounds by more than half a second.
   if (!early && time < YEAR_10000 - 500) return undefined;
-  const { name, decimals } = columnTypeOf(client, fields?.[field]?.modelName, field);
+  const { name, decimals } = columnType();
   if (PARTIAL_TIMES.has(name)) return undefined;
   if (early) return 'takes a time from the year 0100 on MySQL.';
   // MySQL keeps no decimals in a type declared without their number.
@@ -1939,18 +1941,17 @@ function checkedValue(
  * Prisma cannot take as data: an object with the name Prisma reserves, a
  * decimal with too many digits, a time that would not be read back, and lists
  * with too many members together, where each name inside the data of a related
- * record counts as one more. Text is read as a decimal or a time only below such
- * a field of this model; the fields of a related model are not known here. Data for a JSON field of this model is one value: the lists and dates
- * inside are not looked at. The answer of a `toJSON()` is not counted, and an
- * object used twice in one field counts once.
+ * record counts as one more. Text is read as a decimal or a time, and the column
+ * of a time is looked at, only for a field of this model: those of a related
+ * model are not known here. Data for a JSON field of this model is one value: the
+ * lists and dates inside are not looked at. The answer of a `toJSON()` is not
+ * counted, and an object used twice in one field counts once.
  */
 function checkedData(
   target: IWriteTarget,
   data: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const { client, entity, fields } = target;
-  // Prisma answers data that is no object: it refuses a JSON `null` from a request.
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return data;
+  const { client, entity, fields, provider } = target;
   const copy = { ...data };
   assertUnreserved(entity, copy);
   let members = 0;
@@ -1959,11 +1960,13 @@ function checkedData(
     const type = fields?.[field]?.typeName;
     const decimal = type === 'Decimal';
     const json = type === 'Json';
-    /** Refuses text of a `DateTime` field of this model as the time it names. */
-    const checkTimeText = (text: unknown): void => {
-      if (type === 'DateTime') {
-        refuseMisfit(entity, field, storedTimeMisfit(target, field, valueForm(type, text)));
-      }
+    let column: IColumnType | undefined;
+    const columnType = (): IColumnType =>
+      (column ??= columnTypeOf(client, fields?.[field]?.modelName, field));
+    /** Refuses a time, or text that names one, that the column would not give back. */
+    const checkStoredTime = (time: unknown): void => {
+      if (type !== 'DateTime') return;
+      refuseMisfit(entity, field, storedTimeMisfit(provider, columnType, valueForm(type, time)));
     };
     if (json) jsonMembers.push([field, outerMembers(value)]);
     const open: unknown[] = [value];
@@ -1972,7 +1975,7 @@ function checkedData(
       const one = open.pop();
       if (isDecimal(one) || typeof one !== 'object' || one === null) {
         if (decimal || isDecimal(one)) refuseMisfit(entity, field, digitMisfit(one));
-        checkTimeText(one);
+        checkStoredTime(one);
         continue;
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
@@ -1982,13 +1985,11 @@ function checkedData(
         members += one.length;
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
       }
-      if (!json) {
-        refuseMisfit(entity, field, timeMisfit(one) ?? storedTimeMisfit(target, field, one));
-      }
+      if (!json) refuseMisfit(entity, field, timeMisfit(one));
       const { toJSON } = one as { toJSON?: unknown };
       if (typeof toJSON === 'function') {
         if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
-        else if (type === 'DateTime' && !isDate(one)) checkTimeText(toJSON.call(one));
+        else checkStoredTime(isDate(one) ? one : toJSON.call(one));
         continue;
       }
       assertUnreserved(entity, one);

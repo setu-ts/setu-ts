@@ -13,6 +13,7 @@ import type { PageOptions } from '../../src/query/find-options.ts';
 import { BaseRepository } from '../../src/repositories/base-repository.ts';
 import { updateVersioned } from '../../src/repositories/versioned-write.ts';
 import { DatabaseService } from '../../src/services/database-service.ts';
+import { compileWriteStamps } from '../../src/services/write-stamps.ts';
 import { DatabaseTenantDataStore } from '../../src/tenancy/database-tenant-data-store.ts';
 import { sources } from '../fixtures/conditional-sources.ts';
 import { REFUSED_DATA, REFUSED_KEYS, REFUSED_QUERIES } from '../fixtures/query-input-cases.ts';
@@ -175,12 +176,62 @@ describe('reads around the shared check', () => {
           [`tenant create ${label}`, () => store.create('t', 'User', data as never)] as const,
           [`tenant update ${label}`, () => store.update('t', 'User', 'a', data as never)] as const,
           [
+            `tenant updateWhere ${label}`,
+            () => store.updateWhere('t', 'User', 'a', { version: 1 }, data as never),
+          ] as const,
+          [
             `updateVersioned ${label}`,
             () => updateVersioned(repository, 'a', 1, data as never),
           ] as const,
         ]),
       ),
     ).toEqual([]);
+  });
+
+  it('refuses the same data in front of a source without a check, stamps on and off', async () => {
+    const calls: string[] = [];
+    const called = (name: string) => (): Promise<never> => {
+      calls.push(name);
+      return Promise.reject(new Error(name));
+    };
+    const source = Object.fromEntries(
+      ['create', 'update', 'updateWhere', 'findById'].map((name) => [name, called(name)]),
+    ) as unknown as IDataSource;
+    for (const stamps of [undefined, { entities: ['User'] }]) {
+      const service = new DatabaseService(
+        new MemoryAdapter(),
+        () => source,
+        'memory',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        compileWriteStamps(
+          stamps,
+          () => 0,
+          (name) => name,
+        ),
+      );
+      const repository = service.getRepository<Record<string, unknown>, string>('User');
+      // What a custom repository holds.
+      const inner = (repository as unknown as { _dataSource: IDataSource })._dataSource;
+      expect(
+        await notRefused(
+          REFUSED_DATA.flatMap(([label, data]) => [
+            [`create ${label}`, () => repository.create(data as never)] as const,
+            [`update ${label}`, () => repository.update('a', data as never)] as const,
+            [
+              `updateWhere ${label}`,
+              () => inner.updateWhere!('a', { version: 1 }, data as never),
+            ] as const,
+          ]),
+        ),
+      ).toEqual([]);
+    }
+    expect(calls).toEqual([]);
   });
 
   it('covers the source a memory transaction hands out', async () => {

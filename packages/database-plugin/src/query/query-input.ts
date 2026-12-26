@@ -405,8 +405,7 @@ function refuseKeyValue(): never {
 }
 
 /**
- * Refuses data of a write that is not an object of fields. Text and a list have
- * a name for each character or member, so a copy of one would name them all.
+ * Refuses data of a write that is not an object of fields.
  *
  * @param data - What `create` or `update` received
  * @throws {InvalidQueryError} When it is text, a list, a buffer or no object
@@ -416,7 +415,8 @@ export function checkWriteData(data: unknown): void {
     typeof data !== 'object' ||
     data === null ||
     Array.isArray(data) ||
-    ArrayBuffer.isView(data)
+    ArrayBuffer.isView(data) ||
+    data instanceof ArrayBuffer
   ) {
     throw withHttpStatusHint(
       new InvalidQueryError('The data of a write must be an object of fields.'),

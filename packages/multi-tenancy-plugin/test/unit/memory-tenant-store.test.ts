@@ -313,6 +313,7 @@ describe('memory tenant store conditional writes (M128)', () => {
     ['text', 'name'],
     ['a list', [0, 1]],
     ['bytes', new Uint8Array(2)],
+    ['a buffer', new ArrayBuffer(2)],
     ['null', null],
   ])('refuses %s as the data of a write with a 400', async (_label, data) => {
     const store = new MemoryTenantDataStore();
@@ -325,7 +326,10 @@ describe('memory tenant store conditional writes (M128)', () => {
         () => undefined,
         (reason: unknown) => reason,
       );
-      expect(httpStatusHintOf(error)?.status).toBe(400);
+      expect(httpStatusHintOf(error)).toMatchObject({
+        status: 400,
+        detail: 'The write is not an object of fields.',
+      });
     }
     expect(await store.find('a', 'Doc', {})).toEqual([{ id: 'd1', version: 1 }]);
   });

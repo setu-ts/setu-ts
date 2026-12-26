@@ -28,10 +28,10 @@ All notable changes to this project are documented here. The format follows
   whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
   ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
 - **BREAKING — database-plugin** (PR pending) — The lists in the data of one Prisma write hold at
-  most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; each JSON
-  value of the model itself counts as one
+  most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; what is inside
+  a JSON value of the model itself is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
-- **BREAKING — database-plugin** (PR pending) — In the data of a Prisma write, each field name of a
+- **BREAKING — database-plugin** (PR pending) — In the data of a Prisma write, each name inside a
   related record counts towards the 10,000 members, and a time that would not be read back is
   refused with `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#keep-the-related-records-and-times-of-a-prisma-write-in-range)).

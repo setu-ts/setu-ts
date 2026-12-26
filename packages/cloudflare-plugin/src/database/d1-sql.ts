@@ -105,8 +105,7 @@ export function d1CallerRefusal<T extends Error>(error: T, detail: string): T {
 }
 
 /**
- * Refuses data of a write that is not an object of fields: text and a list have
- * a name for each character or member.
+ * Refuses data of a write that is not an object of fields.
  *
  * @param data - What `create` or `update` received
  * @throws {CloudflareUnsupportedError} When it is text, a list, a buffer or no object (400)
@@ -117,7 +116,8 @@ export function assertD1WriteData(data: unknown): void {
     typeof data !== 'object' ||
     data === null ||
     Array.isArray(data) ||
-    ArrayBuffer.isView(data)
+    ArrayBuffer.isView(data) ||
+    data instanceof ArrayBuffer
   ) {
     throw d1CallerRefusal(
       new CloudflareUnsupportedError('D1: the data of a write must be an object of fields.'),

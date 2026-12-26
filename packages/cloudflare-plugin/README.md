@@ -396,15 +396,16 @@ plan around:
 
 Values are always bound; table and column names are validated and quoted, and any statement that
 would exceed D1's 100-bound-parameter limit is refused with an error naming the count rather than
-failing inside D1. Four refusals are the caller's own mistake and answer `400` with a fixed
-caller-safe `detail`: an empty `create()`, a write (an insert, an update or a conditional write)
-that binds more than 100 values (the fields, plus the key and precondition values), a `create()`
-inside a transaction without its key, and a read option the D1 data source refuses (below). A
-`select`, a `count` or a key predicate over the limit, an invalid identifier and an unsupported
-operation keep their answer. Entity names are matched through `D1Adapter.entityKey` — the resolved
-table with ASCII `A`–`Z` lowercased, since SQLite folds only ASCII case in table names — so field
-encryption, data-change hooks and write stamps configured for one name cover every name that reaches
-the same table. The cases: WITHOUT a `tables` mapping, `Post`, `post` and `POST` are one table; WITH
+failing inside D1. Five refusals are the caller's own mistake and answer `400` with a fixed
+caller-safe `detail`: data of a `create()` or `update()` that is not an object of fields, an empty
+`create()`, a write (an insert, an update or a conditional write) that binds more than 100 values
+(the fields, plus the key and precondition values), a `create()` inside a transaction without its
+key, and a read option the D1 data source refuses (below). A `select`, a `count` or a key predicate
+over the limit, an invalid identifier and an unsupported operation keep their answer. Entity names
+are matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased, since
+SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
+stamps configured for one name cover every name that reaches the same table. The cases: WITHOUT a
+`tables` mapping, `Post`, `post` and `POST` are one table; WITH
 `tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and
 `POST` reach the separate table `post`.
 

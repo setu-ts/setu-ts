@@ -1468,6 +1468,7 @@ export class DatabaseService implements IDatabaseService {
         ? {}
         : {
             async updateWhere(id, where, data) {
+              checkWriteData(data);
               // An outer write on a watched entity runs through its own
               // transaction — or is refused with `OuterWriteInTransactionError`
               // inside an open transaction — so the write and its

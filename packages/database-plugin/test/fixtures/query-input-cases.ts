@@ -222,6 +222,7 @@ export const REFUSED_DATA: readonly (readonly [string, unknown])[] = [
   ['a list', [0, 1]],
   ['a list of records', [{ name: 'x' }]],
   ['bytes', new Uint8Array(2)],
+  ['a buffer', new ArrayBuffer(2)],
   ['null', null],
   ['a number', 1],
 ];

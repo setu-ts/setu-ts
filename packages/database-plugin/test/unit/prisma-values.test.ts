@@ -353,12 +353,6 @@ describe('the digits of a Prisma Decimal field', () => {
     expectSent(wheres, [...kept.map((n) => ({ n: sent(n) })), { t: long, other: long }]);
   });
 
-  it('leaves data that is no object to Prisma', async () => {
-    const f = setup(['id'], fields);
-    for (const data of [null, undefined, 'abc']) await f.source.create(data as never);
-    expect(f.created).toEqual([null, undefined, 'abc']);
-  });
-
   it('writes values, lists, operations and null', async () => {
     const f = setup(['id'], fields);
     const data: readonly (readonly [unknown, unknown])[] = [
@@ -733,6 +727,7 @@ describe('a time Prisma stores', () => {
     ['@db.Date', 'mysql'],
     ['@db.Time(0)', 'postgresql'],
     ['@map("@db.Timestamp(0)") // @db.Timestamp(0)', 'postgresql'],
+    ['/* @db.Timestamp(0) */ @db.Timestamp(3)', 'postgresql'],
   ] as const)('takes the last time of 9999 for %s on %s', async (column, provider) => {
     expect(await taken('9999-12-31T23:59:59.999Z', column, provider)).toBe(true);
   });
@@ -749,13 +744,27 @@ describe('a time Prisma stores', () => {
     expect(await taken('0000-01-01T00:00:00.000Z', column, 'postgresql')).toBe(true);
   });
 
-  it('checks a Date of a related record, and takes any in a condition', async () => {
+  it('takes the column of the declaration, not of a comment, and reads the schema once', async () => {
+    let reads = 0;
+    const client = {
+      row: { fields: DATE_TIME, create: () => Promise.resolve({}) },
+      _engineConfig: {
+        get inlineSchema() {
+          reads += 1;
+          return 'model Row {\n  /* before\n  at DateTime @db.Timestamp(0)\n  */\n  at DateTime[] @db.Timestamp(3)\n}';
+        },
+      },
+    };
+    const source = createPrismaDataSource(client as never, 'Row', 'postgresql', ['id'], undefined);
+    reads = 0;
+    await source.create({ at: Array(100).fill('9999-12-31T23:59:59.999Z') });
+    expect(reads).toBe(1);
+  });
+
+  it('takes any in a condition and in a related record, whose column is not known', async () => {
     const f = setup(['id'], DATE_TIME, at(''), 'mysql');
     const early = new Date('0099-12-31T00:00:00Z');
-    await expect(f.source.create({ owner: { create: { at: early } } })).rejects.toBeInstanceOf(
-      InvalidFieldValueError,
-    );
-    await f.source.create({ owner: { create: { at: '0099-12-31T00:00:00Z' } } });
+    await f.source.create({ owner: { create: { at: early } } });
     await f.source.count({ at: early });
     expect([f.created.length, f.wheres.length]).toEqual([1, 1]);
   });

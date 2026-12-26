@@ -139,22 +139,23 @@ members or related records at once, or use a `Date` outside the years 0000 to 99
 
 `where` and `filter` hold at most 10,000 values together; more is refused with `InvalidQueryError`
 (400). The lists in the data of one write hold at most 10,000 members together, and a `Date` has a
-year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400). Each JSON
-value of the model itself counts as one, and a `Date` in it is not checked: pass it as text. Split a
-longer list, or use your own Prisma client. Keep other times in a text or `BigInt` column.
+year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400). JSON of the
+model itself is not counted, and a `Date` in it is not checked: pass it as text. Split a longer
+list, or use your own Prisma client. Keep other times in a text or `BigInt` column.
 
 ### Keep the related records and times of a Prisma write in range
 
 **Who:** applications on Prisma that write thousands of related records at once, or times at the
 edges of the calendar.
 
-In the data of one write, each field name inside related data counts towards the 10,000 members:
-1,999 new records of four fields fit. Split more into several writes in one transaction.
+In the data of one write, each name inside related data counts towards the 10,000 members, `create`
+and `where` included: 1,999 new records of four fields fit. Split more into several writes in one
+transaction.
 
-On MySQL, a stored time starts at the year 0100. A column with fewer than three decimals, such as
-`@db.Timestamp(0)`, refuses a time that would round to the year 10000: send `9999-12-31T23:59:59Z`.
-`@db.Date` and `@db.Time` columns take both. A write outside these limits is refused with
-`InvalidFieldValueError` (400).
+On MySQL, a stored date and time starts at the year 0100. A column with fewer than three decimals,
+such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would round to the year 10000: send
+`9999-12-31T23:59:59Z`. `@db.Date` and `@db.Time` columns take both. Validate times in related
+records yourself. A refused write answers `InvalidFieldValueError` (400).
 
 ### Create the Prisma client with `queryPlanCacheMaxSize: 100`
 

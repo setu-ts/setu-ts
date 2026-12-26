@@ -123,6 +123,7 @@ describe('D1 read options', () => {
     ['text', 'name'],
     ['a list', [0, 1]],
     ['bytes', new Uint8Array(2)],
+    ['a buffer', new ArrayBuffer(2)],
     ['null', null],
   ])('refuses %s as the data of a write with a 400, before any statement', async (_label, data) => {
     const refused = {

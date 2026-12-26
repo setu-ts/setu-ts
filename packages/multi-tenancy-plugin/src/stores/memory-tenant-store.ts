@@ -23,14 +23,19 @@ function preconditionRefusal(message: string): TypeError {
 
 /** Whether `data` is an object of fields, not text, a list, a buffer or no object. */
 function isWriteData(data: unknown): boolean {
-  return (
-    typeof data === 'object' && data !== null && !Array.isArray(data) && !ArrayBuffer.isView(data)
-  );
+  if (typeof data !== 'object' || data === null) return false;
+  return !(Array.isArray(data) || ArrayBuffer.isView(data) || data instanceof ArrayBuffer);
 }
 
 /** The refusal of data that is not an object of fields. */
 function writeDataRefusal(): Promise<never> {
-  return Promise.reject(preconditionRefusal('The data of a write must be an object of fields.'));
+  return Promise.reject(
+    withHttpStatusHint(new TypeError('The data of a write must be an object of fields.'), {
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write is not an object of fields.',
+    }),
+  );
 }
 
 import type { ITenantDataStore, ITenantIsolationStrategy } from '../interfaces/index.ts';
