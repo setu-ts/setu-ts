@@ -387,6 +387,31 @@ describe('rendered submitForm', () => {
     }
   });
 
+  it('sends repeated names as a browser does', async () => {
+    const { submitForm } = await loadPagesSupport();
+    const server = await startRecordingServer();
+    try {
+      const html =
+        '<form method="post"><input type="hidden" name="tag" value="a" />' +
+        '<input type="hidden" name="tag" value="b" />' +
+        '<input type="hidden" name="done" value="false" /><input type="checkbox" name="done" />' +
+        '<input type="radio" name="size" value="s" disabled="" />' +
+        '<input type="radio" name="size" value="m" /><input type="radio" name="size" value="l" />' +
+        '<button>Go</button></form>';
+      const response = await submitForm(
+        server.baseUrl,
+        '/target',
+        html,
+        { done: 'true', size: 'l' },
+        { cookie: 'session=abc' },
+      );
+      await response.text();
+      expect(server.requests[0]!.body).toBe('tag=a&tag=b&done=false&done=true&size=l');
+    } finally {
+      await server.stop();
+    }
+  });
+
   it('falls back to the given path when the form has no action', async () => {
     const { submitForm } = await loadPagesSupport();
     const server = await startRecordingServer();

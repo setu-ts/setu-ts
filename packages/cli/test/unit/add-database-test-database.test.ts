@@ -199,11 +199,15 @@ describe('setu add database and the test database', () => {
     const args = ['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'];
     for (const [address, ignored] of [
       ['file:./integration.db', 'integration.db'],
-      ['file:data/tests.db', 'data/tests.db'],
+      ['file:data/./tests.db', 'data/tests.db'],
+      ['file:./.data/test.db', '.data/test.db'],
+      ['file:tests.db?mode=rwc', 'tests.db'],
       // Outside the project, or no file: nothing to list.
       ['file:../shared.db', undefined],
+      ['file:data/../../shared.db', undefined],
       ['file:/var/shared.db', undefined],
       [':memory:', undefined],
+      ['file:./shared.db copy', undefined],
     ] as const) {
       const p = await project();
       await p.write('.env.test', `DATABASE_URL=${address}\n`);
@@ -217,6 +221,9 @@ describe('setu add database and the test database', () => {
           ).toHaveLength(2);
         expect(p.read(file), `${address} ${file}`).not.toContain('shared.db');
       }
+      expect(p.out.join('\n').includes('was not added to .gitignore'), address).toBe(
+        address === 'file:./shared.db copy',
+      );
     }
   });
 

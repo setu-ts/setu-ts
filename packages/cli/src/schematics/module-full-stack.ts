@@ -921,8 +921,8 @@ export function submitForm(
     throw new Error('submitForm: no POST form has a control named "' + missingKey + '".');
   }
   for (const key of Object.keys(values)) {
-    const control = chosen.controls.find((candidate) => candidate.name === key);
-    if (control?.disabled === true) {
+    const named = chosen.controls.filter((control) => control.name === key);
+    if (named.every((control) => control.disabled)) {
       throw new Error('submitForm: the control named "' + key + '" is disabled.');
     }
   }
@@ -930,10 +930,18 @@ export function submitForm(
     throw new Error('submitForm: the form has no enabled submit button.');
   }
   const params = new URLSearchParams();
-  for (const control of chosen.controls) {
-    if (control.disabled) continue;
-    if (control.name in values) params.set(control.name, values[control.name]!);
-    else if (control.type === 'hidden') params.set(control.name, control.value);
+  const given = new Set<string>();
+  for (const { name, type, value, disabled } of chosen.controls) {
+    if (disabled) continue;
+    // A value given replaces a hidden input's own, unless a visible control has the name too.
+    const replaced =
+      name in values &&
+      !chosen.controls.some((other) => other.name === name && other.type !== 'hidden');
+    if (type === 'hidden' && !replaced) params.append(name, value);
+    else if (name in values && !given.has(name)) {
+      given.add(name);
+      params.append(name, values[name]!);
+    }
   }
   const action = parseTagAttributes(chosen.opening)['action'];
   // An empty action is the page's own address.

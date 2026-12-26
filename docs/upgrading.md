@@ -101,8 +101,8 @@ which Deno prints instead. `test/support/server.ts` and `app.ts` then refuse a `
 is not the address in `.env.test`. It keeps files you edited and prints what to add to them. Then
 run `db:migrate:test`, and again after each new migration.
 
-`setu g module` adds the check to `test/support/server.ts` as well, for any project whose
-`.env.test` already names a `DATABASE_URL`.
+`setu g module` also adds the check to `test/support/server.ts`. In a project without
+`test/support/migrate.ts`, it acts once `.env.test` names a `DATABASE_URL`.
 
 Tests that relied on development records now start with an empty database.
 

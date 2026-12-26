@@ -608,12 +608,20 @@ process.exitCode = result.status ?? 1;
  *
  * On Deno the drizzle config is a plain object: `drizzle-kit` is no dependency there, so
  * its `defineConfig` cannot be imported.
+ *
+ * @param type - The backend arm
+ * @param dialect - The SQL dialect
+ * @param envFiles - The dotenv files the config loads
+ * @param runtime - The project's target runtime
+ * @param example - Whether a committed example shows the variable
+ * @returns The config and what goes with it, or undefined for an arm without a schema tool
  */
 export function databaseConfig(
   type: string,
   dialect: string,
   envFiles: readonly string[] = ['.env'],
   runtime: TargetRuntime = 'node',
+  example = true,
 ):
   | {
       readonly path: string;
@@ -665,7 +673,7 @@ export default ${runtime === 'deno' ? '{' : 'defineConfig({'}
     get url() {
       const url = process.env.DATABASE_URL;
       if (url) return url;
-      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${local === undefined ? '' : `${local} (${local}.example shows it) or in `}the environment.`)});
+      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${local === undefined ? '' : `${local}${example ? ` (${local}.example shows it)` : ''} or in `}the environment.`)});
     },
   },
 ${runtime === 'deno' ? '};' : '});'}
@@ -677,7 +685,7 @@ ${runtime === 'deno' ? '};' : '});'}
       schema: 'prisma/schema.prisma',
       localUrl: 'postgresql://postgres:postgres@127.0.0.1:5432/app',
       contents: `${loadEnv}
-// Unset in a fresh checkout: copy .env.example to .env. Prisma itself refuses a command that
+// Unset in a fresh checkout${local === undefined ? '' : `: ${example ? `copy ${local}.example to ${local}` : `set it in ${local}`}`}. Prisma itself refuses a command that
 // connects (\`migrate deploy\`, \`db push\`, \`generate --sql\`) when the URL is missing.
 const url = process.env.DATABASE_URL || undefined;
 export default {
