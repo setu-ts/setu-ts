@@ -16,7 +16,7 @@ import type {
 import { AUTH_SESSION_KEY } from '../sign-in/auth-session-service.ts';
 import { sessionStampRevocations } from '../sign-in/session-stamp.ts';
 import { AUTHENTICATED_STRATEGY_STATE_KEY } from '../guards/index.ts';
-import { InvalidPrincipalError } from '../errors.ts';
+import { InvalidPrincipalError, isUnavailable } from '../errors.ts';
 import { reportAuthFailure } from '../utils/failure-log.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
 import {
@@ -48,7 +48,12 @@ type AuthServiceWithSource = IAuthService & {
 /**
  * Authentication middleware that runs passive strategies and populates ctx.request.user.
  * Revokes definite session-stamp mismatches before continuing; reader faults
- * leave the session unchanged. Calls next() unless the authentication backend is unavailable.
+ * leave the session unchanged. Calls next() unless a strategy throws
+ * `AuthenticationUnavailableError`.
+ *
+ * When a store or callback a built-in strategy needs fails, the request goes on
+ * without a user and is marked under `AUTHENTICATION_FAILURE_STATE_KEY`: a public
+ * route still answers, and a route that needs a user answers `503` instead of `401`.
  *
  * The authenticating strategy's name is recorded together with the principal it
  * authenticated — under `AUTHENTICATED_STRATEGY_STATE_KEY` — so `requireAuth({
@@ -92,6 +97,8 @@ export function authMiddleware(): MiddlewareFunction {
     let principal: IPrincipal | null;
     let source: 'header' | 'cookie' | undefined;
     let strategyName: string | undefined;
+    // This check's answer replaces the one of an earlier `authMiddleware`.
+    ctx.state.delete(AUTHENTICATION_FAILURE_STATE_KEY);
     try {
       if (withSource) {
         const service = authService as AuthServiceWithSource;
@@ -112,14 +119,7 @@ export function authMiddleware(): MiddlewareFunction {
         );
       }
     } catch (error) {
-      // Use the stable discriminant for errors from another realm or package copy.
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'name' in error &&
-        error.name === 'AuthenticationUnavailableError'
-      )
-        throw error;
+      if (isUnavailable(error)) throw error;
       // Public routes go on without a user; the guards answer the rest. An
       // unusable user is the application's mistake, so they answer 500, not a
       // 401 that would tell the client its credential is wrong.
@@ -128,7 +128,10 @@ export function authMiddleware(): MiddlewareFunction {
           AUTHENTICATION_FAILURE_STATE_KEY,
           'misconfigured' satisfies AuthenticationFailure,
         );
-        reportAuthFailure(ctx.services, 'authentication', error);
+      }
+      // The plugin's own service has logged it already, naming the strategy.
+      if (!withSource) {
+        reportAuthFailure(ctx.services, 'the registered authentication service', error);
       }
       principal = null;
     }

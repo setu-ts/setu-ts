@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { harness, definition } from '../fixtures/harness.ts';
+import { AUTHENTICATION_FAILURE_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
 import { principalIdOf } from '../../src/approvals/approvals.ts';
 describe('tenant isolation', () => {
   it('V12-137 preserves request access rules for explicitly started runs', async () => {
@@ -114,4 +115,18 @@ describe('a request user without a usable id', () => {
       await h.close();
     }
   });
+});
+
+it('starts no run for a caller nobody could identify', async () => {
+  const h = await harness();
+  const create = vi.spyOn(h.store, 'create');
+  try {
+    const ctx = h.ctx('tenant', '');
+    ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+    const error = await h.service.start(ctx, 'demo', { messages: [] }).catch((e: unknown) => e);
+    expect(httpStatusHintOf(error)?.status).toBe(503);
+    expect(create).not.toHaveBeenCalled();
+  } finally {
+    await h.close();
+  }
 });

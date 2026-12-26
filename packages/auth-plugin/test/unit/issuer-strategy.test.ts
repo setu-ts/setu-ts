@@ -259,16 +259,19 @@ describe('IssuerStrategy refusals', () => {
     ).toEqual(['malformed-signature']);
   });
 
-  it('reports a throwing toPrincipal and a null mapping', async () => {
-    expect(
-      await refusal((t) => signToken(t.key, valid()), {
-        issuer: {
-          toPrincipal: () => {
-            throw new Error('boom');
-          },
+  it('throws when toPrincipal throws, and yields on a null mapping', async () => {
+    const failing = await setupStrategy({
+      issuer: {
+        toPrincipal: () => {
+          throw new Error('boom');
         },
-      }),
-    ).toEqual(['verification-error']);
+      },
+    });
+    await expect(
+      failing.strategy.authenticate(request(`Bearer ${await signToken(failing.key, valid())}`)),
+    ).rejects.toMatchObject({ source: "issuers['idp'].toPrincipal" });
+    // Not reported as a refused token: nothing is wrong with it.
+    expect(failing.refusals).toEqual([]);
     const t = await setupStrategy({ issuer: { toPrincipal: () => null } });
     expect(
       await t.strategy.authenticate(request(`Bearer ${await signToken(t.key, valid())}`)),

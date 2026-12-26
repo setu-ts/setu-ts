@@ -21,6 +21,8 @@ import { decodeJsonSegment, JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
 import { extraAudienceOf } from '../resource-server/extra-audience.ts';
 import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.ts';
+import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
 import { bearerTokenOf } from './bearer-token.ts';
 
@@ -49,6 +51,8 @@ export interface IssuerStrategyOptions {
    * every other host (the RFC 8707 binding).
    */
   readonly perHostAudience?: boolean;
+  /** Runs each issuer's `toPrincipal`; the ambient timers bound it when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -63,6 +67,7 @@ export class IssuerStrategy implements IAuthStrategy {
   readonly #header: string;
   readonly #scheme: string;
   readonly #perHostAudience: boolean;
+  readonly #check: RunAuthCheck;
 
   /**
    * @param options - Bindings, runtime, reporter, and the header/scheme to read
@@ -89,6 +94,7 @@ export class IssuerStrategy implements IAuthStrategy {
     this.#report = options.report;
     this.#header = options.header ?? 'authorization';
     this.#perHostAudience = options.perHostAudience ?? false;
+    this.#check = options.check ?? runAuthCheck;
     if (this.#header.toLowerCase() === 'cookie') {
       throw new AuthPluginConfigurationError('Issuer header must not be Cookie');
     }
@@ -100,6 +106,8 @@ export class IssuerStrategy implements IAuthStrategy {
    *
    * @param request - The incoming request
    * @returns The principal, or `null` to continue the chain
+   * @throws {AuthCheckError} When the issuer's keys cannot be read, or its
+   *   `toPrincipal` fails: neither says anything about the token
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
     const compact = bearerTokenOf(request.headers.get(this.#header), this.#scheme);
@@ -129,9 +137,8 @@ export class IssuerStrategy implements IAuthStrategy {
       return null;
     }
 
-    // One try/catch around verification AND the application's mapping, exactly as
-    // before the extraction: a throw anywhere in here must not escape into the
-    // strategy chain, which would turn a refused token into a 500.
+    // A throw from the verification must not escape into the strategy chain: the
+    // token is refused.
     try {
       // The per-call extra audience (M143l §3.7, revised): the request's
       // accepted extra audience, recorded by the auth middleware from the
@@ -142,6 +149,10 @@ export class IssuerStrategy implements IAuthStrategy {
       const outcome = await verifier.verify(compact, extraAudience);
       if (outcome.ok === false) {
         this.#report(binding.issuer.name, outcome.reason);
+        // No cause: the key-set cache has logged why it holds no keys.
+        if (outcome.reason === 'no-key-set') {
+          throw new AuthCheckError(`the keys of issuer '${binding.issuer.name}'`);
+        }
         return null;
       }
       // Keycloak marks an ID token with `typ: "ID"` in its claims. Refused on the
@@ -172,9 +183,9 @@ export class IssuerStrategy implements IAuthStrategy {
           return null;
         }
       }
-      const principal = checkedPrincipal(
-        await binding.issuer.toPrincipal(outcome.claims),
-        `issuers['${binding.issuer.name}'].toPrincipal`,
+      const source = `issuers['${binding.issuer.name}'].toPrincipal`;
+      const principal = await this.#check(source, async () =>
+        checkedPrincipal(await binding.issuer.toPrincipal(outcome.claims), source),
       );
       if (principal === null) {
         return null;
@@ -191,9 +202,9 @@ export class IssuerStrategy implements IAuthStrategy {
         ...(principal.actor === undefined && act.actor !== undefined ? { actor: act.actor } : {}),
       };
     } catch (error) {
-      // The mapper answered with an unusable user: the application's mistake,
-      // which `authMiddleware` logs. It is not a refused token.
-      if (error instanceof InvalidPrincipalError) throw error;
+      // Neither is a refused token: the mapper answered with an unusable user,
+      // or the token could not be checked.
+      if (error instanceof InvalidPrincipalError || error instanceof AuthCheckError) throw error;
       this.#report(binding.issuer.name, 'verification-error');
       return null;
     }

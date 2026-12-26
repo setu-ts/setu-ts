@@ -14,11 +14,13 @@ import { ServiceAccountTokenSource } from '../../src/providers/token-source.ts';
 import { createFakeFcmHttp } from '../fixtures/fake-fcm-http.ts';
 
 /** Generates a real RSA keypair and returns its PKCS#8 PEM plus the public key. */
-async function generateKeyPair(): Promise<{ pem: string; publicKey: CryptoKey }> {
+async function generateKeyPair(
+  modulusLength = 2048,
+): Promise<{ pem: string; publicKey: CryptoKey }> {
   const pair = await crypto.subtle.generateKey(
     {
       name: 'RSASSA-PKCS1-v1_5',
-      modulusLength: 2048,
+      modulusLength,
       publicExponent: new Uint8Array([1, 0, 1]),
       hash: 'SHA-256',
     },
@@ -295,6 +297,31 @@ describe('ServiceAccountTokenSource', () => {
     });
 
     await expect(source.getAccessToken()).rejects.toThrow('PEM must start with');
+  });
+
+  it('checks the key without sending anything', async () => {
+    const http = createFakeFcmHttp();
+    const check = (privateKey: string) =>
+      new ServiceAccountTokenSource({
+        clientEmail: 'a@b.iam.gserviceaccount.com',
+        privateKey,
+        runtime: createClockRuntime().runtime,
+        http,
+        deadline: { timeoutMs: 0 },
+      }).checkKey();
+    await expect(check((await generateKeyPair()).pem)).resolves.toBeUndefined();
+    await expect(check((await generateKeyPair(1024)).pem)).rejects.toThrow(
+      'has 1024 bits; at least 2048 are needed',
+    );
+    await expect(
+      check('-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----'),
+    ).rejects.toThrow('not a readable PKCS#8 RSA key');
+    await expect(
+      new FcmProvider({
+        projectId: 'p',
+        tokenSource: { getAccessToken: () => Promise.reject(new Error('not asked')) },
+      }).checkKey(),
+    ).resolves.toBeUndefined();
   });
 
   it('ends an exchange that never answers, for every sender, and starts a new one', async () => {

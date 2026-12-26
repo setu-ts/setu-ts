@@ -7,6 +7,7 @@
 import type { IAuthorizationService, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
   acceptsMediaType,
+  authenticationFailureInit,
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
   respondWithAuthorizationFailure,
@@ -258,6 +259,9 @@ function delegationRefuses(
  * apply again before redirecting back. Every other unauthenticated request keeps
  * the `401`.
  *
+ * When the request has no user because a store or callback failed, both forms
+ * answer `503`, and `500` for a callback that answered with an unusable user.
+ *
  * With `delegation`, a signed-in principal whose token is delegated (it carries
  * an `actor`, RFC 8693 `act`) can be refused (`'forbid'`) or required
  * (`'require'`) with `403`.
@@ -375,6 +379,11 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
     }
     for (const name of NAVIGATION_VARY) {
       ctx.response.appendHeader('Vary', name);
+    }
+    // Signing in again would not help while nobody can check who is signed in.
+    if (authenticationFailureInit(ctx) !== undefined) {
+      refuseWithStrategies(ctx);
+      return;
     }
     const requested = new URL(ctx.request.url, URL_BASE);
     // The sign-in page's own path is never redirected: a guarded sign-in page

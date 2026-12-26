@@ -84,7 +84,8 @@ describe('discovery', () => {
       expect(await t.keySet.discovery()).toBeNull();
     }
     expect(t.calls.length).toBe(1);
-    expect(t.failures.at(-1)).toBe('discovery-cooldown');
+    // The refusals asked nobody, so they are neither attempts nor new failures.
+    expect(t.failures).toEqual(['http-status']);
     t.runtime.setHrtime(100);
     expect(await t.keySet.discovery()).toBeNull();
     expect(t.calls.length).toBe(2);

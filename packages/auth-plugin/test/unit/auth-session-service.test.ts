@@ -675,7 +675,9 @@ it('M131b 3.13 verifiedCurrent revokes mismatch but retains a reader-fault recor
   const stored = session.get(AUTH_SESSION_KEY);
   const id = session.id;
   mode = 'reader-fault';
-  expect(await service.verifiedCurrent(CTX)).toBeNull();
+  await expect(service.verifiedCurrent(CTX)).rejects.toMatchObject({
+    source: 'the session stamp',
+  });
   expect(session.get(AUTH_SESSION_KEY)).toEqual(stored);
   expect(session.id).toBe(id);
   mode = 'mismatch';

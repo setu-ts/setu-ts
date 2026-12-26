@@ -11,7 +11,11 @@ import type {
   IRequest,
   IRequestContext,
 } from '@setu-ts/common';
+import { AUTHENTICATION_FAILURE_STATE_KEY } from '@setu-ts/common';
+import type { AuthenticationFailure } from '@setu-ts/common';
 import type { AuthEventSource } from '../events/auth-events.ts';
+import { AuthCheckError } from '../utils/auth-check.ts';
+import { isUnavailable } from '../errors.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
 
 /** The application callback behind a built-in strategy, as an error names it. */
@@ -36,6 +40,7 @@ export class AuthService implements IAuthService {
    * @since 0.14.0
    */
   private readonly events: AuthEventSource | undefined;
+  private readonly reportFailure: (source: string, error: unknown) => void;
 
   constructor(
     strategies: readonly IAuthStrategy[],
@@ -48,16 +53,20 @@ export class AuthService implements IAuthService {
      * @since 0.14.0
      */
     events?: AuthEventSource,
+    /** Logs why a strategy failed, best-effort. @since 0.15.0 */
+    reportFailure: (source: string, error: unknown) => void = () => {},
   ) {
     this.strategies = strategies;
     this.localStrategy = localStrategy;
     this.recordExtraAudience = recordExtraAudience;
     this.events = events;
+    this.reportFailure = reportFailure;
   }
 
   /**
    * Run configured passive strategies in order.
    * First non-null principal wins, null if none match.
+   * A credential a store could not check counts as no match here, and is logged.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
    * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
@@ -82,6 +91,12 @@ export class AuthService implements IAuthService {
    * global middleware, a route-level `authMiddleware()`, and an excluded path —
    * records it. The recorder is skipped when no context is passed, which is the
    * case for a replaced `IAuthService` and for direct `authenticate` callers.
+   *
+   * A credential that could not be checked does not end the chain: another valid
+   * credential on the request still counts. It is recorded under
+   * `AUTHENTICATION_FAILURE_STATE_KEY`, so a guard that then finds no user, or
+   * not the one it needs, answers `503`. Any other throw ends the chain, so a
+   * strategy that throws to refuse cannot be overtaken by a later one.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
    * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
@@ -101,10 +116,23 @@ export class AuthService implements IAuthService {
       this.recordExtraAudience(ctx);
     }
     for (const strategy of this.strategies) {
-      const principal = checkedPrincipal(
-        await strategy.authenticate(request),
-        CALLBACKS.get(strategy.name) ?? `the '${strategy.name}' strategy`,
-      );
+      const source = CALLBACKS.get(strategy.name) ?? `the '${strategy.name}' strategy`;
+      let principal: IPrincipal | null;
+      try {
+        principal = checkedPrincipal(await strategy.authenticate(request), source);
+      } catch (error) {
+        if (!(error instanceof AuthCheckError)) {
+          if (!isUnavailable(error)) this.reportFailure(source, error);
+          throw error;
+        }
+        ctx?.state.set(
+          AUTHENTICATION_FAILURE_STATE_KEY,
+          'unavailable' satisfies AuthenticationFailure,
+        );
+        // Without a cause, the source has already logged the outage itself.
+        if (error.cause !== undefined) this.reportFailure(error.source, error.cause);
+        continue;
+      }
       if (principal !== null) {
         return { principal, credential: strategy.credential, name: strategy.name };
       }

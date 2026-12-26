@@ -11,6 +11,10 @@
 
 import type { IPrincipal, IRequest, ISessionService, SessionView } from '@setu-ts/common';
 
+import { runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
+
 /**
  * Options accepted by {@linkcode SessionStrategy}.
  */
@@ -23,6 +27,8 @@ export interface SessionStrategyOptions {
    * continues.
    */
   readonly toPrincipal: (view: SessionView) => IPrincipal | null;
+  /** Runs both reads; the ambient timers bound them when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -46,10 +52,12 @@ export class SessionStrategy {
   readonly credential = 'cookie' as const;
   private readonly sessionService: ISessionService;
   private readonly toPrincipal: (view: SessionView) => IPrincipal | null;
+  private readonly check: RunAuthCheck;
 
   constructor(options: SessionStrategyOptions) {
     this.sessionService = options.sessionService;
     this.toPrincipal = options.toPrincipal;
+    this.check = options.check ?? runAuthCheck;
   }
 
   /**
@@ -58,12 +66,18 @@ export class SessionStrategy {
    * @param request - The incoming request
    * @returns The authenticated principal, or `null` when no session opened or
    *   `toPrincipal` returned `null`
+   * @throws {AuthCheckError} When the session store or `toPrincipal` fails
+   * @throws {InvalidPrincipalError} When `toPrincipal` answers with an unusable user
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
-    const view = await this.sessionService.fromHeaders(request.headers);
+    const view = await this.check('the session store', () =>
+      this.sessionService.fromHeaders(request.headers),
+    );
     if (view === null) {
       return null;
     }
-    return this.toPrincipal(view);
+    return await this.check('session.toPrincipal', async () =>
+      checkedPrincipal(await this.toPrincipal(view), 'session.toPrincipal'),
+    );
   }
 }

@@ -6,7 +6,7 @@
  * @module
  */
 import type { IdempotencyClaimResult, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
-import { respondWithError, usablePrincipal } from '@setu-ts/common';
+import { authenticationFailureInit, respondWithError, usablePrincipal } from '@setu-ts/common';
 import { IDEMPOTENCY_DERIVED_KEY_STATE_KEY, RELEASE_STATUSES } from '../constants.ts';
 import { deriveHash } from '../core/hash.ts';
 import { parseKeyValue } from '../core/key.ts';
@@ -138,6 +138,13 @@ export function createHttpMiddleware(
       throw new TypeError(
         "idempotency-plugin: ctx.request.user has no usable 'id'; it must be a non-empty string.",
       );
+    }
+    // Nobody could tell who the caller is. In optional mode the key would
+    // otherwise be claimed in the namespace every anonymous caller shares.
+    const failure = user === undefined ? authenticationFailureInit(ctx) : undefined;
+    if (failure !== undefined) {
+      respondWithError(ctx, failure);
+      return;
     }
     if (resolved.principal === 'required' && user === undefined) {
       respondWithError(ctx, {

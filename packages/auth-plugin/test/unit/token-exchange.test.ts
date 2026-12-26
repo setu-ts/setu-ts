@@ -187,6 +187,8 @@ describe('fetchUserInfo', () => {
   it('refuses a non-2xx, a non-JSON body, and a JSON array', async () => {
     const cases: Array<[number, string, string]> = [
       [401, '{}', 'provider-error'],
+      [500, '{}', 'provider-unavailable'],
+      [503, '<html>down</html>', 'provider-unavailable'],
       [200, 'nope', 'invalid-profile'],
       [200, '[1,2]', 'invalid-profile'],
     ];

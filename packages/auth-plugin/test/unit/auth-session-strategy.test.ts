@@ -26,8 +26,9 @@ it.each(['match', 'mismatch', 'reader-fault'] as const)(
       },
     });
     const request = { headers: new Headers() } as IRequest;
-    const principal = await strategy.authenticate(request);
-    expect(principal?.id ?? null).toBe(result === 'match' ? 'u' : null);
+    const answer = strategy.authenticate(request);
+    if (result === 'reader-fault') await expect(answer).rejects.toThrow('the session stamp');
+    else expect((await answer)?.id ?? null).toBe(result === 'match' ? 'u' : null);
     expect(sessionStampRevocations.has(request)).toBe(result === 'mismatch');
   },
 );

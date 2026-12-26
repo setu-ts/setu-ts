@@ -12,6 +12,8 @@
 
 import { isPasskeyLoopbackName } from '../utils/loopback.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
+import { runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
 import type {
   IAuthSessionService,
   IPrincipal,
@@ -340,6 +342,8 @@ export interface PasskeyCeremonyDeps {
    * factor enrol an authenticator that then satisfies `requireMfa()`.
    */
   readonly mfaConfigured?: boolean;
+  /** Runs `resolvePrincipal`; the ambient timers bound it when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -406,6 +410,7 @@ export class PasskeyCeremonies {
   readonly #authSession: IAuthSessionService;
   readonly #debug: ((message: string) => void) | undefined;
   readonly #mfaConfigured: boolean;
+  readonly #check: RunAuthCheck;
 
   /**
    * Builds the ceremonies.
@@ -419,6 +424,7 @@ export class PasskeyCeremonies {
     this.#authSession = deps.authSession;
     this.#debug = deps.debug;
     this.#mfaConfigured = deps.mfaConfigured === true;
+    this.#check = deps.check ?? runAuthCheck;
   }
 
   /** The compiled configuration, for the routes' path building and tests. */
@@ -438,6 +444,7 @@ export class PasskeyCeremonies {
    *
    * @param ctx - The request context; the session middleware must have run
    * @returns The principal, or `null` when the session holds no identity
+   * @throws {AuthCheckError} When a re-check fails, so nobody can tell
    */
   currentPrincipal(ctx: IRequestContext): Promise<IPrincipal | null> {
     const verified = asVerifiedSessionRead(this.#authSession);
@@ -1066,9 +1073,9 @@ export class PasskeyCeremonies {
       return { ok: true, status: 'signed-in' };
     }
 
-    const principal = checkedPrincipal(
-      await this.#config.resolvePrincipal(credential.principalId),
-      'signIn.passkeys.resolvePrincipal',
+    const source = 'signIn.passkeys.resolvePrincipal';
+    const principal = await this.#check(source, async () =>
+      checkedPrincipal(await this.#config.resolvePrincipal(credential.principalId), source),
     );
     if (principal === null) {
       return { ok: false, reason: 'principal-refused' };

@@ -134,10 +134,10 @@ describe('IssuerKeySet', () => {
     }));
     expect(await t.keySet.discovery()).toBeNull();
     expect(t.keySet.lastDiscoveryFailure()).toBe('discovery-issuer-mismatch');
-    // Within minRefreshIntervalMs: the cooldown is reported, but it is not a
-    // new cause and must not replace the mismatch.
+    // Within the wait: the refusal asked nobody, so it is not reported and must
+    // not replace the mismatch.
     expect(await t.keySet.discovery()).toBeNull();
-    expect(t.failures).toEqual(['discovery-issuer-mismatch', 'discovery-cooldown']);
+    expect(t.failures).toEqual(['discovery-issuer-mismatch']);
     expect(t.keySet.lastDiscoveryFailure()).toBe('discovery-issuer-mismatch');
   });
 
@@ -215,6 +215,65 @@ describe('IssuerKeySet', () => {
       expect(await t.keySet.keys()).toBeNull();
       expect(t.failures).toEqual([reason]);
     }
+  });
+
+  it('retries a failed first contact after 1, 2, 4 … seconds, up to the interval', async () => {
+    const t = setup(undefined, { keySet: { minRefreshIntervalMs: 60_000 } });
+    t.respond({ status: 503, body: 'down' });
+    let now = 0;
+    expect(await t.keySet.keys()).toBeNull();
+    let calls = 1;
+    for (const wait of [1, 2, 4, 8, 16, 32, 60, 60]) {
+      // Many requests inside the wait cost the provider nothing.
+      t.runtime.setHrtime(now + wait * 1000 - 1);
+      for (let i = 0; i < 5; i++) await t.keySet.keys(i % 2 === 0);
+      expect(t.calls).toHaveLength(calls);
+      now += wait * 1000;
+      t.runtime.setHrtime(now);
+      expect(await t.keySet.keys()).toBeNull();
+      expect(t.calls).toHaveLength(++calls);
+    }
+    // Once it answers, the ordinary interval applies again.
+    t.respond({ body: { keys: [KEY] } });
+    now += 60_000;
+    t.runtime.setHrtime(now);
+    expect(await t.keySet.keys()).toEqual([KEY]);
+    t.runtime.setHrtime(now + 59_999);
+    await t.keySet.keys(true);
+    expect(t.calls).toHaveLength(calls + 1);
+  });
+
+  it('waits the same way for discovery, and reads the keys as soon as it answers', async () => {
+    let document: { status?: number; body: unknown } = { status: 503, body: 'down' };
+    const runtime = createFakeRuntime();
+    const fake = createFakeHttp({
+      [discoveryUrlFor('https://idp.test')]: () => document,
+      [JWKS]: { body: { keys: [KEY] } },
+    });
+    const failures: string[] = [];
+    const keySet = new IssuerKeySet(
+      issuer({ keys: { discovery: true }, keySet: {} }),
+      runtime,
+      fake.http,
+      {
+        weakKeys: () => {},
+        failed: (_n, reason) => {
+          failures.push(reason);
+        },
+        recovered: () => {},
+      },
+    );
+    // A login asks for the document first, so the key read below asks nobody.
+    expect(await keySet.discovery()).toBeNull();
+    expect(await keySet.keys()).toBeNull();
+    expect(fake.calls).toHaveLength(1);
+    expect(failures).toEqual(['http-status']);
+    document = { body: { issuer: 'https://idp.test', jwks_uri: JWKS } };
+    runtime.setHrtime(999);
+    expect(await keySet.keys()).toBeNull();
+    // That refusal was not an attempt, so it does not push the next one back.
+    runtime.setHrtime(1000);
+    expect(await keySet.keys()).toEqual([KEY]);
   });
 
   it('drops non-object entries from a key set', async () => {

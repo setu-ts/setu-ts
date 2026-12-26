@@ -31,6 +31,8 @@ import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.t
 import type { AuthEventSource, ReportedAuthenticationEvent } from '../events/auth-events.ts';
 import { eventMethodOf } from '../events/auth-events.ts';
 import { digestSessionStamp, sessionStampMatches } from './session-stamp.ts';
+import { runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
 import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
 import type { SessionStampCheck } from './session-stamp.ts';
 
@@ -248,12 +250,14 @@ export function parseAuthSessionRecord(raw: unknown): AuthSessionRecord | null {
 /** The per-read re-checks `signIn` configures (`refreshPrincipal`, `sessionStamp`). */
 export interface AuthSessionChecks {
   /**
-   * Re-reads the stored principal; `null`, a throw, or a principal whose `id`
-   * is not the session's makes the read anonymous.
+   * Re-reads the stored principal; `null`, or a principal whose `id` is not the
+   * session's, makes the read anonymous.
    */
   readonly refreshPrincipal?: RefreshPrincipal;
   /** Compares the user's current stamp with the recorded digest. */
   readonly sessionStamp?: SessionStampCheck;
+  /** Runs both; the ambient timers bound them when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -284,15 +288,16 @@ function withAmr(principal: IPrincipal, record: AuthSessionRecord): IPrincipal {
  * The ONE implementation of the re-checks: the `auth-session` strategy runs it
  * for every request and {@linkcode AuthSessionService.verifiedCurrent} for the
  * package's own identity reads (passkey registration), so a session the stamp
- * or `refreshPrincipal` has ended cannot act anywhere. Fails closed: a
- * re-read that throws or returns another user's principal, or a stamp that
- * does not match, answers `null` — never the stale snapshot. A re-read that
- * answers with an unusable user is the application's mistake and is thrown.
+ * or `refreshPrincipal` has ended cannot act anywhere. A re-read that returns
+ * another user's principal, or a stamp that does not match, answers `null`. One
+ * that throws or never answers is thrown: nobody knows whether the session has
+ * ended, so it is neither the stale snapshot nor "signed out".
  *
  * @param record - A parsed signed-in record
  * @param checks - The configured re-checks
  * @param onMismatch - Revokes a definite stamp mismatch; never called for a reader fault
  * @returns The frozen principal with `claims.amr` from the record, or `null`
+ * @throws {AuthCheckError} When `refreshPrincipal` or the stamp reader fails
  * @throws {InvalidPrincipalError} When `refreshPrincipal` answers with an unusable user
  */
 export async function verifyAuthSessionRecord(
@@ -300,27 +305,26 @@ export async function verifyAuthSessionRecord(
   checks: AuthSessionChecks,
   onMismatch?: () => void,
 ): Promise<IPrincipal | null> {
-  let principal: IPrincipal | null = record.principal;
+  const check = checks.check ?? runAuthCheck;
+  let principal: IPrincipal = record.principal;
   // What `sessionStamp` receives: the re-read's own object, so a reader may
   // recognise the principal its `refreshPrincipal` loaded (the WeakSet recipe
   // in `docs/auth-sign-in.md`); the request gets the snapshot.
   let stampSubject: IPrincipal = record.principal;
-  if (checks.refreshPrincipal !== undefined) {
-    // A failing identity store must not turn every signed-in request into a
-    // 500, and it must not fall back to the stale snapshot either.
-    // Its fields are read inside the try too: a getter that throws (a
+  const refresh = checks.refreshPrincipal;
+  if (refresh !== undefined) {
+    // Its fields are read inside the check too: a getter that throws (a
     // relation the ORM did not load) is a failed re-read, not a 500.
-    try {
-      const resolved = await checks.refreshPrincipal(record.principal);
-      principal = checkedSnapshot(resolved, 'signIn.refreshPrincipal');
-      if (resolved === null || principal === null) {
-        return null;
-      }
-      stampSubject = resolved;
-    } catch (error) {
-      if (error instanceof InvalidPrincipalError) throw error;
+    const reread = await check('signIn.refreshPrincipal', async () => {
+      const resolved = await refresh(record.principal);
+      const snapshot = checkedSnapshot(resolved, 'signIn.refreshPrincipal');
+      return resolved === null || snapshot === null ? null : { resolved, snapshot };
+    });
+    if (reread === null) {
       return null;
     }
+    principal = reread.snapshot;
+    stampSubject = reread.resolved;
     // The re-read may change what the user holds, never who the session is
     // for: a principal for another user ends this request as anonymous, like
     // `null` (V13-323). The id was read once, into the snapshot.
@@ -330,14 +334,13 @@ export async function verifyAuthSessionRecord(
   }
   // The stamp is compared against the principal this read resolved, so a
   // `refreshPrincipal` that loaded the user can carry the stamp in a claim.
-  if (checks.sessionStamp !== undefined) {
-    const result = await sessionStampMatches(
-      checks.sessionStamp,
-      stampSubject,
-      record.stamp ?? null,
+  const stamp = checks.sessionStamp;
+  if (stamp !== undefined) {
+    const matches = await check('the session stamp', () =>
+      sessionStampMatches(stamp, stampSubject, record.stamp ?? null),
     );
-    if (result !== 'match') {
-      if (result === 'mismatch') onMismatch?.();
+    if (!matches) {
+      onMismatch?.();
       return null;
     }
   }
@@ -379,6 +382,8 @@ export function parsePendingMfaRecord(raw: unknown): PendingSignIn | null {
 
 /** Deps for {@linkcode AuthSessionService}. */
 export interface AuthSessionServiceDeps {
+  /** Runs the re-checks of `verifiedCurrent`; the ambient timers bound them when omitted. */
+  readonly check?: RunAuthCheck;
   /** Opens the session for a request; throws when the middleware did not run. */
   readonly sessionService: ISessionService;
   /** The wall-clock time in milliseconds. */
@@ -467,6 +472,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
     this.#checks = {
       ...(deps.refreshPrincipal === undefined ? {} : { refreshPrincipal: deps.refreshPrincipal }),
       ...(deps.sessionStamp === undefined ? {} : { sessionStamp: deps.sessionStamp }),
+      ...(deps.check === undefined ? {} : { check: deps.check }),
     };
   }
 
@@ -627,8 +633,9 @@ export class AuthSessionService implements IFederatedSignInOwner {
    *
    * @param ctx - The request context whose session is read
    * A definite stamp mismatch removes the auth record and regenerates the session;
-   * a reader fault suspends this read without changing the record.
+   * a reader fault changes nothing.
    * @returns The re-checked principal with `claims.amr`, or `null`
+   * @throws {AuthCheckError} When `refreshPrincipal` or the stamp reader fails
    * @throws {Error} If the session middleware did not run for this request
    */
   async verifiedCurrent(ctx: IRequestContext): Promise<IPrincipal | null> {

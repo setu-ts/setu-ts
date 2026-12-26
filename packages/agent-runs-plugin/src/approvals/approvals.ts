@@ -1,4 +1,10 @@
-import { AgentRunApprovalError, AgentRunLeaseLostError, usablePrincipal } from '@setu-ts/common';
+import {
+  AgentRunApprovalError,
+  AgentRunLeaseLostError,
+  authenticationFailureInit,
+  usablePrincipal,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
   AgentRunEntryRow,
@@ -59,11 +65,20 @@ export const MAX_REASON_LENGTH = 1024;
  * The id a run or a decision is recorded for: the user's, or `null` without one.
  * @throws {TypeError} For a user without a usable id: recorded as `null`, the run
  *   would be readable by the whole tenant
+ * @throws {Error} With a `503` or `500` hint when nobody could tell who the caller
+ *   is, for the same reason
  * @internal
  */
 export function principalIdOf(ctx: IRequestContext): string | null {
   const user = ctx.request.user;
-  if (user === undefined || user === null) return null;
+  if (user === undefined || user === null) {
+    const failure = authenticationFailureInit(ctx);
+    if (failure === undefined) return null;
+    throw withHttpStatusHint(
+      new Error('agent-runs-plugin: the caller could not be authenticated.'),
+      failure,
+    );
+  }
   const usable = usablePrincipal(user);
   if (usable === undefined)
     throw new TypeError(

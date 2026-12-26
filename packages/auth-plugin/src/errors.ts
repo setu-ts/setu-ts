@@ -73,6 +73,22 @@ export class AuthenticationUnavailableError extends Error {
 }
 
 /**
+ * Whether a thrown value is an {@linkcode AuthenticationUnavailableError}, read by
+ * name so one from another realm or package copy counts. Internal.
+ *
+ * @param error - The thrown value
+ * @returns Whether it reports an outage
+ */
+export function isUnavailable(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'AuthenticationUnavailableError'
+  );
+}
+
+/**
  * Thrown when application code hands the plugin a user it cannot use: no
  * non-empty string `id`, or `roles`, `permissions` or `scopes` that is not a
  * list of strings.

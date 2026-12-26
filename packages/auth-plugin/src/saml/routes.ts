@@ -28,6 +28,7 @@
 
 import type {
   AuthenticationEventReason,
+  IPrincipal,
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
@@ -46,7 +47,9 @@ import {
 } from '../sign-in/routes.ts';
 import { safeReturnTo } from '../sign-in/return-to.ts';
 import type { CompiledSamlProvider } from './config.ts';
-import { InvalidPrincipalError } from '../errors.ts';
+import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { reportAuthFailure } from '../utils/failure-log.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
 import type {
   SamlCacheProvider,
@@ -78,8 +81,10 @@ export const SAML_METADATA_CONTENT_TYPE = 'application/samlmetadata+xml';
  * - `state-invalid` — the response does not belong to a login this browser
  *   started: no pending request, another provider's request, or a missing or
  *   mismatched binding cookie.
+ * - `provider-unavailable`: the login could not be decided, because the store or
+ *   the application's `toPrincipal` failed. It answers `503`, not `401`.
  */
-export type SamlErrorCode = 'assertion-invalid' | 'state-invalid';
+export type SamlErrorCode = 'assertion-invalid' | 'state-invalid' | 'provider-unavailable';
 
 /** A provider with its loaded library constructor. */
 export interface LoadedSamlProvider {
@@ -97,6 +102,8 @@ export interface SamlRouteDeps {
   readonly challengePath?: string;
   /** Best-effort debug reporting. */
   readonly debug?: (message: string) => void;
+  /** Runs each `toPrincipal`; the ambient timers bound it when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /** A flow's result: the redirect target, or `null` when a refusal was written. */
@@ -123,7 +130,7 @@ function flowRoute(flow: (ctx: IRequestContext) => Promise<FlowOutcome>) {
   };
 }
 
-/** Answers an ACS failure: a fixed redirect, or a `401` with the code as detail. */
+/** Answers an ACS failure: a fixed redirect, or a `401` or `503` with the code as detail. */
 function fail(
   provider: CompiledSamlProvider,
   ctx: IRequestContext,
@@ -131,7 +138,12 @@ function fail(
 ): FlowOutcome {
   const target = provider.failureRedirect;
   if (target === undefined) {
-    respondWithError(ctx, { status: 401, title: 'Unauthorized', detail: code });
+    respondWithError(
+      ctx,
+      code === PROVIDER_UNAVAILABLE_DETAIL
+        ? { status: 503, title: 'Service Unavailable', detail: code }
+        : { status: 401, title: 'Unauthorized', detail: code },
+    );
     return null;
   }
   const separator = target.includes('?') ? '&' : '?';
@@ -359,6 +371,30 @@ function toSamlProfile(facts: AssertionFacts): SamlProfile | null {
   });
 }
 
+/** Store calls whose failure stays visible after the library has caught it. */
+interface StoreCalls {
+  /** Makes one call, remembering what it threw. */
+  call<T>(run: () => Promise<T>): Promise<T>;
+  /** The first failure, or `undefined`. */
+  failure(): { readonly error: unknown } | undefined;
+}
+
+/** Tracks the store calls of one request. */
+function trackStoreCalls(): StoreCalls {
+  let failure: { readonly error: unknown } | undefined;
+  return {
+    async call(run) {
+      try {
+        return await run();
+      } catch (error) {
+        failure ??= { error };
+        throw error;
+      }
+    },
+    failure: () => failure,
+  };
+}
+
 /** A cache-provider method answering nothing. */
 const nothing = (): Promise<null> => Promise.resolve(null);
 
@@ -376,6 +412,7 @@ function registerLogin(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
     flowRoute(async (ctx) => {
       const binding = encodeBase64Url(deps.runtime.randomBytes(BINDING_BYTES));
       const returnTo = safeReturnTo(ctx.query[RETURN_TO_QUERY_PARAM]);
+      const store = trackStoreCalls();
       let saved = false;
       // node-saml generates the request id and hands it to `saveAsync`; this
       // adapter turns that into the pending record, with the binding and
@@ -391,7 +428,7 @@ function registerLogin(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
             issuedAt,
             expiresAt: now + SAML_PENDING_TTL_MS,
           };
-          await provider.store.saveRequest(request, now);
+          await store.call(() => provider.store.saveRequest(request, now));
           saved = true;
           return { value: issuedAt, createdAt: now };
         },
@@ -409,6 +446,10 @@ function registerLogin(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         url = '';
       }
       if (!saved || url === '') {
+        const failure = store.failure();
+        if (failure !== undefined) {
+          reportAuthFailure(ctx.services, `signIn['${provider.name}'].store`, failure.error);
+        }
         // Never redirect for a request no store holds: its response could only
         // ever be refused.
         respondWithError(ctx, {
@@ -474,10 +515,19 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       // `consumeRequest` returns the record, so only one proceeds.
       let captured: SamlPendingRequest | null = null;
       let consumed = false;
+      const store = trackStoreCalls();
+      // The store did not answer, so nobody knows whether the response is good.
+      const storeUnavailable = (error: unknown): FlowOutcome => {
+        reportAuthFailure(ctx.services, `signIn['${provider.name}'].store`, error);
+        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+      };
       const consume = async (requestId: string): Promise<SamlPendingRequest | null> => {
         if (!consumed) {
+          captured = await store.call(() =>
+            provider.store.consumeRequest(requestId, deps.runtime.now()),
+          );
+          // Only once the store has answered: a failed call consumed nothing we know of.
           consumed = true;
-          captured = await provider.store.consumeRequest(requestId, deps.runtime.now());
           if (captured !== null) {
             clearBindingCookie(ctx);
           }
@@ -500,7 +550,9 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       const cache: SamlCacheProvider = {
         saveAsync: nothing,
         getAsync: async (requestId) => {
-          const record = await provider.store.peekRequest(requestId, deps.runtime.now());
+          const record = await store.call(() =>
+            provider.store.peekRequest(requestId, deps.runtime.now()),
+          );
           if (record === null) return null;
           if (presented === null || !bindingMatches(presented, record.binding)) {
             bindingRefused = true;
@@ -519,6 +571,8 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         const saml: SamlInstance = new SAML(buildLibraryConfig(provider, cache));
         profile = (await saml.validatePostResponseAsync({ SAMLResponse: text.encoded })).profile;
       } catch (error) {
+        const failure = store.failure();
+        if (failure !== undefined) return storeUnavailable(failure.error);
         // The library has already consumed the request on its failure path, so a
         // response that fails validation cannot be retried against its request —
         // UNLESS the binding was refused: in that case `getAsync` returned
@@ -543,7 +597,12 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       // node-saml does not call `removeAsync` on every success path (5.1.0,
       // `lib/saml.js` processValidlySignedAssertionAsync), so consumption is
       // completed here when the library did not perform it.
-      const request = await consume(inResponseTo);
+      let request: SamlPendingRequest | null;
+      try {
+        request = await consume(inResponseTo);
+      } catch (error) {
+        return storeUnavailable(error);
+      }
       if (request === null) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (request consumed)`);
         return failWithEvent(provider, ctx, 'state-invalid', deps);
@@ -586,7 +645,13 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       // Held until the assertion can no longer be accepted anyway; the skew is
       // added because the library accepts that long past NotOnOrAfter.
       const retainUntil = Math.max(facts.expiresAt + SAML_CLOCK_SKEW_MS, now + 1);
-      if (!(await provider.store.claimAssertionId(facts.id, retainUntil, now))) {
+      let firstUse: boolean;
+      try {
+        firstUse = await provider.store.claimAssertionId(facts.id, retainUntil, now);
+      } catch (error) {
+        return storeUnavailable(error);
+      }
+      if (!firstUse) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (assertion replay)`);
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
@@ -595,16 +660,18 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       if (samlProfile === null) {
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
-      let principal;
+      const source = `signIn['${provider.name}'].toPrincipal`;
+      let principal: IPrincipal | null;
       try {
-        principal = checkedPrincipal(
-          await provider.toPrincipal(samlProfile),
-          `signIn['${provider.name}'].toPrincipal`,
+        principal = await (deps.check ?? runAuthCheck)(source, async () =>
+          checkedPrincipal(await provider.toPrincipal(samlProfile), source),
         );
       } catch (error) {
         // An unusable user is the application's mistake, thrown as such.
-        if (error instanceof InvalidPrincipalError) throw error;
-        principal = null;
+        if (!(error instanceof AuthCheckError)) throw error;
+        // A mapper that failed has not refused the user: `null` does that.
+        reportAuthFailure(ctx.services, error.source, error.cause);
+        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
       }
       if (principal === null) {
         respondWithError(ctx, {

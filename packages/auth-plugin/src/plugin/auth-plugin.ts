@@ -40,6 +40,9 @@ import {
 import { compileIssuers } from '../issuers/trusted-issuer.ts';
 import { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
+import { createAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { reportAuthFailure } from '../utils/failure-log.ts';
 import { createDefaultAuthHttp } from '../issuers/auth-http.ts';
 import { IssuerStrategy } from '../strategies/issuer-strategy.ts';
 import { bearerTokenOf } from '../strategies/bearer-token.ts';
@@ -231,6 +234,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
   ): void | Promise<void> {
     // Resolve runtime
     const runtime = ctx.services.get<IRuntimeServices>('runtime');
+    // Every callback and store a sign-in check waits for runs through this.
+    const check = createAuthCheck(resolveProbeTiming(runtime));
     // Scoped RBAC (M110b): built before the sign-in block, which reads it
     // for 'sign-in' timing. The logger is read at call time.
     const scoped: ScopedRbac | null =
@@ -305,7 +310,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         scheme?: string;
         tenantClaim?: string;
         accessTokenRevocationStore?: IAccessTokenRevocationStore;
-      } = { jwtService };
+        check: RunAuthCheck;
+      } = { jwtService, check };
       if (options.jwt.tenantClaim !== undefined) {
         jwtStrategyOpts.tenantClaim = options.jwt.tenantClaim;
       }
@@ -357,6 +363,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         new IssuerStrategy({
           bindings,
           runtime,
+          check,
           report: (name, reason) =>
             debug(`auth-plugin: issuer '${name}' token refused (${reason})`),
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
@@ -416,7 +423,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       }
       const sessionService = ctx.services.get<ISessionService>(CAPABILITIES.SESSION);
       strategies.push(
-        new SessionStrategy({ sessionService, toPrincipal: options.session.toPrincipal }),
+        new SessionStrategy({ sessionService, toPrincipal: options.session.toPrincipal, check }),
       );
     }
 
@@ -493,6 +500,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       ctx.lifecycle.onShutdown(() => events.drain(true));
       const authSessionService = new AuthSessionService({
         sessionService,
+        check,
         now: () => runtime.now(),
         events: authEvents,
         ...(sessionStamp === null ? {} : { sessionStamp }),
@@ -535,6 +543,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       strategies.push(
         new AuthSessionStrategy({
           sessionService,
+          check,
           ...(compiledSignIn.refreshPrincipal === null
             ? {}
             : { refreshPrincipal: compiledSignIn.refreshPrincipal }),
@@ -552,6 +561,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         keySets,
         debug,
         warn,
+        check,
       });
 
       // SAML (M100f): the library load is awaited by register() (below), so a
@@ -575,6 +585,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             authSessionService,
             runtime,
             debug,
+            check,
             ...(challengePath === undefined ? {} : { challengePath }),
           });
         };
@@ -591,6 +602,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           authSession: authSessionService,
           debug,
           mfaConfigured: compiledSignIn.mfa !== null,
+          check,
         });
         registerPasskeyRoutes({
           router: ctx.router,
@@ -668,6 +680,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       // The event source when `signIn` is configured, else undefined: a
       // refused password is reported through it.
       authEvents,
+      (source, error) => reportAuthFailure(ctx.services, source, error),
     );
 
     // Register services

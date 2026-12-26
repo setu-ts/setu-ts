@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { AUTHENTICATION_FAILURE_STATE_KEY, CAPABILITIES } from '@setu-ts/common';
 import type { Constructor, IJwtService, MiddlewareFunction } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -214,6 +214,27 @@ describe('decorated @Roles enforced through a real kernel app (X18-3)', () => {
           expect([path, answer.statusCode]).toEqual([path, status]);
         }
       }
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('answers 503 when nobody could tell who the caller is', async () => {
+    @Controller('/outage')
+    class OutageController {
+      @Get('/decorated')
+      @Roles('admin')
+      decorated() {
+        return { ok: true };
+      }
+    }
+    const { app } = await startApp([OutageController], async (ctx, next) => {
+      ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+      await next();
+    });
+    try {
+      const answer = await app.inject({ method: 'GET', url: 'http://localhost/outage/decorated' });
+      expect(answer.statusCode).toBe(503);
     } finally {
       await app.stop();
     }

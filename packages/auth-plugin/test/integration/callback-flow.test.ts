@@ -313,7 +313,7 @@ describe('sign-in callback route', () => {
     );
   });
 
-  it('refuses with 403 when toPrincipal returns null or throws', async () => {
+  it('refuses with 403 when toPrincipal returns null, and answers 503 when it throws', async () => {
     await start({ oidc: { toPrincipal: () => null } });
     let params = await followLogin(harness, jar);
     let response = await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
@@ -330,8 +330,10 @@ describe('sign-in callback route', () => {
     });
     params = await followLogin(harness, jar);
     response = await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
-    expect(response.status).toBe(403);
-    expect(await response.text()).not.toContain('secret@corp');
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).toContain('provider-unavailable');
+    expect(text).not.toContain('secret@corp');
   });
 
   it('redirects to failureRedirect with a fixed error code instead of 401', async () => {
@@ -391,10 +393,10 @@ describe('sign-in callback route', () => {
     expect(profile?.headers?.authorization).toBe('Bearer gh-token');
   });
 
-  it('refuses with profile-unavailable when userinfo fails', async () => {
+  it('refuses with profile-unavailable when userinfo refuses', async () => {
     await start();
     const params = await followLogin(harness, jar, 'gh');
-    harness.state.userinfo = { status: 500, body: 'down' };
+    harness.state.userinfo = { status: 403, body: '{}' };
     await expectRefused(
       await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' }, 'gh'),
       'profile-unavailable',

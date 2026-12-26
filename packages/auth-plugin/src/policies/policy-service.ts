@@ -6,11 +6,13 @@
  *
  * @module
  */
-import { serializeError, usablePrincipal } from '@setu-ts/common';
+import { authenticationFailureInit, serializeError, usablePrincipal } from '@setu-ts/common';
 import type {
+  HttpStatusHint,
   IAuthorizationPolicyService,
   ILogger,
   IPrincipal,
+  IRequestContext,
   PolicyAbility,
   PolicyAbilityInfo,
   PolicyDefinition,
@@ -23,6 +25,18 @@ import { AuthorizationDeniedError, type PolicyDenial, UnknownPolicyError } from 
 /** Shared, frozen descriptions — `describe` allocates nothing per call. */
 const ANONYMOUS: PolicyAbilityInfo = Object.freeze({ anonymous: true });
 const AUTHENTICATED: PolicyAbilityInfo = Object.freeze({ anonymous: false });
+
+/**
+ * What to answer when the request a target carries (`target.context`) has no user
+ * because the check failed. A target without a request cannot tell.
+ */
+function checkFailedInit(target: unknown): HttpStatusHint | undefined {
+  if (typeof target !== 'object' || target === null) return undefined;
+  const { context } = target as { readonly context?: Partial<IRequestContext> | null };
+  return context?.state instanceof Map
+    ? authenticationFailureInit({ state: context.state })
+    : undefined;
+}
 
 /** Which hook threw, for the log line. */
 type Stage = 'before' | 'check';
@@ -119,7 +133,12 @@ export class PolicyService implements IAuthorizationPolicyService {
     const name = refName(policy);
     const denial = await this.#evaluate(usablePrincipal(principal) ?? null, name, ability, target);
     if (denial !== null) {
-      throw new AuthorizationDeniedError(denial, name, ability);
+      throw new AuthorizationDeniedError(
+        denial,
+        name,
+        ability,
+        denial === 'authentication-required' ? checkFailedInit(target) : undefined,
+      );
     }
   }
 

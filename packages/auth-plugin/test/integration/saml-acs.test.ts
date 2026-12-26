@@ -25,7 +25,10 @@ import {
   validFields,
 } from '../fixtures/saml-idp.ts';
 import type { SamlHarness, TestSigningKey } from '../fixtures/saml-idp.ts';
+import { CAPABILITIES } from '@setu-ts/common';
+import { MemorySamlRequestStore } from '../../src/index.ts';
 import type { SamlProfile } from '../../src/index.ts';
+import { recordingLogger } from '../fixtures/scoped.ts';
 import { SAML_BINDING_COOKIE } from '../../src/saml/binding-cookie.ts';
 
 let key: TestSigningKey;
@@ -500,20 +503,64 @@ describe('SAML ACS (real node-saml)', () => {
     expect(response.headers.get('location')).toBe('/login?from=saml&error=assertion-invalid');
   });
 
-  it('answers 403 when toPrincipal refuses or throws', async () => {
-    for (const toPrincipal of [
-      () => null,
-      () => {
-        throw new Error('quoting a claim');
-      },
-    ]) {
+  it('answers 503, never a refusal, when the request store fails', async () => {
+    const methods = ['saveRequest', 'peekRequest', 'consumeRequest', 'claimAssertionId'] as const;
+    for (const failing of methods) {
+      const store = new MemorySamlRequestStore();
+      const logger = recordingLogger();
+      harness = await buildSamlApp(key, {
+        provider: { store },
+        before: [
+          {
+            name: 'test-logger',
+            version: '1.0.0',
+            register: (ctx) => ctx.services.register(CAPABILITIES.LOGGER, logger),
+          },
+        ],
+      });
+      const jar = new MultiCookieJar();
+      const fail = () => Promise.reject(new Error('redis canary-77 down'));
+      let response: Response;
+      if (failing === 'saveRequest') {
+        store.saveRequest = fail;
+        response = await jar.fetch(harness.app, `/auth/${PROVIDER}/login`);
+      } else {
+        const requestId = await startLogin(harness, jar);
+        store[failing] = fail;
+        response = await postAcs(harness, jar, signedResponse(key, requestId));
+      }
+      expect([failing, response.status]).toEqual([failing, 503]);
+      const body = await response.text();
+      expect(body).toContain('provider-unavailable');
+      expect(body).not.toContain('canary');
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+      expect(
+        logger.records.filter(({ level }) => level === 'warn').map(({ message }) => message),
+      ).toEqual([expect.stringContaining(`signIn['${PROVIDER}'].store failed (Error)`)]);
+      await harness.app.stop();
+      harness = undefined;
+    }
+  });
+
+  it('answers 403 when toPrincipal refuses, and 503 when it throws', async () => {
+    const mappers: readonly [() => null, number, string][] = [
+      [() => null, 403, 'principal-refused'],
+      [
+        () => {
+          throw new Error('quoting a claim');
+        },
+        503,
+        'provider-unavailable',
+      ],
+    ];
+    for (const [toPrincipal, status, code] of mappers) {
       harness = await buildSamlApp(key, { provider: { toPrincipal } });
       const jar = new MultiCookieJar();
       const requestId = await startLogin(harness, jar);
       const response = await postAcs(harness, jar, signedResponse(key, requestId));
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(status);
       const body = await response.text();
-      expect(body).toContain('principal-refused');
+      expect(body).toContain(code);
       expect(body).not.toContain('quoting');
       await harness.app.stop();
       harness = undefined;
