@@ -5309,7 +5309,7 @@ well-formed `pbkdf2$…` string, instead of returning `false`. The two parameter
 `string`s, so a reversed call — password in the `stored` position — used to fail closed and
 silently: every correct password answered `401 Invalid credentials` with nothing logged. The
 malformed branch detects exactly that mistake and names both positions; a genuinely wrong password
-still returns `false`. So is a stored hash cut short.
+still returns `false`. A stored hash cut short throws `MalformedPasswordHashError` too.
 
 Both methods normalize the secret to Unicode NFC, `hash` throws `TypeError` for an empty one, and
 `verify` answers `false` for it. `verify(stored: string | null | undefined, secret)` with no stored

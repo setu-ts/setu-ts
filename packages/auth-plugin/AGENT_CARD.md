@@ -44,17 +44,17 @@ if (principal === null) {
 - `signRoute` binds the method. Sign GET for HEAD callers.
 - Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
 - Principal `id`: non-empty text, else `InvalidPrincipalError`.
-- API-key `validate`: null = bad; throw → 503. Others throw: guards 503.
-- `sign` lasts 15 minutes. Login: `hasher.verify(user?.passwordHash, pw)`.
+- API-key `validate`: null = bad; throw → 503. `toPrincipal`/stamp throw: 503.
+- `sign` default: 15m. Login: `hasher.verify(user?.passwordHash, pw)`.
 - JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
 - `requireAuth({ strategies: ['api-key'] })` selects strategies by name.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
   JWTs need `sub`; scoped tokens fail RBAC guards; `tenantClaim` binds tenants.
-- `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects browser
+- `requireAuth({ credentials: 'header' })` limits credentials. `signInPage` redirects browser
   navigations with `returnTo`; else 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
 - `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
-  confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
+  confineScopedTokens. `signIn` needs SessionPlugin, supplies `CAPABILITIES.AUTH_EVENTS`.
 - `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation,
   refreshTokenFamilyMaxAge for lifetime. Production: `RedisRefreshTokenStore`.
-- Links: `signedValues`/`requireSignedUrl`; `accounts` reset/verify, with `{ tenant }`.
+- Links: `signedValues`/`requireSignedUrl`; `accounts` reset/verify; tenants: `{ tenant }`.

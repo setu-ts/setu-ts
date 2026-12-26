@@ -97,9 +97,9 @@ run started without one, anyone in the tenant) passes, and a refusal is a 404. W
 tell who the caller is, because authentication itself failed, starting a run, deciding an approval
 and every refusal answer 503 (or 500 when a callback answered with an unusable user), the same for a
 run that exists and one that does not; a run anyone in the tenant may read stays readable. Starting
-a run or deciding an approval with a request user whose `id` is not non-empty text throws
-`TypeError`, and nothing is stored. Models are supplied per call, so tenant quotas and budget
-middleware can wrap them using the persisted run identity; see
+a run or deciding an approval on a run the caller may see, with a request user whose `id` is not
+non-empty text throws `TypeError`, and nothing is stored. Models are supplied per call, so tenant
+quotas and budget middleware can wrap them using the persisted run identity; see
 [Budgeting a run](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md#budgeting-a-run).
 Approval policies map tool names to `true` or an async predicate, with `timeoutMs` default 86400000,
 maximum 2592000000, and optional `canDecide(principal, run)`. The default requires matching, defined

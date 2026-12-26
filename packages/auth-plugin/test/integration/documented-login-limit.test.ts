@@ -18,8 +18,11 @@ import { AuthPlugin, defaultRateLimitKey, rateLimitMiddleware } from '../../src/
 import type { RateLimitResult, RateLimitStore } from '../../src/index.ts';
 
 // recipe:start
-/** Pass it to `AuthPlugin({ middleware: { exclude: [LOGIN_PATH] } })` too. */
-export const LOGIN_PATH = '/login';
+/**
+ * The login route, with and without a trailing slash: the router serves both.
+ * Pass it to `AuthPlugin({ middleware: { exclude: [LOGIN_ROUTE] } })`.
+ */
+export const LOGIN_ROUTE = /^\/login\/?$/;
 
 /** The email that was sent, in the form the counter uses, or the caller's address without one. */
 async function emailKey(ctx: IRequestContext): Promise<string> {
@@ -30,7 +33,7 @@ async function emailKey(ctx: IRequestContext): Promise<string> {
 
 export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   const windowMs = 15 * 60_000;
-  router.post(LOGIN_PATH, {
+  router.post('/login', {
     middleware: [
       requestSizeMiddleware({ maxBodySize: 4_096 }),
       rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
@@ -79,7 +82,7 @@ async function start(): Promise<void> {
       RuntimePlugin(),
       AuthPlugin({
         apiKey: { header: 'x-api-key', validate: (key) => Promise.resolve({ id: key }) },
-        middleware: { exclude: [LOGIN_PATH] },
+        middleware: { exclude: [LOGIN_ROUTE] },
       }),
     ],
   });
@@ -90,9 +93,9 @@ async function start(): Promise<void> {
 }
 
 /** Posts `body` as the login form of the client at `address`. */
-function login(address: string, body: string, apiKey?: string): Promise<Response> {
+function login(address: string, body: string, apiKey?: string, path = '/login'): Promise<Response> {
   return app.fetch(
-    new Request('http://localhost/login', {
+    new Request(`http://localhost${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -163,11 +166,15 @@ describe('documented sign-in limits', () => {
 
   it('counts a client by address, whichever user it is signed in as', async () => {
     await start();
-    for (const user of ['ann', 'bob']) {
-      await login('203.0.113.1', JSON.stringify({ email: `${user}@example.com` }), user);
+    for (const path of ['/login', '/login/']) {
+      for (const user of ['ann', 'bob']) {
+        const body = JSON.stringify({ email: `${user}@example.com`, password: 'pw' });
+        expect((await login('203.0.113.1', body, user, path)).status).toBe(200);
+      }
+      // Without an email the second limit falls back to the same address.
+      expect((await login('203.0.113.1', '{}', 'ann', path)).status).toBe(400);
     }
-    await login('203.0.113.1', '{}', 'ann');
-    expect(counts.get(`${CLIENT}ip:203.0.113.1`)).toBe(3);
+    expect(counts.get(`${CLIENT}ip:203.0.113.1`)).toBe(6);
     expect([...counts.keys()].filter((key) => key.includes('user:'))).toEqual([]);
   });
 

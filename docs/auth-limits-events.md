@@ -166,8 +166,11 @@ import type { RateLimitStore } from '@setu-ts/auth-plugin';
 import type { IRequestContext, IRouterApi } from '@setu-ts/common';
 import { requestSizeMiddleware } from '@setu-ts/http-security-plugin';
 
-/** Pass it to `AuthPlugin({ middleware: { exclude: [LOGIN_PATH] } })` too. */
-export const LOGIN_PATH = '/login';
+/**
+ * The login route, with and without a trailing slash: the router serves both.
+ * Pass it to `AuthPlugin({ middleware: { exclude: [LOGIN_ROUTE] } })`.
+ */
+export const LOGIN_ROUTE = /^\/login\/?$/;
 
 /** The email that was sent, in the form the counter uses, or the caller's address without one. */
 async function emailKey(ctx: IRequestContext): Promise<string> {
@@ -178,7 +181,7 @@ async function emailKey(ctx: IRequestContext): Promise<string> {
 
 export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   const windowMs = 15 * 60_000;
-  router.post(LOGIN_PATH, {
+  router.post('/login', {
     middleware: [
       requestSizeMiddleware({ maxBodySize: 4_096 }),
       rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
@@ -202,10 +205,10 @@ export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
 }
 ```
 
-- **Leave the login route out of global authentication**, as the comment on `LOGIN_PATH` says. The
-  default key counts a signed-in caller by user, so without this one address gets a new budget for
-  every account it is signed in to. The route then has no `ctx.request.user`, which a login does not
-  need.
+- **Leave the login route out of global authentication**, as the comment on `LOGIN_ROUTE` says. The
+  default key counts a signed-in caller by user, and the first limit must count the address. Use a
+  pattern as shown: a string in `exclude` matches one exact path. The route then has no
+  `ctx.request.user`, which a login does not need.
 - **Behind a proxy, or on Workers, resolve the client's address first**, as described above.
   Otherwise all clients share one budget, and one of them can use it up for everybody.
 - **The order matters.** A client over its own limit is refused before the email is counted.
