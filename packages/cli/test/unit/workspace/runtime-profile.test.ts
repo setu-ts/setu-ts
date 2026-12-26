@@ -128,6 +128,21 @@ describe('detectProjectRuntime', () => {
     expect(await detectProjectRuntime(bun, '/p')).toBe('bun');
   });
 
+  it.each([
+    ['bun main.ts', 'bun'],
+    ['NODE_ENV=production PORT=1 bun run main.ts', 'bun'],
+    ['node dist/main.js', 'node'],
+    [42, 'node'],
+  ])('reads an uninstalled project’s start command %j as %s', async (start, runtime) => {
+    const manifest = JSON.stringify({ scripts: { start } });
+    expect(await detectProjectRuntime(createFakeFs({ '/p/package.json': manifest }), '/p')).toBe(
+      runtime,
+    );
+    // An adoption stopped after the manifest moved reads the member's.
+    const moved = createFakeFs({ '/p/apps/svc/package.json': manifest });
+    expect(await detectProjectRuntime(moved, '/p', '/p/apps/svc')).toBe(runtime);
+  });
+
   // A project that has never been installed still has to convert, and npm's root
   // shape is what Bun reads too — so the workspace works either way.
   it('defaults an uninstalled npm project to node', async () => {

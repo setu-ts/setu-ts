@@ -99,6 +99,24 @@ async function denoOrNode(fs: IFileSystem, dir: string): Promise<TargetRuntime> 
 }
 
 /**
+ * A manifest's `start` script without its leading environment assignments.
+ *
+ * @param manifest - The parsed `package.json`
+ * @returns The command, or an empty string when there is none
+ */
+export function startScript(manifest: unknown): string {
+  const scripts =
+    typeof manifest === 'object' && manifest !== null
+      ? (manifest as { readonly scripts?: unknown }).scripts
+      : undefined;
+  const start =
+    typeof scripts === 'object' && scripts !== null
+      ? (scripts as { readonly start?: unknown }).start
+      : undefined;
+  return typeof start === 'string' ? start.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*/, '') : '';
+}
+
+/**
  * Detects the runtime a project was scaffolded for.
  *
  * The order is what makes it unambiguous. A Cloudflare Workers project carries
@@ -131,14 +149,7 @@ export async function detectTargetRuntime(fs: IFileSystem, dir: string): Promise
 
   // The `start` script is the marker, because it is what the two targets
   // genuinely differ on: Bun runs TypeScript directly, Node needs a loader.
-  const parsed =
-    typeof packageJson.value === 'object' && packageJson.value !== null
-      ? (packageJson.value as { scripts?: Record<string, string> })
-      : {};
-  const start = (parsed.scripts?.['start'] ?? '').replace(
-    /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*/,
-    '',
-  );
+  const start = startScript(packageJson.value);
 
   if (start.startsWith('bun')) return 'bun';
   if (start !== '') return 'node';

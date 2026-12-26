@@ -25,6 +25,7 @@
 
 import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { type TerminalWatch, UNWATCHED } from './terminal-watch.ts';
 
 /** The streams and hooks one {@linkcode createLineReader} reads through. */
 export interface LineReaderOptions {
@@ -36,6 +37,8 @@ export interface LineReaderOptions {
   readonly terminal: boolean;
   /** Called when the user presses Ctrl+C at the question. */
   readonly onInterrupt: () => void;
+  /** Notices the terminal closing during a question. */
+  readonly watch?: TerminalWatch;
 }
 
 /** A line reader shared by every question in one run. */
@@ -59,6 +62,7 @@ export interface LineReader {
  * @returns The reader
  */
 export function createLineReader(options: LineReaderOptions): LineReader {
+  const watch = options.watch ?? UNWATCHED;
   let rl: Interface | undefined;
   let ended = false;
   // Set while suspend() closes the interface, so that close is not end of input.
@@ -99,23 +103,29 @@ export function createLineReader(options: LineReaderOptions): LineReader {
     return rl;
   };
 
+  const ask = (message: string, signal?: AbortSignal): Promise<string | null> => {
+    // Read again after the terminal is used: losing it there aborts the run
+    // before this question listens for the abort.
+    const interrupted = (): boolean => signal?.aborted === true;
+    if (ended || interrupted()) return Promise.resolve(null);
+    watch.touch(() => open());
+    watch.touch(() => options.output.write(message));
+    if (interrupted()) return Promise.resolve(null);
+    const next = queued.shift();
+    if (next !== undefined) return Promise.resolve(next);
+    return new Promise((resolve) => {
+      const onAbort = (): void => settle(null);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      pending = (value) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+      rl?.resume();
+    });
+  };
+
   return {
-    read(message, signal) {
-      if (ended || signal?.aborted === true) return Promise.resolve(null);
-      const reader = open();
-      options.output.write(message);
-      const next = queued.shift();
-      if (next !== undefined) return Promise.resolve(next);
-      return new Promise((resolve) => {
-        const onAbort = (): void => settle(null);
-        signal?.addEventListener('abort', onAbort, { once: true });
-        pending = (value) => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve(value);
-        };
-        reader.resume();
-      });
-    },
+    read: (message, signal) => watch.during(() => ask(message, signal), null),
     close() {
       const current = rl;
       rl = undefined;

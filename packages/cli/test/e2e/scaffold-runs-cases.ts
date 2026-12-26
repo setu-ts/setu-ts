@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as nodeFs from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { type AddressInfo, createServer, type Socket } from 'node:net';
 /**
  * The gate M63 exists for: a stock scaffold is installed, formatted, linted,
  * type-checked, BOOTED under its own declared permissions, and asked for the
@@ -36,6 +37,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import type { IFileSystem } from '@setu-ts/common';
 import { runCli } from '../../src/cli.ts';
+import { createCommandRunner } from '../../src/utils/run-command.ts';
 import { VERSION } from '../../src/version.ts';
 import type { Prompter } from '../../src/prompt.ts';
 import { BROKERS, brokerSpec } from '../../src/workspace/transport.ts';
@@ -122,6 +124,8 @@ async function run(args: readonly string[]): Promise<number> {
     now: () => runtime.now(),
     log: () => {},
     error: () => {},
+    // As the published binary has it: a Deno project's files go through `deno fmt`.
+    runCommand: createCommandRunner(),
   });
 }
 
@@ -726,6 +730,51 @@ function expectEachReportedOnce(output: string, label: string): void {
   }
 }
 
+/** A loopback SMTP server that accepts every message and keeps what it was sent. */
+async function smtpSink(): Promise<{
+  readonly port: number;
+  readonly received: () => string;
+  readonly close: () => Promise<void>;
+}> {
+  let received = '';
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    let inData = false;
+    let pending = '';
+    socket.write('220 sink\r\n');
+    socket.on('data', (chunk) => {
+      pending += chunk.toString('utf8');
+      for (let end = pending.indexOf('\r\n'); end >= 0; end = pending.indexOf('\r\n')) {
+        const line = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        received += `${line}\n`;
+        if (inData) {
+          if (line !== '.') continue;
+          inData = false;
+          socket.write('250 stored\r\n');
+        } else if (line === 'DATA') {
+          inData = true;
+          socket.write('354 go on\r\n');
+        } else if (line === 'QUIT') socket.end('221 bye\r\n');
+        else socket.write('250 ok\r\n');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    received: () => received,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+        for (const socket of sockets) socket.destroy();
+      }),
+  };
+}
+
 /**
  * Registers one part of the scaffold gate. The gate is split across four test files so that
  * Vitest, which shards by whole file, can spread it over the CLI shards.
@@ -933,6 +982,40 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
               const installed = await npmInstall(installRoot, overlay);
               expect(installed.code, installed.output).toBe(0);
               await checkTooling(project, installRoot);
+            } finally {
+              await overlay.close();
+            }
+          },
+        );
+      }
+
+      for (const [target, template] of [
+        ['node', 'rest'],
+        ['cloudflare-workers', 'rest'],
+        ['cloudflare-workers', 'full-stack'],
+      ] as const) {
+        it(
+          `a fresh ${target} ${template} clone tests without its dotenv file, and never starts on the test secret`,
+          { skip: noNpm, timeout: 900_000 },
+          async () => {
+            expect(await run(['new', 'shop', '--template', template, '--runtime', target])).toBe(0);
+            const project = `${root}/shop`;
+            if (template === 'rest') expect(await run(['add', 'auth', '--dir', project])).toBe(0);
+            await nodeFs.rm(`${project}/${target === 'node' ? '.env' : '.dev.vars'}`);
+            const overlay = await startOverlay();
+            try {
+              const installed = await npmInstall(project, overlay);
+              expect(installed.code, installed.output).toBe(0);
+              for (const script of ['check', 'test', 'test:e2e']) {
+                const tested = await npmRun(project, script);
+                expect(tested.code, tested.output).toBe(0);
+              }
+              if (target !== 'node') return;
+              const built = await npmRun(project, 'build');
+              expect(built.code, built.output).toBe(0);
+              const started = await npmRun(project, 'start');
+              expect(started.code, started.output).not.toBe(0);
+              expect(started.output).toContain('JWT_SECRET');
             } finally {
               await overlay.close();
             }
@@ -1441,6 +1524,9 @@ await app.stop();
           const project = `${root}/shop`;
           expect(await run(['g', 'module', 'articles', '--page', '--dir', project])).toBe(0);
           expect(await run(['g', 'module', 'notes', '--page', '--api', '--dir', project])).toBe(0);
+          // Names the page template and the module index use themselves.
+          expect(await run(['g', 'module', 'form', '--page', '--dir', project])).toBe(0);
+          expect(await run(['g', 'module', 'request', '--dir', project])).toBe(0);
           const overlay = await startOverlay();
           try {
             if (target === 'deno') {
@@ -1454,13 +1540,14 @@ await app.stop();
               overlay,
             );
             expect(install.code, install.output).toBe(0);
-            // g module's own hint: a new src/shared/ changes the brief's directory list.
-            expect(await run(['agents', '--dir', project])).toBe(0);
+            // A new src/shared/ changes the brief's directory list, and g module wrote both.
             expect(await run(['agents', '--check', '--strict', '--dir', project])).toBe(0);
             const task = (name: string): string[] =>
               target === 'deno' ? ['task', name] : ['run', name];
             const checked = await runIn(project, target, task('check'), overlay);
             expect(checked.code, checked.output).toBe(0);
+            // A fresh clone has no dotenv file: the committed `.env.test` stands in.
+            await nodeFs.rm(`${project}/.env`);
             const tested = await runIn(project, target, task('test'), overlay);
             expect(tested.code, tested.output).toBe(0);
           } finally {
@@ -1469,6 +1556,54 @@ await app.stop();
         },
       );
     }
+
+    it(
+      'keeps deno fmt --check clean over long names, model fields, and a devtool on a brokered scaffold',
+      { timeout: 300_000 },
+      async () => {
+        const base = ['--runtime', 'deno'];
+        expect(await run(['new', 'plain', ...base, '--template', 'rest'])).toBe(0);
+        const plain = `${root}/plain`;
+        expect(await run(['g', 'module', 'customer-invoice', '--dir', plain])).toBe(0);
+        expect(
+          await run([
+            'g',
+            'module',
+            'tickets',
+            '--fields',
+            'title:string,priority:number,resolved:boolean',
+            '--dir',
+            plain,
+          ]),
+        ).toBe(0);
+        expect(await run(['new', 'classes', ...base, '--template', 'class-based'])).toBe(0);
+        const classes = `${root}/classes`;
+        expect(await run(['g', 'module', 'billing', '--dir', classes])).toBe(0);
+        for (const name of ['customer-refund', 'payment-reminder', 'subscription-renewal'])
+          expect(
+            await run(['g', 'controller', name, '--module', 'billing', '--dir', classes]),
+          ).toBe(0);
+        expect(
+          await run([
+            'new',
+            'bus',
+            ...base,
+            '--template',
+            'microservice',
+            '--broker',
+            'service-bus',
+            '--devtool',
+          ]),
+        ).toBe(0);
+        for (const kind of ['subscription', 'responder'])
+          for (const name of ['paid', 'customer-refund-confirmation-requested'])
+            expect(await run(['g', kind, name, '--dir', `${root}/bus`])).toBe(0);
+        for (const project of [plain, classes, `${root}/bus`]) {
+          const formatted = await denoRun(project, ['fmt', '--check']);
+          expect(formatted.code, formatted.output).toBe(0);
+        }
+      },
+    );
 
     it('V12-59 fresh scaffolds of every host have no unregistered provider warning', async () => {
       for (const [label, args] of HOSTS) {
@@ -1768,6 +1903,8 @@ try {
           await run(['new', '--runtime', 'node', 'shop', '--template', 'rest', '--agents']),
         ).toBe(0);
         const project = `${root}/shop`;
+        // The brief follows the package: nothing refreshes it between the add and the checks.
+        expect(await run(['add', 'cache', '--dir', project])).toBe(0);
         const overlay = await startOverlay();
         try {
           const installed = await npmInstall(project, overlay);
@@ -1775,6 +1912,7 @@ try {
           const formatting = await npmRun(project, 'format:check');
           expect(formatting.code, formatting.output).toBe(0);
           expect(await run(['agents', '--check', '--strict', '--dir', project])).toBe(0);
+          expect(await run(['check', '--strict', '--dir', project])).toBe(0);
           const readme = await nodeFs.readFile(`${project}/README.md`, 'utf8');
           const command = readme
             .split('\n')
@@ -2230,12 +2368,10 @@ describe('the generated report job', () => {
           expect(toml).toContain('dead_letter_queue = "edge-jobs-dlq"');
           expect(toml).toContain('max_retries = 3');
           expect(toml).toContain('max_batch_size = 10');
-          // D10: the pinned workerd's own date, and the request-signal flag a
-          // date this side of 2026-11-17 needs spelled out.
-          expect(toml).toContain('compatibility_date = "2026-10-23"');
-          expect(toml).toContain(
-            'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
-          );
+          // The pinned workerd's own date, which turns the request signal on by
+          // default: naming its flag beside that date makes `wrangler dev` warn.
+          expect(toml).toContain('compatibility_date = "2026-12-07"');
+          expect(toml).toContain('compatibility_flags = ["nodejs_compat"]');
 
           // A second scaffold must not collide: every queue name carries its own
           // project's name.
@@ -3140,6 +3276,12 @@ describe('the generated report job', () => {
             expect(client.status).toBe(200);
             expect(client.headers.get('content-type')).toContain('javascript');
 
+            // A file from public/, which production serves from the client build.
+            const icon = await fetch(`${origin}/favicon.svg`);
+            expect(await icon.text()).toContain('<svg');
+            expect(icon.status).toBe(200);
+            expect(icon.headers.get('content-type')).toContain('image/svg+xml');
+
             const route = `${project}/app/routes/_auth/login.tsx`;
             const source = await nodeFs.readFile(route, 'utf8');
             expect(source).toContain('>Sign in<');
@@ -3739,6 +3881,13 @@ export default function RenderSyncSuspenseRoute() {
                   } else {
                     expect(body).toContain('"status":"up"');
                   }
+                  if (label === 'full-stack') {
+                    // Served from `public/`, which moved with the member.
+                    const icon = await fetch(`${origin}/favicon.svg`);
+                    const svg = await icon.text();
+                    expect(icon.status, svg).toBe(200);
+                    expect(svg).toContain('<svg');
+                  }
                 },
                 pollPath,
               );
@@ -3778,15 +3927,15 @@ export default function RenderSyncSuspenseRoute() {
           });
           expect(adopted, adoptOutput.join('\n')).toBe(0);
 
-          // The printed lines under "Before a broker or RPC switch, add to …": two-space
+          // The printed lines under "Add to …; a broker or RPC switch refuses until …": two-space
           // indent, the import first, then the per-call shapes. A dry-run or success log
           // must carry the import and at least three of them; a member rendered without
           // them fails the refusal, never the CLI.
           const printed = adoptOutput
             .filter((line) => line.startsWith('  ') && !line.startsWith('    '))
             .map((line) => line.slice(2));
-          const importLine = printed.find((line) => line.startsWith('import '));
-          expect(importLine).toBeDefined();
+          const importLines = printed.filter((line) => line.startsWith('import '));
+          expect(importLines).toHaveLength(2);
           // Every call-site edit applied below must be one adopt printed: a user
           // follows the output, so an edit it stops printing must fail here.
           expect(printed, adoptOutput.join('\n')).toEqual(
@@ -3795,6 +3944,7 @@ export default function RenderSyncSuspenseRoute() {
               'MessagingPlugin(messagingOptions()),',
               'QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),',
               '...transportPlugins(),  // in the plugins array',
+              'ServiceDiscoveryPlugin(discoveryOptions()),',
             ]),
           );
 
@@ -3803,7 +3953,7 @@ export default function RenderSyncSuspenseRoute() {
           let config = await nodeFs.readFile(configPath, 'utf8');
           const anchor = config.lastIndexOf('import { errorHandler }');
           expect(anchor).toBeGreaterThan(-1);
-          config = config.slice(0, anchor) + `${importLine}\n` + config.slice(anchor);
+          config = config.slice(0, anchor) + `${importLines.join('\n')}\n` + config.slice(anchor);
           config = config.replace(
             '      RuntimePlugin({ maxBodyBytes: 1_048_576 }),',
             '      RuntimePlugin({ ...runtimeOptions(), maxBodyBytes: 1_048_576 }),',
@@ -3819,6 +3969,10 @@ export default function RenderSyncSuspenseRoute() {
           config = config.replace(
             '      ...GENERATED_PLUGINS,',
             '      ...transportPlugins(),  // in the plugins array\n      ...GENERATED_PLUGINS,',
+          );
+          config = config.replace(
+            "ServiceDiscoveryPlugin({ provider: 'static', services: {} })",
+            'ServiceDiscoveryPlugin(discoveryOptions())',
           );
           expect(
             config,
@@ -3852,6 +4006,7 @@ export default function RenderSyncSuspenseRoute() {
           });
           expect(checked, checkOutput.join('\n')).toBe(0);
           expect(checkOutput.join('\n')).not.toContain('W006');
+          expect(checkOutput.join('\n')).not.toContain('W009');
 
           const overlay = await startOverlay();
           try {
@@ -4346,7 +4501,7 @@ export default function IndexRoute() {
             'module',
             'products',
             '--fields',
-            'title:string,price:number',
+            'title:string,price:number,note:string?',
             '--dir',
             project,
           ]),
@@ -4355,8 +4510,10 @@ export default function IndexRoute() {
         try {
           const installed = await npmInstall(project, overlay);
           expect(installed.code, installed.output).toBe(0);
-          const built = await npmRun(project, 'build');
-          expect(built.code, built.output).toBe(0);
+          for (const task of ['check', 'test', 'build']) {
+            const result = await npmRun(project, task);
+            expect(result.code, result.output).toBe(0);
+          }
           const booted = await withNodeServer(project, async (origin) => {
             const created = await fetch(`${origin}/products`, {
               method: 'POST',
@@ -4366,12 +4523,27 @@ export default function IndexRoute() {
             const record: { id: string } = await created.json();
             const read = await fetch(`${origin}/products/${record.id}`);
             const reread: { title: string; price: number } = await read.json();
-            return { created: created.status, read: read.status, reread };
+            const patch = async (body: unknown) => {
+              const response = await fetch(`${origin}/products/${record.id}`, {
+                method: 'PATCH',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              return { status: response.status, note: (await response.json()).note };
+            };
+            const notes = [await patch({ note: 'Fragile' }), await patch({ price: 8 })];
+            notes.push(await patch({ note: null }));
+            return { created: created.status, read: read.status, reread, notes };
           });
           expect(booted.result.created, booted.output).toBe(201);
           expect(booted.result.read, booted.output).toBe(200);
           expect(booted.result.reread.title).toBe('Widget');
           expect(booted.result.reread.price).toBe(9);
+          expect(booted.result.notes, booted.output).toEqual([
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: null },
+          ]);
         } finally {
           await overlay.close();
         }
@@ -4386,7 +4558,7 @@ export default function IndexRoute() {
             'module',
             'books',
             '--fields',
-            'title:string,price:number',
+            'title:string,price:number,note:string?',
             '--page',
             '--api',
             '--dir',
@@ -4397,8 +4569,10 @@ export default function IndexRoute() {
         try {
           const installed = await npmInstall(project, overlay);
           expect(installed.code, installed.output).toBe(0);
-          const built = await npmRun(project, 'build');
-          expect(built.code, built.output).toBe(0);
+          for (const task of ['check', 'test', 'build']) {
+            const result = await npmRun(project, task);
+            expect(result.code, result.output).toBe(0);
+          }
           const cookiesOf = (response: Response): string =>
             response.headers
               .getSetCookie()
@@ -4432,15 +4606,162 @@ export default function IndexRoute() {
             const record: { id: string } = await created.json();
             const read = await fetch(`${origin}/api/books/${record.id}`, { headers: { cookie } });
             const reread: { title: string; price: number } = await read.json();
-            return { created: created.status, read: read.status, reread };
+            const patch = async (body: unknown) => {
+              const response = await fetch(`${origin}/api/books/${record.id}`, {
+                method: 'PATCH',
+                headers: { cookie, 'x-csrf-token': freshToken, 'content-type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              return { status: response.status, note: (await response.json()).note };
+            };
+            const notes = [await patch({ note: 'Fragile' }), await patch({ price: 8 })];
+            notes.push(await patch({ note: null }));
+            // The page still renders a record whose optional field was cleared.
+            const page = await fetch(`${origin}/books`, { headers: { cookie } });
+            const html = await page.text();
+            return { created: created.status, read: read.status, reread, notes, html };
           });
           expect(booted.result.created, booted.output).toBe(201);
           expect(booted.result.read, booted.output).toBe(200);
           expect(booted.result.reread.title).toBe('Widget');
           expect(booted.result.reread.price).toBe(9);
+          expect(booted.result.notes, booted.output).toEqual([
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: 'Fragile' },
+            { status: 200, note: null },
+          ]);
+          expect(booted.result.html).toContain('Widget');
         } finally {
           await overlay.close();
         }
+      }, 900_000);
+
+      it('a full-stack project sends mail with a sender and registers idempotency after its factory', async () => {
+        expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'full-stack'])).toBe(0);
+        const project = `${root}/shop`;
+        expect(await run(['add', 'mail', '--provider', 'smtp', '--dir', project])).toBe(0);
+        expect(await run(['add', 'idempotency', '--dir', project])).toBe(0);
+        const overlay = await startOverlay();
+        const sink = await smtpSink();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          // The page host loads the server build when the application starts.
+          const built = await npmRun(project, 'build');
+          expect(built.code, built.output).toBe(0);
+          await nodeFs.writeFile(
+            `${project}/probe.ts`,
+            `import { CAPABILITIES, type IMailer } from '@setu-ts/common';
+import { createApp } from './setu.config.ts';
+const app = await createApp();
+await app.start();
+try {
+  if (!app.services.has(CAPABILITIES.IDEMPOTENCY)) throw new Error('idempotency is not registered');
+  // No \`from\`, as account and notification mail send it.
+  await app.services.get<IMailer>(CAPABILITIES.MAIL).send({ to: 'ada@example.com', subject: 'Hello', text: 'Hi' });
+} finally { await app.stop(); }
+`,
+          );
+          const sent = await runIn(project, 'npx', ['--no-install', 'tsx', 'probe.ts'], undefined, {
+            SMTP_PORT: String(sink.port),
+            MAIL_FROM: 'shop@example.com',
+            SESSION_SECRET: 's'.repeat(64),
+          });
+          expect(sent.code, sent.output).toBe(0);
+          expect(sink.received()).toContain('MAIL FROM:<shop@example.com>');
+          expect(sink.received()).toContain('RCPT TO:<ada@example.com>');
+          await nodeFs.rm(`${project}/probe.ts`);
+
+          expect(await run(['add', 'idempotency', '--store', 'redis', '--dir', project])).toBe(0);
+          const again = await npmInstall(project, overlay);
+          expect(again.code, again.output).toBe(0);
+          for (const script of ['check', 'format:check']) {
+            const checked = await npmRun(project, script);
+            expect(checked.code, checked.output).toBe(0);
+          }
+        } finally {
+          await sink.close();
+          await overlay.close();
+        }
+      }, 900_000);
+
+      it('a minimal project serves what the packages added to it register', async () => {
+        const IMPORTS = `import { CAPABILITIES, type IConfig } from '@setu-ts/common';
+import { notFound } from '@setu-ts/exceptions';
+`;
+        const ROUTES = `  app.router.get('/probe', (ctx) =>
+    ctx.response.json({
+      value: ctx.services.get<IConfig>(CAPABILITIES.CONFIG).get<string>('PROBE_VALUE'),
+      session: ctx.services.has(CAPABILITIES.SESSION),
+      flags: ctx.services.has(CAPABILITIES.FEATURE_FLAGS),
+      vectors: ctx.services.has(CAPABILITIES.VECTOR_STORE),
+    }),
+  );
+  app.router.get('/missing', () => {
+    throw notFound('no such thing');
+  });
+
+`;
+        /** Adds the probe routes to the project's own configuration. */
+        const probe = async (project: string): Promise<void> => {
+          const path = `${project}/setu.config.ts`;
+          const config = await nodeFs.readFile(path, 'utf8');
+          expect(config.split('  return app;\n')).toHaveLength(2);
+          await nodeFs.writeFile(
+            path,
+            IMPORTS + config.replace('  return app;\n', `${ROUTES}  return app;\n`),
+          );
+        };
+        const added = ['http-security', 'config', 'exceptions', 'session', 'di', 'feature-flags'];
+        const served = { value: 'from-dotenv', session: true, flags: true, vectors: true };
+        /** Scaffolds a minimal project and adds each package to it. */
+        const extended = async (runtime: string): Promise<string> => {
+          expect(await run(['new', runtime, '--runtime', runtime])).toBe(0);
+          const project = `${root}/${runtime}`;
+          for (const pkg of added) expect(await run(['add', pkg, '--dir', project])).toBe(0);
+          expect(await run(['add', 'vector-store', '--dimensions', '3', '--dir', project])).toBe(0);
+          await nodeFs.appendFile(`${project}/.env`, 'PROBE_VALUE=from-dotenv\n');
+          return project;
+        };
+
+        const node = await extended('node');
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(node, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          for (const script of ['check', 'format:check']) {
+            const checked = await npmRun(node, script);
+            expect(checked.code, checked.output).toBe(0);
+            expect(checked.output).not.toContain('W006');
+          }
+          await probe(node);
+          const built = await npmRun(node, 'build');
+          expect(built.code, built.output).toBe(0);
+          const booted = await withNodeServer(node, async (origin) => {
+            const probe = await fetch(`${origin}/probe`);
+            const missing = await fetch(`${origin}/missing`);
+            return {
+              body: await probe.json(),
+              sniffing: probe.headers.get('x-content-type-options'),
+              missing: [missing.status, missing.headers.get('content-type')],
+              problem: await missing.json(),
+            };
+          });
+          expect(booted.result.body, booted.output).toEqual(served);
+          expect(booted.result.sniffing).toBe('nosniff');
+          expect(booted.result.missing).toEqual([404, 'application/problem+json']);
+          expect(booted.result.problem).toMatchObject({ status: 404, detail: 'no such thing' });
+        } finally {
+          await overlay.close();
+        }
+
+        // Under Deno the generated start task must be allowed to read `.env`.
+        const deno = await extended('deno');
+        await useWorkspacePackages(deno);
+        await probe(deno);
+        const booted = await bootWithGeneratedPermissions(deno, ['/probe']);
+        expect(booted.statuses['/probe'], booted.output).toBe(200);
+        expect(JSON.parse(booted.bodies['/probe'] ?? 'null')).toEqual(served);
       }, 900_000);
 
       it('V12-85 g job then add queue leaves a clean check', async () => {

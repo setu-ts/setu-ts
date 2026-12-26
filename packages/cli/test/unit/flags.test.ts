@@ -9,6 +9,7 @@ import {
   suggestName,
 } from '../../src/flags.ts';
 import { readFile } from 'node:fs/promises';
+import { VALUE_FLAGS } from '../../src/constants.ts';
 
 it('V11-15 inventories every dispatched built-in name and its flag spec', async () => {
   const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
@@ -48,6 +49,53 @@ it('dispatches standalone add broker and queue selections through the real CLI',
   expect(config).toContain("broker: 'redis-streams'");
   expect(config).toContain("adapter: 'redis'");
   expect(h.fs.read('/work/api/package.json')).toContain('ioredis');
+});
+
+describe('a value on a flag that takes none', () => {
+  /** One invocation per spec, positionals included, by the label refusals use. */
+  const INVOCATIONS: Readonly<Record<string, readonly string[]>> = {
+    new: ['new', 'shop'],
+    generate: ['generate', 'route', 'orders'],
+    'generate app': ['generate', 'app', 'orders'],
+    'generate library': ['generate', 'library', 'shared'],
+    'credentials init': ['credentials', 'init'],
+    devtool: ['devtool', 'enable'],
+    'workspace ports': ['workspace', 'ports'],
+    'workspace build': ['workspace', 'build'],
+    'workspace deploy': ['workspace', 'deploy'],
+    'workspace broker': ['workspace', 'broker', 'redis'],
+    'workspace rpc': ['workspace', 'rpc', 'orders', 'http'],
+  };
+
+  it('is refused for every documented plain flag of every command, before anything runs', async () => {
+    let checked = 0;
+    for (const [label, documented] of DOCUMENTED_FLAGS) {
+      const argv = INVOCATIONS[label] ?? [label];
+      for (const flag of [...documented, 'help', 'h']) {
+        if (VALUE_FLAGS.has(flag)) continue;
+        for (const value of ['true', 'false', '1']) {
+          const option = `${flag.length === 1 ? '-' : '--'}${flag}`;
+          const h = harness();
+          expect(await h.run([...argv, `${option}=${value}`]), `${label} ${option}`).toBe(2);
+          expect(h.err.lines).toEqual([`Option ${option} takes no value; write the flag alone.`]);
+          expect(h.fs.writes).toEqual([]);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  it('keeps an empty value as the flag alone, a misspelling as unknown, and a refused flag as its own guidance', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'shop', '--template', 'rest', '--dry-run='])).toBe(0);
+    expect(h.fs.writes).toEqual([]);
+    expect(await h.run(['new', 'shop', '--dryrun=true'])).toBe(2);
+    expect(h.err.lines.join('\n')).toContain('--dry-run');
+    expect(h.err.lines.join('\n')).not.toContain('takes no value');
+    expect(await h.run(['new', 'shop', '--di=container'])).toBe(2);
+    expect(h.err.lines.join('\n')).toContain('--style class-based');
+  });
 });
 
 interface IHarness {

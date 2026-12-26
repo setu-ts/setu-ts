@@ -92,7 +92,7 @@ function aliasNotice(template: TemplateDefinition): string {
  * @returns The chosen template and host, or the refusal to print
  */
 export function resolveTemplateChoice(args: ParsedArgs): TemplateChoice {
-  if (args.flags['di'] === true) {
+  if (args.flags['di'] !== undefined) {
     return {
       ok: false,
       message:

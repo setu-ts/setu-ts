@@ -12,9 +12,11 @@
  * @module
  */
 
+import { failureText } from '../utils/filesystem-errors.ts';
+import type { CommandRunner } from '../utils/run-command.ts';
 import { posix } from 'node:path';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
 import { formatForWriter } from '../devtool/dev-entry.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
@@ -49,7 +51,7 @@ import {
 } from '../templates/project-files.ts';
 import { resolveTemplateChoice, type TemplateChoice } from '../templates/choice.ts';
 import { resolveLoggerChoice, withLogger } from '../templates/logger.ts';
-import { isCoveredDotenvName, readEnvFilePath } from '../templates/env-file.ts';
+import { isCoveredDotenvName, readDotenvFlag } from '../templates/env-file.ts';
 import { planWorkspacePeers } from '../utils/peer-dependencies.ts';
 import { listTemplates } from '../templates/registry.ts';
 import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
@@ -119,6 +121,8 @@ import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
  * Everything `runAppCommand` reaches the outside world through.
  */
 export interface AppDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** Creates secrets for ignored member configuration. */
   readonly secret?: () => string;
   /** The filesystem to read the workspace through and write the member with. */
@@ -349,7 +353,7 @@ function planMember(
       readonly ok: false;
       readonly message: string;
     } {
-  const envFile = readEnvFilePath(args.flags['dotenv']);
+  const envFile = readDotenvFlag(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
 
   const extra: GeneratedFile[] = [];
@@ -405,6 +409,7 @@ function planMember(
     profile,
     next.brokerUrl,
     grpcTargets(next.members, name),
+    (next.members.find((member) => member.name === name)?.dependsOn ?? []).length > 0,
   );
   // A starter factory owns its construction, and kernel diagnostics reach the
   // constructor only — refused here, before anything is planned, because the
@@ -851,7 +856,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   );
   // A custom dotenv name the generated `.env`/`.env.*` rules miss is recorded,
   // so the managed root .dockerignore lists it on every regeneration.
-  const envFlag = readEnvFilePath(args.flags['dotenv']);
+  const envFlag = readDotenvFlag(args.flags['dotenv']);
   const envFilePath =
     envFlag.ok &&
     envFlag.path !== undefined &&
@@ -1023,7 +1028,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         files.push({ path: root.path, contents: root.contents, managed: true });
     } catch (cause) {
       deps.error(
-        `Cannot record template peers in ${escapeName(joinPath(deps.dir, 'package.json'))}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+        `Cannot record template peers in ${escapeName(joinPath(deps.dir, 'package.json'))}: ${failureText(cause)}`,
       );
       return EXIT_ERROR;
     }
@@ -1046,9 +1051,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         );
       }
     } catch (cause) {
-      deps.error(
-        `Cannot prepare operator secrets: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+      deps.error(`Cannot prepare operator secrets: ${failureText(cause)}`);
       return EXIT_ERROR;
     }
   }
@@ -1061,7 +1064,12 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     // write the real run does not perform.
     return reportDryRunPlan(
       deps,
-      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
+      await withRefreshedBriefs(
+        deps.fs,
+        deps.dir,
+        await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
+        joinPath(deps.dir, MEMBERS_DIR, name),
+      ),
       deps.dir,
     );
   }
@@ -1078,7 +1086,12 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
+      await withRefreshedBriefs(
+        deps.fs,
+        deps.dir,
+        await formatForWriter(files, profile.runtime, deps.dir, deps.error, undefined, deps),
+        joinPath(deps.dir, MEMBERS_DIR, name),
+      ),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },
@@ -1091,9 +1104,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Failed to write: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 

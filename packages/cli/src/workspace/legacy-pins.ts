@@ -1,5 +1,5 @@
 /**
- * Moves a pre-0.9 project's framework pins onto the npm packages.
+ * Moves a project's JSR framework pins onto the npm packages.
  *
  * Before 0.9 the CLI pinned `jsr:@setu-ts/<pkg>` in a Deno import map and the
  * JSR npm-compatibility alias `npm:@jsr/setu-ts__<pkg>` in a `package.json`,
@@ -37,7 +37,7 @@ const SECTIONS: Readonly<Record<FrameworkManifest, readonly string[]>> = {
 };
 
 /**
- * The package a pre-0.9 pin names, or `undefined` for any other value.
+ * The package a JSR pin names, or `undefined` for any other value.
  *
  * @param value - A manifest entry's value
  * @returns The unscoped framework package name
@@ -150,7 +150,7 @@ export function sectionEntries(source: string, sections: readonly string[]): Sec
 }
 
 /**
- * Rewrites every pre-0.9 framework pin in one manifest.
+ * Rewrites every JSR framework pin in one manifest.
  *
  * Only an entry whose KEY is the same framework package its value names is
  * touched, so a hand-written alias pointing one name at another package is the

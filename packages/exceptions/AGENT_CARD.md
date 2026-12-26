@@ -1,7 +1,7 @@
 # @setu-ts/exceptions — HTTP errors and error responses
 
-**Add it:** REST scaffolds install this package; there is no `setu add` entry or capability. In
-`setu.config.ts`, register `errorHandler` on the global middleware pipeline.
+**Add it:** `setu add exceptions` puts `errorHandler({ format: 'rfc9457' })` on the global
+middleware pipeline; REST scaffolds already have it. It provides no capability.
 
 ## HTTP negotiation and response shaping errors
 

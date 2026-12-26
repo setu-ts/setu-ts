@@ -14,13 +14,10 @@ const DENO_MANIFEST = (...packages: readonly string[]) =>
     ),
   });
 
-it('X93-10 reports a listing-only service in the pre-write warning', async () => {
+it('says nothing about a hand-written service when it writes another', async () => {
   const h = harness({ '/app/src/services/plain.service.ts': 'export function work() {}' });
   expect(await h.run(['service', 'other'])).toBe(0);
-  expect(h.err.text()).toContain(
-    'src/services/plain.service.ts is not re-exported from src/services/index.ts: it does not export describePlain',
-  );
-  expect(h.err.text()).not.toContain('nothing registers it');
+  expect(h.err.text()).not.toContain('plain.service.ts');
 });
 
 it('prints the refused-link finding a barrel rewrite would otherwise drop silently', async () => {
@@ -595,7 +592,7 @@ describe('runGenerateCommand', () => {
       error: err.sink,
     });
     expect(code).toBe(1);
-    expect(err.text()).toContain('Failed to write: read-only fs');
+    expect(err.text()).toMatch(/^Failed to write: \/app\/src\/services\/billing\S*: read-only fs/);
   });
 
   it('refuses with exit 1 and writes nothing when a runtime marker is unreadable', async () => {
@@ -737,7 +734,7 @@ describe('runGenerateCommand', () => {
       error: err.sink,
     });
     expect(code).toBe(1);
-    expect(err.text()).toContain('Failed to write: EROFS');
+    expect(err.text()).toMatch(/^Failed to write: \/app\/src\/services\/billing\S*: EROFS/);
   });
 
   // E8's migration path, found by review. A project predating the merge is

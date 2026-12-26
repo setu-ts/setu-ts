@@ -2,7 +2,8 @@
  * Builds `dist/llms.txt` and `dist/llms-full.txt` after the Astro build.
  *
  * `llms.txt` follows the https://llmstxt.org shape: an H1, a one-line blockquote summary, a
- * pointer to the full file, one `## <group>` section per DOCS_NAV group in order, the rendered
+ * pointer to the full file, one `## <group>` section per DOCS_NAV group in order, an
+ * `## Examples` section listing every example walkthrough, the rendered
  * docs pages outside the navigation under `## More`, and a `## Packages` section listing every
  * package page, its agent card, and the `setu check` check-repairs page. `llms-full.txt`
  * concatenates the docs pages' Markdown in the same order, each preceded by an HTML comment
@@ -26,7 +27,7 @@ import { gfm } from 'micromark-extension-gfm';
 import { decodeString } from 'micromark-util-decode-string';
 import { rewriteHref } from '../src/lib/docs-links.ts';
 import { DOCS_DESCRIPTIONS, DOCS_NAV } from '../src/lib/docs-nav.ts';
-import { EXAMPLE_FILES, PACKAGES, readSource, TRACKED_FILES } from '../src/lib/repository.ts';
+import { APPS, EXAMPLE_FILES, PACKAGES, readSource, TRACKED_FILES } from '../src/lib/repository.ts';
 
 /** The production origin every generated URL is written against. */
 export const SITE_BASE = 'https://setu-ts.dev';
@@ -335,6 +336,49 @@ export function rewriteMarkdownLinks(source, sourceDirectory, exampleFiles, page
   return { markdown: rewritten, count: ranges.length };
 }
 
+/**
+ * The index entry of an example walkthrough page, read from the README it renders: its first
+ * `# ` heading and its first paragraph, which the page itself opens with. Comments and
+ * everything else before the paragraph are skipped, its lines are joined, and its links are
+ * made absolute the way the rendered page's are.
+ *
+ * @param {string} app - The example's directory name under `apps/`.
+ * @param {string} markdown - The example's README.
+ * @param {Readonly<Record<string, readonly string[]>>} [exampleFiles] - The example reading
+ *   lists; defaults to none, as tests pass.
+ * @returns {{ app: string, title: string, description: string }} The entry.
+ * @throws {Error} Naming the example whose README has no such heading or paragraph.
+ * @since 0.15.0
+ */
+export function exampleEntry(app, markdown, exampleFiles = {}) {
+  const source = withoutByteOrderMark(markdown);
+  const blocks = parseMarkdown(source).children;
+  const text = (node, from = node) =>
+    source.slice(from.position.start.offset, node.position.end.offset);
+  const heading = blocks.find((node) => node.type === 'heading' && node.depth === 1);
+  const paragraph = blocks.find((node) => node.type === 'paragraph');
+  if (heading === undefined || heading.children.length === 0 || paragraph === undefined) {
+    throw new Error(`llms: apps/${app}/README.md has no H1 and paragraph to name in the index`);
+  }
+  const rewritten = rewriteMarkdownLinks(
+    text(paragraph),
+    `apps/${app}`,
+    exampleFiles,
+    exampleRoute(app),
+  );
+  assertAbsoluteLinks(rewritten.count, rewritten.markdown, `apps/${app}/README.md`);
+  return {
+    app,
+    title: text(heading.children.at(-1), heading.children[0]),
+    description: rewritten.markdown.replace(/\s*\n\s*/g, ' '),
+  };
+}
+
+/** The site route of an example's walkthrough page. */
+function exampleRoute(app) {
+  return `/examples/${app}/`;
+}
+
 /** Renders one `- [Title](url): description` line, refusing an unnameable page. */
 function indexEntry(page, descriptions) {
   const description = descriptions[page.slug];
@@ -349,11 +393,13 @@ function indexEntry(page, descriptions) {
 
 /**
  * Renders the `llms.txt` index text: the H1, the summary blockquote, the pointer to the full
- * file, one section per nav group in order, `## More`, and `## Packages`.
+ * file, one section per nav group in order, `## Examples`, `## More`, and `## Packages`.
  *
  * @param {object} input - The inputs.
  * @param {Array<{ label: string, items: Array<object> }>} input.grouped - The nav groups in
  *   order, from {@link orderDocsPages}.
+ * @param {Array<{ app: string, title: string, description: string }>} input.examples - The
+ *   example walkthroughs, from {@link exampleEntry}.
  * @param {Array<object>} input.more - The pages outside the nav, from {@link orderDocsPages}.
  * @param {Record<string, string>} input.descriptions - The `DOCS_DESCRIPTIONS` map.
  * @param {Array<{ name: string, slug: string, description: string, card: boolean, repairs: boolean }>}
@@ -364,13 +410,17 @@ function indexEntry(page, descriptions) {
  * @throws {Error} When a page lacks a description or a nameable H1.
  * @since 0.14.0
  */
-export function buildLlmsIndex({ grouped, more, descriptions, packages, checkRepairs }) {
+export function buildLlmsIndex({ grouped, examples, more, descriptions, packages, checkRepairs }) {
   const lines = ['# Setu-TS', '', `> ${SUMMARY}`, '', FULL_INDEX_LINE, ''];
   for (const group of grouped) {
     lines.push(`## ${group.label}`, '');
     for (const page of group.items) lines.push(indexEntry(page, descriptions));
     lines.push('');
   }
+  lines.push('## Examples', '');
+  for (const { app, title, description } of examples)
+    lines.push(`- [${title}](${SITE_BASE}${exampleRoute(app)}): ${description}`);
+  lines.push('');
   lines.push('## More', '');
   for (const page of more) lines.push(indexEntry(page, descriptions));
   lines.push('');
@@ -475,7 +525,7 @@ export function buildLlmsFull(pages, exampleFiles = {}) {
  * @param {string} options.dist - The build output directory to write both files into.
  * @returns {Promise<Array<string>>} The two absolute file paths written.
  * @throws {Error} When `DOCS_DESCRIPTIONS` is incomplete (from
- *   {@link assertDescriptionsComplete}) or a page cannot be named.
+ *   {@link assertDescriptionsComplete}), or a page or an example cannot be named.
  * @since 0.14.0
  */
 export async function writeLlmsFiles({ dist }) {
@@ -489,6 +539,9 @@ export async function writeLlmsFiles({ dist }) {
   const repairSkill = readSource('packages/cli/skills/setu-check/SKILL.md');
   const llmsTxt = buildLlmsIndex({
     grouped,
+    examples: APPS.map((app) =>
+      exampleEntry(app, readSource(`apps/${app}/README.md`), EXAMPLE_FILES),
+    ),
     more,
     descriptions: DOCS_DESCRIPTIONS,
     packages: PACKAGES,

@@ -38,6 +38,9 @@ function importSymbols(names: DerivedNames): readonly string[] {
   return [`${names.pascal}Ingress`];
 }
 
+const COMMAND =
+  'setu generate job / ws-route / event-handler / command-handler / query-handler / subscription / responder';
+
 function modulePath(schematic: string, kebab: string): string {
   return `./${kebab}.${schematic}.ts`;
 }
@@ -49,7 +52,7 @@ function renderIngressBarrel(artifacts: SeamArtifacts): string {
   const classes = names.map((name) => importSymbols(artifactNames(name))[0]);
 
   return assembleSeamBarrel(
-    seamHeader('setu generate job / ws-route / event-handler / command-handler / query-handler', [
+    seamHeader(COMMAND, [
       `DecoratorPlugin({ ingress: [...${INGRESS_HANDLERS_EXPORT}] })`,
       `a starter's \`decorators: { ingress: [...${INGRESS_HANDLERS_EXPORT}] }\` arm`,
     ]),

@@ -54,6 +54,8 @@ it(
   async () => {
     await cli(['new', 'api', '--template', 'rest']);
     const project = `${root}/api`;
+    const bookmarks = ['--fields', 'title:string,note:string?'];
+    await cli(['g', 'module', 'bookmarks', ...bookmarks, '--dir', project]);
     await cli(['add', 'sdk', '--dir', project]);
     const installed = await npmInstall(project, overlay);
     expect(installed.code, installed.output).toBe(0);
@@ -105,6 +107,8 @@ it(
     expect(generated).toContain('readonly status: 401');
     expect(generated).toContain('file: globalThis.Blob;');
     expect(generated).toContain('multipart: opts.body,');
+    // An optional field of a generated module is nullable in the request and the response.
+    expect(generated).toMatch(/\bnote\?: string \| null;/);
     await script(project, 'client:check');
     await script(project, 'format');
     for (const name of ['check', 'lint', 'format:check', 'build']) await script(project, name);
@@ -126,6 +130,12 @@ it(
       ]);
       expect(call.code, call.output).toBe(0);
       expect(call.output).toContain('m129 generated call passed');
+      const cleared = await runIn(project, 'tsx', [
+        '--eval',
+        `import { createClient } from '@setu-ts/sdk'; import { createApi } from './src/clientsdk/api.ts'; const api = createApi(createClient({ baseUrl: '${origin}' })); (async () => { const created = await api.postBookmarks({ body: { title: 'Docs', note: 'Later' } }); const id = created.data.id; await api.patchBookmarksById(id, { body: { note: null } }); const read = await api.getBookmarksById(id); if (read.status !== 200 || read.data.note !== null) throw new Error('not cleared: ' + JSON.stringify(read.data)); console.log('the generated client cleared an optional field'); })();`,
+      ]);
+      expect(cleared.code, cleared.output).toBe(0);
+      expect(cleared.output).toContain('the generated client cleared an optional field');
       const upload = await runIn(project, 'tsx', [
         '--eval',
         `import { createClient } from '@setu-ts/sdk'; import { createApi } from './src/clientsdk/api.ts'; const api = createApi(createClient({ baseUrl: '${origin}' })); (async () => { const created = await api.uploadFile({ body: { title: 'Hello', file: new File(['hello m137c'], 'hello.txt', { type: 'text/plain' }) } }); const read = await api.readUpload(created.data.id); if (read.data.filename !== 'hello.txt' || read.data.mimeType !== 'text/plain' || read.data.text !== 'hello m137c') throw new Error('wrong uploaded file: ' + JSON.stringify(read.data)); console.log('m137c generated upload and read-back passed'); })();`,

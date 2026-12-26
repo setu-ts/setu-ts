@@ -126,14 +126,14 @@ describe('runLibraryCommand', () => {
       const h = harness(undefined, true, 'bun');
       if (setting !== undefined)
         await h.fs.writeFile('/acme/bunfig.toml', new TextEncoder().encode(setting));
-      const before = [...h.fs.writes];
+      const before = [...h.fs.projectWrites];
       const refused = setting !== undefined && !setting.includes('hoisted');
       expect(await h.run(['library', 'shared', '--dry-run'])).toBe(refused ? 1 : 0);
-      expect(h.fs.writes).toEqual(before);
+      expect(h.fs.projectWrites).toEqual(before);
       expect(await h.run(['library', 'shared'])).toBe(refused ? 1 : 0);
       if (refused) {
         expect(h.err.text()).toContain('linker = "hoisted"');
-        expect(h.fs.writes).toEqual(before);
+        expect(h.fs.projectWrites).toEqual(before);
       } else if (setting === undefined) {
         // A missing file is created with the planner's own content, cooldown
         // included — a member installing from the root inherits both.
@@ -148,18 +148,18 @@ describe('runLibraryCommand', () => {
     // file): each makes the bounded read throw, which once escaped as a stack.
     const h = harness(undefined, true, 'bun');
     await h.fs.mkdir('/acme/bunfig.toml', { recursive: true });
-    const before = [...h.fs.writes];
+    const before = [...h.fs.projectWrites];
     expect(await h.run(['library', 'shared'])).toBe(1);
     expect(h.err.text()).toContain('/acme/bunfig.toml: expected a regular file at most 1 MiB');
-    expect(h.fs.writes).toEqual(before);
+    expect(h.fs.projectWrites).toEqual(before);
   });
   it('dry-run collision refuses without writing', async () => {
     const h = harness();
     await h.fs.writeFile('/acme/libs/widget/src/index.ts', new TextEncoder().encode('mine'));
-    const writes = [...h.fs.writes];
+    const writes = [...h.fs.projectWrites];
     expect(await h.run(['library', 'widget', '--dry-run'])).toBe(1);
     expect(h.err.text()).toContain('WOULD REFUSE: /acme/libs/widget/src/index.ts already exists');
-    expect(h.fs.writes).toEqual(writes);
+    expect(h.fs.projectWrites).toEqual(writes);
   });
   it('prints its usage under --help and exits 0', async () => {
     const h = harness();
@@ -213,20 +213,20 @@ describe('runLibraryCommand', () => {
   it('refuses a malformed manifest with the diagnostic and no create-workspace hint', async () => {
     const h = harness();
     await h.fs.writeFile(`/acme/${WORKSPACE_MANIFEST}`, new TextEncoder().encode('{ not json'));
-    const before = [...h.fs.writes];
+    const before = [...h.fs.projectWrites];
     expect(await h.run(['library', 'shared'])).toBe(1);
     expect(h.err.text()).toContain(`No usable ${WORKSPACE_MANIFEST} in /acme`);
     expect(h.err.text()).not.toContain('--workspace');
     expect(h.err.text()).toContain(`fix ${WORKSPACE_MANIFEST}, then run this again`);
-    expect(h.fs.writes).toEqual(before);
+    expect(h.fs.projectWrites).toEqual(before);
   });
 
   it('creates the library under libs/, with a barrel and a test', async () => {
     const h = harness();
     expect(await h.run(['library', 'shared'])).toBe(0);
-    expect(h.fs.writes).toContain('/acme/libs/shared/deno.json');
-    expect(h.fs.writes).toContain('/acme/libs/shared/src/index.ts');
-    expect(h.fs.writes).toContain('/acme/libs/shared/test/shared.test.ts');
+    expect(h.fs.projectWrites).toContain('/acme/libs/shared/deno.json');
+    expect(h.fs.projectWrites).toContain('/acme/libs/shared/src/index.ts');
+    expect(h.fs.projectWrites).toContain('/acme/libs/shared/test/shared.test.ts');
   });
 
   // Both fields are what make a sibling's `import '@acme/shared'` resolve — a
@@ -269,7 +269,7 @@ describe('runLibraryCommand', () => {
   it('leaves a root that already declares the libs glob untouched', async () => {
     const h = harness();
     expect(await h.run(['library', 'shared'])).toBe(0);
-    expect(h.fs.writes).not.toContain(`/acme/${ROOT_MANIFEST}`);
+    expect(h.fs.projectWrites).not.toContain(`/acme/${ROOT_MANIFEST}`);
   });
 
   // Without the glob Deno does not treat the directory as a member, so every
@@ -310,10 +310,10 @@ describe('runLibraryCommand', () => {
   it('refuses when the library already has files on disk', async () => {
     const h = harness();
     h.fs.writeFile('/acme/libs/shared/src/index.ts', new TextEncoder().encode('mine'));
-    const before = h.fs.writes.length;
+    const before = h.fs.projectWrites.length;
     expect(await h.run(['library', 'shared'])).toBe(1);
     expect(h.err.text()).toContain('Refusing to overwrite');
-    expect(h.fs.writes.length).toBe(before);
+    expect(h.fs.projectWrites.length).toBe(before);
   });
 
   it('tells the caller how to import what it just created', async () => {
@@ -347,7 +347,7 @@ it('rolls back a failed library write and reports scalar and Error failures', as
     const h = harness();
     h.fs.writeFile = () => Promise.reject(cause);
     expect(await h.run(['library', 'shared'])).toBe(1);
-    expect(h.err.text()).toContain('Failed to write: disk refused');
+    expect(h.err.text()).toMatch(/^Failed to write: \/acme\/libs\/shared\/\S+: disk refused/);
   }
 });
 

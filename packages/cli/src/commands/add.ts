@@ -1,3 +1,6 @@
+import { failureText } from '../utils/filesystem-errors.ts';
+import type { CommandRunner } from '../utils/run-command.ts';
+import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
 import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 /**
  * `setu add <plugin>` — installing a framework package into a project.
@@ -25,8 +28,12 @@ import {
   type SessionOptionsFact,
 } from '../diagnostics/config-ast.ts';
 import {
+  drizzleOutput,
   existingDrizzleDialect,
+  existingSchemaTool,
+  type ExistingSchemaTool,
   otherSchemaToolRefusal,
+  prismaSpec,
   withDatabaseScripts,
   databaseConfig,
 } from './add-database.ts';
@@ -44,7 +51,11 @@ import {
 import { renderModuleIndex } from '../seams/modules.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
-import { refuseHeldModule, renderHeldBarrel } from '../diagnostics/render.ts';
+import {
+  refuseHeldModule,
+  refuseLegacyRegistrations,
+  renderHeldBarrel,
+} from '../diagnostics/render.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { reportDryRunPlan } from '../utils/file-writer.ts';
 import { afterLastImport } from '../utils/import-placement.ts';
@@ -66,16 +77,13 @@ import {
 } from '../constants.ts';
 import {
   type GeneratedFile,
-  type ICliFileSystem,
   findExisting,
   joinPath,
   readExistingText,
   resolveDir,
   writeFiles,
 } from '../utils/file-writer.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
 import {
-  assignedEnvValue,
   planAddEnvVariable,
   planIgnoreEntries,
   planMemberEnvFileRecord,
@@ -83,6 +91,8 @@ import {
   readProjectText,
   withEnvVariable,
 } from '../utils/env-planning.ts';
+import { assignedEnvValue } from '../utils/env-assignment.ts';
+import { planTestSecrets } from '../utils/test-secrets.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -93,6 +103,7 @@ import {
   renderLocalTransportSection,
   resolveHost,
 } from '../templates/project-files.ts';
+import { APP_SUPPORT_PATH } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
@@ -113,12 +124,14 @@ import {
   starterArmSet,
   starterOptionValue,
   withStarterOption,
+  withStarterOptionReplaced,
   withStarterArmEntry,
   starterLiteralEntries,
 } from './starter-options.ts';
 import { stringFlag } from '../args.ts';
 import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { findWorkspaceMarker } from '../utils/project-detector.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
@@ -148,12 +161,12 @@ import {
   findSecretCollision,
   manifestProblemDetail,
   renderWorkspaceManifest,
-  workspaceProjectSlugOf,
   workspaceSecretVariables,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
+import { projectComposeName } from '../workspace/compose-name.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { applyTransportChange } from './workspace.ts';
@@ -171,9 +184,9 @@ import {
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 import { CLIENT_RANGES, TELEMETRY_PEERS } from '../templates/client-dependencies.ts';
 import {
-  telemetryArmOfDependencies,
+  isGeneratedTelemetryPreload,
+  telemetryArmsOfDependencies,
   TELEMETRY_HOOK_MODULES,
-  TELEMETRY_PRELOAD_CONTENTS,
   TELEMETRY_PRELOAD_PATH,
   telemetryHookModules,
   telemetryPreloadContents,
@@ -226,6 +239,8 @@ import { RUNTIME_WIRING } from '../templates/rest.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
 export interface AddCommandDependencies extends IProjectLockDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh local secret when adding session support. */
@@ -427,6 +442,14 @@ export const RUNTIME_RESTRICTIONS: ReadonlyMap<
     },
   ],
   [
+    'static-plugin',
+    {
+      runtimes: ['deno', 'node', 'bun'],
+      reason:
+        'it reads files from disk, which a Worker does not have; on Workers, serve files as static assets through [assets] in wrangler.toml (a full-stack project already serves public/ that way)',
+    },
+  ],
+  [
     'cache-plugin',
     {
       runtimes: ['deno', 'node', 'bun'],
@@ -570,12 +593,27 @@ export function addSeam(
   return { args, imports: seamLocalImports(specs), files: seamFiles(specs, artifacts) };
 }
 
+/** The memory vector store's registration, for vectors of the given length. */
+function memoryVectorStoreCall(dimensions: number): string {
+  return `VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: ${dimensions} }] })`;
+}
+
+/** The store class {@linkcode memoryVectorStoreCall} reads, from the plugin's own package. */
+const MEMORY_VECTOR_STORE_IMPORT: readonly LocalImport[] = [
+  { symbols: ['MemoryVectorStore'], from: '@setu-ts/vector-store-plugin' },
+];
+
 /** The concrete registration to show when configuration belongs to the application. */
 function registrationLine(
   bare: string,
   signedValues = false,
   rememberSeconds?: number,
+  runtime?: TargetRuntime,
 ): string | undefined {
+  // The two whose whole call depends on nothing the application owns: the text
+  // printed is the text this command writes where it can.
+  if (runtime !== undefined && (bare === 'http-security-plugin' || bare === 'config-plugin'))
+    return backendCallRegistration(bare, '', runtime);
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
   if (bare === 'mcp-plugin') return 'McpPlugin({})';
@@ -614,7 +652,7 @@ function registrationLine(
   }
   if (bare === 'multi-tenancy-plugin') return "MultiTenancyPlugin({ resolver: 'header' })";
   if (bare === 'vector-store-plugin') {
-    return "VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: 768 }] })";
+    return memoryVectorStoreCall(768);
   }
   if (bare === 'service-discovery-plugin') {
     return "ServiceDiscoveryPlugin({ provider: 'static', services: {} })";
@@ -643,9 +681,18 @@ function registrationLine(
  * @returns `true` when the same options are present
  */
 function sameOptions(existing: string, literal: string): boolean {
-  const normalize = (text: string): string => text.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
-  const body = normalize(literal).replace(/^\{|\}$/g, '');
-  return body !== '' && normalize(existing).includes(body);
+  const body = layoutFree(literal).replace(/^\{|\}$/g, '');
+  return body !== '' && layoutFree(existing).includes(body);
+}
+
+/** Options text without the whitespace and trailing commas a formatter chooses. */
+function layoutFree(text: string): string {
+  return text.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
+}
+
+/** Whether options are exactly these and nothing more, whatever their layout. */
+function onlyOptions(existing: string, literal: string): boolean {
+  return layoutFree(existing) === layoutFree(literal);
 }
 
 /**
@@ -662,6 +709,38 @@ function escapeRegExp(name: string): string {
 }
 
 /**
+ * The body of the async `createApp` the full-stack template writes. Its header
+ * is presented to the strict factory recognizer as the synchronous one, padded
+ * so every offset still points into the source.
+ *
+ * @param source - The config source
+ * @returns The factory's scope, or `undefined` when it is not classified
+ */
+function asyncFactoryScope(source: string): ReturnType<typeof factoryScope> {
+  return factoryScope(
+    source
+      .replace(/^export async function createApp/m, 'export function createApp      ')
+      .replace(': Promise<IKernelApplication>', ': IKernelApplication         '),
+  );
+}
+
+/**
+ * The app factory's body in either form a template writes: the plugin list's
+ * synchronous factory, or the full-stack starter's async one.
+ *
+ * @param source - The config source
+ * @returns The factory's scope, or `undefined` when it is not classified
+ */
+function appFactoryScope(source: string): ReturnType<typeof factoryScope> {
+  return (
+    factoryScope(source) ??
+    (composingStarter(source)?.symbol === 'createFullStackAppFromConfig'
+      ? asyncFactoryScope(source)
+      : undefined)
+  );
+}
+
+/**
  * The source text of each call's arguments to a provider inside the app factory.
  *
  * Calls are found on masked code, so a mention in a comment or string is not a call, and
@@ -673,10 +752,21 @@ function escapeRegExp(name: string): string {
  * @returns Each call's argument text; empty when the factory is not classified
  */
 function providerCallArguments(source: string, bare: string, symbol: string): readonly string[] {
+  return providerCallSpans(source, bare, symbol).map(({ open, close }) =>
+    source.slice(open + 1, close),
+  );
+}
+
+/** Where each of those calls opens and closes its parentheses. */
+function providerCallSpans(
+  source: string,
+  bare: string,
+  symbol: string,
+): readonly { readonly open: number; readonly close: number }[] {
   const binding = providerBinding(source, bare, symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return [];
-  const found: string[] = [];
+  const found: { open: number; close: number }[] = [];
   const call = new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g');
   for (const match of scope.code.slice(scope.start, scope.end).matchAll(call)) {
     const open = scope.start + match.index + match[0].length - 1;
@@ -685,7 +775,7 @@ function providerCallArguments(source: string, bare: string, symbol: string): re
       const c = scope.code[at];
       if (c === '(' || c === '{' || c === '[') depth++;
       else if ((c === ')' || c === '}' || c === ']') && --depth === 0) {
-        found.push(source.slice(open + 1, at));
+        found.push({ open, close: at });
         break;
       }
     }
@@ -770,32 +860,43 @@ function printTransactionalNote(state: TransactionalState, log: (line: string) =
  * @param source - The configuration source
  * @param bare - The plugin package, without the scope
  * @param args - The transport options to pass
- * @returns The rewritten source, or `undefined` when the call is not that bare call
+ * @param own - Arguments this command itself writes by default; a call holding
+ *   exactly these is the CLI's as a bare one is
+ * @returns The rewritten source, or `undefined` when the call is not one of those
  */
-function withBareCallArguments(source: string, bare: string, args: string): string | undefined {
+function withBareCallArguments(
+  source: string,
+  bare: string,
+  args: string,
+  own?: string,
+): string | undefined {
   const symbol = ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
   if (symbol === undefined) return undefined;
   const binding = providerBinding(source, bare, symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
-  const body = scope.code.slice(scope.start, scope.end);
-  const bareCalls = [
-    ...body.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\(\\s*\\)`, 'g')),
-  ];
+  const replaceable = providerCallSpans(source, bare, symbol).filter(({ open, close }) => {
+    const existing = source.slice(open + 1, close);
+    return (
+      scope.code.slice(open - binding.length, open) === binding &&
+      (existing.trim() === '' ||
+        (own !== undefined && onlyOptions(existing, own) && !onlyOptions(args, own)))
+    );
+  });
   const uses = [
     ...maskImportDeclarations(maskComments(source) ?? source).matchAll(
       new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}(?![\\w$])`, 'g'),
     ),
   ];
-  if (bareCalls.length !== 1 || uses.length !== 1) return undefined;
-  const at = scope.start + bareCalls[0]!.index;
+  if (replaceable.length !== 1 || uses.length !== 1) return undefined;
+  const at = replaceable[0]!.open - binding.length;
   // Rendered at the width the project formats at, at the call's own column: a
   // long options literal — the SMTP arm, say — breaks the way `deno fmt` breaks
   // it instead of being written as one over-wide line. An upgrade that already
   // fits stays the one line it was.
   const lineStart = source.lastIndexOf('\n', at - 1) + 1;
   const call = renderPluginCall(binding, args, at - lineStart);
-  return `${source.slice(0, at)}${call}${source.slice(at + bareCalls[0]![0].length)}`;
+  return `${source.slice(0, at)}${call}${source.slice(replaceable[0]!.close + 1)}`;
 }
 
 /**
@@ -858,7 +959,7 @@ function withCallArgumentEntries(
   const factory = symbol ?? ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
   if (factory === undefined) return undefined;
   const binding = providerBinding(source, bare, factory);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
   const body = scope.code.slice(scope.start, scope.end);
   const calls = [...body.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g'))];
@@ -1216,6 +1317,7 @@ function printWorkersIdempotencyNote(log: (line: string) => void): void {
  * @param optionCallWritten - Whether the parser found an `AuthPlugin` or
  *   `SessionPlugin` factory call (renamed imports included), or could not
  *   decide, so a call may exist
+ * @param runtime - The project's target runtime, for the calls that differ by it
  */
 function printWiringNote(
   source: string | undefined,
@@ -1230,6 +1332,7 @@ function printWiringNote(
   sessionOptions?: SessionOptionsFact,
   optionSource?: FactSource,
   optionCallWritten = false,
+  runtime?: TargetRuntime,
 ): void {
   if (bare === 'mcp-plugin') {
     log(
@@ -1370,7 +1473,7 @@ function printWiringNote(
         (GATED_STARTER_ARMS.has(bare) ||
           (bare === 'session-plugin' && rememberSeconds !== undefined)) &&
         !(bare === 'auth-plugin' && fullStack)
-          ? registrationLine(bare, signedValues, rememberSeconds)
+          ? registrationLine(bare, signedValues, rememberSeconds, runtime)
           : undefined;
       if (line !== undefined) {
         // `static` is a full-stack arm only, where React Router already serves GET /*.
@@ -1407,7 +1510,7 @@ function printWiringNote(
       return;
     }
   }
-  const registration = registrationLine(bare, signedValues, rememberSeconds);
+  const registration = registrationLine(bare, signedValues, rememberSeconds, runtime);
   const factory = registration?.slice(0, registration.indexOf('('));
   // Guidance is suppressed only by a real call in code. Inserting refuses on any
   // possible use (fail closed); guidance must not ALSO go quiet then, or a mention
@@ -1466,18 +1569,22 @@ function printWiringNote(
           : registration;
     log(
       starter === undefined
-        ? // The memory vector store is the one §3.1 backend the CLI never writes:
-          // its collections and dimensions are the application's (M135 §3.13).
+        ? // The memory vector store's length belongs to the application's embedding
+          // model, so its call is written only when `--dimensions` names it.
           bare === 'vector-store-plugin'
           ? `  Register it yourself; this is the one step left: ${call}`
           : `  Register ${call} in setu.config.ts.`
-        : transportArgs !== undefined && starter.symbol === 'createFullStackAppFromConfig'
-          ? // These options read the starter callback's `config`, which the code after
-            // the factory cannot see (M139d review H1).
-            `  Register ${call} where config is in scope; do not put it after the factory.`
-          : `  Register it after the factory returns: app.register(${call});`,
+        : `  Register it after the factory returns: app.register(${call});`,
     );
     for (const line of registrationImports(call, bare)) log(line);
+    if (
+      bare === 'vector-store-plugin' &&
+      transactionalCall === undefined &&
+      runtime !== 'cloudflare-workers'
+    )
+      log(
+        "  Or run it with --dimensions <n>, your embedding model's vector length, to have the memory store registered.",
+      );
     for (const item of seam?.imports ?? []) {
       log(`  Import ${item.symbols.join(', ')} from '${item.from}' for it.`);
     }
@@ -1540,7 +1647,7 @@ function seamGapLines(
   const provider = ZERO_CONFIG_WIRINGS.get(bare);
   if (provider === undefined) return [];
   const binding = providerBinding(source, bare, provider.symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return [];
   const calls = callArguments(scope.code.slice(scope.start, scope.end), binding);
   if (calls.length === 0) return [];
@@ -1691,20 +1798,21 @@ const DRIVER_INSTRUMENTATION: Readonly<
 const PRISMA_MARIADB_ADAPTER = '@prisma/adapter-mariadb';
 
 /**
- * Reads the project's database driver: the first of `pg`, `mysql2` or
- * `mongodb` its `package.json` dependencies (or Deno import map) declare, or —
- * for the drizzle-on-PostgreSQL arm, whose driver is app-owned and never in a
- * manifest — the dialect a kept `drizzle.config.ts` names. The same bounded
- * read {@linkcode declaresIoredis} makes, plus the config's own dialect read.
+ * Reads the project's database drivers: each of `pg`, `mysql2` and `mongodb`
+ * its `package.json` dependencies (or Deno import map) declare, plus `pg` for a
+ * Drizzle project on PostgreSQL, whose driver is app-owned and may be in no
+ * manifest: there the dialect a kept `drizzle.config.ts` names decides. The same
+ * bounded read {@linkcode declaresIoredis} makes, plus the config's own dialect read.
  *
  * @param fs - The file system
  * @param dir - The project directory
- * @returns The database arm, or `undefined` when no driver is declared
+ * @returns The drivers, empty when none is declared
  */
-async function declaredDatabaseDriver(
+async function declaredDatabaseDrivers(
   fs: IFileSystem,
   dir: string,
-): Promise<TelemetryDriverArm | undefined> {
+): Promise<readonly TelemetryDriverArm[]> {
+  const declared = new Set<string>();
   for (const [file, keys] of [
     ['package.json', ['dependencies', 'devDependencies']],
     ['deno.json', ['imports']],
@@ -1719,18 +1827,13 @@ async function declaredDatabaseDriver(
     for (const key of keys) {
       const section = (parsed as Record<string, unknown>)[key];
       if (section !== null && typeof section === 'object') {
-        const names = Object.keys(section as Record<string, unknown>);
-        // Prisma-on-PostgreSQL runs the pg driver under its adapter; the
-        // mariadb adapter (Prisma on MySQL) names no instrumented driver.
-        if (names.includes('@prisma/adapter-pg')) return 'pg';
-        const driver = telemetryArmOfDependencies(names);
-        if (driver !== undefined) return driver;
+        for (const name of Object.keys(section as Record<string, unknown>)) declared.add(name);
       }
     }
   }
-  // The drizzle-on-PostgreSQL arm: the driver is app-owned, so the dialect is
-  // the fact. A config naming another dialect (sqlite) hooks nothing.
-  return (await existingDrizzleDialect(fs, dir)) === 'postgresql' ? 'pg' : undefined;
+  // A config naming another dialect (sqlite) adds no driver.
+  if ((await existingDrizzleDialect(fs, dir)) === 'postgresql') declared.add('pg');
+  return telemetryArmsOfDependencies(declared);
 }
 
 /**
@@ -1780,14 +1883,14 @@ async function declaresPrismaMariadb(fs: IFileSystem, dir: string): Promise<bool
  * @param bare - Bare package name being added
  * @param runtime - The detected target runtime
  * @param client - The project's Redis client, when it has one
- * @param driver - The project's database driver arm, when one is declared
+ * @param drivers - The database drivers the project declares
  * @returns Each package and the range to record for it
  */
 function telemetryPackagesFor(
   bare: string,
   runtime: TargetRuntime,
   client: RedisClient | undefined,
-  driver: TelemetryDriverArm | undefined,
+  drivers: readonly TelemetryDriverArm[],
 ): readonly { readonly name: string; readonly range: string }[] {
   if (bare !== 'telemetry-plugin' || runtime === 'cloudflare-workers') return [];
   const names = [
@@ -1796,7 +1899,7 @@ function telemetryPackagesFor(
       ? [
           '@opentelemetry/instrumentation',
           ...(client === undefined ? [] : [REDIS_INSTRUMENTATION[client].pkg]),
-          ...(driver === undefined ? [] : [DRIVER_INSTRUMENTATION[driver].pkg]),
+          ...drivers.map((driver) => DRIVER_INSTRUMENTATION[driver].pkg),
         ]
       : []),
   ];
@@ -1996,10 +2099,12 @@ const WRITTEN_PROVIDERS: ReadonlyMap<string, string> = new Map([
   ['database-plugin', 'DatabasePlugin'],
   ['auth-plugin', 'AuthPlugin'],
   ['telemetry-plugin', 'TelemetryPlugin'],
-  // `setu add session --remember <seconds>` writes the call, so the
-  // writer must accept its arguments. A plain `add session` passes none and
-  // keeps printing the registration, exactly as before.
   ['session-plugin', 'SessionPlugin'],
+  ['http-security-plugin', 'HttpSecurityPlugin'],
+  ['config-plugin', 'ConfigPlugin'],
+  ['di-plugin', 'DiPlugin'],
+  ['feature-flags-plugin', 'FeatureFlagsPlugin'],
+  ['vector-store-plugin', 'VectorStorePlugin'],
 ]);
 
 /** One extra import merged into a configuration, and the new import lines the merge added. */
@@ -2270,6 +2375,7 @@ function mergeConfigImports(
  * @param bare - Bare package name of the provider
  * @param args - The written arguments for the upgraded call
  * @param extraImports - The imports the upgraded call reads, when any
+ * @param own - Arguments that mark a call as the CLI's own, beside none at all
  * @returns The edited configuration, or `undefined` when no bare call was
  *   upgraded or the imports cannot be merged
  */
@@ -2278,10 +2384,11 @@ function withUpgradedCall(
   bare: string,
   args: string,
   extraImports: readonly LocalImport[] | undefined,
+  own?: string,
 ): string | undefined {
   const merged = mergeConfigImports(source, extraImports);
   if (merged === undefined) return undefined;
-  const rewritten = withBareCallArguments(merged.source, bare, args);
+  const rewritten = withBareCallArguments(merged.source, bare, args, own);
   if (rewritten === undefined) return undefined;
   return merged.lines.length === 0
     ? rewritten
@@ -2333,9 +2440,17 @@ function withRegistration(
   factoryMode = false,
   extraImports?: readonly LocalImport[],
 ): string | undefined {
+  // What the call reads from the plugin's own package joins the plugin's import:
+  // a second import of that package would hide the call from every later run.
+  const own = (extraImports ?? []).filter((item) => item.from === `@setu-ts/${bare}`);
+  if (own.length > 0 && packageSpecifierCount(maskComments(source) ?? source, bare) !== 0)
+    return undefined;
   // The extra imports merge before anything reads an offset: a merged clause
   // shifts every later position in the file.
-  const extra = mergeConfigImports(source, extraImports);
+  const extra = mergeConfigImports(
+    source,
+    extraImports?.filter((item) => !own.includes(item)),
+  );
   if (extra === undefined) return undefined;
   source = extra.source;
   const provider =
@@ -2357,15 +2472,7 @@ function withRegistration(
     : workersList
       ? '...GENERATED_PLUGINS'
       : '...(devtool?.plugins ?? [])';
-  // The full-stack scaffold is async. Preserve offsets while presenting its
-  // explicit Promise annotation to the existing strict factory recognizer.
-  const scope = factoryScope(
-    factoryMode
-      ? source
-          .replace(/^export async function createApp/m, 'export function createApp      ')
-          .replace(': Promise<IKernelApplication>', ': IKernelApplication         ')
-      : source,
-  );
+  const scope = factoryMode ? asyncFactoryScope(source) : factoryScope(source);
   const code = scope?.code.slice(scope.start, scope.end);
   // The spread as an ARRAY ELEMENT: followed by `,` or `]`, on its own line (the
   // CLI's Deno rendering) or inline (Prettier's rendering of a short array, which
@@ -2387,7 +2494,9 @@ function withRegistration(
   if (code === undefined || anchorMatch === null || code.split(anchor).length !== 2) {
     return undefined;
   }
-  const providerImport = `import { ${provider.symbol} } from '@setu-ts/${bare}';`;
+  const providerImport = `import { ${[...own.flatMap((item) => item.symbols), provider.symbol].join(
+    ', ',
+  )} } from '@setu-ts/${bare}';`;
   const importedBinding = providerBinding(source, bare, provider.symbol);
   // Exactly the one recognized import, or none: any other import form (`* as ns`,
   // double quotes, a second declaration) can use the package without the binding
@@ -2503,6 +2612,31 @@ function starterArmValue(source: string, arm: string): string | undefined {
   return entries.find(([key]) => key === child)?.[1];
 }
 
+/** The options a plugin's registration holds: its direct call's, else its starter arm's. */
+function registeredOptions(source: string, bare: string, symbol: string): string | undefined {
+  const direct = providerCallArguments(source, bare, symbol)[0]?.trim();
+  if (direct !== undefined) return direct;
+  const arm = composingStarter(source)?.arms.get(bare);
+  return arm === undefined ? undefined : starterArmValue(source, arm)?.trim();
+}
+
+/**
+ * Whether the project's messages go through NATS: this run's `--broker`, the
+ * workspace's broker for a member, or the configuration's own messaging options.
+ */
+async function messagingRunsOnNats(
+  fs: AddCommandDependencies['fs'],
+  dir: string,
+  source: string,
+  flag: string | boolean | readonly string[] | undefined,
+): Promise<boolean> {
+  if (flag !== undefined) return flag === 'nats';
+  const member = await workspaceMemberOf(fs, dir);
+  if (member !== undefined) return member.manifest.broker === 'nats';
+  const options = registeredOptions(source, 'messaging-plugin', 'MessagingPlugin');
+  return options !== undefined && carriesStarterOptions(options, "{ broker: 'nats' }");
+}
+
 /**
  * Writes a starter arm's option value.
  *
@@ -2535,6 +2669,7 @@ function withStarterWiring(
   seam: AddSeam | undefined,
   transportArgs: string | undefined,
   armLiteral: string | undefined,
+  own?: string,
 ): string | undefined {
   const starter = composingStarter(source);
   const arm = starter?.arms.get(bare);
@@ -2549,6 +2684,12 @@ function withStarterWiring(
       seam?.args ??
       armLiteral ??
       (GATED_STARTER_ARMS.has(bare) && ZERO_CONFIG_WIRINGS.has(bare) ? '{}' : undefined);
+    // The arm this command writes by default is its own to replace.
+    const existing = own === undefined ? undefined : starterOptionValue(source, arm);
+    if (own !== undefined && existing !== undefined && onlyOptions(existing, own))
+      return literal === undefined || onlyOptions(literal, own)
+        ? undefined
+        : withStarterOptionReplaced(source, arm, literal);
     return literal === undefined ? undefined : writeArmValue(source, arm, literal, seam?.imports);
   }
   // §3.21: a transport arm's key is the starter's own option — `cache`,
@@ -2610,7 +2751,7 @@ function withStarterWiring(
  */
 function factoryCallsProvider(source: string, bare: string, symbol: string): boolean {
   const binding = providerBinding(source, bare, symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   return (
     binding !== undefined &&
     scope !== undefined &&
@@ -2897,7 +3038,7 @@ export const BACKEND_PEERS: Readonly<
  * local value `setu add mail` writes.
  *
  * SMTP without a host sends to localhost, and SendGrid refuses every send
- * without an API key (mail-plugin's providers). SES needs none: with `{}` the
+ * without an API key (mail-plugin's providers). SES has none: with `{}` the
  * AWS SDK resolves `AWS_REGION` and credentials from its own default chain, and
  * an empty `AWS_REGION=` written here would only shadow that.
  */
@@ -2925,6 +3066,17 @@ export const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
   ],
 };
 
+/** The sender a registration falls back to; `example.com` is reserved, so it reaches nobody. */
+const MAIL_FROM_PLACEHOLDER = 'no-reply@example.com';
+
+/** The sender every mail registration reads, for each message that names none of its own. */
+const MAIL_FROM: EnvVariable = {
+  name: 'MAIL_FROM',
+  develop: MAIL_FROM_PLACEHOLDER,
+  description:
+    'MAIL_FROM is the sender of every message that names none. Set your own address before production.',
+};
+
 /**
  * The local SMTP catcher `setu add mail --provider smtp` puts in Compose: mail
  * the app sends locally lands in Mailpit's inbox (port 8025) instead of failing,
@@ -2944,6 +3096,20 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
     memberEnv: { SMTP_HOST: 'mailpit', SMTP_PORT: '1025' },
   },
 };
+
+/**
+ * The dotenv file a project's variables go in: the last one its configuration
+ * lists, because ConfigPlugin lets an earlier file override a later one.
+ *
+ * @param configText - The configuration, or undefined for a project without one
+ * @returns The file, `.env` without a configuration, or undefined when the
+ *   configuration loads none or names it in a form the CLI cannot read
+ */
+function dotenvFile(configText: string | undefined): string | undefined {
+  if (configText === undefined) return '.env';
+  const declaration = envFileDeclaration(configText);
+  return declaration.kind === 'paths' ? declaration.paths.at(-1) : undefined;
+}
 
 /**
  * Plans the README section `setu new --broker` writes about the local Compose
@@ -2966,7 +3132,15 @@ async function planLocalServicesReadme(
   const pending = edits.find((edit) => edit.path === readmePath);
   const base = pending?.contents ?? readme;
   if (base === undefined || base.includes(`\n${LOCAL_TRANSPORT_HEADING}\n`)) return true;
-  const section = renderLocalTransportSection('', lead);
+  const configText = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
+  if (configText === null) return false;
+  const envFile = dotenvFile(configText);
+  const example = envFile === undefined ? undefined : joinPath(dir, `${envFile}.example`);
+  const tracked =
+    example !== undefined &&
+    (edits.some((edit) => edit.path === example) ||
+      (await findExisting(deps.fs, [{ path: example, contents: '' }])).length > 0);
+  const section = renderLocalTransportSection('', tracked ? envFile : undefined, lead);
   const at = base.indexOf('\n## Run\n');
   if (at < 0) {
     deps.log(`  README.md has no "## Run" section; add this one before it:${section}`);
@@ -3013,7 +3187,7 @@ async function planComposeService(
   if (existing === null) return false;
   if (readme && !(await planLocalServicesReadme(deps, dir, edits, BACKING_SERVICES_LEAD)))
     return false;
-  const projectName = workspaceProjectSlugOf(dir);
+  const projectName = await projectComposeName(deps.fs, dir);
   if (existing === undefined) {
     for (const file of brokerComposeFiles([backing, ...(batchBackings ?? [])], projectName)) {
       const path = joinPath(dir, file.path);
@@ -3054,20 +3228,60 @@ function inlineEnvRead(runtime: TargetRuntime, variable: string, fallback: strin
     .replace(/\s*\n\s*/g, ' ');
 }
 
+/** The options that give a mail registration its sender. */
+function mailSenderOption(runtime: TargetRuntime): string {
+  return `defaults: { from: ${inlineEnvRead(runtime, MAIL_FROM.name, MAIL_FROM_PLACEHOLDER)} }`;
+}
+
+/** The whole `MailPlugin` call for a provider. */
+function mailRegistration(arm: string, runtime: TargetRuntime): string {
+  const options: Readonly<Record<string, string>> = {
+    smtp: `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', '127.0.0.1')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`,
+    sendgrid: `{ apiKey: ${inlineEnvRead(runtime, 'SENDGRID_API_KEY', '')} }`,
+    ses: '{}',
+  };
+  const own = options[arm] === undefined ? '' : `, options: ${options[arm]}`;
+  return `MailPlugin({ provider: '${arm}'${own}, ${mailSenderOption(runtime)} })`;
+}
+
+/**
+ * The options of the configuration's mail registration: its direct call's, or a
+ * starter's `mail` arm.
+ *
+ * @param source - The configuration source
+ * @returns The options text, or `undefined` when nothing registers the plugin
+ */
+function mailOptions(source: string): string | undefined {
+  const calls = providerCallArguments(source, 'mail-plugin', 'MailPlugin');
+  if (calls.length > 0) return calls[0];
+  return composingStarter(source)?.arms.has('mail-plugin') === true
+    ? starterOptionValue(source, 'mail')
+    : undefined;
+}
+
+/**
+ * Whether a mail registration certainly has no sender. Options the CLI cannot
+ * read may name one, so they answer `false`.
+ *
+ * @param options - The registration's options text
+ * @returns `true` when neither `defaults` nor its `from` is there
+ */
+function lacksMailSender(options: string): boolean {
+  if (options.trim() === '') return true;
+  const entries = starterLiteralEntries(options.trim());
+  if (entries === undefined) return false;
+  const defaults = entries.find(([key]) => key === 'defaults');
+  if (defaults === undefined) return true;
+  const inner = starterLiteralEntries(defaults[1]);
+  return inner !== undefined && !inner.some(([key]) => key === 'from');
+}
+
 function backendRegistration(
   bare: string,
   arm: string,
   runtime: TargetRuntime,
 ): string | undefined {
-  if (bare === 'mail-plugin' && arm !== 'log') {
-    const options =
-      arm === 'smtp'
-        ? `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', '127.0.0.1')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`
-        : arm === 'sendgrid'
-          ? `{ apiKey: ${inlineEnvRead(runtime, 'SENDGRID_API_KEY', '')} }`
-          : '{}';
-    return `MailPlugin({ provider: '${arm}', options: ${options} })`;
-  }
+  if (bare === 'mail-plugin') return mailRegistration(arm, runtime);
   if (bare === 'database-plugin') {
     const options: Readonly<Record<string, string>> = {
       drizzle: '{ drizzleInstance, drizzleTables }',
@@ -3102,12 +3316,14 @@ const TRANSACTIONAL_STORE_OPTION =
 /** The transactional idempotency registration, as one whole call. */
 const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STORE_OPTION} })`;
 
-/**
- * The realtime backplane registration `--backplane messaging` selects: the
- * transport that runs on the project's message broker, with no connection of
- * its own.
- */
-const MESSAGING_BACKPLANE_CALL = "RealtimeBackplanePlugin({ transport: 'messaging' })";
+/** The backplane transport that runs on the project's message broker. */
+const MESSAGING_BACKPLANE_OPTIONS = "{ transport: 'messaging' }";
+
+/** A topic every broker accepts: the generated NATS stream takes only `app.` subjects. */
+const BACKPLANE_TOPIC = "topic: 'app.realtime'";
+
+/** The realtime backplane registration `--backplane messaging` selects. */
+const MESSAGING_BACKPLANE_CALL = `RealtimeBackplanePlugin({ transport: 'messaging', ${BACKPLANE_TOPIC} })`;
 
 /**
  * The D1 guidance `add database` prints on Cloudflare Workers, where the
@@ -3136,8 +3352,7 @@ const TRANSACTIONAL_STORE_IMPORT: readonly LocalImport[] = [
  * Only what the CLI can render without an application-owned value: SendGrid
  * stays printed because an empty `SENDGRID_API_KEY` stops the app at startup,
  * the database's credential arms name identifiers only the project has, and
- * the vector store's collections and dimensions are the application's
- * (M135 §3.13). The bare `TelemetryPlugin()` carries no options, so it is
+ * the vector store's dimensions are the application's, given as `--dimensions`. The bare `TelemetryPlugin()` carries no options, so it is
  * never a starter arm value.
  *
  * @param bare - Bare package name of the provider
@@ -3150,13 +3365,86 @@ function backendCallRegistration(
   arm: string,
   runtime: TargetRuntime,
 ): string | undefined {
-  if (bare === 'mail-plugin' && (arm === 'smtp' || arm === 'ses'))
-    return backendRegistration(bare, arm, runtime);
+  if (bare === 'mail-plugin' && arm !== 'sendgrid') return backendRegistration(bare, arm, runtime);
   if (bare === 'database-plugin' && arm === 'memory') return "DatabasePlugin({ type: 'memory' })";
   if (bare === 'auth-plugin') return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
   if (bare === 'telemetry-plugin') return 'TelemetryPlugin()';
   if (bare === 'websocket-plugin') return WEBSOCKET_CONNECTION_CALL;
+  // The request bound every template carries.
+  if (bare === 'http-security-plugin')
+    return 'HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })';
+  // A Worker has no filesystem: its configuration comes from the `env` binding.
+  if (bare === 'config-plugin')
+    return runtime === 'cloudflare-workers'
+      ? 'ConfigPlugin()'
+      : `ConfigPlugin({ envFilePath: '${CONFIG_ENV_FILE}', envFileOptional: true })`;
+  if (bare === 'session-plugin') return 'SessionPlugin()';
+  if (bare === 'di-plugin') return 'DiPlugin()';
+  if (bare === 'feature-flags-plugin') return "FeatureFlagsPlugin({ provider: 'memory' })";
   return undefined;
+}
+
+/** The dotenv file the ConfigPlugin call `setu add config` writes declares. */
+const CONFIG_ENV_FILE = '.env';
+
+/** The middleware line every template that carries `@setu-ts/exceptions` registers. */
+const ERROR_HANDLER_CALL =
+  "app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' });";
+
+/** The import {@linkcode ERROR_HANDLER_CALL} reads. */
+const ERROR_HANDLER_IMPORT: readonly LocalImport[] = [
+  { symbols: ['errorHandler'], from: '@setu-ts/exceptions' },
+];
+
+/**
+ * Whether a configuration already uses `errorHandler`, or composes through a
+ * starter, which adds it itself.
+ */
+function hasErrorHandler(source: string): boolean {
+  return (
+    composingStarter(source) !== undefined ||
+    referencesIdentifier(maskComments(source) ?? source, 'errorHandler')
+  );
+}
+
+/**
+ * The configuration with the error-handler middleware added before the one
+ * statement that registers the generated routes.
+ *
+ * `@setu-ts/exceptions` ships a middleware rather than a plugin, so no plugin
+ * list can hold it.
+ *
+ * @param source - The configuration source
+ * @returns The edited configuration, or `undefined` when the middleware is there
+ *   already or the factory is not one the CLI recognises
+ */
+function withErrorHandler(source: string): string | undefined {
+  if (hasErrorHandler(source)) return undefined;
+  const merged = mergeConfigImports(source, ERROR_HANDLER_IMPORT);
+  if (merged === undefined) return undefined;
+  const scope = factoryScope(merged.source);
+  if (scope === undefined) return undefined;
+  const body = scope.code.slice(scope.start, scope.end);
+  const statements = [
+    ...body.matchAll(/^[ \t]*(?:await )?register(?:GeneratedRoutes|Modules)\(/gm),
+  ];
+  if (statements.length !== 1 || !/\bconst app = createApplication\(/.test(body)) return undefined;
+  const at = scope.start + statements[0]!.index;
+  const indent = /^[ \t]*/.exec(statements[0]![0])![0];
+  return (
+    merged.lines.map((line) => `${line}\n`).join('') +
+    `${merged.source.slice(0, at)}${indent}${ERROR_HANDLER_CALL}\n${merged.source.slice(at)}`
+  );
+}
+
+/**
+ * Prints the error-handler middleware for a configuration the CLI did not edit;
+ * nothing when it is there already.
+ */
+function printErrorHandlerNote(source: string | undefined, log: (message: string) => void): void {
+  if (source !== undefined && hasErrorHandler(source)) return;
+  log(`  In setu.config.ts, before your routes: ${ERROR_HANDLER_CALL}`);
+  log("  Import { errorHandler } from '@setu-ts/exceptions' for it.");
 }
 
 /**
@@ -3168,18 +3456,28 @@ function backendCallRegistration(
  * stays printed too: its reachability probe (`GetAccount`) cannot answer
  * without AWS credentials the Worker build does not record, so a written SES
  * registration would report the application unhealthy on `/health`. Telemetry,
- * websocket and auth with a usable signing secret write the call, exactly as on
- * Node, Deno and Bun.
+ * websocket, mail's log arm and auth with a usable signing secret write the
+ * call, exactly as on Node, Deno and Bun.
  *
  * @param bare - Bare package name of the provider
+ * @param arm - The selected backend arm
  * @param secretUsable - Whether a dotenv file holds a usable signing secret
  * @returns Whether the registration is written on Workers rather than printed
  */
-function workersWritesRegistration(bare: string, secretUsable: boolean): boolean {
+function workersWritesRegistration(bare: string, arm: string, secretUsable: boolean): boolean {
+  if (bare === 'mail-plugin') return arm === 'log';
   if (bare === 'telemetry-plugin' || bare === 'websocket-plugin') return true;
-  if (bare === 'auth-plugin') return secretUsable;
-  return false;
+  if (bare === 'auth-plugin' || bare === 'session-plugin') return secretUsable;
+  return WORKERS_COMPLETE_CALLS.has(bare);
 }
+
+/** Packages whose complete call runs in an isolate as it does everywhere else. */
+const WORKERS_COMPLETE_CALLS: ReadonlySet<string> = new Set([
+  'http-security-plugin',
+  'config-plugin',
+  'di-plugin',
+  'feature-flags-plugin',
+]);
 
 /**
  * The argument text of a rendered call, without the factory and parentheses.
@@ -3202,6 +3500,8 @@ const ARM_WRITABLE: ReadonlySet<string> = new Set([
   'auth-plugin',
   'websocket-plugin',
   'realtime-backplane-plugin',
+  'di-plugin',
+  'feature-flags-plugin',
 ]);
 
 /** The flags that select a transport arm. */
@@ -3318,9 +3618,9 @@ function dialectRefusal(
     // Each dialect Prisma 7 serves through a driver adapter names its adapter.
     const adapter =
       flag === 'mysql'
-        ? '@prisma/adapter-mariadb'
+        ? prismaSpec('@prisma/adapter-mariadb')
         : flag === 'sqlite'
-          ? '@prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun)'
+          ? `${prismaSpec('@prisma/adapter-better-sqlite3')} (${prismaSpec('@prisma/adapter-libsql')} on Bun)`
           : undefined;
     return `--dialect ${escapeName(flag)} is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; ${adapter === undefined ? 'see the database-plugin README, Prisma 7 setup.' : `register ${adapter} by hand (database-plugin README, Prisma 7 setup).`}`;
   }
@@ -3561,13 +3861,16 @@ async function hasMessageBroker(
  * the cap only the first combination (every first value, as Enter would pick)
  * is dry-run: nothing is asked when it fails, and the dry run narrows nothing.
  * `--backplane messaging` is never offered to a project with no message broker.
+ * The schema tool the project already uses is offered first for `--type`.
  *
+ * @param ownType - The database type the project already uses
  * @returns The flags with the answers added, or `undefined` when the user cancelled
  */
 async function askOpenChoices(
   args: ParsedArgs,
   deps: AddCommandDependencies,
   packages: readonly string[],
+  ownType?: string,
 ): Promise<Record<string, string | boolean | readonly string[]> | undefined> {
   const flags: Record<string, string | boolean | readonly string[]> = { ...args.flags };
   const ask = deps.ask;
@@ -3606,10 +3909,14 @@ async function askOpenChoices(
   const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
     choice.boolean === true ? value === 'yes' : value;
   // Dropped here rather than by the dry run, which narrows nothing past its cap.
-  const offered = (choice: AddChoice, given: Parameters<typeof offeredValues>[1]) =>
-    offeredValues(choice, given).filter(
+  const offered = (choice: AddChoice, given: Parameters<typeof offeredValues>[1]) => {
+    const values = offeredValues(choice, given).filter(
       (value) => messageBroker || choice.flag !== 'backplane' || value !== 'messaging',
     );
+    return choice.flag === 'type' && ownType !== undefined && values.includes(ownType)
+      ? [ownType, ...values.filter((value) => value !== ownType)]
+      : values;
+  };
   // Every combination of offered values, in offering order, so the first is the
   // one Enter would pick at every prompt. Past the cap only that first one is
   // dry-run (and it narrows nothing), so a wide batch still gets its questions.
@@ -3755,7 +4062,7 @@ const QDRANT_CLIENT_SPEC = '@qdrant/js-client-rest@1.20.0';
 
 function appBackendPackages(bare: string, arm: string, dialect = 'postgresql'): readonly string[] {
   if (bare === 'database-plugin' && arm === 'prisma')
-    return ['@prisma/client', '@prisma/adapter-pg', 'pg'];
+    return [prismaSpec('@prisma/client'), prismaSpec('@prisma/adapter-pg'), 'pg'];
   if (bare === 'database-plugin' && arm === 'drizzle') return DRIZZLE_DIALECTS[dialect] ?? [];
   if (bare === 'vector-store-plugin' && arm === 'qdrant') return [QDRANT_CLIENT_SPEC];
   return bare === 'vector-store-plugin' && arm === 'pgvector' ? ['pg'] : [];
@@ -3785,6 +4092,7 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
   // The two account-flow choices, one package each.
   'signed-values': ['auth-plugin'],
   remember: ['session-plugin'],
+  dimensions: ['vector-store-plugin'],
 };
 
 /**
@@ -3826,6 +4134,28 @@ function rememberRefusal(value: string | boolean | readonly string[]): string | 
   if (!Number.isSafeInteger(seconds) || seconds <= 0)
     return `--remember needs a positive whole number of seconds; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
   return undefined;
+}
+
+/** The longest vector `VectorStorePlugin` accepts, its own `MAX_DIMENSIONS`. */
+const MAX_VECTOR_DIMENSIONS = 4096;
+
+/**
+ * Why `--dimensions` cannot apply, or `undefined` when it can.
+ *
+ * @param value - The raw `--dimensions` flag value
+ * @param adapter - The vector-store adapter the run selects
+ * @returns The message for the error sink, or `undefined`
+ */
+function dimensionsRefusal(
+  value: string | boolean | readonly string[],
+  adapter: string,
+): string | undefined {
+  const text = typeof value === 'string' ? value : '';
+  if (!/^[1-9]\d*$/.test(text) || Number(text) > MAX_VECTOR_DIMENSIONS)
+    return `--dimensions needs a whole number from 1 to ${MAX_VECTOR_DIMENSIONS}; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
+  return adapter === 'memory'
+    ? undefined
+    : `--dimensions applies only to the memory adapter: set the length of the ${adapter} collections in the registration, which \`setu add vector-store --adapter ${adapter}\` prints.`;
 }
 
 /**
@@ -4008,17 +4338,46 @@ export async function runAddCommand(
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   return await runWithProjectLock(deps, dir, args.flags['dry-run'] !== true, 'add', async () => {
-    const selectedFlags = await askOpenChoices(args, deps, packages);
+    // Read before any question, so the question lists the project's own tool
+    // first, and applied before anything reads the type.
+    const ownType =
+      packages.includes('database-plugin') && args.flags.type === undefined
+        ? await projectDatabaseType(deps.fs, dir)
+        : undefined;
+    if (ownType?.kind === 'both') {
+      deps.error(ownType.refusal);
+      return EXIT_ERROR;
+    }
+    const type = ownType?.kind === 'arm' ? ownType.arm : undefined;
+    const selectedFlags = await askOpenChoices(args, deps, packages, type);
     if (selectedFlags === undefined) {
       deps.error('Cancelled; nothing was written.');
       return EXIT_INTERRUPTED;
     }
+    if (type !== undefined && selectedFlags.type === undefined) selectedFlags.type = type;
     const requests = packages.map((bare) => ({
       positionals: [bare],
       flags: flagsFor(selectedFlags, bare),
     }));
     return addRequests(args, deps, packages, requests);
   });
+}
+
+/**
+ * The schema tool a project already uses, for `add database` without `--type`.
+ * Nothing on Workers, whose database add prints the D1 guidance, and nothing for
+ * a project that cannot be read: `addOne` reports that itself.
+ */
+async function projectDatabaseType(
+  fs: IFileSystem,
+  dir: string,
+): Promise<ExistingSchemaTool | undefined> {
+  try {
+    if ((await detectTargetRuntime(fs, dir)) === 'cloudflare-workers') return undefined;
+    return await existingSchemaTool(fs, dir);
+  } catch {
+    return undefined;
+  }
 }
 
 /** One local Compose backing a batch request selected, as `brokerComposeFiles` reads it. */
@@ -4176,50 +4535,9 @@ async function addRequests(
     const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
     deps.log(`  ${installCommand(runtime, manager, appPackages)}`);
-    await reportAgentsHint(deps, dir, runtime);
+    await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
   }
   return EXIT_OK;
-}
-
-/** Records the failing target even when the filesystem error carries no path. */
-function trackAddWrites(fs: ICliFileSystem, failed: (path: string) => void): ICliFileSystem {
-  async function track<T>(path: string, operation: () => Promise<T>): Promise<T> {
-    try {
-      return await operation();
-    } catch (cause) {
-      // Keep the original error: the writer uses it to decide whether to undo.
-      failed(path);
-      throw cause;
-    }
-  }
-  const writeRegularFile = fs.writeRegularFile?.bind(fs);
-  const createNewFile = fs.createNewFile?.bind(fs);
-  return {
-    ...fs,
-    stat: fs.stat.bind(fs),
-    readFile: fs.readFile.bind(fs),
-    readdir: fs.readdir.bind(fs),
-    rm: fs.rm.bind(fs),
-    ...(fs.realPath === undefined ? {} : { realPath: fs.realPath.bind(fs) }),
-    ...(fs.directoryOwnership === undefined
-      ? {}
-      : { directoryOwnership: fs.directoryOwnership.bind(fs) }),
-    ...(fs.readRegularFile === undefined ? {} : { readRegularFile: fs.readRegularFile.bind(fs) }),
-    mkdir: (path, options) => track(path, () => fs.mkdir(path, options)),
-    writeFile: (path, data) => track(path, () => fs.writeFile(path, data)),
-    ...(writeRegularFile === undefined
-      ? {}
-      : {
-          writeRegularFile: (path, bytes, limit, options) =>
-            track(path, () => writeRegularFile(path, bytes, limit, options)),
-        }),
-    ...(createNewFile === undefined
-      ? {}
-      : {
-          createNewFile: (path, bytes, options) =>
-            track(path, () => createNewFile(path, bytes, options)),
-        }),
-  };
 }
 
 async function addOne(
@@ -4283,24 +4601,14 @@ async function addOne(
   const specifier = `@setu-ts/${bare}`;
 
   // A single-package request reaches this function without the batch
-  // dispatcher's allowlist pass, so the two account-flow flags are judged here
+  // dispatcher's allowlist pass, so these flags are judged here
   // too — the same wording, and before any write.
-  for (const flag of ['signed-values', 'remember'] as const) {
+  for (const flag of ['signed-values', 'remember', 'dimensions'] as const) {
     const applicable = ADD_FLAG_PACKAGES[flag]!;
     if (args.flags[flag] !== undefined && !applicable.includes(bare)) {
       deps.error(packageFlagRefusal(flag, applicable));
       return EXIT_USAGE;
     }
-  }
-  // `--signed-values` is a plain flag: the help shows no value list, and a
-  // value — `--signed-values=maybe` — is refused here naming the flag rather
-  // than read as a package or silently taken for the default.
-  if (
-    args.flags['signed-values'] !== undefined &&
-    typeof args.flags['signed-values'] !== 'boolean'
-  ) {
-    deps.error('Option --signed-values takes no value; write the flag alone.');
-    return EXIT_USAGE;
   }
   // `--remember` is a number of seconds. The dispatcher's gate answers the flag
   // left bare; every other malformed value is refused here, naming the flag.
@@ -4312,6 +4620,16 @@ async function addOne(
   }
   const rememberSeconds =
     typeof args.flags.remember === 'string' ? Number(args.flags.remember) : undefined;
+  const dimensionsProblem =
+    args.flags.dimensions === undefined
+      ? undefined
+      : dimensionsRefusal(args.flags.dimensions, backendArm);
+  if (dimensionsProblem !== undefined) {
+    deps.error(dimensionsProblem);
+    return EXIT_USAGE;
+  }
+  const dimensions =
+    typeof args.flags.dimensions === 'string' ? Number(args.flags.dimensions) : undefined;
 
   const workspaceMarker = await findWorkspaceMarker(deps.fs, dir);
   if (workspaceMarker !== undefined) {
@@ -4371,6 +4689,12 @@ async function addOne(
     // line's.
     return EXIT_ERROR;
   }
+  if (dimensions !== undefined && runtime === 'cloudflare-workers') {
+    deps.error(
+      '--dimensions cannot apply on Cloudflare Workers: it registers the memory store, which a Worker loses between requests. Register VectorizeVectorStore instead (setu add vector-store prints how).',
+    );
+    return EXIT_ERROR;
+  }
   if (
     bare === 'vector-store-plugin' &&
     runtime === 'cloudflare-workers' &&
@@ -4427,12 +4751,10 @@ async function addOne(
   }
   const searchDirs = await installSearchDirs(deps.fs, dir);
   const configPath = joinPath(dir, 'setu.config.ts');
-  let initialConfig: string | undefined;
-  try {
-    initialConfig = new TextDecoder().decode(await deps.fs.readFile(configPath));
-  } catch {
-    // A project may have no CLI-owned configuration.
-  }
+  // A project may have no configuration. One that exists and cannot be read stops
+  // the run before any write: what this package needs there would be a guess.
+  const initialConfig = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (initialConfig === null) return EXIT_ERROR;
   // The import lexer reads a setu.config.ts of at most CONFIG_LEXER_MAX_BYTES.
   // Refuse an oversized one up front, before any write, so the cap is the bound
   // every later reader of the config inherits rather than a shape that runs away.
@@ -4517,12 +4839,12 @@ async function addOne(
   }
   const client: RedisClient =
     inferredClient ?? (explicitClient === 'node-redis' ? 'node-redis' : 'ioredis');
-  // The project's database driver, from the same manifests. The Prisma
+  // The project's database drivers, from the same manifests. The Prisma
   // mariadb adapter names no driver — its guidance says why.
-  const telemetryDriver =
+  const telemetryDrivers =
     bare === 'telemetry-plugin' && runtime === 'node'
-      ? await declaredDatabaseDriver(deps.fs, dir)
-      : undefined;
+      ? await declaredDatabaseDrivers(deps.fs, dir)
+      : [];
   const prismaMariadb = bare === 'telemetry-plugin' && (await declaresPrismaMariadb(deps.fs, dir));
   const flagPlugins: Readonly<Record<string, readonly string[]>> = {
     broker: ['messaging'],
@@ -4625,10 +4947,14 @@ async function addOne(
   const starter =
     initialConfig !== undefined &&
     composingStarter(initialConfig)?.symbol === 'createFullStackAppFromConfig';
+  // Only an arm's options are written inside the starter's callback, where its
+  // `config` is in scope. A package without an arm is registered after the
+  // factory, so its options read the process environment.
+  const starterArm = starter && composingStarter(initialConfig!)?.arms.has(bare) === true;
   const transport =
     selected === undefined
-      ? await workspaceAddArgs(deps, searchDirs, bare, runtime, starter, selectedArm)
-      : transportAddArgs(selected, bare, runtime, starter, undefined, selectedArm);
+      ? await workspaceAddArgs(deps, searchDirs, bare, runtime, starterArm, selectedArm)
+      : transportAddArgs(selected, bare, runtime, starterArm, undefined, selectedArm);
   const transportArgs = transport?.args;
   const bigtableTelemetry =
     bare === 'database-plugin' &&
@@ -4638,7 +4964,7 @@ async function addOne(
   const peerPackages = [
     ...peerPackagesFor(bare, runtime),
     ...(backend?.arms[backendArm] ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
-    ...telemetryPackagesFor(bare, runtime, inferredClient, telemetryDriver),
+    ...telemetryPackagesFor(bare, runtime, inferredClient, telemetryDrivers),
     ...(bigtableTelemetry
       ? Object.entries(TELEMETRY_PEERS).map(([name, range]) => ({ name, range }))
       : []),
@@ -4689,7 +5015,7 @@ async function addOne(
   // service to plan, whatever the flag says: refuse it the same way.
   if (keptDialect !== undefined && !Object.hasOwn(DRIZZLE_DIALECTS, keptDialect)) {
     deps.error(
-      `drizzle.config.ts runs dialect '${escapeName(keptDialect)}', which the CLI does not scaffold (${Object.keys(DRIZZLE_DIALECTS).join(' or ')} only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand` +
+      `drizzle.config.ts runs dialect '${escapeName(keptDialect)}', which the CLI does not scaffold (${Object.keys(DRIZZLE_DIALECTS).join(' or ')} only), so nothing was added: install @setu-ts/database-plugin and register it by hand with that dialect's Drizzle instance, as DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } })` +
         (keptDialect === 'mysql'
           ? ` (${siteUrl('packages/database-plugin/#drizzle-on-mysql')}).`
           : '.'),
@@ -4754,8 +5080,15 @@ async function addOne(
     }
     if (bare === 'database-plugin' && (target.file === 'package.json') === (runtime !== 'deno')) {
       updated =
-        withDatabaseScripts(updated ?? source, backendArm, schemaDialect, runtime, deps.log) ??
-        updated;
+        withDatabaseScripts(
+          updated ?? source,
+          backendArm,
+          schemaDialect,
+          runtime,
+          deps.log,
+          await drizzleOutput(deps.fs, dir),
+          args.flags['dry-run'] === true,
+        ) ?? updated;
     }
     if (updated === undefined) continue;
     edits.push({ path, contents: updated });
@@ -4803,17 +5136,10 @@ async function addOne(
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
   // The configuration is read once, before both the signing-secret planning and
-  // the wiring below: a read that fails for any reason but absence is not
-  // mistaken for a project without a configuration. The transactional decision
-  // reads it too: a configured call already carrying `transactional` is the
-  // developer's own and is left alone.
-  let configText: string | undefined;
-  let configUnreadable = false;
-  try {
-    configText = new TextDecoder().decode(await deps.fs.readFile(configPath));
-  } catch (cause) {
-    configUnreadable = !isMissingPath(cause);
-  }
+  // the wiring below. The transactional decision reads it too: a configured call
+  // already carrying `transactional` is the developer's own and is left alone.
+  const configText = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (configText === null) return EXIT_ERROR;
   // The config is read again here, and the wiring below is planned and written
   // from this snapshot, so the cap applies to it too: a file enlarged since the
   // first read is refused rather than read past the bound.
@@ -4853,7 +5179,7 @@ async function addOne(
   // fails at boot with a duplicate plugin name.
   const registrationUnconfirmed =
     (signedValuesRequested && optionFacts?.authSignedValuesSource === 'unconfirmed') ||
-    (rememberSeconds !== undefined && sessionOptions?.source === 'unconfirmed');
+    (bare === 'session-plugin' && optionFacts?.sessionOptions.source === 'unconfirmed');
   // A remember-me lifetime shorter than the session's own `maxAge`
   // is refused by SessionPlugin at construction, so the command refuses it here
   // — before any write — naming both numbers. The project's own configuration
@@ -4915,7 +5241,11 @@ async function addOne(
       : { kind: 'absent' };
   const transactionalSatisfied = transactionalState.kind === 'set';
   const transactionalWrite = transactionalIdempotency && !transactionalSatisfied;
-  const extraConfigImports = transactionalWrite ? TRANSACTIONAL_STORE_IMPORT : undefined;
+  const extraConfigImports = transactionalWrite
+    ? TRANSACTIONAL_STORE_IMPORT
+    : dimensions !== undefined
+      ? MEMORY_VECTOR_STORE_IMPORT
+      : undefined;
   const artifactSeam = addSeam(
     bare,
     installedAfter,
@@ -4996,9 +5326,21 @@ async function addOne(
       const secret = dotenvSecret(existing ?? '', variableName, runtime);
       const secretBytes =
         secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
-      secretUsable = env.added || secretBytes >= 32;
-      if (!secretUsable)
-        deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
+      const secretHeld = env.added || secretBytes >= 32;
+      // A Deno start task without the read permission starts the app as if the
+      // file were missing, so a call written beside it would stop at startup.
+      const start = runtime === 'deno' ? await startTaskBlocks(deps, dir, envFile) : undefined;
+      if (start === null) return EXIT_ERROR;
+      secretUsable = secretHeld && start?.blocked !== true;
+      if (!secretHeld) deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
+      else if (start?.blocked === true)
+        deps.log(
+          `The start task in ${start.file} cannot read ${escapeName(envFile)}: add --allow-read to it, then run this again.`,
+        );
+      else if (start !== undefined)
+        deps.log(
+          `Check that the start task in ${start.file} may read ${escapeName(envFile)}: without read access the app starts as if the file were missing.`,
+        );
       if (signedValuesRequested) {
         const signingName = 'SIGNING_SECRET';
         // The JWT secret's effective value: the one this run generated and wrote,
@@ -5080,7 +5422,9 @@ async function addOne(
           else if (!signingUsable) {
             deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
             signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
-          } else if (!secretUsable)
+          } else if (start?.blocked === true)
+            signedValuesProblem = `The start task in ${start.file} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
+          else if (!secretUsable)
             signedValuesProblem = `${variableName} in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
           else signedValuesUsable = true;
         }
@@ -5111,6 +5455,20 @@ async function addOne(
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
+    // A clone has no dotenv file, so its tests take their secrets from a committed
+    // one that no start script loads.
+    if (
+      !(await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile,
+        names: [variableName, ...(signedValuesRequested ? ['SIGNING_SECRET'] : [])],
+        secret: deps.secret ?? generateSecret,
+        edits,
+      }))
+    )
+      return EXIT_ERROR;
     const workspace = await workspaceMemberOf(deps.fs, dir);
     if (workspace !== undefined) {
       reportWorkspaceWarnings(workspace.warnings);
@@ -5206,12 +5564,13 @@ async function addOne(
   // whole: the call inserted into a non-starter config, the option value a
   // full-stack starter arm carries. On Workers the isolate has no threads, no
   // Redis and no socket, so most registrations stay printed; only
-  // {@linkcode workersWritesRegistration} writes the whole call. AuthPlugin
-  // waits for a JWT_SECRET the planning above left usable in a dotenv file, on
-  // every runtime.
+  // {@linkcode workersWritesRegistration} writes the whole call. AuthPlugin and
+  // SessionPlugin wait for a secret the planning above left usable in a dotenv
+  // file, on every runtime.
   const writtenCall =
-    (runtime === 'cloudflare-workers' && !workersWritesRegistration(bare, secretUsable)) ||
-    (bare === 'auth-plugin' && !secretUsable)
+    (runtime === 'cloudflare-workers' &&
+      !workersWritesRegistration(bare, backendArm, secretUsable)) ||
+    ((bare === 'auth-plugin' || bare === 'session-plugin') && !secretUsable)
       ? undefined
       : messagingBackplane
         ? MESSAGING_BACKPLANE_CALL
@@ -5227,7 +5586,9 @@ async function addOne(
             ? 'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })'
             : bare === 'session-plugin' && rememberSeconds !== undefined
               ? `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`
-              : backendCallRegistration(bare, backendArm, runtime);
+              : dimensions !== undefined
+                ? memoryVectorStoreCall(dimensions)
+                : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
   // The option `signedValues: {}` merges into an existing
   // AuthPlugin call's object literal through the same merge a transport option
@@ -5239,7 +5600,11 @@ async function addOne(
       : undefined;
   // The starter arm value (§3.1, §3.21): only the providers whose arm exists
   // and whose registration is not bare.
-  const armLiteral = writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs : undefined;
+  const armLiteral =
+    writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs || '{}' : undefined;
+  // What a plain `setu add mail` writes: a later provider choice replaces it.
+  const ownArgs =
+    bare === 'mail-plugin' ? callArgumentText(mailRegistration('log', runtime)) : undefined;
   // The one reader of the Workers messaging arm: whether the config's
   // CloudflarePlugin call already carries a `messaging` key, decided by the
   // config AST's fact and never by a separate text scan.
@@ -5291,26 +5656,30 @@ async function addOne(
           (bare === 'idempotency-plugin' || bare === 'messaging-plugin')) ||
         // A mail provider whose call the CLI cannot build (sendgrid: an empty
         // API key stops the app at startup) keeps today's printed registration —
-        // and never a bare MailPlugin() beside it. The log arm still writes the
-        // bare call, as it always has.
+        // and never a bare MailPlugin() beside it.
         (bare === 'mail-plugin' && backendArm !== 'log' && writtenArgs === undefined)
           ? undefined
           : composingStarter(config)?.arms.has(bare) === true
-            ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral)
+            ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral, ownArgs)
             : bare === 'cloudflare-plugin'
               ? withCloudflareWiring(config)
-              : starter
-                ? transportArgs === undefined
-                  ? withFactoryRegistration(config, bare, writtenArgs, extraConfigImports)
-                  : undefined
+              : bare === 'exceptions'
+                ? withErrorHandler(config)
                 : (signedValuesEdit ??
-                  withPluginWiring(
-                    config,
-                    bare,
-                    seam,
-                    transportArgs === undefined ? writtenArgs : seam?.args,
-                    extraConfigImports,
-                  ) ??
+                  (starter
+                    ? withFactoryRegistration(
+                        config,
+                        bare,
+                        transportArgs === undefined ? writtenArgs : seam?.args,
+                        extraConfigImports,
+                      )
+                    : withPluginWiring(
+                        config,
+                        bare,
+                        seam,
+                        transportArgs === undefined ? writtenArgs : seam?.args,
+                        extraConfigImports,
+                      )) ??
                   (transportArgs === undefined
                     ? // §3.1: the bare MailPlugin() an earlier add wrote is upgraded to
                       // the chosen provider; any other existing call, bare or not, is
@@ -5321,7 +5690,13 @@ async function addOne(
                       writtenArgs === undefined
                       ? undefined
                       : (rewroteBareCall =
-                          withUpgradedCall(config, bare, writtenArgs, extraConfigImports) ??
+                          withUpgradedCall(
+                            config,
+                            bare,
+                            writtenArgs,
+                            extraConfigImports,
+                            ownArgs,
+                          ) ??
                           (transactionalWrite
                             ? withCallImportsBefore(
                                 config,
@@ -5364,6 +5739,34 @@ async function addOne(
   } catch {
     // `setu add` remains useful for non-scaffolded projects: a wiring step that
     // throws leaves the text known, and the printed guidance takes over.
+  }
+
+  // The ConfigPlugin call this run wrote, or prints for the developer to add,
+  // declares a dotenv file, and ConfigPlugin treats one it may not read like a
+  // missing one. A call the project already has keeps the tasks it was written for.
+  const readGrantNotes: string[] = [];
+  if (
+    bare === 'config-plugin' &&
+    runtime === 'deno' &&
+    (configText === undefined ||
+      (composingStarter(configText) === undefined &&
+        !factoryCallsProvider(configText, bare, 'ConfigPlugin')))
+  ) {
+    const manifest = await denoManifest(deps, dir);
+    if (manifest === null) return EXIT_ERROR;
+    if (manifest !== undefined) {
+      const path = joinPath(dir, manifest.file);
+      const planned = edits.findIndex((edit) => edit.path === path);
+      const grant = withReadGrant(edits[planned]?.contents ?? manifest.source, CONFIG_ENV_FILE);
+      if (grant.contents !== (edits[planned]?.contents ?? manifest.source)) {
+        if (planned >= 0) edits.splice(planned, 1);
+        edits.push({ path, contents: grant.contents });
+      }
+      if (grant.byHand.length > 0)
+        readGrantNotes.push(
+          `  Check that the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file} may read ${CONFIG_ENV_FILE} (--allow-read): without read access ConfigPlugin treats the file as missing.`,
+        );
+    }
   }
 
   // The member's transport module, regenerated for the packages it now has, so the
@@ -5435,6 +5838,12 @@ async function addOne(
     }
   }
 
+  // Every template but the full-stack one has always had the file; a full-stack
+  // project has it since its generated tests build the application through it.
+  const testsBuildThroughSupport =
+    !installedAfter.has('react-router-plugin') ||
+    (await readExistingText(deps.fs, joinPath(dir, APP_SUPPORT_PATH))) !== undefined;
+
   if (selected?.connection !== undefined) {
     const { variable, localDefault } = selected.connection;
     // The dotenv pair `setu new --broker` writes, appended here only where the
@@ -5448,9 +5857,7 @@ async function addOne(
     const declaration =
       configText !== undefined
         ? envFileDeclaration(configText)
-        : configUnreadable
-          ? ({ kind: 'unread' } as const)
-          : ({ kind: 'paths', paths: ['.env'] } as const);
+        : ({ kind: 'paths', paths: ['.env'] } as const);
     const envFile =
       declaration.kind === 'paths' ? declaration.paths[declaration.paths.length - 1] : undefined;
     const updated: string[] = [];
@@ -5483,22 +5890,29 @@ async function addOne(
       }
     }
     deps.log(`Connection: ${variable} (local default ${localDefault}).`);
+    for (const entry of selected.connection.emulator ?? [])
+      deps.log(
+        `  ${entry.variable} names the local emulator (${entry.localDefault}); leave it unset for the real service.`,
+      );
+    const names = variables.map((row) => row.name).join(' and ');
     if (selected.connection.note !== undefined) deps.log(selected.connection.note);
     if (updated.length > 0) {
       const verb = args.flags['dry-run'] === true ? 'Would add' : 'Added';
       deps.log(`  ${verb} ${[...addedVariables].join(', ')} to ${updated.join(' and ')}.`);
     }
     if (lacking.length > 0) {
-      deps.log(`  No ${lacking.join(' or ')} here; set ${variable} where the app reads it.`);
+      deps.log(
+        `  No ${lacking.join(' or ')} here; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
+      );
     }
     if (declaration.kind !== 'paths') {
       const reason =
         declaration.kind === 'absent'
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
-          : declaration.kind === 'unread'
-            ? `${CONFIG_MODULE} could not be read`
-            : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
-      deps.log(`  ${reason}; set ${variable} where the app reads it.`);
+          : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
+      deps.log(
+        `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
+      );
     }
     const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
     const existingCompose = await readProjectText(deps, composePath, BROKER_COMPOSE_FILE);
@@ -5507,7 +5921,7 @@ async function addOne(
     // service it lacks is printed for the developer to add (PR #519 review). A
     // batch creates the one file from every selected backing (§3.15), so the
     // request that creates it also carries the later requests' services.
-    const projectName = workspaceProjectSlugOf(dir);
+    const projectName = await projectComposeName(deps.fs, dir);
     for (const file of brokerComposeFiles([selected, ...(batchBackings ?? [])], projectName)) {
       const path = joinPath(dir, file.path);
       if ((await findExisting(deps.fs, [{ ...file, path }])).length > 0) continue;
@@ -5550,7 +5964,7 @@ async function addOne(
             : `  After adding that service, start ${label}: ${start}`,
         );
       }
-      if (!installedAfter.has('react-router-plugin')) {
+      if (testsBuildThroughSupport) {
         const factory = ZERO_CONFIG_WIRINGS.get(bare)!.symbol;
         deps.log(
           `  To keep generated tests offline, edit the call in test/support/app.ts, the one place every generated in-process test builds the application:`,
@@ -5614,16 +6028,53 @@ async function addOne(
         ))
       )
         return EXIT_ERROR;
-      // A full-stack project generates no createTestApp test (the broker path's rule).
-      if (!installedAfter.has('react-router-plugin')) {
+    }
+    if (configWired && backendArm === 'ses')
+      deps.log(
+        '  SES needs AWS credentials and a region where the app runs: AWS_REGION with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a profile, or a role, and MAIL_FROM verified in SES. Until it has them every send fails, and the mail health indicator and /health report down.',
+      );
+    if (
+      testsBuildThroughSupport &&
+      (backendArm === 'smtp' || (configWired && backendArm === 'ses'))
+    ) {
+      deps.log(
+        '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
+      );
+      deps.log("  import { MailPlugin } from '@setu-ts/mail-plugin';");
+      deps.log(
+        `  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin({ defaults: { from: '${MAIL_FROM_PLACEHOLDER}' } })] });`,
+      );
+    }
+  }
+  if (bare === 'mail-plugin') {
+    const existing = configSource === undefined ? undefined : mailOptions(configSource);
+    const senderless = !configWired && existing !== undefined && lacksMailSender(existing);
+    // An existing registration with a sender of its own needs no variable, unless
+    // a provider was chosen: its printed call reads one.
+    if (configWired || existing === undefined || senderless || args.flags.provider !== undefined) {
+      const env =
+        runtime === 'cloudflare-workers'
+          ? undefined
+          : await planAddEnvVariable(
+              deps,
+              dir,
+              runtime,
+              configText,
+              edits,
+              MAIL_FROM,
+              MAIL_FROM_PLACEHOLDER,
+            );
+      if (env?.ok === false) return EXIT_ERROR;
+      const place =
+        runtime === 'cloudflare-workers' ? 'MAIL_FROM under [vars] in wrangler.toml' : 'MAIL_FROM';
+      if (senderless)
         deps.log(
-          '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
+          `  The mail registration in setu.config.ts was left as it is and has no sender, so a message that names none is refused. Add to its options, and set ${place} to your own address before production: ${mailSenderOption(runtime)}`,
         );
-        deps.log("  import { MailPlugin } from '@setu-ts/mail-plugin';");
+      else if (configWired || existing === undefined)
         deps.log(
-          "  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] });",
+          `  A message that names no sender is sent from ${MAIL_FROM_PLACEHOLDER} until you set ${place}; set your own address before production.`,
         );
-      }
     }
   }
 
@@ -5697,6 +6148,7 @@ async function addOne(
             const declaration = envFileDeclaration(configText);
             return declaration.kind === 'paths' ? declaration.paths : ['.env'];
           })(),
+      runtime,
     );
     if (config !== undefined) {
       const env = await planAddEnvVariable(
@@ -5776,16 +6228,19 @@ async function addOne(
         `Schema migrations expect ${config.schema}; create it using ${siteUrl(`packages/database-plugin/#${backendArm === 'drizzle' ? 'drizzle-pool-setup' : 'prisma-7-setup'}`)} (${backendArm === 'drizzle' ? 'Drizzle pool setup' : 'Prisma 7 setup'}). Data migrations use setu g migration and src/migrations/run.ts.`,
       );
       const path = joinPath(dir, config.path);
-      const existingConfig = runtime === 'deno' ? undefined : await readExistingText(deps.fs, path);
-      if (runtime !== 'deno' && existingConfig === undefined) {
+      const existingConfig = await readExistingText(deps.fs, path);
+      if (existingConfig === undefined) {
         createOnlyPaths.add(path);
         edits.push({ path, contents: config.contents });
-      } else if (existingConfig !== undefined) {
+      } else {
         // Create-only, so a re-add never rewrites it; say so, and say when it
         // disagrees with this run's dialect, since the install line follows the run.
         const requested = typeof dialectFlag === 'string' ? dialectFlag : 'postgresql';
         deps.log(
-          backendArm === 'drizzle' && keptDialect !== undefined && keptDialect !== requested
+          backendArm === 'drizzle' &&
+            keptDialect !== undefined &&
+            typeof dialectFlag === 'string' &&
+            keptDialect !== requested
             ? `left ${config.path} unchanged: it uses dialect '${keptDialect}', not '${requested}'. Edit it and DATABASE_URL to switch; until then the ${keptDialect} driver is the one the app needs.`
             : backendArm === 'drizzle' && keptDialect === undefined
               ? `left ${config.path} unchanged: already present; the CLI cannot read its dialect, so this run follows --dialect ${requested}.`
@@ -5902,6 +6357,8 @@ async function addOne(
               withControllerArtifact(diagnosis.moduleArtifacts.get(module), views, 'function'),
             ),
           };
+    if (!pluginOnly && refuseLegacyRegistrations(diagnosis, [registration.path], deps.error))
+      return EXIT_ERROR;
     if (module !== undefined) {
       const moduleIndexPath = `src/modules/${module}/index.ts`;
       const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
@@ -5999,26 +6456,57 @@ async function addOne(
   // CLI's own default is not their choice, and with no flag nothing is compared.
   const armFlagGiven =
     ARM_FLAGS.some((flag) => args.flags[flag] !== undefined) ||
-    BACKEND_FLAGS.some((flag) => args.flags[flag] !== undefined);
+    BACKEND_FLAGS.some((flag) => args.flags[flag] !== undefined) ||
+    dimensions !== undefined;
   // The comparison target for a backend or memory arm: the written registration's
   // options, or the bare call for a `memory` transport arm. The transport arm's
   // own target is `transportArgs`, handled inside the note.
+  // The backplane call the project already had, when it runs on the broker. Its
+  // topic is the project's own, so a re-run compares the transport alone.
+  const ownBackplane =
+    bare === 'realtime-backplane-plugin' && !configWired && configSource !== undefined
+      ? registeredOptions(configSource, bare, 'RealtimeBackplanePlugin')
+      : undefined;
+  const brokerBackplane =
+    ownBackplane !== undefined && carriesStarterOptions(ownBackplane, MESSAGING_BACKPLANE_OPTIONS)
+      ? starterLiteralEntries(ownBackplane)
+      : undefined;
+  const topicNote =
+    brokerBackplane !== undefined &&
+    configSource !== undefined &&
+    // A run that names another transport moves the backplane off the broker.
+    (args.flags.backplane === undefined || messagingBackplane) &&
+    !brokerBackplane.some(([key]) => key === 'topic') &&
+    (await messagingRunsOnNats(deps.fs, dir, configSource, args.flags.broker))
+      ? `  On NATS the realtime backplane needs a topic under app.; add ${BACKPLANE_TOPIC} beside transport: 'messaging' in setu.config.ts. Its default topic is outside the generated stream.`
+      : undefined;
   const armArgs =
     transportArgs !== undefined
       ? undefined
-      : ARM_FLAGS.some((flag) => args.flags[flag] === 'memory')
-        ? ''
-        : armFlagGiven
-          ? writtenArgs
-          : undefined;
+      : messagingBackplane && brokerBackplane !== undefined
+        ? MESSAGING_BACKPLANE_OPTIONS
+        : ARM_FLAGS.some((flag) => args.flags[flag] === 'memory')
+          ? ''
+          : armFlagGiven
+            ? writtenArgs
+            : undefined;
 
-  // `setu add telemetry` hooks the project's database driver in the
-  // preload. The file is CLI-owned, and recognised the honest way: a file the
-  // CLI wrote is byte-identical to the arm-less contents, so it is rewritten
-  // with the driver's modules; anything else is the developer's, and the
-  // modules to add are printed instead of overwriting it.
+  // The registration to print for a chosen backend. The log arm is mail's default
+  // rather than a choice: beside a registration that exists, there is none to print.
+  const printedBackend = (): string | undefined =>
+    bare === 'mail-plugin' &&
+    backendArm === 'log' &&
+    configSource !== undefined &&
+    mailOptions(configSource) !== undefined
+      ? undefined
+      : backendRegistration(bare, backendArm, runtime);
+
+  // `setu add telemetry` hooks the project's database drivers in the
+  // preload. The file is CLI-owned while it is byte-identical to one the CLI
+  // writes, so it is rewritten with the drivers' modules; anything else is the
+  // developer's, and the modules it lacks are printed instead.
   let telemetryPreloadReplaced = false;
-  if (telemetryDriver !== undefined) {
+  if (telemetryDrivers.length > 0) {
     // The preload belongs to the PROJECT that loads it. Peer
     // recording can move `writeRoot` up to the workspace root, but the preload
     // is a member file: it goes where the member's other files go (`dir`, the
@@ -6031,28 +6519,28 @@ async function addOne(
     } catch {
       current = undefined;
     }
-    // A file this command owns is recognized by BOTH shapes it
-    // writes — the arm-less contents and the driver contents — and a re-run
-    // over an already-current driver preload is a no-op (no edit, no report).
-    if (
-      current === undefined ||
-      current === TELEMETRY_PRELOAD_CONTENTS ||
-      current === telemetryPreloadContents(telemetryDriver)
-    ) {
-      if (current !== telemetryPreloadContents(telemetryDriver)) {
-        edits.push({ path: preloadPath, contents: telemetryPreloadContents(telemetryDriver) });
+    const contents = telemetryPreloadContents(telemetryDrivers);
+    if (current === undefined || isGeneratedTelemetryPreload(current)) {
+      // A re-run over an already-current preload is a no-op (no edit, no report).
+      if (current !== contents) {
+        edits.push({ path: preloadPath, contents });
         if (current !== undefined) telemetryPreloadReplaced = true;
       }
     } else {
-      const modulesToAdd = telemetryHookModules(telemetryDriver)
-        .filter((name) => !TELEMETRY_HOOK_MODULES.includes(name))
-        .map((name) => `        '${name}',`)
-        .join('\n');
+      const own = current;
+      const lacking = telemetryHookModules(telemetryDrivers).filter(
+        (name) =>
+          !TELEMETRY_HOOK_MODULES.includes(name) &&
+          !own.includes(`'${name}'`) &&
+          !own.includes(`"${name}"`),
+      );
       deps.log(
         `  ${escapeName(TELEMETRY_PRELOAD_PATH)} changed since the CLI wrote it, so it was left as it is.`,
       );
-      deps.log("  Inside the hook's include list, add:");
-      deps.log(modulesToAdd);
+      if (lacking.length > 0) {
+        deps.log("  Inside the hook's include list, add:");
+        for (const name of lacking) deps.log(`          '${name}',`);
+      }
     }
   }
 
@@ -6081,7 +6569,7 @@ async function addOne(
     if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
       printMaxAgeUnconfirmed(deps.log);
     // A backend chosen for an installed plugin still needs its registration.
-    const backendLine = backendRegistration(bare, backendArm, runtime);
+    const backendLine = printedBackend();
     if (backendLine !== undefined)
       for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
         deps.log(guidance);
@@ -6162,6 +6650,7 @@ async function addOne(
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
       } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
       else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
@@ -6178,16 +6667,21 @@ async function addOne(
           seam,
           transportArgs,
           armArgs,
-          transactionalWrite ? writtenCall : undefined,
+          transactionalWrite || dimensions !== undefined ? writtenCall : undefined,
           signedValuesUsable,
           rememberSeconds,
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
-    if (summary && args.flags['dry-run'] !== true) await reportAgentsHint(deps, dir, runtime);
+    if (topicNote !== undefined) deps.log(topicNote);
+    for (const line of readGrantNotes) deps.log(line);
+    if (bare === 'exceptions') printErrorHandlerNote(configSource, deps.log);
+    if (summary && args.flags['dry-run'] !== true)
+      await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
     return EXIT_OK;
   }
 
@@ -6229,11 +6723,16 @@ async function addOne(
       composingStarter(configSource)?.pkg === 'full-stack-starter'
     )
       printAuthSignInRecipe(deps.log, signedValuesUsable);
-    const backendLine = backendRegistration(bare, backendArm, runtime);
+    const backendLine = printedBackend();
     // Whether the configuration already calls the provider: an existing call turns
     // the §3.20 comparison into the report, and the printed registration is not
     // also needed for it.
-    const printedRegistration = registrationLine(bare, signedValuesUsable, rememberSeconds);
+    const printedRegistration = registrationLine(
+      bare,
+      signedValuesUsable,
+      rememberSeconds,
+      runtime,
+    );
     const printedFactory = printedRegistration?.slice(0, printedRegistration.indexOf('('));
     const existingCall =
       configSource !== undefined &&
@@ -6311,6 +6810,7 @@ async function addOne(
         sessionOptions,
         optionRegistration,
         optionCallWritten,
+        runtime,
       );
     else if (backendLine !== undefined && wiredArm === undefined)
       for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
@@ -6345,6 +6845,7 @@ async function addOne(
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
       } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
       else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
@@ -6361,13 +6862,26 @@ async function addOne(
           seam,
           transportArgs,
           armArgs,
-          transactionalWrite ? writtenCall : undefined,
+          transactionalWrite || dimensions !== undefined ? writtenCall : undefined,
           signedValuesUsable,
           rememberSeconds,
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
+    }
+    if (topicNote !== undefined) deps.log(topicNote);
+    for (const line of readGrantNotes) deps.log(line);
+    if (bare === 'exceptions') {
+      if (configWired)
+        deps.log(
+          say(
+            '  setu.config.ts now adds the errorHandler middleware.',
+            '  setu.config.ts would add the errorHandler middleware.',
+          ),
+        );
+      else printErrorHandlerNote(configSource, deps.log);
     }
     // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
     // as usual and names the unconfirmed relationship once, so the developer knows
@@ -6395,7 +6909,7 @@ async function addOne(
       );
     const appPackages = appBackendPackages(bare, backendArm, schemaDialect);
     if (appPackages.length > 0)
-      deps.log(`  App-owned clients (not plugin peers): ${appPackages.join(' ')}`);
+      deps.log(`  App-owned clients (install them yourself): ${appPackages.join(' ')}`);
     printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     if (bare === 'telemetry-plugin' && runtime === 'node' && inferredClient !== undefined) {
       deps.log(
@@ -6406,14 +6920,17 @@ async function addOne(
         '  The start scripts run ./instrumentation.mjs first, which is what lets those spans record.',
       );
     }
-    if (bare === 'telemetry-plugin' && runtime === 'node' && telemetryDriver !== undefined) {
+    if (telemetryDrivers.length > 0) {
+      const options = telemetryDrivers.map(
+        (driver) => `${DRIVER_INSTRUMENTATION[driver].option}: true`,
+      );
       deps.log(
-        `  To trace ${telemetryDriver}, pass instrumentations: { ${DRIVER_INSTRUMENTATION[telemetryDriver].option}: true }` +
+        `  To trace ${telemetryDrivers.join(', ')}, pass instrumentations: { ${options.join(', ')} }` +
           " with exporter: 'otlp' and the collector's endpoint. mysql2 masks the statement by default; pg passes values as parameters.",
       );
       deps.log(
         telemetryPreloadReplaced
-          ? `  The hook list in ./${TELEMETRY_PRELOAD_PATH} now includes the ${telemetryDriver} driver.`
+          ? `  The hook list in ./${TELEMETRY_PRELOAD_PATH} now includes ${telemetryDrivers.join(', ')}.`
           : `  The start scripts run ./${TELEMETRY_PRELOAD_PATH} first, which is what lets those spans record.`,
       );
     }
@@ -6447,16 +6964,27 @@ async function addOne(
     if (runtime === 'deno') printPermissionNote(specifier, deps.log);
   };
 
+  // The configuration is the developer's file, so an edit leaves its layout alone
+  // unless it already matched the project's formatter.
+  const originalConfig = edits.some((edit) => edit.path === configPath)
+    ? await readExistingText(deps.fs, configPath).catch(() => undefined)
+    : undefined;
+  const writtenEdits = edits.map((edit) => ({
+    ...edit,
+    managed: !createOnlyPaths.has(edit.path),
+    ...(edit.path === configPath && originalConfig !== undefined
+      ? { original: originalConfig }
+      : {}),
+  }));
   if (args.flags['dry-run'] === true) {
     // The plan names what the real run would do, classified by the same
     // classifier the real write reports through (`reportDryRunPlan`), from the
     // FORMATTED bytes the real run writes. A byte-identical file is `unchanged`,
     // and a collision is refused exactly as the real run refuses it.
-    const planned = await formatForTarget(
-      edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
-      runtime,
+    const planned = await withRefreshedBriefs(
+      deps.fs,
       dir,
-      deps.error,
+      await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps),
     );
     const code = await reportDryRunPlan(deps, planned, writeRoot);
     // A refused plan prints no guidance, like the refused write below.
@@ -6476,22 +7004,18 @@ async function addOne(
   }
 
   let outcomes: Awaited<ReturnType<typeof writeFiles>>;
-  let failedPath: string | undefined;
   try {
-    const planned = await formatForTarget(
-      edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
-      runtime,
+    const planned = await withRefreshedBriefs(
+      deps.fs,
       dir,
-      deps.error,
+      await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps),
     );
     // New view files remain developer-owned, even if one appeared while formatting.
     const appeared = new Set(await findExisting(deps.fs, planned));
     for (const path of appeared)
       deps.log(`left ${escapeName(path)} unchanged: appeared after planning.`);
     outcomes = await writeFiles(
-      trackAddWrites(deps.fs, (path) => {
-        failedPath ??= path;
-      }),
+      deps.fs,
       planned.filter((file) => !appeared.has(file.path)),
       deps.interrupt === undefined
         ? { root: writeRoot }
@@ -6503,11 +7027,7 @@ async function addOne(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to update the project files${failedPath === undefined ? '' : ` at ${escapeName(failedPath)}`}: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to update the project files: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
@@ -6539,7 +7059,8 @@ async function addOne(
     );
   }
   reportAddGuidance(false);
-  if (summary) await reportAgentsHint(deps, dir, runtime);
+  if (summary)
+    await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));
   return EXIT_OK;
 }
 
@@ -6658,6 +7179,49 @@ function secretAdvice(
           : bytes > 0
             ? `Set ${variableName} in ${file} to at least 32 characters: ${refuses} refuses a shorter secret at startup.`
             : `Set ${variableName} in ${file}: the file declares it with no value.`;
+}
+
+/**
+ * A Deno project's manifest, for its tasks.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @returns The first manifest's name and text, `undefined` without one, or
+ *   `null` after reporting one that cannot be read
+ */
+async function denoManifest(
+  deps: Pick<AddCommandDependencies, 'fs' | 'log' | 'error'>,
+  dir: string,
+): Promise<{ readonly file: string; readonly source: string } | undefined | null> {
+  for (const file of ['deno.json', 'deno.jsonc']) {
+    const source = await readProjectText(deps, joinPath(dir, file), file);
+    if (source === null) return null;
+    if (source !== undefined) return { file, source };
+  }
+  return undefined;
+}
+
+/**
+ * The manifest whose `start` task may keep a dotenv file from the application.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @param envFile - The dotenv file, relative to the project
+ * @returns The manifest's name and whether its task is known to block the file,
+ *   `undefined` when nothing keeps the file from the app, or `null` after
+ *   reporting a manifest that cannot be read
+ */
+async function startTaskBlocks(
+  deps: Pick<AddCommandDependencies, 'fs' | 'log' | 'error'>,
+  dir: string,
+  envFile: string,
+): Promise<{ readonly file: string; readonly blocked: boolean } | undefined | null> {
+  const manifest = await denoManifest(deps, dir);
+  if (manifest === null) return null;
+  const access = manifest === undefined ? 'reads' : startTaskAccess(manifest.source, envFile);
+  return manifest === undefined || access === 'reads'
+    ? undefined
+    : { file: manifest.file, blocked: access === 'blocked' };
 }
 
 /**
@@ -6781,6 +7345,8 @@ function printAddHelp(log: (message: string) => void): void {
   log('--remember <seconds> gives SessionPlugin a remember-me lifetime: any positive whole');
   log('number of seconds, at least the session maxAge (7200 unless the call sets one). The');
   log('prompt offers unset, 1 day, 7 days and 30 days; --yes leaves it unset.');
+  log('--dimensions <n> registers the memory vector store for vectors of that length, your');
+  log("embedding model's; without it the call is printed. Another adapter refuses it.");
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
   log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');

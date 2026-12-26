@@ -371,6 +371,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // M143l: +2 compiling fences — the `PagePolicy` `intent` example and the
   // invite form that names its intent beside the CSRF token.
   'docs/pages.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
+  'docs/cli-generate.md': { total: 9, ts: 3, compile: 3, external: 0, pseudocode: 0, skipped: 6 },
 };
 
 const EXPECTED_AGGREGATE: FenceCounts = {
@@ -428,7 +429,7 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // propagation interceptor, V13-226). M143n: docs/cli.md splits into eight pages,
   // adding the overview's quick-start fence and the `setu add` page's fence (+2 skipped); the CLI
   // README's adopt, workspace, devtool and plugin-command sections move in (+5 skipped, +2 compiling).
-  // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
+  // The five shell-only pages (overview, generate, add, check, agents) left the corpus,
   // which holds guides with TypeScript fences (-18 skipped). The database, messaging and
   // auth READMEs' topic pages join with the fences they carried (+82 total, +63 compiling).
   // M151: docs/webhooks.md rewritten for both directions in Standard Webhooks
@@ -443,12 +444,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The JSR mirror: +1 skipped shell fence in docs/getting-started.md.
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
-  total: 484,
-  ts: 355,
-  compile: 322,
+  // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
+  total: 493,
+  ts: 358,
+  compile: 325,
   external: 33,
   pseudocode: 0,
-  skipped: 129,
+  skipped: 135,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

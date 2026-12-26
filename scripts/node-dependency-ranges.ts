@@ -109,7 +109,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   'react-router': '^8',
   // cloudflare-plugin's workerd e2e suites: the `wrangler dev` they run and its
   // config reader; the CLI Workers scaffold's pin (a cloudflare-plugin test ties them).
-  wrangler: '~4.153.0',
+  wrangler: '~4.172.1',
   // 8.23.0 fixes GHSA-37g9-w4hg-h9qr (memory exhaustion via unbounded automatic pong replies).
   ws: '^8.23.0',
   // The BentoCache recipe for cache-plugin's 'custom' store arm (M148 §3.9):

@@ -1,6 +1,8 @@
 /** Rewrites only CLI-managed barrels using their schematic renderers. @module */
+import { describeReconcileFailure, reconcileMembers } from '../workspace/reconcile.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
-import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { findBriefWorkspace } from '../agents/workspace-walk.ts';
 import { stringFlag, type ParsedArgs } from '../args.ts';
 import {
@@ -35,7 +37,7 @@ import {
   writeFiles,
   type GeneratedFile,
 } from '../utils/file-writer.ts';
-import { isFileSystemFailure, refusedPathOf } from '../utils/filesystem-errors.ts';
+import { isFileSystemFailure, refusedPathOf, failureText } from '../utils/filesystem-errors.ts';
 import type { UnreadableArtifact } from '../utils/artifact-scanner.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { plannedFileSystem } from '../utils/planned-file-system.ts';
@@ -45,6 +47,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import { workspaceMemberOf } from '../app-loader.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { TRANSPORT_MODULE } from '../workspace/transport-module.ts';
+import { MESSAGING_BARREL, MESSAGING_BARREL_MARKER } from '../seams/messaging.ts';
 import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
 
 /** A module's CLI-owned index, the one managed file that carries an ownership marker. */
@@ -212,7 +215,7 @@ async function regenerateRootManagedFiles(
   const formatted =
     dryRun && deps.interrupt?.aborted === true
       ? files
-      : await formatForTarget(files, read.manifest.runtime, dir, deps.error);
+      : await formatForTarget(files, read.manifest.runtime, dir, deps.error, undefined, deps);
   try {
     if (dryRun) {
       if (deps.interrupt?.aborted === true) {
@@ -236,9 +239,7 @@ async function regenerateRootManagedFiles(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Cannot sync ${escapeName(dir)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot sync ${escapeName(dir)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   return code;
@@ -260,6 +261,16 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
   const seen = new Set<string>();
   const dryRun = args.flags['dry-run'] === true;
   const outcome: ICheckPassOutcome = { workspaceRoot: false, manifestRefused: false };
+  // Before any member is touched: the root pass writes into every listed member, so
+  // one whose folder is gone would come back as a folder holding two generated files.
+  const root = await readWorkspaceManifest(deps.fs, dir);
+  if (root.ok) {
+    const reconciliation = await reconcileMembers(deps.fs, dir, root.manifest);
+    if (!reconciliation.ok) {
+      deps.error(describeReconcileFailure(reconciliation));
+      return EXIT_ERROR;
+    }
+  }
   const code = await forEachProject(
     dir,
     deps,
@@ -297,6 +308,8 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
               await detectTargetRuntime(deps.fs, dir),
               dir,
               deps.error,
+              undefined,
+              deps,
             );
             if (dryRun) {
               // A refused target ends the run here, as the write's refusal does.
@@ -322,9 +335,13 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
             path: joinPath(dir, path),
             contents,
             managed: true,
-            // Checked again just before the write (findExisting): an index that lost
+            // Checked again just before the write (findExisting): a file that lost
             // its marker since the diagnosis is the project's own, and is refused.
-            ...(MODULE_INDEX_PATH.test(path) ? { ownedMarker: MODULE_INDEX_MARKER } : {}),
+            ...(MODULE_INDEX_PATH.test(path)
+              ? { ownedMarker: MODULE_INDEX_MARKER }
+              : path === MESSAGING_BARREL
+                ? { ownedMarker: MESSAGING_BARREL_MARKER }
+                : {}),
           });
         };
         if (transportModule !== undefined) plan(TRANSPORT_MODULE, transportModule);
@@ -407,11 +424,17 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
               deps.error(unquotableSkipLine(module, `${moduleDir}/${path}`));
             if (relocated.source !== undefined) plan(declaration, relocated.source);
           }
-        const formatted = await formatForTarget(
-          [...files.values()],
-          await detectTargetRuntime(deps.fs, dir),
+        const formatted = await withRefreshedBriefs(
+          deps.fs,
           dir,
-          deps.error,
+          await formatForTarget(
+            [...files.values()],
+            await detectTargetRuntime(deps.fs, dir),
+            dir,
+            deps.error,
+            undefined,
+            deps,
+          ),
         );
         renderEditWarnings(
           diagnosis.rewriteLosses,
@@ -439,7 +462,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           if (code !== EXIT_OK) return code;
           return await reportRemaining(await plannedFileSystem(deps.fs, formatted));
         }
-        // A module index that lost its marker line since the diagnosis is the
+        // A module index or messaging barrel that lost its marker line since the diagnosis is the
         // project's own by now (D16): refuse the whole write, as a dry run would.
         const refused = await findExisting(deps.fs, formatted);
         if (refused.length > 0) {
@@ -457,7 +480,12 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
         // Only a sync that rewrote a barrel can have moved what the brief describes.
         if (outcomes.some((outcome) => outcome.outcome !== 'unchanged'))
-          await reportAgentsHint(deps, dir, await detectTargetRuntime(deps.fs, dir));
+          await reportAgentsHint(
+            deps,
+            dir,
+            await detectTargetRuntime(deps.fs, dir),
+            dirArgument(stringFlag(args.flags, 'dir')),
+          );
         return await reportRemaining(deps.fs);
       } catch (cause) {
         const interrupted = interruptionMessage(cause);
@@ -465,9 +493,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           deps.error(interrupted);
           return EXIT_INTERRUPTED;
         }
-        deps.error(
-          `Cannot sync ${escapeName(dir)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-        );
+        deps.error(`Cannot sync ${escapeName(dir)}: ${failureText(cause)}`);
         return EXIT_ERROR;
       }
     },

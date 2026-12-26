@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   findPluginIndicatorClaim,
+  findPluginNameClaim,
+  PLUGIN_CLAIMS,
   PLUGIN_HEALTH_INDICATORS,
 } from '../../../src/utils/plugin-claims.ts';
 import { findNameConflict } from '../../../src/utils/name-conflicts.ts';
@@ -89,5 +91,52 @@ describe('findNameConflict against an installed plugin', () => {
         empty.modules,
       ),
     ).toBe(undefined);
+  });
+});
+
+describe('findPluginNameClaim', () => {
+  it('reports an installed package by plugin name and by capability', () => {
+    for (const name of ['mail-plugin', 'mail', 'mail-events']) {
+      expect(findPluginNameClaim(name, new Set(['mail-plugin']))).toEqual({
+        claimedBy: 'the installed plugin @setu-ts/mail-plugin',
+        optional: false,
+        remedy: 'remove @setu-ts/mail-plugin from the project',
+      });
+      expect(findPluginNameClaim(name, new Set(['kernel', 'cache-plugin']))).toBe(undefined);
+    }
+  });
+
+  it('marks a capability only an option adds', () => {
+    expect(findPluginNameClaim('jwt', new Set(['auth-plugin']))?.optional).toBe(true);
+    expect(findPluginNameClaim('authentication', new Set(['auth-plugin']))?.optional).toBe(false);
+  });
+
+  it('reports what a starter registers, set or not', () => {
+    const logger = findPluginNameClaim('logger', new Set(['rest-starter']));
+    expect(logger?.claimedBy).toContain('createRestApp');
+    expect(logger?.optional).toBe(false);
+    const session = findPluginNameClaim('session', new Set(['microservice-starter']));
+    expect(session?.claimedBy).toContain('createMicroserviceApp');
+    expect(session?.optional).toBe(true);
+    expect(session?.remedy).toContain('session option');
+  });
+
+  it('reserves the names every application holds', () => {
+    for (const name of ['runtime', 'http-adapter', 'message-handlers'])
+      expect(findPluginNameClaim(name, new Set())).toBeDefined();
+    expect(findPluginNameClaim('billing', new Set(PLUGIN_CLAIMS.keys()))).toBe(undefined);
+  });
+});
+
+describe('findNameConflict for a generated plugin', () => {
+  const conflict = (name: string, ...packages: string[]) =>
+    findNameConflict('plugin', name, new Set(packages), {}, []);
+
+  it('says the application would not start', () => {
+    expect(conflict('cache', 'cache-plugin')?.consequence).toBe(
+      'the kernel refuses a duplicate plugin name or capability, so the application would not start',
+    );
+    expect(conflict('jwt', 'auth-plugin')?.consequence).toMatch(/once the option .* is set$/);
+    expect(conflict('billing', 'auth-plugin', 'cache-plugin')).toBe(undefined);
   });
 });

@@ -7,6 +7,7 @@ const boundary = vi.hoisted(() => ({
     exitCode: undefined as number | undefined,
     versions: { node: '24.22.1' } as Record<string, string>,
     stderr: { write: vi.fn() },
+    cwd: vi.fn(() => '/work'),
   },
   runMain: vi.fn((_runtime: unknown, _host: { args: readonly string[] }) => Promise.resolve(3)),
 }));
@@ -43,6 +44,18 @@ describe('the npm create executable', () => {
     expect(boundary.process.exitCode).toBe(1);
     expect(boundary.process.stderr.write).toHaveBeenCalledExactlyOnceWith(
       'setu needs Node 22.15.0 or newer; this is Node 20.20.2. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n',
+    );
+  });
+
+  it('refuses a deleted working directory without loading setu new', async () => {
+    boundary.process.cwd.mockImplementationOnce(() => {
+      throw Object.assign(new Error('uv_cwd'), { code: 'ENOENT' });
+    });
+    await import('../../src/bin.ts');
+    expect(boundary.runMain).not.toHaveBeenCalled();
+    expect(boundary.process.exitCode).toBe(1);
+    expect(boundary.process.stderr.write).toHaveBeenCalledExactlyOnceWith(
+      'The current directory no longer exists; change to one that does and run setu again.\n',
     );
   });
 });

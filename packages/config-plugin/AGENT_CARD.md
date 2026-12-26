@@ -1,7 +1,7 @@
 # @setu-ts/config-plugin — validated environment configuration
 
-**Add it:** `setu add config` adds the dependency; register `ConfigPlugin()` in `setu.config.ts`
-(the REST scaffold already does). It provides `CAPABILITIES.CONFIG` (`IConfig`).
+**Add it:** `setu add config` writes `ConfigPlugin` reading `.env` (the REST scaffold already has
+it). It provides `CAPABILITIES.CONFIG` (`IConfig`).
 
 ## Read a setting in a route
 

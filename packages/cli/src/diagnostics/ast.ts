@@ -91,3 +91,38 @@ export function lineOf(node: AstNode): number {
   const line = node.loc?.start?.line;
   return typeof line === 'number' ? line : 1;
 }
+
+/** Whether a node is a function declaration, function expression or arrow function. */
+export function isFunctionNode(node: AstNode): boolean {
+  return (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  );
+}
+
+/** Wrappers that leave a value as it is: `x as T`, `x satisfies T`, `x!`, `(x)`, `<T>x`. */
+const VALUE_WRAPPERS: ReadonlySet<string> = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSTypeAssertion',
+  'ParenthesizedExpression',
+]);
+
+/**
+ * The expression a type or non-null wrapper annotates, unwrapped to the
+ * innermost expression.
+ *
+ * @param node - The node to unwrap
+ * @returns The innermost expression, or `undefined` when a wrapper holds no node
+ */
+export function unwrapValue(node: AstNode | undefined): AstNode | undefined {
+  let current = node;
+  while (isNode(current) && VALUE_WRAPPERS.has(current.type)) {
+    const inner = current.expression;
+    if (!isNode(inner)) return undefined;
+    current = inner;
+  }
+  return current;
+}

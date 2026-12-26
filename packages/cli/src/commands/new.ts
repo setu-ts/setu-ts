@@ -8,6 +8,8 @@
  * @module
  */
 
+import { failureText } from '../utils/filesystem-errors.ts';
+import type { CommandRunner } from '../utils/run-command.ts';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -58,7 +60,7 @@ import {
   withEnvFile,
   workersQueueProjectNameLimit,
 } from '../templates/project-files.ts';
-import { readEnvFilePath } from '../templates/env-file.ts';
+import { readDotenvFlag } from '../templates/env-file.ts';
 import { DEFAULT_BASE_PORT, readPortFlag, workspaceProjectSlug } from '../workspace/manifest.ts';
 import {
   BROKERS,
@@ -97,15 +99,23 @@ import {
   writeFiles,
 } from '../utils/file-writer.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
-import { runAgentsCommand } from './agents.ts';
+import { writeAgentBriefs } from './agents.ts';
+import type { IProjectLockDependencies } from '../utils/project-lock.ts';
 import { runExampleNew } from '../examples/new.ts';
-import { newTargetRefusal, type PlannedFile } from '../utils/new-target.ts';
+import {
+  newTargetRefusal,
+  type NewTargetOptions,
+  type PlannedFile,
+  withNewTarget,
+} from '../utils/new-target.ts';
 import type { AncestorManifestWarning } from '../utils/symlinked-member.ts';
 
 /**
  * Everything `runNewCommand` reaches the outside world through.
  */
-export interface NewDependencies {
+export interface NewDependencies extends IProjectLockDependencies {
+  /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
+  readonly runCommand?: CommandRunner;
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh secret for ignored local configuration. */
@@ -199,7 +209,7 @@ function readWorkspaceOptions(
 
   // The independent DI flag is no longer a valid composition choice. Refuse it
   // here too because a workspace root never reaches template resolution.
-  if (args.flags['di'] === true) {
+  if (args.flags['di'] !== undefined) {
     return {
       ok: false,
       message:
@@ -513,7 +523,7 @@ function readProjectOptions(
   const choice = resolveTemplateChoice(args);
   if (!choice.ok) return { ok: false, message: choice.message };
 
-  const envFile = readEnvFilePath(args.flags['dotenv']);
+  const envFile = readDotenvFlag(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
 
   // The no-template path is a HOST like any other — that is what gives a bare
@@ -833,16 +843,17 @@ async function targetAvailable(
   deps: NewDependencies,
   root: string,
   dry: boolean,
-  planned?: Parameters<typeof newTargetRefusal>[2],
+  planned?: NewTargetOptions['planned'],
 ): Promise<boolean> {
   try {
-    const refusal = await newTargetRefusal(deps.fs, root, planned);
+    const refusal = await newTargetRefusal(deps.fs, root, {
+      ...(planned === undefined ? {} : { planned }),
+      ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
+    });
     for (const message of refusal) deps.error(`${dry ? 'WOULD REFUSE: ' : ''}${message}`);
     return refusal.length === 0;
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return false;
   }
 }
@@ -862,11 +873,15 @@ async function yesRunPlannedFiles(
   runtime: TargetRuntime,
   args: ParsedArgs,
   workspace: boolean,
+  target: string,
   deps: NewDependencies,
 ): Promise<readonly PlannedFile[]> {
   const plan = await planRunFiles(name, runtime, args, workspace, deps);
   if (!plan.ok) return [];
-  return formatForTarget(plan.files, runtime, undefined, () => {});
+  return formatForTarget(plan.files, runtime, undefined, () => {}, undefined, {
+    ...deps,
+    target,
+  });
 }
 
 /**
@@ -977,23 +992,21 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     const runtimeFlag = stringFlag(args.flags, 'runtime');
     const runtime =
       runtimeFlag !== undefined && isTargetRuntime(runtimeFlag) ? runtimeFlag : 'node';
-    const validate = (current: ParsedArgs, settled: ReadonlySet<string>): boolean => {
+    const refusalOf = (current: ParsedArgs, settled: ReadonlySet<string>): string | undefined => {
       const rawRuntime = stringFlag(current.flags, 'runtime');
       const target = rawRuntime === undefined ? 'node' : rawRuntime;
       const name =
         rawName === undefined
           ? undefined
           : readProjectName(rawName, isTargetRuntime(target) ? target : 'node');
-      if (name?.ok === false) {
-        deps.error(name.message);
-        return false;
-      }
-      const refusal = newOptionsRefusal(current, name?.name ?? '<name>', settled);
-      if (refusal === undefined) return true;
-      deps.error(refusal);
-      return false;
+      if (name?.ok === false) return name.message;
+      return newOptionsRefusal(current, name?.name ?? '<name>', settled);
     };
-    if (!validate(args, new Set())) return EXIT_USAGE;
+    const refusal = refusalOf(args, new Set());
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_USAGE;
+    }
 
     if (rawName === undefined) {
       for (;;) {
@@ -1017,11 +1030,11 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     // bytes, so the write-time check judges the target again.
     if (
       !(await targetAvailable(deps, directory, dry, () =>
-        yesRunPlannedFiles(name, runtime, args, workspace, deps),
+        yesRunPlannedFiles(name, runtime, args, workspace, directory, deps),
       ))
     )
       return EXIT_ERROR;
-    const selection = await resolveNewChoices(args, ask, deps.log, validate);
+    const selection = await resolveNewChoices(args, ask, deps.log, refusalOf, deps.error);
     if (selection.kind === 'cancelled') {
       deps.error('Cancelled; nothing was written.');
       return EXIT_INTERRUPTED;
@@ -1083,7 +1096,10 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   if (
     !(await targetAvailable(deps, root, dry, () =>
       // Ownership is judged against the formatted bytes the write produces.
-      formatForTarget(plan.files, runtime, undefined, () => {}),
+      formatForTarget(plan.files, runtime, undefined, () => {}, undefined, {
+        ...deps,
+        target: root,
+      }),
     ))
   )
     return EXIT_ERROR;
@@ -1101,9 +1117,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
       // The plan names every file the real run writes, the brief `--agents` adds included.
       return await reportDryRunPlan(deps, [...files, ...plannedBrief(root, chosen)], root);
     } catch (cause) {
-      deps.error(
-        `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+      deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
       return EXIT_ERROR;
     }
   }
@@ -1112,9 +1126,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   try {
     existing = await findExisting(deps.fs, files);
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   if (existing.length > 0) {
@@ -1125,32 +1137,38 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     return EXIT_ERROR;
   }
 
-  try {
-    const formatted = await formatForTarget(files, runtime, undefined, deps.error);
-    const outcomes = await writeFiles(
-      deps.fs,
-      formatted,
-      deps.interrupt === undefined ? { root: root } : { root: root, signal: deps.interrupt },
-    );
-    for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    if (chosen.flags['agents'] === true) {
-      const code = await runAgentsCommand(
-        { positionals: [], flags: {} },
-        { ...deps, cwd: root, installPending: true },
+  // The brief goes in under the same claim, so no other run sees the project half made.
+  const written = await withNewTarget(deps, root, async () => {
+    try {
+      const formatted = await formatForTarget(files, runtime, undefined, deps.error, undefined, {
+        ...deps,
+        target: root,
+      });
+      const outcomes = await writeFiles(
+        deps.fs,
+        formatted,
+        deps.interrupt === undefined ? { root: root } : { root: root, signal: deps.interrupt },
       );
-      if (code !== EXIT_OK) return code;
+      for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+      if (chosen.flags['agents'] === true) {
+        const code = await writeAgentBriefs(
+          { positionals: [], flags: {} },
+          { ...deps, cwd: root, installPending: true },
+        );
+        if (code !== EXIT_OK) return code;
+      }
+    } catch (cause) {
+      const interrupted = interruptionMessage(cause);
+      if (interrupted !== undefined) {
+        deps.error(interrupted);
+        return EXIT_INTERRUPTED;
+      }
+      deps.error(`Failed to write: ${failureText(cause)}`);
+      return EXIT_ERROR;
     }
-  } catch (cause) {
-    const interrupted = interruptionMessage(cause);
-    if (interrupted !== undefined) {
-      deps.error(interrupted);
-      return EXIT_INTERRUPTED;
-    }
-    deps.error(
-      `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
-    return EXIT_ERROR;
-  }
+    return EXIT_OK;
+  });
+  if (written !== EXIT_OK) return written;
   deps.log('');
 
   if (workspace) {

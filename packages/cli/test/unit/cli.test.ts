@@ -52,7 +52,7 @@ describe('runCli', () => {
         `  @setu-ts/common${escaped}FORGED-KEY: canary-pin${escaped}FORGED-VALUE; expected npm:@setu-ts/common${escaped}FORGED-KEY@^${VERSION}`,
       );
       expect(lines[2]).toContain('upgrade the project first');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
   });
 
@@ -89,7 +89,7 @@ describe('runCli', () => {
     it('wins over a command', async () => {
       const h = harness();
       expect(await h.run(['new', 'app', '--version'])).toBe(0);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
   });
 
@@ -145,7 +145,7 @@ describe('runCli', () => {
     it('passes flags through to the command', async () => {
       const h = harness();
       expect(await h.run(['g', 'service', 'billing', '--dry-run'])).toBe(0);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     it('passes --dir through to the command', async () => {
@@ -203,7 +203,7 @@ describe('runCli', () => {
       const h = harness();
       expect(await h.run(['frobnicate'])).toBe(2);
       expect(h.err.text()).toContain('Unknown command: frobnicate');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     it('returns 2 for a usage error inside a command', async () => {

@@ -269,7 +269,7 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
     composes: ['health-plugin', 'metrics-plugin', 'openapi-plugin', 'logger-plugin'],
     parameter: {
       name: 'ssr',
-      type: "{ serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'loadRequestHandler' | 'mode'>",
+      type: "{ serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'assetsDir' | 'loadRequestHandler' | 'mode'>",
       doc: 'Supplied by the entry: the compiled server build in production, the Vite runtime in local development.',
       readOn: ['deno', 'node', 'bun', 'cloudflare-workers'],
     },

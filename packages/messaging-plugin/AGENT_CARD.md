@@ -1,7 +1,7 @@
 # @setu-ts/messaging-plugin — broker messages
 
 **Add it:** `setu add messaging` wires `MessagingPlugin()`; provides `CAPABILITIES.MESSAGING`
-(`IMessageBroker`).
+(`IMessageBroker`). `setu g subscription` and `setu g responder` write wired handlers.
 
 ## Publish
 

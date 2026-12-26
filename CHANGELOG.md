@@ -62,6 +62,25 @@ All notable changes to this project are documented here. The format follows
   declare. A processor in `processors` then fails the start; the publishing channel stays open.
 - **every published package** (#651) — Manifests carry a `funding` link to the maintainer's GitHub
   Sponsors page, so `npm fund` lists it.
+- **cli** (M152d) — `setu generate subscription` and `setu generate responder` write a typed message
+  handler with its topic and a queue named after the service: `.subscription.ts` and `.responder.ts`
+  files a new `messageHandlers()` plugin registers, or `.ingress.ts` classes in a class-based
+  project.
+- **cli** (M152d) — `setu add` writes the registration of http-security, config, exceptions,
+  session, di and feature-flags instead of printing it, and of vector-store with the new
+  `--dimensions <n>`.
+- **cli** (M152d) — A project with a signing secret gets a committed `.env.test` with test-only
+  values, which only its tests load, so a fresh clone's tests run. `setu workspace deploy` refuses
+  such a value.
+- **cli** (M152d) — `setu check` reports a workspace member that imports nothing from its transport
+  module (`setu.W009`), a barrel that registers an earlier layout's `.routes.ts` files (`setu.E021`)
+  and a class module's `index.ts` with no registrar (`setu.E022`); `setu sync` keeps those barrels.
+- **cli** (M152d) — `deploy.healthcheck.timeout` in `setu.workspace.json` sets a member's Compose
+  healthcheck timeout, and `deploy.dockerignore` adds rules to the root `.dockerignore`.
+- **cli** (M152d) — `workingDirectoryRefusal` from `@setu-ts/cli/node-version` returns the message
+  for a deleted working directory, which `setu` and `npm create @setu-ts` print instead of a stack
+  trace.
+- **website** (M152d) — `llms.txt` lists the example walkthroughs.
 
 ### Changed
 
@@ -110,6 +129,22 @@ All notable changes to this project are documented here. The format follows
   repeats the logger's own `hostname` field.
 - **cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other zero-configuration
   providers, and `setu check` reports an installed logger nothing registers (`setu.W006`).
+- **cli** (M152d) — Every mail registration `setu add mail` writes carries a sender read from
+  `MAIL_FROM`, and `--provider ses` names the credentials it needs.
+- **cli** (M152d) — Workers scaffolds pin Wrangler `~4.172.1` with `compatibility_date` 2026-12-07,
+  and drop `enable_request_signal`, which that date turns on.
+- **cli** (M152d) — `adopt`, `agents`, `client`, `credentials init`, `devtool enable` and the
+  workspace broker, rpc and ports commands take the project's write lock, and `new` locks the folder
+  it fills.
+- **cli** (M152d) — A value on a flag that takes none (`--dry-run=true`) is refused with exit `2`,
+  as is `--dotenv .env.test`.
+- **cli** (M152d) — `setu add database` without `--type` keeps the Drizzle or Prisma setup a project
+  has, and is refused when it has both.
+- **cli** (M152d) — `add`, `generate`, `sync`, `devtool enable` and the workspace broker, rpc and
+  ports commands refresh the `setu agents` section of an up-to-date `AGENTS.md` in the same write as
+  their own files. A section edited by hand is left alone and named.
+- **cli** (M152d) — Questions at a terminal offer only answers the command accepts beside the flags
+  given; when one is left, it is applied and named.
 
 ### Fixed
 
@@ -394,6 +429,60 @@ All notable changes to this project are documented here. The format follows
   subscription's `maxDeliveryCount`, as `subscribe` does, instead of without a limit.
 - **messaging-plugin** (#648) — The batch consumer span carries `messaging.batch.message_count`, the
   number of messages in the batch.
+- **cli** (M152d) — `setu adopt` moves the project's own Docker files, ORM folders, `public/` and
+  credentials file with the member, repeats its `.gitignore` rules there when one is anchored to
+  something that moves, records the broker its config names, and refuses to replace a file under
+  `k8s/`.
+- **cli** (M152d) — `setu adopt` keeps the project's `.dockerignore` rules working, those for a root
+  `libs/` folder too (`libsDockerignore`). It copies no broker address that may hold a password, and
+  leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place, unless a
+  folder around it moves.
+- **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
+  backend or connection of its own; the queue stays there.
+- **cli** (M152d) — `setu generate module` with a name its template uses, such as `form`, `card` or
+  `query`, writes code that compiles.
+- **cli** (M152d) — Files the CLI writes in a Deno project go through its `deno fmt`, and your own
+  file is formatted only when it already was.
+- **cli** (M152d) — `setu add idempotency` on full-stack registers the plugin with its store after
+  the factory returns.
+- **cli** (M152d) — The Node OpenTelemetry preload, `instrumentation.mjs`, hooks the `pg`, `mysql2`
+  and `mongodb` drivers a project declares, resolves its hook from the project, and does nothing in
+  worker threads.
+- **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes the topic
+  `app.realtime`, which NATS accepts.
+- **cli** (M152d) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add` stops
+  before any write when `setu.config.ts` cannot be read.
+- **cli** (M152d) — `setu generate plugin` refuses a plugin name or capability an installed package,
+  the starter or the application already uses.
+- **cli** (M152d) — The full-stack development server serves `public/`, as production does.
+- **cli** (M152d) — `setu check` no longer reports `setu.W005` for a function service without a
+  `describe` export, or `setu.E006` and `setu.W006` for a `createApp` another module builds.
+- **cli** (M152d) — A terminal closed at a question ends the run with exit `129` after rolling back,
+  and a repeated SIGHUP no longer cuts the rollback short.
+- **cli** (M152d) — A write that fails names its file, and a run of `setu new` that fails removes
+  the folders it created.
+- **cli** (M152d) — `setu generate app --depends-on` registers service discovery on every template,
+  and `setu sync` writes nothing when a recorded member is missing.
+- **cli** (M152d) — `setu workspace broker nats` finds topics behind type arguments, and
+  `setu workspace` without an operation lists every one.
+- **cli** (M152d) — Generated broker guidance names every connection variable, a README names only a
+  dotenv file the project has, and `drizzle.config.ts` names `DATABASE_URL` when it is unset.
+- **cli** (M152d) — The agent brief and the CLI guide say how one feature module calls another in
+  each project style.
+- **cli** (M152d) — A command whose output is closed early, as in `setu adopt | head -1`, no longer
+  stops between two of its writes; it finishes and keeps its exit code.
+- **cli** (M152d) — `setu add database --type prisma` prints its install line with version 7 of the
+  Prisma packages.
+- **cli** (M152d) — On Deno, `setu add database` writes the Drizzle or Prisma config and prints
+  commands that run, such as `deno run … npm:drizzle-kit@0.31 generate`; the bare ones were not
+  found.
+- **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
+  service's command exits with an error or cannot start, stops waiting, and exits with that
+  service's code, or `1` when it has none. Closing the terminal stops the services on every runtime,
+  under `nohup` too.
+- **cli** (M152d) — An optional field of `setu generate module --fields` accepts `null` in a request
+  and a response. A database that returned `null` for one made a module with schemas answer `500`
+  after saving, and a PATCH could not clear it.
 
 ## [0.14.1] — 2026-12-24
 

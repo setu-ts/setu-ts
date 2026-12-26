@@ -225,8 +225,9 @@ Two operational facts a developer cannot guess, both carried in the generated RE
   only the subscription, so create each topic first —
   `curl -X PUT $PUBSUB_EMULATOR_HOST/v1/projects/$PUBSUB_PROJECT_ID/topics/<name>`.
 - **The Service Bus emulator creates no entities at all.** Every topic must be declared in the
-  generated `docker/servicebus-config.json` with a `messaging-consumers` subscription — the broker's
-  own default consumer group — before the container starts.
+  generated `docker/servicebus-config.json` before the container starts, with one subscription per
+  queue that reads it. `setu g subscription` and `setu g responder` print both names; a subscription
+  that names no `queue` uses `messaging-consumers`, the broker's own default consumer group.
 
 Both paths were verified end to end: two generated members, one publishing and one receiving, over
 each real emulator. A stale subscription is worth knowing about on the Pub/Sub side: one bound to a

@@ -43,7 +43,7 @@ it.each([false, true])(
     const path = '/ws/k8s/secrets/web/.env';
     const before = '# keep\nSESSION_SECRET=operator-owned\n';
     await h.fs.writeFile(path, new TextEncoder().encode(before));
-    const writes = h.fs.writes.length;
+    const writes = h.fs.projectWrites.length;
     expect(
       await h.run(['app', 'web', '--template', 'full-stack', ...(dry ? ['--dry-run'] : [])]),
       h.err.text(),
@@ -51,7 +51,7 @@ it.each([false, true])(
     const kept = before.split('\n').filter((line) => line !== '');
     if (dry) {
       expect(h.fs.read(path) === before).toBe(true);
-      expect(h.fs.writes).toHaveLength(writes);
+      expect(h.fs.projectWrites).toHaveLength(writes);
     } else {
       // The existing key is byte for byte; the missing declared empty keys are
       // appended below it (§3.15).
@@ -77,19 +77,19 @@ it('refuses an operator path through a link before writing the member', async ()
     path.startsWith('/ws/k8s')
       ? Promise.resolve(path.replace('/ws/k8s', '/outside'))
       : original(path);
-  const writes = h.fs.writes.length;
+  const writes = h.fs.projectWrites.length;
   expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(1);
   expect(h.err.text()).toContain('link');
-  expect(h.fs.writes).toHaveLength(writes);
+  expect(h.fs.projectWrites).toHaveLength(writes);
 });
 
 it('L3 refuses Workers workspace members without allocating ports or printing edit notes', async () => {
   const h = harness([], 3000, 'memory', undefined, 'cloudflare-workers');
   const before = h.fs.read('/ws/setu.workspace.json');
-  const writes = h.fs.writes.length;
+  const writes = h.fs.projectWrites.length;
   expect(await h.run(['app', 'worker', '--template', 'full-stack'])).toBe(1);
   expect(h.fs.read('/ws/setu.workspace.json')).toBe(before);
-  expect(h.fs.writes).toHaveLength(writes);
+  expect(h.fs.projectWrites).toHaveLength(writes);
   expect(h.out.text() + h.err.text()).not.toMatch(/start:debug|development port lines/);
 });
 
@@ -167,7 +167,7 @@ describe('Node workspace devtool scaffold', () => {
     expect(member.devDependencies['@setu-ts/diagnostics-plugin']).toBeDefined();
     expect(member.dependencies['@setu-ts/diagnostics-plugin']).toBeUndefined();
     expect(h.fs.read('/ws/package.json')).toBe(rootBefore);
-    expect(h.fs.writes).not.toContain('/ws/package.json');
+    expect(h.fs.projectWrites).not.toContain('/ws/package.json');
     expect(h.fs.read('/ws/scripts/dev.mjs')).toContain('SETU_DEVTOOL_MEMBER');
     expect(h.fs.read('/ws/apps/a/main.dev.ts')).toContain('npx @setu-ts/cli@');
     expect(h.out.text()).toContain('cd apps/a && npm run start:dev');
@@ -275,13 +275,13 @@ describe('runAppCommand', () => {
   it('dry-run collision refuses without writing', async () => {
     const h = harness([]);
     await h.fs.writeFile('/ws/apps/widget/main.ts', new TextEncoder().encode('mine'));
-    const writes = [...h.fs.writes];
+    const writes = [...h.fs.projectWrites];
     expect(await h.run(['app', 'widget', '--dry-run'])).toBe(1);
     expect(h.err.text()).toContain('WOULD REFUSE: /ws/apps/widget/main.ts already exists');
     // A refused run writes nothing, so the plan promises no write at all.
     expect(h.out.text()).not.toContain('would create');
     expect(h.out.text()).not.toContain('would update');
-    expect(h.fs.writes).toEqual(writes);
+    expect(h.fs.projectWrites).toEqual(writes);
   });
 
   // The plan is classified from the FORMATTED bytes the real run writes, so the
@@ -342,11 +342,11 @@ describe('runAppCommand', () => {
     const formatted = first.fs.read('/ws/docker/compose.yaml');
     const dry = harness([], 3000, 'memory', undefined, 'node');
     await dry.fs.writeFile('/ws/docker/compose.yaml', new TextEncoder().encode(formatted));
-    const writes = dry.fs.writes.length;
+    const writes = dry.fs.projectWrites.length;
     expect(await dry.run(['app', 'billing', '--dry-run']), dry.err.text()).toBe(0);
     expect(dry.out.text()).toContain('unchanged /ws/docker/compose.yaml');
     expect(dry.out.text()).not.toContain('would update /ws/docker/compose.yaml');
-    expect(dry.fs.writes).toHaveLength(writes);
+    expect(dry.fs.projectWrites).toHaveLength(writes);
   });
   describe('usage', () => {
     it('prints its own usage under --help and exits 0', async () => {
@@ -506,7 +506,7 @@ describe('runAppCommand', () => {
         "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
       );
       expect(module).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
-      expect(h.fs.writes).toContain('/ws/apps/web/setu.config.ts');
+      expect(h.fs.projectWrites).toContain('/ws/apps/web/setu.config.ts');
     });
 
     // `--transport` is the pre-M138 flag: refused with the two that replaced it.
@@ -693,7 +693,7 @@ describe('runAppCommand', () => {
         updated,
       );
       expect(await second.run(['app', 'admin', '--template', 'full-stack'])).toBe(0);
-      expect(second.fs.writes).not.toContain(`/ws/${ROOT_MANIFEST}`);
+      expect(second.fs.projectWrites).not.toContain(`/ws/${ROOT_MANIFEST}`);
     });
 
     // `none` is a deliberate choice to keep every dependency in Deno's global
@@ -1178,7 +1178,7 @@ describe('runAppCommand', () => {
     it('rewrites an existing member module without refusing', async () => {
       const h = await twoMembers();
       expect(h.err.text()).not.toContain('Refusing to overwrite');
-      expect(h.fs.writes).toContain(`/ws/apps/orders/${DISCOVERY_MODULE}`);
+      expect(h.fs.projectWrites).toContain(`/ws/apps/orders/${DISCOVERY_MODULE}`);
     });
 
     it('records both members in the manifest', async () => {

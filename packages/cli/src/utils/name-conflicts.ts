@@ -14,7 +14,8 @@
  *   one name is refused by the overwrite guard before this check runs.
  * - **Plugin claim.** A generated health indicator whose name an installed plugin
  *   already registers makes `app.start()` throw, so it is looked up in
- *   `plugin-claims.ts` (register row A1).
+ *   `plugin-claims.ts` (register row A1). So does a generated plugin whose name a
+ *   package uses as a plugin name or a capability.
  *
  * Refusing beats warning: the fix is always to pick another name.
  *
@@ -22,7 +23,7 @@
  */
 import type { SeamArtifacts } from '../seams/seam-spec.ts';
 import { artifactNames } from './artifact-path.ts';
-import { findPluginIndicatorClaim } from './plugin-claims.ts';
+import { findPluginIndicatorClaim, findPluginNameClaim } from './plugin-claims.ts';
 
 /** One reason two artifacts cannot share a name, and the artifacts that share it. */
 interface ConflictGroup {
@@ -143,6 +144,19 @@ export function findNameConflict(
         remedy: `remove @setu-ts/${claimant} from the project`,
       };
     }
+  }
+
+  if (schematic === 'plugin') {
+    const claim = findPluginNameClaim(kebab, plugins);
+    if (claim !== undefined)
+      return {
+        claimedBy: claim.claimedBy,
+        resource: `the plugin name '${kebab}', which is also the capability it provides,`,
+        consequence:
+          'the kernel refuses a duplicate plugin name or capability, so the application would not start' +
+          (claim.optional ? ' once the option that adds it is set' : ''),
+        remedy: claim.remedy,
+      };
   }
 
   for (const group of CONFLICT_GROUPS) {

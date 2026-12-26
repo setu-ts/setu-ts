@@ -153,6 +153,12 @@ export interface WorkspaceDeploySettings {
   readonly liveness?: WorkspaceProbeSettings;
   /** The Compose healthcheck's settings. */
   readonly healthcheck?: WorkspaceHealthcheckSettings;
+  /**
+   * Rules the root `.dockerignore` adds for this member, relative to its folder.
+   * A rule can only leave something out of the image, so a negated one is refused.
+   * @since 0.15.0
+   */
+  readonly dockerignore?: readonly string[];
 }
 
 /** A Deployment's resource values. */
@@ -179,6 +185,8 @@ export interface WorkspaceProbeSettings {
 export interface WorkspaceHealthcheckSettings {
   /** How often the healthcheck runs, as a duration such as `5s`. */
   readonly interval?: string;
+  /** How long one check may take before it counts as a failure, as a duration such as `3s`. */
+  readonly timeout?: string;
   /** How many failures the healthcheck tolerates. */
   readonly retries?: number;
   /** The grace period before the first check, as a duration such as `30s`. */
@@ -336,6 +344,15 @@ export interface WorkspaceManifest {
    * uses.
    */
   readonly runtime: TargetRuntime;
+  /**
+   * Rules the root `.dockerignore` adds for `libs/`, relative to that folder.
+   *
+   * `setu adopt` records them from the project's own `.dockerignore` when the project has a
+   * `libs/` folder: it stays at the root, and every member's image copies it. Absent means none.
+   *
+   * @since 0.15.0
+   */
+  readonly libsDockerignore?: readonly string[];
   /** Every member, in creation order. */
   readonly members: readonly WorkspaceMember[];
 }
@@ -848,6 +865,67 @@ function readBoundedInteger(value: unknown, minimum: 0 | 1): number | undefined 
     : undefined;
 }
 
+/** The longest `.dockerignore` rule this CLI reads; no real path comes near it. */
+const MAX_IGNORE_RULE_LENGTH = 4096;
+
+/**
+ * Why a recorded `.dockerignore` rule cannot be rendered at the workspace root.
+ *
+ * The rule is written after `apps/<member>/`, or after `libs/`, so one that leaves that folder, or
+ * negates another rule, would change what other members' images hold. Shared by
+ * the manifest reader and by `adopt`, so what one records the other accepts.
+ *
+ * @param line - The rule, relative to the folder it is written for
+ * @returns What is wrong, or undefined when it can be rendered
+ */
+export function dockerignoreLineProblem(line: string): string | undefined {
+  // Before any matching: the work of reading a rule grows faster than its length.
+  if (line.length > MAX_IGNORE_RULE_LENGTH) {
+    return `is longer than ${MAX_IGNORE_RULE_LENGTH} characters`;
+  }
+  if (line.trim() === '' || line.trim() !== line) return 'is empty or has spaces around it';
+  // eslint-disable-next-line no-control-regex -- a control character ends or forges a rule
+  if (/[\u0000-\u001f\u007f]/.test(line)) return 'holds a control character';
+  if (line.startsWith('!')) return 'keeps a file another rule leaves out';
+  if (line.startsWith('#')) return 'is a comment';
+  if (line.startsWith('/')) return 'is an absolute path';
+  if (line.split('/').includes('..')) return 'leaves the folder it is written for';
+  if (namesOwnFolder(line)) return 'names the whole folder';
+  return undefined;
+}
+
+/**
+ * Why a recorded list of `.dockerignore` rules cannot be rendered.
+ *
+ * @param value - The raw list
+ * @param field - The field it is in, for the message
+ * @param folder - What the rules are relative to, for the message
+ * @returns The problem, or undefined when every rule can be rendered
+ */
+function dockerignoreRefusal(
+  value: unknown,
+  field: string,
+  folder: string,
+): WorkspaceManifestProblem | undefined {
+  const kind = 'invalid-deploy-setting';
+  if (!Array.isArray(value)) return { kind, field, requirement: 'must be a list of rules' };
+  for (const [position, line] of value.entries()) {
+    const problem = typeof line === 'string' ? dockerignoreLineProblem(line) : 'is not a string';
+    if (problem !== undefined)
+      return {
+        kind,
+        field: `${field}[${position}]`,
+        requirement: `must be a path or pattern inside ${folder}; it ${problem}`,
+      };
+  }
+  return undefined;
+}
+
+/** Whether a rule is `.` in any spelling. Docker ignores one, but not once it has a prefix. */
+export function namesOwnFolder(line: string): boolean {
+  return line.split('/').every((segment) => segment === '' || segment === '.');
+}
+
 type DeployRead =
   | {
       readonly ok: true;
@@ -896,6 +974,7 @@ function readDeploy(value: unknown, member: string, index: number): DeployRead {
     readiness?: WorkspaceProbeSettings;
     liveness?: WorkspaceProbeSettings;
     healthcheck?: WorkspaceHealthcheckSettings;
+    dockerignore?: readonly string[];
   } = { ...value };
   for (const key of Object.keys(value)) {
     const child = value[key];
@@ -983,17 +1062,24 @@ function readDeploy(value: unknown, member: string, index: number): DeployRead {
       if (Object.keys(parsed).length > 0) deploy[key] = parsed;
       continue;
     }
+    if (key === 'dockerignore') {
+      const refusal = dockerignoreRefusal(child, `${base}.dockerignore`, 'the member');
+      if (refusal !== undefined) return { ok: false, problem: refusal };
+      deploy.dockerignore = child as readonly string[];
+      continue;
+    }
     if (key === 'healthcheck') {
       if (!isObject(child)) return refuse(`${base}.healthcheck`, 'must be an object');
       const parsed: {
         interval?: string;
+        timeout?: string;
         retries?: number;
         startPeriod?: string;
       } = { ...child };
       for (const childKey of Object.keys(child)) {
         const childValue = child[childKey];
         const field = `${base}.healthcheck.${childKey}`;
-        if (childKey === 'interval' || childKey === 'startPeriod') {
+        if (childKey === 'interval' || childKey === 'timeout' || childKey === 'startPeriod') {
           if (typeof childValue !== 'string' || !isComposeDuration(childValue))
             return refuse(field, 'must be a duration such as "5s"');
           parsed[childKey] = childValue;
@@ -1225,6 +1311,12 @@ export async function readWorkspaceManifest(
     return { ok: false, problem: { kind: 'unknown-runtime', runtime: String(runtime) } };
   }
 
+  const libsDockerignore = record['libsDockerignore'];
+  if (libsDockerignore !== undefined) {
+    const refusal = dockerignoreRefusal(libsDockerignore, 'libsDockerignore', 'libs/');
+    if (refusal !== undefined) return { ok: false, problem: refusal };
+  }
+
   const rawMembers = record['members'];
   if (!Array.isArray(rawMembers)) return { ok: false, problem: { kind: 'malformed' } };
 
@@ -1347,6 +1439,9 @@ export async function readWorkspaceManifest(
       ...(redisClient === undefined ? {} : { redisClient }),
       runtime,
       ...(bus.brokerUrl === undefined ? {} : { brokerUrl: bus.brokerUrl }),
+      ...(libsDockerignore === undefined
+        ? {}
+        : { libsDockerignore: libsDockerignore as readonly string[] }),
       members,
     },
   };

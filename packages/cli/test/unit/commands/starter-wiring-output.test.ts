@@ -132,16 +132,10 @@ for (const semicolon of [';', '']) {
       new TextEncoder().encode(h.base.replace(LAST_IMPORT, multiline)),
     );
     expect(await h.add(['events'])).toBe(0);
-    const formattedBase = h.base.replace(
-      LAST_IMPORT,
-      "import { GENERATED_PLUGINS, GENERATED_PLUGINS as other } from './src/plugins/index.ts';",
-    );
-    // Expected output is authored independently of the editor and of its formatter.
-    const wanted = formattedBase
-      .replace(
-        "from './src/plugins/index.ts';",
-        "from './src/plugins/index.ts';\nimport { EVENT_HANDLERS } from './src/events/index.ts';",
-      )
+    // Expected output is authored independently of the editor. The import is not in
+    // the project's own format, so the file keeps the layout it was given.
+    const wanted = h.base
+      .replace(LAST_IMPORT, `${multiline}\nimport { EVENT_HANDLERS } from './src/events/index.ts';`)
       .replace(
         '      return {\n',
         '      return {\n        events: { handlers: EVENT_HANDLERS },\n',
@@ -189,10 +183,15 @@ it('writes the complete registrations as full-stack arms', async () => {
     [
       'mail smtp',
       ['mail', '--provider', 'smtp'],
-      "{ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } }",
+      "{ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
       'mail',
     ],
-    ['mail ses', ['mail', '--provider', 'ses'], "{ provider: 'ses', options: {} }", 'mail'],
+    [
+      'mail ses',
+      ['mail', '--provider', 'ses'],
+      "{ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
+      'mail',
+    ],
     ['database', ['database'], "{ type: 'memory' }", 'database'],
     ['auth', ['auth'], '{ jwt: {}, rbac: { roles: {} } }', 'auth'],
   ] as const) {
@@ -223,6 +222,7 @@ it('renders the SMTP mail arm across the lines the project formats at', async ()
       "            host: process.env.SMTP_HOST || '127.0.0.1',",
       "            port: Number(process.env.SMTP_PORT || '1025'),",
       '          },',
+      "          defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' },",
       '        },',
     ].join('\n'),
   );
@@ -314,7 +314,9 @@ it('writes the messaging backplane as the realtime arm on full-stack', async () 
     .read(CONFIG_PATH)
     .replace(/\s+/g, ' ')
     .replace(/,(\s*})/g, '$1');
-  expect(flat).toContain("realtime: { backplane: { transport: 'messaging' } },");
+  expect(flat).toContain(
+    "realtime: { backplane: { transport: 'messaging', topic: 'app.realtime' } },",
+  );
   expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
 });
 
@@ -328,7 +330,9 @@ it('writes the messaging backplane on a fresh full-stack project with no broker 
     .read(CONFIG_PATH)
     .replace(/\s+/g, ' ')
     .replace(/,(\s*})/g, '$1');
-  expect(flat).toContain("realtime: { backplane: { transport: 'messaging' } },");
+  expect(flat).toContain(
+    "realtime: { backplane: { transport: 'messaging', topic: 'app.realtime' } },",
+  );
   expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
 });
 

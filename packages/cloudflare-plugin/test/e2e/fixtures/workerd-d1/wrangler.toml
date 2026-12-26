@@ -1,5 +1,5 @@
 name = "workerd-d1"
-compatibility_date = "2026-10-23"
+compatibility_date = "2026-12-07"
 
 [[d1_databases]]
 binding = "DB"

@@ -3,7 +3,7 @@
 /**
  * Command lines run with `DATABASE_URL` unset against each generated config: `true` means the
  * tool runs the command (it never connects); a string means the tool refuses it for the missing
- * URL with an error containing that text (Prisma names the command, drizzle-kit the `url`).
+ * URL with an error containing that text (Prisma names the command, the Drizzle config the variable).
  * `add-database-tools.test.ts` runs the installed tools over this table.
  */
 export const COMMAND_LINES: readonly (readonly ['drizzle' | 'prisma', string, true | string])[] = [
@@ -13,9 +13,9 @@ export const COMMAND_LINES: readonly (readonly ['drizzle' | 'prisma', string, tr
   ['drizzle', '--config=drizzle.config.ts generate', true],
   ['drizzle', '--name init generate', true],
   ['drizzle', '--prefix timestamp generate', true],
-  ['drizzle', 'migrate', "url: ''"],
-  ['drizzle', 'push', "url: ''"],
-  ['drizzle', '--config drizzle.config.ts migrate', "url: ''"],
+  ['drizzle', 'migrate', 'DATABASE_URL is not set: set it in .env'],
+  ['drizzle', 'push', 'DATABASE_URL is not set: set it in .env'],
+  ['drizzle', '--config drizzle.config.ts migrate', 'DATABASE_URL is not set: set it in .env'],
   ['prisma', 'generate', true],
   ['prisma', 'validate', true],
   ['prisma', 'format', true],

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  failureMessage,
+  failureText,
   isFileSystemFailure,
   isMissingPath,
   refusedPathOf,
+  withFailedPath,
 } from '../../src/utils/filesystem-errors.ts';
 
 describe('missing-path classification', () => {
@@ -60,5 +63,34 @@ describe('the path a caught failure names', () => {
       [null, undefined],
     ];
     for (const [cause, path] of cases) expect(refusedPathOf(cause, '/app')).toBe(path);
+  });
+});
+
+describe('the path a failure is printed with', () => {
+  it('adds the file to a failure that names none, keeping the error itself', () => {
+    const full = Object.assign(new Error('ENOSPC: no space left on device, write'), {
+      code: 'ENOSPC',
+    });
+    const failure = withFailedPath(full, '/app/main.ts');
+    expect(failure).toBe(full);
+    expect(failureMessage(failure)).toBe('/app/main.ts: ENOSPC: no space left on device, write');
+    // A second, outer writer does not move it to another file.
+    expect(failureMessage(withFailedPath(failure, '/app/other.ts'))).toContain('/app/main.ts: ');
+  });
+
+  it('keeps a message that names its path as it is, and a path the error already carries', () => {
+    const denied = Object.assign(new Error("EACCES: permission denied, open '/app/.tmp'"), {
+      path: '/app/.tmp',
+    });
+    expect(failureMessage(withFailedPath(denied, '/app/main.ts'))).toBe(denied.message);
+    const numeric = Object.assign(new Error('odd'), { path: 3 });
+    expect(failureMessage(numeric)).toBe('odd');
+  });
+
+  it('prints a thrown value that is no error, escaped', () => {
+    expect(failureText(withFailedPath('disk full', '/app/a\u202e.ts'))).toBe(
+      '/app/a\\u202e.ts: disk full',
+    );
+    expect(failureText('disk full')).toBe('disk full');
   });
 });

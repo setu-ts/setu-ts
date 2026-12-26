@@ -113,6 +113,7 @@ export const GUIDES = [
   'docs/mcp.md',
   'docs/retrieval.md',
   'docs/pages.md',
+  'docs/cli-generate.md',
 ] as const;
 
 /** The committed snippet compiler configuration used for all fence compilation. */
@@ -1008,6 +1009,22 @@ export async function writeProjectStubs(scratchDir: string, aiMarkdown?: string)
   await writeFile(`${parent}/fence-aliases/kernel/modules/orders/orders.token.ts`, ordersToken);
   await writeFile(`${parent}/fence-aliases/kernel/modules/chat/chat.token.ts`, chatToken);
   await writeFile(`${parent}/fence-aliases/app/server/session.server.ts`, sessionAccess);
+  // docs/cli-generate.md: the `stock` module another module calls, in the three
+  // shapes `setu g module` writes (functions, a request-bound token, a class).
+  const stockToken =
+    "import { requestServiceToken } from '@setu-ts/common';\n" +
+    'export interface StockService {\n' +
+    '  reserve(sku: string): void;\n' +
+    '}\n' +
+    "export const STOCK = requestServiceToken<StockService>('module.stock');\n";
+  const stockService =
+    'export declare function reserveStock(sku: string): void;\n' +
+    'export declare class StockService {\n' +
+    '  reserve(sku: string): void;\n' +
+    '}\n';
+  await mkdir(`${parent}/stock`, { recursive: true });
+  await writeFile(`${parent}/stock/stock.token.ts`, stockToken);
+  await writeFile(`${parent}/stock/stock.service.ts`, stockService);
 }
 
 /**

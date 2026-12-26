@@ -116,8 +116,10 @@ setu adopt --name orders --port 8101
 ```
 
 This turns a generated single-service project into a workspace whose first member is that project.
-It moves only the files the CLI generated, so `.git`, CI configuration and the lockfile stay at the
-root, and rewrites `main.ts` to bind the port the workspace allocated.
+It moves the service's own files into `apps/orders/` and rewrites `main.ts` to bind the port the
+workspace allocated. `.git`, CI configuration and the lockfile stay at the root. The run ends by
+listing what else it left there, and the lines to add to `setu.config.ts` so the member takes its
+broker and discovery from the workspace.
 
 ## Workspace images (`setu workspace build` and `setu workspace deploy`)
 
@@ -162,7 +164,8 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 | `--dry-run`                         | Check everything and print the plan, change nothing                |
 
 - Put each member's secret values in `k8s/secrets/<member>/.env` (never committed). Deploy refuses,
-  naming every variable from the member's `.env.example` that has no value.
+  naming every variable from the member's `.env.example` that has no value or still holds a
+  `test-only-` value.
 - A `kind-<cluster>` context loads images into that cluster; any other context needs `--registry`.
 - After editing `setu.workspace.json`, run `setu sync` at the root: deploy refuses a
   `k8s/members.yaml` that does not match the manifest.
@@ -191,18 +194,24 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 
 Each member may carry a `deploy` object in `setu.workspace.json`. An absent field keeps its default.
 
-| Field                                                            | Accepted value                                                                                                                                                                                                                                                                     | Default            |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| `replicas`                                                       | A safe integer from 1 through 2147483647.                                                                                                                                                                                                                                          | `1`                |
-| `resources.cpuRequest`                                           | A Kubernetes quantity in a narrow form: one to 19 digits, optionally a point and one to three decimals, then an optional suffix (`Ki` to `Ei`, `m`, `k`, `M`, `G`, `T`, `P`, `E`), with no exponent; zero, or a whole number of thousandths (at least `1m`), at most 2^63-1 cores. | `50m`              |
-| `resources.memoryRequest`                                        | The same grammar; a whole number of bytes up to 2^63-1, at most the effective `resources.memoryLimit`.                                                                                                                                                                             | `128Mi`            |
-| `resources.memoryLimit`                                          | The same grammar; a whole number of bytes up to 2^63-1, at least the effective `resources.memoryRequest`.                                                                                                                                                                          | `512Mi`            |
-| `readiness.path` / `liveness.path`                               | A leading slash followed by letters, digits, `.`, `_`, `~`, `/` or `-`; read only where HTTP probes render (`healthProbes: true`); on any other member it is ignored, with a warning.                                                                                              | `/ready` / `/live` |
-| `readiness.initialDelaySeconds` / `liveness.initialDelaySeconds` | An integer from 0 through 2147483647.                                                                                                                                                                                                                                              | `2` / `10`         |
-| `readiness.periodSeconds` / `liveness.periodSeconds`             | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `5` / `10`         |
-| `healthcheck.interval` / `healthcheck.startPeriod`               | An integer immediately followed by `ms`, `s`, `m` or `h`, at most 2^63-1 nanoseconds (`2562047h`). Compose renders a healthcheck only for a member with `healthProbes: true`; on any other member `healthcheck` is ignored, with a warning.                                        | `5s` / `30s`       |
-| `healthcheck.retries`                                            | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`               |
+| Field                                                                      | Accepted value                                                                                                                                                                                                                                                                     | Default             |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `replicas`                                                                 | A safe integer from 1 through 2147483647.                                                                                                                                                                                                                                          | `1`                 |
+| `resources.cpuRequest`                                                     | A Kubernetes quantity in a narrow form: one to 19 digits, optionally a point and one to three decimals, then an optional suffix (`Ki` to `Ei`, `m`, `k`, `M`, `G`, `T`, `P`, `E`), with no exponent; zero, or a whole number of thousandths (at least `1m`), at most 2^63-1 cores. | `50m`               |
+| `resources.memoryRequest`                                                  | The same grammar; a whole number of bytes up to 2^63-1, at most the effective `resources.memoryLimit`.                                                                                                                                                                             | `128Mi`             |
+| `resources.memoryLimit`                                                    | The same grammar; a whole number of bytes up to 2^63-1, at least the effective `resources.memoryRequest`.                                                                                                                                                                          | `512Mi`             |
+| `readiness.path` / `liveness.path`                                         | A leading slash followed by letters, digits, `.`, `_`, `~`, `/` or `-`; read only where HTTP probes render (`healthProbes: true`); on any other member it is ignored, with a warning.                                                                                              | `/ready` / `/live`  |
+| `readiness.initialDelaySeconds` / `liveness.initialDelaySeconds`           | An integer from 0 through 2147483647.                                                                                                                                                                                                                                              | `2` / `10`          |
+| `readiness.periodSeconds` / `liveness.periodSeconds`                       | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `5` / `10`          |
+| `healthcheck.interval` / `healthcheck.timeout` / `healthcheck.startPeriod` | An integer immediately followed by `ms`, `s`, `m` or `h`, at most 2^63-1 nanoseconds (`2562047h`). Compose renders a healthcheck only for a member with `healthProbes: true`; on any other member `healthcheck` is ignored, with a warning.                                        | `5s` / `3s` / `30s` |
+| `healthcheck.retries`                                                      | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`                |
 
+- `dockerignore` is a list of extra rules for the root `.dockerignore`, relative to the member's
+  folder. `setu adopt` fills it from the project's own file.
+- `libsDockerignore` is the same kind of list for the root `libs/` folder, which every member's
+  image copies. It sits at the top level of `setu.workspace.json`, beside `members`. Run `setu sync`
+  after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..`, `.` and a
+  rule over 4,096 characters; `**` is accepted and leaves the whole folder out.
 - An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
   path and its requirement.
 - An unknown key, at any level, is ignored and kept in `setu.workspace.json` until you fix or remove
@@ -278,9 +287,47 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 
 ### Adopting
 
+A real run prints the notes below. `--dry-run` lists only the files, and what stays at the root.
+
+- What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
+  `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
+  `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`
+  or `node_modules` folder stays where it is, and so does a path that is itself a folder; the run
+  says so. One inside a folder that moves, such as `src/`, goes with it.
+- The workspace's broker is the one `MessagingPlugin` names in `setu.config.ts` (`QueuePlugin` when
+  there is no messaging). When it cannot be read, or a workspace has no such broker, `memory` is
+  recorded and the run says so. A capability on another backend, or a queue with another connection
+  than the broker's, keeps its own options: its line is left out with the reason. A later broker or
+  RPC change leaves that queue where it is.
+- A broker address written in the config is recorded only when it is a plain host, port and path.
+  With a user, a password or a query it is not copied into another file, and the run names the
+  variable to set, or says which address the service uses.
+- The project's own Compose file moves with it, and the workspace's own takes the name
+  `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
+- The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
+  rendered into the root's file, because a member's image is built from the root. A `libs/` folder
+  of the project's own stays at the root, so the rules that reach into it are also recorded in
+  `libsDockerignore`. When a rule leaves nothing in the folder, as `libs`, `libs/*` or `libs/**/*`
+  do, the run says that no image gets it.
+- A `.dockerignore` with a `!` rule, a rule with `..`, a rule over 4,096 characters, more than 64
+  KiB of rules for `libs/`, or a rule with a wildcard, a set or a backslash and pattern syntax that
+  cannot be carried to another folder (a `^` outside a set; a set that is empty or holds a slash, a
+  backslash or a class such as `[:alpha:]`; a backslash before a slash, a star, or a letter or digit
+  other than `d`, `s` and `w`; a `|`, `{` or `}`) is refused before the first move. So is a `libs/`
+  that is a link, when the project has rules of its own. The refusal names the line, the file or the
+  folder.
+- When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
+  project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
+- A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
+  first move.
+- A member whose config imports nothing from its transport module, or still registers the empty
+  service map, is reported by `setu check` as `setu.W009` until you make the printed changes.
 - `adopt` records whether the project's dependencies declare health and metrics support, and moves
-  the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` is
-  left in place and the step to move it by hand is printed.
+  the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` inside
+  a folder that moves, such as `src/`, goes with it, and the member's `.gitignore` names it; remove
+  that line when you commit the file on purpose. Any other is left in place and the step to move it
+  by hand is printed. So is one in a `.git`, `.setu-ts` or `node_modules` folder, or with such a
+  name, and the run says so.
 - Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
   planned write that would overwrite a file the conversion is about to move. It lists every
   collision first, exits 1, writing nothing, names the project's source file and its destination and

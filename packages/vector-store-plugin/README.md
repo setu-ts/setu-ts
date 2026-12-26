@@ -24,8 +24,9 @@ npm install @setu-ts/vector-store-plugin
 # Deno: deno add npm:@setu-ts/vector-store-plugin
 ```
 
-`setu add vector-store` installs the package and prints a registration to paste into
-`setu.config.ts`; it never inserts one, because the collections belong to the application. With
+`setu add vector-store --dimensions <n>` installs the package and registers the memory store with
+one `documents` collection of your embedding model's vector length. Without `--dimensions` it prints
+a registration to paste into `setu.config.ts`, because only you know that length. With
 `--adapter qdrant` or `pgvector` it also writes `src/vector-store.ts`, which builds the client, plus
 the connection variable and a Compose service.
 

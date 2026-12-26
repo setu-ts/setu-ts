@@ -144,7 +144,9 @@ it('reports the same findings and exit code from a dry run as from the sync that
   expect(await h.run(['sync', '--dry-run'])).toBe(1);
   expect(h.log.text()).toContain('would create /app/src/controllers/index.ts');
   expect(h.fs.projectWrites).toEqual([]);
-  expect([...h.fs.writes, ...h.fs.mkdirs].some((path) => path.includes('/.setu-ts/'))).toBe(false);
+  expect([...h.fs.projectWrites, ...h.fs.mkdirs].some((path) => path.includes('/.setu-ts/'))).toBe(
+    false,
+  );
   const dry = [...h.err.lines];
   expect(dry.join('\n')).toContain('setu.E001');
   // The barrel the plan would create is absent on disk, and the sync repairs that.
@@ -207,6 +209,42 @@ it('uses member scope for workspaces and reports write refusals and interruption
   expect(await interrupted.run(['sync'], controller.signal)).toBe(130);
   expect(interrupted.fs.has('/app/src/controllers/index.ts')).toBe(false);
   expect(interrupted.err.text()).toContain('Interrupted; the files this run wrote were removed.');
+});
+
+it.each([
+  [[], 'does not exist'],
+  [['--dry-run'], 'does not exist'],
+  [[], 'cannot be inspected'],
+] as const)('writes nothing with %j while a member folder %s', async (flags, reason) => {
+  const h = harness();
+  const root = ['--dir', '/app/ws'];
+  expect(await h.run(['new', 'ws', '--workspace']), h.err.text()).toBe(0);
+  for (const member of ['orders', 'billing'])
+    expect(await h.run(['g', 'app', member, ...root]), h.err.text()).toBe(0);
+  // Something for `orders` to repair, which must wait for the refusal to be answered.
+  const mapped = '/app/ws/apps/orders/src/discovery/services.ts';
+  await h.fs.writeFile(mapped, new TextEncoder().encode('edited'));
+  const stat = h.fs.stat.bind(h.fs);
+  if (reason === 'does not exist') await h.fs.rm('/app/ws/apps/billing', { recursive: true });
+  else
+    h.fs.stat = (path) =>
+      path === '/app/ws/apps/billing'
+        ? Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }))
+        : stat(path);
+  const before = h.fs.projectWrites.length;
+  const [logged, failed] = [h.log.lines.length, h.err.lines.length];
+  expect(await h.run(['sync', ...root, ...flags])).toBe(1);
+  expect(h.err.lines).toHaveLength(failed + 1);
+  expect(h.err.text()).toContain(`Member "billing" is in setu.workspace.json but apps/billing`);
+  expect(h.err.text()).toContain(reason);
+  expect(h.log.lines).toHaveLength(logged);
+  expect(h.fs.projectWrites.length).toBe(before);
+  expect(h.fs.has('/app/ws/apps/billing/src/discovery/services.ts')).toBe(
+    reason !== 'does not exist',
+  );
+  expect(h.fs.read(mapped)).toBe('edited');
+  // One member on its own is still synced.
+  expect(await h.run(['sync', '--dir', '/app/ws/apps/orders', ...flags]), h.err.text()).toBe(0);
 });
 
 it('regenerates the root managed files at the workspace root, once per run', async () => {

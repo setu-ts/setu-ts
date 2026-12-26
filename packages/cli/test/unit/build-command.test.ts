@@ -235,12 +235,12 @@ it.each([false, true])(
       await runCli(['new', 'shop', '--template', 'rest', '--runtime', 'bun', ...flags], deps),
       error.text(),
     ).toBe(0);
-    const writes = fs.writes.length;
+    const writes = fs.projectWrites.length;
     expect(await runCli(['build', '--dir', '/work/shop'], deps)).toBe(2);
     expect(error.text()).toContain(
       'setu build supports Node projects; for bun, run bun run start.',
     );
-    expect(fs.writes).toHaveLength(writes);
+    expect(fs.projectWrites).toHaveLength(writes);
   },
 );
 

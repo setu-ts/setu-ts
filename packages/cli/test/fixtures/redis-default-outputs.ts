@@ -1,7 +1,13 @@
 import { runCli } from '../../src/cli.ts';
 import { createFakeFs } from './fake-fs.ts';
 
-/** Redis scaffolds captured from develop before the M117 CLI changes. */
+/**
+ * Renders every scaffold and `setu add` output of the default Redis client (`ioredis`).
+ *
+ * `redis-develop-outputs.json` holds this function's result, so a change made for `node-redis`
+ * cannot move the default output unseen. After a deliberate change, write the new result over that
+ * file (`JSON.stringify(await redisDefaultOutputs(), null, 2)`) and review its diff.
+ */
 export async function redisDefaultOutputs(): Promise<Record<string, string>> {
   const outputs: Record<string, string> = {};
   for (const runtime of ['deno', 'node', 'bun']) {

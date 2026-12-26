@@ -306,9 +306,9 @@ const EMULATOR_SERVICE_BUS_ADMIN_CONNECTION =
   'SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;';
 
 /**
- * The subscription name every member's broker consumes under.
- * `Config.json` needs a subscription of exactly this name, or `subscribe` fails
- * on a shared group: the broker creates only fan-out and reply subscriptions
+ * The subscription name a member's broker consumes under when a subscription names no
+ * `queue`. `Config.json` needs a subscription of exactly the queue's name, or `subscribe`
+ * fails on a shared group: the broker creates only fan-out and reply subscriptions
  * through the administration endpoint.
  */
 const DEFAULT_BROKER_SUBSCRIPTION = 'messaging-consumers';
@@ -541,7 +541,8 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
         'created for you: `publish` posts to an existing topic and `subscribe` creates only the ' +
         'subscription, so create each topic before publishing to it (`curl -X PUT ' +
         '$PUBSUB_EMULATOR_HOST/v1/projects/$PUBSUB_PROJECT_ID/topics/<name>` against the ' +
-        'emulator, `gcloud pubsub topics create` against a real project).',
+        'emulator, `gcloud pubsub topics create` against a real project). `setu g subscription` and ' +
+        '`setu g responder` print the topic each one needs.',
     },
     compose: {
       services: `  pubsub:
@@ -589,8 +590,9 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
       urlOverridable: false,
       note:
         'The emulator declares topics only from `docker/servicebus-config.json`: every topic a ' +
-        `member consumes as a shared group needs a \`${DEFAULT_BROKER_SUBSCRIPTION}\` subscription ` +
-        "there (the broker's default consumer group). The file also ships the " +
+        'member consumes as a shared group needs a subscription there with the name of its queue. ' +
+        '`setu g subscription` and `setu g responder` print both names; a subscription with no ' +
+        `\`queue\` uses \`${DEFAULT_BROKER_SUBSCRIPTION}\`, the broker's default. The file also ships the ` +
         '`messaging.replies` topic with no subscriptions; the broker creates its reply subscriptions ' +
         'through the administration endpoint on 5300, which `SERVICE_BUS_ADMIN_CONNECTION_STRING` ' +
         'points at. Without that variable, `request()` fails with `ReplyInboxUnavailableError`.',

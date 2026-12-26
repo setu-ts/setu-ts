@@ -22,6 +22,7 @@ import { COMMAND_HANDLERS_EXPORT, QUERY_HANDLERS_EXPORT } from '../seams/cqrs.ts
 import { EVENT_HANDLERS_EXPORT } from '../seams/events.ts';
 import { INGRESS_HANDLERS_EXPORT } from '../seams/ingress.ts';
 import { GENERATED_MIDDLEWARE_EXPORT } from '../seams/middleware.ts';
+import { MESSAGE_HANDLERS_EXPORT, SUBSCRIPTION_SEAM } from '../seams/messaging.ts';
 import { GENERATED_PLUGINS_EXPORT } from '../seams/plugins.ts';
 import { HEALTH_INDICATORS_EXPORT } from '../seams/health.ts';
 import { CUSTOM_METRICS_EXPORT } from '../seams/metrics.ts';
@@ -80,10 +81,16 @@ export function starterSeamLiteral(seam: IStarterSeam): string {
  * their plugins.
  *
  * @param installed - Bare `@setu-ts` package names the host template registers
+ * @param messaging - Whether the host has messaging. A template that registers
+ *   `MessagingPlugin` does, on Workers too, where its swap serves messaging from
+ *   `CloudflarePlugin`; a caller that reads a project passes what it found
  * @returns The consumable seams, in registry order
  */
-export function seamsFor(installed: ReadonlySet<string>): readonly SeamSpec[] {
-  return hostSeamSpecs(installed);
+export function seamsFor(
+  installed: ReadonlySet<string>,
+  messaging: boolean = installed.has('messaging-plugin'),
+): readonly SeamSpec[] {
+  return hostSeamSpecs(installed, messaging);
 }
 
 /**
@@ -168,12 +175,15 @@ export function seamSetupCalls(seams: readonly SeamSpec[]): readonly string[] {
  * Entries appended to the config's `plugins: [...]` array.
  *
  * @param seams - The host's consumable seams
- * @returns The spread expressions
+ * @returns The entries, spread or called
  */
 export function seamPluginSpreads(seams: readonly SeamSpec[]): readonly string[] {
-  return seams.some((spec) => spec.schematic === 'plugin')
-    ? [`...${GENERATED_PLUGINS_EXPORT}`]
-    : [];
+  return [
+    ...(seams.includes(SUBSCRIPTION_SEAM) ? [`${MESSAGE_HANDLERS_EXPORT}()`] : []),
+    ...(seams.some((spec) => spec.schematic === 'plugin')
+      ? [`...${GENERATED_PLUGINS_EXPORT}`]
+      : []),
+  ];
 }
 
 /**

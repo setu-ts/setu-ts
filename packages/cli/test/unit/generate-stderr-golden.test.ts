@@ -65,7 +65,7 @@ const cases = [
     name: 'starter remedy',
     seed: {
       '/app/deno.json': manifest('decorator-plugin', 'di-plugin'),
-      '/app/setu.config.ts': "import { createRestApp } from '@setu-ts/rest-starter';",
+      '/app/setu.config.ts': `import { createRestApp } from '@setu-ts/rest-starter';`,
     },
     argv: ['generate', 'service', 'pricing'],
     expected: [

@@ -38,7 +38,9 @@ const DEV_SESSION_SECRET = 'example-only-session-secret-do-not-deploy';
 export async function createApp(
   env?: Readonly<Record<string, unknown>>,
   _devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },
-  ssr?: { serverBuild: unknown } | Pick<ReactRouterPluginOptions, 'loadRequestHandler' | 'mode'>,
+  ssr?:
+    | { serverBuild: unknown }
+    | Pick<ReactRouterPluginOptions, 'assetsDir' | 'loadRequestHandler' | 'mode'>,
 ): Promise<IKernelApplication> {
   const app = await createFullStackAppFromConfig(
     (config): FullStackStarterOptions => {

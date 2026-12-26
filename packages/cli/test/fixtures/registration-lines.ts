@@ -53,9 +53,13 @@ declare const apiEndpoint: string;
 /** The printed registrations, constructed against the real option types. */
 export const PRINTED_REGISTRATIONS = [
   // prettier-ignore
-  MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } }),
-  MailPlugin({ provider: 'ses', options: {} }),
-  MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' } }),
+  MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
+  // prettier-ignore
+  MailPlugin({ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
+  // prettier-ignore
+  MailPlugin({ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
+  // prettier-ignore
+  MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
   DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }),
   DatabasePlugin({ type: 'prisma', options: { prismaClient } }),
   DatabasePlugin({ type: 'mongodb', options: { url: databaseUrl, collections: {} } }),

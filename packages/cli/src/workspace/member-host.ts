@@ -8,7 +8,7 @@
  * its `ServiceDiscoveryPlugin` wiring reads `src/discovery/services.ts`, and its
  * broker options and RPC plugins come from `src/transport/index.ts` (M138), so
  * a later change to either regenerates a module and leaves the config alone.
- * The discovery half is added to a member that has gRPC targets and no
+ * The discovery half is added to a member that calls another member and has no
  * discovery wiring of its own — the same wiring a microservice member has.
  *
  * @module
@@ -43,10 +43,11 @@ const QUEUE_PACKAGE = 'queue-plugin';
  * Points a member at its generated discovery map and transport module.
  *
  * The discovery half rewrites the wiring a member already has. A member that
- * has gRPC targets and registers no `ServiceDiscoveryPlugin` of its own (a
+ * calls another member and registers no `ServiceDiscoveryPlugin` of its own (a
  * `rest` or `class-based` member) gains one, wired to the generated map — the
  * same wiring a microservice member has, and the package the manifest gains
- * alongside it. A targetless member without the wiring keeps its config,
+ * alongside it. That holds whatever RPC style the called member has, so changing
+ * the style later finds the wiring in place. A member that calls none keeps its config,
  * because adding the import would put an identifier in its `setu.config.ts`
  * that no wiring reads. Being REACHABLE by siblings and CONSUMING their map are
  * separate properties: every member appears in every other member's map
@@ -59,6 +60,7 @@ const QUEUE_PACKAGE = 'queue-plugin';
  * @param profile - The workspace's runtime profile
  * @param endpoint - The workspace's `brokerUrl`, when it set one
  * @param targets - The gRPC members this member calls (M139b §3.12)
+ * @param calls - Whether this member calls any member, in any RPC style
  * @returns The host reading both CLI-owned modules
  */
 export function withWorkspaceMember(
@@ -69,9 +71,10 @@ export function withWorkspaceMember(
   profile: WorkspaceRuntimeProfile = workspaceProfile('node'),
   endpoint?: string,
   targets: readonly string[] = [],
+  calls: boolean = targets.length > 0,
 ): ResolvedHost {
   return withTransportModule(
-    withDiscoveryMap(host, targets),
+    withDiscoveryMap(host, calls),
     {
       broker,
       rpc,
@@ -91,10 +94,10 @@ export function withWorkspaceMember(
  * Points a member's discovery wiring at its generated map.
  *
  * @param host - The member's resolved host
- * @param targets - The gRPC members this member calls (M139b §3.12)
+ * @param calls - Whether this member calls another member
  * @returns The host with the discovery wiring and import, or the input unchanged
  */
-function withDiscoveryMap(host: ResolvedHost, targets: readonly string[] = []): ResolvedHost {
+function withDiscoveryMap(host: ResolvedHost, calls: boolean): ResolvedHost {
   if (host.appFactory !== undefined) {
     return {
       ...host,
@@ -105,11 +108,11 @@ function withDiscoveryMap(host: ResolvedHost, targets: readonly string[] = []): 
       ],
     };
   }
-  // A member whose gRPC targets need the discovery map but whose host registers
+  // A member that calls another one resolves it through the map; one whose host registers
   // no `ServiceDiscoveryPlugin` (a rest or class-based member) gains one, wired
   // to the generated options — the same wiring a microservice member has.
   const hasDiscovery = host.plugins.some((wiring) => wiring.pkg === DISCOVERY_PACKAGE);
-  if (!hasDiscovery && targets.length === 0) return host;
+  if (!hasDiscovery && !calls) return host;
 
   const discovery = {
     pkg: DISCOVERY_PACKAGE,

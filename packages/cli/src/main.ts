@@ -8,6 +8,8 @@
  * @module
  */
 
+import { rmdirSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import process from 'node:process';
 import { createServer } from 'node:net';
 import type { IFileSystem, RuntimeSignal } from '@setu-ts/common';
@@ -27,6 +29,7 @@ const DUPLICATE_SIGNAL_WINDOW_MS = 100;
 import { createTerminalPrompter, type PickerTerminal } from './prompt.ts';
 import { createPicker } from './terminal-keys.ts';
 import { createLineReader } from './terminal-line.ts';
+import { watchTerminal } from './terminal-watch.ts';
 import { logicalCwdFor } from './utils/logical-cwd.ts';
 import { createCommandRunner, type CommandRunner } from './utils/run-command.ts';
 import { withRegularFileReads } from './utils/node-regular-file.ts';
@@ -95,6 +98,19 @@ export function nodeRuntime(): MainRuntime {
   const fs: IProjectLockFileSystem = {
     ...withRegularFileReads(runtime.fs),
     invokingPid: process.pid,
+    releaseOnExit: (lock) => {
+      const release = (): void => {
+        try {
+          rmSync(lock, { recursive: true, force: true });
+          // Refuses a folder that holds anything, and a link to one.
+          rmdirSync(dirname(lock));
+        } catch {
+          // The process is ending; the next command names a lock that is left.
+        }
+      };
+      process.once('exit', release);
+      return () => void process.off('exit', release);
+    },
   };
   return { ...runtime, fs };
 }
@@ -130,6 +146,10 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
     runtime.onSignal?.(signal, () => {
       const now = runtime.hrtime();
       if (signal === lastSignal && now - lastAt < DUPLICATE_SIGNAL_WINDOW_MS) return;
+      // One closed terminal hangs up more than once — the kernel, the shell and
+      // the end of the input at a question — at no fixed interval, so a repeat
+      // never cuts the rollback short; another signal still does.
+      if (signal === 'SIGHUP' && interruption.signal.reason === 'SIGHUP') return;
       lastSignal = signal;
       lastAt = now;
       if (interruption.signal.aborted === true) {
@@ -211,15 +231,30 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
  * an event, never `process.kill`: a real signal terminates the process outright
  * on Windows, and on any platform where no handler was registered.
  *
- * @param onInterrupt - Replaces the event; for tests
+ * A terminal that closes at a question is delivered the same way, as `SIGHUP`:
+ * the run may see the end of its input before the real signal, or never see the
+ * signal at all.
+ *
+ * @param onInterrupt - Replaces the `SIGINT` event; for tests
+ * @param onHangup - Replaces the `SIGHUP` event; for tests
  * @since 0.14.1
  */
-export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProcess {
+export function nodeProcess(
+  onInterrupt: () => void = emitInterrupt,
+  onHangup: () => void = emitHangup,
+): MainProcess {
+  const terminal = process.stdin.isTTY === true;
+  // Only a terminal is watched: a pipe that ends is an answer that never came.
+  const watch = terminal ? watchTerminal(process.stdin, process.stdout, onHangup) : undefined;
+  // The watch answers for a terminal run's output, and for the questions asked on it.
+  if (watch === undefined) outliveReader(process.stdout);
+  outliveReader(process.stderr);
   const reader = createLineReader({
     input: process.stdin,
     output: process.stdout,
-    terminal: process.stdin.isTTY === true,
+    terminal,
     onInterrupt,
+    ...(watch === undefined ? {} : { watch }),
   });
   // One reader owns stdin at a time: a picker read closes the line reader's
   // interface first, and the next text question opens a new one.
@@ -229,6 +264,7 @@ export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProces
     onInterrupt,
     process.env,
     () => reader.suspend(),
+    watch,
   );
   return {
     ...(picker === undefined ? {} : { picker }),
@@ -257,6 +293,26 @@ export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProces
   };
 }
 
+/**
+ * Lets a run finish when nothing reads its output any more, as in `setu adopt | head -1`.
+ *
+ * Every write to a closed pipe reports an error on the stream, and unhandled those errors
+ * end the process between two of a command's writes, with no rollback. The lines are lost;
+ * the work and its exit code are not.
+ */
+function outliveReader(stream: NodeJS.WriteStream): void {
+  if (!stream.listeners('error').includes(ignoreLostReader)) stream.on('error', ignoreLostReader);
+}
+
+/**
+ * Drops the error of a closed pipe, and of a terminal that hung up (`EIO`, which on any
+ * other stream is a failing device). Any other error is thrown, as an unhandled one is.
+ */
+function ignoreLostReader(this: NodeJS.WriteStream, error: NodeJS.ErrnoException): void {
+  if (error.code === 'EPIPE' || (error.code === 'EIO' && this.isTTY)) return;
+  throw error;
+}
+
 /** Probes without sending a signal; permission and unknown failures count as alive. */
 function nodeIsProcessAlive(pid: number): boolean {
   try {
@@ -276,6 +332,11 @@ function nodeIsProcessAlive(pid: number): boolean {
  */
 export function emitInterrupt(): void {
   process.emit('SIGINT', 'SIGINT');
+}
+
+/** Delivers a closed terminal to this process's `SIGHUP` handlers, as an event. */
+function emitHangup(): void {
+  process.emit('SIGHUP', 'SIGHUP');
 }
 
 /** Whether nothing is listening on a loopback port, decided by binding it. */

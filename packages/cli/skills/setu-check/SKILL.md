@@ -1,6 +1,6 @@
 ---
 name: setu-check
-description: Map a `setu check` finding id (`setu.E001`…`setu.W008`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
+description: Map a `setu check` finding id (`setu.E001`…`setu.W009`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
 ---
 
 # Repairing `setu check` findings
@@ -224,22 +224,32 @@ one symbol twice.
 
 The scan refuses rather than alias them: nothing is generated or synced until one file is renamed.
 
+### setu.E021
+
+Rename each named `.routes.ts` file to `.controller.ts`, then run `setu sync`.
+
+What `setu check` saw:
+`<barrel> registers <files>, and setu no longer lists `.routes.ts` files: rewriting it would drop its routes.`
+CLI releases up to 0.10 gave function controllers that suffix. The routes still answer, because the
+barrel on disk still imports them.
+
+- Keep the file's `register<Name>Routes` export: the new file name maps to the same one.
+- When the `.controller.ts` file exists too, move the routes into it and delete the `.routes.ts`
+  file.
+- Update anything else that imports the old path, a test for example.
+
+Until then `setu sync` leaves that barrel as it is, and `setu generate` and `setu add view` refuse
+to add to it.
+
 ### setu.W005
 
-Add the export the barrel lists, or rename the file — and its export, when named — to the
-`.controller.ts` name the finding prints.
+Rename the file — and its export, when named — to the `.controller.ts` name the finding prints.
 
-What `setu check` saw, by case:
-
-- A plain-function service without `describe<Name>`:
-  `<path> is not re-exported from src/services/index.ts: it does not export <missing>.` Add the
-  `describe<Name>` export the barrel lists — or rename an existing export to it — so the listing
-  carries the service.
-- A file that plainly defines `register<Name>Routes` but is not a `.controller.ts` file: a line
-  saying no barrel lists it, with the rename — one registrar gets the file name its export matches
-  (``rename it to `orders-v2.controller.ts` ``, as the finding spells it), and the export rename too
-  when the registrar's name does not map back from that file — some all-capitals runs, such as
-  `HTTP`, cannot. Several registrars ask for a split into one `.controller.ts` file per registrar.
+`setu check` saw a file that plainly defines `register<Name>Routes` but is not a `.controller.ts`
+file, so no barrel lists it. One registrar gets the file name its export matches
+(``rename it to `orders-v2.controller.ts` ``, as the finding spells it), and the export rename too
+when the registrar's name does not map back from that file — some all-capitals runs, such as `HTTP`,
+cannot. Several registrars ask for a split into one `.controller.ts` file per registrar.
 
 Only a registrar the file plainly defines counts: a function declaration, or a `const` holding a
 function or arrow expression, exported where it is defined or by name — never a class, which the
@@ -296,6 +306,21 @@ class-based module, `<symbol>(router, services);` for a functional one.
 
 Both activation shapes read this barrel, so the edit is always here; adding a second wiring path
 elsewhere would be the double registration setu.E005 and setu.E019 report.
+
+### setu.E022
+
+Delete the named module `index.ts` and run `setu sync` to write it again.
+
+What `setu check` saw:
+`<path> does not export <symbol>, which src/modules/index.ts imports from it.` The index was written
+by a CLI release before 0.11, or by hand, and lacks the setu marker line, so `setu sync` does not
+rewrite it. The application barrel would import a registrar that is not there, and the project would
+not compile.
+
+Before you delete it, look at what it exports: code that imported a controller or service from the
+index imports the file that declares it instead.
+
+Until then `setu sync` leaves `src/modules/index.ts` as it is, and `setu generate module` refuses.
 
 ### setu.E020
 
@@ -373,12 +398,13 @@ reported. Set the option on the starter call and delete the standalone factory c
 ### setu.W001
 
 Rewrite the named construct so the config classifies — a dynamic `import()` becomes a static import,
-a config that re-exports `createApp` from another module defines and calls it in `setu.config.ts`
-instead, and a refusal the check names is rewritten into plain `name: value` wiring.
+a config that takes `createApp` from another module, or returns what that module built, composes the
+application in `setu.config.ts` instead, and a refusal the check names is rewritten into plain
+`name: value` wiring.
 
 What `setu check` saw: one warning on `setu.config.ts`, either
-`setu.config.ts has <reason> at line <line>; …` — after a re-exported `createApp`, it also names the
-installed providers the check could not look at — or
+`setu.config.ts has <reason> at line <line>; …` — when another module composes the application, it
+also names the installed providers the check could not look at — or
 ``could not classify setu.config.ts at line <line> (`<reason>`); setu check cannot tell whether it registers <symbols>``.
 The check cannot tell whether the config registers the named symbols, so it reports the warning
 instead of guessing.
@@ -386,8 +412,14 @@ instead of guessing.
 Constructs that stop classification include the guarded names (`Object`, `globalThis`, `eval`,
 `Function`, `require` and their list-mates), a computed member access whose key is not a string or
 number literal, any `import(`, an import from anything but a relative path or a `@setu-ts/*`
-package, and source the parser cannot read. After a re-exported `createApp`, setu.W006 and setu.E019
-are not checked for that config.
+package, and source the parser cannot read.
+
+Another module composes the application when `setu.config.ts` re-exports `createApp`, exports an
+imported function under that name or as the default, or returns the result of calling one; an import
+from `@setu-ts/*` never counts. setu.E006 and setu.W006 are then not reported, because what this
+file lacks may be there. setu.E019 is still reported for a plugin this file registers itself. A
+default export alone also needs a named one: the commands that load the project read only
+`createApp`.
 
 `Object` stops classification wherever it appears in code, `Object.freeze({ … })` included:
 reflection can change what an object holds without the source showing it, so the check does not try
@@ -437,6 +469,29 @@ prints (the database's Drizzle and Prisma arms, vector store, session and others
 exempt, its helpers work without the plugin. A workspace member's transport module counts for
 `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for
 `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm.
+
+### setu.W009
+
+Make the changes the finding prints in the member's `setu.config.ts`.
+
+What `setu check` saw: a workspace member whose configuration does not import the modules the CLI
+writes for it. `setu adopt` leaves the configuration alone and prints these lines once; a member
+made before 0.12 lacks them too, so run `setu sync` first if `src/transport/index.ts` is missing.
+
+- Without the transport lines, `setu workspace broker` can refuse for the whole workspace, and
+  `setu workspace rpc` for this member and any member it calls.
+- An empty static service map means this member finds no other member. Do what the comment beside
+  that line says: replace the `ServiceDiscoveryPlugin` call, or, in a full-stack member, remove it
+  and give the starter its `serviceDiscovery` option. Never keep both: a second registration stops
+  the application at startup.
+- The printed calls stand for calls you already have. Merge each into the existing one and keep its
+  other options.
+
+A comment line that says to keep a capability's own options means the transport module would not
+give that call what it has: another backend, another connection, or a registration the CLI cannot
+read. Leave that call as it is. A change of RPC style then passes it over, and a change of broker
+leaves a queue on another backend or connection where it is. A change of broker still refuses while
+the messaging call keeps its own options, or while the CLI cannot read the queue's registration.
 
 ## Pages under `app/`
 

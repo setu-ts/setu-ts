@@ -25,6 +25,7 @@ import {
   loadPrettier,
   type PrettierLoader,
 } from '../utils/prettier-format.ts';
+import type { FormatHost } from '../utils/deno-format.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { EntryPort } from '../templates/project-files.ts';
 import { cliInvocation, DEVTOOL_ENTRY_MODULE, shutdownBlock } from '../templates/project-files.ts';
@@ -409,6 +410,7 @@ function isDevEntryPath(path: string): boolean {
  * @param projectRoot - The project directory the other files format against, if any
  * @param report - Receives one line per file Prettier could not format
  * @param load - Loads Prettier; defaults to the real package
+ * @param host - Runs `deno fmt` for a Deno project
  * @returns The files to write, in the planned order
  * @since 0.14.1
  */
@@ -418,6 +420,7 @@ export async function formatForWriter(
   projectRoot: string | undefined,
   report: (message: string) => void,
   load: PrettierLoader = loadPrettier,
+  host: FormatHost = {},
 ): Promise<readonly GeneratedFile[]> {
   const formatted = await formatForTarget(
     files.filter((file) => !isDevEntryPath(file.path)),
@@ -425,6 +428,7 @@ export async function formatForWriter(
     projectRoot,
     report,
     load,
+    host,
   );
   // formatForTarget maps its input one-to-one and in order, so `formatted`
   // lines up with the non-entry planned files; the entry keeps its planned

@@ -783,6 +783,21 @@ describe('setu workspace deploy', () => {
     expect(h.calls.some((c) => c.command === 'docker' || c.input !== undefined)).toBe(false);
   });
 
+  it.each([
+    ['test-only-0123456789abcdef0123456789abcdef', 'a value on its own'],
+    [`"${SECRET}, test-only-0123456789abcdef0123456789abcdef"`, 'one entry of a rotation'],
+  ])('refuses a secret copied from the committed test file: %s (%s)', async (value) => {
+    const h = harness({
+      files: { '/ws/k8s/secrets/portal/.env': `TRUSTED_PROXIES=\nSESSION_SECRET=${value}\n` },
+    });
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(1);
+    const err = h.err.join('\n');
+    expect(err).toContain(
+      'k8s/secrets/portal/.env gives SESSION_SECRET a value from .env.test, which is committed',
+    );
+    expect(err).not.toContain('0123456789abcdef');
+  });
+
   it('refuses before building when a declared value is missing, naming every one', async () => {
     const h = harness({
       files: { '/ws/k8s/secrets/portal/.env': 'TRUSTED_PROXIES=\n' },

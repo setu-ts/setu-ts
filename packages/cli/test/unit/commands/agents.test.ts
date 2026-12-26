@@ -28,6 +28,21 @@ function harness(
 }
 
 describe('setu agents', () => {
+  it('warns once about a parent workspace it cannot read', async () => {
+    const denied = (path: string) =>
+      path === '/setu.workspace.json'
+        ? Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        : undefined;
+    const h = harness(undefined, (fs) => ({
+      ...fs,
+      stat: (path) => (denied(path) ? Promise.reject(denied(path)!) : fs.stat(path)),
+      readFile: (path) => (denied(path) ? Promise.reject(denied(path)!) : fs.readFile(path)),
+    }));
+    expect(await h.run(['agents'])).toBe(0);
+    expect(h.err.lines.filter((line) => line.includes('/setu.workspace.json'))).toHaveLength(1);
+    expect(h.fs.has('/work/AGENTS.md')).toBe(true);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'R2-3 does not adopt apps\\x as the listed apps/x member',
     async () => {
@@ -189,7 +204,7 @@ describe('setu agents', () => {
     for (const args of [['--bogus'], ['extra'], ['--dir'], ['--check', '--dry-run'], ['--strict']])
       expect(await h.run(['agents', ...args])).toBe(2);
     expect(h.err.text()).toContain('--strict requires --check.');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('refuses outside a project, bad manifests and unreadable runtime markers without writes', async () => {
     const none = harness({});
@@ -198,7 +213,7 @@ describe('setu agents', () => {
       const h = harness({ '/work/package.json': text });
       expect(await h.run(['agents'])).toBe(1);
       expect(h.err.text()).toContain('/work/package.json');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
     const denied = harness(undefined, (fs) => ({
       ...fs,
@@ -212,7 +227,7 @@ describe('setu agents', () => {
     const h = harness({ '/work/app/package.json': '{}' });
     expect(await h.run(['agents', '--dir', 'app', '--dry-run'])).toBe(0);
     expect(h.out.text()).toContain('would create /work/app/AGENTS.md');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('creates, preserves personal bytes, checks freshness and refuses malformed ownership', async () => {
     const h = harness({ '/work/package.json': '{}', '/work/AGENTS.md': 'personal\r\né' });
@@ -224,9 +239,9 @@ describe('setu agents', () => {
       '/work/AGENTS.md',
       new TextEncoder().encode(h.fs.read('/work/AGENTS.md').replace('# Setu-TS', '# Edited')),
     );
-    const count = h.fs.writes.length;
+    const count = h.fs.projectWrites.length;
     expect(await h.run(['agents', '--check'])).toBe(1);
-    expect(h.fs.writes.length).toBe(count);
+    expect(h.fs.projectWrites.length).toBe(count);
     await h.fs.writeFile('/work/AGENTS.md', new TextEncoder().encode(BRIEF_END + BRIEF_BEGIN));
     expect(await h.run(['agents'])).toBe(1);
     expect(h.err.text()).toContain('/work/AGENTS.md: end marker precedes begin marker');
@@ -272,7 +287,7 @@ describe('setu agents', () => {
       const h = harness({ '/work/setu.workspace.json': text });
       expect(await h.run(['agents'])).toBe(1);
       expect(h.err.text()).toContain('setu.workspace.json');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
     const h = harness({
       '/work/setu.workspace.json': JSON.stringify({
@@ -285,7 +300,7 @@ describe('setu agents', () => {
       '/work/apps/a/AGENTS.md': BRIEF_BEGIN,
     });
     expect(await h.run(['agents'])).toBe(1);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('rolls back an interrupted write and surfaces unreadable briefs', async () => {
     const controller = new AbortController();
@@ -332,7 +347,7 @@ describe('setu agents', () => {
       }));
       expect(await refused.run(['agents'])).toBe(1);
       expect(refused.err.text()).toContain('regular file at most 1 MiB');
-      expect(refused.fs.writes).toEqual([]);
+      expect(refused.fs.projectWrites).toEqual([]);
     }
   });
   it('names the pinned CLI invocation in the add hint', async () => {
@@ -385,23 +400,23 @@ describe('setu agents', () => {
     const create = harness({ '/work/package.json': '{}' });
     expect(await create.run(['agents', '--dry-run'])).toBe(0);
     expect(create.out.lines).toEqual(['would create /work/AGENTS.md']);
-    expect(create.fs.writes).toEqual([]);
+    expect(create.fs.projectWrites).toEqual([]);
 
     const update = harness({ '/work/package.json': '{}', '/work/AGENTS.md': 'personal\n' });
     expect(await update.run(['agents', '--dry-run'])).toBe(0);
     expect(update.out.lines).toEqual(['would update /work/AGENTS.md']);
-    expect(update.fs.writes).toEqual([]);
+    expect(update.fs.projectWrites).toEqual([]);
 
     expect(await create.run(['agents'])).toBe(0);
-    const writes = create.fs.writes.length;
+    const writes = create.fs.projectWrites.length;
     const afterFirst = create.out.lines.length;
     expect(await create.run(['agents'])).toBe(0);
-    expect(create.fs.writes.length).toBe(writes);
+    expect(create.fs.projectWrites.length).toBe(writes);
     expect(create.out.lines.slice(afterFirst)).toEqual(['unchanged /work/AGENTS.md']);
     const afterSecond = create.out.lines.length;
     expect(await create.run(['agents', '--dry-run'])).toBe(0);
     expect(create.out.lines.slice(afterSecond)).toEqual(['unchanged /work/AGENTS.md']);
-    expect(create.fs.writes.length).toBe(writes);
+    expect(create.fs.projectWrites.length).toBe(writes);
   });
   it('refuses an unwritable target in both modes before writing a byte', async () => {
     for (const mode of ['dry-run', undefined] as const) {
@@ -411,7 +426,7 @@ describe('setu agents', () => {
       }));
       const args = ['agents', '--dir', 'app', ...(mode === undefined ? [] : [`--${mode}`])];
       expect(await h.run(args)).toBe(1);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.err.lines).toEqual([
         mode === undefined
           ? '/work/app/AGENTS.md: not writable by you; nothing was written'
@@ -455,7 +470,9 @@ describe('setu agents', () => {
           'through links inside a workspace. Replace the link with the directory it points at, ' +
           'then run setu agents from /logical.',
       );
+      // Not even a lock: it would be a folder at the link's target.
       expect(fs.writes).toEqual([]);
+      expect(fs.mkdirs).toEqual([]);
     },
   );
 });

@@ -25,6 +25,7 @@ import type { TargetRuntime } from '../constants.ts';
 import type { DerivedNames } from '../utils/names.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { MODULES_DIR } from '../utils/module-scanner.ts';
+import { templateIdentifiers } from '../utils/template-identifiers.ts';
 import {
   MODULE_SERVICE_ARTIFACTS,
   renderFunctionalModuleBarrel,
@@ -39,9 +40,11 @@ import {
   testHarnessFor,
 } from './test-harness.ts';
 import {
+  clearedFieldExample,
   examplePayloadObject,
   fieldExampleValue,
-  fieldInterfaceMembers,
+  recordInterfaceMembers,
+  storedFieldType,
   type Field,
 } from '../utils/fields.ts';
 
@@ -82,7 +85,7 @@ function types(names: DerivedNames, fields?: readonly Field[]): string {
   const members =
     fields === undefined
       ? '  /** Display name. */\n  readonly name: string;'
-      : fieldInterfaceMembers(fields);
+      : recordInterfaceMembers(fields);
   return `/**
  * The ${names.kebab} module's data. Plain types: a page imports them with
  * \`import type\` through \`~kernel/modules/${names.kebab}/${names.kebab}.types.ts\`.
@@ -168,49 +171,49 @@ function parseBody(fields: readonly Field[], locals: ParseLocals): string {
   }
   for (const field of fields.filter((entry) => entry.optional)) {
     const f = field.name;
+    // `null` is an optional field that is not set, so a PATCH carrying it clears
+    // the stored value. A blank string is what a form sends for an emptied input:
+    // it clears in a PATCH too, and is absent on create. A value of another type
+    // is refused rather than dropped.
+    const clear = `else if (${partial}) ${input}.${f} = null;`;
+    lines.push(`      if (${raw}.${f} === null) {`);
+    lines.push(`        ${input}.${f} = null;`);
     if (field.type === 'string') {
-      // An absent, null or blank value is absent; a value of another type is
-      // refused rather than dropped.
-      lines.push(`      if (${raw}.${f} !== undefined && ${raw}.${f} !== null) {`);
+      lines.push(`      } else if (${raw}.${f} !== undefined) {`);
       lines.push(
         `        if (typeof ${raw}.${f} !== 'string') return 'Text is required for ${f}.';`,
       );
       lines.push(`        const ${f} = ${raw}.${f}.trim();`);
       lines.push(`        if (${f}.length > 0) ${input}.${f} = ${f};`);
-      lines.push(`      }`);
+      lines.push(`        ${clear}`);
     } else if (field.type === 'number') {
       // A JSON number is stored as itself; a string is trimmed before the
-      // emptiness test, like the required branch — whitespace is absent, not
+      // emptiness test, like the required branch, so whitespace is blank and not
       // the number 0.
-      lines.push(`      if (${raw}.${f} !== undefined && ${raw}.${f} !== null) {`);
-      lines.push(`        if (typeof ${raw}.${f} === 'number') {`);
+      lines.push(`      } else if (typeof ${raw}.${f} === 'number') {`);
       lines.push(
-        `          if (!Number.isFinite(${raw}.${f})) return 'A number is required for ${f}.';`,
+        `        if (!Number.isFinite(${raw}.${f})) return 'A number is required for ${f}.';`,
       );
-      lines.push(`          ${input}.${f} = ${raw}.${f};`);
-      lines.push(`        } else {`);
+      lines.push(`        ${input}.${f} = ${raw}.${f};`);
+      lines.push(`      } else if (${raw}.${f} !== undefined) {`);
       lines.push(
-        `          if (typeof ${raw}.${f} !== 'string') return 'A number is required for ${f}.';`,
+        `        if (typeof ${raw}.${f} !== 'string') return 'A number is required for ${f}.';`,
       );
-      lines.push(`          const ${text} = ${raw}.${f}.trim();`);
-      lines.push(`          if (${text} !== '') {`);
-      lines.push(`            const ${f} = Number(${text});`);
-      lines.push(
-        `            if (!Number.isFinite(${f})) return 'A number is required for ${f}.';`,
-      );
-      lines.push(`            ${input}.${f} = ${f};`);
-      lines.push(`          }`);
-      lines.push(`        }`);
-      lines.push(`      }`);
+      lines.push(`        const ${text} = ${raw}.${f}.trim();`);
+      lines.push(`        if (${text} !== '') {`);
+      lines.push(`          const ${f} = Number(${text});`);
+      lines.push(`          if (!Number.isFinite(${f})) return 'A number is required for ${f}.';`);
+      lines.push(`          ${input}.${f} = ${f};`);
+      lines.push(`        } ${clear}`);
     } else {
-      lines.push(
-        `      if (${raw}.${f} !== undefined && ${raw}.${f} !== null && ${raw}.${f} !== '') {`,
-      );
+      lines.push(`      } else if (${raw}.${f} === '') {`);
+      lines.push(`        if (${partial}) ${input}.${f} = null;`);
+      lines.push(`      } else if (${raw}.${f} !== undefined) {`);
       lines.push(`        const ${f} = ${booleanOf(`${raw}.${f}`)};`);
       lines.push(`        if (${f} === undefined) return 'A boolean is required for ${f}.';`);
       lines.push(`        ${input}.${f} = ${f};`);
-      lines.push(`      }`);
     }
+    lines.push(`      }`);
   }
   lines.push('      return undefined;');
   return lines.join('\n');
@@ -241,6 +244,10 @@ function listBody(fields?: readonly Field[]): string {
 function service(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
   const [raw, input, text, partial, apply] = PARSE_LOCAL_NAMES;
+  // The record type may be named after a global this file reads as a type.
+  const own = templateIdentifiers([p, `${p}Input`, `${p}Service`]);
+  const Partial = own.global('Partial');
+  const Promise = own.global('Promise');
   const parseComment =
     fields === undefined
       ? "Parses a client's name, trimming it or returning a validation message."
@@ -248,7 +255,9 @@ function service(names: DerivedNames, fields?: readonly Field[]): string {
   const parsePatchComment =
     fields === undefined
       ? 'The PATCH shape: an absent name patches nothing; a name present in the body is validated exactly like create.'
-      : 'The PATCH shape: validates only the fields the body carries; absent fields are left out.';
+      : fields.some((field) => field.optional)
+        ? 'The PATCH shape: validates only the fields the body carries; `null` or a blank value clears an optional one.'
+        : 'The PATCH shape: validates only the fields the body carries; absent fields are left out.';
   const firstString = fields?.find((field) => field.type === 'string');
   const listComment =
     fields === undefined
@@ -263,7 +272,7 @@ function service(names: DerivedNames, fields?: readonly Field[]): string {
   const fieldsType =
     fields === undefined
       ? '{ name?: string }'
-      : `{ ${fields.map((field) => `${field.name}?: ${field.type}`).join('; ')} }`;
+      : `{ ${fields.map((field) => `${field.name}?: ${storedFieldType(field)}`).join('; ')} }`;
   const parseImpl =
     fields === undefined
       ? reIndent(`      const name = typeof ${raw}.name === 'string' ? ${raw}.name.trim() : '';
@@ -308,15 +317,15 @@ export interface ${p}Service {
   /** ${parseComment} */
   parse(value: ${parseParam(fields)}): ${p}Input | string;
   /** ${parsePatchComment} */
-  parsePatch(value: ${parseParam(fields)}): Partial<${p}Input> | string;
+  parsePatch(value: ${parseParam(fields)}): ${Partial}<${p}Input> | string;
   /** ${listComment} */
-  list(): Promise<readonly ${p}[]>;
+  list(): ${Promise}<readonly ${p}[]>;
   /** One record, or undefined. */
-  get(id: string): Promise<${p} | undefined>;
+  get(id: string): ${Promise}<${p} | undefined>;
   /** Creates a record from parsed input. */
-  create(input: ${p}Input): Promise<${p}>;
+  create(input: ${p}Input): ${Promise}<${p}>;
   /** Updates from parsed input, or answers undefined when the record does not exist. */
-  update(id: string, input: Partial<${p}Input>): Promise<${p} | undefined>;
+  update(id: string, input: ${Partial}<${p}Input>): ${Promise}<${p} | undefined>;
 }
 
 /**
@@ -351,7 +360,7 @@ ${parseImpl}
       if (message !== undefined) return message;
 ${parseCompletion}
     },
-    parsePatch: (${raw}): Partial<${p}Input> | string => {
+    parsePatch: (${raw}): ${Partial}<${p}Input> | string => {
       const ${input}: ${fieldsType} = {};
       const message = ${apply}(${raw}, true, ${input});
       if (message !== undefined) return message;
@@ -518,14 +527,23 @@ function listItem(fields?: readonly Field[]): string {
 
 function page(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
-  return `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+  const own = templateIdentifiers([p, names.screaming]);
+  const Form = own.local('Form', 'RouterForm');
+  const Card = own.local('Card', 'UiCard');
+  const CardContent = own.local('CardContent', 'UiCardContent');
+  const AppLoadContext = own.local('AppLoadContext', 'RouteLoadContext');
+  const Request = own.global('Request');
+  // `x` and `v2` spell their type and their token alike.
+  const type = templateIdentifiers([names.screaming]);
+  const record = type.local(p, `${p}Record`);
+  return `import { ${own.specifier('Form', 'RouterForm')}, redirect, useActionData, useLoaderData } from 'react-router';
 import { getService } from '@setu-ts/react-router-plugin';
 
-import { Card, CardContent } from '~/components/ui/card.tsx';
-import type { AppLoadContext } from '~/lib/load-context.ts';
+import { ${own.specifier('Card', 'UiCard')}, ${own.specifier('CardContent', 'UiCardContent')} } from '~/components/ui/card.tsx';
+import type { ${own.specifier('AppLoadContext', 'RouteLoadContext')} } from '~/lib/load-context.ts';
 import { requireUser } from '~/server/require-user.server.ts';
 import { getCsrfToken } from '~/server/session.server.ts';
-import type { ${p} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
+import type { ${type.specifier(p, `${p}Record`)} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
 import { ${names.screaming} } from '~kernel/modules/${names.kebab}/${names.kebab}.token.ts';
 
 /** Only a signed-in user reaches this page. */
@@ -536,8 +554,8 @@ export const middleware = [requireUser];
  * action. Only the type and the token are imported from
  * \`~kernel/*\`; \`setu check\` refuses any other value import (setu.E017), except from src/shared/ data modules and in React Router .server modules.
  */
-export async function loader({ context }: { context: AppLoadContext }) {
-  const items: readonly ${p}[] = await getService(context, ${names.screaming}).list();
+export async function loader({ context }: { context: ${AppLoadContext} }) {
+  const items: readonly ${record}[] = await getService(context, ${names.screaming}).list();
   return { items, csrfToken: getCsrfToken(context) };
 }
 
@@ -546,7 +564,7 @@ export async function loader({ context }: { context: AppLoadContext }) {
  * other guard, use pagePolicies in setu.config.ts with the literal key
  * 'routes/_app/${names.kebab}._index' and on: 'action'.
  */
-export async function action({ request, context }: { request: Request; context: AppLoadContext }) {
+export async function action({ request, context }: { request: ${Request}; context: ${AppLoadContext} }) {
   const form = await request.formData();
   const service = getService(context, ${names.screaming});
   const input = service.parse(${actionParse(fields)});
@@ -559,20 +577,20 @@ export default function ${p}Page() {
   const { items, csrfToken } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   return (
-    <Card>
-      <CardContent className='grid gap-4'>
+    <${Card}>
+      <${CardContent} className='grid gap-4'>
         <h1 className='text-2xl font-semibold'>${p} ({items.length})</h1>
         <ul data-list='${names.kebab}' className='list-disc space-y-1 pl-5'>
           {items.map((item) => <li key={item.id}>${listItem(fields)}</li>)}
         </ul>
-        <Form method='post'>
+        <${Form} method='post'>
           <input type='hidden' name='_csrf' value={csrfToken} />
 ${formInputs(fields)}
           <button type='submit'>Create</button>
           {result?.error && <p role='alert'>{result.error}</p>}
-        </Form>
-      </CardContent>
-    </Card>
+        </${Form}>
+      </${CardContent}>
+    </${Card}>
   );
 }
 `;
@@ -1169,6 +1187,25 @@ function moduleTest(
     ${eq(`patched?.${t.first.name}`, `record.${t.first.name}`)}
   });
 `;
+    const clearable = clearedFieldExample(fields);
+    const clearTest =
+      clearable === undefined
+        ? ''
+        : `  it('clears an optional field with null and leaves an absent one alone', async () => {
+    const service = ${names.camel}Service(createTestContext());
+    const record = await service.create(${clearable.payload});
+    const absent = service.parsePatch({});
+    if (typeof absent === 'string') throw new Error(absent);
+    const kept = await service.update(record.id, absent);
+    ${eq(`kept?.${clearable.name}`, clearable.value)}
+    const parsed = service.parsePatch({ ${clearable.name}: null });
+    if (typeof parsed === 'string') throw new Error(parsed);
+    await service.update(record.id, parsed);
+    const read = await service.get(record.id);
+    ${eq('read?.id', 'record.id')}
+    ${eq(`read?.${clearable.name} ?? null`, 'null')}
+  });
+`;
     const invalid =
       t.strictMessage === undefined
         ? ''
@@ -1198,7 +1235,7 @@ ${invalid}  });
     ${eq(`patched?.${t.first.name}`, patchExpected)}
 ${others.map((field) => `    ${eq(`patched?.${field.name}`, `record.${field.name}`)}`).join('\n')}
   });
-${explicitFalseTest}});
+${explicitFalseTest}${clearTest}});
 `;
   }
   if (!e2e)

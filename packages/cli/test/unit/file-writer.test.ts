@@ -101,7 +101,7 @@ describe('create-only files', () => {
     expect(err).toEqual([]);
     expect(await writeFiles(untouched, plan, { root: '/app' })).toEqual(expected);
     expect(await fs.readFile(path)).toEqual(bytes);
-    expect(fs.writes).toEqual([path]);
+    expect(fs.projectWrites).toEqual([path]);
     expect(fs.mkdirs).toEqual([]);
   });
 
@@ -166,7 +166,7 @@ describe('create-only files', () => {
       expect(fs.has(path)).toBe(existing);
       if (existing) {
         expect(fs.read(path)).toBe('application\r\n');
-        expect(fs.writes).not.toContain(path);
+        expect(fs.projectWrites).not.toContain(path);
         expect(removed).not.toContain(path);
       } else {
         expect(removed).toContain(path);
@@ -415,7 +415,7 @@ describe('writeFiles', () => {
       ],
       { root: '/' },
     );
-    expect(fs.writes).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(fs.projectWrites).toEqual(['src/a.ts', 'src/b.ts']);
     expect(fs.read('src/a.ts')).toBe('A');
     expect(fs.read('src/b.ts')).toBe('B');
   });

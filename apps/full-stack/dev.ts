@@ -82,6 +82,8 @@ const loadServerBuild = async (): Promise<ServerBuild> =>
 async function boot() {
   const app = await createApp(undefined, undefined, {
     mode: 'development',
+    // public/ holds this directory, so its files are served as they are in production.
+    assetsDir: './public/assets',
     loadRequestHandler: (_path, mode) => {
       const handler = createRequestHandler(loadServerBuild, mode);
       return Promise.resolve({

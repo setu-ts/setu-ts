@@ -35,6 +35,7 @@ import {
   DISCOVERY_OPTIONS_EXPORT,
   DISCOVERY_SPECIFIER,
 } from './discovery-module.ts';
+import { loadConfigParser } from '../diagnostics/config-ast.ts';
 import { maskComments, maskSourceDiagnosis, sourceLine } from '../devtool/sources.ts';
 import { CLIENT_RANGES } from '../templates/client-dependencies.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
@@ -44,6 +45,7 @@ import { escapeName } from '../utils/names.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { walkProjectFiles } from './adopt.ts';
+import { type BusCapability, omittedCapabilities, readAdoptedConfig } from './adopt-config.ts';
 import { lexImportSpecifiers, readValueImports } from '../utils/import-specifiers.ts';
 import { workspaceContainerFiles } from './compose.ts';
 import { workspaceK8sFiles } from './k8s.ts';
@@ -216,29 +218,68 @@ export async function memberTransportModule(
 }
 
 /**
- * The transport-module lines a member's config is missing, computed by the same
- * `missingCalls` the refusal uses, never a second copy of it.
+ * The lines a member's config is missing to call its CLI-owned modules.
  *
- * Read by `adopt`, which prints them once, so the lines an adopted member is
- * told to add are the lines a later switch would ask for.
+ * The transport half comes from the same `missingCalls` the refusal uses, so
+ * the lines a member is told to add are the lines a later switch would ask for.
+ * The discovery half is what a generated member has: a full-stack member passes
+ * `serviceDiscovery`, and the microservice template's empty static map is
+ * replaced, because a second `ServiceDiscoveryPlugin` throws at startup.
+ *
+ * Read by `adopt`, which prints them once, and by `setu check` (setu.W009).
  *
  * @param fs - The filesystem
  * @param dir - The workspace root (absolute)
  * @param manifest - The workspace manifest
  * @param member - The member to check
- * @returns The lines to add, in order
+ * @param options - The capabilities whose line would change the backend they run
+ * on, with the reason, and whether the config still registers the empty static map
+ * @returns The lines to add, in order, with comments that say what to replace or remove
  */
 export async function missingModuleCalls(
   fs: IFileSystem,
   dir: string,
   manifest: WorkspaceManifest,
   member: WorkspaceMember,
+  options: {
+    readonly omitted: ReadonlyMap<BusCapability, string>;
+    readonly emptyStaticDiscovery: boolean;
+  },
 ): Promise<readonly string[]> {
   const context = await memberContext(fs, dir, member);
   const config = await readText(fs, joinPath(dir, context.root, CONFIG_FILE));
   const input = moduleInput(manifest, context);
   const reach = await discoveryReach(fs, dir, joinPath(dir, context.root), config, input);
-  return missingCalls(config, input, reach).lines;
+  const { lines } = missingCalls(config, input, reach, new Set(options.omitted.keys()));
+  const local =
+    importedLocal(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER) ??
+    DISCOVERY_OPTIONS_EXPORT;
+  const discovery =
+    input.host === 'app-factory'
+      ? // `missingCalls` already asks a member with gRPC targets for its option.
+        lines.some((line) => line.startsWith('serviceDiscovery:'))
+        ? []
+        : fullStackDiscoveryLines(config, local, options.emptyStaticDiscovery)
+      : options.emptyStaticDiscovery
+        ? [
+            `// replace the empty static map: ${DISCOVERY_PLUGIN_SYMBOL}({ provider: 'static', services: {} })`,
+            `${importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, `@setu-ts/${DISCOVERY_PACKAGE}`) ?? DISCOVERY_PLUGIN_SYMBOL}(${local}()),`,
+          ]
+        : [];
+  return [
+    ...(discovery.some((line) => !line.startsWith('//')) &&
+    local === DISCOVERY_OPTIONS_EXPORT &&
+    !optionsImported(config)
+      ? [valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER)]
+      : []),
+    ...lines,
+    ...discovery,
+    ...(lines.length === 0
+      ? []
+      : [...options.omitted].map(
+          ([capability, reason]) => `// ${capability}: keep its own options; ${reason}.`,
+        )),
+  ];
 }
 
 /**
@@ -395,6 +436,8 @@ async function discoveryReach(
  *
  * @param config - The member's `setu.config.ts`, or `undefined` when unreadable
  * @param input - The module's inputs
+ * @param reach - Whether the config's graph reaches the discovery plugin
+ * @param omitted - Capabilities to leave on their own call
  * @returns The lines to add, whether the transport half is among them, and why the
  * discovery registration could not be read, when it could not
  */
@@ -402,6 +445,7 @@ function missingCalls(
   config: string | undefined,
   input: TransportModuleInput,
   reach?: PluginReach,
+  omitted: ReadonlySet<BusCapability> = new Set(),
 ): {
   readonly lines: readonly string[];
   readonly transportMissing: boolean;
@@ -419,7 +463,7 @@ function missingCalls(
         ? 'runtime: runtimeOptions(),'
         : 'RuntimePlugin({ ...runtimeOptions(), <its existing options> }),',
     ],
-    ...(shape.messaging
+    ...(shape.messaging && !omitted.has('messaging')
       ? [
           [
             TRANSPORT_EXPORTS.messaging,
@@ -429,12 +473,14 @@ function missingCalls(
           ] as const,
         ]
       : []),
-    ...(shape.queue
+    ...(shape.queue && !omitted.has('queue')
       ? [
           [
             TRANSPORT_EXPORTS.queue,
             factory
-              ? 'queue: { ...queueOptions(config) },'
+              ? strictlyReferencedOutsideImports(config ?? '', 'QUEUE_PROCESSORS') === true
+                ? 'queue: { processors: [...QUEUE_PROCESSORS], ...queueOptions(config) },'
+                : 'queue: { ...queueOptions(config) },'
               : 'QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),',
           ] as const,
         ]
@@ -452,15 +498,14 @@ function missingCalls(
   // An unreadable or unclassifiable config counts as missing every call: the
   // planner cannot show the module is read, and writing it anyway could leave a
   // member on the old broker with nothing saying so.
-  const transportMissing = wantedTransport
-    .filter(
-      ([symbol]) => config === undefined || strictlyCalledOutsideImports(config, symbol) !== true,
-    )
-    .map(([, line]) => line);
+  const uncalled = wantedTransport.filter(
+    ([symbol]) => config === undefined || strictlyCalledOutsideImports(config, symbol) !== true,
+  );
+  const transportMissing = uncalled.map(([, line]) => line);
   const importLine =
     transportMissing.length === 0
       ? undefined
-      : `import { ${wantedTransport.map(([symbol]) => symbol).join(', ')} } from '${TRANSPORT_SPECIFIER}';`;
+      : `import { ${uncalled.map(([symbol]) => symbol).join(', ')} } from '${TRANSPORT_SPECIFIER}';`;
 
   // A member with gRPC targets registers the discovery its callers need, the
   // way `withWorkspaceMember` wires it. A plugin-list member may register its
@@ -485,7 +530,7 @@ function missingCalls(
     const optionsImport = valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER);
     if (factory) {
       if (strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') !== true) {
-        discoveryLines.push(`serviceDiscovery: ${options}(),`);
+        discoveryLines.push(...starterDiscoveryLines(options, registersDiscoveryItself(config)));
         if (options === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)) {
           discoveryImports.push(optionsImport);
         }
@@ -537,6 +582,69 @@ function missingCalls(
       ? `the \`serviceDiscovery\` option (\`${DISCOVERY_OPTIONS_EXPORT}()\` or a provider of its own)`
       : `\`${DISCOVERY_PLUGIN_SYMBOL}(…)\` (with \`${DISCOVERY_OPTIONS_EXPORT}()\` or a provider of its own)`,
   };
+}
+
+/**
+ * What a full-stack member's config has to change to find the other members.
+ *
+ * A member that still registers the empty static map itself always gets a line. One
+ * that registers anything else itself is left alone, and so is a config the text reader
+ * cannot follow, because the option may already be there.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @param options - The local name of `discoveryOptions`
+ * @param emptyMap - Whether the config registers the empty static map itself
+ * @returns The lines, none when there is nothing to change
+ */
+function fullStackDiscoveryLines(
+  config: string | undefined,
+  options: string,
+  emptyMap: boolean,
+): readonly string[] {
+  // A text match: `true` can also be a variable of that name, so the line says so.
+  const hasOption = strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery');
+  if (emptyMap) {
+    return hasOption === true
+      ? [
+          `// remove your own ${DISCOVERY_PLUGIN_SYMBOL} call, because the starter's serviceDiscovery option registers that plugin and a second one stops the app from starting; if the starter is not given that option yet, add serviceDiscovery: ${options}(), from ${DISCOVERY_SPECIFIER}`,
+        ]
+      : starterDiscoveryLines(options, true);
+  }
+  return hasOption === false && !registersDiscoveryItself(config)
+    ? starterDiscoveryLines(options, false)
+    : [];
+}
+
+/**
+ * The lines that give a full-stack member's starter its discovery option.
+ *
+ * The option registers `ServiceDiscoveryPlugin`, and a second one throws at startup, so
+ * a config that calls the plugin itself is told that the option takes that call's place.
+ *
+ * @param options - The local name of `discoveryOptions`
+ * @param registered - Whether the config calls the plugin itself
+ * @returns The lines, a comment included when there is a call to replace
+ */
+function starterDiscoveryLines(options: string, registered: boolean): readonly string[] {
+  return [
+    ...(registered
+      ? [
+          `// in place of your own ${DISCOVERY_PLUGIN_SYMBOL} call, because a second registration stops the app from starting; a provider you chose can move into this option instead`,
+        ]
+      : []),
+    `serviceDiscovery: ${options}(),`,
+  ];
+}
+
+/**
+ * Whether a config's text calls `ServiceDiscoveryPlugin`, under any name it imports it by.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @returns `true` when a call is there, whether or not the app reaches it
+ */
+function registersDiscoveryItself(config: string | undefined): boolean {
+  const local = importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, `@setu-ts/${DISCOVERY_PACKAGE}`);
+  return local !== undefined && strictlyCalledOutsideImports(config ?? '', local) === true;
 }
 
 /**
@@ -612,6 +720,59 @@ async function orphans(
     }
   }
   return hits;
+}
+
+/**
+ * How far a type-argument list is followed. The scan starts at every `<` after a
+ * messaging method name, a comparison included, so it needs an end of its own.
+ */
+const MAX_TYPE_ARGUMENTS = 4096;
+
+/** The bracket each opening bracket of a type-argument list is closed by. */
+const CLOSERS: Readonly<Record<string, string>> = { '<': '>', '(': ')', '[': ']', '{': '}' };
+
+/**
+ * Finds the `(` of a call, past a type-argument list: `publish<Map<K, () => V>>('…')`.
+ *
+ * @param text - The source, comments masked
+ * @param at - The index of the `(` or `<` after the method name
+ * @returns The index of the `(`, or `undefined` where this is no such call
+ */
+function callParenthesis(text: string, at: number): number | undefined {
+  if (text[at] === '(') return at;
+  const pending: string[] = [];
+  const end = Math.min(text.length, at + MAX_TYPE_ARGUMENTS);
+  for (let index = at; index < end; index++) {
+    const char = text[index]!;
+    if (char === "'" || char === '"' || char === '`') {
+      // A literal type can hold any bracket.
+      index = text.indexOf(char, index + 1);
+      if (index === -1) return undefined;
+    } else if (CLOSERS[char] !== undefined) {
+      pending.push(CLOSERS[char]);
+    } else if (char === '>' && text[index - 1] === '=') {
+      // The arrow of a function type closes nothing.
+    } else if (char === '>' || char === ')' || char === ']' || char === '}') {
+      if (pending.pop() !== char) return undefined;
+      if (pending.length > 0) continue;
+      while (/\s/.test(text[++index] ?? '')) continue;
+      return text[index] === '(' ? index : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads the string literal a call's first argument starts with.
+ *
+ * @param text - The source, comments masked
+ * @param from - The index after the `(`
+ * @returns The literal's text, or `undefined` for anything built at run time
+ */
+function literalArgument(text: string, from: number): string | undefined {
+  const literal = /\s*(['"`])([^'"`$\n]*?)\1/y;
+  literal.lastIndex = from;
+  return literal.exec(text)?.[2];
 }
 
 /**
@@ -703,13 +864,12 @@ async function natsTopicWarnings(
     // The first argument of a messaging call, and a `topic:` property. A template
     // literal with no substitution is a literal too; one with `${` is built at run
     // time and is not guessed at, so `$` never matches inside the quotes.
-    for (const match of scanned.matchAll(
-      /\.(publish|request|respond|subscribe)\(\s*(['"`])([^'"`$\n]*?)\2/g,
-    )) {
+    for (const match of scanned.matchAll(/\.(publish|request|respond|subscribe)\s*(?=[(<])/g)) {
       const verb = verbByMethod[match[1] ?? ''];
-      const topic = match[3];
+      const open = callParenthesis(scanned, match.index + match[0].length);
+      const topic = open === undefined ? undefined : literalArgument(scanned, open + 1);
       if (verb === undefined || topic === undefined) continue;
-      report(path, starts, match.index ?? 0, topic, verb);
+      report(path, starts, match.index, topic, verb);
     }
     for (const match of scanned.matchAll(/\btopic\s*:\s*(['"`])([^'"`$\n]*?)\1/g)) {
       const topic = match[2];
@@ -911,6 +1071,45 @@ function sameManifest(a: WorkspaceManifest, b: WorkspaceManifest): boolean {
 }
 
 /**
+ * The capabilities a change leaves on their own call instead of refusing.
+ *
+ * `setu adopt` tells a project to keep a capability that is on another backend
+ * than the workspace's broker, so asking for its line here would ask for the
+ * move `adopt` warned about. An RPC change touches neither capability. A broker
+ * change passes over the queue only when the file states another backend: members
+ * meet on messaging, so a member left behind there is still refused.
+ *
+ * @param config - The member's `setu.config.ts`, or `undefined` when unreadable
+ * @param installed - The bare `@setu-ts` packages the member declares
+ * @param manifest - The workspace manifest before the change
+ * @param change - The kind of change
+ * @returns The capabilities whose lines are not asked for
+ */
+async function keptCapabilities(
+  config: string | undefined,
+  installed: ReadonlySet<string>,
+  manifest: WorkspaceManifest,
+  change: TransportChange['kind'],
+): Promise<ReadonlySet<BusCapability>> {
+  if (config === undefined) return new Set();
+  const parser = await loadConfigParser();
+  const read = readAdoptedConfig(parser, config);
+  const omitted = omittedCapabilities(
+    parser,
+    read,
+    installed,
+    brokerSpec(manifest.broker, manifest.redisClient),
+    manifest.brokerUrl,
+  );
+  const own = [...omitted.keys()].filter(
+    (capability) =>
+      strictlyCalledOutsideImports(config, TRANSPORT_EXPORTS[capability]) !== true &&
+      (change === 'rpc' || (capability === 'queue' && read.queue.kind !== 'undecided')),
+  );
+  return new Set(own);
+}
+
+/**
  * Plans a change to the workspace broker or one member's RPC style.
  *
  * @param fs - The filesystem
@@ -957,11 +1156,13 @@ export async function planTransportChange(
     const memberDir = joinPath(dir, context.root);
 
     const config = await readText(fs, joinPath(memberDir, CONFIG_FILE));
-    const missing = missingCalls(
-      config,
-      input,
-      await discoveryReach(fs, dir, memberDir, config, input),
-    );
+    const reach = await discoveryReach(fs, dir, memberDir, config, input);
+    const kept = await keptCapabilities(config, context.installed, manifest, change.kind);
+    const missing = missingCalls(config, input, reach, kept);
+    if (change.kind === 'broker' && kept.has('queue'))
+      notes.push(
+        `${escapeName(context.root)} keeps its queue on its own options, so this change does not move it.`,
+      );
     if (missing.discoveryUnreadable !== undefined) {
       refusals.push(
         `${escapeName(joinPath(context.root, CONFIG_FILE))} cannot be read to check its transport and discovery wiring (${escapeName(missing.discoveryUnreadable)}), so the change is refused for this member. Make sure it registers discovery exactly once, through ${missing.discoveryForm}, then rewrite or move that construct out of the file: the check reads the file again on every run and refuses until it can.`,

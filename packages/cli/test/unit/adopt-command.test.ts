@@ -63,7 +63,7 @@ it('L3 refuses a Workers project, writing nothing and printing the reason', asyn
   expect(h.err.text()).toContain('own deploy unit');
   expect(h.err.text()).toContain('; keep this project standalone.');
   // Nothing was written, moved or deleted.
-  expect(h.fs.writes).toEqual([]);
+  expect(h.fs.projectWrites).toEqual([]);
   expect(h.fs.read('/work/svc/wrangler.toml')).toBe('name = "worker"');
   expect(h.fs.has('/work/svc/setu.workspace.json')).toBe(false);
 });
@@ -81,7 +81,7 @@ it('L3 refuses a Workers project under --dry-run the same way, promising nothing
   expect(h.err.text()).toContain('A Cloudflare Workers project cannot be a workspace member');
   expect(h.err.text()).toContain('; keep this project standalone.');
   expect(h.out.text()).toBe('');
-  expect(h.fs.writes).toEqual([]);
+  expect(h.fs.projectWrites).toEqual([]);
 });
 
 it('moves the member tooling files into the member and skips the ones absent', async () => {
@@ -275,7 +275,7 @@ it('L3 refuses an unknown target runtime before allocating development ports', a
       const h = harness(NODE_PROJECT);
       expect(await h.run(['--name', 'worker'])).toBe(1);
       expect(h.err.text()).toContain('runtime probe refused');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     } finally {
       probe.mockRestore();
     }
@@ -396,6 +396,48 @@ it('recognises and adopts the 0.13.0 full-stack dev.ts (current layout, X85 Vite
   expect(h.out.text()).not.toContain('Set the two development port lines');
 });
 
+it.each(['node', 'deno'] as const)('recognises the %s dev.ts 0.14.1 wrote', (runtime) => {
+  // Frozen bytes of the file v0.14.1's own renderer wrote.
+  const previous = readFileSync(
+    new URL(`../fixtures/full-stack-dev-entry-0.14.1-${runtime}.txt`, import.meta.url),
+    'utf8',
+  );
+  expect(fullStackDevEntryVariants(runtime).map((variant) => variant.contents)).toContain(previous);
+});
+
+it('adopts a 0.14.1 dev.ts without the public files its createApp does not accept', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/react-router-plugin': '^0.14.1' },
+      scripts: { 'start:debug': 'node --inspect dev.ts' },
+    }),
+    '/work/svc/dev.ts': readFileSync(
+      new URL('../fixtures/full-stack-dev-entry-0.14.1-node.txt', import.meta.url),
+      'utf8',
+    ),
+  });
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).toContain('const vitePort = VITE_PORT;');
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).not.toContain('assetsDir');
+  expect(h.out.text()).toContain('does not serve apps/web/public yet');
+  expect(h.out.text()).toContain("'assetsDir' | 'loadRequestHandler' | 'mode'");
+});
+
+it('keeps the public files of a dev.ts that already serves them', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/react-router-plugin': '^0.15.0' },
+      scripts: { 'start:debug': 'node --inspect dev.ts' },
+    }),
+    '/work/svc/dev.ts': renderFullStackDevEntry().contents,
+  });
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).toContain("assetsDir: './public/assets'");
+  expect(h.out.text()).not.toContain('does not serve');
+});
+
 it.each(['node', 'bun'] as const)(
   'recognizes and adopts a pre-pageRoutes %s entry with runtimeEnvRead port reads',
   async (runtime) => {
@@ -430,7 +472,7 @@ it('X87-2 refuses an exhausted development range before moving any project files
   const h = harness(NODE_PROJECT);
   expect(await h.run(['--name', 'web', '--port', '65535'])).toBe(1);
   expect(h.err.text()).toContain('No development ports remain');
-  expect(h.fs.writes).toEqual([]);
+  expect(h.fs.projectWrites).toEqual([]);
   expect(h.fs.read('/work/svc/main.ts')).toBe(NODE_PROJECT['/work/svc/main.ts']);
 });
 
@@ -844,7 +886,7 @@ describe('runAdoptCommand', () => {
     });
     expect(await h.run([])).toBe(1);
     expect(h.err.text()).toContain('already exists');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   describe('probe support recorded from the project dependencies', () => {
@@ -1103,7 +1145,7 @@ describe('runAdoptCommand', () => {
 
       expect(h.err.text()).toContain('apps/svc/.gitignore');
       expect(h.err.text()).toContain('not a regular file');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.fs.has('/work/svc/.env')).toBe(true);
       expect(h.fs.has('/work/svc/main.ts')).toBe(true);
     });
@@ -1136,7 +1178,7 @@ describe('runAdoptCommand', () => {
       expect(code).toBe(1);
       expect(err.text()).toContain('larger than the 64 KiB');
       expect(reads).not.toContain(target);
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
       expect(fs.has('/work/svc/.env')).toBe(true);
     });
 
@@ -1279,13 +1321,13 @@ describe('runAdoptCommand', () => {
     const h = harness({ '/work/svc/main.ts': 'x' });
     expect(await h.run([])).toBe(1);
     expect(h.err.text()).toContain('not a Setu project');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('writes and moves nothing under --dry-run', async () => {
     const h = harness();
     expect(await h.run(['--dry-run'])).toBe(0);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.out.text()).toContain('would move main.ts -> apps/svc/main.ts');
     expect(h.out.text()).toContain('would create /work/svc/setu.workspace.json');
   });
@@ -1392,7 +1434,7 @@ describe('runAdoptCommand', () => {
     expect(code, h.err.text()).toBe(1);
     expect(h.err.text()).toContain('/work/svc/deno.json');
     expect(h.err.text()).toContain('not valid JSON');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   // The same rule from the other side: `detectPlugins` reads `package.json` only
@@ -1408,7 +1450,7 @@ describe('runAdoptCommand', () => {
     expect(code, h.err.text()).toBe(1);
     expect(h.err.text()).toContain('/work/svc/package.json');
     expect(h.err.text()).toContain('not valid JSON');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.fs.has('/work/svc/setu.workspace.json')).toBe(false);
   });
 
@@ -1897,7 +1939,7 @@ describe('runAdoptCommand', () => {
     expect(h.out.text()).not.toContain('would move');
     expect(h.out.text()).not.toContain('would create');
     expect(h.out.text()).not.toContain('would update');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it.each([
@@ -1915,7 +1957,7 @@ describe('runAdoptCommand', () => {
         );
         expect(h.fs.read(`/work/svc/${source}`)).toBe(original);
         expect(h.fs.has(`/work/svc/${destination}`)).toBe(false);
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
         expect(h.out.text()).not.toContain('moved ');
       }
     },
@@ -1929,7 +1971,7 @@ describe('runAdoptCommand', () => {
       if (dryRun) {
         expect(h.out.text()).toContain('would move src/controllers/index.ts');
         expect(h.out.text()).toContain('would create /work/svc/apps/svc/src/transport/index.ts');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       } else {
         expect(h.fs.read('/work/svc/apps/svc/src/controllers/index.ts')).toBe(
           PROJECT['/work/svc/src/controllers/index.ts'],
@@ -1965,7 +2007,7 @@ describe('runAdoptCommand', () => {
     expect(code).toBe(1);
     expect(err.text()).toContain('symbolic link');
     expect(out.text()).not.toContain('moved ');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(fs.has('/work/svc/main.ts')).toBe(true);
     expect(fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
   });
@@ -1997,7 +2039,7 @@ describe('runAdoptCommand', () => {
     expect(code, err.text()).toBe(1);
     expect(err.text()).toContain('symbolic link');
     expect(out.text()).not.toContain('moved ');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(fs.has('/work/svc/main.ts')).toBe(true);
     expect(fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
   });
@@ -2026,7 +2068,7 @@ describe('runAdoptCommand', () => {
     expect(code, err.text()).toBe(1);
     expect(err.text()).toContain('symbolic link');
     expect(out.text()).not.toContain('moved ');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(fs.has('/work/svc/apps/svc/.gitignore')).toBe(false);
   });
 
@@ -2055,7 +2097,7 @@ describe('runAdoptCommand', () => {
     expect(code).toBe(1);
     expect(err.text()).toContain('symbolic link');
     expect(out.text()).not.toContain('moved ');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(fs.has('/work/svc/README.md')).toBe(true);
     expect(fs.has('/work/svc/apps/svc/README.md')).toBe(false);
   });
@@ -2093,7 +2135,7 @@ describe('runAdoptCommand', () => {
     expect(result).toBe(1);
     expect(err.lines).toEqual([message]);
     expect(out.text()).not.toContain('moved ');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('takes the member name from --name over the directory', async () => {
@@ -2106,14 +2148,14 @@ describe('runAdoptCommand', () => {
     const h = harness();
     expect(await h.run(['--name', 'café'])).toBe(2);
     expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`. Pass --name <member>.');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a member name that cannot form an identifier', async () => {
     const h = harness();
     expect(await h.run(['--name', '2fa'])).toBe(2);
     expect(h.err.text()).toContain('--name');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it.each(['orders-pods', 'a'.repeat(59)])(
@@ -2123,7 +2165,7 @@ describe('runAdoptCommand', () => {
       expect(await h.run(['--name', name])).toBe(2);
       expect(h.err.text()).toContain('-pods');
       expect(h.err.text()).toContain('58 characters');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     },
   );
 
@@ -2147,14 +2189,14 @@ describe('runAdoptCommand', () => {
 
     const plain = harness();
     expect(await plain.run([])).toBe(0);
-    expect([...plain.fs.writes].sort()).toEqual([...dotted.fs.writes].sort());
+    expect([...plain.fs.projectWrites].sort()).toEqual([...dotted.fs.projectWrites].sort());
   });
 
   it('refuses a port no service can bind, through the shared reader', async () => {
     const h = harness();
     expect(await h.run(['--port', '99999'])).toBe(2);
     expect(h.err.text()).toContain('Invalid --port "99999"');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   // A leftover from a half-finished run: `apps/svc/` already holding the module
@@ -2168,7 +2210,7 @@ describe('runAdoptCommand', () => {
     });
     expect(await h.run([])).toBe(1);
     expect(h.err.text()).toContain('Refusing to overwrite');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   // A failure after the first move must undo it: the transaction rolls back a
@@ -2488,7 +2530,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     const h = harness(NODE_PROJECT);
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const output = h.out.text();
-    const header = 'Before a broker or RPC switch, add to apps/web/setu.config.ts:';
+    const header =
+      'Add to apps/web/setu.config.ts; without these lines the service keeps its own connections, and a broker or RPC switch can refuse:';
     expect(output.split(header)).toHaveLength(2);
     const section = output.slice(output.indexOf(header));
     expect(section).toContain(
@@ -2496,6 +2539,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     );
     expect(section).toContain('RuntimePlugin({ ...runtimeOptions(), <its existing options> }),');
     expect(section).toContain('...transportPlugins(),  // in the plugins array');
+    // This project registers no discovery, so there is no call to replace.
+    expect(section).not.toContain('discoveryOptions');
   });
 
   it('prints the app-factory missing lines for a full-stack project', async () => {
@@ -2508,7 +2553,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     });
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const output = h.out.text();
-    const header = 'Before a broker or RPC switch, add to apps/web/setu.config.ts:';
+    const header =
+      'Add to apps/web/setu.config.ts; without these lines the service keeps its own connections, and a broker or RPC switch can refuse:';
     expect(output.split(header)).toHaveLength(2);
     const section = output.slice(output.indexOf(header));
     expect(section).toContain('runtime: runtimeOptions(),');
@@ -2516,6 +2562,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     expect(section).toContain('queue: { ...queueOptions(config) },');
     expect(section).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
     expect(section).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(section).toContain('serviceDiscovery: discoveryOptions(),');
+    expect(section).toContain("import { discoveryOptions } from './src/discovery/services.ts';");
   });
 
   it('does not edit the project config', async () => {
@@ -2642,7 +2690,7 @@ describe('an inspection failure refuses the conversion', () => {
     expect(h.err.text()).toContain(path);
     expect(h.err.text()).toContain('EACCES');
     // Nothing was written or moved.
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
     expect(h.fs.read('/work/svc/main.ts')).toBe(seed['/work/svc/main.ts']);
   });
@@ -2665,7 +2713,7 @@ describe('an inspection failure refuses the conversion', () => {
       expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
       expect(h.err.text()).toContain('Failed to inspect existing files:');
       expect(h.err.text()).toContain(`${path} (${code})`);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     },
   );
 
@@ -2686,7 +2734,7 @@ describe('an inspection failure refuses the conversion', () => {
         expect(h.err.text()).toContain('Failed to inspect existing files:');
         expect(h.err.text()).toContain(path);
         expect(h.err.text()).toContain('EACCES');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
         expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
       }
     },
@@ -2711,7 +2759,7 @@ describe('an inspection failure refuses the conversion', () => {
 
     expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
     expect(h.err.text()).toContain('/work/svc/apps/svc/.gitignore (EACCES)');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.out.text()).not.toContain('moved ');
     expect(h.fs.read('/work/svc/main.ts')).toBe(seed['/work/svc/main.ts']);
     expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
@@ -2730,7 +2778,7 @@ describe('an inspection failure refuses the conversion', () => {
 
       expect(await h.run(['--name', 'svc', ...argv]), h.err.text()).toBe(1);
       expect(h.err.text()).toContain('/work/svc/.dockerignore (EACCES)');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.out.text()).not.toContain('moved ');
       expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
     }
@@ -2745,7 +2793,7 @@ describe('an inspection failure refuses the conversion', () => {
 
     expect(await h.run(['--name', 'svc', '--dry-run']), h.err.text()).toBe(1);
     expect(h.err.text()).toContain('/work/svc/.dockerignore (EACCES)');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   // The same race for metadata: the collision check's stat still answers
@@ -2757,7 +2805,7 @@ describe('an inspection failure refuses the conversion', () => {
 
     expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
     expect(h.err.text()).toContain('/work/svc/scripts/dev.mjs (EACCES)');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.out.text()).not.toContain('moved ');
   });
 
@@ -2801,7 +2849,7 @@ describe('an inspection failure refuses the conversion', () => {
         argv.length === 0 ? 'Refusing to overwrite existing files:' : 'WOULD REFUSE:',
       );
       expect(h.out.text()).not.toContain('moved ');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
   });
 
@@ -2809,15 +2857,11 @@ describe('an inspection failure refuses the conversion', () => {
   // the gate classifies one file at a time: the line names the target rather
   // than the project the batch belongs to.
   it('names the target the CLI itself refuses, in both run modes', async () => {
-    const shapes: readonly (readonly [string, Readonly<Record<string, string>>, string])[] = [
-      ['a directory', { '/work/svc/.dockerignore/hold': '' }, 'is not a regular file'],
-      [
-        'over the read bound',
-        { '/work/svc/.dockerignore': 'x'.repeat(1_500_000) },
-        'is 1500000 bytes, larger than the 1 MiB',
-      ],
+    const shapes: readonly (readonly [string, Readonly<Record<string, string>>])[] = [
+      ['a directory', { '/work/svc/.dockerignore/hold': '' }],
+      ['over the read bound', { '/work/svc/.dockerignore': 'x'.repeat(1_500_000) }],
     ];
-    for (const [label, extra, reason] of shapes) {
+    for (const [label, extra] of shapes) {
       for (const argv of [[], ['--dry-run']]) {
         const h = harnessOver(createFakeFs({ ...NODE_PROJECT, ...extra }));
 
@@ -2826,10 +2870,10 @@ describe('an inspection failure refuses the conversion', () => {
           `${label} ${argv.join(' ')}: ${h.err.text()}`,
         ).toBe(1);
         expect(h.err.text()).toContain(
-          `Failed to inspect existing files: /work/svc/.dockerignore (/work/svc/.dockerignore ${reason}`,
+          'Failed to inspect existing files: /work/svc/.dockerignore (/work/svc/.dockerignore: expected a regular file at most 1 MiB)',
         );
         expect(h.out.text()).not.toContain('moved ');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       }
     }
   });
@@ -2855,7 +2899,7 @@ describe('an inspection failure refuses the conversion', () => {
       'Failed to inspect existing files: /work/svc/package.json (EACCES)',
     );
     expect(h.out.text()).not.toContain('moved ');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.fs.read('/work/svc/deno.json')).toBe(seed['/work/svc/deno.json']);
     expect(h.fs.has('/work/svc/apps/svc/package.json')).toBe(false);
   });
@@ -2877,7 +2921,7 @@ describe('an inspection failure refuses the conversion', () => {
       'Failed to inspect existing files: /work/svc/wrangler.jsonc (ELOOP)',
     );
     expect(h.out.text()).not.toContain('moved ');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   // A collision probe that fails without an errno path still refuses, naming the
@@ -2904,7 +2948,7 @@ describe('an inspection failure refuses the conversion', () => {
     expect(err.text()).toContain(
       'Failed to inspect existing files: /work/svc (collision probe failed)',
     );
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   // The move applies the transaction's own rule, not just readability: where
@@ -2927,7 +2971,7 @@ describe('an inspection failure refuses the conversion', () => {
           '(/work/svc/test/fixtures/big.json is 1500000 bytes, larger than the 1 MiB',
       );
       expect(h.out.text()).not.toContain('moved ');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
   });
 
@@ -3030,7 +3074,7 @@ describe('an inspection failure refuses the conversion', () => {
       'Failed to inspect existing files: /work/svc/main.ts (/work/svc/main.ts is no longer there',
     );
     expect(h.out.text()).not.toContain('moved ');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 });
 

@@ -17,7 +17,7 @@ checks that the brief is still current.
 A coding agent has no training data for Setu-TS, so `setu agents` writes the brief it reads first:
 `AGENTS.md` in the project directory. The brief is rendered from the project's real state — the
 installed `@setu-ts/*` packages, the style, the runtime and the scripts its manifest defines — so
-re-run it after `setu add` or a framework upgrade.
+re-run it after a framework upgrade or an edit to your manifest.
 
 ```bash
 setu agents                      # write or refresh AGENTS.md
@@ -164,16 +164,28 @@ inside a workspace. Replace the link with the directory it points at, then run s
   `cards require node_modules — set "nodeModulesDir": "auto" and run install`. Cards are never
   copied into the project; the fix is always to install.
 
-### When the CLI reminds you
+### When the CLI refreshes it for you
 
 - `setu new --agents` runs the writer after scaffolding (on a workspace, on the new root). It is
-  opt-in. No other command runs `setu agents`, because re-running it silently would edit a file you
-  may not have staged.
-- After a successful `setu add`, `generate`, `generate app` or `generate library`, a `setu sync`
-  that rewrote a barrel, or a successful `setu devtool enable`, the CLI prints one reminder when the
-  project already has a sectioned brief:
+  opt-in: no command adds a brief to a project, or a section to an `AGENTS.md`, that has none.
+- A command that changes what an up-to-date brief says rewrites its section in the same write as its
+  own files, prints it as `updated <path>`, and lists it under `--dry-run`. Those commands are
+  `setu add`, `setu generate`, `setu sync`, `setu devtool enable`, `setu workspace broker`,
+  `setu workspace rpc` and `setu workspace ports --reallocate`. In a workspace that covers the
+  root's brief and each member's the command changes, and `setu generate app` writes the new
+  member's brief when the root has one.
+- Only the text between the markers changes. `git restore AGENTS.md` undoes it, as it does any other
+  file the command updated.
+- A section that was already out of date before the command ran is left alone: one edited by hand,
+  written by an older CLI whose text differs, or behind a manifest you edited. So is a brief whose
+  markers are broken, that you cannot write, or that sits in a workspace another user owns. The
+  command still succeeds. A section whose version stamp alone is old is rewritten only when the
+  command changes something else in it.
+- `setu add`, `setu generate`, `setu sync` (when it wrote something) and `setu devtool enable` then
+  name the brief they left, with the reason, and the command to run:
 
 ```
+Left the agent brief as it is. /work/api/AGENTS.md: its section was edited by hand or written for an earlier state of the project.
 Run `npx @setu-ts/cli@<version> agents` to update AGENTS.md. Check freshness with `npx @setu-ts/cli@<version> agents --check`.
 ```
 

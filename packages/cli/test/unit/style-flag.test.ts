@@ -45,7 +45,7 @@ function harness(seed: Readonly<Record<string, string>> = {}): Harness {
 /** Every file a scaffold wrote, as a path → contents map. */
 function written(h: Harness): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const path of h.fs.writes) out[path] = h.fs.read(path);
+  for (const path of h.fs.projectWrites) out[path] = h.fs.read(path);
   return out;
 }
 

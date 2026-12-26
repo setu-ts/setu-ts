@@ -23,6 +23,7 @@ import {
   resolveDir,
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { ENV_TEST_FILE, TEST_SECRET_PREFIX } from '../templates/env-test-file.ts';
 import { escapeName } from '../utils/names.ts';
 import { COMMAND_NOT_FOUND, type CommandRunner } from '../utils/run-command.ts';
 import { DOCKERFILE, memberEnvironment } from '../workspace/compose.ts';
@@ -608,6 +609,18 @@ async function collectSecrets(
     if (missing.length > 0) {
       problems.push(
         `${member.name} needs ${missing.join(', ')} in ${valuesPath}${valuesText === undefined ? ' (the file does not exist)' : ''}.`,
+      );
+      continue;
+    }
+    // Each entry of a comma-separated rotation counts, as AuthPlugin reads them.
+    const testOnly = Object.entries(values)
+      .filter(([, value]) =>
+        value.split(',').some((entry) => entry.trim().startsWith(TEST_SECRET_PREFIX)),
+      )
+      .map(([name]) => name);
+    if (testOnly.length > 0) {
+      problems.push(
+        `${valuesPath} gives ${testOnly.map(escapeName).join(', ')} a value from ${ENV_TEST_FILE}, which is committed: set ${testOnly.length === 1 ? 'a secret' : 'secrets'} of its own.`,
       );
       continue;
     }

@@ -37,6 +37,11 @@
  * only its own job name, the same trade the decorated ingress processor makes.
  * Without QueuePlugin a job stays a standalone function, with no jobs seam to scan.
  *
+ * Subscriptions and responders exist only where the project has messaging, which the
+ * installed packages alone do not say: a starter registers it, and on Workers
+ * `CloudflarePlugin` serves it. So the accessors take that answer from their caller
+ * (`diagnostics/messaging-host.ts` reads it from the configuration).
+ *
  * @module
  */
 
@@ -47,6 +52,7 @@ import { EVENTS_SEAM } from './events.ts';
 import { INGRESS_SEAM } from './ingress.ts';
 import { JOBS_SEAM } from './jobs.ts';
 import { FUNCTIONAL_HEALTH_SEAM, HEALTH_SEAM } from './health.ts';
+import { MESSAGING_BARREL, RESPONDER_SEAM, SUBSCRIPTION_SEAM } from './messaging.ts';
 import { METRICS_SEAM } from './metrics.ts';
 import { MIDDLEWARE_SEAM } from './middleware.ts';
 import { PLUGINS_SEAM } from './plugins.ts';
@@ -73,6 +79,8 @@ const SEAM_REGISTRY: ReadonlyMap<string, SeamSpec> = new Map<string, SeamSpec>([
   [EVENTS_SEAM.schematic, EVENTS_SEAM],
   [INGRESS_SEAM.schematic, INGRESS_SEAM],
   [JOBS_SEAM.schematic, JOBS_SEAM],
+  [SUBSCRIPTION_SEAM.schematic, SUBSCRIPTION_SEAM],
+  [RESPONDER_SEAM.schematic, RESPONDER_SEAM],
 ]);
 
 /**
@@ -117,6 +125,21 @@ function withHostShapes(specs: readonly SeamSpec[], mode: GeneratorMode): readon
 }
 
 /**
+ * Keeps the messaging families only where their barrel has a place: a class-based
+ * project registers the same handlers through the ingress barrel, and one more
+ * barrel would deliver each message twice.
+ */
+function withMessaging(
+  specs: readonly SeamSpec[],
+  mode: GeneratorMode,
+  messaging: boolean,
+): readonly SeamSpec[] {
+  return messaging && mode !== 'class-based'
+    ? specs
+    : specs.filter((spec) => spec.barrel !== MESSAGING_BARREL);
+}
+
+/**
  * The seams to SCAN a target project with, for its generator mode.
  *
  * The registry describes the class-based shape of each family, because that is
@@ -128,11 +151,15 @@ function withHostShapes(specs: readonly SeamSpec[], mode: GeneratorMode): readon
  * not; the regenerated file is identical.
  *
  * @param installed - The `@setu-ts` packages detected in the target project
+ * @param messaging - Whether the project has messaging and the CLI owns its barrel
  * @returns Every family's seam, in the project's own shape
  */
-export function scanSeamSpecs(installed: ReadonlySet<string>): readonly SeamSpec[] {
+export function scanSeamSpecs(
+  installed: ReadonlySet<string>,
+  messaging = false,
+): readonly SeamSpec[] {
   const mode = generatorMode(installed);
-  const withHost = withHostShapes(listSeamSpecs(), mode).filter(
+  const withHost = withMessaging(withHostShapes(listSeamSpecs(), mode), mode, messaging).filter(
     (spec) => spec !== JOBS_SEAM || (mode !== 'class-based' && installed.has('queue-plugin')),
   );
   if (mode === 'class-based') return withHost;
@@ -155,11 +182,15 @@ export function scanSeamSpecs(installed: ReadonlySet<string>): readonly SeamSpec
  * because emitting its barrel would put an unresolvable import in the config.
  *
  * @param installed - Bare `@setu-ts` package names the host registers
+ * @param messaging - Whether the host has messaging and the CLI owns its barrel
  * @returns The consumable seams, in registry order
  */
-export function hostSeamSpecs(installed: ReadonlySet<string>): readonly SeamSpec[] {
+export function hostSeamSpecs(
+  installed: ReadonlySet<string>,
+  messaging = false,
+): readonly SeamSpec[] {
   const mode = generatorMode(installed);
-  const shaped = withHostShapes(listSeamSpecs(), mode);
+  const shaped = withMessaging(withHostShapes(listSeamSpecs(), mode), mode, messaging);
   // A class-based host receives command, query and event handlers through
   // `DecoratorPlugin`'s ingress barrel, NOT through the Cqrs and Events plugin
   // options. Scaffolding the functional barrels those options read would emit

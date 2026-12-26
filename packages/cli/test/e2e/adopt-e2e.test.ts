@@ -175,6 +175,46 @@ describe('setu adopt on a real scaffold', () => {
     expect(await nodeFs.readFile(`${member}/.gitignore`, 'utf8')).toContain('/.env');
   });
 
+  // The workspace writes `docker/` and `.dockerignore` at the root the project
+  // already uses, and runs Compose under a name the project's stack may hold.
+  it('keeps the project’s own Compose stack, and the member’s name, apart from the workspace’s', async () => {
+    expect(
+      await run(['new', 'svc', '--template', 'microservice', '--broker', 'rabbitmq']),
+      err.join('\n'),
+    ).toBe(0);
+    const project = `${root}/svc`;
+    const before = await snapshotTree(project);
+    expect(before['docker/compose.yaml']).toBeDefined();
+
+    expect(await run(['adopt', '--dir', project, '--dry-run'])).toBe(0);
+    expect(await snapshotTree(project)).toEqual(before);
+    const planned = out.flatMap((line) => /^would move (.+)$/.exec(line)?.[1] ?? []);
+    out.length = 0;
+    expect(await run(['adopt', '--dir', project]), err.join('\n')).toBe(0);
+    expect(out.flatMap((line) => /^moved (.+)$/.exec(line)?.[1] ?? [])).toEqual(planned);
+
+    const after = await snapshotTree(project);
+    expect(after['apps/svc/docker/compose.yaml']).toEqual(before['docker/compose.yaml']);
+    const manifest = JSON.parse(
+      await nodeFs.readFile(`${project}/${WORKSPACE_MANIFEST}`, 'utf8'),
+    ) as { name: string; broker: string };
+    expect(manifest).toMatchObject({ name: 'svc-workspace', broker: 'rabbitmq' });
+
+    // A Compose file `add` writes for a member named as its workspace.
+    await nodeFs.rm(`${project}/apps/svc/docker`, { recursive: true });
+    await nodeFs.writeFile(
+      `${project}/${WORKSPACE_MANIFEST}`,
+      JSON.stringify({ ...manifest, name: 'svc' }),
+    );
+    expect(
+      await run(['add', 'mail', '--provider', 'smtp', '--dir', `${project}/apps/svc`]),
+      err.join('\n'),
+    ).toBe(0);
+    expect(await nodeFs.readFile(`${project}/apps/svc/docker/compose.yaml`, 'utf8')).toMatch(
+      /^name: svc-svc$/m,
+    );
+  });
+
   // The member `.gitignore` is generated output, so a refusal at plan time is the
   // only thing standing between a committed link and a write through it. It must
   // refuse a dry run too: a clean plan for a conversion the real run refuses is

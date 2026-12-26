@@ -33,14 +33,17 @@ const ROUTES = FUNCTIONAL_CONTROLLERS_SEAM;
 const PLUGINS = seamSpecFor('plugin')!;
 const MIDDLEWARE = seamSpecFor('middleware')!;
 
-it('X93-10 marks only listing-only skips', async () => {
-  for (const spec of [FUNCTIONAL_SERVICES_SEAM, ROUTES]) {
+it('skips a file without its export only where the barrel registers it', async () => {
+  for (const [spec, skipped] of [
+    [FUNCTIONAL_SERVICES_SEAM, []],
+    [ROUTES, ['src/controllers/plain.controller.ts']],
+  ] as const) {
     const fs = createFakeFs({
       [`/app/${spec.dir}/plain${spec.suffix}`]: 'export function work() {}',
     });
     const scan = await readArtifactNames(fs, '/app', spec);
-    expect(scan.skipped).toHaveLength(1);
-    expect(scan.skipped[0]?.listingOnly).toBe(spec.listingOnly);
+    expect(scan.names).toEqual([]);
+    expect(scan.skipped.map((skip) => skip.path)).toEqual(skipped);
   }
 });
 

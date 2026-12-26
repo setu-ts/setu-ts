@@ -1,9 +1,9 @@
 /**
  * Formats what the CLI writes into an npm-target project with Prettier.
  *
- * The renderers are shared by every target and emit the layout `deno fmt`
- * produces, which a Deno project's own `deno fmt --check` accepts. Prettier
- * disagrees with that layout on long calls, wrapped signatures, JSON arrays
+ * The renderers are shared by every target and emit close to the layout
+ * `deno fmt` produces; a Deno project's files are piped through its own
+ * `deno fmt` (`deno-format.ts`). Prettier disagrees with that layout on long calls, wrapped signatures, JSON arrays
  * and JSX — measured across every template on 2026-10-12 — so a fresh Node,
  * Bun or Workers project failed its own `npm run format:check` on files the
  * CLI had just written. Formatting the planned files here makes them clean by
@@ -21,6 +21,7 @@
 import { resolve, sep } from 'node:path';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 
+import { formatDenoFiles, type FormatHost } from './deno-format.ts';
 import { joinPath } from './file-writer.ts';
 import type { GeneratedFile } from './file-writer.ts';
 import type { TargetRuntime } from '../constants.ts';
@@ -201,16 +202,19 @@ export async function formatPlannedFiles(
 
 /**
  * The files a command writes into a project of `runtime`: formatted with
- * Prettier for an npm target. Deno source stays rendered for `deno fmt`, while
- * YAML goes through Prettier's YAML parser with the generated Deno settings —
- * the two formatters produce the same YAML bytes under those settings. Every
- * skipped file is reported through `report`, so malformed output is visible.
+ * Prettier for an npm target, and with the project's own `deno fmt` for a Deno
+ * one. A Deno project's YAML goes through Prettier's YAML parser with the
+ * generated Deno settings — the two formatters produce the same YAML bytes under
+ * those settings. Every skipped file is reported through `report`, so malformed
+ * output is visible. An edit of the developer's file is formatted only when the
+ * file already matched its formatter (`GeneratedFile.original`).
  *
  * @param files - The planned files
  * @param runtime - The project's runtime target
  * @param projectRoot - An existing project the files are written into, if any
  * @param report - Receives one line per skipped file
  * @param load - Loads Prettier; defaults to the real package
+ * @param host - Runs `deno fmt`; without a runner a Deno project keeps the rendered layout
  * @returns The files to write
  */
 export async function formatForTarget(
@@ -219,6 +223,46 @@ export async function formatForTarget(
   projectRoot: string | undefined,
   report: (message: string) => void,
   load: PrettierLoader = loadPrettier,
+  host: FormatHost = {},
+): Promise<readonly GeneratedFile[]> {
+  const edited = files.filter((file) => file.original !== undefined);
+  if (edited.length === 0) return formatAll(files, runtime, projectRoot, report, load, host);
+
+  // A file whose original the formatter would change, or cannot read, stays as edited.
+  const originals = await formatAll(
+    edited.map((file) => ({ path: file.path, contents: file.original! })),
+    runtime,
+    projectRoot,
+    () => {},
+    load,
+    host,
+  );
+  const kept = new Set(
+    edited.filter((file, index) => originals[index]!.contents !== file.original),
+  );
+  const formatted = await formatAll(
+    files.filter((file) => !kept.has(file)),
+    runtime,
+    projectRoot,
+    report,
+    load,
+    host,
+  );
+  let next = 0;
+  return files.map((file) => {
+    const { original: _original, ...written } = kept.has(file) ? file : formatted[next++]!;
+    return written;
+  });
+}
+
+/** Formats every file, whoever wrote it. */
+async function formatAll(
+  files: readonly GeneratedFile[],
+  runtime: TargetRuntime,
+  projectRoot: string | undefined,
+  report: (message: string) => void,
+  load: PrettierLoader,
+  host: FormatHost,
 ): Promise<readonly GeneratedFile[]> {
   if (formatsWithPrettier(runtime)) {
     const plan = await formatPlannedFiles(files, projectRoot, load);
@@ -228,17 +272,18 @@ export async function formatForTarget(
     return plan.files;
   }
 
-  const yamlFiles = files.filter((file) => {
+  const source = await formatDenoFiles(files, projectRoot, host, report);
+  const yamlFiles = source.filter((file) => {
     const parser = parserFor(file.path);
     return parser === 'yaml';
   });
-  if (yamlFiles.length === 0) return files;
+  if (yamlFiles.length === 0) return source;
   const plan = await formatPlannedFiles(yamlFiles, undefined, load);
   for (const skip of plan.skipped) {
     report(`Left ${skip.path} as rendered: Prettier could not parse it (${skip.reason}).`);
   }
   let next = 0;
-  return files.map((file) => {
+  return source.map((file) => {
     const parser = parserFor(file.path);
     return parser === 'yaml' ? plan.files[next++]! : file;
   });

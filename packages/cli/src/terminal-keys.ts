@@ -17,6 +17,7 @@
 import process from 'node:process';
 import { emitKeypressEvents } from 'node:readline';
 import type { PickerColor, PickerTerminal } from './prompt.ts';
+import { type TerminalWatch, UNWATCHED } from './terminal-watch.ts';
 
 /** The keys the picker acts on; anything else arrives as `'other'`. */
 export type PickerKey =
@@ -108,12 +109,14 @@ export function toPickerKey(
  * @param onInterrupt - Called on Ctrl+C, before the read settles with `null`
  * @param beforeRead - Called before a read that waits on the input, to take it
  *   from any other reader (the line reader's interface)
+ * @param watch - Notices the terminal closing during a read
  * @returns The reader, or `undefined` when the input cannot enter raw mode
  */
 export function createKeyReader(
   input: RawInput,
   onInterrupt: () => void,
   beforeRead?: () => void,
+  watch: TerminalWatch = UNWATCHED,
 ): KeyReader | undefined {
   if (input.isTTY !== true || typeof input.setRawMode !== 'function') return undefined;
   emitKeypressEvents(input as Parameters<typeof emitKeypressEvents>[0]);
@@ -152,34 +155,34 @@ export function createKeyReader(
       listening = false;
     });
   };
-  return {
-    read(signal) {
-      if (signal?.aborted === true) return Promise.resolve(null);
-      if (queued.length > 0) return Promise.resolve(queued.shift()!);
-      beforeRead?.();
-      if (!listening) {
-        input.on('keypress', onKey);
-        if (!endListening) input.on('end', onEnd);
-        endListening = true;
-        listening = true;
-      }
-      return new Promise((resolve) => {
-        const finish = (value: PickerKey | null): void => {
-          pending = undefined;
-          signal?.removeEventListener('abort', onAbort);
-          input.setRawMode?.(false);
-          input.pause();
-          release();
-          resolve(value);
-        };
-        const onAbort = (): void => finish(null);
-        pending = finish;
-        signal?.addEventListener('abort', onAbort, { once: true });
-        input.setRawMode?.(true);
-        input.resume();
-      });
-    },
+  const readKey = (signal?: AbortSignal): Promise<PickerKey | null> => {
+    if (signal?.aborted === true) return Promise.resolve(null);
+    if (queued.length > 0) return Promise.resolve(queued.shift()!);
+    beforeRead?.();
+    if (!listening) {
+      input.on('keypress', onKey);
+      if (!endListening) input.on('end', onEnd);
+      endListening = true;
+      listening = true;
+    }
+    return new Promise((resolve) => {
+      const finish = (value: PickerKey | null): void => {
+        pending = undefined;
+        signal?.removeEventListener('abort', onAbort);
+        watch.touch(() => input.setRawMode?.(false));
+        input.pause();
+        release();
+        resolve(value);
+      };
+      const onAbort = (): void => finish(null);
+      pending = finish;
+      signal?.addEventListener('abort', onAbort, { once: true });
+      watch.touch(() => input.setRawMode?.(true));
+      // A terminal lost in that call has already ended the read, and paused its input.
+      if (pending === finish) input.resume();
+    });
   };
+  return { read: (signal) => watch.during(() => readKey(signal), null) };
 }
 
 /**
@@ -216,6 +219,7 @@ export interface PickerOutput {
  * @param env - The environment, for `NO_COLOR`
  * @param beforeRead - Called before each key read that waits, to take the input
  *   from the line reader (see `nodeProcess` in `main.ts`)
+ * @param watch - Notices the terminal closing during a read or a write
  * @returns The picker terminal, or `undefined` to keep the typed answer, also
  * for `TERM=dumb`, which cannot move the cursor to redraw the list
  */
@@ -225,15 +229,14 @@ export function createPicker(
   onInterrupt: () => void,
   env: Readonly<Record<string, string | undefined>> = process.env,
   beforeRead?: () => void,
+  watch: TerminalWatch = UNWATCHED,
 ): PickerTerminal | undefined {
   if (output.isTTY !== true || env['TERM'] === 'dumb') return undefined;
-  const keys = createKeyReader(input, onInterrupt, beforeRead);
+  const keys = createKeyReader(input, onInterrupt, beforeRead, watch);
   if (keys === undefined) return undefined;
   return {
     keys,
-    write: (text) => {
-      output.write(text);
-    },
+    write: (text) => watch.touch(() => output.write(text)),
     color: supportsColor(env, output),
     columns: () => output.columns,
   };

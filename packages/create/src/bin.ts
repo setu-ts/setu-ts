@@ -10,12 +10,12 @@
  */
 
 import process from 'node:process';
-import { nodeFloorRefusal } from '@setu-ts/cli/node-version';
+import { nodeFloorRefusal, workingDirectoryRefusal } from '@setu-ts/cli/node-version';
 
 /**
- * Writes the floor refusal.
+ * Writes a startup refusal.
  *
- * @param message - The refusal from nodeFloorRefusal
+ * @param message - The refusal from a startup check
  * @returns The exit code, 1
  */
 function refuse(message: string): number {
@@ -35,5 +35,7 @@ async function start(): Promise<number> {
   return await runMain(nodeRuntime(), { ...host, args: createArgs(host.args) });
 }
 
-const refusal = nodeFloorRefusal(process.versions, 'Deno' in globalThis);
+const refusal =
+  nodeFloorRefusal(process.versions, 'Deno' in globalThis) ??
+  workingDirectoryRefusal(() => process.cwd());
 process.exitCode = refusal === undefined ? await start() : refuse(refusal);

@@ -756,7 +756,7 @@ describe('deploy settings', () => {
             resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
             readiness: { path: '/ready-check', initialDelaySeconds: 3, periodSeconds: 7 },
             liveness: { path: '/live-check', initialDelaySeconds: 12, periodSeconds: 14 },
-            healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+            healthcheck: { interval: '10s', timeout: '4s', retries: 20, startPeriod: '45s' },
           },
         },
       ],
@@ -821,6 +821,78 @@ describe('deploy settings', () => {
         },
       });
     }
+  });
+
+  it('reads the .dockerignore rules a member adds', async () => {
+    const dockerignore = ['secrets/', 'data/**', 'notes..txt', 'a b'];
+    const result = await readWorkspaceManifest(workspace(withDeploy({ dockerignore })), '/ws');
+    expect(result.ok && result.manifest.members[0]?.deploy).toEqual({ dockerignore });
+  });
+
+  it('refuses a .dockerignore rule that would reach outside the member', async () => {
+    for (const [line, problem] of [
+      ['!dist', 'keeps a file another rule leaves out'],
+      ['../other/.env', 'leaves the folder it is written for'],
+      ['a/../../b', 'leaves the folder it is written for'],
+      ['/secrets', 'is an absolute path'],
+      ['.', 'names the whole folder'],
+      ['././', 'names the whole folder'],
+      ['# note', 'is a comment'],
+      ['x'.repeat(4097), 'is longer than 4096 characters'],
+      ['', 'is empty or has spaces around it'],
+      [' !dist', 'is empty or has spaces around it'],
+      ['a\n!**/.env', 'holds a control character'],
+      [7, 'is not a string'],
+    ] as const) {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ dockerignore: ['ok', line] })),
+        '/ws',
+      );
+      expect(result, JSON.stringify(line)).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.dockerignore[1]',
+          requirement: `must be a path or pattern inside the member; it ${problem}`,
+        },
+      });
+    }
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ dockerignore: 'secrets/' })),
+      '/ws',
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      problem: { requirement: 'must be a list of rules' },
+    });
+  });
+
+  it('reads the rules for libs/, and refuses one that would reach outside it', async () => {
+    const read = (libsDockerignore: unknown) =>
+      readWorkspaceManifest(
+        workspace(JSON.stringify({ ...JSON.parse(withDeploy({})), libsDockerignore })),
+        '/ws',
+      );
+    const kept = await read(['secret.key', '**/*.key']);
+    expect(kept.ok && kept.manifest.libsDockerignore).toEqual(['secret.key', '**/*.key']);
+    expect(kept.ok && JSON.parse(renderWorkspaceManifest(kept.manifest)).libsDockerignore).toEqual([
+      'secret.key',
+      '**/*.key',
+    ]);
+    const absent = await read(undefined);
+    expect(absent.ok && 'libsDockerignore' in absent.manifest).toBe(false);
+    expect(await read(['ok', '../apps/shop/src'])).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'libsDockerignore[1]',
+        requirement:
+          'must be a path or pattern inside libs/; it leaves the folder it is written for',
+      },
+    });
+    expect(await read('secret.key')).toMatchObject({
+      problem: { field: 'libsDockerignore', requirement: 'must be a list of rules' },
+    });
   });
 
   it('accepts the int32 replicas boundaries', async () => {
@@ -1164,6 +1236,22 @@ describe('deploy settings', () => {
         '/ws',
       );
       expect(result.ok).toBe(true);
+    },
+  );
+
+  it.each(['3', 3, '', '3 s', '-1s', '9223372037s'])(
+    'refuses a healthcheck timeout that is not a duration: %j',
+    async (timeout) => {
+      expect(
+        await readWorkspaceManifest(workspace(withDeploy({ healthcheck: { timeout } })), '/ws'),
+      ).toMatchObject({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.healthcheck.timeout',
+          requirement: 'must be a duration such as "5s"',
+        },
+      });
     },
   );
 
@@ -1519,7 +1607,7 @@ describe('renderWorkspaceManifest', () => {
             resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
             readiness: { path: '/ready', initialDelaySeconds: 3, periodSeconds: 7 },
             liveness: { path: '/live', initialDelaySeconds: 12, periodSeconds: 14 },
-            healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+            healthcheck: { interval: '10s', timeout: '4s', retries: 20, startPeriod: '45s' },
           },
         },
       ],
@@ -1553,6 +1641,7 @@ describe('renderWorkspaceManifest', () => {
         },
         "healthcheck": {
           "interval": "10s",
+          "timeout": "4s",
           "retries": 20,
           "startPeriod": "45s"
         }

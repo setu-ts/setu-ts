@@ -1,8 +1,8 @@
 # @setu-ts/vector-store-plugin — tenant-scoped vector retrieval
 
-**Add it:** `setu add vector-store` prints the registration and never inserts it;
-`--adapter qdrant|pgvector` also writes `src/vector-store.ts` and a Compose service.
-`VectorStorePlugin` provides `CAPABILITIES.VECTOR_STORE` (`IVectorStore`).
+**Add it:** `setu add vector-store --dimensions <n>` registers the memory store; without it the
+registration is printed. `--adapter qdrant|pgvector` also writes `src/vector-store.ts` and a Compose
+service. `VectorStorePlugin` provides `CAPABILITIES.VECTOR_STORE` (`IVectorStore`).
 
 ## Register
 

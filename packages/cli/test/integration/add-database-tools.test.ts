@@ -1,8 +1,8 @@
 /**
  * The generated schema-tool configs under the real tools: each command line in the shared
  * table is run with the installed `drizzle-kit` and `prisma` and `DATABASE_URL` unset, so the
- * tools are shown to run every offline command and to refuse each one that connects with the
- * tool's own error.
+ * tools are shown to run every offline command and to refuse each one that connects with an
+ * error that names what is missing.
  * Skipped unless drizzle-kit, drizzle-orm, prisma and @prisma/client are all installed in the
  * workspace.
  */
@@ -33,7 +33,7 @@ const BINARIES = {
 
 /** How each tool refuses a command that needs the database URL it was not given. */
 const REFUSALS = {
-  drizzle: /Please provide required params|connection "url"/,
+  drizzle: /DATABASE_URL is not set/,
   prisma: /The datasource\.url property is required in your Prisma config file when using prisma/,
 } as const;
 

@@ -68,11 +68,11 @@ async function run(
       }),
   };
   for (const step of setup) expect(await runCli(step, deps)).toBe(0);
-  const before = fs.writes.length;
+  const before = fs.projectWrites.length;
   const err = createRecorder();
   const out = createRecorder();
   const code = await runCli(argv, { ...deps, error: err.sink, log: out.sink });
-  return { code, text: err.text(), out: out.text(), writes: fs.writes.length - before };
+  return { code, text: err.text(), out: out.text(), writes: fs.projectWrites.length - before };
 }
 
 /** The rendered output holds no line the payload forged and no raw control byte. */

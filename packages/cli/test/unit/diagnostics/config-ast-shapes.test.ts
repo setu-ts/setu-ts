@@ -148,6 +148,90 @@ describe('parseConfigAst reference and binding positions', () => {
   });
 });
 
+describe('parseConfigAst createApp built by another module', () => {
+  const BUILD = "import { build } from './src/app.ts';\n";
+  const delegated = async (source: string) => (await parseConfigAst(source)).delegatedCreateApp;
+
+  it.each([
+    ['export const createApp = build;', 'a createApp that is build from ./src/app.ts'],
+    ['const createApp = build;\nexport { createApp };', 'that is build from ./src/app.ts'],
+    ['const start = build;\nexport const createApp = start as Factory;', 'that is build from'],
+    ['export const createApp = build.createApp;', 'that is build from ./src/app.ts'],
+    ['export default build;', 'a default export of build from ./src/app.ts but no export named'],
+  ])('reads an alias as the whole application: %s', async (body, reason) => {
+    const found = await delegated(BUILD + body);
+    expect(found?.reason).toContain(reason);
+    expect(found?.whole).toBe(true);
+  });
+
+  it.each([
+    'export function createApp() { return build(); }',
+    'export async function createApp() { return await build(); }',
+    'export const createApp = () => build();',
+    'export const createApp = async () => (await build())!;',
+    'export const createApp = async function () { const app = await build(); app.register(A()); return app; };',
+    'export async function createApp() { let app; app = await build(); return app; }',
+    'export async function createApp() { const { app } = await build(); return app; }',
+    'export async function createApp() { const [first, ...rest] = await build(); return rest; }',
+    'export async function createApp() { const { app = other } = await build(); return app; }',
+    'export function createApp() { if (dev) { return build(); } return createApplication(); }',
+    'export function createApp() { return dev ? createApplication() : build(); }',
+    'export function createApp() { return cached ?? build(); }',
+    'function compose() { return build(); }\nexport function createApp() { return compose(); }',
+    'const compose = () => build();\nexport { compose as createApp };',
+    'export function createApp() { return build.create(); }',
+    'export async function createApp() { const built = await build(); return built.app; }',
+    'export async function createApp() { return (await build()).app; }',
+    'export function createApp() { return build().then((app) => app); }',
+  ])('reads a returned call: %s', async (body) => {
+    const found = await delegated(BUILD + body);
+    expect(found).toEqual({
+      reason: 'a createApp that returns build() from ./src/app.ts',
+      line: expect.any(Number) as number,
+      whole: false,
+    });
+  });
+
+  it('names the returned value, its line and a default export', async () => {
+    expect(await delegated(`${BUILD}export function createApp() {\n  return build;\n}`)).toEqual({
+      reason: 'a createApp that returns build from ./src/app.ts',
+      line: 3,
+      whole: false,
+    });
+    expect((await delegated(`${BUILD}export default () => build();`))?.reason).toBe(
+      'a default export of build() from ./src/app.ts but no export named createApp (plugin commands load only that name)',
+    );
+  });
+
+  it.each([
+    // The framework composes; the configuration is what calls it.
+    `import { createRestApp } from '@setu-ts/rest-starter';\nexport function createApp() { return createRestApp({}); }`,
+    `import { createRestApp } from '@setu-ts/rest-starter';\nexport const createApp = createRestApp;`,
+    // Used on the way, not returned.
+    `${BUILD}export function createApp() { const app = createApplication(); build(app); return app; }`,
+    `${BUILD}export function createApp() { const app = createApplication({ plugins: build() }); return app; }`,
+    // A nested function's result, a name defined by itself, and nothing returned.
+    `${BUILD}export function createApp() { const later = () => build(); return createApplication(later); }`,
+    `${BUILD}export function createApp() { let app = app ?? app; return app; }`,
+    `${BUILD}export function createApp() { return; }`,
+    `${BUILD}export function other() { return build(); }`,
+    // A named export decides, whatever the default is.
+    `${BUILD}export default build;\nexport function createApp() { return createApplication(); }`,
+    `${BUILD}export function createApp() { return createApplication().start(); }`,
+    `${BUILD}export function createApp() { const own = { app: createApplication() }; return own.app; }`,
+    `${BUILD}export function createApp() { return (() => 1)(); }`,
+    'export let createApp;',
+  ])('leaves a configuration that composes its own application alone: %s', async (source) => {
+    expect(await delegated(source)).toBeUndefined();
+  });
+
+  it('reads a long chain of reused names once', async () => {
+    const chain = Array.from({ length: 200 }, (_, i) => `const a${i + 1} = a${i} ?? a${i};`);
+    const source = `const a0 = 1;\n${chain.join('\n')}\nexport const createApp = a200;`;
+    expect(await delegated(source)).toBeUndefined();
+  });
+});
+
 describe('parseConfigAst createApp re-exports', () => {
   const reexport = "\nexport * from './elsewhere.ts';";
 

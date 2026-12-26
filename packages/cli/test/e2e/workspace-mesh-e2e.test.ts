@@ -179,6 +179,30 @@ await app.stop();
 Deno.exit(0);
 `;
 
+/** Runs a member with its generated handlers until the test stops it. */
+const HANDLER_HOST_PROBE = `import { createApp } from './setu.config.ts';
+
+const app = await createApp();
+await app.start();
+console.log('HANDLERS_READY');
+await new Promise((resolve) => setTimeout(resolve, 120_000));
+`;
+
+/** Publishes one message and sends one request to the generated handlers' topic. */
+const HANDLER_CALL_PROBE = `import { CAPABILITIES } from '@setu-ts/common';
+import type { IMessageBroker } from '@setu-ts/common';
+import { createApp } from './setu.config.ts';
+
+const app = await createApp();
+await app.start();
+const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+await broker.publish('TOPIC', { id: 'published' });
+const reply = await broker.request('TOPIC', { id: 'requested' }, { timeoutMs: 20_000 });
+console.log('__PROBE_RESULT__' + JSON.stringify({ reply }));
+await app.stop();
+Deno.exit(0);
+`;
+
 /** A spawned peer, as {@linkcode spawnProcess} returns it. */
 type Peer = ReturnType<typeof spawnProcess>;
 
@@ -710,6 +734,109 @@ if (health.status !== 200 || (await health.json()).checks.messaging.status !== '
       }
     });
   }
+
+  it(
+    'delivers one message to the generated handlers of two members, and one request to a responder',
+    { timeout: MESH_TIMEOUT_MS },
+    async (context) => {
+      if (REDIS_URL === undefined || !(await redisReachable(REDIS_URL))) {
+        context.skip('Redis backend opt-in (REDIS_URL) is absent or unavailable');
+        return;
+      }
+      // A name of its own: the broker's groups and streams outlive the run.
+      const name = `order-${crypto.randomUUID().slice(0, 8)}`;
+      expect(
+        await run([
+          'new',
+          '--runtime',
+          'deno',
+          'acme',
+          '--workspace',
+          '--port',
+          String(base),
+          '--broker',
+          'redis',
+        ]),
+      ).toBe(0);
+      const ws = `${root}/acme`;
+      const style = ['--style', 'class-based'];
+      for (const [member, flags] of [
+        ['orders', []],
+        ['billing', []],
+        ['shipping', style],
+      ] as const)
+        expect(
+          await run(['g', 'app', member, '--template', 'microservice', ...flags, '--dir', ws]),
+        ).toBe(0);
+      const generate = (kind: string, member: string) =>
+        run(['g', kind, name, '--dir', `${ws}/apps/${member}`]);
+      // Both kinds with one name, in the functional member and in the class-based one.
+      for (const member of ['billing', 'shipping']) {
+        expect(await generate('subscription', member)).toBe(0);
+        expect(await generate('responder', member)).toBe(0);
+      }
+      await useWorkspace(ws);
+
+      const received = async (path: string, member: string): Promise<void> => {
+        const before = await nodeFs.readFile(path, 'utf8');
+        const after = before.replace(
+          'await Promise.resolve(message.id);',
+          `await Promise.resolve(console.log('RECEIVED ${member} ' + message.id));`,
+        );
+        expect(after, before).not.toBe(before);
+        await nodeFs.writeFile(path, after);
+      };
+      await received(`${ws}/apps/billing/src/messaging/${name}.subscription.ts`, 'billing');
+      await received(`${ws}/apps/shipping/src/ingress/${name}-subscription.ingress.ts`, 'shipping');
+
+      const peers: IWatchedPeer[] = [];
+      try {
+        for (const member of ['billing', 'shipping']) {
+          const dir = `${ws}/apps/${member}`;
+          await nodeFs.writeFile(`${dir}/host.ts`, HANDLER_HOST_PROBE);
+          peers.push(
+            watchPeer(
+              spawnProcess(denoBinary(), {
+                // --check: the generated handlers type-check in a real project.
+                args: [
+                  'run',
+                  '--check',
+                  '-A',
+                  '--node-modules-dir=none',
+                  '--config',
+                  `${dir}/deno.json`,
+                  `${dir}/host.ts`,
+                ],
+                cwd: dir,
+                stdout: 'piped',
+                stderr: 'piped',
+              }),
+            ),
+          );
+        }
+        const until = async (peer: IWatchedPeer, text: string): Promise<void> => {
+          const deadline = performance.now() + BIND_DEADLINE_MS;
+          while (
+            !peer.output().includes(text) &&
+            peer.exited() === undefined &&
+            performance.now() < deadline
+          )
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(peer.output()).toContain(text);
+        };
+        for (const peer of peers) await until(peer, 'HANDLERS_READY');
+        const called = await bootAndProbe(
+          `${ws}/apps/orders`,
+          HANDLER_CALL_PROBE.replaceAll('TOPIC', `app.${name}.v1`),
+        );
+        expect(called['reply']).toEqual({ id: 'requested' });
+        await until(peers[0]!, 'RECEIVED billing published');
+        await until(peers[1]!, 'RECEIVED shipping published');
+      } finally {
+        for (const peer of peers) await stopPeer(peer);
+      }
+    },
+  );
 
   // "Standard structure" is a claim the generated tree either honors or does
   // not; this reads the tree rather than trusting the templates.

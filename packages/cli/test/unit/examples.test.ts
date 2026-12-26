@@ -84,7 +84,7 @@ describe('example scaffolding', () => {
     expect(out.indexOf('npm run smoke')).toBeLessThan(out.indexOf('npm run build'));
     expect(out.indexOf('npm run build')).toBeLessThan(out.indexOf('npm start'));
     expect(h.fs.read(`${prefix}tsconfig.json`)).not.toMatch(/extends|paths/);
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('mcp-tools')].sort(),
     );
   });
@@ -98,7 +98,7 @@ describe('example scaffolding', () => {
     expect(manifest.dependencies['ai']).toBe('7.0.159');
     expect(manifest.scripts['db:setup']).toBe('tsx --env-file-if-exists=.env db-setup.ts');
     expect(h.fs.read(`${prefix}.env.example`)).toContain('AI_COMPAT_BASE_URL=');
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('durable-agent')].sort(),
     );
   });
@@ -113,7 +113,7 @@ describe('example scaffolding', () => {
     expect(h.fs.read(`${prefix}src/modules/verifications/verifications.job.ts`)).toContain(
       "timeZone: 'Europe/Berlin'",
     );
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('data-retention')].sort(),
     );
   });
@@ -127,7 +127,7 @@ describe('example scaffolding', () => {
     expect(manifest.dependencies['@setu-ts/secrets-plugin']).toBe(`^${VERSION}`);
     expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
     expect(h.fs.read(`${prefix}src/audit/verify.ts`)).toContain('verifyAuditEntries');
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('accounts')].sort(),
     );
   });
@@ -141,7 +141,7 @@ describe('example scaffolding', () => {
     expect(manifest.dependencies['@setu-ts/messaging-plugin']).toBe(`^${VERSION}`);
     expect(manifest.dependencies['@setu-ts/notification-plugin']).toBe(`^${VERSION}`);
     expect(h.fs.read(`${prefix}src/modules/imports/imports.job.ts`)).toContain('updateProgress');
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('background-jobs')].sort(),
     );
   });
@@ -155,7 +155,7 @@ describe('example scaffolding', () => {
     expect(manifest.dependencies['@setu-ts/queue-plugin']).toBe(`^${VERSION}`);
     expect(manifest.dependencies['@setu-ts/scheduler-plugin']).toBe(`^${VERSION}`);
     expect(h.fs.read(`${prefix}.env.example`)).toContain('WEBHOOKS_RECEIVER_SECRET=');
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('webhooks')].sort(),
     );
   });
@@ -170,7 +170,7 @@ describe('example scaffolding', () => {
     expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
     expect(h.fs.read(`${prefix}.env.example`)).toContain('TEAMS_INVITE_TTL=');
     expect(h.fs.read(`${prefix}src/modules/catalogue.ts`)).toContain('CATALOGUE_ROLES');
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('teams')].sort(),
     );
   });
@@ -185,7 +185,7 @@ describe('example scaffolding', () => {
     expect(h.fs.read(`${prefix}src/modules/members/members.controller.ts`)).toContain(
       '@ScopedPermissions',
     );
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('teams-class-based')].sort(),
     );
   });
@@ -200,7 +200,7 @@ describe('example scaffolding', () => {
     expect(manifest.dependencies['drizzle-orm']).toBe('0.45.2');
     expect(manifest.scripts.check).toBe('tsc --noEmit');
     expect(h.fs.read(`${prefix}.env.example`)).toContain('EMBED_DIMENSIONS=1024');
-    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+    expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
       [...examplePaths('semantic-search')].sort(),
     );
   });
@@ -229,7 +229,7 @@ describe('example scaffolding', () => {
       expect(h.out.text().indexOf('npm run smoke')).toBeLessThan(h.out.text().indexOf('npm start'));
       // A tsx start needs no build step.
       expect(h.out.text()).not.toContain('npm run build');
-      expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      expect(h.fs.projectWrites.map((path) => path.slice(prefix.length)).sort()).toEqual(
         [...examplePaths('grpc')].sort(),
       );
     }
@@ -281,7 +281,7 @@ describe('example scaffolding', () => {
       real.err.text(),
     ).toBe(0);
     expect(real.out.lines).toContain('created /work/demo/AGENTS.md');
-    expect(real.fs.writes.map((path) => path.slice('/work/demo/'.length)).sort()).toEqual(
+    expect(real.fs.projectWrites.map((path) => path.slice('/work/demo/'.length)).sort()).toEqual(
       planned.sort(),
     );
   });
@@ -370,7 +370,7 @@ describe('example scaffolding', () => {
     expect(lines[start]).toContain(exits ? 'runs the demo and exits' : 'serves until stopped');
     expect(at('npm run setup') !== -1).toBe(setup);
     expect(at('cp .env.example .env') !== -1).toBe(env);
-    if (env) expect(h.fs.writes).toContain('/work/demo/.env.example');
+    if (env) expect(h.fs.projectWrites).toContain('/work/demo/.env.example');
   });
   it('lists only examples whose repository files bear the start steps out', async () => {
     for (const example of EXAMPLES_NEEDING_ENV) {

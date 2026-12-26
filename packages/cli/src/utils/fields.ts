@@ -214,11 +214,42 @@ export function fieldExampleValue(field: Field): string {
   return field.type === 'string' ? "'Example'" : field.type === 'number' ? '1' : 'true';
 }
 
-/** The `readonly` interface members a field list renders to, one per line. */
+/** The `readonly` interface members a payload's field list renders to, one per line. */
 export function fieldInterfaceMembers(fields: readonly Field[]): string {
   return fields
     .map((field) => `  readonly ${field.name}${field.optional ? '?' : ''}: ${field.type};`)
     .join('\n');
+}
+
+/** The type a stored record holds for a field: `null` is an optional field that is not set. */
+export function storedFieldType(field: Field): string {
+  return field.optional ? `${field.type} | null` : field.type;
+}
+
+/** The `readonly` interface members a stored record's field list renders to, one per line. */
+export function recordInterfaceMembers(fields: readonly Field[]): string {
+  return fields
+    .map(
+      (field) => `  readonly ${field.name}${field.optional ? '?' : ''}: ${storedFieldType(field)};`,
+    )
+    .join('\n');
+}
+
+/**
+ * What a generated test needs to clear an optional field: the first one, its example value, and a
+ * payload that sets it beside every required field. `undefined` when no field is optional.
+ */
+export function clearedFieldExample(
+  fields: readonly Field[],
+): { readonly name: string; readonly value: string; readonly payload: string } | undefined {
+  const cleared = fields.find((field) => field.optional);
+  if (cleared === undefined) return undefined;
+  const set = { ...cleared, optional: false };
+  return {
+    name: cleared.name,
+    value: fieldExampleValue(cleared),
+    payload: examplePayloadObject(fields.map((field) => (field === cleared ? set : field))),
+  };
 }
 
 /** An example payload object literal carrying one value per REQUIRED field. */

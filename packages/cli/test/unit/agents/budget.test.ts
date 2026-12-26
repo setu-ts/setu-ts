@@ -62,8 +62,12 @@ describe('agent brief byte budgets', () => {
             commandBodies: {
               dev: runtime === 'cloudflare-workers' ? 'wrangler dev' : 'main.dev.ts',
             },
-            schematics: availableSchematics(installed).map((s) => s.name),
-            seams: [...new Set(seamsFor(installed).map((s) => s.dir))],
+            schematics: availableSchematics(installed, {
+              state: 'served',
+              starter: false,
+              ownsBarrel: true,
+            }).map((s) => s.name),
+            seams: [...new Set(seamsFor(installed, true).map((s) => s.dir))],
             directories: ['src/modules', 'src/shared'],
           });
           const label = `${runtime}/${style}/${installed.size}`;

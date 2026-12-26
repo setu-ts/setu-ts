@@ -49,7 +49,7 @@ it('V12-59 reports installed uncalled providers once and respects starter owners
   expect(await unregistered('QueuePlugin({}); McpPlugin({});', installed)).toEqual([]);
   expect(
     await unregistered(
-      "import { createMicroserviceApp } from '@setu-ts/microservice-starter'; McpPlugin({});",
+      "import { createMicroserviceApp } from '@setu-ts/microservice-starter'; createMicroserviceApp({}); McpPlugin({});",
       installed,
     ),
   ).toEqual([]);
@@ -76,6 +76,26 @@ it('reports an installed logger nothing registers, but not under a starter that 
       pkg,
     ).toEqual([]);
   }
+  // Its plugin list registers them too; an unused import or a type registers nothing.
+  for (const [source, count] of [
+    [
+      `import { buildRestPlugins } from '@setu-ts/rest-starter';\n` +
+        'createApplication({ plugins: buildRestPlugins({}) });',
+      0,
+    ],
+    [
+      `import * as rest from '@setu-ts/rest-starter';\n` +
+        'createApplication({ plugins: rest.buildRestPlugins({}) });',
+      0,
+    ],
+    [`import { createRestApp } from '@setu-ts/rest-starter';\ncreateApplication({});`, 1],
+    [
+      `import type { RestStarterOptions } from '@setu-ts/rest-starter';\n` +
+        'const options: RestStarterOptions = {}; createApplication(options);',
+      1,
+    ],
+  ] as const)
+    expect(await unregistered(source, installed), source).toHaveLength(count);
 });
 
 it('V12-59 recognises a provider called through an aliased import', async () => {
@@ -240,7 +260,7 @@ it('returns missing symbols only and names the starter decorators arm', async ()
   });
   expect(
     await finding(
-      "import { createRestApp } from '@setu-ts/rest-starter';",
+      `import { createRestApp } from '@setu-ts/rest-starter';`,
       'src/controllers/index.ts',
       ['APP_CONTROLLERS'],
       'controllers',
@@ -306,7 +326,7 @@ it('reports a hand registration only when a gated starter arm is set', async () 
     ['{}', 0],
   ] as const) {
     const source =
-      "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+      `import { createRestApp } from '@setu-ts/rest-starter';\n` +
       "import { DatabasePlugin } from '@setu-ts/database-plugin';\n" +
       `const app = createRestApp(${options});\n` +
       'app.register(DatabasePlugin());';
@@ -316,7 +336,7 @@ it('reports a hand registration only when a gated starter arm is set', async () 
 
 it('follows aliases, namespace factories, one const hop and register arrays for duplicate registrations', async () => {
   const prefix =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     "import { ConfigPlugin as config } from '@setu-ts/config-plugin';\n" +
     'const app = createRestApp({});\n';
   for (const registration of [
@@ -449,7 +469,7 @@ it('counts only the factory an arm stands for, not another export of its package
   expect(await duplicates(`${messaging}app.register(EventsMessagingBridge({}));`)).toEqual([]);
   expect(await duplicates(`${messaging}app.register(MessagingPlugin({}));`)).toHaveLength(1);
   const session =
-    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    `import { createRestApp } from '@setu-ts/rest-starter';\n` +
     "import { SessionStore } from '@setu-ts/session-plugin';\n" +
     "const app = createRestApp({ session: { secret: 's' } });\n" +
     'app.services.register(SessionStore({}));';

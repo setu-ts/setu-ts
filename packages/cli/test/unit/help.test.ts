@@ -87,9 +87,9 @@ describe('help output', () => {
     expect(text).toContain('custom');
   });
 
-  it('lists all eighteen built-in schematics plus custom in generate help', async () => {
+  it('lists all twenty built-in schematics plus custom in generate help', async () => {
     const text = await helpText(['generate', '--help']);
-    expect(listSchematics()).toHaveLength(18);
+    expect(listSchematics()).toHaveLength(20);
     for (const { name } of listSchematics()) {
       expect(text).toContain(name);
     }

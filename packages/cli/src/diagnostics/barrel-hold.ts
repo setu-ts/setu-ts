@@ -30,6 +30,10 @@ import { evidenceAt, MODULES_DIR } from '../utils/module-scanner.ts';
 import { deriveNames, escapeName } from '../utils/names.ts';
 import { registerModuleSymbol } from '../seams/modules.ts';
 import { readBarrel, type UnreadableReason } from './barrel-drift.ts';
+import {
+  blockingLegacyRegistrations,
+  type LegacyRegistrationFinding,
+} from './legacy-registrations.ts';
 
 /** The aggregate activation barrel that lists every module. */
 export const AGGREGATE_MODULE_BARREL: string = `${MODULES_DIR}/index.ts`;
@@ -38,7 +42,11 @@ export const AGGREGATE_MODULE_BARREL: string = `${MODULES_DIR}/index.ts`;
  * Why one path holds a barrel back: the reasons the check findings use, plus
  * `missing-index` for an activation file this run neither writes nor finds.
  */
-export type BarrelHoldCause = UnreadableArtifact['reason'] | 'outside-link' | 'missing-index';
+export type BarrelHoldCause =
+  | UnreadableArtifact['reason']
+  | 'outside-link'
+  | 'missing-index'
+  | LegacyRegistrationFinding['kind'];
 
 /** One path that blocks a barrel rewrite, and why it blocks. */
 export interface BarrelHoldReason {
@@ -74,8 +82,9 @@ export function isBarrelReadReason(cause: BarrelHoldCause): cause is UnreadableR
   );
 }
 
-/** The check findings a barrel decision reads: refused paths and skipped modules. */
+/** The check findings a barrel decision reads: refused paths, skipped modules and leftovers. */
 export type BarrelPlanFinding =
+  | LegacyRegistrationFinding
   | {
       readonly kind: 'artifact-unreadable';
       readonly path: string;
@@ -190,7 +199,7 @@ export function planBarrel(
   const module = MODULE_INDEX_BARREL.exec(barrelPath)?.[1];
   if (module === undefined)
     throw new Error(`planBarrel decides a module barrel only, not ${escapeName(barrelPath)}`);
-  const reasons = refusedUnder(input, module);
+  const reasons = [...refusedUnder(input, module), ...legacyHolds(input, barrelPath)];
   if (reasons.length > 0) return Promise.resolve({ kind: 'hold', reasons });
   return Promise.resolve({ kind: 'rewrite-index' });
 }
@@ -211,6 +220,22 @@ function refusedUnder(input: BarrelPlanInput, module: string): readonly BarrelHo
     reasons.push({ path: finding.path, cause: finding.reason });
   }
   return reasons;
+}
+
+/**
+ * The leftover registrations that hold one barrel, one reason per file.
+ *
+ * @param input - The diagnosis facts the rule reads
+ * @param barrel - The barrel being decided
+ * @returns One reason per file a rewrite would drop, or index it cannot import
+ */
+function legacyHolds(input: BarrelPlanInput, barrel: string): readonly BarrelHoldReason[] {
+  return blockingLegacyRegistrations(input.findings, [barrel]).flatMap((finding) =>
+    (finding.kind === 'retired-suffix' ? finding.files : [finding.path]).map((path) => ({
+      path,
+      cause: finding.kind,
+    })),
+  );
 }
 
 /**
@@ -262,6 +287,7 @@ async function planAggregateBarrel(
     if (finding.path !== MODULES_DIR && !finding.path.startsWith(`${MODULES_DIR}/`)) continue;
     record({ path: finding.path, cause: 'unsafe-directory' });
   }
+  for (const reason of legacyHolds(input, AGGREGATE_MODULE_BARREL)) record(reason);
   const planned = options?.planned;
   const retained =
     input.mode === 'functional'

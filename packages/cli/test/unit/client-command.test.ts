@@ -127,7 +127,7 @@ describe('setu client', () => {
         expect(fetcher).not.toHaveBeenCalled();
         expect(h.importFromProject).not.toHaveBeenCalled();
         expect(h.fs.read(OUTPUT)).toBe('handwritten');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       });
     }
   }
@@ -142,7 +142,7 @@ describe('setu client', () => {
     expect(await h.run(['--check'])).toBe(1);
     expect(h.err.join('\n')).toContain('is out of date');
     expect(h.loadApp).toHaveBeenCalledOnce();
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('boots without a port, uses the capability, generates with the project SDK and formats in the project', async () => {
@@ -206,7 +206,7 @@ describe('setu client', () => {
       const h = harness();
       expect(await h.run(argv)).toBe(2);
       expect(h.loadApp).not.toHaveBeenCalled();
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.err.length).toBeGreaterThan(0);
     });
 
@@ -233,7 +233,7 @@ describe('setu client', () => {
     expect(printed).toContain('Pass one of them to --document.');
     expect(printed).toContain('Registered: v1, v2');
     expect(printed.match(/Registered: v1, v2/g)).toHaveLength(1);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('checks drift for a named document', async () => {
@@ -296,7 +296,7 @@ describe('setu client', () => {
     expect(await h.run()).toBe(1);
     expect(h.err.join('\n')).toContain('was not written by `setu client`');
     expect(h.fs.read(OUTPUT)).toBe(handwritten);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('replaces marked output and leaves an identical file unchanged', async () => {
@@ -346,7 +346,7 @@ describe('setu client', () => {
     const h = harness();
     expect(await h.run(['--dry-run'])).toBe(0);
     expect(h.out.join('\n')).toContain(`would create ${OUTPUT}`);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('reports a dry-run filesystem failure as exit 1, not a raw rejection', async () => {
@@ -360,14 +360,14 @@ describe('setu client', () => {
         : stat(path);
     expect(await h.run(['--dry-run'])).toBe(1);
     expect(h.err.at(-1)).toContain('EACCES');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('check accepts identical output without writing', async () => {
     const h = harness({ [OUTPUT]: TEXT });
     expect(await h.run(['--check'])).toBe(0);
     expect(h.out.join('\n')).toContain('src/clientsdk/api.ts is up to date');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('check refuses drift at the first differing line without writing', async () => {
@@ -377,7 +377,7 @@ describe('setu client', () => {
     expect(h.err.join('\n')).toContain('is out of date; run `setu client`');
     expect(h.err.join('\n')).toContain('first differing line 3');
     expect(h.fs.read(OUTPUT)).toBe(old);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('check refuses a missing file and reports generation failures separately', async () => {
@@ -389,7 +389,7 @@ describe('setu client', () => {
     });
     expect(await h.run(['--check'])).toBe(1);
     expect(h.err.at(-1)).toBe('bad document');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('reports read and write errors rather than treating them as absence', async () => {
@@ -418,7 +418,7 @@ describe('setu client', () => {
     );
     expect(await runClientCommand(parseArgs([]), { ...h, interrupt: abort.signal })).toBe(130);
     expect(h.stop).toHaveBeenCalledOnce();
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('handles an already-aborted signal and a non-Error thrown value', async () => {
@@ -711,7 +711,7 @@ describe('project client generation', () => {
     const fs = {
       ...h.fs,
       writeFile: (path: string, data: Uint8Array) => {
-        controller.abort('SIGINT');
+        if (!path.includes('/write.lock/')) controller.abort('SIGINT');
         return h.fs.writeFile(path, data);
       },
     };

@@ -87,13 +87,13 @@ interface StepResult {
 async function runStep(h: Harness, argv: readonly string[]): Promise<StepResult> {
   const errAt = h.err.lines.length;
   const outAt = h.out.lines.length;
-  const writesAt = h.fs.writes.length;
+  const writesAt = h.fs.projectWrites.length;
   const code = await h.run(argv);
   return {
     code,
     err: h.err.lines.slice(errAt).join('\n'),
     out: h.out.lines.slice(outAt).join('\n'),
-    writes: h.fs.writes.slice(writesAt),
+    writes: h.fs.projectWrites.slice(writesAt),
   };
 }
 

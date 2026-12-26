@@ -882,6 +882,19 @@ describe('the held-barrel line prints the full sentence for every hold cause', (
         phrase: 'src/modules/orders/big.controller.ts is over the 1 MiB read limit',
       },
     ],
+    'retired-suffix': [
+      {
+        path: 'src/modules/orders/export.routes.ts',
+        phrase:
+          'src/modules/orders/export.routes.ts has the retired suffix .routes.ts, so a rewrite would drop it',
+      },
+    ],
+    'module-registrar-missing': [
+      {
+        path: 'src/modules/orders/index.ts',
+        phrase: "src/modules/orders/index.ts does not export its module's registrar",
+      },
+    ],
   };
   for (const cause of Object.keys(HOLD_LINE_CASES) as readonly BarrelHoldCause[]) {
     for (const row of HOLD_LINE_CASES[cause]) {

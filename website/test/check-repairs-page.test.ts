@@ -17,7 +17,10 @@ describe('check-repairs page', () => {
   });
 
   it('carries one `### <id>` heading per finding id, and the catalog promises its anchor', () => {
-    expect(findings).toHaveLength(28);
+    expect(findings.map((finding) => finding.id).sort()).toEqual(
+      [...skill.matchAll(/^### (setu\.\S+)$/gm)].map((match) => match[1]).sort(),
+    );
+    expect(findings.length).toBeGreaterThan(0);
     for (const finding of findings) {
       expect(skill).toContain(`### ${finding.id}`);
       expect(finding.docsUrl).toBe(
