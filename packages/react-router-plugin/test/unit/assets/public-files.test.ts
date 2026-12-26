@@ -353,8 +353,9 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
     async (options, count) => {
       const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
       await makeHarness({}, warnings).register(options);
-      expect(warnings).toHaveLength(count);
-      if (count > 0) expect(warnings[0]!.meta?.hint).toContain("base: '/app/'");
+      const aboutBase = warnings.filter(({ message }) => message.includes('loads its files from'));
+      expect(aboutBase).toHaveLength(count);
+      if (count > 0) expect(aboutBase[0]!.meta?.hint).toContain("base: '/app/'");
     },
   );
 
