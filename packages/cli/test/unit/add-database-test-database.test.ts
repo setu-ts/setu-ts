@@ -195,18 +195,36 @@ describe('setu add database and the test database', () => {
     }
   });
 
+  it('names an example file in the schema config only when it shows the variable', async () => {
+    for (const [value, advice] of [
+      ["'.env'", 'set it in .env (.env.example shows it) or in the environment.'],
+      ['process.env.ENV_FILE', 'set it in .env or in the environment.'],
+    ] as const) {
+      const p = await project();
+      const config = p.read('setu.config.ts');
+      await p.write(
+        'setu.config.ts',
+        config.replace("envFilePath: '.env'", `envFilePath: ${value}`),
+      );
+      expect(p.read('setu.config.ts')).toContain(`envFilePath: ${value}`);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.read('drizzle.config.ts')).toContain(advice);
+    }
+  });
+
   it('ignores the SQLite file a project names for its tests itself', async () => {
     const args = ['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'];
     for (const [address, ignored] of [
       ['file:./integration.db', 'integration.db'],
       ['file:data/./tests.db', 'data/tests.db'],
       ['file:./.data/test.db', '.data/test.db'],
-      ['file:tests.db?mode=rwc', 'tests.db'],
+      ['file:data/../tests.db?tls=0', 'tests.db'],
       // Outside the project, or no file: nothing to list.
       ['file:../shared.db', undefined],
       ['file:data/../../shared.db', undefined],
       ['file:/var/shared.db', undefined],
       [':memory:', undefined],
+      ['file::memory:?cache=shared', undefined],
       ['file:./shared.db copy', undefined],
     ] as const) {
       const p = await project();

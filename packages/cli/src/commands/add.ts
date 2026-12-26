@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
@@ -6401,22 +6402,21 @@ async function addOne(
       );
       // A file database lives in the project: never committed, never copied into an image. The
       // one a project's own .env.test names counts when it is a plain path inside the project.
-      const files = config.localUrl.startsWith('file:') ? [config.localUrl, testUrl] : [];
-      if (files.length > 0 && testAddress?.startsWith('file:')) {
-        const [own] = testAddress.split('?');
-        const outside = /^file:\//.test(own!) || /(?:^file:|\/)\.\.(?:\/|$)/.test(own!);
-        if (!outside && /^file:[\w./-]+$/.test(own!)) files.push(own!);
-        else if (!outside)
-          deps.log(
-            '  The file .env.test names was not added to .gitignore and .dockerignore: add it and its -* companions there.',
-          );
+      const filePath = (url: string) => posix.normalize(url.slice('file:'.length).split('?')[0]!);
+      const files = config.localUrl.startsWith('file:')
+        ? new Set([config.localUrl, testUrl].map(filePath))
+        : new Set<string>();
+      if (files.size > 0 && testAddress?.startsWith('file:')) {
+        const own = filePath(testAddress);
+        if (!/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) {
+          if (/^[\w./-]+$/.test(own)) files.add(own);
+          else
+            deps.log(
+              '  The file .env.test names was not added to .gitignore and .dockerignore: add it and its -* companions there.',
+            );
+        }
       }
-      for (const url of new Set(files)) {
-        const file = url
-          .slice('file:'.length)
-          .split('/')
-          .filter((part) => part !== '' && part !== '.')
-          .join('/');
+      for (const file of files) {
         for (const ignore of ['.gitignore', '.dockerignore'] as const)
           if (
             !(await planIgnoreEntries(

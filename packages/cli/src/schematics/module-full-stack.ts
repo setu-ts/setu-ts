@@ -922,7 +922,8 @@ export function submitForm(
   }
   for (const key of Object.keys(values)) {
     const named = chosen.controls.filter((control) => control.name === key);
-    if (named.every((control) => control.disabled)) {
+    const visible = named.filter((control) => control.type !== 'hidden');
+    if ((visible.length > 0 ? visible : named).every((control) => control.disabled)) {
       throw new Error('submitForm: the control named "' + key + '" is disabled.');
     }
   }

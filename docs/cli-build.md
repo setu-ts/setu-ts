@@ -210,9 +210,10 @@ setu db:migrate -- --verbose --dry
 - The printed registration line names `keyName` only for a non-default variable; with `--dir` and a
   relative `--file`, a line says the path is relative to that directory, where the app must start.
 - A project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, or an
-  `envFilePath` that names only `.env.test`), or whose `envFilePath` is a variable or a call the CLI
-  cannot read, prints the key once, only when it created the file, and names the variable to store
-  it as — `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
+  `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI cannot read (a
+  variable, a call, a template literal, or a path outside the project), prints the key once, only
+  when it created the file, and names the variable to store it as — `SETU_CREDENTIALS_KEY` unless
+  `--key-name` says otherwise.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

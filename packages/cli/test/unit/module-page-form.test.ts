@@ -517,6 +517,19 @@ describe('rendered submitForm', () => {
         { cookie: 'c' },
       ),
     ).toThrow('the control named "name" is disabled');
+    // Its enabled hidden companion does not stand in for it.
+    const hidden = '<input type="hidden" name="done" value="false" />';
+    const checkbox = '<input type="checkbox" name="done" disabled="" />';
+    for (const controls of [hidden + checkbox, checkbox + hidden])
+      expect(() =>
+        submitForm(
+          'http://127.0.0.1:1',
+          '/x',
+          `<form method="post">${controls}<button>Go</button></form>`,
+          { done: 'true' },
+          { cookie: 'c' },
+        ),
+      ).toThrow('the control named "done" is disabled');
   });
 
   it.each([
