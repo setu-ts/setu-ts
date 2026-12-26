@@ -135,13 +135,13 @@ export function findPluginPageClaim(
     if (packages.has(pkg))
       return {
         claimedBy: `the installed plugin @setu-ts/${pkg}`,
-        remedy: 'choose another name for the page',
+        remedy: 'generate the module without --page',
       };
     const starter = STARTER_ARMS.find((entry) => packages.has(entry.pkg) && entry.arms.has(pkg));
     if (starter !== undefined)
       return {
         claimedBy: `@setu-ts/${pkg}, which ${starter.symbol} can register`,
-        remedy: 'choose another name for the page',
+        remedy: 'generate the module without --page',
       };
   }
   return undefined;

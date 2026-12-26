@@ -520,11 +520,17 @@ export const MIGRATE_TEST_PATH = 'test/support/migrate.ts';
 /**
  * The address of the database the tests use, beside the local one the config names.
  *
+ * Workspace members share one PostgreSQL server, and a schema tool skips a migration older
+ * than the last one it finds recorded, so each member's tests get a database of their own.
+ *
  * @param localUrl - The local development address {@linkcode databaseConfig} gives
- * @returns The same server's `app_test` database, or a SQLite file of its own
+ * @param member - The workspace member's name, when the project is one
+ * @returns The same server's `app_test` or `<member>_test` database, or a SQLite file
  */
-export function testDatabaseUrl(localUrl: string): string {
-  return localUrl.startsWith('file:') ? 'file:./test.db' : localUrl.replace(/\/app$/, '/app_test');
+export function testDatabaseUrl(localUrl: string, member?: string): string {
+  return localUrl.startsWith('file:')
+    ? 'file:./test.db'
+    : localUrl.replace(/\/app$/, `/${(member ?? 'app').replaceAll('-', '_')}_test`);
 }
 
 /**

@@ -15,8 +15,10 @@ import {
   testDatabaseUrl,
 } from '../../src/commands/add-database.ts';
 import {
+  APP_SUPPORT_PATH,
   MODULE_CONTEXT_PATH,
   renderModuleContextSupport,
+  renderTestAppSupport,
   renderTestServer,
 } from '../../src/schematics/test-harness.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
@@ -76,19 +78,32 @@ describe('setu add database and the test database', () => {
       expect(scripts!['db:migrate:test']).toBe(
         `${runtime === 'bun' ? 'bun' : 'tsx'} ${MIGRATE_TEST_PATH}`,
       );
-    expect(p.out.join('\n')).toContain('Run db:migrate:test before them');
+    expect(p.out.join('\n')).toContain(
+      `The tests use their own database, ${url} (DATABASE_URL in .env.test; change it there if your server is another). Run db:migrate:test before them`,
+    );
+    expect(p.read(APP_SUPPORT_PATH)).toBe(renderTestAppSupport(true));
     for (const file of ['.gitignore', '.dockerignore'])
       expect(p.read(file).includes('test.db'), file).toBe(dialect === 'sqlite');
   });
 
-  it('keeps an address and a script the project already has', async () => {
-    const p = await project();
-    await p.write('.env.test', 'DATABASE_URL=postgresql://mine/tests\n');
-    await p.write(MIGRATE_TEST_PATH, '// mine\n');
-    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
-    expect(p.read('.env.test')).toBe('DATABASE_URL=postgresql://mine/tests\n');
-    expect(p.read(MIGRATE_TEST_PATH)).toBe('// mine\n');
-  });
+  it.each(['node', 'deno'])(
+    'keeps an address and a script a %s project already has, and loads the address',
+    async (runtime) => {
+      const p = await project(runtime);
+      await p.write('.env.test', 'DATABASE_URL=postgresql://me:hidden@mine/tests\n');
+      await p.write(MIGRATE_TEST_PATH, '// mine\n');
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.read('.env.test')).toBe('DATABASE_URL=postgresql://me:hidden@mine/tests\n');
+      expect(p.read(MIGRATE_TEST_PATH)).toBe('// mine\n');
+      const { scripts, tasks } = JSON.parse(
+        p.read(runtime === 'deno' ? 'deno.json' : 'package.json'),
+      ) as Record<string, Record<string, string>>;
+      for (const name of ['test', 'test:e2e'])
+        expect((scripts ?? tasks)![name], name).toContain('.env.test');
+      expect(p.out.join('\n')).toContain('their own database, the one .env.test names.');
+      expect(p.out.join('\n')).not.toContain('hidden');
+    },
+  );
 
   it("names the address to add to a project's own file that lacks it", async () => {
     const p = await project();
@@ -96,6 +111,66 @@ describe('setu add database and the test database', () => {
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.read('.env.test')).toBe('OTHER=1\n');
     expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there`);
+    expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+    expect(p.out.join('\n')).not.toContain('The tests use their own database');
+  });
+
+  it('claims no test database when the configuration loads .env.test', async () => {
+    const p = await project();
+    const config = p.read('setu.config.ts');
+    await p.write('setu.config.ts', config.replace("'.env'", "'.env', '.env.test'"));
+    expect(p.read('setu.config.ts')).not.toBe(config);
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.has('.env.test')).toBe(false);
+    expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+  });
+
+  it('checks the address in the in-process tests, unless their file was edited', async () => {
+    const plain = renderTestAppSupport();
+    const checked = renderTestAppSupport(true);
+    const cases = [
+      ['formatted differently', plain.replaceAll("'", '"'), checked, false],
+      ['edited', `${plain}// mine\n`, `${plain}// mine\n`, true],
+      ['edited, with the check', `${checked}// mine\n`, `${checked}// mine\n`, false],
+    ] as const;
+    for (const [name, before, after, told] of cases) {
+      const p = await project();
+      await p.write(APP_SUPPORT_PATH, before);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.read(APP_SUPPORT_PATH), name).toBe(after);
+      expect(p.out.join('\n').includes(`${APP_SUPPORT_PATH} was edited`), name).toBe(told);
+      // A second run changes nothing and says nothing new.
+      p.out.length = 0;
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.read(APP_SUPPORT_PATH), name).toBe(after);
+    }
+  });
+
+  it('gives each workspace member a test database of its own', async () => {
+    const fs = createFakeFs();
+    const out: string[] = [];
+    const run = (argv: readonly string[], cwd: string) =>
+      runCli(argv, {
+        fs,
+        cwd,
+        now: () => 0,
+        log: (l) => void out.push(l),
+        error: (l) => void out.push(l),
+      });
+    expect(await run(['new', 'shop', '--workspace'], '/work'), out.join('\n')).toBe(0);
+    for (const [member, database] of [
+      ['order-api', 'order_api_test'],
+      ['billing', 'billing_test'],
+    ] as const) {
+      const app = ['g', 'app', member, '--template', 'rest'];
+      expect(await run(app, '/work/shop'), out.join('\n')).toBe(0);
+      const dir = `/work/shop/apps/${member}`;
+      expect(
+        await run(['add', 'database', '--type', 'drizzle', '--yes'], dir),
+        out.join('\n'),
+      ).toBe(0);
+      expect(fs.read(`${dir}/.env.test`)).toContain(`5432/${database}\n`);
+    }
   });
 
   it('writes none of it for a store in memory', async () => {
@@ -137,7 +212,10 @@ it('names a test database beside each local address', () => {
   expect(testDatabaseUrl('postgresql://u:p@127.0.0.1:5432/app')).toBe(
     'postgresql://u:p@127.0.0.1:5432/app_test',
   );
-  expect(testDatabaseUrl('file:./local.db')).toBe(SQLITE);
+  expect(testDatabaseUrl('postgresql://u:p@127.0.0.1:5432/app', 'order-api')).toBe(
+    'postgresql://u:p@127.0.0.1:5432/order_api_test',
+  );
+  expect(testDatabaseUrl('file:./local.db', 'order-api')).toBe(SQLITE);
 });
 
 describe('the generated files, run', () => {
@@ -173,18 +251,25 @@ describe('the generated files, run', () => {
     ['none', `DATABASE_URL=${POSTGRES}\n`, undefined, false],
     ['a file that names none', 'SESSION_SECRET=x\n', 'postgresql://db/app', true],
     ['no file', undefined, 'postgresql://db/app', true],
-  ])('starts the test server only on the test database: %s', async (_name, file, url, starts) => {
+  ])('boots the application only on the test database: %s', async (_name, file, url, starts) => {
     await files({
       ...(file === undefined ? {} : { '.env.test': file }),
       'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
       'test/support/server.ts': renderTestServer('node'),
       'run.ts':
         "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+      [APP_SUPPORT_PATH]: renderTestAppSupport(true),
+      'node_modules/@setu-ts/testing/package.json': '{"type":"module","main":"index.js"}',
+      'node_modules/@setu-ts/testing/index.js': 'export const createTestApp = () => {};\n',
+      'in-process.ts':
+        "import { createTestApplication } from './test/support/app.ts';\nawait createTestApplication();\n",
     });
-    const { text } = node('run.ts', url === undefined ? {} : { DATABASE_URL: url });
-    expect(text.includes('Error: started'), text).toBe(starts);
-    expect(text.includes('DATABASE_URL is not the test database'), text).toBe(!starts);
-    expect(text).not.toContain('hidden');
+    for (const script of ['run.ts', 'in-process.ts']) {
+      const { text } = node(script, url === undefined ? {} : { DATABASE_URL: url });
+      expect(text.includes('Error: started'), text).toBe(starts);
+      expect(text.includes('DATABASE_URL is not the test database'), text).toBe(!starts);
+      expect(text).not.toContain('hidden');
+    }
   });
 
   /** A stand-in for the schema tool, which records the command and the address it got. */

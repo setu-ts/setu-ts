@@ -280,7 +280,7 @@ describe('a project that gains a secret', () => {
   const planFor = async (
     fs: Pick<FakeFs, 'stat' | 'readFile'>,
     runtime: TargetRuntime,
-  ): Promise<{ done: boolean; errors: string[]; edits: GeneratedFile[] }> => {
+  ): Promise<{ done: string | undefined; errors: string[]; edits: GeneratedFile[] }> => {
     const errors: string[] = [];
     const edits: GeneratedFile[] = [];
     const done = await planTestSecrets(
@@ -326,7 +326,7 @@ describe('a project that gains a secret', () => {
       },
       runtime,
     );
-    expect(done).toBe(false);
+    expect(done).toBeUndefined();
     expect(errors).toEqual([expect.stringContaining(`Cannot read ${file}`)]);
   });
 

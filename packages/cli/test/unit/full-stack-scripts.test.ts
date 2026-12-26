@@ -123,7 +123,7 @@ describe('full-stack development scripts', () => {
 
   it('documents the restart boundary in the generated README', () => {
     const sentence =
-      'An edit under `src/` or in `setu.config.ts` restarts the server, and records held in memory are lost; an edit under `app/` updates the page without a restart.';
+      'An edit under `src/` or in `setu.config.ts` restarts the server, and records held in memory are lost. An edit under `app/` updates the page without a restart, except in a file `setu.config.ts` imports, such as `app/server/context-keys.server.ts`.';
     for (const runtime of ['node', 'bun', 'deno'] as const) {
       expect(contentsOf(rendered(runtime), 'README.md'), runtime).toContain(sentence);
       expect(

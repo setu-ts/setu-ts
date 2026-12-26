@@ -1006,7 +1006,8 @@ function fsTestPieces(fields: readonly Field[]): {
   const payloadForm = `{ ${posted
     .map((field) => `${field.name}: ${formValue(field)}`)
     .join(', ')} }`;
-  // A database keeps the records of earlier runs, so the test looks for a value of its own.
+  // A database keeps the records of earlier runs, so the test looks for a value of its own;
+  // a number stays inside a 32-bit integer column.
   const unique = first.type !== 'boolean';
   const uniqueForm = `{ ${posted
     .map((field) => `${field.name}: ${unique && field === first ? 'unique' : formValue(field)}`)
@@ -1015,7 +1016,7 @@ function fsTestPieces(fields: readonly Field[]): {
     ? ''
     : first.type === 'string'
       ? "      const unique = 'Example ' + crypto.randomUUID();\n"
-      : '      const unique = String(Date.now());\n';
+      : '      const unique = String(1 + Math.floor(Math.random() * 2_000_000_000));\n';
   const display = unique ? 'unique' : "'true'";
   const listed = unique ? "'>' + unique + '</li>'" : "'>true</li>'";
   const strict = required.find((field) => field.type !== 'boolean');
@@ -1624,6 +1625,12 @@ export function generateFullStackModule(
     // place every generated test builds its application through (D3).
     ...(options.runtime === 'cloudflare-workers'
       ? []
-      : [{ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() }]),
+      : [
+          {
+            path: APP_SUPPORT_PATH,
+            createOnly: true,
+            contents: renderTestAppSupport(options.database === true),
+          },
+        ]),
   ];
 }

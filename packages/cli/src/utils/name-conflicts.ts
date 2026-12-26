@@ -158,7 +158,7 @@ export function findNameConflict(
       return {
         claimedBy: claim.claimedBy,
         resource: `the page path /${kebab}`,
-        consequence: 'a plugin already serves that path, so the generated page would never open',
+        consequence: 'the plugin would answer that path and the page would never open',
         remedy: claim.remedy,
       };
   }

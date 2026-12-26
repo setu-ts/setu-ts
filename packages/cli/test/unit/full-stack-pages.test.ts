@@ -83,6 +83,8 @@ describe('full-stack page titles', () => {
   it('the root meta titles any other error as Something went wrong and no error as nothing', async () => {
     const meta = await evaluateMeta(contentsOf(FULL_STACK_APP_FILES, 'app/root.tsx'), true);
     expect(meta({ error: new Error('boom') })).toEqual([{ title: 'Something went wrong' }]);
+    // React Router passes null, not undefined, to a page that did not fail.
+    expect(meta({ error: null })).toEqual([]);
     expect(meta({})).toEqual([]);
   });
 
@@ -112,7 +114,7 @@ describe('full-stack page titles', () => {
           );
         }
         expect(contentsOf(files, 'app/root.tsx')).toContain(
-          "return error === undefined ? [] : [{ title: 'Something went wrong' }];",
+          "return error == null ? [] : [{ title: 'Something went wrong' }];",
         );
         expect(files.some((file) => file.path === 'dev.ts')).toBe(runtime !== 'cloudflare-workers');
       }

@@ -110,6 +110,7 @@ import {
   APP_SUPPORT_PATH,
   MODULE_CONTEXT_PATH,
   renderModuleContextSupport,
+  renderTestAppSupport,
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
@@ -5465,7 +5466,7 @@ async function addOne(
     // A clone has no dotenv file, so its tests take their secrets from a committed
     // one that no start script loads.
     if (
-      !(await planTestSecrets(deps, {
+      (await planTestSecrets(deps, {
         dir,
         runtime,
         config: configText,
@@ -5473,7 +5474,7 @@ async function addOne(
         names: [variableName, ...(signedValuesRequested ? ['SIGNING_SECRET'] : [])],
         secret: deps.secret ?? generateSecret,
         edits,
-      }))
+      })) === undefined
     )
       return EXIT_ERROR;
     const workspace = await workspaceMemberOf(deps.fs, dir);
@@ -6211,20 +6212,32 @@ async function addOne(
           return EXIT_ERROR;
       }
       // The tests write records, so they get a database of their own beside the developer's.
-      const testUrl = testDatabaseUrl(config.localUrl);
-      if (
-        !(await planTestSecrets(deps, {
-          dir,
-          runtime,
-          config: configText,
-          envFile: env.envFile,
-          names: [],
-          values: { DATABASE_URL: testUrl },
-          secret: deps.secret ?? generateSecret,
-          edits,
-        }))
-      )
-        return EXIT_ERROR;
+      const testUrl = testDatabaseUrl(
+        config.localUrl,
+        (await workspaceMemberOf(deps.fs, dir))?.member.name,
+      );
+      const testValues = await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile: env.envFile,
+        names: [],
+        values: { DATABASE_URL: testUrl },
+        secret: deps.secret ?? generateSecret,
+        edits,
+      });
+      if (testValues === undefined) return EXIT_ERROR;
+      // In-process tests check the address too, through the one file that builds their app.
+      const appPath = joinPath(dir, APP_SUPPORT_PATH);
+      const appSupport = await readExistingText(deps.fs, appPath);
+      if (appSupport !== undefined && !appSupport.includes('assertTestDatabase')) {
+        if (sameButFormatted(appSupport, renderTestAppSupport()))
+          edits.push({ path: appPath, contents: renderTestAppSupport(true) });
+        else
+          deps.log(
+            `  ${APP_SUPPORT_PATH} was edited, so it was left alone: throw there, before createApp(), when process.env.DATABASE_URL is not the address in .env.test.`,
+          );
+      }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
       if ((await readExistingText(deps.fs, migratePath)) === undefined) {
         createOnlyPaths.add(migratePath);
@@ -6233,8 +6246,16 @@ async function addOne(
           contents: migrateTestScript(backendArm, schemaDialect, runtime),
         });
       }
+      const testAddress = assignedEnvValue(testValues, 'DATABASE_URL');
       deps.log(
-        `  The tests use their own database (DATABASE_URL in .env.test). Run db:migrate:test before them, and again after every new migration.`,
+        testAddress === undefined
+          ? '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
+          : `  The tests use their own database, ${
+              // A project's own address may hold a real password.
+              testAddress === testUrl
+                ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
+                : 'the one .env.test names'
+            }. Run db:migrate:test before them, and again after every new migration.`,
       );
       // A file database lives in the project: never committed, never copied into an image.
       for (const url of config.localUrl.startsWith('file:') ? [config.localUrl, testUrl] : []) {

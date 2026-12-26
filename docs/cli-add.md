@@ -123,12 +123,12 @@ schema yourself, at `src/database/schema.ts` or `prisma/schema.prisma`; see the
 [database setup](../packages/database-plugin/README.md#prisma-7-setup).
 
 The tests get a database of their own, so they never write to the one you develop against. `add`
-puts its address in `.env.test` (`app_test` on the same PostgreSQL server, or the file `./test.db`)
-and adds `db:migrate:test`, which applies your migrations to it. Run that before the first test run
-and after each new migration; it creates a missing PostgreSQL database. It reads the address from
-`.env.test` alone. A test that boots the application stops with an error when `DATABASE_URL` in the
-environment differs from the address in `.env.test`. To test against another database, such as one
-your CI starts, put its address in `.env.test`.
+puts its address in `.env.test` (`app_test` on the same PostgreSQL server, `<member>_test` for a
+workspace member, or the file `./test.db`) and adds `db:migrate:test`, which applies your migrations
+to it. Run that before the first test run and after each new migration; it creates a missing
+PostgreSQL database. It reads the address from `.env.test` alone. A test that boots the application
+stops with an error when `DATABASE_URL` in the environment differs from the address in `.env.test`.
+To test against another database, such as one your CI starts, put its address in `.env.test`.
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
 name the permissions they use; the write one covers the config's `out` folder when `setu` can read
@@ -239,7 +239,7 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   without `--allow-read`: the call is printed with what to add. For a task of your own that names no
   read access, the call is written and the run asks you to check it.
 - `add` allows `.env.test` in `.gitignore` with `!/.env.test`; a `.env.test` you wrote yourself is
-  not changed. Tests load the dotenv file first and `.env.test` after it:
+  not changed, but the tests load it. They load the dotenv file first and `.env.test` after it:
   - On Node and Deno through flags `add` puts into the generated `test` and `test:e2e` scripts (an
     edited script is named with the flag to add). A variable set in the shell wins over both files.
   - On Bun, `bun test` loads both files itself, so no script changes.

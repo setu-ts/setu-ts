@@ -356,7 +356,7 @@ client.
         : `
 ## Restarting in development
 
-An edit under \`src/\` or in \`setu.config.ts\` restarts the server, and records held in memory are lost; an edit under \`app/\` updates the page without a restart.
+An edit under \`src/\` or in \`setu.config.ts\` restarts the server, and records held in memory are lost. An edit under \`app/\` updates the page without a restart, except in a file \`setu.config.ts\` imports, such as \`app/server/context-keys.server.ts\`.
 `) +
       `
 ## Typed route modules

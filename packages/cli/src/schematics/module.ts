@@ -127,7 +127,13 @@ export function generateModule(
     // A Workers project's tests boot the Worker instead and take no such file.
     ...(options.runtime === 'cloudflare-workers'
       ? []
-      : [{ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() }]),
+      : [
+          {
+            path: APP_SUPPORT_PATH,
+            createOnly: true,
+            contents: renderTestAppSupport(options.plugins.has('database-plugin')),
+          },
+        ]),
   );
   return assertDistinctIdentifiers(files);
 }

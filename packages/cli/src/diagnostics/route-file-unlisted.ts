@@ -8,9 +8,13 @@
  * once. A file whose name the configuration spells out as text, in a route
  * helper or a plain route object, counts as read. Whenever the answer is not
  * certain it reports nothing rather than guess: a `flatRoutes` call without a
- * literal `rootDirectory`, a route helper with a computed file, a call to
- * anything else, an import from another module, a syntax error, a missing or
- * linked `app/routes.ts`, or a link in the walk.
+ * literal `rootDirectory`, a route helper or route object with a computed file,
+ * a call to anything else, an import from another module, a syntax error, a
+ * missing or linked `app/routes.ts`, or a link in the walk.
+ *
+ * A helper kept beside its page is not a finding: a file is reported only when
+ * it exports something only a route module has, such as a default component or a
+ * loader.
  *
  * @module
  */
@@ -31,7 +35,16 @@ import { isMissingPath } from '../utils/filesystem-errors.ts';
 const ROUTE_FILE = /\.(?:tsx|ts|jsx|js)$/;
 
 /** Files with a route file's extension that nobody means as a page. */
-const NOT_A_PAGE = /\.(?:d|test|spec)\.(?:tsx|ts|jsx|js)$/;
+const NOT_A_PAGE = /\.(?:d|test|spec|server|client)\.(?:tsx|ts|jsx|js)$/;
+
+/** The exports that make a module a page or a resource route. */
+const ROUTE_EXPORTS: ReadonlySet<string> = new Set([
+  'default',
+  'loader',
+  'action',
+  'clientLoader',
+  'clientAction',
+]);
 
 /**
  * React Router's route helpers and the argument each reads its file from:
@@ -85,18 +98,16 @@ function literalString(node: AstNode | undefined): string | undefined {
 }
 
 /**
- * Normalizes a `rootDirectory` value to a path below `app/`, dropping a
- * leading `./` and any trailing slash.
+ * Normalizes a `rootDirectory` value to a path below `app/`, dropping `.` and
+ * empty segments.
  *
  * @param value - The literal `rootDirectory` value
  * @returns The normalized path, or `undefined` when it climbs or is absolute
  */
 function normalizeBelowApp(value: string): string | undefined {
-  let normalized = value;
-  while (normalized.startsWith('./')) normalized = normalized.slice(2);
-  normalized = normalized.replace(/\/+$/, '');
-  if (normalized.startsWith('/') || normalized.split('/').includes('..')) return undefined;
-  return normalized;
+  const segments = value.split('/');
+  if (value.startsWith('/') || segments.includes('..')) return undefined;
+  return segments.filter((segment) => segment !== '' && segment !== '.').join('/');
 }
 
 /**
@@ -176,6 +187,15 @@ function readsAnotherModule(node: AstNode): boolean {
   return value !== undefined && !ROUTE_MODULES.has(value);
 }
 
+/** Whether a node is a plain route object's `file` that is not spelled out. */
+function isComputedFile(node: AstNode): boolean {
+  if (node.type !== 'ObjectProperty' || field(node, 'computed') === true) return false;
+  const key = field(node, 'key');
+  const name = identifierName(key) ?? (isNode(key) ? stringValue(key) : undefined);
+  const value = field(node, 'value');
+  return name === 'file' && literalString(isNode(value) ? value : undefined) === undefined;
+}
+
 /** Collects what the parsed program covers, and whether that is certain. */
 function collectCoverage(program: AstNode): RouteCoverage {
   const coverage: RouteCoverage = {
@@ -194,7 +214,7 @@ function collectCoverage(program: AstNode): RouteCoverage {
     }
     if (isNode(value)) {
       if (value.type === 'CallExpression') readCall(value, coverage);
-      if (readsAnotherModule(value)) coverage.uncertain = true;
+      if (readsAnotherModule(value) || isComputedFile(value)) coverage.uncertain = true;
       const text = literalString(value);
       const named = text === undefined ? undefined : normalizeBelowApp(text);
       if (named !== undefined) coverage.named.add(`app/${named}`);
@@ -279,6 +299,52 @@ async function walkRouteFiles(
 }
 
 /**
+ * Reads and parses one file of the project.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root
+ * @param path - The project-relative path
+ * @param parseBudget - The diagnosis-wide parser budget, when one is shared
+ * @returns The program, or `undefined` when it cannot be read or parsed
+ */
+async function parseProgram(
+  fs: IFileSystem,
+  dir: string,
+  path: string,
+  parseBudget: ConfigParseBudget | undefined,
+): Promise<AstNode | undefined> {
+  const read = await readBarrel(fs, dir, joinPath(dir, path));
+  if (read.kind !== 'source') return undefined;
+  if (parseBudget !== undefined && !reserveConfigParseBytes(parseBudget, read.source))
+    return undefined;
+  try {
+    return parseFile(await loadConfigParser(), read.source)?.program;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a module exports something only a route module has. */
+function exportsRoute(program: AstNode): boolean {
+  return nodeList(field(program, 'body')).some((statement) => {
+    if (statement.type === 'ExportDefaultDeclaration') return true;
+    if (statement.type !== 'ExportNamedDeclaration') return false;
+    const declaration = field(statement, 'declaration');
+    const names = isNode(declaration)
+      ? [
+          identifierName(field(declaration, 'id')),
+          ...nodeList(field(declaration, 'declarations')).map((entry) =>
+            identifierName(field(entry, 'id')),
+          ),
+        ]
+      : nodeList(field(statement, 'specifiers')).map((entry) =>
+          identifierName(field(entry, 'exported')),
+        );
+    return names.some((name) => name !== undefined && ROUTE_EXPORTS.has(name));
+  });
+}
+
+/**
  * Finds route files under `app/routes/` that `app/routes.ts` does not cover.
  *
  * @param fs - The filesystem to read through
@@ -291,18 +357,9 @@ export async function findUnlistedRouteFiles(
   dir: string,
   parseBudget?: ConfigParseBudget,
 ): Promise<readonly string[]> {
-  const read = await readBarrel(fs, dir, joinPath(dir, 'app/routes.ts'));
-  if (read.kind !== 'source') return [];
-  if (parseBudget !== undefined && !reserveConfigParseBytes(parseBudget, read.source)) return [];
-  let parsed: ReturnType<typeof parseFile>;
-  try {
-    const parser = await loadConfigParser();
-    parsed = parseFile(parser, read.source);
-  } catch {
-    return [];
-  }
-  if (parsed === undefined) return [];
-  const coverage = collectCoverage(parsed.program);
+  const program = await parseProgram(fs, dir, 'app/routes.ts', parseBudget);
+  if (program === undefined) return [];
+  const coverage = collectCoverage(program);
   if (coverage.uncertain || coverage.coversAll) return [];
   let realRoot: string | undefined;
   if (fs.realPath !== undefined) {
@@ -314,7 +371,7 @@ export async function findUnlistedRouteFiles(
   }
   const files: string[] = [];
   if (!(await walkRouteFiles(fs, dir, realRoot, 'app/routes', 0, files))) return [];
-  return files
+  const uncovered = files
     .filter(
       (path) =>
         !coverage.named.has(path) &&
@@ -322,4 +379,10 @@ export async function findUnlistedRouteFiles(
         !coverage.prefixes.some((prefix) => path.startsWith(prefix)),
     )
     .sort();
+  const pages: string[] = [];
+  for (const path of uncovered) {
+    const module = await parseProgram(fs, dir, path, parseBudget);
+    if (module !== undefined && exportsRoute(module)) pages.push(path);
+  }
+  return pages;
 }

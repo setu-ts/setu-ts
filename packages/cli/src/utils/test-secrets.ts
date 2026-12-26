@@ -84,25 +84,27 @@ function plan(request: TestSecretsRequest, file: string, contents: string): void
  * Plans a project's test secrets and everything that loads them.
  *
  * The file is created, or gains what it lacks when the CLI wrote it. One the
- * project wrote itself is never changed or un-ignored, and one its configuration
- * loads is never created: a production start would then accept a committed value.
+ * project wrote itself is never changed or un-ignored, though the test scripts
+ * still load it, and one its configuration loads is never created: a production
+ * start would then accept a committed value.
  *
  * @param deps - The filesystem and output sinks
  * @param request - The project and the secrets it gains
- * @returns False after reporting a file that cannot be read
+ * @returns The text the tests will read (`''` when they read no such file), or
+ *   `undefined` after reporting a file that cannot be read
  */
 export async function planTestSecrets(
   deps: IEnvPlanningDependencies,
   request: TestSecretsRequest,
-): Promise<boolean> {
+): Promise<string | undefined> {
   if (request.config !== undefined && configNamesEnvTest(request.config)) {
     deps.log(
       `${ENV_TEST_FILE} was not written: setu.config.ts names it, so the application would load a committed value.`,
     );
-    return true;
+    return '';
   }
   const existing = await currentText(deps, request, ENV_TEST_FILE);
-  if (existing === null) return false;
+  if (existing === null) return undefined;
   if (existing !== undefined && !isGeneratedEnvTest(existing)) {
     const unset = (name: string): boolean => assignedEnvValue(existing, name) === undefined;
     const missing = request.names.filter(unset);
@@ -115,7 +117,7 @@ export async function planTestSecrets(
         deps.log(
           `${ENV_TEST_FILE} is this project's own, so it was left alone: add ${name}=${value} there, or the tests use the value of your local environment.`,
         );
-    return true;
+    return (await planLoading(deps, request)) ? existing : undefined;
   }
 
   let names = request.names;
@@ -125,12 +127,12 @@ export async function planTestSecrets(
       request.envFile === undefined
         ? undefined
         : await currentText(deps, request, `${request.envFile}.example`);
-    if (example === null) return false;
+    if (example === null) return undefined;
     names = SIGNING_SECRETS.filter(
       (name) => names.includes(name) || assignedEnvValue(example ?? '', name) !== undefined,
     );
     const ignore = await currentText(deps, request, '.gitignore');
-    if (ignore === null) return false;
+    if (ignore === null) return undefined;
     if (!unignoredLast(ignore ?? '')) {
       const base = ignore === undefined || ignore === '' || ignore.endsWith('\n');
       plan(request, '.gitignore', `${ignore ?? ''}${base ? '' : '\n'}${ENV_TEST_IGNORE_LINE}\n`);
@@ -140,6 +142,14 @@ export async function planTestSecrets(
   if (contents !== undefined) plan(request, ENV_TEST_FILE, contents);
   if (existing === undefined)
     deps.log(`Commit ${ENV_TEST_FILE}: a clone's tests read their values from it.`);
+  return (await planLoading(deps, request)) ? (contents ?? existing ?? '') : undefined;
+}
+
+/** Makes the tests load the file; false after reporting a file that cannot be read. */
+async function planLoading(
+  deps: IEnvPlanningDependencies,
+  request: TestSecretsRequest,
+): Promise<boolean> {
   return request.runtime === 'cloudflare-workers'
     ? await planWorkersTestServer(deps, request)
     : await planTestScripts(deps, request, request.runtime);

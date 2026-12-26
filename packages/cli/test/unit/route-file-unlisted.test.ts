@@ -68,6 +68,7 @@ describe('findUnlistedRouteFiles', () => {
     ['a helper inside prefix()', "...prefix('area', [route('x', './routes/orphan.tsx')])"],
     ['a plain route object', "{ path: 'orphan', file: 'routes/orphan.tsx' }"],
     ['a name without its extension', "route('orphan', './routes/orphan')"],
+    ['a path with an empty segment', "index('routes//orphan.tsx')"],
     ['a template literal without substitutions', "route('orphan', `./routes/orphan.tsx`)"],
   ];
   for (const [label, entry] of NAMED) {
@@ -101,14 +102,38 @@ describe('findUnlistedRouteFiles', () => {
     ).toEqual([]);
   });
 
-  it('is quiet when flatRoutes names routes itself', async () => {
-    expect(
-      await unlisted(
-        seedWith("export default [await flatRoutes({ rootDirectory: 'routes' })];\n", [
-          'app/routes/orphan.tsx',
-        ]),
-      ),
-    ).toEqual([]);
+  it.each(['routes', './routes/', './routes/.', '.'])(
+    'is quiet when flatRoutes names routes itself, as %s',
+    async (root) => {
+      expect(
+        await unlisted(
+          seedWith(`export default [await flatRoutes({ rootDirectory: '${root}' })];\n`, [
+            'app/routes/orphan.tsx',
+          ]),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['a named export', 'products/columns.tsx', 'export const columns = [];\n'],
+    ['a type', 'products/types.ts', 'export type Product = { id: string };\n'],
+    ['a server-only module', 'shared.server.ts', 'export default {};\n'],
+    ['a client-only module', 'shared.client.ts', 'export default {};\n'],
+    ['a file that does not parse', 'broken.tsx', 'export default (\n'],
+  ])('is quiet for a helper beside a page: %s', async (_label, file, text) => {
+    const seed = { ...seedWith(ROUTES_TS, []), [`/p/app/routes/${file}`]: text };
+    expect(await unlisted(seed)).toEqual([]);
+  });
+
+  it.each([
+    ['a loader function', 'export async function loader() {}\n'],
+    ['an action constant', 'export const action = () => null;\n'],
+    ['a renamed export', 'const run = () => null;\nexport { run as clientLoader };\n'],
+    ['a default export by name', 'const Page = () => null;\nexport { Page as default };\n'],
+  ])('warns for a route module with %s', async (_label, text) => {
+    const seed = { ...seedWith(ROUTES_TS, []), '/p/app/routes/orphan.ts': text };
+    expect(await unlisted(seed)).toEqual(['app/routes/orphan.ts']);
   });
 
   it('warns for a folder no flatRoutes call names', async () => {
@@ -138,6 +163,14 @@ describe('findUnlistedRouteFiles', () => {
     [
       'a file name built from parts',
       "const dir = './routes';\nexport default [route('orphan', `${dir}/orphan.tsx`)];\n",
+    ],
+    [
+      'a route object with a computed file',
+      "const file = pick();\nexport default [{ path: 'orphan', file }];\n",
+    ],
+    [
+      'a route object with a file built from parts',
+      "const dir = 'routes/';\nexport default [{ path: 'orphan', 'file': dir + 'orphan.tsx' }];\n",
     ],
     [
       'a renamed helper',
@@ -228,7 +261,7 @@ describe('setu.W010 through setu check', () => {
       'warning setu.W010: app/routes/orphan.tsx is not read by app/routes.ts, so it never becomes a route.',
     );
     expect(warned.err).toContain(
-      'Move it into app/routes/_app/ or app/routes/_auth/, or name it in app/routes.ts.',
+      'Move it into app/routes/_app/ or app/routes/_auth/, or name it in app/routes.ts. A component that is not a page belongs outside app/routes/.',
     );
     expect((await run(seed, ['check', '--strict'])).code).toBe(1);
   });

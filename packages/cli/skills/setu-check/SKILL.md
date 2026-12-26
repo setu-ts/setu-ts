@@ -548,15 +548,17 @@ The deliberate case silences per page: `{ "id": "setu.W007", "path": "<the page'
 
 ### setu.W010
 
-Move the file into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`.
+Move the file into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`. A
+component that is not a page belongs outside `app/routes/`.
 
 What `setu check` saw: `<path> is not read by app/routes.ts, so it never becomes a route.`
 `app/routes.ts` reads only the folders its `flatRoutes` calls name, so a file directly in
 `app/routes/` or in a folder below it that no `flatRoutes` call covers and that no route helper
 names is ignored. Nothing is reported when the answer is not certain: a `flatRoutes` call without a
-literal `rootDirectory`, a route helper with a computed file, a call or an import this check does
-not know (routes kept in another file, `relative()`), a syntax error, a missing file, or a symbolic
-link. Type declarations and `.test`/`.spec` files are left out.
+literal `rootDirectory`, a route helper or route object with a computed file, a call or an import
+this check does not know (routes kept in another file, `relative()`), a syntax error, a missing
+file, or a symbolic link. Type declarations, `.test`, `.spec`, `.server` and `.client` files are
+left out, and so is a module with no default export, loader or action.
 
 ## Project layout
 

@@ -63,7 +63,7 @@ describe('findPluginPageClaim', () => {
   it('reports an installed package and a starter that can register it', () => {
     expect(findPluginPageClaim('health', new Set(['health-plugin']))).toEqual({
       claimedBy: 'the installed plugin @setu-ts/health-plugin',
-      remedy: 'choose another name for the page',
+      remedy: 'generate the module without --page',
     });
     const starter = findPluginPageClaim('graphql', new Set(['rest-starter']));
     expect(starter?.claimedBy).toContain('@setu-ts/graphql-plugin');

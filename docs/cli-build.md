@@ -26,7 +26,7 @@ can add commands of their own.
   (full-stack prefixes `react-router build`).
 - `npm start` runs the bundle. It does not build: without `dist/main.js` it exits 1 with
   `dist/main.js is missing; run the build script first`.
-- `start:dev` runs `tsx watch main.ts` (full-stack: `tsx dev.ts`), and `start:debug` runs
+- `start:dev` runs `tsx watch main.ts` (full-stack: `tsx watch dev.ts`), and `start:debug` runs
   `node --inspect --import tsx main.ts`.
 - Bun and Deno run source directly, and Workers builds with Wrangler, so `setu build` is for Node.
 - Set `SETU_SOURCE_MAPS=off` to write no source maps.

@@ -60,7 +60,8 @@ export function meta({ error }: { error?: unknown }) {
     const title = error.statusText ? `${error.status} ${error.statusText}` : `${error.status}`;
     return [{ title }];
   }
-  return error === undefined ? [] : [{ title: 'Something went wrong' }];
+  // React Router passes `null` when nothing failed.
+  return error == null ? [] : [{ title: 'Something went wrong' }];
 }
 
 /**
