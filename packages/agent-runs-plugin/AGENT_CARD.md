@@ -29,7 +29,7 @@ string, principal non-empty or null. No background hook runs; a sweep recovers e
 - Tools use transactional idempotency: use the supplied unit of work for database writes and stable
   idempotency key for outside calls.
 - Approvals have deadlines and single-use decisions; default deciders match the original principal.
-  Tenant mismatch is the same 404 as a missing run.
+  Tenant mismatch is the same 404 as a missing run; both are 503 while authentication is failing.
 - Definitions are frozen and versioned. Supply `compatibleVersions` for deliberate migrations.
 - Reading, streaming and cancelling default to the starting principal; `canAccess` widens it.
 - `decide`: 404 unless `canAccess` or `canDecide` passes, 403 when visible but not decidable;

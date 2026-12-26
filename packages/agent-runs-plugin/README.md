@@ -93,7 +93,11 @@ PostgreSQL, `idle_in_transaction_session_timeout` ends a transaction left idle w
 on something else, and `statement_timeout` bounds a single SQL statement that is still running; the
 first covers a hung tool, the second only a slow query. Bound outside calls inside the tool itself.
 `canAccess` governs `get`, `respond` and `cancel`; by default only the starting principal (or, for a
-run started without one, anyone in the tenant) passes, and a refusal is a 404. Models are supplied
+run started without one, anyone in the tenant) passes, and a refusal is a 404. When nobody could
+tell who the caller is, because authentication itself failed, starting a run, deciding an approval
+and every refusal answer 503 (or 500 when a callback answered with an unusable user), the same for a
+run that exists and one that does not; a run anyone in the tenant may read stays readable. A request
+user whose `id` is not non-empty text throws `TypeError`, and nothing is stored. Models are supplied
 per call, so tenant quotas and budget middleware can wrap them using the persisted run identity; see
 [Budgeting a run](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md#budgeting-a-run).
 Approval policies map tool names to `true` or an async predicate, with `timeoutMs` default 86400000,

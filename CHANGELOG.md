@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **auth-plugin, common** — `auth-plugin`: `InvalidPrincipalError`. `common`: `usablePrincipal`,
+  `authenticationFailureInit`, `AuthenticationFailure` and `AUTHENTICATION_FAILURE_STATE_KEY`, for
+  middleware that answers `401` itself, and the address helpers `normalizeIp` and `ipv6ToBigInt`.
 - **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
   an optional parameter, so that Swagger UI shows a field for it.
 - **telemetry-plugin** (M152c, #655) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
@@ -85,6 +88,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **auth-plugin** — Stricter validation of identity values, options, keys and provider answers;
+  `503` while a sign-in store is down.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records

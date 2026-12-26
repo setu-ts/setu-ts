@@ -63,7 +63,9 @@ const app = createApplication({
             tokenEndpoint: 'https://github.com/login/oauth/access_token',
             userinfoEndpoint: 'https://api.github.com/user',
             redirectUri: 'https://app.example.com/auth/github/callback',
-            toPrincipal: (profile) => ({ id: `github|${String(profile.id)}` }),
+            // GitHub's `id` is a number; the principal's id is text.
+            toPrincipal: (profile) =>
+              typeof profile.id === 'number' ? { id: `github|${profile.id}` } : null,
           },
         ],
       },
@@ -88,15 +90,19 @@ afterwards.
   unauthenticated route.
 - **Callback** refuses — `401`, or a redirect to `failureRedirect` with `?error=<code>` — with one
   of four fixed codes: `provider-denied` (the provider reported an error), `state-invalid` (unknown,
-  replayed, expired, issued for another provider, or an RFC 9207 `iss` naming another issuer),
-  `exchange-failed` (no code, token endpoint refused or unreachable, or the ID token failed
-  verification), and `profile-unavailable` (the `oauth2` userinfo endpoint failed). Nothing the
+  replayed, expired, issued for another provider, or an RFC 9207 `iss` that names another issuer or
+  is missing although the provider's discovery document announces it), `exchange-failed` (no code,
+  the token endpoint refused it, or the ID token failed verification), and `profile-unavailable`
+  (the `oauth2` userinfo endpoint refused, or its answer is not a profile). A fifth code,
+  `provider-unavailable`, says that the sign-in could not be decided, and answers `503` instead of
+  `401` (see [When a sign-in cannot be decided](#when-a-sign-in-cannot-be-decided)). Nothing the
   provider said reaches a URL, a body or a log line, and every refusal is written in the
   application's configured error format. The attempt is consumed before the code is exchanged, so a
-  replayed callback fails. An `oidc` ID token is verified by the same verifier as `issuers` —
-  discovery-checked keys, `iss` exact, `aud` containing `clientId` and, with several audiences,
-  `azp` equal to `clientId` — and its `nonce` must match the attempt. `toPrincipal` returning `null`
-  (or throwing) answers `403` `principal-refused`.
+  replayed callback fails, and the provider's `error` is read only after `state` matched. An `oidc`
+  ID token is verified by the same verifier as `issuers` — discovery-checked keys, `iss` exact,
+  `aud` containing `clientId` and, with several audiences, `azp` equal to `clientId` — its `nonce`
+  must match the attempt, and it must have a `sub`. `toPrincipal` returning `null` answers `403`
+  `principal-refused`.
 - **Sign-in** records the principal with `methods: ['fed']` and **regenerates the session id**, so a
   session id planted before authentication does not survive into the authenticated session. Provider
   tokens are handed to `onTokens` and stored nowhere else.
@@ -136,6 +142,42 @@ This route reads a JSON body. Under `SessionPlugin({ csrf })` an unsafe request 
 token answers `403`, so a JSON client sends the token in the `x-csrf-token` header, and a form posts
 it in the `_csrf` field.
 
+`verifyCredentials` calls your `local.verify`. Pass the hasher the stored hash even when there is no
+such user: `verify` then does the same work and answers `false`, so both answers take the same time.
+
+```typescript
+import { AuthPlugin, PasswordHasher } from '@setu-ts/auth-plugin';
+import { createRuntimeServices } from '@setu-ts/runtime';
+
+declare const users: {
+  findByEmail(email: string): Promise<{ id: string; passwordHash: string } | null>;
+  savePasswordHash(id: string, passwordHash: string): Promise<void>;
+};
+
+const hasher = new PasswordHasher(createRuntimeServices());
+
+AuthPlugin({
+  signIn: { providers: [] },
+  local: {
+    verify: async (email, password) => {
+      const user = await users.findByEmail(email);
+      const ok = await hasher.verify(user?.passwordHash, password);
+      if (user === null || !ok) return null;
+      // A hash made with fewer iterations than configured is replaced now.
+      if (hasher.needsRehash(user.passwordHash)) {
+        await users.savePasswordHash(user.id, await hasher.hash(password));
+      }
+      return { id: user.id };
+    },
+  },
+});
+```
+
+The time is the same only when every stored hash was made with the configured `iterations`, so
+replace older hashes as shown after raising the number.
+[Limit sign-in attempts for one account](./auth-limits-events.md#limit-sign-in-attempts-for-one-account)
+shows the rate limits for this route.
+
 **Logging out.** `POST /auth/logout` ends the local session and redirects to `/` — or, for the one
 `oidc` provider that sets `rpInitiatedLogout`, when the session signed in through that provider, to
 its advertised end-session endpoint with `client_id` and `post_logout_redirect_uri`. A password
@@ -172,15 +214,17 @@ app.router.get('/account', (ctx) =>
 - **A stored principal is a snapshot.** Roles revoked after sign-in stay in force until the session
   ends. `signIn.refreshPrincipal(stored)` re-reads it on every request: return the current
   principal, or `null` to make the request anonymous. It runs per request, so it is opt-in; a
-  throwing re-read, or one returning another user's `id`, is treated as anonymous, never as the
-  stale snapshot. The request gets a copy of what the re-read returns: the `IPrincipal` fields
-  (`id`, `roles`, `permissions`, `scopes`, `actor`, `claims`), each read once even when it is a
-  getter (a throwing getter reads as anonymous), plus — for a plain object only — its own enumerable
-  string- and symbol-keyed properties (an accessor is copied as the value it returned). Nothing else
-  is kept: not a class instance's internals or methods, not non-enumerable extras. The `id` must
-  come back in the type the session stored (`'1'` and `1` differ). An app that needs the original
-  object keeps its own reference to it by `id`. The principal given to `IAuthSessionService.signIn`
-  is stored as JSON, so give it a plain object.
+  re-read returning another user's `id` is treated as anonymous. One that throws or takes longer
+  than five seconds has decided nothing: the request has no user, a route that needs one answers
+  `503`, and the session keeps its record. The stale snapshot is never used. The request gets a copy
+  of what the re-read returns: the `IPrincipal` fields (`id`, `roles`, `permissions`, `scopes`,
+  `actor`, `claims`), each read once even when it is a getter (a throwing getter counts as a
+  throwing re-read), plus — for a plain object only — its own enumerable string- and symbol-keyed
+  properties (an accessor is copied as the value it returned). Nothing else is kept: not a class
+  instance's internals or methods, not non-enumerable extras. The `id` must be text, so turn a
+  numeric key into one with `String(user.id)`. An app that needs the original object keeps its own
+  reference to it by `id`. The principal given to `IAuthSessionService.signIn` is stored as JSON, so
+  give it a plain object.
 - **Ending every session of one user** is `signIn.sessionStamp` (else `accounts.sessionStamp`) — see
   below.
 - **`IAuthSessionService.current(ctx)` reads the stored snapshot without re-checking it.** Use
@@ -188,6 +232,25 @@ app.router.get('/account', (ctx) =>
   snapshot present while this request is anonymous; a definite stamp mismatch deletes the auth
   record, so subsequent snapshot reads return null. The plugin's passkey registration uses the
   verified read and applies the same mismatch revocation.
+
+### When a sign-in cannot be decided
+
+Since 0.15.0, a sign-in that nobody could decide answers `503` `provider-unavailable`, or redirects
+to `failureRedirect` with `?error=provider-unavailable`. It says nothing about the person signing
+in, so tell them to try again. It happens when:
+
+- the provider, its discovery document or its keys do not answer within their time limit, its token
+  or userinfo endpoint answers `408`, `429` or a `5xx`, or it sends the browser back with
+  `error=server_error` or `error=temporarily_unavailable`;
+- a SAML provider's `store` fails;
+- the application's `toPrincipal`, `sessionStamp` or `mfa.required` throws or takes longer than five
+  seconds.
+
+So let a database error leave `toPrincipal`, and return `null` only to refuse the user. A
+`toPrincipal` that answers with a user that cannot be used, such as one with an empty `id`, throws
+`InvalidPrincipalError`, which `errorHandler` answers with `500`. An application that calls
+`IAuthSessionService.signIn` itself gets the same errors: the one for a failed `sessionStamp` or
+`mfa.required` carries the `503`, and nothing is recorded.
 
 ### In the full-stack template
 
@@ -390,12 +453,14 @@ presented while the stamp differed, and any copy of an encrypted-cookie session 
 server-side record, even after it was presented), authenticate again if the stamp is restored. So a
 stamp must only move forward on either strategy: to end sessions, set a new value, never an old one.
 
-A throwing reader or malformed return suspends only this request and leaves the record and id
-unchanged, so an identity-store outage does not sign everyone out. `verifiedCurrent(ctx)` applies
-the same mutation for the plugin's own identity reads. Read-only `fromHeaders` callers (including
-WebSocket upgrades) remain suspension-only because they cannot commit a session change, and so does
-the auth middleware when a custom `middleware.priority` runs it before the session middleware has
-loaded the session.
+A reader that throws, takes longer than five seconds or returns anything but a string or `null`
+suspends only this request and leaves the record and id unchanged, so an identity-store outage does
+not sign everyone out. A route that needs a user answers `503` meanwhile, not `401`. Let a store
+error leave the reader: `null` would count as a changed stamp and end the session.
+`verifiedCurrent(ctx)` applies the same mutation for the plugin's own identity reads. Read-only
+`fromHeaders` callers (including WebSocket upgrades) remain suspension-only because they cannot
+commit a session change, and so does the auth middleware when a custom `middleware.priority` runs it
+before the session middleware has loaded the session.
 
 ```typescript
 import type { IPrincipal } from '@setu-ts/common';
@@ -443,8 +508,9 @@ bump never ends anything. Without `refreshPrincipal`, read the stamp from the us
 
 - **The reader runs at sign-in and on every request.** At sign-in it receives the principal you pass
   to `signIn`; on a request, the principal `refreshPrincipal` returned (or the stored snapshot
-  without one). A reader that throws, or returns anything but a string or `null`, makes the request
-  anonymous; at sign-in the same failure rejects `signIn` and records nothing.
+  without one). At sign-in, a reader that throws or takes longer than five seconds rejects `signIn`
+  with an error that carries a `503`, and one that answers something else rejects it with
+  `TypeError`. Nothing is recorded in either case.
 - **`null` means "no stamp"** and matches only a session recorded with none. Enabling `sessionStamp`
   on a running application ends every existing session whose user already has a stamp.
 - **Only the digest is stored.** Under `SessionPlugin({ mode: 'sign' })` the client can read the
@@ -555,13 +621,14 @@ Three routes per provider:
 
 **What the ACS checks.** The assertion must be signed by one of `idp.certs` (a signature only on the
 response envelope is not enough, and an unsigned or encrypted assertion is refused); its `Issuer`
-must equal `idp.entityId`; its `Audience` must be `entityId`; every `SubjectConfirmationData` must
-name `acsUrl` as its `Recipient` and carry an `InResponseTo` naming the consumed request (the
-response envelope is unsigned when only the assertion is, so its own `InResponseTo` cannot bind the
-assertion); `NotBefore`/`NotOnOrAfter` must hold with 60 seconds of skew; the response's
-`InResponseTo` must name a pending request this server issued for this provider, and that request is
-consumed — once; the assertion `ID` must not have been used before; and the browser must present the
-binding cookie set at login.
+must equal `idp.entityId`; its `Audience` must be `entityId`; one bearer `SubjectConfirmation` must
+meet every condition itself, that is one `SubjectConfirmationData` with `acsUrl` as its `Recipient`,
+an `InResponseTo` naming the consumed request (the response envelope is unsigned when only the
+assertion is, so its own `InResponseTo` cannot bind the assertion), a `NotOnOrAfter` that has not
+passed and no `NotBefore`; the assertion's own `NotBefore`/`NotOnOrAfter` must hold, and every time
+allows 60 seconds of skew; the response's `InResponseTo` must name a pending request this server
+issued for this provider, and that request is consumed — once; the assertion `ID` must not have been
+used before; and the browser must present the binding cookie set at login.
 
 Two posts of one captured response cannot both sign in. The `Issuer` and `NameID` the plugin checks
 and hands to `toPrincipal` are read from the signed assertion's own `<Issuer>` and
@@ -571,16 +638,32 @@ attribute could stand in for them — and an assertion missing either is refused
 including resistance to signature-wrapping, is delegated to
 [`@node-saml/node-saml`](https://github.com/node-saml/node-saml) rather than hand-written.
 
+Since 0.15.0, every signature and digest must use SHA-256 or SHA-512: `rsa-sha256`, `rsa-sha512`, or
+RSA-PSS with SHA-256. A response with a document type declaration, or one that is not UTF-8, is
+refused.
+
+**`idp.certs`** holds X.509 certificates, not public keys: one certificate per entry, as PEM text or
+as the plain base64 text that IdP metadata contains. Indentation, and line breaks typed as `\n`, are
+accepted. Each is read while the application starts and needs an RSA key of at least 2048 bits; any
+other stops the start with `AuthPluginConfigurationError`, naming the entry. Validity dates are not
+checked.
+
+**`profile.attributes`** maps each attribute's `Name` to the list of its text values, also when
+there is only one: `profile.attributes.email?.[0]`. An attribute without a text value is an empty
+list.
+
 **Refusals** answer `401` — or redirect to `failureRedirect` with `?error=<code>` — with one of two
-fixed codes, and the library's own message reaches only the `debug` log:
+fixed codes, and `503` or the same redirect when the login could not be decided. The library's own
+message reaches only the `debug` log:
 
-| Code                | Meaning                                                                                                            |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `assertion-invalid` | The response did not verify, answered no pending request, or reused an assertion id.                               |
-| `state-invalid`     | The response answers a login this browser did not start: another browser's request, or a missing or wrong binding. |
+| Code                   | Meaning                                                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `assertion-invalid`    | The response did not verify, answered no pending request, or reused an assertion id.                               |
+| `state-invalid`        | The response answers a login this browser did not start: another browser's request, or a missing or wrong binding. |
+| `provider-unavailable` | `503`: the provider's `store`, or the application's `toPrincipal`, `sessionStamp` or `mfa.required`, failed.       |
 
-`toPrincipal` returning `null` (or throwing) answers `403` `principal-refused`. A sign-in held for a
-second factor redirects to `signIn.mfa.challengePath` when set.
+`toPrincipal` returning `null` answers `403` `principal-refused`. A sign-in held for a second factor
+redirects to `signIn.mfa.challengePath` when set.
 
 **Why a second cookie.** The IdP returns by a cross-site `POST`, which the session cookie's default
 `SameSite=Lax` does not accompany, so the pending request cannot live in the session. It lives in
@@ -797,6 +880,8 @@ app.router.get('/account/bank', {
   behind its own authorization. A PASSKEY is a second factor too: with `signIn.mfa` configured, a
   one-factor session cannot register one — not even the first — unless `PasskeyOptions.mayRegister`
   admits it, so a stolen password cannot add a passkey beside a TOTP factor (see Passkeys).
+- **`mfa.required` must answer.** When it throws or takes longer than five seconds, the sign-in
+  answers `503` and nothing is recorded; it is never read as "no second factor".
 - **Pending sign-in.** When `mfa.required` returns `true`, `signIn` does NOT sign the session in. It
   stores a `PendingSignIn` record under a private session key and returns `second-factor-required`.
   The session is anonymous until `completeSignIn` (or `completeSignInWithRecoveryCode`) succeeds, at
@@ -855,7 +940,7 @@ app.router.get('/account/bank', {
 `POST <basePath>/passkeys/login/verify` (`basePath` defaults to `/auth`) — and lets a passkey
 assertion with user verification count as the second factor for `signIn.mfa`'s step-up model.
 Registration and authentication ceremonies are WebAuthn Level 2 with attestation conveyance `none`;
-ES256, RS256 and EdDSA credentials are accepted.
+ES256, RS256 and EdDSA credentials are accepted; an RS256 key needs at least 2048 bits.
 
 The verifier is **zero-dependency**: a bounded CBOR/COSE decoder over `runtime.subtle`. It does not
 use `@simplewebauthn/server`, because importing that library installs a global `Reflect.getMetadata`
@@ -903,6 +988,14 @@ const app = createApplication({
   ],
 });
 ```
+
+The browser and the authenticator show an account name for each passkey: the principal's `id`,
+unless `passkeys.userName(principal)` (since 0.15.0) answers another text, such as the email
+address.
+
+When `resolvePrincipal`, `refreshPrincipal`, `sessionStamp` or `mfa.required` throws or takes longer
+than five seconds, the passkey routes answer `503`. `resolvePrincipal` returning `null` stays a
+refusal.
 
 The browser calls the routes with `navigator.credentials` and the CSRF header token the session
 plugin's form CSRF check requires:

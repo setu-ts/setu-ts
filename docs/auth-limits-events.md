@@ -30,7 +30,9 @@ case they share one budget on purpose.
 
 The factory validates its options once and throws before any request: `max` must be an integer from
 0 to 999999999999999 (`RangeError`), `windowMs` a positive integer number of milliseconds
-(`RangeError`), and `policyName` a non-empty printable-ASCII string (`TypeError`).
+(`RangeError`), `policyName` a non-empty printable-ASCII string (`TypeError`), and `ipv6Prefix` an
+integer from 32 to 128 (`RangeError`). `ipv6Prefix` beside a `keyGenerator` is refused with
+`TypeError`, because only the default key reads it.
 
 A store result whose `count` is not a non-negative whole number, or whose `resetTime` is not finite,
 answers 429 for a full window (fail closed): the limiter refuses rather than serves when it cannot
@@ -78,13 +80,20 @@ The default key resolves in this order: the authenticated principal, the client 
 `ipSecurityMiddleware` (see `http-security-plugin`), `IRequest.ip`, and only then one global
 `'anonymous'` bucket — shared by every caller for whom none of the three resolved.
 
+An IPv4 caller is counted per address. An IPv6 caller is counted per network, `/64` unless
+`ipv6Prefix` says otherwise (since 0.15.0), because one subscriber usually holds a whole `/64`. An
+IPv4 address written as IPv6 (`::ffff:192.0.2.1`, or the NAT64 form `64:ff9b::192.0.2.1`) counts as
+the IPv4 address. A 6to4 address (`2002::/16`) is grouped by `/48` at the longest. To keep this
+grouping in a `keyGenerator` of your own, call `defaultRateLimitKey(ctx, ipv6Prefix)` inside it.
+
 <!-- assert:js -->
 
-| Expression                                                                                                          | Value              |
-| ------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { user: { id: 'u1' } }, state: new Map() })` | `"user:u1"`        |
-| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { ip: '203.0.113.7' }, state: new Map() })`  | `"ip:203.0.113.7"` |
-| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: {}, state: new Map() })`                     | `"anonymous"`      |
+| Expression                                                                                                             | Value                    |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { user: { id: 'u1' } }, state: new Map() })`    | `"user:u1"`              |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { ip: '203.0.113.7' }, state: new Map() })`     | `"ip:203.0.113.7"`       |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { ip: '2001:db8:1:2::7' }, state: new Map() })` | `"ip:2001:db8:1:2::/64"` |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: {}, state: new Map() })`                        | `"anonymous"`            |
 
 Node, Deno and Bun populate `IRequest.ip` with the socket peer, so an unauthenticated caller uses
 `ip:<peer>` even without IP security middleware. Workers and plain fetch calls have no peer and
@@ -129,20 +138,76 @@ rateLimitMiddleware({
 });
 ```
 
-| Option            | Type                     | Default                                               | Description                                                              |
-| ----------------- | ------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `windowMs`        | `number`                 | -                                                     | Window length in ms; a positive integer.                                 |
-| `max`             | `number`                 | -                                                     | Max requests per window per key; 0 to 999999999999999.                   |
-| `store`           | `RateLimitStore`         | `MemoryRateLimitStore`                                | Counter backend.                                                         |
-| `keyGenerator`    | `(ctx) => string`        | principal → client IP → `IRequest.ip` → `'anonymous'` | Caller identity for the counter.                                         |
-| `message`         | `string`                 | `'Rate limit exceeded'`                               | 429 body message.                                                        |
-| `standardHeaders` | `boolean`                | `true`                                                | Emit the draft-11 `RateLimit` and `RateLimit-Policy` fields.             |
-| `policyName`      | `string`                 | `'default'`                                           | Policy name in both fields and `violated-policies`; use distinct names.  |
-| `exclude`         | `readonly PathPattern[]` | six operational paths                                 | Paths skipped entirely; strings match exactly and regexps test the path. |
+| Option            | Type                                 | Default                                               | Description                                                                                                      |
+| ----------------- | ------------------------------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `windowMs`        | `number`                             | -                                                     | Window length in ms; a positive integer.                                                                         |
+| `max`             | `number`                             | -                                                     | Max requests per window per key; 0 to 999999999999999.                                                           |
+| `store`           | `RateLimitStore`                     | `MemoryRateLimitStore`                                | Counter backend.                                                                                                 |
+| `keyGenerator`    | `(ctx) => string \| Promise<string>` | principal → client IP → `IRequest.ip` → `'anonymous'` | Caller identity for the counter. Any answer but a non-empty string throws `TypeError` before the store is asked. |
+| `ipv6Prefix`      | `number`                             | `64`                                                  | Since 0.15.0. Length of the IPv6 network the default key counts, 32 to 128.                                      |
+| `message`         | `string`                             | `'Rate limit exceeded'`                               | 429 body message.                                                                                                |
+| `standardHeaders` | `boolean`                            | `true`                                                | Emit the draft-11 `RateLimit` and `RateLimit-Policy` fields.                                                     |
+| `policyName`      | `string`                             | `'default'`                                           | Policy name in both fields and `violated-policies`; use distinct names.                                          |
+| `exclude`         | `readonly PathPattern[]`             | six operational paths                                 | Paths skipped entirely; strings match exactly and regexps test the path.                                         |
 
 `MemoryRateLimitStore` reclaims expired windows on `increment()` with a doubling-threshold sweep
 starting at 1,024 entries. Each key retains its own window duration; live windows are never evicted
 for a hard cap, so active rate limits survive cleanup.
+
+### Limit sign-in attempts for one account
+
+A limit per address slows one client down. It does not slow down many clients that try passwords for
+the same account. Put two limiters on the login route: the first counts the address, the second the
+email that was sent.
+
+```typescript
+import { defaultRateLimitKey, rateLimitMiddleware } from '@setu-ts/auth-plugin';
+import type { RateLimitStore } from '@setu-ts/auth-plugin';
+import type { IRequestContext, IRouterApi } from '@setu-ts/common';
+import { requestSizeMiddleware } from '@setu-ts/http-security-plugin';
+
+/** The email that was sent, in the form the counter uses, or the caller's own key without one. */
+async function emailKey(ctx: IRequestContext): Promise<string> {
+  const body = await ctx.request.json<{ email?: unknown } | null>();
+  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  return email === '' ? defaultRateLimitKey(ctx) : `email:${email.slice(0, 254)}`;
+}
+
+export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
+  const windowMs = 15 * 60_000;
+  router.post('/login', {
+    middleware: [
+      requestSizeMiddleware({ maxBodySize: 4_096 }),
+      rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
+      rateLimitMiddleware({
+        policyName: 'login-email',
+        windowMs,
+        max: 10,
+        store,
+        keyGenerator: emailKey,
+      }),
+    ],
+    handler: async (ctx) => {
+      const form = await ctx.request.json<{ email?: unknown; password?: unknown } | null>();
+      if (typeof form?.email !== 'string' || typeof form.password !== 'string') {
+        return ctx.response.status(400).json({ error: 'Send an email and a password' });
+      }
+      // …check the password and sign the user in
+      return ctx.response.json({ email: form.email });
+    },
+  });
+}
+```
+
+- **The order matters.** A client over its own limit is refused before the email is counted.
+- **Use the same form of the email as your user lookup.** If the lookup ignores case, so must the
+  key.
+- **The body is read before the request is counted**, so bound it. `requestSizeMiddleware` refuses a
+  declared size over the limit; `RuntimePlugin({ maxBodyBytes })` bounds a body that declares none.
+- **A limit by email can lock its owner out.** Anybody who knows an address can spend its budget,
+  and the owner then waits for the window to end. Never use the email limit without the address
+  limit, keep `max` well above what a person mistypes, and offer another way in, such as a password
+  reset or a passkey.
 
 ## Weighted quotas (M134)
 
@@ -159,8 +224,11 @@ integer units (tokens or micro-dollars).
 `QuotaReservation`; `settle(receipt, actual)` refunds or adds the difference to the original window,
 keeping usage between zero and `Number.MAX_SAFE_INTEGER`. `release(receipt)` settles zero.
 Settlement is idempotent, including concurrent calls; fabricated and foreign receipts throw
-`TypeError`. A store failure fails closed with `QuotaStoreUnavailableError`, which carries a
-value-free 503 status hint like `RateLimitStoreUnavailableError`.
+`TypeError`. When the store fails during `settle` or `release`, the receipt stays open (since
+0.15.0): call either one again with the same receipt. Every attempt carries the same id and the
+store applies an id once, so a retry within an hour never charges twice, and the first amount the
+store applied stands. A store failure fails closed with `QuotaStoreUnavailableError`, which carries
+a value-free 503 status hint like `RateLimitStoreUnavailableError`.
 
 `name` matches `[a-z0-9-]+`; keys are non-empty, well-formed Unicode strings of at most 512 UTF-8
 bytes. `limit` is a number or an asynchronous per-key callback returning a number or undefined
@@ -176,7 +244,9 @@ window.
 key, `remaining` never goes below zero, and `windowEndsAt` is the window's end in epoch
 milliseconds. It checks the key and resolves the limit exactly as `reserve` does, so a budget meter
 built on it cannot disagree with what the quota admits. A custom `IQuotaStore` implements
-`read(key, windowId)`, answering `0` for a window it has no counter for.
+`read(key, windowId)`, answering `0` for a window it has no counter for, and
+`adjust(key, windowId, delta, expireAt, adjustmentId)`, which applies each `adjustmentId` once. The
+shipped stores remember an id for one hour.
 
 Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ client, namespace })`
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and
@@ -246,7 +316,10 @@ can document which operations require authentication without either package impo
 is documented as protected; one carrying `publicRoute()` is documented as public.
 
 The brand is symbol-keyed and non-enumerable — guard behaviour is unchanged — and it carries
-authentication presence, plus the OAuth scopes a `requireScopes` guard requires. An OpenAPI security
+authentication presence, plus the OAuth scopes a `requireScopes` guard requires. Since 0.15.0 it
+also carries the role, permission and strategy names a guard checks. `AuthPlugin` compares them with
+its configuration while the application starts (see
+[Guards](../packages/auth-plugin/README.md#guards)); no document shows them. An OpenAPI security
 requirement names a scheme, not a role, so `requireRole('admin')` documents that authentication is
 required and nothing about the role; scopes are merged, sorted and de-duplicated into the derived
 requirement's scope list.
@@ -327,10 +400,13 @@ check.
 A failure event NEVER carries the submitted identifier or secret. `userId` appears only when the
 server knew the identity independently of the submission; `tenantId` when multi-tenancy resolved
 one. `reason` is a closed set — the OAuth paths answer `provider-denied`, `state-invalid`,
-`exchange-failed`, `profile-unavailable` and `principal-refused`; the SAML ACS answers
-`assertion-invalid`, `state-invalid` and `principal-refused`; passkeys answer their own ceremony
-reasons plus `principal-refused` and `pending-missing`; the TOTP verifier answers `invalid-code`,
-`locked`, `not-enrolled` and `no-pending`; a refused password answers `invalid-credentials`.
+`exchange-failed`, `profile-unavailable`, `provider-unavailable` and `principal-refused`; the SAML
+ACS answers `assertion-invalid`, `state-invalid`, `provider-unavailable` and `principal-refused`;
+passkeys answer their own ceremony reasons plus `principal-refused`, `provider-unavailable` and
+`pending-missing`; the TOTP verifier answers `invalid-code`, `locked`, `not-enrolled` and
+`no-pending`; a refused password answers `invalid-credentials`. `provider-unavailable` (since
+0.15.0) says that the sign-in could not be decided, because a provider, a store or one of the
+application's own callbacks failed; do not count it against the user.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';

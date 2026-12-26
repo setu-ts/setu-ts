@@ -84,18 +84,19 @@ a compile error. It infers the target type from an annotated check parameter
 These are not options. Each is the same for the route guard, the decorator, and the imperative
 calls, because all four reach one evaluator.
 
-| Situation                                                      | Outcome                                                                |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| The check returns `true` (or a promise of `true`)              | Allowed                                                                |
-| The check returns anything else — `false`, `1`, `'yes'`, `{}`  | Denied                                                                 |
-| The check or `before` throws or rejects                        | Denied, and reported once to the logger (never the target)             |
-| No principal, and the ability is not `anonymous`               | Denied `401`, the check is not called                                  |
-| `before` returns `true` / `undefined` / anything else          | Allowed / falls through to the check / denied (`null` denies)          |
-| Denied, no principal                                           | `401 Unauthorized`, "Authentication required"                          |
-| Denied, signed-in principal                                    | `403 Forbidden`, "Insufficient privileges" — the policy is never named |
-| No `AuthPlugin` registered                                     | `501 Not Implemented` — the route is never served unguarded            |
-| A route guard names a policy or ability that is not registered | `app.start()` fails, naming the route, policy, and ability             |
-| An imperative call names an unknown policy or ability          | The call rejects with `UnknownPolicyError`, naming it                  |
+| Situation                                                      | Outcome                                                                           |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| The check returns `true` (or a promise of `true`)              | Allowed                                                                           |
+| The check returns anything else — `false`, `1`, `'yes'`, `{}`  | Denied                                                                            |
+| The check or `before` throws or rejects                        | Denied, and reported once to the logger (never the target)                        |
+| No principal, and the ability is not `anonymous`               | Denied `401`, the check is not called                                             |
+| `before` returns `true` / `undefined` / anything else          | Allowed / falls through to the check / denied (`null` denies)                     |
+| Denied, no principal                                           | `401 Unauthorized`, "Authentication required"                                     |
+| Denied, no principal because authentication itself failed      | `503`, or `500` for a callback that answered with an unusable user (since 0.15.0) |
+| Denied, signed-in principal                                    | `403 Forbidden`, "Insufficient privileges" — the policy is never named            |
+| No `AuthPlugin` registered                                     | `501 Not Implemented` — the route is never served unguarded                       |
+| A route guard names a policy or ability that is not registered | `app.start()` fails, naming the route, policy, and ability                        |
+| An imperative call names an unknown policy or ability          | The call rejects with `UnknownPolicyError`, naming it                             |
 
 The refusal bodies are the same ones `requireRole` writes, in whatever error format you configured.
 
@@ -156,6 +157,11 @@ export async function approve(ctx: IRequestContext, invoice: Invoice): Promise<v
 [`errorHandler`](../packages/exceptions/README.md) installed a denied `authorize` answers exactly
 the body a guard's refusal would. Without `errorHandler` it is an ordinary error and the kernel
 answers `500`.
+
+A guard knows the request, and so whether
+[authentication itself failed](../packages/auth-plugin/README.md#when-a-check-cannot-answer).
+`authorize` knows it only from its target: when the target is an object that carries the request as
+`context`, a caller nobody could identify is answered `503` instead of `401`. `can` answers `false`.
 
 ## The Class Form
 
@@ -290,6 +296,7 @@ const app = createApplication({
       rbac: {
         roles: {
           viewer: { permissions: ['invoices:read'] },
+          // An inherited role must be configured here too, or the start fails.
           approver: { permissions: ['invoices:approve'], inherits: ['viewer'] },
           'org-admin': { permissions: ['reports:read'] },
         },
@@ -456,9 +463,10 @@ export async function canApprove(
 
 `context` is what makes the check compare the scope against the request's resolved tenant. Without
 it, a check for a tenant other than the one the request resolved to is answered from the grants
-alone, so a principal holding a role in tenant B passes a check for B made while serving tenant A. A
-queue job or a scheduled task has no request and so no tenant to compare; leave `context` out there,
-and pass the scope the job itself is about.
+alone, so a principal holding a role in tenant B passes a check for B made while serving tenant A.
+`authorize` takes the same target and rejects instead of answering `false`. A queue job or a
+scheduled task has no request and so no tenant to compare; leave `context` out there, and pass the
+scope the job itself is about.
 
 ## OpenAPI
 

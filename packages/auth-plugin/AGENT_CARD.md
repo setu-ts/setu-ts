@@ -43,7 +43,11 @@ if (principal === null) {
 
 - For signed route links, `ISignedValues.signRoute` binds the method. Sign GET for HEAD callers.
 - Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
-- API-key `validate`: null = bad; throw → 503.
+- A principal `id` is non-empty text (`String(user.id)`); anything else is `InvalidPrincipalError`.
+- API-key `validate`: null = bad; throw → 503. Other callbacks and stores that throw: guarded routes
+  answer 503, not 401. Return null only for "no user".
+- `sign` without `expiresIn` ends the token after 15 minutes; `'never'` for no end.
+- Login: `hasher.verify(user?.passwordHash, password)`; a missing user takes the same work.
 - JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
 - `requireAuth({ strategies: ['api-key'] })` selects strategies by configured name.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
