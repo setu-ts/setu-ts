@@ -344,10 +344,10 @@ describe('RabbitMqBroker per-message replay racing a stop', () => {
     await broker.disconnect();
   });
 
-  it('a disconnect while the consumer is re-created cancels the re-created consumer', async () => {
+  it('a disconnect while the consumer is re-created closes its channel', async () => {
     const { fresh } = await replayDuringStop(1, (broker) => broker.disconnect());
-    expect(calls(fresh, 'consume')).toBe(1);
-    expect(calls(fresh, 'cancel')).toBe(1);
+    expect(fresh.closed).toBe(true);
+    expect(calls(fresh, 'consume')).toBe(0);
   });
 
   it('a consumer unsubscribed while an earlier one is re-created is not re-created', async () => {
@@ -371,7 +371,9 @@ describe('RabbitMqBroker channel errors', () => {
     return { clock, connection, broker, logs };
   }
 
-  const refused = new Error('Channel closed by server: 406 (PRECONDITION-FAILED)');
+  const refused = Object.assign(new Error('Channel closed by server: 406 (PRECONDITION-FAILED)'), {
+    code: 406,
+  });
 
   it('a server-closed shared channel is replaced: publishes and consumers resume, health is faulted meanwhile', async () => {
     const { clock, connection, broker, logs } = setupLogged();
@@ -393,18 +395,17 @@ describe('RabbitMqBroker channel errors', () => {
     await clock.advance(500);
     await flush();
 
-    // A fresh shared channel carries publishes and the replayed consumer.
+    // A fresh shared channel carries the replayed consumer; publishes have their own.
     const fresh = channel(connection, 1);
     expect(connection.channels.length).toBe(2);
     expect(calls(shared, 'close')).toBe(1);
     await broker.publish('t', { n: 1 });
-    expect(calls(fresh, 'publish')).toBe(1);
-    expect(calls(shared, 'publish')).toBe(0);
+    expect(calls(channel(connection, 2), 'publish')).toBe(1);
     await fresh.deliver(JSON.stringify({ n: 2 }), {}, consumedQueue(fresh));
     await flush();
     expect(received).toEqual([{ n: 2 }]);
     expect(logs.filter((line) => line.startsWith('RabbitMQ channel error:'))).toEqual([
-      'RabbitMQ channel error: Error: Channel closed by server: 406 (PRECONDITION-FAILED)',
+      'RabbitMQ channel error: Error: Channel closed by server: 406 (PRECONDITION-FAILED) (code=406)',
     ]);
     await broker.disconnect();
   });

@@ -405,6 +405,9 @@ describe('late settlement of an invoked publish', () => {
     const h = await outboxHarness({
       options: { relay: { ...RELAY, maxAttempts: 1 } },
       observer,
+      // A reachable broker makes the expired publish an ordinary failure, so
+      // the row exhausts its single attempt and becomes failed as before.
+      reachable: () => Promise.resolve(true),
     });
     const id = await h.write({ n: 1 });
     h.broker.behaviour = async () => {
@@ -433,6 +436,9 @@ describe('late settlement of an invoked publish', () => {
     const h = await outboxHarness({
       options: { relay: { ...RELAY, maxAttempts: 1 } },
       observer,
+      // A reachable broker makes the expired publish an ordinary failure, so
+      // the row exhausts its single attempt and becomes failed as before.
+      reachable: () => Promise.resolve(true),
     });
     const id = await h.write({ n: 1 });
     h.broker.behaviour = async () => {

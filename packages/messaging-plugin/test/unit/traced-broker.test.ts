@@ -42,6 +42,7 @@ describe('TracedBroker', () => {
       connect: async () => {},
       disconnect: async () => {},
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       isHealthy: () => Promise.resolve(true),
       publish: async () => {},
@@ -103,6 +104,7 @@ describe('TracedBroker', () => {
       connect: async () => {},
       disconnect: async () => {},
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       isHealthy: () => Promise.resolve(true),
       publish: async () => {},
@@ -172,6 +174,7 @@ describe('TracedBroker', () => {
       connect: async () => {},
       disconnect: async () => {},
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       isHealthy: () => Promise.resolve(true),
       publish: async () => {},
@@ -228,6 +231,7 @@ describe('TracedBroker', () => {
       connect: async () => {},
       disconnect: async () => {},
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       isHealthy: () => Promise.resolve(true),
       publish: async () => {},
@@ -270,6 +274,7 @@ describe('TracedBroker', () => {
       connect: () => Promise.resolve(),
       disconnect: () => Promise.resolve(),
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(undefined),
       publish: () => Promise.resolve(),
       publishWithHeaders: () => Promise.resolve(),
@@ -291,6 +296,7 @@ describe('TracedBroker', () => {
       connect: () => Promise.resolve(),
       disconnect: () => Promise.resolve(),
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       publish: () => Promise.resolve(),
       publishWithHeaders: (
@@ -348,6 +354,7 @@ describe('TracedBroker', () => {
       connect: () => Promise.resolve(),
       disconnect: () => Promise.resolve(),
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       publish: () => Promise.resolve(),
       publishWithHeaders: () => Promise.resolve(),
@@ -436,6 +443,7 @@ function recordingInner(): {
       calls.push('isReady');
       return true;
     },
+    drainHandlers: () => Promise.resolve(0),
     reachability: () => {
       calls.push('reachability');
       return Promise.resolve(undefined);
@@ -628,6 +636,7 @@ describe('TracedBroker branch coverage', () => {
       connect: async () => {},
       disconnect: async () => {},
       isReady: () => true,
+      drainHandlers: () => Promise.resolve(0),
       reachability: () => Promise.resolve(true),
       isHealthy: () => Promise.resolve(true),
       publish: async () => {},

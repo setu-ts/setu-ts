@@ -84,7 +84,7 @@ against real backends:
 
 | Broker          | On a handler failure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kafka           | Order kept by blocking: the offset stays uncommitted, so one failing message stalls its partition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Kafka           | Order kept by blocking: later messages of the partition wait while the failed one is retried, and go on once it is dead-lettered                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Pub/Sub         | Best-effort order on an ordering subscription (`enableMessageOrdering`): since 0.14.0 the broker runs one handler at a time per ordering key. After a failure it nacks later messages without running them until any tracked held-back message of that key is redelivered. A later message can then run while the failed one still awaits redelivery, even before it is dead-lettered (past 10,000 held ordering keys, see [Pub/Sub retries and dead letters](https://setu-ts.dev/docs/messaging-brokers/#pubsub-retries-and-dead-letters)). The client library alone ran 12 handlers of one key at once (emulator, 2026-11-23) |
 | Service Bus     | Order kept by blocking ONLY at `maxConcurrentCalls: 1` (the broker's default): the abandoned message is redelivered before the next is handled. At `maxConcurrentCalls: 2` the later message is handled first, so order is LOST. Measured both ways 2026-10-07                                                                                                                                                                                                                                                                                                                                                                  |
 | RabbitMQ        | Order lost on retry: later messages for the key are handled while the failed one waits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -176,6 +176,7 @@ queue.process<{ orderId: string }>('publish-order-placed', async (job) => {
 | `name`                | `string`                                                             | —                | Instance name for multi-instance setups.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `serializer`          | `ISerializer`                                                        | `JsonSerializer` | Payload serializer.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `tracing`             | `boolean`                                                            | `true`           | Create broker producer/consumer spans when telemetry is registered.                                                                                                                                                                                                                                                                                                                                                        |
+| `drainTimeoutMs`      | `number`                                                             | `5_000`          | How long a stop waits for running handlers, in milliseconds; `0` does not wait. See [Stopping](https://setu-ts.dev/docs/messaging-brokers/#stopping).                                                                                                                                                                                                                                                                      |
 | `chainReadyTimeoutMs` | `number`                                                             | `10_000`         | Bounds a dispatch held on the behaviour-chain gate (armed only when a `behaviors` FACTORY is declared). A held dispatch past the bound rejects with `ChainGateTimeoutError`; `0` waits forever. Must be finite, non-negative, and no greater than `2_147_483_647` — `NaN`, a negative value, `Infinity`, or a larger value throws a `RangeError` naming the option at registration. Ignored when no factory is configured. |
 | `subscriptions`       | `readonly SubscriptionEntry[]`                                       | —                | Declarative `subscribe()` registrations. A `SubscriptionDefinition` is `{ topic, handler, options? }`; factories resolve during async `onInit`. When a `behaviors` factory is declared, delivery is held until `onInit` has resolved the chain.                                                                                                                                                                            |
 | `behaviors`           | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —                | Chain around subscribe handlers. It sees `kind: 'messaging'`, topic, message payload, and available headers; no delivery attempt is fabricated.                                                                                                                                                                                                                                                                            |
@@ -188,9 +189,9 @@ A `SubscriptionDefinition<T>` types its handler's message, and the handler is ca
 definition, so it may read `this`.
 
 Every other option is arm-specific — `url`/`client` for `'redis-streams'`, credentials for the cloud
-arms, an injected `ICustomMessageBroker` for `'custom'`. A missing per-arm field is a compile error
-rather than a startup throw. See [Brokers](https://setu-ts.dev/docs/messaging-brokers/#brokers) for
-the full arm list.
+arms, an injected `ICustomMessageBroker` for `'custom'`. A missing per-arm field is a compile error,
+and `'custom'` without `instance` throws `CustomBrokerMissingError`. See
+[Brokers](https://setu-ts.dev/docs/messaging-brokers/#brokers) for the full arm list.
 
 Broker-specific `logger` options are string sinks: `error(message)`, and on some brokers an optional
 `warn` (else `error` is used) and `info`. Broker failures are rendered into that message with the
@@ -260,7 +261,7 @@ transport actually assigns — read the delivered metadata, not a per-broker gue
 | ----------------- | -------------------------------------------- | ------------------------------------------ |
 | `'memory'`        | `runtime.uuid()`                             | publish time (`runtime.now()`)             |
 | `'redis-streams'` | stream entry id                              | entry timestamp                            |
-| `'rabbitmq'`      | `properties.messageId` / assigned on publish | `properties.timestamp`                     |
+| `'rabbitmq'`      | `properties.messageId` / assigned on publish | publish time / `properties.timestamp`      |
 | `'nats'`          | JetStream stream sequence                    | `info.timestampNanos` (server assign time) |
 | `'kafka'`         | `partition:offset`                           | record timestamp                           |
 | `'pubsub'`        | platform `message.id`                        | platform `message.publishTime`             |
@@ -303,6 +304,8 @@ The topics below each have a page of their own on the website.
 | `publishIntegrationEvent`               | function  |
 | `ChainGateTimeoutError`                 | class     |
 | `CloudBrokerUnavailableError`           | class     |
+| `CustomBrokerMissingError`              | class     |
+| `DeadLetterTopicNameError`              | class     |
 | `GcpPubSubBroker`                       | class     |
 | `InboxConsumerConflictError`            | class     |
 | `InboxNotConfiguredError`               | class     |
@@ -324,6 +327,7 @@ The topics below each have a page of their own on the website.
 | `OutboxNotReadyError`                   | class     |
 | `OutboxPublisherConfirmsRequiredError`  | class     |
 | `OutboxRelayUnscheduledError`           | class     |
+| `OutboxReleaseFailedUnsupportedError`   | class     |
 | `OutboxRowStateError`                   | class     |
 | `OutboxStoreVerifyTimeoutError`         | class     |
 | `OutboxUnknownTenantError`              | class     |
@@ -331,12 +335,14 @@ The topics below each have a page of their own on the website.
 | `PubSubDeadLetterTopicMissingError`     | class     |
 | `PubSubSubscriptionBoundElsewhereError` | class     |
 | `PubSubTopicMissingError`               | class     |
+| `QueueTopicConflictError`               | class     |
 | `RabbitMqBroker`                        | class     |
 | `RedisStreamsBroker`                    | class     |
 | `RemoteHandlerError`                    | class     |
 | `ReplyInboxUnavailableError`            | class     |
 | `RequestTimeoutError`                   | class     |
 | `ServiceBusBroker`                      | class     |
+| `SharedDefaultQueueError`               | class     |
 | `UnroutableMessageError`                | class     |
 | `ConsumerRetryOptions`                  | interface |
 | `CustomMessagingOptions`                | interface |

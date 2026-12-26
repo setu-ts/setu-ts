@@ -5,34 +5,32 @@ import {
   RedisStreamsBroker,
   GcpPubSubBroker,
   ServiceBusBroker,
+  KafkaBroker,
+  NatsBroker,
   JsonSerializer,
 } from '../../src/index.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
+import { FakeHeaders, FakeJetStream } from '../fixtures/fake-jetstream.ts';
+import { FakeKafkaCluster } from '../fixtures/fake-kafka-cluster.ts';
 import { FakeAmqpConnection } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRedisStreamsClient } from '../fixtures/fake-ioredis-client.ts';
 import { pubSubTransport, serviceBusTransport, flushCloud } from '../fixtures/cloud-transports.ts';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { untilReal } from '../fixtures/real-fan-out.ts';
 
-const arms = ['rabbitmq', 'redis-streams', 'pubsub', 'service-bus'] as const;
+const arms = ['rabbitmq', 'redis-streams', 'nats', 'kafka', 'pubsub', 'service-bus'] as const;
+const REAL_VARIABLES = {
+  rabbitmq: ['RABBITMQ_URL'],
+  'redis-streams': ['REDIS_URL'],
+  nats: ['NATS_URL'],
+  kafka: ['KAFKA_BROKERS'],
+  pubsub: ['PUBSUB_EMULATOR_HOST'],
+  'service-bus': ['SERVICEBUS_CONNECTION_STRING', 'SERVICEBUS_ADMIN_CONNECTION_STRING'],
+} as const;
 
-/** Real guards: REDIS_URL, RABBITMQ_URL, PUBSUB_EMULATOR_HOST, SERVICEBUS_CONNECTION_STRING, SERVICEBUS_ADMIN_CONNECTION_STRING. */
+/** Real guards: the variables of {@linkcode REAL_VARIABLES}. */
 for (const arm of arms) {
-  const enabled =
-    arm === 'service-bus'
-      ? Boolean(
-          process.env['SERVICEBUS_CONNECTION_STRING'] &&
-          process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'],
-        )
-      : Boolean(
-          process.env[
-            arm === 'rabbitmq'
-              ? 'RABBITMQ_URL'
-              : arm === 'redis-streams'
-                ? 'REDIS_URL'
-                : 'PUBSUB_EMULATOR_HOST'
-          ],
-        );
+  const enabled = REAL_VARIABLES[arm].every((name) => Boolean(process.env[name]));
   it(
     `${arm} real retry budget retains the exhausted payload`,
     { skip: !enabled, timeout: 60000 },
@@ -103,6 +101,63 @@ for (const arm of arms) {
             await channel.deleteQueue(name);
           await channel.deleteExchange(prefix);
           await admin.close();
+        }
+      } else if (arm === 'nats') {
+        const { connect } = await import('nats');
+        const admin = await connect({ servers: process.env['NATS_URL']! });
+        const jsm = await admin.jetstreamManager();
+        const broker = new NatsBroker(runtime, serializer, {
+          url: process.env['NATS_URL']!,
+          streamName: prefix,
+          streamSubjects: [topic],
+          consumerRetry,
+        });
+        try {
+          await broker.connect();
+          await broker.subscribe(topic, handler, { queue });
+          await broker.publish(topic, payload);
+          const last_by_subj = `_setu_dead.${prefix}.${topic}.${queue}`;
+          await untilReal(async () => {
+            const copy = await jsm.streams.getMessage(prefix, { last_by_subj }).catch(() => null);
+            if (copy !== null) stored = copy.json();
+            return copy !== null;
+          });
+        } finally {
+          await broker.disconnect();
+          await jsm.streams.delete(prefix);
+          await admin.close();
+        }
+      } else if (arm === 'kafka') {
+        const { Kafka, logLevel } = await import('kafkajs');
+        const brokers = process.env['KAFKA_BROKERS']!.split(',');
+        const kafka = new Kafka({ brokers, clientId: prefix, logLevel: logLevel.NOTHING });
+        const target = `${topic}.dead.${queue}`;
+        const admin = kafka.admin();
+        const reader = kafka.consumer({ groupId: `${prefix}-dead` });
+        const broker = new KafkaBroker(runtime, serializer, { brokers, consumerRetry });
+        try {
+          await admin.connect();
+          await admin.createTopics({
+            waitForLeaders: true,
+            topics: [topic, target].map((name) => ({ topic: name, numPartitions: 1 })),
+          });
+          await broker.connect();
+          await broker.subscribe(topic, handler, { queue });
+          await broker.publish(topic, payload);
+          await reader.connect();
+          await reader.subscribe({ topic: target, fromBeginning: true });
+          await reader.run({
+            eachMessage: ({ message }) => {
+              stored = JSON.parse(message.value!.toString());
+              return Promise.resolve();
+            },
+          });
+          await untilReal(() => stored !== undefined, 50000);
+        } finally {
+          await broker.disconnect();
+          await reader.disconnect();
+          await admin.deleteTopics({ topics: [topic, target] });
+          await admin.disconnect();
         }
       } else if (arm === 'pubsub') {
         const { PubSub } = await import('@google-cloud/pubsub');
@@ -190,21 +245,24 @@ describe('consumer retry budget and dead payload conformance', () => {
     const configured: Record<(typeof arms)[number], true> = {
       rabbitmq: true,
       'redis-streams': true,
+      nats: true,
+      kafka: true,
       pubsub: true,
       'service-bus': true,
     };
     expect(Object.keys(configured).sort()).toEqual([...arms].sort());
     expect(
       Object.keys(messaging)
-        .filter(
-          (name) =>
-            name.endsWith('Broker') &&
-            !['InMemoryBroker', 'NatsBroker', 'KafkaBroker'].includes(name),
-        )
+        .filter((name) => name.endsWith('Broker') && name !== 'InMemoryBroker')
         .sort(),
-    ).toEqual(
-      ['RabbitMqBroker', 'RedisStreamsBroker', 'GcpPubSubBroker', 'ServiceBusBroker'].sort(),
-    );
+    ).toEqual([
+      'GcpPubSubBroker',
+      'KafkaBroker',
+      'NatsBroker',
+      'RabbitMqBroker',
+      'RedisStreamsBroker',
+      'ServiceBusBroker',
+    ]);
   });
   it.each(arms)(
     '%s spaces attempts, invokes the handler five times, and retains the payload',
@@ -270,6 +328,43 @@ describe('consumer retry budget and dead payload conformance', () => {
           }
         } finally {
           await close();
+        }
+      } else if (arm === 'nats') {
+        const server = new FakeJetStream(clock.runtime, {
+          subjects: ['orders', '_setu_dead.MESSAGING.>'],
+        });
+        const broker = new NatsBroker(clock.runtime, serializer, {
+          client: server.client,
+          headersFactory: () => new FakeHeaders(),
+          consumerRetry: retry,
+        });
+        await broker.connect();
+        try {
+          await broker.subscribe('orders', handler, { queue: 'workers' });
+          await broker.publish('orders', payload);
+          await clock.advance(2000);
+          dead.push(...server.dead().map(({ text }) => JSON.parse(text) as unknown));
+        } finally {
+          await broker.disconnect();
+          server.dispose();
+        }
+      } else if (arm === 'kafka') {
+        const cluster = new FakeKafkaCluster({ orders: 1 });
+        const broker = new KafkaBroker(clock.runtime, serializer, {
+          client: cluster.client,
+          consumerRetry: retry,
+        });
+        await broker.connect();
+        try {
+          await broker.subscribe('orders', handler, { queue: 'workers' });
+          await broker.publish('orders', payload);
+          await clock.advance(2000);
+          const copies = cluster.records('orders.dead.workers');
+          dead.push(
+            ...copies.map(({ value }) => JSON.parse(new TextDecoder().decode(value!)) as unknown),
+          );
+        } finally {
+          await broker.disconnect();
         }
       } else if (arm === 'pubsub') {
         const fake = pubSubTransport();

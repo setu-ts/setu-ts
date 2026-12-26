@@ -39,6 +39,22 @@ export interface BatchAccumulator<T> {
    */
   add(item: T): void;
   /**
+   * Delivers what is buffered without waiting for `maxSize` or `maxWaitMs`.
+   *
+   * @returns Whether anything was buffered
+   * @throws Never
+   * @since 0.15.0
+   */
+  flush(): boolean;
+  /**
+   * Hands back what is buffered and delivers none of it; the caller settles it.
+   *
+   * @returns The buffered items, oldest first
+   * @throws Never
+   * @since 0.15.0
+   */
+  take(): T[];
+  /**
    * Clears the wait timer and drops the buffer WITHOUT flushing — the
    * subscription is going away, and unflushed items stay unacked for the
    * broker's own redelivery.
@@ -142,6 +158,18 @@ export function createBatchAccumulator<T>(deps: {
       }
       buffer.push(item);
       if (buffer.length >= deps.maxSize) startDrain();
+    },
+    flush(): boolean {
+      if (buffer.length === 0) return false;
+      // Without a timer the buffer counts as due, so a flush already running
+      // takes these items in its next pass.
+      clearTimer();
+      startDrain();
+      return true;
+    },
+    take(): T[] {
+      clearTimer();
+      return buffer.splice(0);
     },
     dispose(): void {
       clearTimer();

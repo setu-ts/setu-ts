@@ -1,6 +1,13 @@
-import { resolvePubSubRetry, resolveServiceBusRetry } from '../brokers/consumer-retry.ts';
+import {
+  resolveKafkaRetry,
+  resolveNatsRetry,
+  resolvePubSubRetry,
+  resolveServiceBusRetry,
+} from '../brokers/consumer-retry.ts';
 import { routedPublishAvailable } from '../brokers/publish-options.ts';
-import { OutboxPublisherConfirmsRequiredError } from '../errors.ts';
+import { CustomBrokerMissingError, OutboxPublisherConfirmsRequiredError } from '../errors.ts';
+import { type ConnectionOptions, connectionLine } from './connection-line.ts';
+import { registerDrain, resolveDrainTimeoutMs } from './drain.ts';
 import type {
   HealthIndicatorFn,
   IInboxStore,
@@ -16,6 +23,7 @@ import type {
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
+  checkMessageHandler,
   createCachedProbe,
   createCapabilityToken,
   createConnectionErrorReporter,
@@ -33,6 +41,7 @@ import {
   validateConsumerQueue,
 } from '../brokers/rabbitmq-broker.ts';
 import { resolvePublishTimeoutMs } from '../brokers/publish-timeout.ts';
+import { resolveConcurrency } from '../brokers/concurrency.ts';
 import { NatsBroker, resolveNatsReconnect } from '../brokers/nats-broker.ts';
 import { KafkaBroker } from '../brokers/kafka-broker.ts';
 import { GcpPubSubBroker } from '../brokers/pubsub-broker.ts';
@@ -180,8 +189,18 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
   ) {
     resolvePublishTimeoutMs((options as { publishTimeoutMs?: number }).publishTimeoutMs);
   }
-  if (brokerType === 'pubsub')
-    resolvePubSubRetry(options as import('../brokers/pubsub-broker.ts').PubSubOptions);
+  if (
+    brokerType === 'custom' &&
+    ((options as { instance?: unknown }).instance ?? undefined) === undefined
+  ) {
+    throw new CustomBrokerMissingError();
+  }
+  const drainTimeoutMs = resolveDrainTimeoutMs(options.drainTimeoutMs);
+  if (brokerType === 'pubsub') {
+    const pubSub = options as import('../brokers/pubsub-broker.ts').PubSubOptions;
+    resolvePubSubRetry(pubSub);
+    resolveConcurrency(pubSub.concurrency, 'GcpPubSubBroker');
+  }
   if (brokerType === 'service-bus') {
     resolveServiceBusConcurrency(
       (options as import('../brokers/service-bus-broker.ts').ServiceBusOptions).maxConcurrentCalls,
@@ -190,7 +209,13 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       (options as import('../brokers/service-bus-broker.ts').ServiceBusOptions).consumerRetry,
     );
   }
-  if (brokerType === 'nats') resolveNatsReconnect(options as NatsOptions);
+  if (brokerType === 'kafka') resolveKafkaRetry((options as KafkaOptions).consumerRetry);
+  if (brokerType === 'nats') {
+    const nats = options as NatsOptions;
+    resolveNatsReconnect(nats);
+    resolveNatsRetry(nats.consumerRetry);
+    resolveConcurrency(nats.concurrency, 'NatsBroker');
+  }
   if (brokerType === 'rabbitmq') {
     const rabbit = options as RabbitMqMessagingOptions;
     rabbitConsumerOptions = resolveConsumerOptions(rabbit);
@@ -374,6 +399,8 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
           reclaimIntervalMs?: number;
           deadLetterMaxLen?: number;
           consumerIdleSweepMs?: number;
+          trimHandled?: boolean;
+          maxStreamLength?: number;
         };
         const redisOptions: RedisStreamsOptions = {};
         if (opts.publishTimeoutMs !== undefined)
@@ -392,6 +419,10 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         }
         if (opts.consumerIdleSweepMs !== undefined) {
           redisOptions.consumerIdleSweepMs = opts.consumerIdleSweepMs;
+        }
+        if (opts.trimHandled !== undefined) redisOptions.trimHandled = opts.trimHandled;
+        if (opts.maxStreamLength !== undefined) {
+          redisOptions.maxStreamLength = opts.maxStreamLength;
         }
         if (logger !== undefined) redisOptions.logger = logger;
         // The built client's reconnect failures go to the logger (read at call
@@ -435,9 +466,13 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
           defaultQueue?: string;
           headersFactory?: NatsOptions['headersFactory'];
           reconnect?: NatsOptions['reconnect'];
+          consumerRetry?: NatsOptions['consumerRetry'];
+          concurrency?: number;
         };
         const natsOptions: NatsOptions = {};
         if (opts.reconnect !== undefined) natsOptions.reconnect = opts.reconnect;
+        if (opts.consumerRetry !== undefined) natsOptions.consumerRetry = opts.consumerRetry;
+        if (opts.concurrency !== undefined) natsOptions.concurrency = opts.concurrency;
         if (opts.publishTimeoutMs !== undefined)
           natsOptions.publishTimeoutMs = opts.publishTimeoutMs;
         if (opts.url !== undefined) natsOptions.url = opts.url;
@@ -456,6 +491,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
           defaultQueue?: string;
           replyTopic?: string;
           retry?: KafkaOptions['retry'];
+          consumerRetry?: KafkaOptions['consumerRetry'];
           publishTimeoutMs?: number;
         };
         const kafkaOptions: KafkaOptions = {};
@@ -465,6 +501,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         if (opts.defaultQueue !== undefined) kafkaOptions.defaultQueue = opts.defaultQueue;
         if (opts.replyTopic !== undefined) kafkaOptions.replyTopic = opts.replyTopic;
         if (opts.retry !== undefined) kafkaOptions.retry = opts.retry;
+        if (opts.consumerRetry !== undefined) kafkaOptions.consumerRetry = opts.consumerRetry;
         if (opts.publishTimeoutMs !== undefined)
           kafkaOptions.publishTimeoutMs = opts.publishTimeoutMs;
         if (logger !== undefined) kafkaOptions.logger = logger;
@@ -473,6 +510,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         const pubSubOpts = options as {
           consumerRetry?: false | import('../interfaces/index.ts').ConsumerRetryOptions;
           deadLetterTopic?: string;
+          concurrency?: number;
           projectId?: string;
           credentials?: unknown;
           client?: import('../brokers/pubsub-broker.ts').IPubSubTransport;
@@ -486,6 +524,8 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
           pubSubOptions.consumerRetry = pubSubOpts.consumerRetry;
         if (pubSubOpts.deadLetterTopic !== undefined)
           pubSubOptions.deadLetterTopic = pubSubOpts.deadLetterTopic;
+        if (pubSubOpts.concurrency !== undefined)
+          pubSubOptions.concurrency = pubSubOpts.concurrency;
         if (pubSubOpts.projectId !== undefined) pubSubOptions.projectId = pubSubOpts.projectId;
         if (pubSubOpts.credentials !== undefined) {
           pubSubOptions.credentials = pubSubOpts.credentials;
@@ -541,7 +581,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         broker = new ServiceBusBroker(ctx.runtime, serializer, serviceBusOptions);
       } else if (brokerType === 'custom') {
         const opts = options as { instance: ICustomMessageBroker };
-        broker = asBrokerAdapter(opts.instance, warn);
+        broker = asBrokerAdapter(opts.instance, warn, ctx.runtime);
       } else {
         throw new Error(`Unknown broker type: ${brokerType}`);
       }
@@ -560,8 +600,14 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         ctx.lifecycle.onClose(outboxDrain);
       }
 
-      // Connect the broker (async for Redis)
-      await broker.connect();
+      // Connect the broker (async for Redis). A failed connect closes the
+      // Redis client a factory made for this broker, which nothing else closes.
+      try {
+        await broker.connect();
+      } catch (error) {
+        if (brokerType === 'redis-streams') await broker.disconnect().catch(() => undefined);
+        throw error;
+      }
 
       // Register the close handler IMMEDIATELY after connecting (M101b). The
       // kernel runs every close hook registered so far when startup fails,
@@ -575,6 +621,11 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       ctx.lifecycle.onClose(async () => {
         await broker.disconnect();
       });
+      if (brokerType !== 'memory') {
+        writeLogLine(() =>
+          ctx.logger?.info(connectionLine(pluginName, brokerType, options as ConnectionOptions)),
+        );
+      }
 
       if (telemetry) {
         broker = new TracedBroker(broker, telemetry, brokerType);
@@ -640,6 +691,8 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       if (inboxOptions !== undefined) {
         registerInbox(ctx, { options: inboxOptions, inboxToken, purgeJobName: inboxPurgeJobName });
       }
+
+      registerDrain(ctx, broker, drainTimeoutMs);
 
       // Declared subscription INSTANCES register now, exactly as an
       // imperative `broker.subscribe()` call made before this arm existed
@@ -771,6 +824,8 @@ async function subscribeDefinition(
   definition: SubscriptionDefinition,
   warn: (message: string) => void,
 ): Promise<void> {
+  // Checked here: the closure below would hide a missing handler.
+  checkMessageHandler(definition.handler);
   const subscription = await broker.subscribe(
     definition.topic,
     (message, metadata) => definition.handler(message, metadata),
@@ -794,8 +849,12 @@ interface OutboxRuntime {
 /** What {@linkcode registerOutbox} needs from the plugin. */
 interface OutboxRegistration {
   readonly options: ResolvedOutboxOptions;
-  /** The composed broker the relay publishes through. */
-  readonly broker: IMessageBroker;
+  /**
+   * The composed broker the relay publishes through. Typed as the internal
+   * adapter the caller already passes, so the relay can ask its reachability
+   * when classifying an uncertain publish outcome.
+   */
+  readonly broker: MessageBrokerAdapter;
   /** `outbox` or `outbox.<name>`: the capability and the indicator name. */
   readonly outboxToken: string;
   readonly relayJobName: string;
@@ -833,6 +892,7 @@ function registerOutbox(ctx: IPluginContext, registration: OutboxRegistration): 
     broker,
     options,
     logger: () => ctx.logger,
+    reachable: () => broker.reachability(),
     ...(telemetry !== undefined ? { telemetry } : {}),
     ...(collector !== undefined ? { observer: collector } : {}),
   });
@@ -879,8 +939,12 @@ function registerOutbox(ctx: IPluginContext, registration: OutboxRegistration): 
     // `every` rejects after the first succeeded.
     const scheduled = { scheduler, jobs: [] as string[] };
     runtime.scheduled = scheduled;
+    // Registered here, at `onInit`, and not at `register()`: these hooks run in
+    // reverse order of registration, so this one runs before the scheduler's
+    // own wait for its running jobs, whatever order the plugins are listed in.
+    ctx.lifecycle.onStopping(() => service.endScheduledSweeps());
     await scheduler.every(relayJobName, options.intervalMs, async () => {
-      await service.sweep();
+      await service.sweepOnSchedule();
     });
     scheduled.jobs.push(relayJobName);
     await scheduler.every(purgeJobName, options.purgeIntervalMs, async () => {

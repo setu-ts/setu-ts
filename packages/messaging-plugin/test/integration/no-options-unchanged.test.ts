@@ -149,6 +149,8 @@ async function boot(options: Record<string, unknown>): Promise<{
     },
     lifecycle: {
       onClose: (_hook: () => void | Promise<void>): void => {},
+      onStopping: (): void => {},
+      onShutdown: (): void => {},
       onInit: (_hook: () => void | Promise<void>): void => {},
     },
   } as unknown as IPluginContext;

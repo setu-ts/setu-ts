@@ -51,7 +51,7 @@ async function connected(options: { peek?: Peek; management?: Management | undef
 
 const answers = () => vi.fn<Peek>(() => Promise.resolve([{ body: 'not for the broker' }]));
 const subscribe = (broker: ServiceBusBroker, topic = 'orders') =>
-  broker.subscribe(topic, () => {}, { queue: 'worker' });
+  broker.subscribe(topic, () => {}, { queue: topic === 'orders' ? 'worker' : topic });
 
 describe('an outage seen by a service that only consumes', () => {
   it.each([

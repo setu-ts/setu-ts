@@ -1,69 +1,69 @@
-import { resolveConsumerRetry } from './consumer-retry.ts';
-import { wantsFanOut } from './fan-out.ts';
 import {
+  checkMessageHandler,
+  checkMessageTopic,
+  closeOwnedRedisClient,
+  closesGivenRedisClient,
   createCachedProbe,
-  withDeadline,
+  openGivenRedisClient,
+  OptionalDependencyUnavailableError,
+  parseBatchSubscribeOptions,
+  refuseTopicWildcard,
   resolveProbeTiming,
+  toBackendFault,
   watchConnection,
+  withDeadline,
 } from '@setu-ts/common';
-import type { ConnectionWatch } from '@setu-ts/common';
-import { OptionalDependencyUnavailableError, toBackendFault } from '@setu-ts/common';
-import type { ConnectionErrorReporter } from '@setu-ts/common';
 import type {
   BatchMessage,
   BatchMessageHandler,
   BatchSubscribeOptions,
+  ConnectionErrorReporter,
+  ConnectionWatch,
+  IRuntimeServices,
   ISubscription,
   MessageHandler,
   PublishOptions,
   RequestHandler,
   RequestOptions,
   SubscribeOptions,
+  TimerHandle,
 } from '@setu-ts/common';
-import { parseBatchSubscribeOptions } from '@setu-ts/common';
-import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
+import { PublishTimeoutError } from '../errors.ts';
+import type { IRedisStreamsClient, RedisStreamsOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
-import type { MessageBrokerAdapter } from './message-broker.ts';
-import { IntegrationEventRejectedError, PublishTimeoutError } from '../errors.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
+import { resolveConsumerRetry } from './consumer-retry.ts';
+import type { ResolvedConsumerRetry } from './consumer-retry.ts';
 import { describeError } from './describe-error.ts';
-import { createTopicInbox } from './inbox.ts';
+import { wantsFanOut } from './fan-out.ts';
+import { type DrainPhase, HandlerDrain, SHUTDOWN_DRAIN_MS } from './handler-drain.ts';
+import { createTopicInbox, isTopicInboxAddress } from './inbox.ts';
+import type { MessageBrokerAdapter } from './message-broker.ts';
 import {
   buildTransportHeaders,
   refuseScheduledDelivery,
   validatePublishOptions,
 } from './publish-options.ts';
-import { RequestReplyCore } from './request-reply-core.ts';
-import type { IRedisStreamsClient, RedisStreamsOptions } from '../interfaces/index.ts';
-
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
+import { createGroup, INBOX_EXPIRY_S, StreamGroup } from './redis-streams-group.ts';
+import type { StreamEntry } from './redis-streams-group.ts';
 import type { StreamReader, StreamReaderDeps } from './redis-streams-reader.ts';
-import { createStreamReader, forceClose, quitOrForce } from './redis-streams-reader.ts';
+import { createStreamReader, forceClose } from './redis-streams-reader.ts';
+import { trimHandledEntries } from './redis-streams-trim.ts';
+import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
+import { serializeMessage } from './serialized-message.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
+import { isReplyOutage } from './reply-outage.ts';
 
 /**
  * The stream field carrying the serialized message body. Reserved: it is never
  * written as a transport header, and the first occurrence wins on read.
  */
 const PAYLOAD_FIELD = 'payload';
-/** Do not let a hung handler or cleanup query hold shutdown indefinitely. */
-const SHUTDOWN_DRAIN_MS = 5000;
-
-// XINFO + DELCONSUMER must be one server operation for FOREIGN consumers:
-// a live replica can resume reading between two client-side commands.
-const SWEEP_CONSUMERS = `
-local consumers = redis.call('XINFO', 'CONSUMERS', KEYS[1], ARGV[1])
-local removed = 0
-for _, fields in ipairs(consumers) do
-  local info = {}
-  for i = 1, #fields, 2 do info[fields[i]] = fields[i+1] end
-  local inactive = info.inactive
-  if inactive == nil or inactive < 0 then inactive = info.idle end
-  if info.name ~= ARGV[2] and info.pending == 0 and inactive > tonumber(ARGV[3]) then
-    redis.call('XGROUP', 'DELCONSUMER', KEYS[1], ARGV[1], info.name)
-    removed = removed + 1
-  end
-end
-return removed`;
+/** What is left to do for a subscription once its handlers have ended. */
+const CLEANUP_MS = 1000;
+/** A stream is trimmed at most this often. */
+const TRIM_INTERVAL_MS = 60_000;
 
 /**
  * Lazily load ioredis at runtime. Pin to 5.x for stability.
@@ -153,89 +153,29 @@ async function resolveClient(
   return { client, watch: watchConnection(client, reporter) };
 }
 
-/**
- * The per-subscription work of one shared poll or reclaim tick (M131a X88-7).
- *
- * The broker runs ONE poll timer and ONE reclaim timer, started in `connect()`
- * (startup, no active span) and serving every subscription. Each subscription
- * keeps its own in-flight guard, stop flag and drain, so a slow subscription
- * still skips only its own tick, and a subscription added after start is served
- * by the running timers.
- */
-interface ConsumerLoop {
-  /** Runs this subscription's poll for one tick (driven by the shared poll timer). */
-  pollTick: () => void;
-  /** Runs this subscription's reclaim for one tick (driven by the shared reclaim timer). */
-  reclaimTick: () => void;
-  /** Stops and drains this subscription (the shared timers are cleared by `disconnect`). */
-  unsubscribe: () => Promise<void>;
-  /** The connection this subscription reads on. */
-  reader: StreamReader;
+/** One open subscription, driven by the broker's two shared timers. */
+interface ActiveSubscription {
+  /** When its handlers are awaited at stop; `null` for the reply inbox. */
+  readonly phase: DrainPhase | null;
+  /** Whether nothing can arrive at the moment. */
+  readonly unreachable: boolean;
+  pollTick(): void;
+  reclaimTick(): void;
+  /** Takes no further message; running handlers go on. */
+  stopReceiving(): void;
+  /** Ends it, waiting at most this long for running handlers. */
+  close(timeoutMs: number): Promise<void>;
+  /** Settles nothing from here on. */
+  abandon(): void;
 }
 
-/** Builds a subscription's reader; the loop supplies how it reports. */
-type OpenReader = (
-  blockMs: number,
-  report: Pick<StreamReaderDeps, 'onFailure' | 'onRecovered'>,
-) => StreamReader;
-
-interface ConsumerLoopDeps {
-  readonly runtime: IRuntimeServices;
-  readonly client: IRedisStreamsClient;
-  readonly topic: string;
-  readonly groupId: string;
-  readonly consumerId: string;
-  readonly deliverHandler: MessageHandler;
-  readonly blockSizeMs: number;
-  readonly maxAttempts: number;
-  readonly delaysMs: readonly number[];
-  readonly logger: GuardedLogger | undefined;
-  readonly openReader: OpenReader;
-  readonly deliver: (
-    client: IRedisStreamsClient,
-    topic: string,
-    groupId: string,
-    handler: MessageHandler,
-    entry: [string, string[]],
-    deliveries: number,
-    active: () => boolean,
-  ) => Promise<void>;
-  readonly deadLetter: (
-    client: IRedisStreamsClient,
-    topic: string,
-    groupId: string,
-    entry: [string, string[]],
-    deliveries: number,
-    active: () => boolean,
-  ) => Promise<void>;
-  readonly cleanConsumers: (
-    client: IRedisStreamsClient,
-    topic: string,
-    groupId: string,
-    consumerId: string,
-    final: boolean,
-    active: () => boolean,
-  ) => Promise<void>;
-}
-
-/**
- * How a group subscription reports its reads: the first failure of a stretch
- * and the recovery, never each tick. A lost connection is a warning, because the
- * reader opens it again; a read the server refuses is an error.
- */
-function reportReads(
-  logger: GuardedLogger | undefined,
-  topic: string,
-): Pick<StreamReaderDeps, 'onFailure' | 'onRecovered'> {
-  const name = JSON.stringify(topic);
-  return {
-    onFailure: (error, connectionLost) => {
-      const text = `Poll error: reading ${name} failed: ${describeError(error)}`;
-      if (connectionLost) logger?.warn(text);
-      else logger?.error(text);
-    },
-    onRecovered: () => logger?.info(`Reading ${name} works again`),
-  };
+/** What one group subscription delivers to, and how. */
+interface GroupRules {
+  readonly phase: DrainPhase | null;
+  readonly batch: boolean;
+  readonly count: number;
+  readonly blockMs: number;
+  readonly handle: (items: readonly BatchMessage<unknown>[]) => void | Promise<void>;
 }
 
 /** The leading Redis error code (`NOPERM`, `WRONGTYPE`, …) of a failure, never its text. */
@@ -246,408 +186,6 @@ function redisErrorCode(error: unknown): string {
   } catch {
     return 'unknown error';
   }
-}
-
-/**
- * Builds the per-subscription consumer loop (poll, reclaim, in-flight guards,
- * stop flag and drain) that one shared timer tick drives.
- */
-function createConsumerLoop(deps: ConsumerLoopDeps): ConsumerLoop {
-  const {
-    runtime,
-    client,
-    topic,
-    groupId,
-    consumerId,
-    deliverHandler,
-    blockSizeMs,
-    maxAttempts,
-    delaysMs,
-    logger,
-    openReader,
-    deliver: deliverFn,
-    deadLetter: deadLetterFn,
-    cleanConsumers: cleanConsumersFn,
-  } = deps;
-  let stopped = false;
-  let abandoned = false;
-  const active = (): boolean => !abandoned;
-  let pollFlight: Promise<void> | undefined;
-  let reclaimFlight: Promise<void> | undefined;
-  const reader = openReader(blockSizeMs, reportReads(logger, topic));
-  const delivering = new Set<string>();
-  // Rotate through the PEL so a high-tier first batch cannot starve later entries.
-  let pendingStart = '-';
-  const deliver = async (entry: [string, string[]], deliveries: number): Promise<void> => {
-    delivering.add(entry[0]);
-    try {
-      await deliverFn(client, topic, groupId, deliverHandler, entry, deliveries, active);
-    } finally {
-      delivering.delete(entry[0]);
-    }
-  };
-  const poll = async (): Promise<void> => {
-    // Read ONE entry at a time and keep reading while entries arrive. A
-    // batched read leases every entry at read time, so an entry queued behind
-    // earlier handlers ages toward delaysMs[0] and another replica's reclaim
-    // could take it before this replica starts it. One-at-a-time keeps the
-    // lease equal to a single handler run, which is what the docs promise.
-    while (!stopped) {
-      const read = await reader.read((own, block) =>
-        own.xreadgroup('GROUP', groupId, consumerId, 'COUNT', '1', ...block, 'STREAMS', topic, '>'),
-      );
-      if (read === undefined) return;
-      for (const entry of read.entries) {
-        if (stopped) return;
-        await deliver(entry, 1);
-      }
-      if (!read.again) return;
-    }
-  };
-  const reclaim = async (): Promise<void> => {
-    const pending = await client.xpending(
-      topic,
-      groupId,
-      'IDLE',
-      String(delaysMs[0]),
-      pendingStart,
-      '+',
-      '10',
-    );
-    pendingStart = pending.length === 10 ? `(${pending[pending.length - 1][0]}` : '-';
-    for (const [id, , idle, deliveries] of pending) {
-      if (stopped) break;
-      const delay = delaysMs[Math.min(deliveries - 1, delaysMs.length - 1)];
-      if (idle < delay || delivering.has(id)) continue;
-      // The server rechecks min-idle atomically. An empty reply can mean a
-      // lost race OR a trimmed entry: never ACK it (that could ACK the winner).
-      const entries = await client.xclaim(topic, groupId, consumerId, String(delay), id);
-      for (const entry of entries) {
-        if (stopped) break;
-        // Redis 6.2 claims a trimmed PEL entry and returns null; Redis 7
-        // drops it server-side and returns no entry. Only null proves a
-        // successful claim of missing data; an empty reply may be a race.
-        if (entry === null) {
-          await client.xack(topic, groupId, id);
-          continue;
-        }
-        if (deliveries >= maxAttempts) {
-          // Acquire fields/ownership, but never invoke the handler beyond its budget.
-          await deadLetterFn(client, topic, groupId, entry, deliveries, active);
-        } else {
-          await deliver(entry, deliveries + 1);
-        }
-      }
-    }
-    if (!stopped) await cleanConsumersFn(client, topic, groupId, consumerId, false, active);
-  };
-  const observe = (work: () => Promise<void>, label: string): Promise<void> =>
-    work().catch((error: unknown) => {
-      logger?.error(`${label} error: ${describeError(error)}`);
-    });
-  const pollTick = (): void => {
-    if (stopped || pollFlight !== undefined) return;
-    pollFlight = observe(poll, 'Poll').finally(() => {
-      pollFlight = undefined;
-    });
-  };
-  const reclaimTick = (): void => {
-    if (stopped || reclaimFlight !== undefined) return;
-    reclaimFlight = observe(reclaim, 'Reclaim').finally(() => {
-      reclaimFlight = undefined;
-    });
-  };
-  let closing: Promise<void> | undefined;
-  const unsubscribe = (): Promise<void> => {
-    closing ??= (async () => {
-      stopped = true;
-      reader.stop();
-      // The shared poll/reclaim timers are cleared by `disconnect()`, not here:
-      // one subscription stopping must not stop the timers serving its siblings.
-      let timeoutHandle: TimerHandle;
-      const deadline = new Promise<void>((resolve) => {
-        timeoutHandle = runtime.setTimeout(() => {
-          abandoned = true;
-          logger?.error('Redis subscription shutdown drain timed out; pending work retained');
-          resolve();
-        }, SHUTDOWN_DRAIN_MS);
-      });
-      try {
-        await Promise.race([
-          observe(async () => {
-            await Promise.all([pollFlight, reclaimFlight]);
-            if (!abandoned) {
-              await cleanConsumersFn(client, topic, groupId, consumerId, true, active);
-            }
-          }, 'Consumer cleanup'),
-          deadline,
-        ]);
-      } finally {
-        runtime.clearTimeout(timeoutHandle);
-        await reader.close();
-      }
-    })();
-    return closing;
-  };
-  return { pollTick, reclaimTick, unsubscribe, reader };
-}
-
-/** Dependencies of the batch consumer loop (M149 D8). @internal */
-interface BatchConsumerLoopDeps {
-  readonly runtime: IRuntimeServices;
-  readonly client: IRedisStreamsClient;
-  readonly topic: string;
-  readonly groupId: string;
-  readonly consumerId: string;
-  readonly deliverBatch: BatchMessageHandler;
-  readonly maxSize: number;
-  readonly maxWaitMs: number;
-  readonly blockSizeMs: number;
-  readonly maxAttempts: number;
-  readonly delaysMs: readonly number[];
-  readonly logger: GuardedLogger | undefined;
-  readonly openReader: OpenReader;
-  readonly parse: (topic: string, entry: [string, string[]]) => BatchMessage<unknown> | null;
-  readonly fail: (
-    client: IRedisStreamsClient,
-    topic: string,
-    groupId: string,
-    entry: [string, string[]],
-    deliveries: number,
-    error: unknown,
-    active: () => boolean,
-  ) => Promise<void>;
-  readonly deadLetter: (
-    client: IRedisStreamsClient,
-    topic: string,
-    groupId: string,
-    entry: [string, string[]],
-    deliveries: number,
-    active: () => boolean,
-  ) => Promise<void>;
-  readonly cleanConsumers: (
-    client: IRedisStreamsClient,
-    topic: string,
-    groupId: string,
-    consumerId: string,
-    final: boolean,
-    active: () => boolean,
-  ) => Promise<void>;
-}
-
-/**
- * Builds the batch consumer loop (M149 D8): one poll reads up to `maxSize`
- * entries with `XREADGROUP ... COUNT maxSize`, delivers them as ONE batch,
- * and settles per batch — a resolve ACKs every message, a throw fails every
- * message through the SAME per-entry failure path (`fail`) the per-message
- * loop uses. The reclaim tick is the per-message reclaim with the claimed
- * entries delivered as one batch; entries beyond the attempt budget are
- * dead-lettered individually and never handed to the handler.
- *
- * A batch is what one read returned, so a PARTIAL one is delivered as soon as
- * the read answers. BLOCK is capped by `maxWaitMs`, the longest a read waits. The per-message loop's one-entry-at-a-time lease rule does not
- * apply here: batch consumption trades that tighter lease for the batch
- * delivery the caller asked for.
- */
-function createBatchConsumerLoop(deps: BatchConsumerLoopDeps): ConsumerLoop {
-  const {
-    runtime,
-    client,
-    topic,
-    groupId,
-    consumerId,
-    deliverBatch,
-    maxSize,
-    maxWaitMs,
-    blockSizeMs,
-    maxAttempts,
-    delaysMs,
-    logger,
-    openReader,
-    parse: parseFn,
-    fail: failFn,
-    deadLetter: deadLetterFn,
-    cleanConsumers: cleanConsumersFn,
-  } = deps;
-  let stopped = false;
-  let abandoned = false;
-  const active = (): boolean => !abandoned;
-  let pollFlight: Promise<void> | undefined;
-  let reclaimFlight: Promise<void> | undefined;
-  const reader = openReader(
-    Math.min(blockSizeMs || maxWaitMs, maxWaitMs),
-    reportReads(logger, topic),
-  );
-  const delivering = new Set<string>();
-  // Rotate through the PEL so a high-tier first batch cannot starve later entries.
-  let pendingStart = '-';
-
-  const deliverTracked = async (tracked: Array<[[string, string[]], number]>): Promise<void> => {
-    const batch: BatchMessage<unknown>[] = [];
-    const kept: Array<[[string, string[]], number]> = [];
-    for (const [entry, deliveries] of tracked) {
-      if (stopped) return;
-      const parsed = parseFn(topic, entry);
-      if (parsed === null) {
-        // Undecodable: the deterministic dead-letter path, never a handler
-        // call (the per-message loop's bad-payload behaviour).
-        await deadLetterFn(client, topic, groupId, entry, deliveries, active);
-        continue;
-      }
-      batch.push(parsed);
-      kept.push([entry, deliveries]);
-    }
-    if (batch.length === 0) return;
-    for (const [entry] of kept) delivering.add(entry[0]);
-    try {
-      try {
-        await deliverBatch(batch);
-      } catch (error) {
-        // A throw fails EVERY message through the per-entry failure path.
-        for (const [entry, deliveries] of kept) {
-          await failFn(client, topic, groupId, entry, deliveries, error, active);
-        }
-        return;
-      }
-      if (!active()) return;
-      // A resolve ACKs every message of the batch. The ACKs sit OUTSIDE the
-      // handler's `catch`, as in the per-message `#deliver`: an ACK error is a
-      // transport failure, never a handler/classifier failure. It propagates
-      // to the poll's report, and the unacked entries stay pending for the
-      // reclaim — never dead-lettered or offered to `isRetryable` for work the
-      // handler already did.
-      for (const [entry] of kept) {
-        await client.xack(topic, groupId, entry[0]);
-      }
-    } finally {
-      for (const [entry] of kept) delivering.delete(entry[0]);
-    }
-  };
-
-  const poll = async (): Promise<void> => {
-    // Terminates: every pass awaits an XREADGROUP the server bounds by BLOCK
-    // (real I/O, never a microtask spin) or exits on `stopped`; a client that
-    // answers empty without waiting returns to the next shared-timer tick.
-    while (!stopped) {
-      const read = await reader.read((own, block) =>
-        own.xreadgroup(
-          'GROUP',
-          groupId,
-          consumerId,
-          'COUNT',
-          String(maxSize),
-          ...block,
-          'STREAMS',
-          topic,
-          '>',
-        ),
-      );
-      if (read === undefined) return;
-      await deliverTracked(read.entries.map((entry) => [entry, 1]));
-      if (!read.again) return;
-    }
-  };
-
-  const reclaim = async (): Promise<void> => {
-    const pending = await client.xpending(
-      topic,
-      groupId,
-      'IDLE',
-      String(delaysMs[0]),
-      pendingStart,
-      '+',
-      '10',
-    );
-    pendingStart = pending.length === 10 ? `(${pending[pending.length - 1][0]}` : '-';
-    const claimed: Array<[[string, string[]], number]> = [];
-    for (const [id, , idle, deliveries] of pending) {
-      if (stopped) break;
-      const delay = delaysMs[Math.min(deliveries - 1, delaysMs.length - 1)];
-      if (idle < delay || delivering.has(id)) continue;
-      // The server rechecks min-idle atomically. An empty reply can mean a
-      // lost race OR a trimmed entry: never ACK it (that could ACK the winner).
-      const entries = await client.xclaim(topic, groupId, consumerId, String(delay), id);
-      for (const entry of entries) {
-        if (stopped) break;
-        // Redis 6.2 claims a trimmed PEL entry and returns null; Redis 7
-        // drops it server-side and returns no entry. Only null proves a
-        // successful claim of missing data; an empty reply may be a race.
-        if (entry === null) {
-          await client.xack(topic, groupId, id);
-          continue;
-        }
-        if (deliveries >= maxAttempts) {
-          // Acquire fields/ownership, but never invoke the handler beyond its budget.
-          await deadLetterFn(client, topic, groupId, entry, deliveries, active);
-        } else {
-          claimed.push([entry, deliveries + 1]);
-        }
-      }
-    }
-    if (claimed.length > 0) await deliverTracked(claimed);
-    if (!stopped) await cleanConsumersFn(client, topic, groupId, consumerId, false, active);
-  };
-
-  const observe = (work: () => Promise<void>, label: string): Promise<void> =>
-    work().catch((error: unknown) => {
-      logger?.error(`${label} error: ${describeError(error)}`);
-    });
-  const pollTick = (): void => {
-    if (stopped || pollFlight !== undefined) return;
-    pollFlight = observe(poll, 'Poll').finally(() => {
-      pollFlight = undefined;
-    });
-  };
-  const reclaimTick = (): void => {
-    if (stopped || reclaimFlight !== undefined) return;
-    reclaimFlight = observe(reclaim, 'Reclaim').finally(() => {
-      reclaimFlight = undefined;
-    });
-  };
-  let closing: Promise<void> | undefined;
-  const unsubscribe = (): Promise<void> => {
-    closing ??= (async () => {
-      stopped = true;
-      reader.stop();
-      // The shared poll/reclaim timers are cleared by `disconnect()`, not here:
-      // one subscription stopping must not stop the timers serving its siblings.
-      let timeoutHandle: TimerHandle;
-      const deadline = new Promise<void>((resolve) => {
-        timeoutHandle = runtime.setTimeout(() => {
-          abandoned = true;
-          logger?.error('Redis batch subscription shutdown drain timed out; pending work retained');
-          resolve();
-        }, SHUTDOWN_DRAIN_MS);
-      });
-      try {
-        await Promise.race([
-          observe(async () => {
-            await Promise.all([pollFlight, reclaimFlight]);
-            if (!abandoned) {
-              await cleanConsumersFn(client, topic, groupId, consumerId, true, active);
-            }
-          }, 'Batch consumer cleanup'),
-          deadline,
-        ]);
-      } finally {
-        runtime.clearTimeout(timeoutHandle);
-        await reader.close();
-      }
-    })();
-    return closing;
-  };
-  return { pollTick, reclaimTick, unsubscribe, reader };
-}
-
-/**
- * Internal subscription entry: its id, the shared-timer ticks, and the drain.
- */
-interface ActiveSubscription {
-  id: string;
-  pollTick: () => void;
-  reclaimTick: () => void;
-  unsubscribe: () => Promise<void>;
-  reader: StreamReader;
 }
 
 /**
@@ -676,10 +214,19 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   #watch: ConnectionWatch | undefined;
   #ready = false;
   #disconnecting = false;
-  #activeSubscriptions: Map<string, ActiveSubscription>;
-  #maxAttempts: number;
-  #delaysMs: readonly number[];
-  #isRetryable: ((error: unknown) => boolean) | undefined;
+  readonly #activeSubscriptions = new Set<ActiveSubscription>();
+  readonly #registry = new SubscriptionRegistry();
+  readonly #running: HandlerDrain;
+  /** Phases a stop has already given up waiting for. */
+  readonly #abandoned = new Set<DrainPhase>();
+  readonly #retry: ResolvedConsumerRetry;
+  readonly #trimHandled: boolean;
+  readonly #maxStreamLength: number | undefined;
+  /** When each stream was last trimmed. */
+  readonly #trimmedAt = new Map<string, number>();
+  /** Groups already reported for holding their stream back. */
+  readonly #heldBackReported = new Set<string>();
+  #trimFailureReported = false;
   #reclaimIntervalMs: number;
   #deadLetterMaxLen: number;
   #consumerIdleSweepMs: number;
@@ -697,7 +244,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param runtime - Runtime services for uuid, timestamps, and timers
    * @param serializer - Serializer for message payloads
    * @param options - Redis connection and polling options
-   * @throws {RangeError} If a retry, reclaim, retention, sweep or publish bound is invalid
+   * @throws {RangeError} If a retry, reclaim, retention, sweep, stream-length
+   *   or publish bound is invalid
+   * @throws {TypeError} If `trimHandled` is not a boolean
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RedisStreamsOptions) {
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
@@ -708,12 +257,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
     this.#pollIntervalMs = options?.pollIntervalMs ?? 100;
     this.#blockSizeMs = options?.blockSizeMs ?? 100;
-    const retry = resolveConsumerRetry(options?.consumerRetry, 'RedisStreamsBroker', {
+    this.#retry = resolveConsumerRetry(options?.consumerRetry, 'RedisStreamsBroker', {
       defaults: [30000, 60000, 300000, 600000],
     });
-    this.#maxAttempts = retry.maxAttempts;
-    this.#delaysMs = retry.delaysMs;
-    this.#isRetryable = retry.isRetryable;
     this.#reclaimIntervalMs = options?.reclaimIntervalMs ?? 5000;
     this.#deadLetterMaxLen = options?.deadLetterMaxLen ?? 10000;
     this.#consumerIdleSweepMs = options?.consumerIdleSweepMs ?? 3600000;
@@ -727,18 +273,36 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     positiveInteger('deadLetterMaxLen', this.#deadLetterMaxLen);
     positiveInteger('reclaimIntervalMs', this.#reclaimIntervalMs, 2147483647);
     positiveInteger('consumerIdleSweepMs', this.#consumerIdleSweepMs, 2147483647);
+    this.#maxStreamLength = options?.maxStreamLength;
+    if (this.#maxStreamLength !== undefined) {
+      positiveInteger('maxStreamLength', this.#maxStreamLength);
+    }
+    this.#trimHandled = options?.trimHandled ?? true;
+    if (typeof this.#trimHandled !== 'boolean') {
+      throw new TypeError('RedisStreamsBroker trimHandled must be a boolean');
+    }
     this.#logger = guardLogger(options?.logger);
     this.#reporter = options?.connectionErrorReporter;
-    this.#activeSubscriptions = new Map();
+    this.#running = new HandlerDrain({
+      setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
+      clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+    });
     this.#rr = new RequestReplyCore({
       warn: (message) => this.#logger?.error(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
-      subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
+      publishReply: (address, reply) => this.#append(address, ['NOMKSTREAM'], reply, {}),
+      subscribe: (topic, handler, options) =>
+        this.#consumeMessages(topic, handler, options, 'rest'),
+      serialize: (message) => serializeMessage(this.#serializer, message),
+      now: () => this.#runtime.now(),
       uuid: () => this.#runtime.uuid(),
       setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+      isReplyAddress: isTopicInboxAddress,
+      isOutage: (error) => isReplyOutage(error, () => this.reachability(), this.#runtime),
       openInbox: createTopicInbox({
-        subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
+        subscribe: (topic, handler, options) =>
+          this.#consumeMessages(topic, handler, options, null),
         uuid: () => this.#runtime.uuid(),
       }),
     });
@@ -779,22 +343,21 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     // stacked: each attempt would otherwise add a listener pair (N-3).
     this.#watch?.detach();
     this.#watch = watch;
-    if (typeof client.connect === 'function') {
-      try {
-        await client.connect();
-      } catch (error) {
-        // A client this component built keeps reconnecting after a failed
-        // connect; stop it before its listener comes off, or every retry prints
-        // to the console. An injected client stays the caller's (CodeRabbit #543).
-        if (this.#injectedClient === undefined) {
-          forceClose(client);
-        }
-        // Only this attempt's watch: a concurrent attempt may have replaced it
-        // with its own, which must stay attached (audit R3-2).
-        watch.detach();
-        if (this.#watch === watch) this.#watch = undefined;
-        throw error;
+    try {
+      if (this.#injectedClient !== undefined) await openGivenRedisClient(client);
+      else await client.connect?.();
+    } catch (error) {
+      // A client this component built keeps reconnecting after a failed
+      // connect; stop it before its listener comes off, or every retry prints
+      // to the console. An injected client stays the caller's (CodeRabbit #543).
+      if (this.#injectedClient === undefined) {
+        forceClose(client);
       }
+      // Only this attempt's watch: a concurrent attempt may have replaced it
+      // with its own, which must stay attached (audit R3-2).
+      watch.detach();
+      if (this.#watch === watch) this.#watch = undefined;
+      throw error;
     }
     // M131a X88-7: ONE poll timer and ONE reclaim timer, started here at
     // connect() (startup, no active span), serve every subscription. Creating
@@ -803,23 +366,27 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     // `??=`: two concurrent connect() calls both reach here, and the second must
     // not orphan the first's intervals past disconnect() (CodeRabbit #543).
     this.#pollTimer ??= this.#runtime.setInterval(() => {
-      for (const subscription of this.#activeSubscriptions.values()) {
+      for (const subscription of this.#activeSubscriptions) {
         subscription.pollTick();
       }
     }, this.#pollIntervalMs);
     this.#reclaimTimer ??= this.#runtime.setInterval(() => {
-      for (const subscription of this.#activeSubscriptions.values()) {
+      for (const subscription of this.#activeSubscriptions) {
         subscription.reclaimTick();
       }
     }, this.#reclaimIntervalMs);
+    this.#abandoned.clear();
     this.#ready = true;
   }
 
   /**
-   * Disconnects the broker and clears all subscriptions.
+   * Disconnects the broker and ends all subscriptions. Handlers that are
+   * running get up to five seconds to end and acknowledge, unless the
+   * application's stop already waited for them.
    *
    * Every step runs whatever an earlier one did, and the broker always ends
-   * closed, so a later `connect()` connects again.
+   * closed, so a later `connect()` connects again. A client the application
+   * passed in stays open; see {@linkcode RedisStreamsOptions.client}.
    *
    * @returns Resolves when disconnected
    * @throws {Error} The first step's failure, such as a refused `QUIT`, once the
@@ -829,27 +396,29 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   async disconnect(): Promise<void> {
     this.#disconnecting = true;
     this.#generation++;
-    // Stop the shared timers first: a tick landing after a subscription has
-    // been removed would find nothing to serve, and a tick during the drain
-    // would race the in-flight guard.
-    if (this.#pollTimer !== undefined) {
-      this.#runtime.clearInterval(this.#pollTimer);
-      this.#pollTimer = undefined;
-    }
-    if (this.#reclaimTimer !== undefined) {
-      this.#runtime.clearInterval(this.#reclaimTimer);
-      this.#reclaimTimer = undefined;
-    }
     const failures: unknown[] = [];
     const note = (error: unknown): void => void failures.push(error);
-    await this.#rr.close().catch(note);
-    // In parallel: each drain is bounded by SHUTDOWN_DRAIN_MS, and draining in
-    // sequence would multiply that bound by the subscription count.
+    const subscriptions = [...this.#activeSubscriptions];
+    const own = subscriptions.filter(({ phase }) => phase !== null);
+    // In parallel: draining in sequence would multiply the bound by the
+    // number of subscriptions. The shared timers keep running until then,
+    // because a handler that is awaited may be waiting for a reply.
     await Promise.all(
-      [...this.#activeSubscriptions.values()].map((subscription) =>
-        subscription.unsubscribe().catch(note),
+      own.map((subscription) =>
+        subscription
+          .close(this.#abandoned.has(subscription.phase!) ? CLEANUP_MS : SHUTDOWN_DRAIN_MS)
+          .catch(note),
       ),
     );
+    await this.#rr.close().catch(note);
+    if (this.#pollTimer !== undefined) this.#runtime.clearInterval(this.#pollTimer);
+    this.#pollTimer = undefined;
+    if (this.#reclaimTimer !== undefined) this.#runtime.clearInterval(this.#reclaimTimer);
+    this.#reclaimTimer = undefined;
+    for (const subscription of subscriptions) subscription.abandon();
+    this.#activeSubscriptions.clear();
+    this.#registry.clear();
+    this.#trimmedAt.clear();
 
     // Detached only after QUIT, whether or not it was refused: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
@@ -857,7 +426,10 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     // into this stopped component afterwards.
     const watch = this.#watch;
     this.#watch = undefined;
-    if (this.#client) await quitOrForce(this.#client).catch(note);
+    const client = this.#client;
+    if (client && (this.#injectedClient === undefined || closesGivenRedisClient(client))) {
+      await closeOwnedRedisClient(client, this.#ready).catch(note);
+    }
     this.#client = null;
     this.#ready = false;
     watch?.detach();
@@ -875,13 +447,32 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   }
 
   /**
+   * Stops reading for the subscriptions of one phase and waits for the
+   * handlers that are running. An entry that still arrives goes back to its
+   * group. @internal
+   *
+   * @param phase - Which subscriptions stop
+   * @param timeoutMs - The longest wait; `0` does not wait
+   * @returns How many deliveries still run
+   */
+  async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    for (const subscription of this.#activeSubscriptions) {
+      if (subscription.phase === phase) subscription.stopReceiving();
+    }
+    const left = await this.#running.wait(phase, timeoutMs);
+    if (left > 0) this.#abandoned.add(phase);
+    return left;
+  }
+
+  /**
    * Tri-state backend reachability (M70c).
    *
    * ioredis auto-reconnects via its default retry strategy, so the broker
    * does not run a reconnect loop of its own; the truth is what `ping()`
    * reports right now. `true` when `ping()` resolves, `false` when it
    * rejects (the server is down or the socket is mid-reconnect) or when a
-   * subscription's own connection failed its last read, `undefined`
+   * subscription's own connection failed its last read or its consumer group
+   * is gone, `undefined`
    * when the injected client exposes no `ping` (a minimal fake) — in which
    * case the indicator reports `reachable: 'unknown'` rather than lying.
    *
@@ -889,10 +480,10 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @since 0.1.0
    */
   async reachability(): Promise<boolean | undefined> {
-    // A subscription whose own connection is down receives nothing, whatever
-    // the broker's client answers.
-    for (const { reader } of this.#activeSubscriptions.values()) {
-      if (reader.unreachable) return false;
+    // A subscription whose own connection is down, or whose group is gone,
+    // receives nothing, whatever the broker's client answers.
+    for (const { unreachable } of this.#activeSubscriptions) {
+      if (unreachable) return false;
     }
     const client = this.#client;
     if (client === null || typeof client.ping !== 'function') {
@@ -921,6 +512,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when published
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible
+   * @throws {TypeError} When the topic is not a non-empty string
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -943,6 +535,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     headers: Readonly<Record<string, string>>,
     options?: PublishOptions,
   ): Promise<void> {
+    checkMessageTopic(topic);
     if (!this.#client) {
       throw new Error('RedisStreamsBroker is not connected');
     }
@@ -950,26 +543,48 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     // M149 D7: Redis Streams has no native delayed delivery; refused before
     // the XADD, never carried as a field.
     refuseScheduledDelivery('redis-streams', validated);
-    const wireHeaders = buildTransportHeaders(validated, headers);
-    const serialized = this.#serializer.serialize(message);
+    const limit =
+      this.#maxStreamLength === undefined ? [] : ['MAXLEN', '~', String(this.#maxStreamLength)];
+    await this.#append(topic, limit, message, buildTransportHeaders(validated, headers));
+  }
+
+  /**
+   * Adds one message to a stream under the publish bound.
+   *
+   * @param topic - The stream
+   * @param limits - What XADD takes between the stream and the id
+   * @param message - The payload
+   * @param headers - The transport headers
+   */
+  async #append(
+    topic: string,
+    limits: readonly string[],
+    message: unknown,
+    headers: Readonly<Record<string, string>>,
+  ): Promise<void> {
+    const client = this.#client;
+    if (!client) throw new Error('RedisStreamsBroker is not connected');
+    const serialized = serializeMessage(this.#serializer, message);
     // XADD with '*' for auto-generated ID. Headers ride as extra field/value
     // pairs beside `payload`, so `payload` is RESERVED: emitting a second field
     // with that name would shadow the body, and the reader would hand the
     // header value to the deserializer instead of the message.
-    const fields = Object.entries(wireHeaders)
+    const fields = Object.entries(headers)
       .filter(([key]) => key !== PAYLOAD_FIELD)
       .flatMap(([key, value]) => [key, value]);
-    const client = this.#client;
     try {
-      await withDeadline(() => client.xadd(topic, '*', PAYLOAD_FIELD, serialized, ...fields), {
-        timeoutMs: this.#publishTimeoutMs,
-        onTimeout: () =>
-          new PublishTimeoutError(
-            `Redis did not acknowledge the message published to ${JSON.stringify(topic)} within ${this.#publishTimeoutMs} ms (publishTimeoutMs); it may still be delivered`,
-            { topic, timeoutMs: this.#publishTimeoutMs },
-          ),
-        timing: resolveProbeTiming(this.#runtime),
-      });
+      await withDeadline(
+        () => client.xadd(topic, ...limits, '*', PAYLOAD_FIELD, serialized, ...fields),
+        {
+          timeoutMs: this.#publishTimeoutMs,
+          onTimeout: () =>
+            new PublishTimeoutError(
+              `Redis did not acknowledge the message published to ${JSON.stringify(topic)} within ${this.#publishTimeoutMs} ms (publishTimeoutMs); it may still be delivered`,
+              { topic, timeoutMs: this.#publishTimeoutMs },
+            ),
+          timing: resolveProbeTiming(this.#runtime),
+        },
+      );
     } catch (error) {
       // M131a X88-5: a backend fault says whether the message was applied.
       // `PublishTimeoutError` is NOT rewrapped — it keeps its name and carries
@@ -982,13 +597,21 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Subscribes to a topic using Redis Streams consumer groups.
+   * Subscribes to a topic using Redis Streams consumer groups. A group that is
+   * new on the server starts at new messages; an existing one keeps its
+   * position. A group that disappears while the subscription is open is created
+   * again where this process had read up to.
    *
    * @typeParam T - The message payload type
    * @param topic - The topic (stream name) to subscribe to
    * @param handler - The handler to invoke for each message
    * @param options - Optional subscription options (queue for consumer group)
    * @returns The subscription handle
+   * @throws {TypeError} When the topic is not a non-empty string or has a
+   *   wildcard segment, or the handler is not a function
+   * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {SharedDefaultQueueError} When the topic already has a subscriber
+   *   without `queue` and `fanOut`
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -996,81 +619,155 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    const independent = wantsFanOut(options);
-    if (!this.#client) {
-      throw new Error('RedisStreamsBroker is not connected');
-    }
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      wantsFanOut(options)
+        ? this.#subscribeFanOut(topic, handler)
+        : this.#consumeMessages(topic, handler as MessageHandler<unknown>, options, 'shared'),
+    );
+  }
+
+  /** The argument checks `subscribe`, `subscribeBatch` and `respond` share. */
+  #checkSubscribe(topic: unknown, handler: unknown): void {
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    refuseTopicWildcard('RedisStreamsBroker', topic);
+    if (!this.#client) throw new Error('RedisStreamsBroker is not connected');
     if (this.#disconnecting) throw new Error('RedisStreamsBroker disconnected while subscribing');
+  }
 
-    if (independent) return this.#subscribeFanOut(topic, handler);
+  /** One handler call per message; responders and the reply inbox use it too. */
+  #consumeMessages(
+    topic: string,
+    handler: MessageHandler<unknown>,
+    options: SubscribeOptions | undefined,
+    phase: DrainPhase | null,
+  ): Promise<ISubscription> {
+    return this.#openGroup(topic, options, {
+      phase,
+      batch: false,
+      count: 1,
+      blockMs: this.#blockSizeMs,
+      handle: ([item]) => handler(item!.message, item!.metadata),
+    });
+  }
 
-    const groupId = options?.queue ?? this.#defaultQueue;
-    const consumerId = this.#runtime.uuid();
-    const subscriptionId = this.#runtime.uuid();
+  /** Opens a subscription that reads through a consumer group. */
+  async #openGroup(
+    topic: string,
+    options: SubscribeOptions | undefined,
+    rules: GroupRules,
+  ): Promise<ISubscription> {
     const client = this.#client;
-    const generation = this.#generation;
-
-    // Ensure the consumer group exists (swallow BUSYGROUP error)
-    try {
-      await client.xgroup('CREATE', topic, groupId, '$', 'MKSTREAM');
-    } catch (error) {
-      // BUSYGROUP means the group already exists - that's fine
-      const err = error as Error;
-      if (!err.message.includes('BUSYGROUP')) {
-        throw error;
-      }
+    if (!client || this.#disconnecting) {
+      throw new Error('RedisStreamsBroker disconnected while subscribing');
     }
+    const generation = this.#generation;
+    const groupId = options?.queue ?? this.#defaultQueue;
+    const { phase } = rules;
+    // Read before the group exists, so the position a lost group goes back to
+    // cannot be past a message published in between.
+    const stream = await this.#describeStream(client, topic);
+    const created = await createGroup(client, topic, groupId, '$');
+    if (phase === null) await client.call?.('EXPIRE', topic, String(INBOX_EXPIRY_S));
     // `disconnect()` may have run while the group was made: nothing would close
     // a reader opened after it.
     if (this.#disconnecting || generation !== this.#generation)
       throw new Error('RedisStreamsBroker disconnected while subscribing');
+    if (created && stream.length > 0) {
+      this.#logger?.info(
+        `Redis consumer group ${JSON.stringify(groupId)} of ${JSON.stringify(topic)} is new and starts at new ` +
+          `messages; it does not get the ${stream.length} already in the stream`,
+      );
+    }
+    if (this.#trimHandled && client.call === undefined && !this.#trimFailureReported) {
+      this.#trimFailureReported = true;
+      this.#logger?.warn(
+        'RedisStreamsBroker: the injected client has no call(), so handled messages stay in their streams',
+      );
+    }
 
-    const deliverHandler: MessageHandler = (message, metadata) => handler(message as T, metadata);
-    // M131a X88-7: the per-subscription loop (poll, reclaim, in-flight guard,
-    // stop flag and drain) is built here, but its timers are the broker's ONE
-    // shared poll/reclaim timers, started in connect(). `subscribe()` no longer
-    // creates a timer, so a handler that subscribes lazily no longer parents
-    // poll spans to its request.
-    const loop = createConsumerLoop({
+    const group = new StreamGroup({
       runtime: this.#runtime,
       client,
       topic,
       groupId,
-      consumerId,
-      deliverHandler,
-      blockSizeMs: this.#blockSizeMs,
-      maxAttempts: this.#maxAttempts,
-      delaysMs: this.#delaysMs,
+      consumerId: this.#runtime.uuid(),
+      phase,
+      count: rules.count,
+      batch: rules.batch,
+      startId: stream.lastId,
+      policy: this.#retry,
+      deadLetterMaxLen: this.#deadLetterMaxLen,
+      consumerIdleSweepMs: this.#consumerIdleSweepMs,
       logger: this.#logger,
-      openReader: (blockMs, report) => this.#openReader(client, blockMs, report),
-      deliver: (client, topic, group, handler, entry, deliveries, active) =>
-        this.#deliver(client, topic, group, handler, entry, deliveries, active),
-      deadLetter: (client, topic, group, entry, deliveries, active) =>
-        this.#deadLetter(client, topic, group, entry, deliveries, active),
-      cleanConsumers: (client, topic, group, consumerId, final, active) =>
-        this.#cleanConsumers(client, topic, group, consumerId, final, active),
+      openReader: (report) => this.#openReader(client, rules.blockMs, report),
+      parse: (entry) => this.#parseEntry(topic, entry),
+      handle: rules.handle,
+      track: (work) => (phase === null ? work : this.#running.track(phase, work)),
+      trim: () => this.#trim(client, topic),
     });
-    const unsubscribe = (): Promise<void> => {
-      const done = loop.unsubscribe();
-      // The shared timers keep running; this subscription is removed so the
-      // next tick no longer serves it.
-      return done.finally(() => {
-        this.#activeSubscriptions.delete(subscriptionId);
-      });
-    };
-
-    const subscription: ActiveSubscription = {
-      id: subscriptionId,
-      pollTick: loop.pollTick,
-      reclaimTick: loop.reclaimTick,
-      unsubscribe,
-      reader: loop.reader,
-    };
-    this.#activeSubscriptions.set(subscriptionId, subscription);
-
+    this.#activeSubscriptions.add(group);
     return {
-      unsubscribe,
+      unsubscribe: () =>
+        group.close(SHUTDOWN_DRAIN_MS).finally(() => {
+          this.#activeSubscriptions.delete(group);
+        }),
     };
+  }
+
+  /**
+   * Reads a stream's length and last id.
+   *
+   * @returns `$` as the last id when Redis does not say, so a lost group then
+   *   starts at new messages
+   */
+  async #describeStream(
+    client: IRedisStreamsClient,
+    topic: string,
+  ): Promise<{ readonly length: number; readonly lastId: string }> {
+    let fields: unknown;
+    try {
+      fields = await client.xinfo('STREAM', topic);
+    } catch (error) {
+      const missing = error instanceof Error && error.message.includes('no such key');
+      return { length: 0, lastId: missing ? '0-0' : '$' };
+    }
+    const read = (name: string): unknown =>
+      Array.isArray(fields) ? fields[fields.indexOf(name) + 1] : undefined;
+    const [length, lastId] = [read('length'), read('last-generated-id')];
+    return {
+      length: typeof length === 'number' ? length : 0,
+      lastId: typeof lastId === 'string' ? lastId : '$',
+    };
+  }
+
+  /** Trims one stream, at most once a minute however many groups read it here. */
+  async #trim(client: IRedisStreamsClient, topic: string): Promise<void> {
+    if (!this.#trimHandled || client.call === undefined) return;
+    const now = this.#runtime.hrtime();
+    if (now - (this.#trimmedAt.get(topic) ?? Number.NEGATIVE_INFINITY) < TRIM_INTERVAL_MS) return;
+    this.#trimmedAt.set(topic, now);
+    let holder: string | undefined;
+    try {
+      holder = await trimHandledEntries(client, topic);
+    } catch (error) {
+      if (this.#trimFailureReported) return;
+      this.#trimFailureReported = true;
+      this.#logger?.warn(
+        `Redis could not remove handled messages from ${JSON.stringify(topic)}: ${describeError(error)}`,
+      );
+      return;
+    }
+    this.#trimFailureReported = false;
+    if (holder === undefined) return;
+    const name = `${JSON.stringify(holder)} of ${JSON.stringify(topic)}`;
+    if (this.#heldBackReported.has(name)) return;
+    this.#heldBackReported.add(name);
+    this.#logger?.warn(
+      `Redis consumer group ${name} has had an unfinished message for more than a day, so the stream ` +
+        'keeps everything after it; delete the group if nothing uses it any more',
+    );
   }
 
   /**
@@ -1090,6 +787,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @returns The subscription handle
    * @throws {RangeError} As a rejected promise when the batch bounds are out
    *   of range, before anything subscribes
+   * @throws {TypeError} As {@linkcode subscribe}
+   * @throws {QueueTopicConflictError} As {@linkcode subscribe}
+   * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1097,82 +797,20 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     handler: BatchMessageHandler<T>,
     options?: BatchSubscribeOptions,
   ): Promise<ISubscription> {
-    const bounds = parseBatchSubscribeOptions(options);
-    const independent = wantsFanOut(options);
-    if (!this.#client) {
-      throw new Error('RedisStreamsBroker is not connected');
-    }
-    if (this.#disconnecting) throw new Error('RedisStreamsBroker disconnected while subscribing');
-    if (independent) return this.#subscribeBatchFanOut(topic, handler, bounds);
-
-    const groupId = options?.queue ?? this.#defaultQueue;
-    const consumerId = this.#runtime.uuid();
-    const subscriptionId = this.#runtime.uuid();
-    const client = this.#client;
-    const generation = this.#generation;
-
-    // Ensure the consumer group exists (swallow BUSYGROUP error)
-    try {
-      await client.xgroup('CREATE', topic, groupId, '$', 'MKSTREAM');
-    } catch (error) {
-      // BUSYGROUP means the group already exists - that's fine
-      const err = error as Error;
-      if (!err.message.includes('BUSYGROUP')) {
-        throw error;
-      }
-    }
-    // `disconnect()` may have run while the group was made: nothing would close
-    // a reader opened after it.
-    if (this.#disconnecting || generation !== this.#generation)
-      throw new Error('RedisStreamsBroker disconnected while subscribing');
-
-    const deliverBatch: BatchMessageHandler = (messages) =>
-      handler(messages as readonly BatchMessage<T>[]);
-    // M131a X88-7: the batch loop rides the broker's ONE shared poll/reclaim
-    // timers, started in connect() — exactly as the per-message loop does.
-    const loop = createBatchConsumerLoop({
-      runtime: this.#runtime,
-      client,
-      topic,
-      groupId,
-      consumerId,
-      deliverBatch,
-      maxSize: bounds.maxSize,
-      maxWaitMs: bounds.maxWaitMs,
-      blockSizeMs: this.#blockSizeMs,
-      maxAttempts: this.#maxAttempts,
-      delaysMs: this.#delaysMs,
-      logger: this.#logger,
-      openReader: (blockMs, report) => this.#openReader(client, blockMs, report),
-      parse: (parseTopic, entry) => this.#parseEntry(parseTopic, entry),
-      fail: (client, topic, group, entry, deliveries, error, active) =>
-        this.#failDelivery(client, topic, group, entry, deliveries, error, active),
-      deadLetter: (client, topic, group, entry, deliveries, active) =>
-        this.#deadLetter(client, topic, group, entry, deliveries, active),
-      cleanConsumers: (client, topic, group, consumerId, final, active) =>
-        this.#cleanConsumers(client, topic, group, consumerId, final, active),
-    });
-    const unsubscribe = (): Promise<void> => {
-      const done = loop.unsubscribe();
-      // The shared timers keep running; this subscription is removed so the
-      // next tick no longer serves it.
-      return done.finally(() => {
-        this.#activeSubscriptions.delete(subscriptionId);
-      });
-    };
-
-    const subscription: ActiveSubscription = {
-      id: subscriptionId,
-      pollTick: loop.pollTick,
-      reclaimTick: loop.reclaimTick,
-      unsubscribe,
-      reader: loop.reader,
-    };
-    this.#activeSubscriptions.set(subscriptionId, subscription);
-
-    return {
-      unsubscribe,
-    };
+    const { maxSize, maxWaitMs } = parseBatchSubscribeOptions(options);
+    this.#checkSubscribe(topic, handler);
+    const blockMs = Math.min(this.#blockSizeMs || maxWaitMs, maxWaitMs);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      wantsFanOut(options)
+        ? this.#subscribeBatchFanOut(topic, handler, maxSize, blockMs)
+        : this.#openGroup(topic, options, {
+            phase: 'shared',
+            batch: true,
+            count: maxSize,
+            blockMs,
+            handle: (items) => handler(items as readonly BatchMessage<T>[]),
+          }),
+    );
   }
 
   /**
@@ -1183,16 +821,17 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @typeParam T - The message payload type
    * @param topic - The topic (stream name) to read
    * @param handler - The handler to invoke per batch
-   * @param bounds - The validated batch bounds
+   * @param maxSize - The most messages one batch holds
+   * @param blockMs - The longest one read waits
    * @returns The subscription handle
    */
   #subscribeBatchFanOut<T>(
     topic: string,
     handler: BatchMessageHandler<T>,
-    bounds: { readonly maxSize: number; readonly maxWaitMs: number },
+    maxSize: number,
+    blockMs: number,
   ): Promise<ISubscription> {
-    const blockMs = Math.min(this.#blockSizeMs || bounds.maxWaitMs, bounds.maxWaitMs);
-    return this.#openFanOut(topic, bounds.maxSize, blockMs, async (entries, log) => {
+    return this.#openFanOut(topic, maxSize, blockMs, async (entries, log) => {
       const batch: BatchMessage<unknown>[] = [];
       for (const entry of entries) {
         const parsed = this.#parseEntry(topic, entry);
@@ -1214,21 +853,12 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   /** A plain reader owns no group or pending list and never reclaims failures. */
   #subscribeFanOut<T>(topic: string, handler: MessageHandler<T>): Promise<ISubscription> {
     return this.#openFanOut(topic, 100, this.#blockSizeMs, async (entries, log, active) => {
-      for (const [entryId, fields] of entries) {
+      for (const entry of entries) {
         if (!active()) return;
         try {
-          const headers: Array<[string, string]> = [];
-          let payload: string | undefined;
-          for (let index = 0; index < fields.length; index += 2) {
-            if (fields[index] === PAYLOAD_FIELD) payload ??= fields[index + 1];
-            else headers.push([fields[index]!, fields[index + 1]!]);
-          }
-          if (payload === undefined) throw new Error('Missing message payload');
-          await handler(this.#serializer.deserialize<T>(payload), {
-            topic,
-            messageId: entryId,
-            headers: Object.fromEntries(headers),
-          });
+          const item = this.#parseEntry(topic, entry);
+          if (item === null) throw new Error('Unreadable message');
+          await handler(item.message as T, item.metadata);
         } catch {
           log('Redis fanOut handler failed; frame is not redelivered');
         }
@@ -1245,7 +875,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     count: number,
     blockMs: number,
     deliver: (
-      entries: readonly [string, string[]][],
+      entries: readonly StreamEntry[],
       log: (message: string) => void,
       active: () => boolean,
     ) => Promise<void>,
@@ -1262,7 +892,6 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     let lastId = latest[0]?.[0] ?? '0-0';
     let stopped = false;
     let flight: Promise<void> | undefined;
-    const id = this.#runtime.uuid();
     const log = (message: string, level: 'error' | 'warn' | 'info' = 'error'): void =>
       this.#logger?.[level](message);
     const reader = this.#openReader(client, blockMs, {
@@ -1282,23 +911,31 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
         );
         if (stopped || read === undefined) return;
         lastId = read.entries.at(-1)?.[0] ?? lastId;
-        await deliver(read.entries, log, () => !stopped);
+        if (read.entries.length > 0) {
+          await this.#running.track(
+            'rest',
+            deliver(read.entries, log, () => !stopped),
+          );
+        }
         if (stopped || !read.again) return;
       }
     };
-    const unsubscribe = async (): Promise<void> => {
-      stopped = true;
-      reader.stop();
-      this.#activeSubscriptions.delete(id);
+    const close = async (timeoutMs: number): Promise<void> => {
+      subscription.stopReceiving();
+      this.#activeSubscriptions.delete(subscription);
       await withDeadline(() => flight ?? Promise.resolve(), {
-        timeoutMs: SHUTDOWN_DRAIN_MS,
+        timeoutMs,
         onTimeout: () => new Error('Redis fanOut shutdown drain timed out'),
         timing: resolveProbeTiming(this.#runtime),
       }).catch(() => log('Redis fanOut shutdown drain timed out'));
       await reader.close();
     };
-    this.#activeSubscriptions.set(id, {
-      id,
+    let closing: Promise<void> | undefined;
+    const subscription: ActiveSubscription = {
+      phase: 'rest',
+      get unreachable(): boolean {
+        return reader.unreachable;
+      },
       pollTick: () => {
         if (stopped || flight !== undefined) return;
         flight = poll().finally(() => {
@@ -1306,10 +943,15 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
         });
       },
       reclaimTick: () => {},
-      unsubscribe,
-      reader,
-    });
-    return { fanOut: true, unsubscribe };
+      stopReceiving: () => {
+        stopped = true;
+        reader.stop();
+      },
+      close: (timeoutMs) => (closing ??= close(timeoutMs)),
+      abandon: () => {},
+    };
+    this.#activeSubscriptions.add(subscription);
+    return { fanOut: true, unsubscribe: () => subscription.close(SHUTDOWN_DRAIN_MS) };
   }
 
   /** Opens a subscription's reader, and says once when it has to share the client. */
@@ -1334,79 +976,6 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     });
   }
 
-  async #deliver(
-    client: IRedisStreamsClient,
-    topic: string,
-    group: string,
-    handler: MessageHandler,
-    entry: [string, string[]],
-    deliveries: number,
-    active: () => boolean,
-  ): Promise<void> {
-    const parsed = this.#parseEntry(topic, entry);
-    if (parsed === null) {
-      await this.#deadLetter(client, topic, group, entry, deliveries, active);
-      return;
-    }
-    try {
-      await handler(parsed.message, parsed.metadata);
-    } catch (error) {
-      await this.#failDelivery(client, topic, group, entry, deliveries, error, active);
-      return;
-    }
-    // An ACK error is a transport failure, never a handler/classifier failure.
-    if (active()) await client.xack(topic, group, entry[0]);
-  }
-
-  /**
-   * The ONE per-entry handler-failure path: log, classify, and dead-letter
-   * when the failure is terminal — an integration rejection, a non-retryable
-   * error, or the attempt budget spent — leaving the entry unacked (and
-   * therefore redelivered by reclaim) otherwise. Shared by the per-message
-   * delivery and every message of a failed batch (M149 D8), so batch
-   * settlement fails messages through exactly the path a single message
-   * already fails through.
-   *
-   * @param client - The connected Redis client
-   * @param topic - The stream the entry was read from
-   * @param group - The consumer group
-   * @param entry - The delivered entry
-   * @param deliveries - This entry's delivery count, 1-based
-   * @param error - The handler's failure
-   * @param active - False once the subscription is abandoning
-   * @returns Resolves when the failure is handled
-   */
-  async #failDelivery(
-    client: IRedisStreamsClient,
-    topic: string,
-    group: string,
-    entry: [string, string[]],
-    deliveries: number,
-    error: unknown,
-    active: () => boolean,
-  ): Promise<void> {
-    if (!active()) return;
-    this.#logger?.error(`Message handler failed: ${describeError(error)}`);
-    let retryable = true;
-    if (this.#isRetryable !== undefined) {
-      try {
-        retryable = this.#isRetryable(error);
-      } catch (classifierError) {
-        this.#logger?.error(`Retry classifier failed: ${describeError(classifierError)}`);
-      }
-    }
-    let integrationRejected = false;
-    try {
-      integrationRejected = error instanceof IntegrationEventRejectedError;
-    } catch {
-      // A hostile thrown value may reject prototype inspection. Keep the
-      // classifier result and the rest of this delivery batch intact.
-    }
-    if (integrationRejected || !retryable || deliveries >= this.#maxAttempts) {
-      await this.#deadLetter(client, topic, group, entry, deliveries, active);
-    }
-  }
-
   /**
    * Parses one stream entry into the message-plus-metadata shape the batch
    * handler receives, or `null` when the entry is undecodable — the caller
@@ -1417,7 +986,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param entry - The raw stream entry
    * @returns The parsed message, or null
    */
-  #parseEntry(topic: string, entry: [string, string[]]): BatchMessage<unknown> | null {
+  #parseEntry(topic: string, entry: StreamEntry): BatchMessage<unknown> | null {
     const [id, fields] = entry;
     let payload: string | null = null;
     const headerPairs: Array<[string, string]> = [];
@@ -1439,72 +1008,6 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       };
     } catch {
       return null;
-    }
-  }
-
-  async #deadLetter(
-    client: IRedisStreamsClient,
-    topic: string,
-    group: string,
-    [id, fields]: [string, string[]],
-    deliveries: number,
-    active: () => boolean,
-  ): Promise<void> {
-    await client.xadd(
-      `${topic}.dead.${group}`,
-      'MAXLEN',
-      '~',
-      String(this.#deadLetterMaxLen),
-      '*',
-      ...fields,
-      'x-setu-source-id',
-      id,
-      'x-setu-deliveries',
-      String(deliveries),
-    );
-    // XADD must succeed BEFORE XACK: a crash may duplicate, but cannot lose the source.
-    if (active()) await client.xack(topic, group, id);
-  }
-
-  async #cleanConsumers(
-    client: IRedisStreamsClient,
-    topic: string,
-    group: string,
-    self: string,
-    closing: boolean,
-    active: () => boolean,
-  ): Promise<void> {
-    if (!active()) return;
-    if (!closing) {
-      // ioredis supports call(); older minimal facades safely retain foreign
-      // consumers rather than using a destructive, non-atomic fallback.
-      if (typeof client.call === 'function') {
-        await client.call(
-          'EVAL',
-          SWEEP_CONSUMERS,
-          '1',
-          topic,
-          group,
-          self,
-          String(this.#consumerIdleSweepMs),
-        );
-      }
-      return;
-    }
-    const consumers = await client.xinfo('CONSUMERS', topic, group);
-    for (const fields of consumers) {
-      if (!active()) return;
-      const info: Record<string, unknown> = {};
-      for (let i = 0; i < fields.length; i += 2) {
-        const key = fields[i];
-        if (typeof key === 'string') {
-          Object.defineProperty(info, key, { value: fields[i + 1], enumerable: true });
-        }
-      }
-      if (info.pending !== 0 || typeof info.name !== 'string') continue;
-      if (info.name === self) {
-        await client.xgroup('DELCONSUMER', topic, group, info.name);
-      }
     }
   }
 
@@ -1553,15 +1056,16 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @returns The active subscription
    * @since 0.1.0
    */
-  respond<TReq, TRes>(
+  async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return this.#rr.respond(
-      topic,
-      (message, metadata) => handler(message as TReq, metadata),
-      options,
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open(
+      { topic: requestChannel(topic), kind: 'respond', options },
+      () =>
+        this.#rr.respond(topic, (message, metadata) => handler(message as TReq, metadata), options),
     );
   }
 }

@@ -152,7 +152,12 @@ const CASES: readonly BrokerCase[] = [
             {
               topic: TOPIC,
               content: '{"id":1}',
-              properties: delivery?.headers ? { headers: delivery.headers } : {},
+              properties: {
+                ...(delivery?.headers && { headers: delivery.headers }),
+                ...(delivery?.messageId && { messageId: delivery.messageId }),
+                // AMQP counts whole seconds.
+                ...(delivery?.timestamp && { timestamp: delivery.timestamp.getTime() / 1000 }),
+              },
             },
           ],
         }),
@@ -457,8 +462,8 @@ describe('broker header conformance', () => {
         expect('timestamp' in metadata).toBe(true);
         expect(metadata.timestamp).toBeInstanceOf(Date);
         expect(metadata.timestamp?.getTime()).not.toBeNaN();
-        // The two cloud brokers pass the seeded identity straight through.
-        if (testCase.name === 'pubsub' || testCase.name === 'service-bus') {
+        // These brokers pass the seeded identity straight through.
+        if (['rabbitmq', 'pubsub', 'service-bus'].includes(testCase.name)) {
           expect(metadata.messageId).toBe('meta-id-1');
           expect(metadata.timestamp?.getTime()).toBe(1_700_000_000_000);
         }

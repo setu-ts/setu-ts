@@ -7,7 +7,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IRedisStreamsClient } from '../../src/interfaces/index.ts';
 import type { BrokerLogger } from '../../src/brokers/broker-logger.ts';
-import { quitOrForce } from '../../src/brokers/redis-streams-reader.ts';
 import { RedisStreamsBroker } from '../../src/brokers/redis-streams-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
@@ -79,9 +78,9 @@ async function connected(
 }
 
 /** The four ways to subscribe, each of which must read on its own connection. */
-const SUBSCRIBE: Record<string, (broker: RedisStreamsBroker) => Promise<unknown>> = {
-  'one message at a time': (b) => b.subscribe('t', () => {}),
-  'in batches': (b) => b.subscribeBatch('t', () => {}, { maxSize: 3 }),
+const SUBSCRIBE: Record<string, (broker: RedisStreamsBroker, queue: string) => Promise<unknown>> = {
+  'one message at a time': (b, queue) => b.subscribe('t', () => {}, { queue }),
+  'in batches': (b, queue) => b.subscribeBatch('t', () => {}, { queue, maxSize: 3 }),
   'fan-out': (b) => b.subscribe('t', () => {}, { fanOut: true }),
   'fan-out in batches': (b) => b.subscribeBatch('t', () => {}, { fanOut: true }),
 };
@@ -92,8 +91,8 @@ describe('a Redis Streams subscription reads on its own connection', () => {
     const mainRead = vi.spyOn(main, 'xreadgroup');
     const mainPlainRead = vi.spyOn(main, 'xread');
 
-    await SUBSCRIBE[kind]!(broker);
-    await SUBSCRIBE[kind]!(broker);
+    await SUBSCRIBE[kind]!(broker, 'a');
+    await SUBSCRIBE[kind]!(broker, 'b');
     await clock.advance(100);
 
     expect(main.readers).toHaveLength(2);
@@ -225,7 +224,7 @@ describe('a client without duplicate() whose logger throws', () => {
         logger: 'warn' in logger ? { error: () => {}, warn: fail } : { error: fail },
       });
 
-      await SUBSCRIBE[kind]!(broker);
+      await SUBSCRIBE[kind]!(broker, 'a');
 
       expect(fail).toHaveBeenCalledOnce();
       await broker.disconnect();
@@ -507,16 +506,4 @@ describe('closing a reader', () => {
       expect(main.readers).toHaveLength(0);
     },
   );
-
-  it('forces a client whose QUIT fails, when it can', async () => {
-    const quit = (): Promise<never> => Promise.reject(new Error('EPIPE'));
-    const disconnect = vi.fn();
-
-    await expect(quitOrForce({ quit, disconnect } as { quit: typeof quit })).rejects.toThrow(
-      'EPIPE',
-    );
-    await expect(quitOrForce({ quit })).rejects.toThrow('EPIPE');
-
-    expect(disconnect).toHaveBeenCalledOnce();
-  });
 });

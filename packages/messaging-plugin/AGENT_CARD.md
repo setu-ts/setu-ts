@@ -44,10 +44,15 @@ export const messaging = MessagingPlugin({
 
 - Tracing forwards allowlisted baggage. SQL outboxes need nullable text `baggage` in the table and
   entity.
-- Memory is process-local. Shared queues compete; other subscribers get copies. `publish` resolves
-  before handlers finish; make consumers idempotent.
+- Memory is process-local. Subscribers with the same `queue` compete. One queue serves one topic,
+  and only one `subscribe` per topic may leave out both `queue` and `fanOut`; others throw.
+  `publish` resolves before handlers finish; make consumers idempotent.
 - `name` provides only `messaging.<name>`.
-- Pub/Sub and Service Bus retry by default; `consumerRetry: false` disables.
+- A failing message is retried on every broker except memory, then dead-lettered; `consumerRetry`
+  changes it. Not retried: `fanOut` on RabbitMQ, Redis Streams, Kafka and NATS, and RabbitMQ
+  subscriptions without `queue`. On Kafka create the topic `<topic>.dead.<group>`, on NATS add
+  `_setu_dead.<stream>.>` to the stream. Pub/Sub needs `deadLetterTopic`.
+- `app.stop()` waits up to `drainTimeoutMs` (5000) for running handlers.
 - `{ fanOut: true }`: one copy per instance; verify `subscription.fanOut`.
 - `delayMs` schedules on memory, Service Bus, NATS JetStream 2.12+ and Workers Queues. Unsupported
   brokers and outbox reject positive delays with `ScheduledDeliveryUnsupportedError` from

@@ -15,8 +15,11 @@
  */
 
 import {
+  checkMessageHandler,
+  checkMessageTopic,
   createCachedProbe,
   BackendOutcomeUnknownError,
+  refuseTopicWildcard,
   resolveProbeTiming,
   withDeadline,
   type BatchMessage,
@@ -45,8 +48,17 @@ import {
 } from './publish-options.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
+import { isFinalFailure, retryDelay, UnreadableMessageError } from './failure-policy.ts';
 import type { ReplyInbox } from './inbox.ts';
-import { RequestReplyCore } from './request-reply-core.ts';
+import {
+  type DrainPhase,
+  endAfterHandlers,
+  HandlerDrain,
+  SHUTDOWN_DRAIN_MS,
+} from './handler-drain.ts';
+import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
+import { serializeMessage } from './serialized-message.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import { PublishTimeoutError, ReplyInboxUnavailableError } from '../errors.ts';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
@@ -59,6 +71,7 @@ import {
 import type { ConsumerRetryOptions } from '../interfaces/index.ts';
 import { resolveServiceBusRetry, type ResolvedConsumerRetry } from './consumer-retry.ts';
 import { fanOutName, markFanOut, SubscriptionNameExistsError, wantsFanOut } from './fan-out.ts';
+import { isReplyOutage } from './reply-outage.ts';
 
 /** Default reply topic for request-reply. */
 const DEFAULT_REPLY_TOPIC = 'messaging.replies';
@@ -367,6 +380,13 @@ export interface IServiceBusSubscription {
   /** Close the receiver. */
   close(): Promise<void>;
   /**
+   * Takes no further message. The receiver stays open, so that running
+   * handlers can still settle theirs; `close()` follows.
+   * @returns Resolves when no further message arrives
+   * @since 0.15.0
+   */
+  stop?(): Promise<void>;
+  /**
    * Checks that the subscription can be read, without receiving or changing a
    * message.
    * @param options - Aborts the check
@@ -485,7 +505,11 @@ export interface ServiceBusOptions {
    */
   dataPlaneEvidenceMs?: number;
   /** Optional logger. */
-  logger?: { error: (msg: string) => void; warn?: (msg: string) => void };
+  logger?: {
+    error: (msg: string) => void;
+    warn?: (msg: string) => void;
+    info?: (msg: string) => void;
+  };
 }
 
 /**
@@ -704,6 +728,9 @@ function peekOf(receiver: IServiceBusReceiver): Pick<IServiceBusSubscription, 'p
 
 /** One subscription the broker holds, and its receiver while it has one. */
 interface HeldSubscription {
+  readonly phase: DrainPhase;
+  /** Takes no further message and gives back what waits for a retry. */
+  readonly stop: () => void;
   readonly close: () => Promise<void>;
   readonly receiver: () => Pick<IServiceBusSubscription, 'peek'> | undefined;
 }
@@ -889,7 +916,9 @@ export function adaptServiceBusModule(
       // receiver used to be dropped on the floor, so every unsubscribe leaked a
       // link until the whole client closed. Identity matters too: popping the
       // last handle closed a SIBLING open's receiver rather than this one's.
-      const entry: OpenReceiver = { subHandle, receiver };
+      let stopping: Promise<void> | undefined;
+      const stop = (): Promise<void> => (stopping ??= subHandle.close());
+      const entry: OpenReceiver = { subHandle: { close: stop }, receiver };
       const existing = receivers.get(key) ?? [];
       existing.push(entry);
       receivers.set(key, existing);
@@ -900,6 +929,7 @@ export function adaptServiceBusModule(
       let closed = false;
       return {
         ...peekOf(receiver),
+        stop,
         close: async () => {
           if (closed) return;
           closed = true;
@@ -1065,6 +1095,12 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #transport: IServiceBusTransport | null = null;
   #ready = false;
   #subscriptions: Map<string, HeldSubscription>;
+  readonly #registry = new SubscriptionRegistry();
+  readonly #running: HandlerDrain;
+  /** Phases a stop has already waited for in vain. */
+  readonly #abandoned = new Set<DrainPhase>();
+  /** Subscriptions whose receiver reported an error and got no message since. */
+  readonly #failing = new Set<string>();
   #rr: RequestReplyCore;
   #replyInbox: { invalidate(): void } | null = null;
   #retryOptions: ServiceBusRetryOptions | undefined;
@@ -1111,6 +1147,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#maxConcurrentCalls = resolveServiceBusConcurrency(options?.maxConcurrentCalls);
     this.#runtime = runtime;
+    this.#running = new HandlerDrain(runtime);
     this.#serializer = serializer;
     this.#connectionString = options?.connectionString ?? '';
     this.#adminConnectionString = options?.adminConnectionString ?? options?.connectionString ?? '';
@@ -1124,10 +1161,13 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     this.#rr = new RequestReplyCore({
       warn: (message) => this.#write(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
-      subscribe: (topic, handler, opts) => this.subscribe(topic, handler, opts),
+      subscribe: (topic, handler, opts) => this.#consume(topic, handler, opts, 'rest'),
+      serialize: (message) => serializeMessage(this.#serializer, message),
+      now: () => this.#runtime.now(),
       uuid: () => this.#runtime.uuid(),
       setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+      isOutage: (error) => isReplyOutage(error, () => this.reachability(), this.#runtime),
       openInbox: (onReply) => this.#openReplyInbox(onReply),
     });
   }
@@ -1205,8 +1245,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
           if (!current()) return;
           this.#recordDataPlaneOutcome(true);
           try {
-            const deserialized = this.#serializer.deserialize(msg.payload);
-            onReply(deserialized);
+            onReply(this.#read(msg.payload));
             await msg.ack();
           } catch (err) {
             this.#write(`Service Bus reply deserialization error: ${describeError(err)}`, 'error');
@@ -1275,6 +1314,17 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   }
 
   async #closeAll(): Promise<void> {
+    for (const subscription of this.#subscriptions.values()) subscription.stop();
+    const left = await Promise.all(
+      (['shared', 'rest'] as const)
+        .filter((phase) => !this.#abandoned.has(phase))
+        .map((phase) => this.#running.wait(phase, SHUTDOWN_DRAIN_MS)),
+    );
+    if (left.some((count) => count > 0)) {
+      this.#write(
+        'Service Bus stopped waiting for a message handler that is still running; its message is delivered again once its lock expires',
+      );
+    }
     this.#generation++;
     await this.#rr.close({ retireBoundMs: SERVICE_BUS_RECOVERY_CALL_MS });
 
@@ -1287,6 +1337,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       [...this.#subscriptions.values()].map((sub) => sub.close()),
     );
     this.#subscriptions.clear();
+    this.#registry.clear();
+    this.#abandoned.clear();
+    this.#failing.clear();
 
     if (this.#transport) {
       await this.#transport.close();
@@ -1312,6 +1365,16 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   isReady(): boolean {
     return this.#ready;
+  }
+
+  /** Waits for running deliveries when the application stops. @internal */
+  async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    for (const subscription of this.#subscriptions.values()) {
+      if (subscription.phase === phase) subscription.stop();
+    }
+    const left = await this.#running.wait(phase, timeoutMs);
+    if (left > 0) this.#abandoned.add(phase);
+    return left;
   }
 
   /**
@@ -1487,6 +1550,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     headers: Readonly<Record<string, string>>,
     options?: PublishOptions,
   ): Promise<void> {
+    checkMessageTopic(topic);
     if (!this.#transport) {
       throw new Error('ServiceBusBroker is not connected');
     }
@@ -1497,7 +1561,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     if (generation !== this.#generation || transport !== this.#transport)
       throw new Error('ServiceBusBroker is not connected');
     const wireHeaders = buildTransportHeaders(validated, headers);
-    const serialized = this.#serializer.serialize(message);
+    const serialized = serializeMessage(this.#serializer, message);
     // M149 D7: Service Bus holds the message and enqueues it at the scheduled
     // instant. The instant comes from the RUNTIME clock — never `Date.now()` —
     // so an injected clock decides it, and one past the latest `Date` instant
@@ -1553,18 +1617,44 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    const independent = wantsFanOut(options);
-    const transport = this.#transport;
-    if (transport === null) throw new Error('ServiceBusBroker is not connected');
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      this.#consume(topic, handler, options, wantsFanOut(options) ? 'rest' : 'shared'),
+    );
+  }
+
+  /** Refuses invalid arguments, and a subscription nothing would close. */
+  #checkSubscribe(topic: unknown, handler: unknown): void {
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    refuseTopicWildcard('ServiceBusBroker', topic);
+    this.#connectedTransport();
+  }
+
+  #connectedTransport(): IServiceBusTransport {
+    if (this.#transport === null) throw new Error('ServiceBusBroker is not connected');
     // The transport is still set while `disconnect()` closes what it has seen;
     // nothing would close a subscription opened now.
     if (this.#disconnecting > 0) throw new Error('ServiceBusBroker disconnected while subscribing');
+    return this.#transport;
+  }
+
+  /** Opens the subscription of a topic; the caller has checked the arguments. */
+  async #consume<T>(
+    topic: string,
+    handler: MessageHandler<T>,
+    options: SubscribeOptions | undefined,
+    phase: DrainPhase,
+  ): Promise<ISubscription> {
+    const independent = wantsFanOut(options);
+    const transport = this.#connectedTransport();
     const generation = this.#generation;
     const subscriptionId = this.#runtime.uuid();
     let queue = independent
       ? fanOutName(this.#defaultQueue, this.#runtime.uuid(), true)
       : (options?.queue ?? this.#defaultQueue);
     let ended = false;
+    let stopped = false;
     let created = false;
     let current: IServiceBusSubscription | undefined;
     let receiverGeneration = 0;
@@ -1572,12 +1662,24 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     const retirements = new Set<Promise<void>>();
     const active = (): boolean =>
       !ended && generation === this.#generation && transport === this.#transport;
+    const running = new HandlerDrain(this.#runtime);
+    const track = (work: Promise<unknown>): Promise<unknown> =>
+      this.#running.track(phase, running.track(phase, work));
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      cancelRecovery?.();
+      // Closing reports what this ran into, once the handlers have finished.
+      current?.stop?.().catch(() => {});
+      for (const cancel of [...holds]) void track(cancel());
+    };
     const retire = (sub: IServiceBusSubscription | undefined): Promise<void> => {
       const work = Promise.resolve().then(() => sub?.close());
       retirements.add(work);
       void work.then(
         () => retirements.delete(work),
-        () => retirements.delete(work),
+        // A close that fails during a stop stays, so that the stop reports it.
+        () => !stopped && retirements.delete(work),
       );
       return work;
     };
@@ -1639,10 +1741,11 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         }
       })().finally(() => {
         this.#subscriptions.delete(subscriptionId);
+        this.#failing.delete(subscriptionId);
       });
       return closing;
     };
-    this.#subscriptions.set(subscriptionId, { close, receiver: () => current });
+    this.#subscriptions.set(subscriptionId, { phase, stop, close, receiver: () => current });
     let budget = this.#retry.maxAttempts;
     const warnOnce = (kind: string, message: string): void => {
       const key = kind + ':' + topic + '/' + queue;
@@ -1650,49 +1753,54 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       warnings.add(key);
       this.#write(message);
     };
+    const deliver = async (
+      msg: Parameters<Parameters<IServiceBusTransport['open']>[2]>[0],
+      receiver: number,
+    ): Promise<void> => {
+      // Only a closed subscription or a replaced receiver drops a delivery
+      // (unsettled). While a stop waits for the handlers, their deliveries still settle.
+      const live = (): boolean => !ended && receiver === receiverGeneration;
+      if (!live()) return;
+      if (active()) this.#recordReceived(subscriptionId, queue);
+      if (stopped) return msg.nack();
+      const receivedAt = this.#runtime.hrtime();
+      let failed = false;
+      let failure: unknown;
+      try {
+        await handler(this.#read<T>(msg.payload), {
+          topic,
+          headers: msg.applicationProperties ?? {},
+          ...(msg.messageId === undefined ? {} : { messageId: msg.messageId }),
+          ...(msg.timestamp === undefined ? {} : { timestamp: msg.timestamp }),
+        });
+      } catch (error) {
+        failed = true;
+        failure = error;
+      }
+      if (!live()) return;
+      if (!failed) return msg.ack();
+      this.#write('Service Bus handler failed', 'error');
+      await this.#settleFailedDelivery({
+        abandon: () => msg.nack(),
+        // Called through the delivery, never detached: an injected
+        // class-based delivery's `deadLetter` may read `this`.
+        deadLetter: deadLetterOf(msg),
+        deliveryCount: msg.deliveryCount,
+        failure,
+        receivedAt,
+        isLive: live,
+        isStopping: () => stopped,
+        holds,
+        budget,
+        warnOnce,
+      });
+    };
     const openReceiver = async (receiver: number): Promise<void> => {
       const receiverCurrent = (): boolean => active() && receiver === receiverGeneration;
       const sub = await transport.open(
         topic,
         queue,
-        async (msg) => {
-          // Only a closed subscription or a replaced receiver drops a delivery
-          // (unsettled, as before). While disconnect() drains, deliveries still
-          // run and settle; only the reachability evidence is fenced.
-          const live = (): boolean => !ended && receiver === receiverGeneration;
-          if (!live()) return;
-          if (receiverCurrent()) this.#recordDataPlaneOutcome(true);
-          const receivedAt = this.#runtime.hrtime();
-          let failed = false;
-          let failure: unknown;
-          try {
-            await handler(this.#serializer.deserialize<T>(msg.payload), {
-              topic,
-              headers: msg.applicationProperties ?? {},
-              ...(msg.messageId === undefined ? {} : { messageId: msg.messageId }),
-              ...(msg.timestamp === undefined ? {} : { timestamp: msg.timestamp }),
-            });
-          } catch (error) {
-            failed = true;
-            failure = error;
-          }
-          if (!live()) return;
-          if (!failed) return msg.ack();
-          this.#write('Service Bus handler failed', 'error');
-          await this.#settleFailedDelivery({
-            abandon: () => msg.nack(),
-            // Called through the delivery, never detached: an injected
-            // class-based delivery's `deadLetter` may read `this`.
-            deadLetter: deadLetterOf(msg),
-            deliveryCount: msg.deliveryCount,
-            failure,
-            receivedAt,
-            isLive: live,
-            holds,
-            budget,
-            warnOnce,
-          });
-        },
+        (msg) => track(deliver(msg, receiver)) as Promise<void>,
         {
           maxConcurrentCalls: this.#maxConcurrentCalls,
           onReceiveError: (error, source) => {
@@ -1715,9 +1823,10 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         return;
       }
       current = sub;
+      if (stopped) sub.stop?.().catch(() => {});
     };
     const recoverReceiver = (receiver: number): void => {
-      if (!active() || receiver !== receiverGeneration) return;
+      if (!active() || stopped || receiver !== receiverGeneration) return;
       cancelRecovery?.();
       receiverGeneration++;
       const previous = current;
@@ -1958,15 +2067,48 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       await close().catch(() => {});
       throw error;
     }
-    return markFanOut({ unsubscribe: close }, independent);
+    return markFanOut({ unsubscribe: this.#ending({ stop, close, running, phase }) }, independent);
+  }
+
+  /** The `unsubscribe()` of one subscription: it ends once, after its running handlers. */
+  #ending(held: {
+    readonly stop: () => void;
+    readonly close: () => Promise<void>;
+    readonly running: HandlerDrain;
+    readonly phase: DrainPhase;
+  }): () => Promise<void> {
+    let ending: Promise<void> | undefined;
+    return () =>
+      (ending ??= endAfterHandlers({
+        stop: held.stop,
+        idle: (timeoutMs) => held.running.wait(held.phase, timeoutMs),
+        finish: held.close,
+      }));
   }
 
   #onReceiveError(error: unknown, source: string, subscriptionId?: string): void {
-    if (source === 'receive' && isServiceBusOutage(error))
-      this.#recordDataPlaneOutcome(false, subscriptionId);
+    if (source !== 'receive') return;
+    if (subscriptionId !== undefined) this.#failing.add(subscriptionId);
+    if (isServiceBusOutage(error)) this.#recordDataPlaneOutcome(false, subscriptionId);
   }
 
-  #write(message: string, level: 'warn' | 'error' = 'warn'): void {
+  /** Records that a subscription receives, with one line when it did not before. */
+  #recordReceived(subscriptionId: string, queue: string): void {
+    this.#recordDataPlaneOutcome(true);
+    if (this.#failing.delete(subscriptionId))
+      this.#write(`Service Bus subscription ${JSON.stringify(queue)} receives again`, 'info');
+  }
+
+  /** Decodes a payload. @throws {UnreadableMessageError} When the serializer cannot */
+  #read<T>(payload: string): T {
+    try {
+      return this.#serializer.deserialize<T>(payload);
+    } catch (error) {
+      throw new UnreadableMessageError(error);
+    }
+  }
+
+  #write(message: string, level: 'info' | 'warn' | 'error' = 'warn'): void {
     this.#logger?.[level](message);
   }
 
@@ -2067,6 +2209,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     readonly receivedAt: number;
     /** Whether the delivery's subscription is still live. */
     readonly isLive: () => boolean;
+    /** Whether the subscription stops: a message is given back, not held. */
+    readonly isStopping: () => boolean;
     /** The subscription's pending holds, cancelled on teardown. */
     readonly holds: Set<() => Promise<void>>;
     /** The attempt budget (`maxAttempts`, clamped to the subscription). */
@@ -2081,6 +2225,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       failure,
       receivedAt,
       isLive,
+      isStopping,
       holds,
       budget,
       warnOnce,
@@ -2098,18 +2243,14 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       );
       return abandon();
     }
-    let retryable = true;
-    if (this.#retry.isRetryable !== undefined) {
-      try {
-        retryable = this.#retry.isRetryable(failure);
-      } catch {
-        this.#write('Service Bus retry classifier failed', 'error');
-      }
-    }
+    const final = isFinalFailure(failure, this.#retry, () =>
+      this.#write('Service Bus retry classifier failed', 'error'),
+    );
     const attempt = count + 1;
-    if (!retryable || attempt >= budget)
-      return deadLetter(retryable ? 'setu-attempts-exhausted' : 'setu-not-retryable');
-    const delay = this.#retry.delaysMs[Math.min(attempt - 1, this.#retry.delaysMs.length - 1)]!;
+    if (final || attempt >= budget)
+      return deadLetter(final ? 'setu-not-retryable' : 'setu-attempts-exhausted');
+    if (isStopping()) return abandon();
+    const delay = retryDelay(this.#retry, attempt);
     if (300000 - (this.#runtime.hrtime() - receivedAt) - 60000 < delay) {
       warnOnce(
         'lock',
@@ -2143,8 +2284,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
    * deliveries with a server-bounded wait of `maxWaitMs`, and settles per
    * batch — a resolved handler completes every delivery, and a throw fails
    * every delivery through the SAME shared failure decision a single message
-   * uses (detailed below). An undecodable payload fails that one delivery
-   * while the rest still run.
+   * uses (detailed below). An undecodable payload fails that one delivery,
+   * without a further attempt, while the rest still run.
    *
    * A refused `receive` is reported and retried on the same receiver after
    * one second, as the per-message receiver keeps receiving; a refused
@@ -2173,10 +2314,22 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     options?: BatchSubscribeOptions,
   ): Promise<ISubscription> {
     const bounds = parseBatchSubscribeOptions(options);
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      this.#consumeBatch(topic, handler, options, bounds),
+    );
+  }
+
+  /** Opens the batch subscription of a topic; the caller has checked the arguments. */
+  async #consumeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options: BatchSubscribeOptions | undefined,
+    bounds: ReturnType<typeof parseBatchSubscribeOptions>,
+  ): Promise<ISubscription> {
     const independent = wantsFanOut(options);
-    const transport = this.#transport;
-    if (transport === null) throw new Error('ServiceBusBroker is not connected');
-    if (this.#disconnecting > 0) throw new Error('ServiceBusBroker disconnected while subscribing');
+    const phase: DrainPhase = independent ? 'rest' : 'shared';
+    const transport = this.#connectedTransport();
     const openBatch = transport.openBatch?.bind(transport);
     if (openBatch === undefined) {
       throw new Error(
@@ -2189,7 +2342,11 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       ? fanOutName(this.#defaultQueue, this.#runtime.uuid(), true)
       : (options?.queue ?? this.#defaultQueue);
     let ended = false;
+    let stopped = false;
     let created = false;
+    const running = new HandlerDrain(this.#runtime);
+    const track = (work: Promise<unknown>): Promise<unknown> =>
+      this.#running.track(phase, running.track(phase, work));
     const active = (): boolean =>
       !ended && generation === this.#generation && transport === this.#transport;
     const warnings = independent ? new Set<string>() : this.#warnings;
@@ -2239,7 +2396,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       }
       if (!active()) throw new Error('ServiceBusBroker disconnected while subscribing');
       const opened = await openBatch(topic, queue);
-      if (!active()) {
+      if (!active() || this.#disconnecting > 0) {
         await opened.close().catch(() => {});
         throw new Error('ServiceBusBroker disconnected while subscribing');
       }
@@ -2254,6 +2411,12 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     let closing: Promise<void> | undefined;
     // Releases the consume loop's recovery wait, when one is pending.
     let cancelPause: (() => void) | undefined;
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      cancelPause?.();
+      for (const cancel of [...batchHolds]) void track(cancel());
+    };
     const close = (): Promise<void> => {
       if (closing !== undefined) return closing;
       ended = true;
@@ -2270,10 +2433,13 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         }
       })().finally(() => {
         this.#subscriptions.delete(subscriptionId);
+        this.#failing.delete(subscriptionId);
       });
       return closing;
     };
     this.#subscriptions.set(subscriptionId, {
+      phase,
+      stop,
       close,
       receiver: () => (ended ? undefined : receiver),
     });
@@ -2290,14 +2456,15 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       failure: unknown,
       receivedAt: number,
     ): void | Promise<void> => {
-      if (!active()) return;
+      if (ended) return;
       return this.#settleFailedDelivery({
         abandon: () => msg.abandon(),
         deadLetter: deadLetterOf(msg),
         deliveryCount: msg.deliveryCount,
         failure,
         receivedAt,
-        isLive: active,
+        isLive: () => !ended,
+        isStopping: () => stopped,
         holds: batchHolds,
         budget,
         warnOnce,
@@ -2315,7 +2482,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       try {
         await work();
       } catch (error) {
-        if (!active()) return;
+        if (ended) return;
         this.#write(
           `Service Bus batch settlement failed (${errorName(error)}); the delivery is redelivered once its lock expires`,
           'error',
@@ -2346,7 +2513,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       for (const msg of messages) {
         try {
           batch.push({
-            message: this.#serializer.deserialize<unknown>(msg.payload),
+            message: this.#read<unknown>(msg.payload),
             metadata: {
               topic,
               headers: msg.applicationProperties ?? {},
@@ -2355,12 +2522,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
             },
           });
           decodable.push(msg);
-        } catch {
-          undecodable.push(
-            guarded(() =>
-              failMessage(msg, new Error('Service Bus message payload is undecodable'), receivedAt),
-            ),
-          );
+        } catch (error) {
+          undecodable.push(guarded(() => failMessage(msg, error, receivedAt)));
         }
       }
       if (batch.length === 0) {
@@ -2380,7 +2543,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
           ...undecodable,
           ...decodable.map((msg) =>
             guarded(async () => {
-              if (active()) await msg.complete();
+              if (!ended) await msg.complete();
             }),
           ),
         ]);
@@ -2398,14 +2561,13 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       // `maxWaitMs` (its own server-side wait), so the loop either delivers a
       // page or re-enters after a bounded wait; `unsubscribe`/`disconnect`
       // set `ended` and the checks end the loop. No pass spins in microtasks.
-      while (active()) {
+      while (active() && !stopped) {
         const messages = await receiver.receive(bounds.maxSize, bounds.maxWaitMs);
         if (!active()) return;
+        // An empty page proves nothing: the client ends the wait with its own
+        // timer, also when Service Bus never answered.
         if (messages.length === 0) continue;
-        // A delivered page is positive data-plane evidence, as each delivery
-        // is on the per-message path: it clears the outage a refused receive
-        // recorded.
-        this.#recordDataPlaneOutcome(true);
+        this.#recordReceived(subscriptionId, queue);
         // The page's receipt time: every delivery's held retry measures its
         // lock-renewal budget from it, exactly as `subscribe` does per message.
         const receivedAt = this.#runtime.hrtime();
@@ -2414,8 +2576,14 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         // answering a larger page is split here rather than over the bound,
         // and each chunk settles on its own.
         for (const chunk of chunkBatch(messages, bounds.maxSize)) {
-          if (!active()) return;
-          await settle(chunk, receivedAt);
+          if (ended) return;
+          // A page that arrives after the stop, and the rest of a larger one,
+          // go back: another process can take them at once.
+          await track(
+            stopped
+              ? Promise.all(chunk.map((msg) => guarded(() => msg.abandon())))
+              : settle(chunk, receivedAt),
+          );
         }
       }
     };
@@ -2445,12 +2613,12 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       // Termination argument: every failed pass waits the recovery interval
       // (a real timer) before the next, and `close` sets `ended` and
       // releases the wait, which ends the loop.
-      while (active()) {
+      while (active() && !stopped) {
         try {
           await loop();
           return;
         } catch (error) {
-          if (!active()) return;
+          if (!active() || stopped) return;
           this.#onReceiveError(error, 'receive', subscriptionId);
           this.#write(
             `Service Bus batch receive failed (${errorName(error)}); retrying in ${SERVICE_BUS_RECOVERY_RETRY_MS}ms`,
@@ -2464,7 +2632,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     // retried, so nothing escapes as an unhandled rejection.
     void consume();
 
-    return markFanOut({ unsubscribe: close }, independent);
+    return markFanOut({ unsubscribe: this.#ending({ stop, close, running, phase }) }, independent);
   }
 
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {
@@ -2481,15 +2649,20 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     return this.#rr.request<TRes>(topic, message, options, headers);
   }
 
-  respond<TReq, TRes>(
+  async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return this.#rr.respond(
-      topic,
-      handler as (message: unknown, metadata: MessageMetadata) => unknown | Promise<unknown>,
-      options,
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open(
+      { topic: requestChannel(topic), kind: 'respond', options },
+      () =>
+        this.#rr.respond(
+          topic,
+          handler as (message: unknown, metadata: MessageMetadata) => unknown | Promise<unknown>,
+          options,
+        ),
     );
   }
 }

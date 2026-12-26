@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { QueueTopicConflictError } from '../../src/index.ts';
 import { InMemoryBroker } from '../../src/brokers/in-memory-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -10,7 +11,7 @@ import { RemoteHandlerError, RequestTimeoutError } from '../../src/errors.ts';
  * Tests fanout delivery, queue round-robin, lifecycle, and error handling.
  */
 describe('InMemoryBroker', () => {
-  it('fanout delivery (no-queue subscribers all receive)', async () => {
+  it('every fanOut subscriber receives each message', async () => {
     const runtime = createFakeRuntime();
     const serializer = new JsonSerializer();
     const broker = new InMemoryBroker(runtime, serializer);
@@ -19,14 +20,21 @@ describe('InMemoryBroker', () => {
 
     const received: string[] = [];
 
-    // Subscribe without queue (fanout)
-    await broker.subscribe('test.topic', (msg) => {
-      received.push(`handler1: ${msg}`);
-    });
+    await broker.subscribe(
+      'test.topic',
+      (msg) => {
+        received.push(`handler1: ${msg}`);
+      },
+      { fanOut: true },
+    );
 
-    await broker.subscribe('test.topic', (msg) => {
-      received.push(`handler2: ${msg}`);
-    });
+    await broker.subscribe(
+      'test.topic',
+      (msg) => {
+        received.push(`handler2: ${msg}`);
+      },
+      { fanOut: true },
+    );
 
     await broker.publish('test.topic', 'hello');
 
@@ -109,16 +117,24 @@ describe('InMemoryBroker', () => {
 
     const order: string[] = [];
 
-    await broker.subscribe('test.topic', async () => {
-      order.push('first');
-      // Simulate async work
-      await new Promise((r) => setTimeout(r, 10));
-    });
+    await broker.subscribe(
+      'test.topic',
+      async () => {
+        order.push('first');
+        // Simulate async work
+        await new Promise((r) => setTimeout(r, 10));
+      },
+      { fanOut: true },
+    );
 
-    await broker.subscribe('test.topic', async () => {
-      order.push('second');
-      await new Promise((r) => setTimeout(r, 10));
-    });
+    await broker.subscribe(
+      'test.topic',
+      async () => {
+        order.push('second');
+        await new Promise((r) => setTimeout(r, 10));
+      },
+      { fanOut: true },
+    );
 
     await broker.publish('test.topic', 'test');
 
@@ -264,27 +280,20 @@ describe('InMemoryBroker request-reply', () => {
     await broker.disconnect();
   });
 
-  it('does not let a responder swallow a competing consumer’s message', async () => {
+  it('refuses a responder on the queue of a consumer, which would take its messages', async () => {
     const broker = new InMemoryBroker(createFakeRuntime(), new JsonSerializer());
     await broker.connect();
-
-    // Same queue = competing consumers, so exactly one of them receives each
-    // message. Before RPC moved to its own channel the responder shared this
-    // queue, and whenever it won the round-robin its envelope guard discarded
-    // the payload outright — the message was simply gone, with no signal.
     const seen: unknown[] = [];
-    await broker.subscribe(
-      'orders',
-      (message) => {
-        seen.push(message);
-      },
-      { queue: 'workers' },
+    await broker.subscribe('orders', (message) => void seen.push(message), { queue: 'workers' });
+    await expect(broker.respond('orders', () => 'rpc', { queue: 'workers' })).rejects.toThrow(
+      QueueTopicConflictError,
     );
-    await broker.respond('orders', () => 'rpc', { queue: 'workers' });
 
+    // With a queue of its own the responder leaves the consumer every message.
+    await broker.respond('orders', () => 'rpc', { queue: 'rpc-workers' });
     await broker.publish('orders', { n: 1 });
     await broker.publish('orders', { n: 2 });
-
+    await expect(broker.request('orders', 1)).resolves.toBe('rpc');
     expect(seen).toEqual([{ n: 1 }, { n: 2 }]);
     await broker.disconnect();
   });

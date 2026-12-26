@@ -6,6 +6,8 @@ export function clockRuntime(): {
   runtime: IRuntimeServices;
   advance: (ms: number) => Promise<void>;
   timerCount: () => number;
+  /** Moves the clock until `work` settles; fails when it needs more than `maxMs`. */
+  finish: <T>(work: Promise<T>, maxMs?: number) => Promise<T>;
 } {
   let now = 0;
   const timers = new Map<
@@ -30,24 +32,40 @@ export function clockRuntime(): {
       timers.delete(handle);
     },
   };
+  const flush = async (): Promise<void> => {
+    for (let n = 0; n < 150; n++) await Promise.resolve();
+  };
+  const advance = async (ms: number): Promise<void> => {
+    const target = now + ms;
+    // What is ready now runs before the clock jumps to the next timer.
+    await flush();
+    while (now < target) {
+      const next = Math.min(target, ...[...timers.values()].map((t) => t.due));
+      now = next;
+      for (const [handle, timer] of [...timers]) {
+        if (timer.due > now) continue;
+        if (timer.repeat) timer.due += timer.ms;
+        else timers.delete(handle);
+        timer.fn();
+      }
+      // Dispatch promises are deliberately not awaited: hung work must remain
+      // observable while later ticks test the in-flight guard.
+      await flush();
+    }
+  };
   return {
     runtime,
     timerCount: () => timers.size,
-    advance: async (ms) => {
-      const target = now + ms;
-      while (now < target) {
-        const next = Math.min(target, ...[...timers.values()].map((t) => t.due));
-        now = next;
-        for (const [handle, timer] of [...timers]) {
-          if (timer.due > now) continue;
-          if (timer.repeat) timer.due += timer.ms;
-          else timers.delete(handle);
-          timer.fn();
-        }
-        // Dispatch promises are deliberately not awaited: hung work must remain
-        // observable while later ticks test the in-flight guard.
-        for (let n = 0; n < 150; n++) await Promise.resolve();
-      }
+    advance,
+    finish: async (work, maxMs = 60_000) => {
+      let settled = false;
+      const done = (): void => void (settled = true);
+      work.then(done, done);
+      const limit = now + maxMs;
+      await flush();
+      while (!settled && now < limit) await advance(Math.min(50, limit - now));
+      if (!settled) throw new Error(`Still pending after ${maxMs} ms`);
+      return await work;
     },
   };
 }

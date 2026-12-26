@@ -141,7 +141,7 @@ describe('KafkaBroker.subscribeBatch', () => {
     await broker.disconnect();
   });
 
-  it('an undecodable record fails the page: logged, rethrown, never committed', async () => {
+  it('an undecodable record is dead-lettered and never reaches the handler', async () => {
     const errors: string[] = [];
     const factory = new FakeKafkaFactory({
       seededMessages: [
@@ -166,11 +166,9 @@ describe('KafkaBroker.subscribeBatch', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    // The handler never ran: the whole page failed deserialization, which is
-    // a delivery-level failure — nothing committed, the page redelivers.
     expect(calls).toBe(0);
-    expect(consumerOf(factory).committedOffsets).toEqual([]);
-    expect(errors.some((message) => message.includes('Kafka batch handler failed'))).toBe(true);
+    expect(consumerOf(factory).committedOffsets).toEqual(['7']);
+    expect(errors).toEqual([expect.stringContaining('dead-lettered')]);
     await broker.disconnect();
   });
 

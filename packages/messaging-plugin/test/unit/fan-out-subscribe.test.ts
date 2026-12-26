@@ -84,11 +84,14 @@ describe('fan-out subscription contract', () => {
     const warn = vi.fn();
     const broker = new InMemoryBroker(clock.runtime, new JsonSerializer(), { warn });
     await broker.connect();
-    const subscribe = vi.spyOn(broker, 'subscribe');
-    await broker.respond('rpc', () => 1, { queue: 'workers', fanOut: true });
-    await broker.respond('rpc', () => 1, { fanOut: true });
-    expect(subscribe.mock.calls[0]![2]).toEqual({ queue: 'workers' });
-    expect(subscribe.mock.calls[1]![2]).toBeUndefined();
+    const ran: string[] = [];
+    for (const name of ['a', 'b']) {
+      await broker.respond('rpc', () => ran.push(name), { queue: 'workers', fanOut: true });
+    }
+    await broker.request('rpc', 1);
+    await broker.request('rpc', 1);
+    // Competing: each request reached one of the two, not both.
+    expect(ran.toSorted()).toEqual(['a', 'b']);
     expect(warn).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(
       "Messaging respond ignores fanOut; responders get the broker's queue-less delivery (every responder on RabbitMQ and memory, competing on the other brokers); pass queue to choose the group",
@@ -201,7 +204,12 @@ describe('Redis Streams independent reader', () => {
     ]);
     await client.xadd('frames', '11-0', 'payload', '1');
     await clock.advance(100);
-    expect(handler).toHaveBeenCalledWith(1, { topic: 'frames', messageId: '11-0', headers: {} });
+    expect(handler).toHaveBeenCalledWith(1, {
+      topic: 'frames',
+      messageId: '11-0',
+      timestamp: new Date(11),
+      headers: {},
+    });
     await clock.advance(100);
     vi.spyOn(client, 'xread').mockRejectedValueOnce(new Error('remote-secret'));
     await clock.advance(100);

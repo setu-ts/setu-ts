@@ -79,7 +79,12 @@ describe('relay deadline', () => {
   });
 
   it('a hung publish is a recorded failure and ends the sweep', async () => {
-    const h = await outboxHarness({ options: { relay: RELAY } });
+    // A reachable broker makes the expired publish an ordinary failure, so the
+    // row's attempt rises and the sweep ends on the deadline as before.
+    const h = await outboxHarness({
+      options: { relay: RELAY },
+      reachable: () => Promise.resolve(true),
+    });
     const id = await h.write({ key: 'K', n: 1 });
     await h.write({ n: 2 });
     h.broker.behaviour = hang;
@@ -157,11 +162,9 @@ describe('single flight', () => {
     h.store.faults.failedKeys = () => flush();
     const first = h.sweep();
     const second = h.sweep();
-    expect(second).toBe(first);
-    await first;
+    expect(await second).toBe(await first);
     expect(h.store.count('failedKeys')).toBe(1);
     const third = h.sweep();
-    expect(third).not.toBe(first);
-    await third;
+    expect(await third).not.toBe(await first);
   });
 });

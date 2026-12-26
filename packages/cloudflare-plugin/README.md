@@ -746,25 +746,44 @@ app.router.get('/invoices/:id', {
 - **The default key carries the resolved tenant and locale.** The key is a URL string the platform
   matches with no request headers, so `Vary` cannot separate entries here; `ctx.request.tenant` and
   `ctx.request.locale` are appended to the URL text as `setu-cache-tenant` and `setu-cache-locale`
-  parameters instead. The middleware must run after the tenant and locale middleware (globally, at a
-  higher priority number than theirs — 40 and 45 by default, or whatever `middlewarePriority` and
-  `middleware.priority` are set to), and a request no key can keep apart from another — a fragment,
-  un-normalized URL text, an unencodable id, or a reserved parameter on a request that lacks the
-  value — is served uncached. A custom `key` must include both itself.
+  parameters instead, and `setu-cache-v` names the format of the entry. The middleware must run
+  after the tenant and locale middleware (globally, at a higher priority number than theirs — 40 and
+  45 by default, or whatever `middlewarePriority` and `middleware.priority` are set to), and a
+  request no key can keep apart from another — a fragment, un-normalized URL text, an unencodable
+  id, or a URL that already contains one of the three parameters — is served uncached. A custom
+  `key` must include both itself: build it with `cacheApiKey({ url, tenant, locale })`, with parts
+  of your own in the `url`, not after the result.
 - **The edge cache refuses some responses, and the middleware skips them rather than failing.**
   Non-GET, 206, `Vary: *`, and `Set-Cookie` all make `caches.default.put` throw; those are checked
   first. Streaming responses are never cached.
+- **A response whose `Vary` names a request header is not stored**, because the edge cache cannot
+  keep its variants apart. One warning names the reason. These headers are fine:
+  - `Cookie`, `Authorization`, `X-API-Key` and the ones in `credentialHeaders`, which the rule for
+    credentials below covers;
+  - the header the tenant was read from, when its whole value is the tenant id. The resolver must
+    name no other header in `varyHeaders`;
+  - `Accept-Language` when the request has a locale;
+  - `Accept-Encoding` on an uncompressed body.
+
+  The tenant header and `Accept-Language` need the default key, or one built with `cacheApiKey` from
+  the request's tenant and locale. In any other key the middleware cannot tell whether it holds
+  them.
+
+  `corsMiddleware` adds `Vary: Origin` to every response, so use `cacheMiddleware` for routes behind
+  it.
+
+- **A failing cache lookup does not fail the request.** The handler answers, and the failure is
+  logged.
 - **The edge cache stores nothing per visitor** — the same rule as `cache-plugin`'s
   `cacheMiddleware`. `Cache-Control: private` (with or without a field list) or `no-store` is never
-  stored. A request carrying `Authorization` or a cookie (any cookie by default; the
-  `credentialCookies` option names the ones that count) is served only a stored response that says
-  `public` and whose `Vary` names neither `Cookie` nor `Authorization`, and its own response is
-  stored only on the same terms. A request carrying any cookie at all is never served an entry that
-  varies on `Cookie`. A response the session plugin marked as one visitor's is never stored, and one
-  it marked as cookie-dependent is stored only from a request carrying neither a cookie nor
-  `Authorization`, with `Cookie` added to the stored `Vary`. Because the key is the URL, `Vary`
-  cannot keep entries apart here, so the rule is checked when an entry is read as well as when it is
-  written. `ttlSeconds` adds `max-age` only, never `public`. Cloudflare's Cache API page suggests
+  stored, and neither is `no-cache`. A request with a credential is served and stored only a
+  response that says `public` and whose `Vary` names no credential. A credential is `Authorization`,
+  `X-API-Key`, a header named in `credentialHeaders`, a cookie (any by default; `credentialCookies`
+  names the ones that count), a signed-in principal, or a guard's decision. A request carrying any
+  cookie at all is never served an entry that varies on `Cookie`. A response the session plugin
+  marked as one visitor's is never stored. Because the key is the URL, `Vary` cannot keep entries
+  apart here, so the rule is checked when an entry is read as well as when it is written.
+  `ttlSeconds` adds `max-age` only, never `public`. Cloudflare's Cache API page suggests
   `Cache-Control: private=Set-Cookie` to cache a response that sets a cookie; here that response is
   not stored (any `private` refuses it), and the middleware warns once naming the header. Drop
   `Set-Cookie` from cacheable responses instead.
