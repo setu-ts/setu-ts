@@ -125,6 +125,24 @@ describe('sign-in callback route', () => {
     },
   );
 
+  it('warns once until a login succeeds, whichever outage the browser reports', async () => {
+    const logger = recordingLogger();
+    await start({ logger });
+    const warnings = () => logger.records.filter(({ level }) => level === 'warn').length;
+    const report = async (error: string) => {
+      const params = await followLogin(harness, jar);
+      await callback(harness, jar, { error, state: params.get('state') ?? '' });
+    };
+    for (const error of ['server_error', 'temporarily_unavailable', 'server_error']) {
+      await report(error);
+      expect(warnings()).toBe(1);
+    }
+    const params = await followLogin(harness, jar);
+    await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
+    await report('server_error');
+    expect(warnings()).toBe(2);
+  });
+
   it('ignores an error that does not carry the state of this login', async () => {
     await start();
     const params = await followLogin(harness, jar);

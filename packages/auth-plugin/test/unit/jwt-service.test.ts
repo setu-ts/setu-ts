@@ -453,7 +453,10 @@ describe('token lifetimes and claims', () => {
       await expect(jwt.sign({ [claim]: value })).rejects.toThrow(`payload's ${claim}`);
     }
     await expect(jwt.sign({ sub: 42 })).rejects.toThrow('String(user.id)');
-    expect(await jwt.sign({ [claim]: undefined })).toBeTypeOf('string');
+    // The rule for a user's id: a blank one is odd, but it is a name.
+    for (const value of [undefined, ' ']) {
+      expect(await jwt.sign({ [claim]: value })).toBeTypeOf('string');
+    }
   });
 
   it('sign takes a list of audiences and refuses an unusable one', async () => {

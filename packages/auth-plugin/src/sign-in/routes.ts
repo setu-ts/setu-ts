@@ -495,6 +495,8 @@ function registerCallback(
   // Apart from the login route's key: a login that can read the provider's
   // document says nothing about a token endpoint that is down.
   const reportKey = `${provider.name} callback`;
+  // The browser carries this one, so it neither hides nor ends what the server saw.
+  const redirectKey = `${provider.name} redirect`;
   const unavailable = (ctx: IRequestContext, reason: string): FlowOutcome => {
     reporter.failed(reportKey, reason, providerUnavailableMessage(provider, reason));
     return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
@@ -542,7 +544,15 @@ function registerCallback(
       // Read after `state`, so nobody else can report one for this login.
       // `error_description` is read by nobody.
       if (typeof ctx.query.error === 'string') {
-        if (PROVIDER_OUTAGE_ERRORS.has(ctx.query.error)) return unavailable(ctx, ctx.query.error);
+        if (PROVIDER_OUTAGE_ERRORS.has(ctx.query.error)) {
+          // One reason for both codes: the caller must not choose when a line is a new one.
+          reporter.failed(
+            redirectKey,
+            'reported-by-redirect',
+            providerUnavailableMessage(provider, ctx.query.error),
+          );
+          return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+        }
         return failWithEvent(provider, ctx, 'provider-denied', deps);
       }
       const code = ctx.query.code;
@@ -607,6 +617,7 @@ function registerCallback(
         claims = profile.claims;
       }
       reporter.recovered(reportKey);
+      reporter.recovered(redirectKey);
 
       // A callback of the application that failed has decided nothing: a mapper
       // refuses with `null`.
