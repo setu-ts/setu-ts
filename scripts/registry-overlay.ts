@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fetchCached } from './lib/registry-cache.ts';
 import { type PackedMember, packMembers } from './pack-members.ts';
 
 /** The public registry every other request is forwarded to. */
@@ -46,6 +47,8 @@ export interface OverlaySettings {
   readonly upstream?: string;
   /** Replaces `fetch` for the upstream proxy; for tests. */
   readonly fetch?: typeof fetch;
+  /** Where upstream answers are kept between runs; without it every request goes upstream. */
+  readonly cacheDirectory?: string | undefined;
 }
 
 /** A running overlay. */
@@ -135,6 +138,16 @@ function decodedPath(path: string): string {
 }
 
 /**
+ * Points a packument's tarball links at the overlay. Bun and Deno download from the link as written,
+ * so an upstream link would go past the cache.
+ */
+function throughOverlay(body: Buffer, upstream: string, base: string): Buffer {
+  return Buffer.from(
+    body.toString('utf8').replaceAll(`"tarball":"${upstream}/`, `"tarball":"${base}`),
+  );
+}
+
+/**
  * Starts the overlay on an ephemeral `127.0.0.1` port.
  *
  * @param options - The packs, the publication time and the upstream
@@ -185,9 +198,20 @@ export async function startRegistryOverlay(
       res.end(await fs.readFile(pack.tarball));
       return;
     }
-    const forwarded = await doFetch(`${upstream}${url}`, {
-      headers: { accept: req.headers.accept ?? 'application/json' },
-    });
+    const accept = req.headers.accept ?? 'application/json';
+    if (options.cacheDirectory !== undefined && req.method === 'GET') {
+      const answer = await fetchCached(
+        options.cacheDirectory,
+        `${upstream}${url}`,
+        accept,
+        doFetch,
+      );
+      res.statusCode = answer.status;
+      res.setHeader('content-type', answer.contentType);
+      res.end(path.endsWith('.tgz') ? answer.body : throughOverlay(answer.body, upstream, base));
+      return;
+    }
+    const forwarded = await doFetch(`${upstream}${url}`, { headers: { accept } });
     res.statusCode = forwarded.status;
     res.setHeader(
       'content-type',
