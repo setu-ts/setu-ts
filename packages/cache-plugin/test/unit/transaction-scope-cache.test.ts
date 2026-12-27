@@ -182,6 +182,9 @@ function createFakeContext(): {
       setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
       clearTimeout: (handle: unknown): void =>
         clearTimeout(handle as ReturnType<typeof setTimeout>),
+      setInterval: (fn: () => void, ms: number): unknown => setInterval(fn, ms).unref(),
+      clearInterval: (handle: unknown): void =>
+        clearInterval(handle as ReturnType<typeof setInterval>),
       // The REAL ambient-context factory, the way the runtime
       // package builds it — the services below join their caller through it.
       createAsyncContext: <T>(): IAsyncContext<T> => createAsyncContext<T>(),
@@ -432,6 +435,181 @@ describe('cache transaction-scope deferral', () => {
     });
     // The transaction committed: the deferred write landed.
     expect(await cache.get('rows')).toEqual([{ id: 'A' }, { id: 'B' }]);
+  });
+
+  it.each([
+    ['commits', undefined],
+    ['rolls back', new Error('rollback')],
+  ])('setNow writes at once and stays when the transaction %s', async (_name, fault) => {
+    const stack = await buildStack();
+    const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
+    const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
+    const opened = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<void>();
+    const inside = db.transaction(async (): Promise<void> => {
+      await cache.set('key', 'waiting');
+      await cache.setNow('key', 'now', 60);
+      // It replaces what this transaction has `set`.
+      expect(await cache.get('key')).toBe('now');
+      opened.resolve();
+      await checked.promise;
+      if (fault !== undefined) throw fault;
+    });
+    await opened.promise;
+    expect(await cache.get('key')).toBe('now');
+    checked.resolve();
+    if (fault === undefined) await inside;
+    else await expect(inside).rejects.toBe(fault);
+    await settleQueue();
+    expect(await cache.get('key')).toBe('now');
+  });
+
+  /** What a key holds after a transaction that made these calls. */
+  const CALLS: ReadonlyArray<
+    readonly [string, (cache: CacheService) => Promise<void>, string | null, string | null]
+  > = [
+    ['set', async (cache) => await cache.set('key', 'A'), 'A', null],
+    [
+      'set, then setNow',
+      async (cache) => {
+        await cache.set('key', 'A');
+        await cache.setNow('key', 'B');
+      },
+      'B',
+      'B',
+    ],
+    [
+      'setNow, then set',
+      async (cache) => {
+        await cache.setNow('key', 'A');
+        await cache.set('key', 'B');
+      },
+      'B',
+      null,
+    ],
+    [
+      'an expired setNow, then setNow',
+      async (cache) => {
+        await cache.setNow('key', 'A', 0);
+        await cache.setNow('key', 'B', 60);
+      },
+      'B',
+      'B',
+    ],
+    [
+      'delete, then set',
+      async (cache) => {
+        await cache.delete('key');
+        await cache.set('key', 'A');
+      },
+      'A',
+      null,
+    ],
+    ['getOrSet', async (cache) => void (await cache.getOrSet('key', async () => 'A')), 'A', null],
+  ];
+
+  it.each(
+    CALLS.flatMap(([name, calls, committed, undone]) =>
+      (
+        [
+          'one cache',
+          'a cache in front of another one',
+          'a cache in front of one that sees no transaction',
+        ] as const
+      ).flatMap((setup) => [
+        [name, setup, 'commit', calls, committed] as const,
+        [name, setup, 'rollback', calls, undone] as const,
+      ]),
+    ),
+  )('%s in %s, %s', async (_name, setup, ending, calls, expected) => {
+    const stack = await buildStack();
+    const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
+    let behind = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
+    if (setup === 'a cache in front of one that sees no transaction') {
+      const { ctx, registered } = createFakeContext();
+      await CachePlugin().register(ctx);
+      behind = registered.get(CAPABILITIES.CACHE) as CacheService;
+    }
+    let cache = behind;
+    if (setup !== 'one cache') {
+      const { ctx, registered } = createFakeContext();
+      registered.set(
+        CAPABILITIES.TRANSACTION_SCOPE,
+        serviceOf(stack, CAPABILITIES.TRANSACTION_SCOPE),
+      );
+      await CachePlugin({ store: 'custom', options: { store: behind } }).register(ctx);
+      cache = registered.get(CAPABILITIES.CACHE) as CacheService;
+    }
+    const undone = new Error('rollback');
+    const work = db.transaction(async (): Promise<void> => {
+      await calls(cache);
+      if (ending === 'rollback') throw undone;
+    });
+    if (ending === 'rollback') await expect(work).rejects.toBe(undone);
+    else await work;
+    await settleQueue();
+    await settleQueue();
+    expect(await cache.get('key')).toBe(expected);
+    expect(await behind.get('key')).toBe(expected);
+  });
+
+  it('a load through a front cache does not write over what a transaction committed', async () => {
+    const stack = await buildStack();
+    const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
+    const { ctx, registered } = createFakeContext();
+    registered.set(
+      CAPABILITIES.TRANSACTION_SCOPE,
+      serviceOf(stack, CAPABILITIES.TRANSACTION_SCOPE),
+    );
+    const store = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
+    await CachePlugin({ store: 'custom', options: { store } }).register(ctx);
+    const cache = registered.get(CAPABILITIES.CACHE) as CacheService;
+    const isSet = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<void>();
+    const old = Promise.withResolvers<string>();
+    const inside = db.transaction(async (): Promise<void> => {
+      await cache.set('key', 'new');
+      isSet.resolve();
+      await loading.promise;
+    });
+    await isSet.promise;
+    const load = cache.getOrSet('key', () => {
+      loading.resolve();
+      return old.promise;
+    });
+    await inside;
+    await settleQueue();
+    old.resolve('old');
+    expect(await load).toBe('old');
+    await settleQueue();
+    expect(await cache.get('key')).toBe('new');
+  });
+
+  it.each([
+    ['a lifetime that is no number', 'now', Number.NaN, RangeError],
+    ['a value without a JSON form', undefined, 60, TypeError],
+  ])('a setNow refused for %s keeps the waiting value', async (_name, value, ttl, error) => {
+    const stack = await buildStack();
+    const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
+    const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
+    await db.transaction(async (): Promise<void> => {
+      await cache.set('key', 'waiting');
+      await expect(cache.setNow('key', value, ttl)).rejects.toBeInstanceOf(error);
+      expect(await cache.get('key')).toBe('waiting');
+    });
+    await settleQueue();
+    expect(await cache.get('key')).toBe('waiting');
+  });
+
+  it('setNow follows the rules of set for the lifetime and the key', async () => {
+    const stack = await buildStack({ cache: { options: { defaultTtl: 30 } } });
+    const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
+    await cache.setNow('key', 'value');
+    await cache.setNow('key', 'value', 0);
+    expect(await cache.get('key')).toBeNull();
+    await expect(cache.setNow('key', 'value', Number.NaN)).rejects.toBeInstanceOf(RangeError);
+    const responseKey = cachedResponseKey('http://localhost/a');
+    await expect(cache.setNow(responseKey, 'value')).rejects.toBeInstanceOf(TypeError);
   });
 
   it('inside a transaction that rolls back, the cache stays empty', async () => {

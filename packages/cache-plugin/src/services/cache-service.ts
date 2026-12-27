@@ -295,11 +295,39 @@ export class CacheService implements ICacheService {
         return;
       }
       if (this.#setAfterCommit(prefixed, value, ttl)) {
-        await this.#change(prefixed, () => this.#deleteStored(prefixed));
+        await this.#change(prefixed, () => this.#removeStored(prefixed));
         return;
       }
     }
     await this.#change(prefixed, () => this.#writeStored(prefixed, plainStoredForm(value), ttl));
+  }
+
+  /**
+   * Writes one value at once, also inside an open transaction, and replaces what that transaction
+   * has `set` for the key. For state that no rollback may undo, such as a session.
+   *
+   * A `delete` or `clear` made earlier in the same transaction still runs again when it ends, and
+   * then removes this value too.
+   *
+   * @param key - Cache key without the service prefix
+   * @param value - Value to store
+   * @param ttlSeconds - TTL in seconds, as for {@linkcode set}
+   * @throws {TypeError} When the key belongs to a cached response, or the value has no JSON form
+   * @throws {RangeError} When the TTL is not finite or too large
+   * @since 0.15.0
+   */
+  async setNow<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    refuseResponseKey(key);
+    const ttl = ttlSeconds === undefined ? this.#defaultTtl : ttlSeconds;
+    const prefixed = `${this.#prefix}${key}`;
+    // A call that is refused leaves the waiting value in place.
+    classifyTtl(ttl);
+    if (this.#pendingSet(prefixed) !== undefined) {
+      jsonOf(value);
+      this.#dropPendingSets(prefixed);
+    }
+    const stored = plainStoredForm(value);
+    await this.#change(prefixed, () => this.#writeStored(prefixed, stored, ttl, true));
   }
 
   /**
@@ -474,10 +502,7 @@ export class CacheService implements ICacheService {
 
   /** Keeps a value for the end of the caller's transaction; `false` when none is open any more. */
   #setAfterCommit(prefixed: string, value: unknown, ttl: number | undefined): boolean {
-    const json = JSON.stringify(value);
-    if (json === undefined) {
-      throw new TypeError(`cache value has no JSON form (${typeof value})`);
-    }
+    const json = jsonOf(value);
     const pending: PendingSet = { json, live: true };
     const waits = this.#runtime?.onSettled?.((committed) => {
       if (!committed || !pending.live) return;
@@ -685,9 +710,27 @@ export class CacheService implements ICacheService {
   }
 
   /** Writes the stored form of an entry. */
-  async #writeStored(prefixed: string, stored: unknown, ttl: number | undefined): Promise<void> {
-    await this.#observed('set', () => this.#backend.set(prefixed, stored, ttl));
+  async #writeStored(
+    prefixed: string,
+    stored: unknown,
+    ttl: number | undefined,
+    atOnce = false,
+  ): Promise<void> {
+    await this.#observed('set', () =>
+      atOnce && this.#backend.setNow !== undefined
+        ? this.#backend.setNow(prefixed, stored, ttl)
+        : this.#backend.set(prefixed, stored, ttl),
+    );
     this.#writes.succeeded();
+  }
+
+  /**
+   * Removes an entry once. The `delete` of a cache of this plugin behind this one would run again
+   * after the transaction and remove the value written then.
+   */
+  #removeStored(prefixed: string): Promise<unknown> {
+    if (this.#backend.setNow === undefined) return this.#deleteStored(prefixed);
+    return this.#observed('delete', () => this.#backend.setNow!(prefixed, null, 0));
   }
 
   #deleteStored(prefixed: string): Promise<boolean> {
@@ -704,6 +747,15 @@ export class CacheService implements ICacheService {
   #attempt(operation: 'set' | 'delete' | 'clear', work: () => Promise<unknown>): Promise<boolean> {
     return this.#writes.run(operation, work, this.#runtime?.warn);
   }
+}
+
+/** The JSON of a value to store. */
+function jsonOf(value: unknown): string {
+  const json: string | undefined = JSON.stringify(value);
+  if (json === undefined) {
+    throw new TypeError(`cache value has no JSON form (${typeof value})`);
+  }
+  return json;
 }
 
 /** Refuses an application value where a cached response would be read. */

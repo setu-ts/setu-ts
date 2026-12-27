@@ -89,6 +89,7 @@ function describeOption(value: unknown): string {
 interface ApqStore {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds?: number): Promise<void>;
+  setNow?(key: string, value: string, ttlSeconds?: number): Promise<void>;
 }
 
 /**
@@ -253,7 +254,13 @@ export class ApqResolver implements IApqResolver {
    */
   async #persist(sha256Hash: string, query: string): Promise<void> {
     try {
-      await this.#store.set(`apq:${sha256Hash}`, query, this.#ttlSeconds);
+      const key = `apq:${sha256Hash}`;
+      // At once also inside a database transaction: a document is no copy of database rows.
+      if (this.#store.setNow !== undefined) {
+        await this.#store.setNow(key, query, this.#ttlSeconds);
+      } else {
+        await this.#store.set(key, query, this.#ttlSeconds);
+      }
     } catch {
       if (!this.#writeFailing) {
         this.#writeFailing = true;

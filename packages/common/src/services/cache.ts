@@ -51,6 +51,21 @@ export interface ICacheStore {
    */
   set<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
   /**
+   * Stores a value at once, also inside a database transaction. For state that no rollback may
+   * undo, such as a session; a copy of database rows belongs in {@linkcode set}. A `delete` or
+   * `clear` made earlier in the same transaction still removes the value when it ends.
+   *
+   * Absent on a store whose `set` always writes at once. A store that passes its calls on to
+   * another one passes this call on too.
+   *
+   * @typeParam T - The value type
+   * @param key - Cache key
+   * @param value - Value to store
+   * @param ttlSeconds - Time-to-live in seconds, with the rules of `set`
+   * @since 0.15.0
+   */
+  setNow?<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
+  /**
    * Removes a cached value.
    *
    * @param key - Cache key

@@ -42,7 +42,7 @@ const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSec
 - Remove a stored response with `cache.delete(cachedResponseKey(fullUrl, { tenantId }))`.
 - `get` returns `null` for an absent or expired key; memory and Redis keep JSON copies.
 - Without `ttlSeconds`, `defaultTtl` applies; without both, no expiry. 0 or less stores nothing.
-- Inside `db.transaction()`, `set` writes after the commit.
+- In a DB transaction `set` waits for commit; `setNow` does not.
 - A failed `getOrSet` load rejects every waiting caller, unless the first was cancelled. Set
   `joinTimeoutMs` (5000) above your slowest loader.
 - Redis keys start with `cache:default:`; `cache.clear()` rejects with `prefix: ''`.

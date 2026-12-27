@@ -5894,9 +5894,11 @@ value after the commit; the transaction itself reads the new value. `delete` and
 again when the transaction ends. `getOrSet` runs its loader in the transaction, does not share it,
 and stores the value after the commit. `cacheMiddleware` stores a response after the commit too, and
 no other request gets it before (an `ICacheStore` that `CachePlugin` did not register is written at
-once). A rollback writes nothing. The transaction is found through `CAPABILITIES.TRANSACTION_SCOPE`,
-or through `CachePlugin({ transactionScope })` when every database instance is named; a configured
-token is a startup dependency.
+once). A rollback writes nothing. `setNow` writes at once and a rollback does not undo it; a
+`delete` or `clear` earlier in the same transaction still removes it at the end. The session store
+and GraphQL's stored queries use it. The transaction is found through
+`CAPABILITIES.TRANSACTION_SCOPE`, or through `CachePlugin({ transactionScope })` when every database
+instance is named; a configured token is a startup dependency.
 
 **TTL.** Zero or less stores nothing and removes the entry. Without a TTL and without `defaultTtl`
 an entry has no end. `NaN`, an infinite value and one above 8,640,000,000,000 seconds throw
@@ -6074,8 +6076,8 @@ await cache.delete(cachedResponseKey('https://shop.example/products/7', { tenant
 ```
 
 `key` is the full URL as the server sees it, or what the `key` option returned. `method` defaults to
-`'GET'`; `HEAD` responses are stored apart. Every `Vary` variant is removed. `set` and `getOrSet`
-refuse such keys with `TypeError`.
+`'GET'`; `HEAD` responses are stored apart. Every `Vary` variant is removed. `set`, `setNow` and
+`getOrSet` refuse such keys with `TypeError`.
 
 ### ICacheStore Interface
 
@@ -6083,6 +6085,8 @@ refuse such keys with `TypeError`.
 interface ICacheStore {
   get<T>(key: string): Promise<T | null>;
   set<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
+  /** Writes at once, also inside a database transaction. Since 0.15.0. */
+  setNow?<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
   delete(key: string): Promise<boolean>;
   has(key: string): Promise<boolean>;
   clear(): Promise<void>;

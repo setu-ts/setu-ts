@@ -176,9 +176,11 @@ With `@setu-ts/database-plugin`, the cache knows whether the calling code runs i
   around it. Until then no other request gets that response. This needs a cache of this plugin: any
   other `ICacheStore`, such as `KvCacheStore`, is written at once.
 - A write after the commit that fails is logged and does not reach the caller.
+- **`setNow`** writes at once, and a rollback does not undo it. Use it for state that is no copy of
+  database rows. A `delete` or `clear` earlier in the same transaction still runs again at its end,
+  and then removes the value.
 
-A session store that uses this cache follows the same rule: a session saved inside a transaction is
-written after the commit.
+Sessions and GraphQL's stored queries in this cache are written at once.
 
 The cache finds the transaction through `CAPABILITIES.TRANSACTION_SCOPE`, which the default database
 instance registers. When every database instance has a name, pass
@@ -206,8 +208,13 @@ What the plugin expects of the store:
 - A miss is `null`; `undefined` is read as `null`.
 - `clear()` empties the whole store, not only the keys under this plugin's prefix.
 - Calls complete in the order they were made. Otherwise an older value can land after a newer one.
+- A store that passes its calls on to a cache of this plugin also passes on `setNow`. Give the cache
+  in front a `prefix`; without one `cacheMiddleware` cannot store through it. Give both caches the
+  same `transactionScope`. When only the cache behind has it, a load through the cache in front can
+  write an older value over a committed one.
 
-A TTL of zero or less reaches the store as `delete`, and a TTL that is not finite never reaches it.
+A TTL of zero or less reaches the store as `delete`, except in a call of its own `setNow`. A TTL
+that is not finite never reaches it.
 
 ### BentoCache recipe
 
@@ -354,7 +361,8 @@ responses are stored apart; pass `{ method: 'HEAD' }` for the second. Deleting t
 `Vary` variant of the response, and a response whose handler is still running in this process is
 then not stored. Another process on the same Redis can still store the one it is producing, unless
 variants of it were stored before; the same holds in this process on a cache that is a plain
-`ICacheStore` instead of `CachePlugin`'s. `set` and `getOrSet` refuse these keys with `TypeError`.
+`ICacheStore` instead of `CachePlugin`'s. `set`, `setNow` and `getOrSet` refuse these keys with
+`TypeError`.
 
 ### Per-visitor responses
 

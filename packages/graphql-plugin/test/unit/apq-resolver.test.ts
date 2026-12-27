@@ -314,6 +314,26 @@ describe('ApqResolver', () => {
     expect(receivedTtl).toBe(600);
   });
 
+  it('writes a document at once where the store has a way to', async () => {
+    const written: unknown[] = [];
+    const cacheStore: ICacheStore = {
+      get: () => Promise.resolve(null),
+      set: () => Promise.reject(new Error('not used')),
+      setNow: (key, value, ttlSeconds) => {
+        written.push([key, value, ttlSeconds]);
+        return Promise.resolve();
+      },
+      delete: () => Promise.resolve(true),
+      has: () => Promise.resolve(false),
+      clear: () => Promise.resolve(),
+    };
+    const resolver = new ApqResolver(cacheStore, subtle, { ttlSeconds: 600 });
+    const query = '{ hello }';
+    const sha256Hash = await persistedQueryHash(query, subtle);
+    await resolver.resolve({ query, extensions: { persistedQuery: { version: 1, sha256Hash } } });
+    expect(written).toEqual([[`apq:${sha256Hash}`, query, 600]]);
+  });
+
   it('treats an empty-string query with a hash as hash-only (lookup, not verify)', async () => {
     // The branch `params.query !== undefined && params.query.length > 0` is
     // false for `''`, so the resolver falls through to the hash-only lookup.

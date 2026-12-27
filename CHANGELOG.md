@@ -148,6 +148,8 @@ All notable changes to this project are documented here. The format follows
   `undefined`, which skips the cache for that request.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `credentialHeaders` names request headers that
   identify a caller; `markAccessDecided` from `common` does so for a guard of your own.
+- **common, cache-plugin** (PR pending) — `setNow` (optional on `ICacheStore`) writes at once also
+  inside a database transaction. Sessions and GraphQL's stored queries in the cache use it.
 - **cache-plugin** (PR pending) — Named errors: `CacheClosedError` after the application has
   stopped, `RecursiveCacheLoadError` for a loader that asks for its own key, and
   `CacheStoreNotRegisteredError` for a middleware without its cache.

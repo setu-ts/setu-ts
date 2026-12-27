@@ -87,7 +87,7 @@ export type { CachedResponsePayload } from './interfaces/index.ts';
 // ── Re-exported from @setu-ts/common ────────────────────────────────
 
 /**
- * The committed cache store interface (5 methods: get, set, delete, has, clear).
+ * The committed cache store interface (get, set, delete, has, clear, and the optional setNow).
  */
 export type { ICacheStore } from '@setu-ts/common';
 

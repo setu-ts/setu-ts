@@ -104,6 +104,24 @@ describe('CacheSessionStore', () => {
     expect(cache.calls).toEqual(['set:app:sess:s-1:1', 'get:app:sess:s-1', 'delete:app:sess:s-1']);
   });
 
+  it('writes at once where the cache has a way to', async () => {
+    const now: string[] = [];
+    class TransactionalCache extends RecordingCache {
+      setNow<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+        now.push(`${key}:${ttlSeconds}`);
+        this.values.set(key, value);
+        return Promise.resolve();
+      }
+    }
+    const cache = new TransactionalCache();
+    const store = new CacheSessionStore(cache);
+
+    await store.write('s-1', { userId: 'u-1' }, 1_500);
+    expect(await store.read('s-1')).toEqual({ userId: 'u-1' });
+    expect(now).toEqual(['session:s-1:2']);
+    expect(cache.calls).not.toContain('set:session:s-1:2');
+  });
+
   it('returns null for an absent session', async () => {
     const store = new CacheSessionStore(new RecordingCache());
     expect(await store.read('nope')).toBe(null);

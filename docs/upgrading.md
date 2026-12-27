@@ -137,13 +137,14 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 **Who:** applications that use the cache in their own code.
 
 - When a shared load fails, every waiting caller now gets the error, unless the first caller was
-  cancelled. Retry in the caller if you need another attempt.
-- Set `joinTimeoutMs` (default 5000) above the time your slowest loader takes, or its value may
-  never be stored under steady traffic.
+  cancelled. Retry in the caller if needed.
+- Set `joinTimeoutMs` (default 5000) above your slowest loader, or its value may never be stored
+  under steady traffic.
 - A value kept by `staleSeconds` is returned past its TTL only to `getOrSet` calls that pass
   `staleSeconds`.
 - With `CachePlugin`, inside `db.transaction()`, other requests see a value from `cache.set()`, and
-  a response of `cacheMiddleware`, only after the commit.
+  a response of `cacheMiddleware`, only after the commit. A cache class of your own in front of it
+  must pass on `setNow`.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
 
 ### `where` values are plain values
