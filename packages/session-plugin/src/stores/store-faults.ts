@@ -87,15 +87,21 @@ export function withStoreFaults(store: ISessionStore): ISessionStore {
   };
 }
 
-/** Whether `error` is named `HttpError`, or extends a class of that name and renamed itself. */
+/**
+ * Whether `error` is named `HttpError`, or extends a class of that name and
+ * renamed itself. An error that throws while it is read is not one: that must
+ * not replace the store's own error.
+ */
 function isNamedHttpError(error: Error): boolean {
-  if (error.name === 'HttpError') return true;
-  let prototype: unknown = Object.getPrototypeOf(error);
-  while (typeof prototype === 'object' && prototype !== null) {
-    // A prototype may define `constructor` as null; that must not replace the store's own error.
-    const type: { readonly name?: unknown } | null | undefined = prototype.constructor;
-    if (type?.name === 'HttpError') return true;
-    prototype = Object.getPrototypeOf(prototype);
+  try {
+    if (error.name === 'HttpError') return true;
+    let prototype: unknown = Object.getPrototypeOf(error);
+    while (typeof prototype === 'object' && prototype !== null) {
+      if (prototype.constructor.name === 'HttpError') return true;
+      prototype = Object.getPrototypeOf(prototype);
+    }
+  } catch {
+    // A null or throwing `constructor` or `name`.
   }
   return false;
 }

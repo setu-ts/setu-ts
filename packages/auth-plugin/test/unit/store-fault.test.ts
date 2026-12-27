@@ -68,12 +68,19 @@ describe('storeFault', () => {
     expect(storeFault(original, SOURCE)).toBe(original);
   });
 
-  it('classifies an error whose prototype has a null constructor', () => {
-    const original = Object.assign(connectionRefused(), {});
-    Object.setPrototypeOf(
-      original,
-      Object.create(Error.prototype, { constructor: { value: null } }),
-    );
+  it.each<[string, PropertyDescriptor]>([
+    ['is null', { value: null }],
+    [
+      'throws when read',
+      {
+        get() {
+          throw new Error('unreadable');
+        },
+      },
+    ],
+  ])('classifies an error whose prototype constructor %s', (_name, constructor) => {
+    const original = connectionRefused();
+    Object.setPrototypeOf(original, Object.create(Error.prototype, { constructor }));
     expect(storeFault(original, SOURCE)).toBeInstanceOf(BackendUnavailableError);
   });
 
