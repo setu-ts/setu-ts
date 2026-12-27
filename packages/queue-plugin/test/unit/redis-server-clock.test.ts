@@ -36,19 +36,19 @@ describe('the wait reaches the scripts as ARGV', () => {
     await queue.disconnect();
   });
 
-  it('requeue passes the wait as the last ARGV, empty when none was given', async () => {
+  it('requeue passes the wait as an ARGV, empty when none was given', async () => {
     const client = new FakeEvalRedisClient();
     const queue = new RedisQueue({ client });
     await queue.connect();
     await queue.enqueue(job('r', 100));
     const [leased] = await queue.reserve('email', 1, 100);
     await queue.requeue('email', 'r', 200, 1, leased.claimToken, 300);
-    expect(client.evals.at(-1)!.at(-1)).toBe(300);
+    expect(client.evals.at(-1)!.at(-2)).toBe(300);
     // A second delivery settles without a wait: the ARGV is empty again.
     client.serverNowMs = 400;
     const [second] = await queue.reserve('email', 1, 100);
     await queue.requeue('email', 'r', 250, 2, second.claimToken);
-    expect(client.evals.at(-1)!.at(-1)).toBe('');
+    expect(client.evals.at(-1)!.at(-2)).toBe('');
     await queue.disconnect();
   });
 });

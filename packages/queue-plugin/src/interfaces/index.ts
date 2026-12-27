@@ -345,11 +345,12 @@ export interface QueuePluginOptions {
   /**
    * Queue name prefix for RabbitMQ adapter. Default `he.queue`, or
    * `he.queue@<name>:` when the plugin has a `name` and no prefix is given; a
-   * given prefix is used as written. Queue names are
-   * `<prefix>.<name>.ready|.delay|.dead`, each at most 255 UTF-8 bytes; a
-   * prefix over 247 bytes is refused at construction, and a job name that
-   * does not fit is refused before the channel is touched — a name whose
-   * derived prefix breaks that is refused when `QueuePlugin(...)` is called.
+   * given prefix is used as written. Each job name has the queues
+   * `<prefix>.<name>.ready` and `<prefix>.<name>.dead`; all names share the
+   * delay exchanges and queues `<prefix>.delay.*`. A name is at most 255 UTF-8
+   * bytes: a prefix over 235 bytes is refused when `QueuePlugin(...)` is
+   * called, also when it was derived from the plugin's `name`, and a job name
+   * that does not fit is refused before anything is sent.
    */
   prefix?: string;
   /**

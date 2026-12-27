@@ -147,7 +147,12 @@ function snapshotProgress(progress: JobProgress): JobProgress {
   try {
     const json = JSON.stringify(progress);
     if (new TextEncoder().encode(json).length <= 4096) {
-      return JSON.parse(json) as JobProgress;
+      const read = JSON.parse(json) as unknown;
+      // A `toJSON` can turn the object into another kind of value.
+      if (typeof read === 'number' && read >= 0 && read <= 100) return read;
+      if (typeof read === 'object' && read !== null && !Array.isArray(read)) {
+        return read as JobProgress;
+      }
     }
   } catch {
     // Encoding can fail on a cyclic object.

@@ -376,6 +376,28 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
   );
 
   it.skipIf(url === undefined)(
+    'replaces and sets aside a stored schedule whose bytes are not UTF-8',
+    async () => {
+      await withRedis(variant, async ({ inspect, prefix, make }) => {
+        const store = make();
+        await store.connect();
+        const key = prefix + 'schedules';
+        const bytes = Buffer.concat([Buffer.from('{"id":"a"'), Buffer.from([0xff, 0xfe])]);
+        await inspect.hset(key, { a: bytes, b: bytes });
+        await inspect.zadd(key + '.due', 1, 'a', 1, 'b');
+        const schedule = row('a', 'beat');
+        await store.storeRecurring('a', everyMinute, schedule.raw!, 0, 'epoch');
+        expect(await inspect.hget(key, 'a')).toBe(schedule.raw);
+        const { due } = await store.fetchRecurringDue(0, () => 'unused', active);
+        expect(due.map(({ id }) => id)).toEqual(['b']);
+        await expect(store.fireRecurring(due[0]!, null, active)).resolves.toBe(true);
+        expect(await inspect.zscore(key + '.due', 'b')).toBeNull();
+        expect(await inspect.hgetBuffer(key, 'b')).toEqual(bytes);
+      });
+    },
+  );
+
+  it.skipIf(url === undefined)(
     'a failed fire keeps its old score and body checks fence stale reads',
     async () => {
       await withRedis(variant, async ({ inspect, prefix, make, now }) => {

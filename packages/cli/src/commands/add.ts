@@ -179,6 +179,7 @@ import {
   renderWorkspaceManifest,
   workspaceSecretVariables,
   workspaceProjectSlugOf,
+  MEMBERS_DIR,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
@@ -6136,7 +6137,7 @@ async function addOne(
     // existing one lacking the service has just been given the block to paste.
     // Every connected backend, not Redis alone: the app and its generated tests
     // connect during startup, so a run with the backend down fails on any of them.
-    if (configWired && searchDirs.length === 1) {
+    if (configWired && (searchDirs.length === 1 || memberRedis !== undefined)) {
       const label = BROKER_LABELS[selected.name];
       deps.log(
         `  The app and generated tests now connect to ${label} ${connectionTarget(selected.connection)} during startup.`,
@@ -6149,6 +6150,15 @@ async function addOne(
           missing === undefined
             ? `  Start ${label}: ${start}`
             : `  After adding that service, start ${label}: ${start}`,
+        );
+      }
+      if (memberRedis !== undefined) {
+        // The workspace's own Compose file and manifests know only its broker.
+        const member = memberRedis.member.name;
+        deps.log(`  Run that command in ${MEMBERS_DIR}/${member}.`);
+        deps.log(
+          `  The workspace's ${BROKER_COMPOSE_FILE} and its cluster start no ${label}, and in a container 127.0.0.1 is the member itself. ` +
+            `Provide one that ${member} can reach, and set ${variable} to it: for Compose in a second file passed with -f, for the cluster in k8s/secrets/${member}/.env.`,
         );
       }
       if (testsBuildThroughSupport) {

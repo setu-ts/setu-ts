@@ -76,7 +76,8 @@ export class QueueShutdownError extends Error {
  * import { DuplicateProcessorError } from '@setu-ts/common';
  *
  * const error = new DuplicateProcessorError('send-email');
- * // error.message → 'A processor for the job "send-email" is already registered'
+ * // error.message →
+ * // 'A processor for the job "send-email" is already registered; register each job name once'
  * ```
  * @since 0.15.0
  */

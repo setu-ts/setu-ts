@@ -500,7 +500,8 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
             );
 
             // DECLARED order, walking the original array — not instances then
-            // factories — so the last entry for a job name wins, as documented.
+            // factories — so the first entry for a job name stands and a second one
+            // stops the start.
             if (processorFactories.length > 0) {
               const definitions = processors.map((entry, index) =>
                 typeof entry === 'function'

@@ -103,7 +103,7 @@ export function encodeJobProgress(progress: JobProgress): string {
   if (progress === null || progress === undefined || !isJsonObject(progress)) {
     throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
   }
-  let json: string;
+  let json: string | undefined;
   try {
     json = JSON.stringify(progress);
   } catch {
@@ -111,8 +111,12 @@ export function encodeJobProgress(progress: JobProgress): string {
   }
   // The bound is BYTES when encoded: `String.length` counts UTF-16
   // code units, which undercounts non-ASCII by up to 3×.
-  if (encodedBytes(json) > PROGRESS_MAX_BYTES) {
+  if (json !== undefined && encodedBytes(json) > PROGRESS_MAX_BYTES) {
     throw new RangeError('queue job progress must be a JSON object of at most 4096 bytes');
+  }
+  // A `toJSON` can turn the object into a value that no reader accepts.
+  if (json === undefined || !isJobProgress(JSON.parse(json) as JsonValue)) {
+    throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
   }
   return json;
 }

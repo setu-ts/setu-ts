@@ -438,6 +438,11 @@ describe('fakeQueue', () => {
           ...(await Promise.allSettled([
             Reflect.apply(job.updateProgress, job, [[]]),
             Reflect.apply(job.updateProgress, job, [circular]),
+            // `toJSON` turns these into values that no job record can hold.
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => 'half' }]),
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => null }]),
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => undefined }]),
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => 101 }]),
           ])),
         );
       },
@@ -446,7 +451,7 @@ describe('fakeQueue', () => {
     const id = await queue.add('progress', null);
     await queue.runAll();
     expect(observed).toEqual(
-      Array.from({ length: 6 }, () => ({
+      Array.from({ length: 10 }, () => ({
         status: 'rejected',
         reason: expect.any(RangeError),
       })),

@@ -130,8 +130,8 @@ describe('jobs taken but not started', () => {
     expect(processor).not.toHaveBeenCalled();
     // Each job goes back with wait 0 and its own attempt number.
     expect(requeue).toHaveBeenCalledTimes(2);
-    expect(requeue.mock.calls[0]).toEqual(['work', 'a', expect.any(Number), 0, 'a', 0]);
-    expect(requeue.mock.calls[1]).toEqual(['work', 'b', expect.any(Number), 2, 'b', 0]);
+    expect(requeue.mock.calls[0]).toEqual(['work', 'a', expect.any(Number), 0, 'a', 0, true]);
+    expect(requeue.mock.calls[1]).toEqual(['work', 'b', expect.any(Number), 2, 'b', 0, true]);
     // Before the adapter disconnects.
     expect(order).toEqual(['requeue', 'requeue', 'disconnect']);
   });

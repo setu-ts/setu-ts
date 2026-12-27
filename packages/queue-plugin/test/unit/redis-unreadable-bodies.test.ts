@@ -25,7 +25,7 @@ function job(id: string): StoredJob {
 }
 
 /** Seeds one stored body as due, the way a producer would have written it. */
-async function seedDue(client: FakeEvalRedisClient, id: string, raw: string): Promise<void> {
+async function seedDue(client: FakeRedisClient, id: string, raw: string): Promise<void> {
   await client.hset(`queue:${NAME}:jobs`, id, raw);
   await client.zadd(`queue:${NAME}:ready`, 0, id);
 }
@@ -415,6 +415,30 @@ describe('a body that turned unreadable while a delivery ran it', () => {
     await queue.requeue(NAME, 'j1', 200, 2, leased.claimToken, 50);
     // Stamped with the time of the call: the due time less the wait.
     expect(await client.zrangebyscore(`queue:${NAME}:dead`, 150, 150)).toEqual(['j1']);
+    await queue.disconnect();
+  });
+
+  it('keeps the readable jobs when setting one aside fails on a client without eval', async () => {
+    const client = new FakeRedisClient();
+    const warnings: string[] = [];
+    const queue = new RedisQueue({ client, reportWarning: (message) => warnings.push(message) });
+    await queue.connect();
+    for (const [id, stored] of [
+      ['a', JSON.stringify(job('a'))],
+      ['bad', '{'],
+      ['c', JSON.stringify(job('c'))],
+    ] as const) {
+      await seedDue(client, id, stored);
+    }
+    const add = client.zadd.bind(client);
+    client.zadd = (key, ...rest) =>
+      key.endsWith(':dead') ? Promise.reject(new Error('READONLY')) : add(key, ...rest);
+    expect((await queue.reserve(NAME, 5, 100)).map((j) => j.id)).toEqual(['a', 'c']);
+    expect(warnings).toEqual([
+      `RedisQueue: setting aside the unreadable body of job "bad" on "${NAME}" failed; ` +
+        'it stays in the processing set',
+    ]);
+    expect(await client.zrangebyscore(`queue:${NAME}:processing`, '-inf', '+inf')).toContain('bad');
     await queue.disconnect();
   });
 

@@ -74,6 +74,28 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
   const url = process.env['REDIS_URL'];
 
   describe('the shared rate limit against live Redis', { skip: url === undefined }, () => {
+    it('counts a retried job, but not one given back before it started', async () => {
+      const queue = new RedisQueue({
+        ...redisOptions(redisVariant, url!),
+        keyPrefix: `rate-back:${crypto.randomUUID()}:`,
+      });
+      const limiter = { max: 1, durationMs: longDurationMs };
+      await queue.connect();
+      try {
+        await enqueueJobs(queue, 'email', 1);
+        const [first] = await queue.reserve('email', 1, 0, { limiter });
+        await queue.requeue('email', 'j0', 0, 1, first!.claimToken, 0, true);
+        const [again] = await queue.reserve('email', 1, 0, { limiter });
+        expect(again).toMatchObject({ id: 'j0', attempts: 1 });
+        await queue.requeue('email', 'j0', 0, 2, again!.claimToken, 0);
+        await expect(queue.reserve('email', 1, 0, { limiter })).resolves.toEqual([]);
+        const [last] = await queue.reserve('email', 1, 0);
+        await queue.ack('email', 'j0', last!.claimToken);
+      } finally {
+        await queue.disconnect();
+      }
+    });
+
     it(
       'two instances with the same limiter never exceed max in any window, and all 12 jobs complete at attempts 1',
       { timeout: 30_000 },

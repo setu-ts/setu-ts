@@ -36,6 +36,9 @@ interface IScheduleSnapshot extends IRecurringBatch {
   readonly exists: readonly unknown[];
 }
 
+/** Each new try means that another process stored the schedule in between. */
+const MAX_STORE_TRIES = 100;
+
 const unavailable = () =>
   new Error('RedisQueue recurring schedules need eval or raw Redis commands');
 const invalidReply = () => new Error('RedisQueue received an invalid recurring schedule reply');
@@ -62,9 +65,9 @@ function score(value: unknown): number {
 }
 
 function occurrence(row: unknown): IRecurringOccurrence {
-  const [id, raw, dueAt] = array(row);
-  if (typeof id !== 'string') throw invalidReply();
-  return { id, raw: text(raw), nextRunAtMs: score(dueAt) };
+  const [id, raw, dueAt, digest] = array(row);
+  if (typeof id !== 'string' || typeof digest !== 'string') throw invalidReply();
+  return { id, raw: text(raw), nextRunAtMs: score(dueAt), digest };
 }
 
 function scoreArg(ms: number): number | string {
@@ -82,6 +85,7 @@ function scoreArg(ms: number): number | string {
 export class RedisSchedules {
   readonly #keys: [string, string, string];
   readonly #legacyDue: string;
+  readonly #legacyJobs: string;
   readonly #remembered = new Map<string, IRegistration>();
   readonly #warn: (message: string) => void;
   #warnedEpoch: string | undefined;
@@ -95,6 +99,7 @@ export class RedisSchedules {
   constructor(prefix: string, warn: (message: string) => void) {
     this.#keys = [prefix + 'schedules', prefix + 'schedules.due', prefix + 'schedules.epoch'];
     this.#legacyDue = prefix + 'recurring:due';
+    this.#legacyJobs = prefix + 'recurring:jobs';
     this.#warn = warn;
   }
 
@@ -116,7 +121,8 @@ export class RedisSchedules {
     if (Number(count) > 0) {
       this.#warn(
         `RedisQueue: ${this.#legacyDue} holds ${Number(count)} recurring schedules in a form that is no ` +
-          'longer read, so they do not run. Call addRecurring for each of them again',
+          `longer read, so they do not run. Call addRecurring for each of them, then delete ` +
+          `${this.#legacyDue} and ${this.#legacyJobs}`,
       );
     }
   }
@@ -146,14 +152,21 @@ export class RedisSchedules {
 
   /** Removes one schedule and forgets its local registration. @since 0.15.0 */
   async remove(client: IRedisQueueClient, id: string, active: () => boolean): Promise<boolean> {
+    // Forgotten first, so a due check that runs meanwhile cannot store it again.
     const previous = this.#remembered.get(id);
+    this.#remembered.delete(id);
     const [jobs, due] = this.#keys;
-    const found =
-      client.eval === undefined
-        ? await this.#removeSeparate(client, id, active)
-        : Number(await this.#script(client, REMOVE_SCHEDULE_SCRIPT, [jobs, due], id)) === 1;
+    let found: boolean;
+    try {
+      found =
+        client.eval === undefined
+          ? await this.#removeSeparate(client, id)
+          : Number(await this.#script(client, REMOVE_SCHEDULE_SCRIPT, [jobs, due], id)) === 1;
+    } catch (error) {
+      if (previous !== undefined && !this.#remembered.has(id)) this.#remembered.set(id, previous);
+      throw error;
+    }
     if (!active()) throw new Error('RedisQueue recurring connection changed');
-    if (this.#remembered.get(id) === previous) this.#remembered.delete(id);
     return found;
   }
 
@@ -177,7 +190,7 @@ export class RedisSchedules {
     active: () => boolean,
   ): Promise<IRecurringBatch> {
     await this.#warnLegacy(client, active);
-    if (!active()) throw new Error('RedisQueue recurring connection changed');
+    if (!active()) return { nowMs: 0, due: [] };
     const remembered = [...this.#remembered.values()];
     const snapshot = await this.#snapshot(client, remembered, active);
     if (!active()) return snapshot;
@@ -245,7 +258,7 @@ export class RedisSchedules {
       throw new TypeError('RedisQueue recurring job body could not be copied');
     }
     if (!active()) return false;
-    const { id, raw, nextRunAtMs } = row;
+    const { id, raw, nextRunAtMs, digest = '' } = row;
     const [jobs, due] = this.#keys;
     if (client.eval !== undefined) {
       const keys =
@@ -258,7 +271,7 @@ export class RedisSchedules {
             keys,
             id,
             raw === null ? '0' : '1',
-            raw ?? '',
+            digest,
             scoreArg(nextRunAtMs),
             next?.nextRunAtMs ?? '',
             next?.job.id ?? '',
@@ -275,10 +288,10 @@ export class RedisSchedules {
     if (next === null) {
       await this.#command(client, 'ZREM', due, id);
     } else {
+      // A stop does not part these writes: a job that is stored without moving
+      // its schedule on would be added again.
       await this.#command(client, 'HSET', jobKeys[0], next.job.id, body);
-      if (!active()) return false;
       await this.#command(client, 'ZADD', jobKeys[1], next.job.availableAtMs, next.job.id);
-      if (!active()) return true;
       await this.#command(client, 'ZADD', due, next.nextRunAtMs, id);
     }
     return true;
@@ -367,9 +380,17 @@ export class RedisSchedules {
     active: () => boolean,
   ): Promise<string | null> {
     const [jobs] = this.#keys;
-    while (active()) {
-      const [now, previous] = array(await this.#script(client, READ_SCHEDULE_SCRIPT, [jobs], id));
+    for (let tries = 0; active(); tries++) {
+      if (tries === MAX_STORE_TRIES) {
+        throw new Error(
+          'RedisQueue could not store a recurring schedule that others keep changing',
+        );
+      }
+      const [now, previous, digest] = array(
+        await this.#script(client, READ_SCHEDULE_SCRIPT, [jobs], id),
+      );
       if (!active()) return null;
+      if (typeof digest !== 'string') throw invalidReply();
       const prior = text(previous);
       const next = nextRecurringTime(cron, score(now));
       const priorKind = prior === null ? '0' : readRecurring(id, prior)?.cron === cron ? '2' : '1';
@@ -384,7 +405,7 @@ export class RedisSchedules {
           next,
           epoch,
           '0',
-          prior ?? '',
+          digest,
           priorKind,
         ),
       );
@@ -438,14 +459,15 @@ export class RedisSchedules {
     if (onlyAbsent) {
       if (prior === null) {
         const created = await this.#command(client, 'HSETNX', jobs, id, raw);
-        if (!active()) return null;
-        if (Number(created) === 1) await this.#command(client, 'ZADD', due, next, id);
+        // Finished also after a stop, but not after a removal in between.
+        if (Number(created) === 1 && this.#remembered.has(id)) {
+          await this.#command(client, 'ZADD', due, next, id);
+        }
       }
     } else {
       const oldTime = await this.#command(client, 'ZSCORE', due, id);
       if (!active()) return null;
       await this.#command(client, 'HSET', jobs, id, raw);
-      if (!active()) return null;
       if (
         oldTime === null ||
         !isScheduleTime(score(oldTime)) ||
@@ -458,14 +480,10 @@ export class RedisSchedules {
     return text(await this.#command(client, 'GET', epochKey));
   }
 
-  async #removeSeparate(
-    client: IRedisQueueClient,
-    id: string,
-    active: () => boolean,
-  ): Promise<boolean> {
+  async #removeSeparate(client: IRedisQueueClient, id: string): Promise<boolean> {
     const [jobs, due] = this.#keys;
     const found = await this.#command(client, 'HDEL', jobs, id);
-    if (active()) await this.#command(client, 'ZREM', due, id);
+    await this.#command(client, 'ZREM', due, id);
     return Number(found) === 1;
   }
 

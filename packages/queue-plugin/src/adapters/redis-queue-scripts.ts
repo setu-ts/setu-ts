@@ -300,11 +300,13 @@ return 1
  * due time as `dueAt`, the state `delayed` while the due time is ahead of the
  * server's clock and `waiting` once it is not, and the number of runs already
  * started — the caller counts the attempt that comes next, so one is taken
- * off (never below zero).
+ * off (never below zero). A job that is given back before it started
+ * (`ARGV[8]`) also gives back its entry in the start-rate window.
  *
  * KEYS: jobs, processing, ready levels 0–9 (level `p` at index `3 + p`),
- * claims, stalls, record prefix.
- * ARGV: id, payload, availableAtMs, token, recordsEnabled, attempts, waitMs.
+ * claims, stalls, record prefix, rate.
+ * ARGV: id, payload, availableAtMs, token, recordsEnabled, attempts, waitMs,
+ * unstarted.
  */
 export const REQUEUE_SCRIPT: string = `${WAITING_SCORE}
 if redis.call('HGET', KEYS[13], ARGV[1]) ~= ARGV[4] then return 0 end
@@ -323,6 +325,7 @@ redis.call('ZREM', KEYS[2], ARGV[1])
 redis.call('ZADD', KEYS[3 + prio], waitingScore(KEYS[3 + prio], due), ARGV[1])
 redis.call('HDEL', KEYS[13], ARGV[1])
 redis.call('HDEL', KEYS[14], ARGV[1])
+if ARGV[8] == '1' then redis.call('ZREM', KEYS[16], ARGV[4]) end
 if ARGV[5] == '1' then
   local recorded = tonumber(ARGV[6]) or 0
   recorded = math.floor(recorded) - 1
@@ -440,12 +443,15 @@ export const RATE_CONFIG_CONFLICT = 'RATE_CONFIG_CONFLICT';
 
 /** Reads the clock and the text to validate before storing a schedule. @since 0.15.0 */
 export const READ_SCHEDULE_SCRIPT: string = `${SERVER_TIME}
-return {now, redis.call('HGET', KEYS[1], ARGV[1])}
+local body = redis.call('HGET', KEYS[1], ARGV[1])
+return {now, body, body and redis.sha1hex(body) or ''}
 `;
 
 /**
  * Stores a schedule, retaining a readable same-cron schedule's score.
- * The caller calculates the candidate score using the server clock.
+ * The caller calculates the candidate score using the server clock. It names
+ * the body it read by its SHA-1 digest: text that a client decoded from bytes
+ * that are not UTF-8 never equals the stored bytes again.
  * @since 0.15.0
  */
 export const STORE_SCHEDULE_SCRIPT: string = `
@@ -454,7 +460,7 @@ local score = redis.call('ZSCORE', KEYS[2], ARGV[1])
 local epoch = redis.call('GET', KEYS[3])
 local restoring = ARGV[6] == '1'
 local same = prior == ARGV[3]
-local observed = (ARGV[8] == '0' and not prior) or (ARGV[8] ~= '0' and prior == ARGV[7])
+local observed = (prior and redis.sha1hex(prior) or '') == ARGV[7]
 if not restoring and not same and not observed then return {epoch, -1} end
 if not epoch then
   epoch = ARGV[5]
@@ -473,7 +479,8 @@ local function rows(scores)
   local result = {}
   for i = 1, #scores, 2 do
     local id = scores[i]
-    result[#result + 1] = {id, redis.call('HGET', KEYS[1], id), scores[i + 1]}
+    local body = redis.call('HGET', KEYS[1], id)
+    result[#result + 1] = {id, body, scores[i + 1], body and redis.sha1hex(body) or ''}
   end
   return result
 end
@@ -503,7 +510,7 @@ redis.call('ZREM', KEYS[2], ARGV[1])
 return found
 `;
 
-/** Compares the original body and score, then fires or sets aside one occurrence. @since 0.15.0 */
+/** Compares the digest of the original body and its score, then fires or sets aside one occurrence. @since 0.15.0 */
 export const FIRE_SCHEDULE_SCRIPT: string = `${WRITE_READY_JOB}${SERVER_TIME}
 local body = redis.call('HGET', KEYS[1], ARGV[1])
 local due = redis.call('ZSCORE', KEYS[2], ARGV[1])
@@ -511,7 +518,7 @@ if not due then return 0 end
 if due ~= ARGV[4] and tonumber(due) ~= tonumber(ARGV[4]) then return 0 end
 if ARGV[2] == '0' then
   if body then return 0 end
-elseif body ~= ARGV[3] then return 0 end
+elseif not body or redis.sha1hex(body) ~= ARGV[3] then return 0 end
 if ARGV[5] == '' then
   redis.call('ZREM', KEYS[2], ARGV[1])
 else

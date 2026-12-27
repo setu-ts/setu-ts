@@ -781,7 +781,7 @@ describe('QueueService drain (D8, D9)', () => {
     // number and no wait, and the handler never runs.
     expect(processor).not.toHaveBeenCalled();
     expect(requeue).toHaveBeenCalledTimes(1);
-    expect(requeue.mock.calls[0]).toEqual(['slow', 'late', expect.any(Number), 0, 'late', 0]);
+    expect(requeue.mock.calls[0]).toEqual(['slow', 'late', expect.any(Number), 0, 'late', 0, true]);
     await service.disconnect();
   });
 

@@ -156,8 +156,10 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           // of 500 ms decides for both.
           await ahead.enqueue(job(name, 'from-ahead', skewedNow(+HOUR)), 500);
           await behind.enqueue(job(name, 'from-behind', skewedNow(-HOUR)), 500);
-          const leased = await watchUntilDue(ahead, behind, name, t0, 490, 10, 1_500);
-          expect([...leased].map((j) => j.id).sort()).toEqual(['from-ahead', 'from-behind']);
+          const leased = [...(await watchUntilDue(ahead, behind, name, t0, 490, 10, 1_500))];
+          // The second one was added later, so it can come due after that answer.
+          if (leased.length === 1) leased.push(...(await takeFromEither(ahead, behind, name, 500)));
+          expect(leased.map((j) => j.id).sort()).toEqual(['from-ahead', 'from-behind']);
           // A wait that the caller's carried time decided would be an hour out.
           expect(Date.now() - t0).toBeLessThan(2_500);
         });

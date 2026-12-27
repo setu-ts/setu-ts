@@ -224,9 +224,9 @@ describe('QueuePlugin({ processors }) registration arms', () => {
     });
 
     // An array containing a FACTORY registers wholly in `onInit`, in declared
-    // order, so nothing is registered yet — `process()` is last-wins on a job
-    // name and registering instances first reversed the declared order (M86
-    // review). The job sits in the queue rather than being delivered.
+    // order, so nothing is registered yet: with the instances first, a second
+    // processor for a name would be reported for the wrong entry. The job sits
+    // in the queue rather than being delivered.
     await queue.add('instance-job', {});
     await runtime.advanceMs(POLL_MS * 2);
     expect(delivered).toEqual([]);

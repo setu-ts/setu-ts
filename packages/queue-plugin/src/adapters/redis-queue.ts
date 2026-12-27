@@ -215,9 +215,10 @@ export function validateClient(client: unknown): client is IRedisQueueClient {
 const MAX_DEAD_LETTER_TTL_MS = 8_640_000_000_000_000;
 
 /**
- * The most unreadable bodies one reserve call sets aside. A run of unreadable
- * bodies must not turn one reserve call into an unbounded walk of the ready
- * set; the next call picks up where this one stopped.
+ * One reserve call reads no further rows once it has set this many unreadable
+ * bodies aside. A run of unreadable bodies must not turn one call into an
+ * unbounded walk of the ready set; the next call picks up where this one
+ * stopped.
  */
 const RESERVE_MAX_SET_ASIDE = 100;
 
@@ -733,9 +734,14 @@ export class RedisQueue implements QueueAdapter {
       }
       const parsed = parseStoredJob(raw, name, id);
       if (parsed === null) {
-        await this.#setAside(name, id, '', nowMs);
-        this.#warnUnreadable(name, id);
-        setAside = true;
+        // A failure must not lose the jobs this call has taken already.
+        try {
+          await this.#setAside(name, id, '', nowMs);
+          this.#warnUnreadable(name, id);
+          setAside = true;
+        } catch {
+          this.#warnSetAsideFailed(name, id, 1, 'it stays in the processing set');
+        }
         continue;
       }
       jobs.push(parsed as StoredJob<T>);
@@ -777,7 +783,14 @@ export class RedisQueue implements QueueAdapter {
         this.#warnUnreadable(name, id);
       }
     });
-    if (failed.length > 0) this.#warnSetAsideFailed(name, failed[0], failed.length);
+    if (failed.length > 0) {
+      this.#warnSetAsideFailed(
+        name,
+        failed[0],
+        failed.length,
+        'it stays leased and is tried again when its lease runs out',
+      );
+    }
     if (moved) await this.#sweepAfterSetAside(name, nowMs);
     return moved;
   }
@@ -819,9 +832,10 @@ export class RedisQueue implements QueueAdapter {
       ],
     );
     if (atomic !== null) return (await atomic(SET_ASIDE_SCRIPT)) !== 0;
-    await client.zrem(processingKey, id);
+    // Last out of processing, so a failure on the way leaves the id in a set.
     await this.#moveDeadLetterPayload(name, id);
     await client.zadd(deadKey, nowMs, id);
+    await client.zrem(processingKey, id);
     return true;
   }
 
@@ -858,12 +872,12 @@ export class RedisQueue implements QueueAdapter {
    * the job's name, the first id and the count, and nothing from the body or
    * the error. Guarded: a throwing warn sink must not reject the reserve.
    */
-  #warnSetAsideFailed(name: string, id: string, count: number): void {
+  #warnSetAsideFailed(name: string, id: string, count: number, after: string): void {
     const others = count === 1 ? '' : ` and ${count - 1} more`;
     try {
       this.#reportWarning?.(
         `RedisQueue: setting aside the unreadable body of job ${JSON.stringify(id)}${others} on ` +
-          `${JSON.stringify(name)} failed; it stays leased and is tried again when its lease runs out`,
+          `${JSON.stringify(name)} failed; ${after}`,
       );
     } catch {
       // A throwing warn sink must not reject the reserve.
@@ -943,6 +957,7 @@ export class RedisQueue implements QueueAdapter {
     attempts: number,
     claimToken?: string,
     waitMs?: number,
+    unstarted = false,
   ): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
@@ -987,6 +1002,7 @@ export class RedisQueue implements QueueAdapter {
         this.#key(name, 'claims'),
         this.#key(name, 'stalls'),
         this.#recordPrefix(name),
+        this.#key(name, 'rate'),
       ],
       [
         id,
@@ -998,6 +1014,7 @@ export class RedisQueue implements QueueAdapter {
         // The wait is empty when none was given; the script then keeps the
         // carried availableAtMs as the due time.
         waitMs === undefined ? '' : waitMs,
+        unstarted ? '1' : '0',
       ],
     );
     if (atomic !== null) {

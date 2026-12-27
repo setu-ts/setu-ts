@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isScheduleTime,
   listRecurringRows,
@@ -58,11 +58,12 @@ describe('schedule replies', () => {
   it.each([
     ['no list', null],
     ['a row that is no list', ['a']],
-    ['an id that is no text', [[5, null, 1]]],
-    ['a body that is no text', [['a', 5, 1]]],
-    ['an empty time', [['a', null, ' ']]],
-    ['a time that is no number', [['a', null, 'soon']]],
-    ['a missing time', [['a', null]]],
+    ['a row without a digest', [['a', null, 1]]],
+    ['an id that is no text', [[5, null, 1, '']]],
+    ['a body that is no text', [['a', 5, 1, 'x']]],
+    ['an empty time', [['a', null, ' ', '']]],
+    ['a time that is no number', [['a', null, 'soon', '']]],
+    ['a missing time', [['a', null, undefined, '']]],
   ])('refuses %s', async (_title, reply) => {
     const { client, store } = replying(reply);
     await expect(store.list(client, active)).rejects.toThrow(unreadable);
@@ -74,23 +75,47 @@ describe('schedule replies', () => {
     ['a clock that is no whole millisecond', [100.5, null, [1], []]],
     ['a clock past the last date', [8_640_000_000_000_001, null, [1], []]],
   ])('refuses a due check with %s', async (_title, reply) => {
-    const { client, store } = replying([100, null], ['e', 1], reply);
+    const { client, store } = replying([100, null, ''], ['e', 1], reply);
     await store.store(client, 'a', everyMinute, body('a'), 'e', active);
     await expect(store.due(client, () => 'e', active)).rejects.toThrow(unreadable);
   });
 
   it('refuses an unknown answer to a registration', async () => {
-    const { client, store } = replying([100, null], ['e', 7]);
+    const { client, store } = replying([100, null, ''], ['e', 7]);
     await expect(store.store(client, 'a', everyMinute, body('a'), 'e', active)).rejects.toThrow(
       unreadable,
     );
   });
 
   it('reads the schedule again when another process replaced it meanwhile', async () => {
-    const { client, sent, store } = replying([100, null], ['e', -1], [100, body('a')], ['e', 1]);
+    const { client, sent, store } = replying(
+      [100, null, ''],
+      ['e', -1],
+      [100, body('a'), 'digest of the bytes'],
+      ['e', 1],
+    );
     await store.store(client, 'a', everyMinute, body('a'), 'e', active);
     expect(sent).toHaveLength(4);
-    expect(sent[3]!.slice(-2)).toEqual([body('a'), '2']);
+    expect(sent[3]!.slice(-2)).toEqual(['digest of the bytes', '2']);
+  });
+
+  it('gives up on a schedule that others replace at every try', async () => {
+    const run = vi.fn(() =>
+      Promise.resolve(run.mock.calls.length % 2 === 1 ? [100, null, ''] : ['e', -1]),
+    );
+    const client = { eval: run } as unknown as IRedisQueueClient;
+    const store = new RedisSchedules('q:', () => {});
+    await expect(store.store(client, 'a', everyMinute, body('a'), 'e', active)).rejects.toThrow(
+      'others keep changing',
+    );
+    expect(run).toHaveBeenCalledTimes(200);
+  });
+
+  it('refuses a registration whose stored body came without a digest', async () => {
+    const { client, store } = replying([100, body('a')]);
+    await expect(store.store(client, 'a', everyMinute, body('a'), 'e', active)).rejects.toThrow(
+      unreadable,
+    );
   });
 
   it.each([
@@ -100,9 +125,9 @@ describe('schedule replies', () => {
     [5, 5],
     ['5', 5],
   ])('reads the time %s and sends it back when it fires', async (reply, ms) => {
-    const { client, sent, store } = replying([100, null, [], [['a', false, reply]]], 1);
+    const { client, sent, store } = replying([100, null, [], [['a', false, reply, '']]], 1);
     const { due } = await store.due(client, () => 'e', active);
-    expect(due).toEqual([{ id: 'a', raw: null, nextRunAtMs: ms }]);
+    expect(due).toEqual([{ id: 'a', raw: null, nextRunAtMs: ms, digest: '' }]);
     await expect(store.fire(client, due[0]!, null, active, JOB_KEYS)).resolves.toBe(true);
     const expected = ms === Infinity ? 'inf' : ms === -Infinity ? '-inf' : ms;
     expect(sent[1]).toContain(expected);
@@ -169,10 +194,10 @@ describe('a registration that changes while a command runs', () => {
   it('stays remembered when it was added again during its removal', async () => {
     const answers = Promise.withResolvers<unknown>();
     const { client, store } = replying(
-      [100, null],
+      [100, null, ''],
       ['e', 1],
       answers.promise,
-      [100, null],
+      [100, null, ''],
       ['e', 1],
       [100, 'other', [0], []],
       ['other', 1],
@@ -192,7 +217,7 @@ describe('a registration that changes while a command runs', () => {
   it('is not remembered again when it was removed during its restore', async () => {
     const restored = Promise.withResolvers<unknown>();
     const { client, sent, store } = replying(
-      [100, null],
+      [100, null, ''],
       ['e', 1],
       [100, null, [0], []],
       restored.promise,
@@ -210,21 +235,112 @@ describe('a registration that changes while a command runs', () => {
   });
 });
 
+describe('a due check on a connection that ended', () => {
+  it('answers with nothing due instead of an error', async () => {
+    const { client, sent, store } = replying();
+    await expect(
+      store.due(
+        client,
+        () => 'e',
+        () => false,
+      ),
+    ).resolves.toEqual({
+      nowMs: 0,
+      due: [],
+    });
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('a removal and a due check at the same time', () => {
+  it('does not store a schedule again that is being removed', async () => {
+    const removal = Promise.withResolvers<unknown>();
+    const { client, sent, store } = replying([100, null, ''], ['e', 1], removal.promise, [
+      100,
+      null,
+      [],
+      [],
+    ]);
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    const removing = store.remove(client, 'a', active);
+    await store.due(client, () => 'e2', active);
+    removal.resolve(1);
+    await expect(removing).resolves.toBe(true);
+    // Store, two commands; removal; due check. No restore of the removed one.
+    expect(sent).toHaveLength(4);
+  });
+
+  it('keeps the registration when its removal fails', async () => {
+    const { client, sent, store } = replying([100, null, ''], ['e', 1]);
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    const refusing = {
+      zcard: () => Promise.resolve(0),
+      eval: () => Promise.reject(new Error('READONLY')),
+    } as unknown as IRedisQueueClient;
+    await expect(store.remove(refusing, 'a', active)).rejects.toThrow('READONLY');
+    await store.due(client, () => 'e', active).catch(() => {});
+    expect(sent.at(-1)).toContain('a');
+  });
+
+  it('does not list a removed schedule as due again without eval', async () => {
+    const fake = new FakeRedisClient();
+    await fake.connect();
+    const store = new RedisSchedules('q:', () => {});
+    await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+    fake.clearData();
+    const created = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const client = {
+      zcard: (key: string) => fake.zcard(key),
+      call: async (command: string, ...args: (string | number)[]) => {
+        const answer = await fake.call(command, ...args);
+        if (command === 'HSETNX') {
+          created.resolve();
+          await go.promise;
+        }
+        return answer;
+      },
+    } as unknown as IRedisQueueClient;
+    const checking = store.due(client, () => 'e2', active);
+    await created.promise;
+    await expect(store.remove(fake, 'a', active)).resolves.toBe(true);
+    go.resolve();
+    await checking;
+    await expect(fake.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')).resolves.toEqual([]);
+  });
+});
+
 describe('separate commands on a connection that ends', () => {
   type Operation = (store: RedisSchedules, client: IRedisQueueClient, on: () => boolean) => unknown;
   const occurrence: IRecurringOccurrence = row('a', 'beat', {}, everyMinute, 0);
   /** `wipe`: the store lost its data, so a due check writes the schedule again. */
-  const operations: readonly { title: string; wipe?: boolean; run: Operation }[] = [
+  const operations: readonly {
+    title: string;
+    wipe?: boolean;
+    /** Commands that are sent together once the first of them was: `[first, last]`. */
+    together?: readonly [number, number];
+    run: Operation;
+  }[] = [
     {
       title: 'store',
       run: (store, client, on) => store.store(client, 'a', everyMinute, body('a'), 'e', on),
     },
-    { title: 'remove', run: (store, client, on) => store.remove(client, 'a', on) },
+    {
+      title: 'remove',
+      together: [1, 2],
+      run: (store, client, on) => store.remove(client, 'a', on),
+    },
     { title: 'list', run: (store, client, on) => store.list(client, on) },
     { title: 'due', run: (store, client, on) => store.due(client, () => 'e2', on) },
-    { title: 'restore', wipe: true, run: (store, client, on) => store.due(client, () => 'e2', on) },
+    {
+      title: 'restore',
+      wipe: true,
+      together: [8, 9],
+      run: (store, client, on) => store.due(client, () => 'e2', on),
+    },
     {
       title: 'fire',
+      together: [3, 5],
       run: (store, client, on) => store.fire(client, occurrence, next, on, JOB_KEYS),
     },
     {
@@ -257,11 +373,13 @@ describe('separate commands on a connection that ends', () => {
     return sent;
   }
 
-  it.each(operations)('$title sends nothing after the end', async ({ wipe = false, run }) => {
+  it.each(operations)('$title stops between commands', async ({ wipe = false, together, run }) => {
     const all = await attempt(wipe, run, Infinity);
     expect(all).toBeGreaterThan(1);
     for (let allowed = 1; allowed < all; allowed++) {
-      expect(await attempt(wipe, run, allowed)).toBe(allowed);
+      const [first, last] = together ?? [0, 0];
+      const parted = allowed >= first && allowed < last;
+      expect(await attempt(wipe, run, allowed)).toBe(parted ? last : allowed);
     }
   });
 });

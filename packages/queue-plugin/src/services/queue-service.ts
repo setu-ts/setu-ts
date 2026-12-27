@@ -657,6 +657,7 @@ export class QueueService implements IQueue {
             job.attempts,
             job.claimToken ?? job.id,
             0,
+            true,
           ),
         )
         .catch((error: unknown) => {

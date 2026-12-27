@@ -48,6 +48,8 @@ export interface IRecurringOccurrence {
   readonly raw: string | null;
   /** Due time in milliseconds. @since 0.15.0 */
   readonly nextRunAtMs: number;
+  /** Digest of the stored bytes, from a store that compares by digest. @since 0.15.0 */
+  readonly digest?: string;
 }
 
 /** The timestamp and schedules returned by one due check. @since 0.15.0 */
@@ -328,6 +330,8 @@ export interface QueueAdapter {
    *   for none. Left out — the exported store classes can be called directly —
    *   the store goes by `availableAtMs`. Adapters whose backend
    *   keeps its own clock may use the wait instead of the caller's time.
+   * @param unstarted - Whether the job is given back before its processor
+   *   ran, so that a shared start-rate window does not count it
    * @returns Resolves when requeued
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
@@ -339,6 +343,7 @@ export interface QueueAdapter {
     attempts: number,
     claimToken: string,
     waitMs?: number,
+    unstarted?: boolean,
   ): Promise<void>;
 
   /**

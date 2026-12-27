@@ -57,6 +57,21 @@ describe('encodeJobProgress', () => {
     expect(() => encodeJobProgress({ big: 'x'.repeat(5_000) })).toThrow(RangeError);
   });
 
+  it.each([
+    ['text', 'half'],
+    ['null', null],
+    ['a list', [1]],
+    ['a number out of range', 101],
+    ['nothing', undefined],
+  ])('refuses an object that its toJSON turns into %s', (_title, encoded) => {
+    expect(() => encodeJobProgress({ toJSON: () => encoded } as never)).toThrow(RangeError);
+  });
+
+  it('stores what toJSON gives when the record can hold it', () => {
+    expect(encodeJobProgress({ toJSON: () => 40 } as never)).toBe('40');
+    expect(encodeJobProgress({ toJSON: () => ({ step: 1 }) } as never)).toBe('{"step":1}');
+  });
+
   it('the bound counts BYTES, not UTF-16 code units', () => {
     // 'é' is 1 UTF-16 unit but 2 UTF-8 bytes: ~3000 of them sit under the
     // 4096-unit count while busting the 4096-byte bound.

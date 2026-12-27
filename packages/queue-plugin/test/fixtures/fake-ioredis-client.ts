@@ -7,6 +7,7 @@
  * @module
  */
 
+import { createHash } from 'node:crypto';
 import { isScheduleTime } from '../../src/adapters/queue-adapter.ts';
 import type { IRedisQueueClient } from '../../src/interfaces/index.ts';
 import {
@@ -420,17 +421,22 @@ export class FakeRedisClient implements IRedisQueueClient {
     const stored = this.#hashes.get(jobs)?.get(id) ?? null;
     const epoch = this.#strings.get(epochKey) ?? null;
     const score = this.#zsets.get(due)?.get(id);
+    const digest = (body: string | null) =>
+      body === null ? '' : createHash('sha1').update(body).digest('hex');
     const rows = (items: [string, string][]) =>
-      items.map(([member, next]) => [member, this.#hashes.get(jobs)?.get(member) ?? null, next]);
+      items.map(([member, next]) => {
+        const body = this.#hashes.get(jobs)?.get(member) ?? null;
+        return [member, body, next, digest(body)];
+      });
     // The fake commands update their maps before their promises settle.
     // Keep all schedule script operations within this synchronous turn.
     switch (script) {
       case READ_SCHEDULE_SCRIPT:
-        return [this.serverNowMs, stored];
+        return [this.serverNowMs, stored, digest(stored)];
       case STORE_SCHEDULE_SCRIPT: {
         const restoring = args[5] === '1';
         const same = stored === args[2];
-        const observed = stored === (args[7] === '0' ? null : args[6]);
+        const observed = digest(stored) === args[6];
         if (!restoring && !same && !observed) return [epoch, -1];
         this.#strings.set(epochKey, epoch ?? args[4]!);
         if (restoring && stored !== null) return [epoch ?? args[4], 0];
@@ -456,7 +462,7 @@ export class FakeRedisClient implements IRedisQueueClient {
       case FIRE_SCHEDULE_SCRIPT: {
         const observed =
           args[3] === '-inf' ? -Infinity : args[3] === 'inf' ? Infinity : Number(args[3]);
-        if (score !== observed || stored !== (args[1] === '0' ? null : args[2])) return 0;
+        if (score !== observed || digest(stored) !== args[2]) return 0;
         if (args[4] === '') {
           void this.zrem(due, id);
         } else {
@@ -701,7 +707,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
       case REQUEUE_SCRIPT: {
         // KEYS: jobs, processing, ready levels 0-9, claims, stalls, record
         // prefix. ARGV: id, payload, availableAtMs, token, recordsEnabled,
-        // attempts, waitMs.
+        // attempts, waitMs, unstarted. KEYS[16]: the start-rate window.
         if ((await this.hget(keys[12]!, args[0]!)) !== args[3]) return 0;
         const prio = this.#priorityOf(String(args[1]));
         const waitMs = args[6] === '' ? null : Number(args[6]);
@@ -711,6 +717,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
         await this.zadd(keys[2 + prio]!, due, String(args[0]));
         await this.hdel(keys[12]!, String(args[0]));
         await this.hdel(keys[13]!, String(args[0]));
+        if (args[7] === '1') await this.zrem(keys[15]!, String(args[3]));
         if (args[4] === '1') {
           const recordKey = `${keys[14]!}${String(args[0])}`;
           // The caller counts the attempt that comes next; the record counts
