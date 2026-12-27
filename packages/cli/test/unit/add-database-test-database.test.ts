@@ -138,7 +138,8 @@ describe('setu add database and the test database', () => {
   it('promises no stop when no support file checks the address', async () => {
     const p = await project();
     await p.write('.env.test', 'OTHER=1\n');
-    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) await p.write(file, 'export {};\n');
+    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH])
+      await p.write(file, '// assertTestDatabase();\n');
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.out.join('\n')).toContain('until .env.test names one as DATABASE_URL. Then run');
   });

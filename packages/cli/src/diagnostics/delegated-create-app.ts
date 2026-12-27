@@ -114,26 +114,32 @@ function scopeOf(body: readonly AstNode[]): Scope {
 /**
  * The first other module's value among what an expression may evaluate to.
  *
- * `seen` is shared by the whole search, so each node is read once however often a
- * name is reused, and a name defined by itself ends.
+ * `seen` is shared by the whole search, so each node and each name's list of values is
+ * read once however often a name is reused, and a name defined by itself ends.
  */
 function originOf(
   value: AstNode | undefined,
   local: Values,
   scope: Scope,
-  seen: Set<AstNode>,
+  seen: Set<unknown>,
 ): Origin | undefined {
+  if (value === undefined || seen.has(value)) return undefined;
   let node = unwrapValue(value);
   while (node?.type === 'AwaitExpression')
     node = unwrapValue(isNode(node.argument) ? node.argument : undefined);
   if (node === undefined || seen.has(node)) return undefined;
-  seen.add(node);
+  seen.add(value).add(node);
   const first = (nodes: readonly unknown[], within: Values): Origin | undefined => {
     for (const entry of nodes) {
       const origin = isNode(entry) ? originOf(entry, within, scope, seen) : undefined;
       if (origin !== undefined) return origin;
     }
     return undefined;
+  };
+  const given = (values: readonly AstNode[] | undefined, within: Values): Origin | undefined => {
+    if (values === undefined || seen.has(values)) return undefined;
+    seen.add(values);
+    return first(values, within);
   };
   if (node.type === 'ConditionalExpression') return first([node.consequent, node.alternate], local);
   if (node.type === 'LogicalExpression') return first([node.left, node.right], local);
@@ -153,18 +159,18 @@ function originOf(
     const specifier = local.has(name) ? undefined : scope.imported.get(name);
     if (specifier !== undefined) return { name, specifier, node, called: true };
     // A method of a value built here says nothing about where the value came from.
-    return direct ? first(local.get(name) ?? scope.values.get(name) ?? [], local) : undefined;
+    return direct ? given(local.get(name) ?? scope.values.get(name), local) : undefined;
   }
   const name = identifierName(node);
   if (name === undefined) return undefined;
-  if (local.has(name)) return first(local.get(name)!, local);
+  if (local.has(name)) return given(local.get(name), local);
   const specifier = scope.imported.get(name);
   if (specifier !== undefined) return { name, specifier, node, called: false };
-  return first(scope.values.get(name) ?? [], new Map());
+  return given(scope.values.get(name), new Map());
 }
 
 /** The other module's value a function returns. */
-function returnedOrigin(fn: AstNode, scope: Scope, seen: Set<AstNode>): Origin | undefined {
+function returnedOrigin(fn: AstNode, scope: Scope, seen: Set<unknown>): Origin | undefined {
   if (!isNode(fn.body)) return undefined;
   if (fn.body.type !== 'BlockStatement') return originOf(fn.body, new Map(), scope, seen);
   const local = valuesIn(fn.body);

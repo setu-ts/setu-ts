@@ -1041,6 +1041,31 @@ describe('the walk ends on hostile shapes', () => {
     expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
   });
 
+  // Each takes far longer than a test may when the value is read again for every use.
+  it.each([
+    [
+      'a returned name with many values',
+      () =>
+        `export function createApp() { let a; ${'a=1;'.repeat(100_000)}${'return a;'.repeat(50_000)} }`,
+      'absent',
+    ],
+    [
+      'many names from one long specifier',
+      () =>
+        `import { ${Array.from({ length: 60_000 }, (_, index) => `n${index}`).join()} } from 'npm:@${'a'.repeat(400_000)}';`,
+      'absent',
+    ],
+    [
+      'the development sources read from a large object',
+      () =>
+        `${CONFIG_ONLY_IMPORT}\nconst sources = c ? { ${'x,'.repeat(400_000)} } : DEVTOOL_SOURCES;\n` +
+        `ConfigPlugin({ ${'...sources.config,'.repeat(4_900)} });`,
+      'unreadable',
+    ],
+  ])('answers %s in one pass', async (_what, source, kind) => {
+    expect((await envFileDeclaration(source())).kind).toBe(kind);
+  });
+
   it('answers a chain in which each constant names the one before it twice', async () => {
     const lines = [CONFIG_ONLY_IMPORT, 'const c0 = { x: 1 };'];
     for (let index = 1; index < 60; index++)

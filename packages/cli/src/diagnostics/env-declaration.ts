@@ -622,7 +622,8 @@ function isDevtoolMember(
     value?.type === 'ConditionalExpression' &&
     isNode(value.consequent) &&
     value.consequent.type === 'ObjectExpression' &&
-    nodeList(value.consequent.properties).length === 0 &&
+    Array.isArray(value.consequent.properties) &&
+    value.consequent.properties.length === 0 &&
     identifierName(value.alternate) === 'DEVTOOL_SOURCES' &&
     facts.devtoolSources &&
     isImport('DEVTOOL_SOURCES', facts)
@@ -1240,6 +1241,8 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   const all = new Set<string>();
   let factoryElsewhere = false;
   let devtoolSources = false;
+  // One import can bind thousands of names, so its package is read once.
+  const packages = new Map<string, string>();
   for (const binding of valueImports(parsed.program)) {
     all.add(binding.local);
     devtoolSources ||=
@@ -1247,7 +1250,8 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
       binding.imported === 'DEVTOOL_SOURCES' &&
       binding.specifier === `./${DEVTOOL_SOURCES_MODULE}`;
     if (isGeneratedList(binding.specifier, binding.imported)) generatedLists.add(binding.local);
-    const specifier = packageOf(binding.specifier);
+    const specifier = packages.get(binding.specifier) ?? packageOf(binding.specifier);
+    packages.set(binding.specifier, specifier);
     const names = RECOGNIZED_EXPORTS.get(specifier);
     if (names === undefined) {
       // A factory passed on by another module is not one this reader can trust.

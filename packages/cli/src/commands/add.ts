@@ -6365,7 +6365,8 @@ async function addOne(
         const path = joinPath(dir, file);
         const current = await readExistingText(deps.fs, path);
         if (current === undefined) continue;
-        if (current.includes('assertTestDatabase')) {
+        // A call, not a mention: the message below promises that these files stop.
+        if (/^\s*assertTestDatabase\(\)/m.test(current)) {
           checking.push(file);
           continue;
         }
