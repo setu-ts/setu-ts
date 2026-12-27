@@ -307,7 +307,7 @@ describe('RabbitMQ delivery settlement', () => {
     }
   });
 
-  it('takes nacked copies and warns once until a copy succeeds', async () => {
+  it('takes nacked copies and warns once a minute, also when a copy succeeds in between', async () => {
     const { client, queue, reportWarning } = await setup();
     const giveLost = async (id: string) => {
       await queue.enqueue({ ...job, id });
@@ -329,7 +329,7 @@ describe('RabbitMQ delivery settlement', () => {
         expect(delivery.attempts).toBe(2);
         await queue.ack(name, delivery.id, delivery.claimToken);
       }
-      expect(reportWarning).toHaveBeenCalledTimes(2);
+      expect(reportWarning).toHaveBeenCalledTimes(1);
       expect(reportWarning).toHaveBeenCalledWith(expect.stringContaining('message nacked'));
       expect(client.consumer.calls.filter(({ method }) => method === 'nack')).toHaveLength(0);
     } finally {
@@ -766,7 +766,7 @@ describe('RabbitMQ settlement refusals', () => {
     }
 
     it('does not hold up its job name when RabbitMQ delivers it again', async () => {
-      const { client, queue, runtime, first } = await delivered();
+      const { client, queue, runtime, reportWarning, first } = await delivered();
       try {
         await expect(
           queue.requeue(name, first.id, runtime.now(), 1, first.claimToken),
@@ -776,6 +776,7 @@ describe('RabbitMQ settlement refusals', () => {
         const next = await queue.reserve(name, 1, 0);
         expect(next.map(({ id }) => id)).toEqual(['healthy']);
         expect(bytes(client)).toEqual([true]);
+        expect(reportWarning).toHaveBeenLastCalledWith(expect.stringContaining('job "deep"'));
       } finally {
         await queue.disconnect();
       }
@@ -799,6 +800,29 @@ describe('RabbitMQ settlement refusals', () => {
     });
   });
 
+  it('sends a dead letter that grows over the server limit with its bytes unchanged', async () => {
+    const { client, queue } = await setup();
+    try {
+      client.publisher.emit(
+        'error',
+        Object.assign(new Error('message size 901 is larger than configured max size 900'), {
+          code: 406,
+        }),
+      );
+      client.publisher.emitClose();
+      // Stored again, each 1e20 takes 21 characters.
+      const raw = `{"id":"job","name":"email","attempts":0,"maxAttempts":3,"availableAtMs":0,"data":[${Array(50).fill('1e20').join(',')}]}`;
+      (await client.createChannel()).publish('', ready, Buffer.from(raw));
+      const [held] = await queue.reserve(name, 1, 0);
+      await queue.deadLetter(name, held.id, 0, held.claimToken);
+      expect(client.consumer.getReadyBuffer(dead).map(({ content }) => content.toString())).toEqual(
+        [raw],
+      );
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
   it('reports a blocked job name again every minute', async () => {
     const { client, queue, runtime, reportWarning } = await setup();
     try {
@@ -816,6 +840,15 @@ describe('RabbitMQ settlement refusals', () => {
       await poll();
       expect(reportWarning).toHaveBeenCalledTimes(2);
       publish.mockRestore();
+      // A copy that works in between does not start the minute again.
+      expect(await queue.reserve(name, 1, 0)).toHaveLength(1);
+      await queue.enqueue({ ...job, id: 'next' });
+      client.consumer.nack(await client.consumer.get(ready));
+      vi.spyOn(client.publisher, 'publish').mockImplementation(() => {
+        throw new Error('no route');
+      });
+      await poll();
+      expect(reportWarning).toHaveBeenCalledTimes(2);
     } finally {
       await queue.disconnect();
     }

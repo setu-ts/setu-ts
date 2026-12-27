@@ -1475,7 +1475,7 @@ export class RabbitMqQueue implements QueueAdapter {
           if (copied === 'stop') break;
           if (copied === 'uncopyable') {
             skipped++;
-            if (!(await this.#quarantine(channel, name, msg))) break;
+            if (!(await this.#quarantine(channel, name, msg, job.id))) break;
             continue;
           }
           if (copied === 'copied') {
@@ -1544,7 +1544,6 @@ export class RabbitMqQueue implements QueueAdapter {
       return 'stop';
     }
     channel.ack(msg);
-    this.#copiesBlocked.delete(job.name);
     return 'copied';
   }
 
@@ -1556,9 +1555,14 @@ export class RabbitMqQueue implements QueueAdapter {
     channel: IAmqpQueueChannel,
     name: string,
     msg: IAmqpQueueMessage,
+    id?: string,
   ): Promise<boolean> {
     const dead = this.#deadQueue(name);
     const source = this.#publishSource('quarantine');
+    const what =
+      id === undefined
+        ? 'a RabbitMQ message that is not a stored job'
+        : `job ${JSON.stringify(id)}, which cannot be stored again for another attempt,`;
     try {
       await this.#bounded(dead, source, (signal) =>
         this.#publish(channel, name, { exchange: '', key: dead }, msg.content, source, signal),
@@ -1567,16 +1571,13 @@ export class RabbitMqQueue implements QueueAdapter {
       this.#warnBlocked(
         this.#quarantineBlocked,
         name,
-        `${source}: a RabbitMQ message that is not a stored job could not be moved to the dead queue; ` +
+        `${source}: ${what} could not be moved to the dead queue; ` +
           `it stays unacknowledged until the channel closes: ${describeError(this.#diagnostic(error))}`,
       );
       return false;
     }
     channel.ack(msg);
-    this.#quarantineBlocked.delete(name);
-    this.#warn(
-      'queue-plugin: a RabbitMQ message that is not a stored job was moved to the dead queue',
-    );
+    this.#warn(`queue-plugin: ${what} was moved to the dead queue`);
     return true;
   }
 
@@ -1702,14 +1703,28 @@ export class RabbitMqQueue implements QueueAdapter {
   ): Promise<void> {
     const dead = this.#deadQueue(name);
     const source = this.#publishSource('dead-letter');
-    // A body that cannot be written again goes there with its bytes unchanged.
-    const content = this.#storeCopy(this.#readHeld(name, entry)) ?? entry.message.content;
-    await this.#bounded(dead, source, async (signal) => {
-      await this.#assertQueues(name, 'dead-letter');
-      await this.#publish(channel, name, { exchange: '', key: dead }, content, source, signal, {
-        timestamp: nowMs,
+    const publish = (content: Buffer): Promise<void> =>
+      this.#bounded(dead, source, async (signal) => {
+        await this.#assertQueues(name, 'dead-letter');
+        await this.#publish(channel, name, { exchange: '', key: dead }, content, source, signal, {
+          timestamp: nowMs,
+        });
       });
-    });
+    // A body that cannot be written again, or grows over the server's limit
+    // when it is, goes there with its bytes unchanged.
+    const copy = this.#storeCopy(this.#readHeld(name, entry));
+    if (copy === null) return await publish(entry.message.content);
+    try {
+      await publish(copy);
+    } catch (error) {
+      if (
+        !(error instanceof RabbitMqMessageTooLargeError) ||
+        copy.length <= entry.message.content.length
+      ) {
+        throw error;
+      }
+      await publish(entry.message.content);
+    }
   }
 
   /**

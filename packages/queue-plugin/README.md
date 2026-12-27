@@ -810,7 +810,7 @@ Requires the `amqplib` package at runtime (or an injected `IAmqpQueueConnection`
   again, and the plugin tries the dead queue again every minute. After a lost answer the dead queue
   can hold the job twice.
 - A job whose data is nested thousands of levels deep cannot be written again: a retry or a second
-  delivery moves it to the dead queue.
+  delivery moves it to the dead queue, and `onFailed` does not run for that move.
 - A retry whose publish RabbitMQ refuses still puts the job back, with the next attempt number.
 - A job over the server's `max_message_size` makes `add()` reject with a `RangeError` whose `code`
   is `MESSAGE_TOO_LARGE`.

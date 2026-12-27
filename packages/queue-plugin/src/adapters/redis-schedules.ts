@@ -93,8 +93,10 @@ export class RedisSchedules {
   #legacyChecked = false;
   /** Due rows to pass over, so that ones that cannot be fired do not hide the rest. */
   #offset = 0;
-  /** Rows of the last batch that were not fired. */
-  #unfired = new Set<string>();
+  /** How many rows of the last batch were not fired. */
+  #unfired = 0;
+  /** The time of the last read from the front. */
+  #passStartMs = 0;
 
   /**
    * @param prefix - Queue key prefix
@@ -196,17 +198,18 @@ export class RedisSchedules {
   ): Promise<IRecurringBatch> {
     await this.#warnLegacy(client, active);
     if (!active()) return { nowMs: 0, due: [] };
-    this.#offset += this.#unfired.size;
-    this.#unfired.clear();
+    this.#offset += this.#unfired;
+    this.#unfired = 0;
     const remembered = [...this.#remembered.values()];
     const snapshot = await this.#snapshot(client, remembered, active);
     if (!active()) return snapshot;
-    this.#unfired = new Set(snapshot.due.map(({ id }) => id));
-    if (this.#unfired.size < DUE_SCHEDULES_LIMIT) {
-      // The last batch: the next read starts at the front again.
-      this.#offset = 0;
-      this.#unfired.clear();
-    }
+    if (this.#offset === 0) this.#passStartMs = snapshot.nowMs;
+    // Rows come by due time. The next read starts at the front again after the
+    // last row, or after all that were due when this pass began, so a constant
+    // load cannot leave a row that failed once behind.
+    const last = snapshot.due[DUE_SCHEDULES_LIMIT - 1];
+    if (last === undefined || last.nextRunAtMs > this.#passStartMs) this.#offset = 0;
+    else this.#unfired = snapshot.due.length;
     // A same-epoch absence is a removal. Process all such results before
     // starting any write that might fail.
     for (const [index, entry] of remembered.entries()) {
@@ -265,7 +268,7 @@ export class RedisSchedules {
     jobKeys: readonly [string, string, string],
   ): Promise<boolean> {
     const applied = await this.#fireRow(client, row, next, active, jobKeys);
-    this.#unfired.delete(row.id);
+    if (applied && this.#unfired > 0) this.#unfired--;
     return applied;
   }
 

@@ -487,6 +487,43 @@ it('gives a restored schedule without eval the due time that an earlier try did 
   await expect(fake.call('ZRANGE', KEYS[1], 0, -1)).resolves.toContain('a');
 });
 
+it('returns to a schedule that failed once while others keep it busy', async () => {
+  const fake = new FakeEvalRedisClient();
+  await fake.connect();
+  const add = async (id: string, dueAt: number) => {
+    await fake.call('HSET', KEYS[0], id, body(id));
+    await fake.call('ZADD', KEYS[1], dueAt, id);
+  };
+  await add('failed-once', -1000);
+  const store = new RedisSchedules('q:', () => {});
+  const reads: number[] = [];
+  for (let tick = 0; tick < 12; tick++) {
+    fake.serverNowMs = tick * 100;
+    // More become due in every tick than one read returns.
+    for (let i = 0; i < 100; i++) await add(`t${tick}-${i}`, fake.serverNowMs);
+    const { due } = await store.due(fake, () => 'e', active);
+    expect(due).toHaveLength(100);
+    for (const one of due) {
+      if (one.id === 'failed-once') reads.push(tick);
+      else await store.fire(fake, one, null, active, ['q:jobs', 'q:ready', '']);
+    }
+  }
+  expect(reads.length).toBeGreaterThan(3);
+});
+
+it('reads past rows whose ids look the same', async () => {
+  const fake = new FakeEvalRedisClient();
+  await fake.connect();
+  const store = new RedisSchedules('q:', () => {});
+  await store.due(fake, () => 'e', active);
+  // Bytes that are no UTF-8 all arrive as the same replacement character.
+  const page = Array.from({ length: 100 }, () => ['\uFFFD', null, '0', 'x']);
+  const evaluate = vi.spyOn(fake, 'eval').mockResolvedValue([0, 'e', [], page]);
+  await store.due(fake, () => 'e', active);
+  await store.due(fake, () => 'e', active);
+  expect(evaluate.mock.calls.map((call) => String(call[5]))).toEqual(['0', '100']);
+});
+
 it.each(['with', 'without'])('reads past schedules that cannot be fired, %s eval', async (kind) => {
   const fake = kind === 'with' ? new FakeEvalRedisClient() : new FakeRedisClient();
   await fake.connect();

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BatchConsumptionUnsupportedError,
+  DuplicateProcessorError,
   httpStatusHintOf,
   JobPriorityUnsupportedError,
   JobStateUnavailableError,
@@ -30,6 +31,12 @@ const cases: {
     name: 'QueueShutdownError',
     message: 'The queue is shutting down',
     fields: {},
+  },
+  {
+    error: new DuplicateProcessorError('reports'),
+    name: 'DuplicateProcessorError',
+    message: 'A processor for the job "reports" is already registered; register each job name once',
+    fields: { jobName: 'reports' },
   },
   {
     error: new JobStateUnavailableError('sqs'),
