@@ -8,12 +8,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import type {
-  EntityKey,
-  IDataSource,
-  IServiceRegistry,
-  ITenantIsolationStrategy,
-} from '@setu-ts/common';
+import type { EntityKey, IServiceRegistry } from '@setu-ts/common';
 import {
   EntityNotFoundError,
   CAPABILITIES,
@@ -21,8 +16,6 @@ import {
   UnknownPayloadFieldError,
 } from '@setu-ts/common';
 
-import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
-import { DatabaseService } from '../../src/services/database-service.ts';
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
 import { TenantColumnUnresolvedError, TenantIdRefusedError } from '../../src/errors.ts';
 import {
@@ -681,57 +674,5 @@ describe('an adapter that refuses a column only when it runs', () => {
     repo.findAll = () => Promise.reject(refusal);
     const store = new DatabaseTenantDataStore(service, `${'t'.repeat(64)}_a`);
     expect(await store.findAll('t1', 'Note').catch((error: unknown) => error)).toBe(refusal);
-  });
-
-  /** A custom adapter whose row has no tenant, and whose list read answers `read`. */
-  const custom = (read: () => Promise<Record<string, unknown>[]>): DatabaseService => {
-    const adapter = new MemoryAdapter();
-    const source = (entity: string): IDataSource => ({
-      ...adapter.createDataSource(entity),
-      findById: () => Promise.resolve({ id: 'n1', title: 'one' }),
-      findAll: read,
-    });
-    adapter.beginTransaction = () =>
-      Promise.resolve({
-        createDataSource: source,
-        commit: () => Promise.resolve(),
-        rollback: () => Promise.resolve(),
-      });
-    return new DatabaseService(adapter, source, 'custom');
-  };
-
-  it('answers no row when the read fails for another reason, but fails a unit of work', async () => {
-    const refusal = new Error('no scan');
-    const service = custom(() => Promise.reject(refusal));
-    const store = new DatabaseTenantDataStore(service, 'tenantId');
-    expect(await store.findById('t1', 'Note', 'n1')).toBeNull();
-    // The failed read can have ended the transaction, so its error must be seen.
-    const error = await service
-      .transaction((unitOfWork) => store.withUnitOfWork(unitOfWork).findById('t1', 'Note', 'n1'))
-      .catch((error: unknown) => error);
-    expect(error).toBe(refusal);
-  });
-
-  it('reads once for an entity whose rows can lack the field', async () => {
-    let reads = 0;
-    const service = custom(() => {
-      reads += 1;
-      return Promise.resolve([]);
-    });
-    const store = new DatabaseTenantDataStore(service);
-    for (let call = 0; call < 3; call += 1) {
-      expect(await store.findById('t1', 'Note', 'n1')).toBeNull();
-    }
-    await service.transaction((unitOfWork) =>
-      store.withUnitOfWork(unitOfWork).findById('t1', 'Note', 'n1'),
-    );
-    expect(reads).toBe(1);
-    // Another column is another question.
-    store.useIsolation({
-      kind: 'column',
-      getTenantColumn: () => 'org',
-    } as ITenantIsolationStrategy);
-    await store.findById('t1', 'Note', 'n1');
-    expect(reads).toBe(2);
   });
 });

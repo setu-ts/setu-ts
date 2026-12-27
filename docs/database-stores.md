@@ -163,8 +163,8 @@ between tenants). The tenant column comes from that strategy — `'tenant_id'` b
 key go through the repository's own `findById`, so an entity whose primary key is not `id` (a
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back. A tenant column that a Drizzle, Prisma
-or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, except in a D1 or Prisma
-call by key that finds no row; a `create` in a D1 unit of work fails at commit instead, with
+or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, but a D1 or Prisma call by
+key finds no row. A `create` in a D1 unit of work fails at commit instead, with
 `UnknownPayloadFieldError`.
 
 On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
