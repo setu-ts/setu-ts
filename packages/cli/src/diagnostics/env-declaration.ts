@@ -30,7 +30,7 @@
 import type { AstNode } from './ast.ts';
 import { identifierName, isNode, nodeList, stringValue, unwrapValue } from './ast.ts';
 import { loadConfigParser, parseFile } from './config-ast.ts';
-import { GENERATED_PLUGIN_LISTS } from '../constants.ts';
+import { DEVTOOL_SOURCES_MODULE, GENERATED_PLUGIN_LISTS } from '../constants.ts';
 import { findDelegatedCreateApp } from './delegated-create-app.ts';
 import { moduleExports, valueImports } from './import-bindings.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
@@ -87,6 +87,8 @@ interface ImportedLocals {
   readonly namespaces: ReadonlyMap<string, string>;
   /** The generated plugin lists. */
   readonly generatedLists: ReadonlySet<string>;
+  /** Whether `DEVTOOL_SOURCES` comes from the file the CLI keeps. */
+  readonly devtoolSources: boolean;
   /** Every value import. */
   readonly all: ReadonlySet<string>;
 }
@@ -180,6 +182,10 @@ interface WalkFacts {
   readonly appOptions: AstNode[];
   /** The names given to a `register()` call. */
   readonly registered: Set<string>;
+  /** Whether `DEVTOOL_SOURCES` is the CLI's own list of development sources. */
+  readonly devtoolSources: boolean;
+  /** Whether `createApp` takes the `devtool` parameter the CLI writes. */
+  devtoolParameter: boolean;
   /** A recognised function was used in a way that could alias it. */
   misused: boolean;
   /** Where the name `envFilePath` occurs outside a type: the node holding each use. */
@@ -380,6 +386,8 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
     lists: [],
     appOptions: [],
     registered: new Set(),
+    devtoolSources: imports.devtoolSources,
+    devtoolParameter: false,
     misused: false,
     nameUses: new Set(),
     answered: new Set(),
@@ -443,7 +451,9 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
         inType: subtreeInType,
         insideImport: frame.insideImport || node.type === 'ImportDeclaration',
         binding: childBinding(node, field, frame.binding),
-        inOptions: frame.inOptions || (field === 'arguments' && facts.callNodes.has(node)),
+        inOptions:
+          (field === 'arguments' && facts.callNodes.has(node)) ||
+          (frame.inOptions && OPTION_PARTS.has(node.type)),
         constKind:
           node.type === 'VariableDeclaration' && typeof node.kind === 'string'
             ? node.kind
@@ -467,6 +477,12 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
  */
 function collectComposition(frame: WalkFrame, facts: WalkFacts): void {
   const { node, parent, key } = frame;
+  if (node.type === 'FunctionDeclaration' && identifierName(node.id) === 'createApp') {
+    facts.devtoolParameter = nodeList(node.params).some(
+      (parameter) => identifierName(parameter) === 'devtool',
+    );
+    return;
+  }
   if (CALL_TYPES.has(node.type)) {
     const callee = isNode(node.callee) ? node.callee : undefined;
     const [first] = argumentNodes(node);
@@ -495,15 +511,63 @@ function collectComposition(frame: WalkFrame, facts: WalkFacts): void {
   }
 }
 
+/** What an options object is written with; a function or another call inside it is not part of it. */
+const OPTION_PARTS: ReadonlySet<string> = new Set([
+  'ObjectExpression',
+  'ObjectProperty',
+  'SpreadElement',
+  'ConditionalExpression',
+  'LogicalExpression',
+  'ParenthesizedExpression',
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+]);
+
 const CALL_TYPES: ReadonlySet<string> = new Set(['CallExpression', 'OptionalCallExpression']);
 
-/** Whether a module loaded by `import()` can hold the configuration: any but a known package. */
+/**
+ * Whether a module loaded by `import()` can hold the configuration: any but a
+ * Node module and the framework's packages without a factory the reader knows.
+ * A workspace library or a path alias looks like any other package.
+ */
 function mayHoldConfiguration(source: AstNode): boolean {
   const specifier = stringValue(source) ?? templateCooked(source);
+  if (specifier === undefined) return true;
+  const name = packageOf(specifier);
+  if (specifier.startsWith('node:')) return false;
+  return !name.startsWith('@setu-ts/') || RECOGNIZED_EXPORTS.has(name);
+}
+
+/**
+ * Whether an expression reads one member of a value only the CLI's development
+ * entry supplies: `devtool.plugins`, the parameter `createApp` takes, or
+ * `sources.config`, the constant the CLI sets to its own `DEVTOOL_SOURCES`.
+ * Neither ever holds an `envFilePath` or a `ConfigPlugin`.
+ */
+function isDevtoolMember(
+  node: AstNode,
+  object: 'devtool' | 'sources',
+  member: string,
+  facts: WalkFacts,
+): boolean {
+  if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return false;
+  if (
+    node.computed === true ||
+    identifierName(node.object) !== object ||
+    identifierName(node.property) !== member ||
+    facts.declarations.get(object)?.count !== 1
+  )
+    return false;
+  if (object === 'devtool') return facts.devtoolParameter;
+  const value = facts.declarations.get(object)?.init;
   return (
-    specifier === undefined ||
-    /^[.#/]/.test(specifier) ||
-    RECOGNIZED_EXPORTS.has(packageOf(specifier))
+    value?.type === 'ConditionalExpression' &&
+    isNode(value.consequent) &&
+    value.consequent.type === 'ObjectExpression' &&
+    nodeList(value.consequent.properties).length === 0 &&
+    identifierName(value.alternate) === 'DEVTOOL_SOURCES' &&
+    facts.devtoolSources &&
+    isImport('DEVTOOL_SOURCES', facts)
   );
 }
 
@@ -514,16 +578,27 @@ function mayHoldConfiguration(source: AstNode): boolean {
  * it, because a project's own plugins are imported that way too.
  */
 function isComposedHere(program: AstNode, facts: WalkFacts, imports: ImportedLocals): boolean {
-  if (facts.delegated || findDelegatedCreateApp(program) !== undefined) return false;
+  if (facts.delegated || isDelegated(program)) return false;
   const passedOn = moduleExports(program).reExports.some(
     (entry) => entry.exported === undefined || ['createApp', 'default'].includes(entry.exported),
   );
   if (passedOn) return false;
   if (!facts.lists.every((list) => isLocalList(list, facts, imports, 0))) return false;
-  if (!facts.appOptions.every((options) => isLocalObject(options, facts))) return false;
+  if (!facts.appOptions.every((options) => isLocalObject(options, facts, 0))) return false;
   return [...facts.registered].every(
     (name) => imports.all.has(name) || followName(name, 0, facts).kind === 'node',
   );
+}
+
+/** Whether `createApp` comes from another module, or nests too deeply to tell. */
+function isDelegated(program: AstNode): boolean {
+  try {
+    return findDelegatedCreateApp(program) !== undefined;
+  } catch (error) {
+    // That search recurses, so a chain of thousands of calls exhausts the stack.
+    if (error instanceof RangeError) return true;
+    throw error;
+  }
 }
 
 /** Whether every plugin of a list is visible: array literals, and the CLI's own lists. */
@@ -555,6 +630,7 @@ function isLocalList(
       facts.callNodes.has(node) || (imports.generatedLists.has(callee) && isImport(callee, facts))
     );
   }
+  if (isDevtoolMember(node, 'devtool', 'plugins', facts)) return true;
   const name = identifierName(node);
   if (name === undefined) return false;
   if (imports.generatedLists.has(name)) return isImport(name, facts);
@@ -569,14 +645,14 @@ function isImport(name: string, facts: WalkFacts): boolean {
 }
 
 /** Whether an options object is written here, with everything it spreads. */
-function isLocalObject(value: AstNode, facts: WalkFacts): boolean {
-  return spreadableValues(value, facts, 0).every(
+function isLocalObject(value: AstNode, facts: WalkFacts, depth: number): boolean {
+  return spreadableValues(value, facts, depth).every(
     (object) =>
       object.type === 'ObjectExpression' &&
       nodeList(object.properties).every(
         (entry) =>
           entry.type !== 'SpreadElement' ||
-          (isNode(entry.argument) && isLocalObject(entry.argument, facts)),
+          (isNode(entry.argument) && isLocalObject(entry.argument, facts, depth + 1)),
       ),
   );
 }
@@ -834,6 +910,7 @@ function spreadableValues(node: AstNode, facts: WalkFacts, depth: number): reado
   }
   if (inner.type === 'NullLiteral') return [];
   if (inner.type === 'BooleanLiteral' && inner.value === false) return [];
+  if (isDevtoolMember(inner, 'sources', 'config', facts)) return [];
   if (inner.type === 'Identifier') {
     const name = identifierName(inner);
     if (name === undefined) return [inner];
@@ -1095,8 +1172,13 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   const generatedLists = new Set<string>();
   const all = new Set<string>();
   let factoryElsewhere = false;
+  let devtoolSources = false;
   for (const binding of valueImports(parsed.program)) {
     all.add(binding.local);
+    devtoolSources ||=
+      binding.local === 'DEVTOOL_SOURCES' &&
+      binding.imported === 'DEVTOOL_SOURCES' &&
+      binding.specifier === `./${DEVTOOL_SOURCES_MODULE}`;
     if (isGeneratedList(binding.specifier, binding.imported)) generatedLists.add(binding.local);
     const specifier = packageOf(binding.specifier);
     const names = RECOGNIZED_EXPORTS.get(specifier);
@@ -1113,6 +1195,7 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
     functions: functionLocals,
     namespaces: namespaceLocals,
     generatedLists,
+    devtoolSources,
     all,
   };
   const facts = collectFacts(parsed.program, imports);

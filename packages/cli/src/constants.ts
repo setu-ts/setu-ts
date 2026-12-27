@@ -178,3 +178,6 @@ export const GENERATED_PLUGIN_LISTS = {
   /** A workspace member's transport module. */
   transport: { name: 'transportPlugins', specifier: './src/transport/index.ts' },
 } as const;
+
+/** The development source list the CLI keeps, refreshed when a plugin is installed. */
+export const DEVTOOL_SOURCES_MODULE = 'src/devtool/diagnostics.ts';

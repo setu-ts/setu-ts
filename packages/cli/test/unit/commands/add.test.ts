@@ -2248,7 +2248,10 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
     expect(listed.out.join('\n')).toContain('Added REDIS_URL to .env and .env.example.');
 
     for (const [value, reason] of [
-      ['envFilePath: process.env.ENV_FILE', 'names its dotenv file in a form the CLI cannot read'],
+      [
+        'envFilePath: process.env.ENV_FILE',
+        'The CLI cannot tell which dotenv file setu.config.ts loads',
+      ],
       ["envFileOptional: true, other: '.env'", 'loads no dotenv file (no envFilePath)'],
     ] as const) {
       const h = await scaffold();

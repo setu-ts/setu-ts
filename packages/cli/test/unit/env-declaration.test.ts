@@ -11,6 +11,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 import { parseArgs } from '../../src/args.ts';
+import { runCli } from '../../src/cli.ts';
 import { runCredentialsCommand } from '../../src/commands/credentials.ts';
 import type { ICredentialsCommandDependencies } from '../../src/commands/credentials.ts';
 import { TARGET_RUNTIMES } from '../../src/constants.ts';
@@ -652,6 +653,53 @@ const READINGS: readonly ReadingRow[] = [
     `${CONFIG_IMPORT}\nconst base = { envFilePath: '.env.local' };\nConfigPlugin({ ...(flag && base) });`,
     UNREADABLE,
   ],
+  [
+    'a list changed through a copy made inside a callback option',
+    `${REST_IMPORT}\nconst base = { envFilePath: ['.env'] };\ncreateRestApp({ config: { ...base }, onReady: () => { const own = { ...base }; own.envFilePath.unshift('.env.local'); } });`,
+    UNREADABLE,
+  ],
+  [
+    'plugins of another parameter',
+    `export function createApp(_env, extra) {\n  return createApplication({ plugins: [...(extra?.plugins ?? [])] });\n}`,
+    UNREADABLE,
+  ],
+  [
+    'plugins of an imported devtool',
+    `import { devtool } from './src/devtool.ts';\nexport function createApp() {\n  return createApplication({ plugins: [...devtool.plugins] });\n}`,
+    UNREADABLE,
+  ],
+  [
+    'development sources from another file',
+    `${CONFIG_ONLY_IMPORT}\nimport { DEVTOOL_SOURCES } from './src/other.ts';\nconst sources = devtool === undefined ? {} : DEVTOOL_SOURCES;\nConfigPlugin({ envFilePath: '.env.local', ...sources.config });`,
+    UNREADABLE,
+  ],
+  [
+    'another object called sources',
+    `${CONFIG_ONLY_IMPORT}\nimport { DEVTOOL_SOURCES } from './src/devtool/diagnostics.ts';\nconst sources = { config: load() };\nConfigPlugin({ envFilePath: '.env.local', ...sources.config });`,
+    UNREADABLE,
+  ],
+  ...['@shop/app', '~/app.ts', '@/app.ts', '#app', '@setu-ts/config-plugin'].map(
+    (specifier): ReadingRow => [
+      `an application loaded from ${specifier}`,
+      `export async function createApp() {\n  const { build } = await import('${specifier}');\n  return build();\n}`,
+      UNREADABLE,
+    ],
+  ),
+  ...['node:fs', '@setu-ts/logger-plugin'].map((specifier): ReadingRow => [
+    `an import() of ${specifier}`,
+    `await import('${specifier}');\ncreateApplication({ plugins: [] });`,
+    ABSENT,
+  ]),
+  [
+    'a chain of thousands of calls',
+    `export function createApp() {\n  return createApplication()${'.register(X())'.repeat(3000)};\n}`,
+    UNREADABLE,
+  ],
+  [
+    'spreads that lead back to each other',
+    `const a = { ...b };\nconst b = { ...a };\ncreateApplication({ ...a });`,
+    UNREADABLE,
+  ],
 ];
 
 describe('reading envFilePath from the tree', () => {
@@ -732,7 +780,10 @@ const TEMPLATE_DECLARATIONS: Readonly<Record<string, EnvFileDeclaration>> = {
   'class-based/deno': PATHS_ENV,
   'class-based/bun': PATHS_ENV,
   'class-based/cloudflare-workers': ABSENT,
+  'minimal/node': ABSENT,
   'minimal/deno': ABSENT,
+  'minimal/bun': ABSENT,
+  'minimal/cloudflare-workers': ABSENT,
   'full-stack/node': PATHS_ENV,
   'full-stack/deno': PATHS_ENV,
   'full-stack/bun': PATHS_ENV,
@@ -776,9 +827,15 @@ const APP_DECLARATIONS: Readonly<Record<string, EnvFileDeclaration>> = {
   'worker-pool': ABSENT,
 };
 
-/** The template pairs the table answers: the baseline's, plus the full-stack's. */
+/** The baseline's pairs, and the project without a template on every runtime. */
+const HOST_PAIRS = [
+  ...BASELINE_PAIRS.filter(([host]) => host !== 'minimal'),
+  ...TARGET_RUNTIMES.map((runtime) => ['minimal', runtime] as const),
+];
+
+/** The template pairs the table answers, plus the full-stack's. */
 const TEMPLATE_PAIRS: readonly string[] = [
-  ...BASELINE_PAIRS.map(([host, runtime]) => `${host}/${runtime}`),
+  ...HOST_PAIRS.map(([host, runtime]) => `${host}/${runtime}`),
   ...TARGET_RUNTIMES.map((runtime) => `full-stack/${runtime}`),
 ];
 
@@ -801,7 +858,7 @@ describe('generated projects keep being read', () => {
     expect(configured).toEqual(Object.keys(APP_DECLARATIONS).sort());
   });
 
-  for (const [hostName, runtime] of BASELINE_PAIRS) {
+  for (const [hostName, runtime] of HOST_PAIRS) {
     it(`reads what the ${hostName} template loads on ${runtime}`, async () => {
       const files = projectFiles(
         BASELINE_NAME,
@@ -828,6 +885,30 @@ describe('generated projects keep being read', () => {
       );
     });
   }
+
+  it.each([
+    ['no template', [], ABSENT],
+    ['rest', ['--template', 'rest'], PATHS_ENV],
+    ['rest, a dotenv file', ['--template', 'rest', '--dotenv', '.env.local'], PATHS_LOCAL],
+    ['microservice', ['--template', 'microservice'], PATHS_ENV],
+  ])('reads a project written with --devtool: %s', async (_title, flags, expected) => {
+    for (const runtime of ['node', 'deno']) {
+      const fs = createFakeFs({});
+      const out: string[] = [];
+      const log = (line: string): void => void out.push(line);
+      const code = await runCli(['new', 'shop', '--runtime', runtime, '--devtool', ...flags], {
+        fs,
+        cwd: '/work',
+        now: () => 0,
+        log,
+        error: log,
+      });
+      expect(code, out.join('\n')).toBe(0);
+      const config = fs.read('/work/shop/setu.config.ts');
+      expect(config).toContain('DEVTOOL_SOURCES');
+      expect(await envFileDeclaration(config), runtime).toEqual(expected);
+    }
+  });
 
   for (const [app, expected] of Object.entries(APP_DECLARATIONS)) {
     it(`reads what apps/${app} loads`, async () => {

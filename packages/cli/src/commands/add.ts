@@ -6048,7 +6048,7 @@ async function addOne(
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
           : declaration.kind === 'paths'
             ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
-            : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
+            : `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads`;
       deps.log(
         `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
       );
