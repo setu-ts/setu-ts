@@ -21,6 +21,8 @@
  * @module
  */
 
+import { posix } from 'node:path';
+
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
@@ -30,6 +32,7 @@ import { ENV_TEST_IGNORE_LINE, isEnvTestPath } from '../templates/env-test-file.
 import type { EnvVariable } from '../templates/registry.ts';
 import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
+  dockerignoreLineProblem,
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
@@ -398,6 +401,46 @@ export interface IWorkspaceEnvFilePlan {
 }
 
 /**
+ * Plans the root Compose and `.dockerignore` files a manifest renders, keeping
+ * one edit per path.
+ *
+ * Shared by the two workspace planners: both record something on a member and
+ * then regenerate the same root artifacts, and a second copy of the loop could
+ * disagree about when a regeneration is a no-op. An edit the run already holds
+ * for a rendered file is both the text compared against and the one replaced —
+ * the plan must never hold two edits for one path, and a regeneration must
+ * never write an older rendering over the pending one.
+ *
+ * @param deps - The filesystem and error sink
+ * @param root - The workspace root
+ * @param manifest - The manifest as it will be after this run
+ * @param edits - The run's planned files, extended or replaced in place
+ * @returns `false` after reporting a container file that cannot be read, so the
+ *   run must stop before anything is written
+ */
+async function planRenderedContainerFiles(
+  deps: IEnvPlanningDependencies,
+  root: string,
+  manifest: WorkspaceManifest,
+  edits: GeneratedFile[],
+): Promise<boolean> {
+  const broker = brokerSpec(manifest.broker, manifest.redisClient);
+  const profile = workspaceProfile(manifest.runtime);
+  for (const file of workspaceContainerFiles(manifest, broker, profile)) {
+    if (file.path !== COMPOSE_FILE && file.path !== DOCKERIGNORE) continue;
+    const path = joinPath(root, file.path);
+    const pending = edits.find((edit) => edit.path === path);
+    const current = pending?.contents ?? (await readProjectText(deps, path, file.path));
+    if (current === null) return false;
+    if (current === file.contents) continue;
+    const edit = { path, contents: file.contents };
+    if (pending === undefined) edits.push(edit);
+    else edits.splice(edits.indexOf(pending), 1, edit);
+  }
+  return true;
+}
+
+/**
  * Records a custom dotenv path on a workspace member and regenerates the root
  * container artifacts that read it.
  *
@@ -446,15 +489,8 @@ export async function planMemberEnvFileRecord(
       }
     : undefined;
   const files: GeneratedFile[] = [];
-  const broker = brokerSpec(next.broker, next.redisClient);
-  const profile = workspaceProfile(next.runtime);
-  for (const file of workspaceContainerFiles(next, broker, profile)) {
-    if (file.path !== COMPOSE_FILE && file.path !== DOCKERIGNORE) continue;
-    const path = joinPath(workspace.root, file.path);
-    const previous = await readProjectText(deps, path, file.path);
-    if (previous === null) return { ok: false, manifest: next, recorded, files: [] };
-    if (previous !== file.contents) files.push({ path, contents: file.contents });
-  }
+  if (!(await planRenderedContainerFiles(deps, workspace.root, next, files)))
+    return { ok: false, manifest: next, recorded, files: [] };
   return {
     ok: true,
     manifest: next,
@@ -462,4 +498,141 @@ export async function planMemberEnvFileRecord(
     ...(manifestEdit === undefined ? {} : { manifestEdit }),
     files,
   };
+}
+
+/**
+ * How a database address reads for the ignore files that keep its file out.
+ *
+ * @since 0.15.0
+ */
+export type DatabaseFilePath =
+  /** A path inside the project an ignore entry can spell, normalized. */
+  | { readonly kind: 'inside'; readonly path: string }
+  /** A file inside the project whose name no ignore entry may hold. */
+  | { readonly kind: 'unwritable' }
+  /** No file in the project: in memory, another server, or outside the project. */
+  | { readonly kind: 'outside' };
+
+/**
+ * The path rule every database address goes through before its file is listed
+ * in an ignore file.
+ *
+ * One function for every source of an address — the local and test URLs a run
+ * writes, the one the project's dotenv file holds, and the one its own
+ * `.env.test` names — because a second copy of the rule could let one source
+ * list a file the other refuses. A `file:` URL counts when its path, without
+ * its query, stays inside the project and an ignore entry can spell it: ASCII
+ * letters, digits and `_`, `.`, `/`, `-` only. Anything else either names no
+ * file to keep out (`:memory:`, another server, a path outside the project,
+ * an address holding `${`, which the loader expands before any driver reads it)
+ * or cannot be written and is reported for the developer to add by hand.
+ *
+ * @param address - A database address as a dotenv value holds it
+ * @returns What the address means for the ignore files
+ * @since 0.15.0
+ */
+export function databaseFilePath(address: string): DatabaseFilePath {
+  if (!address.startsWith('file:') || address.includes('${')) return { kind: 'outside' };
+  const own = posix.normalize(address.slice('file:'.length).split('?')[0]!);
+  // Absolute, escaping the project, or SQLite's in-memory database: nothing to keep out.
+  if (/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) return { kind: 'outside' };
+  // The manifest's own rule check too: a rule it refuses would make the manifest unreadable.
+  if (/^[\w./-]+$/.test(own) && dockerignoreLineProblem(`${own}-*`) === undefined)
+    return { kind: 'inside', path: own };
+  return { kind: 'unwritable' };
+}
+
+/** Whether parsed manifest text is the record the member planners read. */
+function isManifestRecord(value: unknown): value is WorkspaceManifest {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Array.isArray((value as { members?: unknown }).members)
+  );
+}
+
+/**
+ * Records a member's database files in its `deploy.dockerignore` and regenerates
+ * the root container artifacts that read it.
+ *
+ * A member's own `.dockerignore` is read by nothing: the build context is the
+ * workspace root, and the Bun and Deno images copy the member's folder whole, so
+ * a file database listed only beside the member's source would ship in the image
+ * anyway. The entries go into the same `deploy.dockerignore` list the renderer
+ * spells into the root file — appended after what is already recorded, keeping
+ * that order and every other `deploy` setting, and never dropped.
+ *
+ * A manifest the run already plans an edit for is the one extended: its rendered
+ * text is what this run writes, so the rules are recorded there and the edit is
+ * replaced — one edit per path, as {@linkcode planIgnoreEntries} keeps for the
+ * member's own ignore files.
+ *
+ * @param deps - The filesystem and error sink
+ * @param workspace - The workspace root, its manifest and the member
+ * @param files - The database file paths, relative to the member's directory
+ * @param dryRun - Whether this is a plan only, so nothing may say it "Added" anything
+ * @param edits - The run's planned files; a pending manifest or container-file
+ *   edit is the base extended and the one replaced
+ * @returns `false` after reporting a manifest or container file that cannot be
+ *   used, so the run must stop before anything is written
+ * @since 0.15.0
+ */
+export async function planMemberDatabaseIgnores(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  files: readonly string[],
+  dryRun: boolean,
+  edits: GeneratedFile[],
+): Promise<boolean> {
+  const manifestPath = joinPath(workspace.root, WORKSPACE_MANIFEST);
+  const pending = edits.find((edit) => edit.path === manifestPath);
+  let manifest = workspace.manifest;
+  if (pending !== undefined) {
+    // The pending edit's rendered text is what this run writes, so the member's
+    // rules extend it rather than the manifest on disk, which lacks the change.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(pending.contents);
+    } catch {
+      deps.error(
+        `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
+      );
+      return false;
+    }
+    if (!isManifestRecord(parsed)) {
+      deps.error(
+        `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
+      );
+      return false;
+    }
+    manifest = parsed;
+  }
+  const member = manifest.members.find((entry) => entry.name === workspace.member.name);
+  const existing = member?.deploy?.dockerignore ?? [];
+  const wanted: string[] = [];
+  for (const file of files)
+    for (const entry of [file, `${file}-*`]) if (!wanted.includes(entry)) wanted.push(entry);
+  const missing = wanted.filter((entry) => !existing.includes(entry));
+  const recorded = member !== undefined && missing.length > 0;
+  const next: WorkspaceManifest = recorded
+    ? {
+        ...manifest,
+        members: manifest.members.map((entry) =>
+          entry.name === workspace.member.name
+            ? { ...entry, deploy: { ...entry.deploy, dockerignore: [...existing, ...missing] } }
+            : entry,
+        ),
+      }
+    : manifest;
+  if (recorded) {
+    const edit = { path: manifestPath, contents: renderWorkspaceManifest(next) };
+    if (pending === undefined) edits.push(edit);
+    else edits.splice(edits.indexOf(pending), 1, edit);
+    if (!dryRun)
+      deps.log(
+        `Added ${missing.join(', ')} to deploy.dockerignore in ${WORKSPACE_MANIFEST}: it is the local SQLite database.`,
+      );
+  }
+  return await planRenderedContainerFiles(deps, workspace.root, next, edits);
 }

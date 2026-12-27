@@ -48,6 +48,7 @@ async function project(runtime = 'node', template = 'rest') {
     fs,
     out,
     run,
+    dir: '/work/svc',
     read: (path: string) => fs.read(`/work/svc/${path}`),
     has: (path: string) => fs.has(`/work/svc/${path}`),
     write: (path: string, text: string) =>
@@ -291,6 +292,26 @@ describe('setu add database and the test database', () => {
     expect(p.has('.env.test') && p.read('.env.test').includes('DATABASE_URL')).toBe(false);
   });
 
+  it('lists its own files when a Deno project loads no dotenv file at all', async () => {
+    const p = await project('deno');
+    await p.write('setu.config.ts', p.read('setu.config.ts').replace("envFilePath: '.env', ", ''));
+    expect(p.read('setu.config.ts')).not.toContain('envFilePath');
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes']),
+      p.out.join('\n'),
+    ).toBe(0);
+    expect(p.out.join('\n')).toContain(
+      'Set DATABASE_URL (local default file:./local.db) in the environment',
+    );
+    for (const file of ['.gitignore', '.dockerignore']) {
+      const lines = p.read(file).split('\n');
+      expect(
+        lines.filter((line) => line === 'local.db' || line === 'test.db'),
+        file,
+      ).toHaveLength(2);
+    }
+  });
+
   it('gives module tests a memory database, unless their context file was edited', async () => {
     const add = ['add', 'database', '--type', 'drizzle', '--yes'];
     const plain = renderModuleContextSupport(false);
@@ -317,6 +338,232 @@ describe('setu add database and the test database', () => {
     expect(await later.run(['g', 'module', 'notes'])).toBe(0);
     expect(later.read(MODULE_CONTEXT_PATH)).toBe(database);
   });
+});
+
+describe('a workspace member keeps its file database out of the image', () => {
+  const ADD = ['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'];
+
+  /** A workspace with one member, and what its commands printed. */
+  async function member(runtime = 'node') {
+    const fs = createFakeFs();
+    const out: string[] = [];
+    const run = (argv: readonly string[], cwd: string) =>
+      runCli(argv, {
+        fs,
+        cwd,
+        now: () => 0,
+        log: (line) => void out.push(line),
+        error: (line) => void out.push(line),
+      });
+    expect(
+      await run(['new', 'shop', '--workspace', '--runtime', runtime], '/work'),
+      out.join('\n'),
+    ).toBe(0);
+    out.length = 0;
+    expect(await run(['g', 'app', 'api', '--template', 'rest'], '/work/shop'), out.join('\n')).toBe(
+      0,
+    );
+    out.length = 0;
+    return {
+      fs,
+      out,
+      run,
+      dir: '/work/shop/apps/api',
+      manifestPath: '/work/shop/setu.workspace.json',
+      readManifest: () =>
+        JSON.parse(fs.read('/work/shop/setu.workspace.json')) as {
+          members: {
+            name: string;
+            deploy?: { readonly dockerignore?: readonly string[] };
+            generatedSecrets?: readonly string[];
+          }[];
+        },
+      rootDockerignore: () => fs.read('/work/shop/.dockerignore'),
+    };
+  }
+
+  it.each(['node', 'bun', 'deno'])(
+    'records the files a %s member writes in the manifest and the root .dockerignore, and a re-run writes nothing',
+    async (runtime) => {
+      const m = await member(runtime);
+      expect(await m.run(ADD, m.dir), m.out.join('\n')).toBe(0);
+      // The member's own .gitignore still lists the files; the manifest carries
+      // the rules the root renderer spells with the member's prefix.
+      expect(m.fs.read(`${m.dir}/.gitignore`)).toContain('local.db');
+      const deploy = m.readManifest().members[0]?.deploy?.dockerignore;
+      expect(deploy).toEqual(['local.db', 'local.db-*', 'test.db', 'test.db-*']);
+      const root = m.rootDockerignore().split('\n');
+      for (const line of [
+        'apps/api/local.db',
+        'apps/api/local.db-*',
+        'apps/api/test.db',
+        'apps/api/test.db-*',
+      ])
+        expect(root, line).toContain(line);
+      // A second run records nothing new and writes nothing.
+      const writesBefore = m.fs.projectWrites.length;
+      const manifestBefore = m.fs.read(m.manifestPath);
+      const ignoreBefore = m.rootDockerignore();
+      m.out.length = 0;
+      expect(await m.run(ADD, m.dir), m.out.join('\n')).toBe(0);
+      expect(m.out.join('\n')).toContain('is already installed');
+      expect(m.fs.projectWrites.length).toBe(writesBefore);
+      expect(m.fs.read(m.manifestPath)).toBe(manifestBefore);
+      expect(m.rootDockerignore()).toBe(ignoreBefore);
+    },
+  );
+
+  it('appends only what is missing to a member that already records deploy settings', async () => {
+    const m = await member();
+    // Recorded by hand, as a developer or `setu adopt` would have.
+    const recorded = JSON.parse(m.fs.read(m.manifestPath)) as {
+      members: { deploy?: Record<string, unknown> }[];
+    };
+    recorded.members[0]!.deploy = { replicas: 2, dockerignore: ['secrets/'] };
+    await m.fs.writeFile(
+      m.manifestPath,
+      new TextEncoder().encode(`${JSON.stringify(recorded, null, 2)}\n`),
+    );
+    await m.fs.writeFile(`${m.dir}/.dockerignore`, new TextEncoder().encode('# mine\n'));
+    expect(await m.run(ADD, m.dir), m.out.join('\n')).toBe(0);
+    // Existing entries keep their place, and every other deploy setting stands.
+    expect(m.readManifest().members[0]?.deploy).toEqual({
+      replicas: 2,
+      dockerignore: ['secrets/', 'local.db', 'local.db-*', 'test.db', 'test.db-*'],
+    });
+    const root = m.rootDockerignore().split('\n');
+    for (const line of ['apps/api/secrets/', 'apps/api/local.db', 'apps/api/test.db'])
+      expect(root, line).toContain(line);
+    // The member's own .dockerignore is still updated when it exists, as today.
+    expect(m.fs.read(`${m.dir}/.dockerignore`)).toContain('local.db');
+  });
+
+  it('adds auth and database in one batch with one edit per path', async () => {
+    const m = await member();
+    const before = m.fs.projectWrites.length;
+    expect(
+      await m.run(
+        ['add', 'auth', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'],
+        m.dir,
+      ),
+      m.out.join('\n'),
+    ).toBe(0);
+    // One edit per package: the auth package recorded its secret, and the
+    // database package extended the same file instead of writing over it.
+    expect(m.out.join('\n').split('updated /work/shop/setu.workspace.json')).toHaveLength(3);
+    const saved = m.readManifest().members[0];
+    expect(saved?.generatedSecrets).toEqual(['JWT_SECRET']);
+    expect(saved?.deploy?.dockerignore).toEqual(['local.db', 'local.db-*', 'test.db', 'test.db-*']);
+    const root = m.rootDockerignore().split('\n');
+    for (const line of ['apps/api/local.db', 'apps/api/test.db'])
+      expect(root, line).toContain(line);
+    expect(m.fs.projectWrites.length).toBeGreaterThan(before);
+  });
+
+  it('plans the same member files for --dry-run and says nothing was added', async () => {
+    const m = await member();
+    const writesBefore = m.fs.projectWrites.length;
+    expect(await m.run([...ADD, '--dry-run'], m.dir), m.out.join('\n')).toBe(0);
+    const text = m.out.join('\n');
+    expect(text).toContain('would update /work/shop/setu.workspace.json');
+    expect(text).toContain('would update /work/shop/.dockerignore');
+    expect(text).not.toContain('Added local.db');
+    expect(m.fs.projectWrites.length).toBe(writesBefore);
+  });
+
+  /** Every address form the path rule decides on, and the file it lists, if any. */
+  const FORMS: readonly {
+    readonly address: string;
+    readonly path: string | undefined;
+    readonly byHand: boolean;
+  }[] = [
+    { address: 'file:mine.db', path: 'mine.db', byHand: false },
+    { address: 'file:./mine.db', path: 'mine.db', byHand: false },
+    { address: 'file:data/mine.db', path: 'data/mine.db', byHand: false },
+    { address: 'file:mine.db?mode=rwc', path: 'mine.db', byHand: false },
+    { address: 'file:../shared.db', path: undefined, byHand: false },
+    { address: 'file:/var/shared.db', path: undefined, byHand: false },
+    { address: 'file:///var/shared.db', path: undefined, byHand: false },
+    { address: ':memory:', path: undefined, byHand: false },
+    { address: 'file::memory:?cache=shared', path: undefined, byHand: false },
+    { address: 'libsql://ws.example.dev/db', path: undefined, byHand: false },
+    { address: 'postgresql://u:hidden@db/app', path: undefined, byHand: false },
+    { address: 'file:${DB}.db', path: undefined, byHand: false },
+    { address: 'file:./shared.db copy', path: undefined, byHand: true },
+  ];
+
+  it.each(['.env.test', '.env'] as const)(
+    'applies one path rule to the address %s names in a standalone project',
+    async (source) => {
+      for (const form of FORMS) {
+        const p = await project();
+        await p.fs.writeFile(
+          `${p.dir}/${source}`,
+          new TextEncoder().encode(`DATABASE_URL=${form.address}\n`),
+        );
+        expect(await p.run(ADD, p.dir), `${form.address}: ${p.out.join('\n')}`).toBe(0);
+        for (const ignore of ['.gitignore', '.dockerignore']) {
+          const listed = p.fs
+            .read(`${p.dir}/${ignore}`)
+            .split('\n')
+            .filter((line) => line === form.path || line === `${form.path}-*`);
+          expect(listed, `${form.address} in ${source}: ${ignore}`).toHaveLength(
+            form.path === undefined ? 0 : 2,
+          );
+        }
+        const text = p.out.join('\n');
+        expect(
+          text.includes(`The file ${source} names was not added to .gitignore and .dockerignore`),
+          form.address,
+        ).toBe(form.byHand);
+        // A name the run cannot spell is never printed.
+        expect(text.includes('shared.db copy'), form.address).toBe(false);
+      }
+    },
+  );
+
+  it.each(['.env.test', '.env'] as const)(
+    'applies one path rule to the address %s names in a workspace member',
+    async (source) => {
+      for (const form of FORMS) {
+        const m = await member();
+        await m.fs.writeFile(
+          `${m.dir}/${source}`,
+          new TextEncoder().encode(`DATABASE_URL=${form.address}\n`),
+        );
+        expect(await m.run(ADD, m.dir), `${form.address}: ${m.out.join('\n')}`).toBe(0);
+        // The member's own .gitignore lists the file exactly as a standalone
+        // project's does; its .dockerignore, when it has one, does too.
+        const listed = m.fs
+          .read(`${m.dir}/.gitignore`)
+          .split('\n')
+          .filter((line) => line === form.path || line === `${form.path}-*`);
+        expect(listed, `${form.address} in ${source}: .gitignore`).toHaveLength(
+          form.path === undefined ? 0 : 2,
+        );
+        expect(m.readManifest().members[0]?.deploy?.dockerignore, form.address).toEqual([
+          'local.db',
+          'local.db-*',
+          'test.db',
+          'test.db-*',
+          ...(form.path === undefined ? [] : [form.path, `${form.path}-*`]),
+        ]);
+        const root = m.rootDockerignore().split('\n');
+        const spelled =
+          form.path === undefined ? [] : [`apps/api/${form.path}`, `apps/api/${form.path}-*`];
+        for (const line of spelled) expect(root, `${form.address} root: ${line}`).toContain(line);
+        expect(root).not.toContain('apps/api/shared.db copy');
+        const text = m.out.join('\n');
+        expect(
+          text.includes(
+            `The file ${source} names was not added to .gitignore and deploy.dockerignore in setu.workspace.json`,
+          ),
+          form.address,
+        ).toBe(form.byHand);
+        expect(text.includes('shared.db copy'), form.address).toBe(false);
+      }
+    },
+  );
 });
 
 it('names a test database beside each local address', () => {

@@ -207,7 +207,8 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 | `healthcheck.retries`                                                      | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`                |
 
 - `dockerignore` is a list of extra rules for the root `.dockerignore`, relative to the member's
-  folder. `setu adopt` fills it from the project's own file.
+  folder. `setu adopt` fills it from the project's own file, and `setu add database` adds SQLite
+  files.
 - `libsDockerignore` is the same kind of list for the root `libs/` folder, which every member's
   image copies. It sits at the top level of `setu.workspace.json`, beside `members`. Run `setu sync`
   after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..`, `.` and a

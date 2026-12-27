@@ -1,4 +1,3 @@
-import { posix } from 'node:path';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
@@ -88,8 +87,10 @@ import {
   writeFiles,
 } from '../utils/file-writer.ts';
 import {
+  databaseFilePath,
   planAddEnvVariable,
   planIgnoreEntries,
+  planMemberDatabaseIgnores,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
   readProjectText,
@@ -98,7 +99,7 @@ import {
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
-import { configNamesEnvTest } from '../templates/env-test-file.ts';
+import { configNamesEnvTest, ENV_TEST_FILE } from '../templates/env-test-file.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -6342,10 +6343,8 @@ async function addOne(
           return EXIT_ERROR;
       }
       // The tests write records, so they get a database of their own beside the developer's.
-      const testUrl = testDatabaseUrl(
-        config.localUrl,
-        (await workspaceMemberOf(deps.fs, dir))?.member.name,
-      );
+      const workspace = await workspaceMemberOf(deps.fs, dir);
+      const testUrl = testDatabaseUrl(config.localUrl, workspace?.member.name);
       const testValues = await planTestSecrets(deps, {
         dir,
         runtime,
@@ -6402,22 +6401,46 @@ async function addOne(
                 : 'the one .env.test names'
             }. Run db:migrate:test before them, and again after every new migration.`,
       );
-      // A file database lives in the project: never committed, never copied into an image. The
-      // one a project's own .env.test names counts when it is a plain path inside the project.
-      const filePath = (url: string) => posix.normalize(url.slice('file:'.length).split('?')[0]!);
-      const files = config.localUrl.startsWith('file:')
-        ? new Set([config.localUrl, testUrl].map(filePath))
-        : new Set<string>();
-      if (files.size > 0 && testAddress?.startsWith('file:')) {
-        const own = filePath(testAddress);
-        if (!/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) {
-          if (/^[\w./-]+$/.test(own)) files.add(own);
-          else
-            deps.log(
-              '  The file .env.test names was not added to .gitignore and .dockerignore: add it and its -* companions there.',
-            );
+      // A file database lives in the project: never committed, never copied into an image.
+      // One path rule decides for every address this run knows: the local and test ones it
+      // writes, the one .env.test names, and the one the project's dotenv file holds.
+      const files = new Set<string>();
+      const unspelled: string[] = [];
+      const localFile = databaseFilePath(config.localUrl);
+      if (localFile.kind === 'inside') {
+        files.add(localFile.path);
+        // testUrl is a file: URL exactly when the local one is.
+        const testFile = databaseFilePath(testUrl);
+        if (testFile.kind === 'inside') files.add(testFile.path);
+        const testOwn = databaseFilePath(testAddress ?? '');
+        if (testOwn.kind === 'inside') files.add(testOwn.path);
+        else if (testOwn.kind === 'unwritable') unspelled.push(ENV_TEST_FILE);
+        // The dotenv file's own value counts when it already assigns one this run left alone.
+        if (env.envFile !== undefined) {
+          const dotenvPath = joinPath(dir, env.envFile);
+          // What the project loads is the text this run planned, else the file as it stands.
+          const dotenvText =
+            edits.find((edit) => edit.path === dotenvPath)?.contents ??
+            (await readProjectText(deps, dotenvPath, env.envFile));
+          if (dotenvText === null) return EXIT_ERROR;
+          const held = dotenvSecret(dotenvText ?? '', 'DATABASE_URL', runtime);
+          if (held.kind === 'value') {
+            const heldFile = databaseFilePath(held.value);
+            if (heldFile.kind === 'inside') files.add(heldFile.path);
+            else if (heldFile.kind === 'unwritable') unspelled.push(env.envFile);
+          }
         }
       }
+      // Where a name no ignore entry can spell belongs: in a member the member's own
+      // .dockerignore is read by nothing, so there the record is the manifest's.
+      const byHand =
+        workspace === undefined
+          ? '.gitignore and .dockerignore'
+          : `.gitignore and deploy.dockerignore in ${WORKSPACE_MANIFEST}`;
+      for (const from of unspelled)
+        deps.log(
+          `  The file ${escapeName(from)} names was not added to ${byHand}: add it and its -* companions there.`,
+        );
       for (const file of files) {
         for (const ignore of ['.gitignore', '.dockerignore'] as const)
           if (
@@ -6432,6 +6455,21 @@ async function addOne(
             ))
           )
             return EXIT_ERROR;
+      }
+      if (workspace !== undefined && files.size > 0) {
+        // A member's own .dockerignore is read by nothing: the build context is the
+        // workspace root, and the Bun and Deno images copy the member's folder whole.
+        writeRoot = workspace.root;
+        if (
+          !(await planMemberDatabaseIgnores(
+            deps,
+            workspace,
+            [...files],
+            args.flags['dry-run'] === true,
+            edits,
+          ))
+        )
+          return EXIT_ERROR;
       }
       // drizzle-kit writes its snapshots with its own JSON layout, which the
       // project's format check would otherwise reject after the first db:generate.

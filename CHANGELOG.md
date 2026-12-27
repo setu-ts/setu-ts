@@ -208,6 +208,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (#PENDING) — `setu add database` for SQLite in a workspace member records the database
+  files in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. The
+  file the project's dotenv file names is listed too, in a member and in a single project.
 - **cli** (#PENDING) — Commands that write keys and secrets read `envFilePath` from the parsed
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
