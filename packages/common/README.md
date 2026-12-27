@@ -1415,4 +1415,4 @@ where the store sorts nulls. A backend translates the clauses into its own query
 `assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
 throws `InvalidCursorError` for a value the store cannot compare on its field. `mintNextCursor`
 takes a sixth argument, `cursorValue(row, field)`, through which a backend returns an exact time or
-a missing field.
+a missing field, as a new object: one the row itself stores is refused.

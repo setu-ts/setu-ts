@@ -314,6 +314,8 @@ export type KeysetClause =
  * @example
  * keysetAfter({ orderedValues: [null], keyValues: [1], sortFingerprint: '' },
  *   { rank: 'asc' }, ['id'], { nulls: 'lowest', nullable: (field) => field === 'rank' });
+ * @throws {InvalidCursorError} When a value is missing and its field is a key, or the options do
+ *   not set `distinguishesMissing`
  * @since 0.15.0
  */
 export function keysetAfter(
@@ -467,7 +469,9 @@ function describeUnmintable(value: unknown): string {
  * @param keyColumns - The primary-key columns for cursor minting
  * @param fingerprint - The sort fingerprint to embed in the cursor
  * @param hasMore - Whether a further page exists
- * @param cursorValue - Optional adapter-specific reading of a row field
+ * @param cursorValue - Optional adapter-specific reading of a row field. It may return a new
+ *   `CursorExactTime`, or for a field that is no key a new `CursorMissing`; an object the row
+ *   itself stores is refused
  * @throws {Error} When a field cannot be represented or a key is null or missing
  * @returns The encoded cursor, or `null` when the page is terminal
  * @since 0.2.0
@@ -536,7 +540,10 @@ function encodeCursorValue(value: CursorValue): EncodedCursorValue {
   if (value instanceof Date) return { t: 'D', v: value.toISOString() };
   if (typeof value !== 'object') return value;
   // The decoder takes a tag with its own fields only.
-  return value.t === 'X' ? { t: 'X', v: value.v } : { t: 'U' };
+  if (value.t === 'X') return { t: 'X', v: value.v };
+  if (value.t === 'U') return { t: 'U' };
+  // Untyped code can pass another object, which is no missing value.
+  return value;
 }
 
 /** Decode all cursor values, refusing malformed values rather than coercing. */

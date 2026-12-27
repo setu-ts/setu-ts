@@ -1942,10 +1942,11 @@ function fitsInt64(value: number | bigint): boolean {
 }
 
 /**
- * Refuses write data that names anything but a column of the model. A client
- * that does not list its fields cannot tell a relation from a JSON column, so
- * there an object or a function is refused as the value of either, one with a
- * `toJSON()` too, unless it is a time, bytes, a decimal, `Prisma.skip` or `Prisma.DbNull` and its like.
+ * Refuses write data that names anything but a column of the model, except a
+ * name Prisma leaves out for its value. A client that does not list its fields
+ * cannot tell a relation from a JSON column, so there an object or a function is
+ * refused as the value of either, one with a `toJSON()` too, unless it is a
+ * time, bytes, a decimal or `Prisma.DbNull` and its like.
  */
 function checkOwnColumns(
   entity: string,

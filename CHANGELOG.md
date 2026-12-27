@@ -82,7 +82,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **database-plugin** (PR pending) — `InvalidQueryError` (400) answers a query option no adapter
-  accepts, before any query runs and on every adapter. It rejects the promise the method returns.
+  accepts, on every adapter, and rejects the promise the method returns.
 - **database-plugin** (PR pending) — A condition with too many values is refused with
   `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
   where a path inside a document counts as one more value, and above 10,000 through Prisma

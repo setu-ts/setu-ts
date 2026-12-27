@@ -889,6 +889,13 @@ describe('presence and exact time cursors', () => {
     expect(decodeCursor(token)?.orderedValues).toEqual([time, missing]);
   });
 
+  it('does not encode another object as a missing value', () => {
+    const encode = (value: unknown) =>
+      decodeCursor(encodeCursor({ ...base, orderedValues: [value as never] }));
+    expect(encode({ toJSON: () => 'text' })?.orderedValues).toEqual(['text']);
+    expect(encode(new Uint8Array([1]))).toBeNull();
+  });
+
   it('continues after a missing value in a field that holds no null', () => {
     const payload = { ...base, orderedValues: [missing] };
     const options = { nullable: () => false };
