@@ -211,7 +211,14 @@ it.each([
   { field: 'rank', value: { t: 'U' }, accepted: false },
   { field: 'rank', value: null, accepted: false },
   { field: 'big', value: 7, accepted: false },
+  { field: 'flag', value: true, accepted: true },
+  { field: 'flag', value: false, accepted: true },
   { field: 'flag', value: 1, accepted: false },
+  { field: 'flag', value: 'true', accepted: false },
+  { field: 'flag', value: new Date(0), accepted: false },
+  { field: 'rank', value: true, accepted: false },
+  { field: 'zoned', value: true, accepted: false },
+  { field: 'created', value: true, accepted: false },
 ] as const)('takes a cursor value $value for $field: $accepted', async (row) => {
   const { page } = harness('postgresql');
   const result = page(row.field, row.value);
@@ -237,6 +244,49 @@ it('leaves the null order out for a required column', async () => {
     '"events"."rank" asc',
     '"events"."id" asc',
   ]);
+});
+
+it('mints a boolean sort value from a boolean column and continues with eq legs', async () => {
+  const { page, sent, compile } = harness('postgresql', () => [
+    { id: 'a', flag: false },
+    { id: 'b', flag: true },
+  ]);
+  const first = await page('flag', undefined, [], 'asc');
+  expect(first.rows).toEqual([{ id: 'a', flag: false }]);
+  expect(first.nextCursor).toBe(
+    encodeCursor({
+      orderedValues: [false],
+      keyValues: ['a'],
+      sortFingerprint: sortFingerprint({ flag: 'asc' }, { entity: 'events', keyColumns: ['id'] }),
+    }),
+  );
+
+  await page('flag', false, [], 'asc');
+  const asc = compile(sent.where!);
+  expect(asc.sql).toContain('"events"."flag" = $1');
+  expect(asc.sql).toContain('"events"."flag" = $2');
+  expect(asc.sql).not.toMatch(/"events"\."flag"\s*[<>]/);
+  expect(asc.params).toEqual([true, false, 'a']);
+
+  await page('flag', true, [], 'desc');
+  const desc = compile(sent.where!);
+  expect(desc.sql).toContain('"events"."flag" = $1');
+  expect(desc.sql).toContain('"events"."flag" = $2');
+  expect(desc.sql).not.toMatch(/"events"\."flag"\s*[<>]/);
+  expect(desc.params).toEqual([false, true, 'a']);
+});
+
+it('refuses to mint a boolean read from a non-boolean column', async () => {
+  const { page } = harness('postgresql', () => [
+    { id: 'a', score: true },
+    { id: 'b', score: false },
+  ]);
+  const error = await page('score', undefined, [], 'asc').catch((error: unknown) => error);
+  expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
+  expect(error).toHaveProperty(
+    'message',
+    expect.stringContaining("field 'score', which holds a boolean but is not a boolean column"),
+  );
 });
 
 it.each([

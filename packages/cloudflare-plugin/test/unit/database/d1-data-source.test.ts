@@ -19,7 +19,7 @@ afterAll(() => {
 import { describe, expect, it } from 'vitest';
 import { EntityNotFoundError } from '@setu-ts/common';
 import type { NormalizedQuery } from '@setu-ts/common';
-import { encodeCursor, sortFingerprint } from '@setu-ts/common';
+import { decodeCursor, encodeCursor, sortFingerprint } from '@setu-ts/common';
 
 import {
   createD1DataSource,
@@ -606,6 +606,69 @@ describe('createD1DataSource — findPage (§3.8 keyset pagination)', () => {
         }),
       ),
     ).rejects.toThrow(/offset=1 conflicts with cursor/);
+  });
+
+  it('walks a boolean column stored as 0 and 1 as numbers', async () => {
+    const db = new SqliteD1('CREATE TABLE flags (id TEXT PRIMARY KEY, active INTEGER)');
+    const source = createD1DataSource(db, {
+      entity: 'flags',
+      table: 'flags',
+      primaryKey: ['id'],
+    });
+    await source.create({ id: 'a', active: true });
+    await source.create({ id: 'b', active: false });
+    await source.create({ id: 'c', active: null });
+    await source.create({ id: 'd', active: false });
+    await source.create({ id: 'e', active: true });
+    for (const [direction, expected, ordered] of [
+      ['asc', 'cbdae', [null, 0, 0, 1]],
+      ['desc', 'aebdc', [1, 1, 0, 0]],
+    ] as const) {
+      const ids: unknown[] = [];
+      const cursorValues: unknown[] = [];
+      let cursor: string | undefined;
+      for (let step = 0; step <= 5; step++) {
+        const page = await source.findPage!(
+          query({
+            orderBy: { active: direction },
+            limit: 1,
+            ...(cursor === undefined ? {} : { cursor }),
+          }),
+        );
+        for (const row of page.rows) ids.push(row['id']);
+        if (page.nextCursor === null) break;
+        cursorValues.push(...decodeCursor(page.nextCursor)!.orderedValues);
+        cursor = page.nextCursor;
+      }
+      expect(ids).toEqual(expected.split(''));
+      expect(cursorValues).toEqual([...ordered]);
+      expect(cursorValues.some((value) => typeof value === 'boolean')).toBe(false);
+    }
+  });
+
+  it('refuses a cursor carrying a boolean ordered value', async () => {
+    const db = new SqliteD1('CREATE TABLE flags (id TEXT PRIMARY KEY, active INTEGER)');
+    const source = createD1DataSource(db, {
+      entity: 'flags',
+      table: 'flags',
+      primaryKey: ['id'],
+    });
+    await source.create({ id: 'a', active: true });
+    await source.create({ id: 'b', active: false });
+    const orderBy = { active: 'asc' } as const;
+    const cursor = encodeCursor({
+      orderedValues: [true],
+      keyValues: ['a'],
+      sortFingerprint: sortFingerprint(orderBy, {
+        entity: 'flags',
+        keyColumns: ['id'],
+      }),
+    });
+    const before = db.executed.length;
+    await expect(source.findPage!(query({ orderBy, limit: 1, cursor }))).rejects.toBeInstanceOf(
+      InvalidCursorError,
+    );
+    expect(db.executed.length).toBe(before);
   });
 
   it('finds a page from the transaction data source, honoring committed state', async () => {

@@ -14,6 +14,7 @@
  *
  * @module
  */
+import { expectUnknownReadField } from '../fixtures/unknown-read-field.ts';
 import { describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { pgTable, primaryKey, text } from 'drizzle-orm/pg-core';
@@ -25,7 +26,7 @@ import {
   UnknownPayloadFieldError,
 } from '../../src/index.ts';
 import { drizzle as sqliteDrizzle } from 'drizzle-orm/sqlite-proxy';
-import { encodeCursor, keysetPredicate } from '@setu-ts/common';
+import { encodeCursor, httpStatusHintOf, keysetPredicate } from '@setu-ts/common';
 
 const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -651,7 +652,7 @@ describe('DrizzleAdapter findPage — tied-fixture three-page walk (P11)', () =>
 });
 
 describe('DrizzleAdapter findPage — rejections by name (never synchronous throw)', () => {
-  it('rejects a malformed cursor token by name', async () => {
+  it('rejects a malformed cursor before checking unknown projection fields', async () => {
     const { adapter } = makeEvaluatorAdapter([{ id: 'u1', created_at: 100 }]);
     await adapter.connect();
     const ds = adapter.createDataSource('Event');
@@ -663,7 +664,7 @@ describe('DrizzleAdapter findPage — rejections by name (never synchronous thro
         orderBy: { created_at: 'desc' },
         limit: 10,
         offset: 0,
-        select: [],
+        select: ['missing'],
         cursor: 'not-a-valid-cursor!!!',
       }),
     ).rejects.toThrow(/malformed cursor token/);
@@ -884,10 +885,31 @@ describe('M113g eager key and payload columns', () => {
     ]) {
       await expect(write()).rejects.toBeInstanceOf(UnknownPayloadFieldError);
     }
+    for (const field of [
+      'enableRLS',
+      'missing',
+      'toString',
+      'constructor',
+      '__proto__',
+      'getSQL',
+    ]) {
+      for (const query of [
+        { select: [field], orderBy: { alsoMissing: 'asc' as const } },
+        { orderBy: { [field]: 'asc' as const, alsoMissing: 'asc' as const } },
+      ]) {
+        for (const read of [repo.findAll.bind(repo), repo.findPage.bind(repo)]) {
+          const error: unknown = await read(query).catch((error: unknown) => error);
+          if (field === '__proto__') {
+            expect(error).toHaveProperty('name', 'InvalidQueryError');
+            expect(httpStatusHintOf(error)?.status).toBe(400);
+          } else {
+            expectUnknownReadField(error, JSON.stringify(field));
+          }
+        }
+      }
+    }
     for (const field of ['enableRLS', 'missing']) {
       for (const query of [
-        { select: [field] },
-        { orderBy: { [field]: 'asc' as const } },
         { where: { [field]: true } },
         { filter: { type: 'comparison' as const, field, operator: 'eq' as const, value: true } },
       ]) {

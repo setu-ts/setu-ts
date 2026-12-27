@@ -41,6 +41,7 @@
  *
  * @module
  */
+import { expectUnknownReadField } from '../fixtures/unknown-read-field.ts';
 import { describe, expect, it } from 'vitest';
 import type { FilterExpression } from '@setu-ts/common';
 
@@ -764,15 +765,18 @@ describe('filter conformance — one query, every adapter (§3.7)', () => {
     const memorySource = memory.createDataSource('Widget');
     await memorySource.create({ id: 'w1', name: 'Bolt' });
 
-    await expect(
-      memorySource.findAll({
-        where: {},
-        orderBy: { sku: 'asc' },
-        limit: -1,
-        offset: 0,
-        select: [],
-      }),
-    ).rejects.toThrow('has no "sku" column for orderBy');
+    expectUnknownReadField(
+      await memorySource
+        .findAll({
+          where: {},
+          orderBy: { sku: 'asc' },
+          limit: -1,
+          offset: 0,
+          select: [],
+        })
+        .catch((error: unknown) => error),
+      '"sku"',
+    );
 
     const drizzleSource = createDrizzleDataSource(
       createFakeDrizzleInstance() as unknown as Parameters<typeof createDrizzleDataSource>[0],
@@ -780,15 +784,18 @@ describe('filter conformance — one query, every adapter (§3.7)', () => {
       { Widget: createFakeDrizzleTable('Widget') },
       DRIZZLE_OPERATORS,
     );
-    await expect(
-      drizzleSource.findAll({
-        where: {},
-        orderBy: { sku: 'asc' },
-        limit: -1,
-        offset: 0,
-        select: [],
-      }),
-    ).rejects.toThrow('has no "sku" column');
+    expectUnknownReadField(
+      await drizzleSource
+        .findAll({
+          where: {},
+          orderBy: { sku: 'asc' },
+          limit: -1,
+          offset: 0,
+          select: [],
+        })
+        .catch((error: unknown) => error),
+      '"sku"',
+    );
   });
 
   it('Memory and Drizzle both refuse an unknown select column, by name', async () => {
@@ -797,9 +804,12 @@ describe('filter conformance — one query, every adapter (§3.7)', () => {
     const memorySource = memory.createDataSource('Widget');
     await memorySource.create({ id: 'w1', name: 'Bolt' });
 
-    await expect(
-      memorySource.findAll({ where: {}, orderBy: {}, limit: -1, offset: 0, select: ['sku'] }),
-    ).rejects.toThrow('has no "sku" column for select');
+    expectUnknownReadField(
+      await memorySource
+        .findAll({ where: {}, orderBy: {}, limit: -1, offset: 0, select: ['sku'] })
+        .catch((error: unknown) => error),
+      '"sku"',
+    );
 
     const drizzleSource = createDrizzleDataSource(
       createFakeDrizzleInstance() as unknown as Parameters<typeof createDrizzleDataSource>[0],
@@ -807,9 +817,12 @@ describe('filter conformance — one query, every adapter (§3.7)', () => {
       { Widget: createFakeDrizzleTable('Widget') },
       DRIZZLE_OPERATORS,
     );
-    await expect(
-      drizzleSource.findAll({ where: {}, orderBy: {}, limit: -1, offset: 0, select: ['sku'] }),
-    ).rejects.toThrow('has no "sku" column');
+    expectUnknownReadField(
+      await drizzleSource
+        .findAll({ where: {}, orderBy: {}, limit: -1, offset: 0, select: ['sku'] })
+        .catch((error: unknown) => error),
+      '"sku"',
+    );
   });
 });
 

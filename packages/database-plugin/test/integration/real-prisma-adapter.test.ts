@@ -30,6 +30,7 @@
 import { describe, expect, it } from 'vitest';
 import { conditionalContract } from '../fixtures/conditional-contract.ts';
 import { postgresConditionCells } from '../fixtures/postgres-condition-cells.ts';
+import { prismaDecimalCells } from '../fixtures/prisma-decimal-cells.ts';
 import type { FilterExpression, NormalizedQuery } from '@setu-ts/common';
 import { PrismaAdapter } from '../../src/adapters/prisma/prisma-adapter.ts';
 import { PrismaRepository } from '../../src/adapters/prisma/prisma-repository.ts';
@@ -817,6 +818,7 @@ it(
         );
       }
       expect(await repo.count({ where: { id, amount: '1.50' } })).toBe(1);
+      await prismaDecimalCells(service, 'PortableValue', { id: crypto.randomUUID(), age: 2 });
       const exact = `1.${'3'.repeat(20)}`;
       await repo.update(id, { amount: exact });
       expect(await repo.count({ where: { id, amount: exact } })).toBe(1);

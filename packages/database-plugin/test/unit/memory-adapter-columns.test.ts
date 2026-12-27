@@ -2,9 +2,8 @@
  * X12-5 — the default adapter refuses an unknown `select` / `orderBy` column.
  *
  * Memory used to accept both silently: a projection quietly lost the field and
- * a sort quietly returned rows in insertion order, while Drizzle and Prisma
- * answered 500 for the identical call. Develop against the default, deploy
- * against a real backend, and each became a production failure.
+ * a sort quietly returned rows in insertion order. Memory and Drizzle now
+ * answer 400 for the same unknown projection or sort column.
  *
  * Only `select` and `orderBy` are checked. A `where` or `filter` on a column no
  * row carries is an ordinary "no row matches" query, and this adapter — which
@@ -13,6 +12,7 @@
  *
  * @module
  */
+import { expectUnknownReadField } from '../fixtures/unknown-read-field.ts';
 import { describe, expect, it } from 'vitest';
 import type { NormalizedQuery } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
@@ -48,8 +48,9 @@ describe('the observed column set', () => {
 
   it('reports every observed column in the diagnostic', () => {
     const rows = [{ id: 'a' }, { id: 'b', deletedAt: 1 }];
-    expect(unknownColumnError('Product', rows, query({ select: ['sku'] }))?.message).toContain(
-      'Known columns: "deletedAt", "id".',
+    expect(unknownColumnError('Product', rows, query({ select: ['sku'] }))?.cause).toHaveProperty(
+      'message',
+      expect.stringContaining('Known columns: "deletedAt", "id".'),
     );
   });
 });
@@ -67,13 +68,13 @@ describe('unknownColumnError', () => {
     ).toBeUndefined();
   });
 
-  it('names the entity, the clause and the field it rejected', () => {
+  it('names the rejected field and carries a 400 status', () => {
     const error = unknownColumnError(
       'Product',
       [{ id: 'p1', name: 'Bolt' }],
       query({ select: ['sku'] }),
     );
-    expect(error?.message).toContain('entity \'Product\' has no "sku" column for select.');
+    expectUnknownReadField(error, '"sku"');
   });
 
   it('lists the columns it did observe, so the typo is visible', () => {
@@ -82,7 +83,10 @@ describe('unknownColumnError', () => {
       [{ id: 'p1', name: 'Bolt' }],
       query({ orderBy: { nme: 'asc' } }),
     );
-    expect(error?.message).toContain('Known columns: "id", "name".');
+    expect(error?.cause).toHaveProperty(
+      'message',
+      expect.stringContaining('Known columns: "id", "name".'),
+    );
   });
 
   it('returns rather than throws, so a Promise-returning caller can reject', () => {
@@ -110,9 +114,11 @@ describe('MemoryAdapter column validation', () => {
 
   it('refuses an unknown select column instead of dropping it silently', async () => {
     const adapter = await seeded();
-    await expect(
-      adapter.createDataSource('Product').findAll(query({ select: ['id', 'sku'] })),
-    ).rejects.toThrow('has no "sku" column for select');
+    const error: unknown = await adapter
+      .createDataSource('Product')
+      .findAll(query({ select: ['id', 'sku'] }))
+      .catch((error: unknown) => error);
+    expectUnknownReadField(error, '"sku"');
   });
 
   it('orders by a known column', async () => {
@@ -125,9 +131,11 @@ describe('MemoryAdapter column validation', () => {
 
   it('refuses an unknown orderBy column instead of returning rows unordered', async () => {
     const adapter = await seeded();
-    await expect(
-      adapter.createDataSource('Product').findAll(query({ orderBy: { sku: 'desc' } })),
-    ).rejects.toThrow('has no "sku" column for orderBy');
+    const error: unknown = await adapter
+      .createDataSource('Product')
+      .findAll(query({ orderBy: { sku: 'desc' } }))
+      .catch((error: unknown) => error);
+    expectUnknownReadField(error, '"sku"');
   });
 
   it('accepts a column carried by only some rows', async () => {
@@ -167,18 +175,22 @@ describe('MemoryAdapter column validation', () => {
     it('refuses an unknown select column on the overlay read path', async () => {
       const adapter = await seeded();
       const txn = await adapter.beginTransaction();
-      await expect(
-        txn.createDataSource('Product').findAll(query({ select: ['sku'] })),
-      ).rejects.toThrow('has no "sku" column for select');
+      const error: unknown = await txn
+        .createDataSource('Product')
+        .findAll(query({ select: ['sku'] }))
+        .catch((error: unknown) => error);
+      expectUnknownReadField(error, '"sku"');
       await txn.rollback();
     });
 
     it('refuses an unknown orderBy column on the overlay read path', async () => {
       const adapter = await seeded();
       const txn = await adapter.beginTransaction();
-      await expect(
-        txn.createDataSource('Product').findAll(query({ orderBy: { sku: 'asc' } })),
-      ).rejects.toThrow('has no "sku" column for orderBy');
+      const error: unknown = await txn
+        .createDataSource('Product')
+        .findAll(query({ orderBy: { sku: 'asc' } }))
+        .catch((error: unknown) => error);
+      expectUnknownReadField(error, '"sku"');
       await txn.rollback();
     });
 

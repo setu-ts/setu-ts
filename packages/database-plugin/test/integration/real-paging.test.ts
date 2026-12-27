@@ -49,7 +49,7 @@ async function withSql(
   const name = fresh();
   const columns =
     type === 'scalar'
-      ? 'id varchar(30) PRIMARY KEY, name varchar(30), version int, role varchar(30)'
+      ? 'id varchar(30) PRIMARY KEY, name varchar(30), version int, role varchar(30), active boolean'
       : type === 'time' || type === 'calendar'
         ? 'id varchar(30) PRIMARY KEY, instant TIME_TYPE, other TIME_TYPE'
         : 'id varchar(30) NOT NULL, instant TIME_TYPE NOT NULL, other TIME_TYPE, PRIMARY KEY (instant, id)';
@@ -67,6 +67,7 @@ async function withSql(
               name: pg.text(),
               version: pg.integer(),
               role: pg.text(),
+              active: pg.boolean(),
             })
           : pg.pgTable(name, {
               id: pg.text().notNull(),
@@ -132,6 +133,7 @@ async function withSql(
             name: my.varchar({ length: 30 }),
             version: my.int(),
             role: my.varchar({ length: 30 }),
+            active: my.boolean(),
           })
         : my.mysqlTable(name, {
             id: my.varchar({ length: 30 }).notNull(),

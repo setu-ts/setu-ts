@@ -82,6 +82,7 @@ model CursorPagingRow {
   name      String
   createdAt DateTime  @db.Timestamptz(6)
   seen      DateTime? @db.Timestamptz(6)
+  active    Boolean?
 
   @@map("cursor_paging_rows")
 }

@@ -142,6 +142,34 @@ describe('Prisma cursor precision', () => {
     expect(f.calls).toEqual([]);
   });
 
+  it.each([
+    { typeName: 'Boolean', value: true, accepted: true },
+    { typeName: 'Boolean', value: 1, accepted: false },
+    { typeName: 'Boolean', value: 'true', accepted: false },
+    { typeName: 'Int', value: true, accepted: false },
+    { typeName: 'String', value: false, accepted: false },
+  ])('takes $value for a $typeName sort field: $accepted', async (row) => {
+    const f = source([]);
+    Object.assign((f.client as unknown as Record<string, object>)['event'], {
+      fields: { other: { typeName: row.typeName }, id: { typeName: 'String' } },
+    });
+    const q = query({ orderBy: { other: 'asc' } });
+    const cursor = encodeCursor({
+      orderedValues: [row.value],
+      keyValues: ['a'],
+      sortFingerprint:
+        sortFingerprint(q.orderBy, { entity: 'Event', keyColumns: ['id'] }) + '|precision:exact',
+    });
+    const result = f.data.findPage!({ ...q, cursor });
+    if (row.accepted) {
+      expect((await result).rows).toEqual([]);
+      expect(f.calls.length).toBeGreaterThan(0);
+    } else {
+      await expect(result).rejects.toBeInstanceOf(InvalidCursorError);
+      expect(f.calls).toEqual([]);
+    }
+  });
+
   it('bounds the digits a cursor holds for a Decimal field', async () => {
     const f = source([sample('a', 0), sample('b', 1_000)]);
     Object.assign((f.client as unknown as Record<string, object>)['event'], {

@@ -985,7 +985,13 @@ function decodePrismaPage(
   ) {
     throw new InvalidCursorError('Prisma cursor key or precision shape mismatch.');
   }
-  assertCursorKinds(payload, orderBy, keyColumns, { nullable: () => true });
+  assertCursorKinds(payload, orderBy, keyColumns, {
+    nullable: () => true,
+    scalar: (field, value) => {
+      const type = types?.[field]?.typeName;
+      return type === undefined || (type === 'Boolean') === (typeof value === 'boolean');
+    },
+  });
   const ordered = Object.keys(orderBy);
   if (
     ![...payload.orderedValues, ...payload.keyValues].every(isPrismaCursorValue) ||
@@ -1839,20 +1845,27 @@ function isOneValue(value: object | null): boolean {
 
 /**
  * Whether `value` looks like a mark of Prisma, told here by its method: `ifUndefined` for
- * `Prisma.skip`, `_getName` for `Prisma.DbNull` and its like. An object with a field, or a
- * `toJSON()`, is none.
+ * `Prisma.skip`, `_getName` for `Prisma.DbNull` and its like. Fields, a `toJSON()` method,
+ * or the reserved argument name exclude a mark.
  */
 function isMark(value: object, method: 'ifUndefined' | '_getName'): boolean {
+  if (PRISMA_RESERVED_NAME in value) return false;
   const { [method]: known, toJSON } = value as Record<string, unknown>;
   if (typeof known !== 'function' || typeof toJSON === 'function') return false;
   for (const _name in value) return false;
   return true;
 }
 
-/** Whether `value` has the shape Prisma reads as a decimal. */
-function isDecimal(value: unknown): value is { d: unknown[]; e?: number; toFixed(): string } {
-  const { d, toFixed } = (value ?? {}) as Record<string, unknown>;
-  return typeof toFixed === 'function' && Array.isArray(d);
+/** Whether the value has Prisma's decimal shape and lacks its reserved argument name. */
+function isDecimal(value: unknown): value is { d: unknown[]; e: number; toFixed(): string } {
+  if (typeof value !== 'object' || value === null || PRISMA_RESERVED_NAME in value) return false;
+  const { s, e, d, toFixed } = value as Record<string, unknown>;
+  return (
+    typeof s === 'number' &&
+    typeof e === 'number' &&
+    typeof toFixed === 'function' &&
+    Array.isArray(d)
+  );
 }
 
 /**
@@ -1863,8 +1876,7 @@ function isDecimal(value: unknown): value is { d: unknown[]; e?: number; toFixed
 function digitsOf(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (!isDecimal(value)) return undefined;
-  const tooLong =
-    Math.abs(value.e ?? 0) > MAX_DECIMAL_DIGITS || value.d.length > MAX_DECIMAL_DIGITS;
+  const tooLong = Math.abs(value.e) > MAX_DECIMAL_DIGITS || value.d.length > MAX_DECIMAL_DIGITS;
   return tooLong ? 'e' : value.toFixed();
 }
 

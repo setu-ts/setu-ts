@@ -1,8 +1,14 @@
 /** Which class instances Prisma receives as one value. */
 import { describe, expect, it, vi } from 'vitest';
-import { InvalidFieldValueError, UnknownPayloadFieldError } from '@setu-ts/common';
+import { Decimal as PrismaDecimal, serializeJsonQuery } from '@prisma/client/runtime/client';
+import {
+  httpStatusHintOf,
+  InvalidFieldValueError,
+  UnknownPayloadFieldError,
+} from '@setu-ts/common';
 import type { FilterComparison, FilterExpression, NormalizedQuery } from '@setu-ts/common';
 import { createPrismaDataSource } from '../../src/adapters/prisma/prisma-adapter.ts';
+import { InvalidQueryError, UnsupportedQueryFeatureError } from '../../src/errors.ts';
 import { valueForm } from '../../src/adapters/prisma/prisma-forms.ts';
 import { PRISMA_RESERVED_NAME } from '../../src/query/query-input.ts';
 
@@ -17,7 +23,7 @@ function setup(
   const wheres: unknown[] = [];
   const created: unknown[] = [];
   const read = <T>(result: T) =>
-    vi.fn((args?: { where?: unknown }) => {
+    vi.fn((args?: { where?: unknown; data?: Record<string, unknown> }) => {
       wheres.push(args?.where);
       return Promise.resolve(result);
     });
@@ -918,3 +924,223 @@ describe('the key of a Prisma lookup', () => {
     expect(two.wheres).toEqual([{ String_Int: { String: 'a', Int: 1 } }]);
   });
 });
+
+const DECIMAL_FIELDS = { name: { typeName: 'Decimal' } };
+
+function writeValue(source: ReturnType<typeof setup>['source'], value: unknown) {
+  return [
+    () => source.create({ name: value }),
+    () => source.update('1', { name: value }),
+    () => source.updateWhere!('1', { id: '1' }, { name: value }),
+  ];
+}
+
+function readValue(source: ReturnType<typeof setup>['source'], value: unknown) {
+  return [
+    () => source.findAll({ ...EVERY_ROW, where: { name: value } }),
+    () => source.count({}, filter('eq', value)),
+    () => source.count({}, filter('in', [value])),
+  ];
+}
+
+function serializeValue(value: unknown): unknown {
+  const args = serializeJsonQuery({
+    modelName: 'Row',
+    action: 'create',
+    args: { data: { name: value } } as NonNullable<
+      Parameters<typeof serializeJsonQuery>[0]['args']
+    >,
+    runtimeDataModel: { models: {}, enums: {}, types: {} },
+    clientMethod: 'row.create',
+    clientVersion: '7.10.1',
+    errorFormat: 'minimal',
+    previewFeatures: [],
+  }).query.arguments;
+  return args !== undefined && 'data' in args ? args.data : undefined;
+}
+
+describe.each(['with fields', 'without fields'] as const)(
+  'reading a decimal as Prisma does %s',
+  (mode) => {
+    const fields = mode === 'with fields' ? DECIMAL_FIELDS : undefined;
+
+    it.each([
+      ['missing sign and exponent', {}],
+      ['missing sign', { e: 0 }],
+      ['missing exponent', { s: 1 }],
+      ['text sign', { s: '1', e: 0 }],
+      ['text exponent', { s: 1, e: '0' }],
+    ] as const)('reads a shape with %s as an ordinary object', async (_label, members) => {
+      const f = setup(['id'], fields);
+      const toFixed = vi.fn(() => '1');
+      const value = Object.assign(new Holder('d', [1]), { ...members, toFixed });
+      if (fields === undefined) {
+        for (const run of writeValue(f.source, value)) {
+          await expect(run()).rejects.toBeInstanceOf(UnknownPayloadFieldError);
+        }
+        expect(f.created).toEqual([]);
+        expect(f.client.row.update).not.toHaveBeenCalled();
+      } else {
+        for (const run of writeValue(f.source, value)) await run();
+        expect((f.created[0] as { name: unknown }).name).toBe(value);
+        expect(f.client.row.update.mock.calls.map(([args]) => args?.data?.name)).toEqual([
+          value,
+          value,
+        ]);
+        expect(() => serializeValue(value)).toThrow(
+          'We could not serialize [object Function] value',
+        );
+      }
+      for (const run of readValue(f.source, value)) {
+        await expect(run()).rejects.toBeInstanceOf(InvalidQueryError);
+      }
+      expect(f.client.row.findMany).not.toHaveBeenCalled();
+      expect(f.client.row.count).not.toHaveBeenCalled();
+      expect(toFixed).not.toHaveBeenCalled();
+    });
+
+    class InheritedMembers {
+      readonly s = 1;
+      readonly e = 0;
+      get d(): number[] {
+        return [1];
+      }
+      toFixed(): string {
+        return '1';
+      }
+    }
+
+    it.each([
+      [
+        'own members and NaN sign and exponent',
+        Object.assign(new Decimal(), { s: NaN, e: NaN }),
+        '1',
+      ],
+      ['inherited members', new InheritedMembers(), '1'],
+      [
+        'non-enumerable members',
+        Object.defineProperties(new Holder('s', 1), {
+          e: { value: 0 },
+          d: { value: [1] },
+          toFixed: { value: () => '1' },
+        }),
+        '1',
+      ],
+      ['a negative decimal', new PrismaDecimal('-1.25'), '-1.25'],
+      ['zero', new PrismaDecimal(0), '0'],
+      ['decimal exponent form', new PrismaDecimal('1.25e-7'), '0.000000125'],
+      ['1,000 whole digits', new PrismaDecimal('1'.repeat(1_000)), '1'.repeat(1_000)],
+      ['1,000 fractional digits', new PrismaDecimal('1e-1000'), '0.' + '0'.repeat(999) + '1'],
+    ] as const)('reads %s as a decimal', async (_label, value, text) => {
+      const f = setup(['id'], fields);
+      for (const run of writeValue(f.source, value)) await run();
+      for (const run of readValue(f.source, value)) await run();
+      expect((f.created[0] as { name: unknown }).name).toBe(value);
+      expect(f.client.row.update).toHaveBeenCalledTimes(2);
+      for (const [args] of f.client.row.update.mock.calls) expect(args?.data?.name).toBe(value);
+      const [where, eq, inside] = f.wheres.slice(-3) as [
+        { name: unknown },
+        { name: unknown },
+        { name: { in: unknown[] } },
+      ];
+      expect(where.name).toBe(value);
+      expect(eq.name).toBe(value);
+      expect(inside.name.in[0]).toBe(value);
+      expect(serializeValue(value)).toEqual({ name: { $type: 'Decimal', value: text } });
+    });
+
+    it('accepts decimal text in a write condition', async () => {
+      const f = setup(['id'], fields);
+      const value = new PrismaDecimal('-1.25');
+      await expect(
+        f.source.updateWhere!('1', { name: value as unknown as string }, { name: value }),
+      ).rejects.toBeInstanceOf(UnsupportedQueryFeatureError);
+      expect(f.client.row.update).not.toHaveBeenCalled();
+      await f.source.updateWhere!('1', { name: value.toFixed() }, { name: value });
+      expect(f.wheres).toEqual([
+        { id: '1', AND: [{ name: valueForm(fields?.name.typeName, value.toFixed()) }] },
+      ]);
+    });
+
+    it.each([
+      new PrismaDecimal('1e1000'),
+      new PrismaDecimal('1e-1001'),
+      Object.defineProperty(new InheritedMembers(), 'toFixed', { value: () => '1'.repeat(1_001) }),
+    ])('refuses a decimal beyond the digit limit', async (value) => {
+      const f = setup(['id'], fields);
+      for (const run of [...writeValue(f.source, value), ...readValue(f.source, value)]) {
+        await expect(run()).rejects.toBeInstanceOf(InvalidFieldValueError);
+      }
+      expect([f.created, f.wheres]).toEqual([[], []]);
+    });
+
+    describe.each(['own', 'non-enumerable', 'inherited'] as const)(
+      'a %s reserved argument name',
+      (placement) => {
+        function withReserved(value: object, marker: boolean): object {
+          const target =
+            placement === 'inherited' ? (Object.getPrototypeOf(value) as object) : value;
+          Object.defineProperty(target, PRISMA_RESERVED_NAME, {
+            value: marker,
+            enumerable: placement === 'own',
+          });
+          return value;
+        }
+
+        it.each([
+          ['decimal', () => new (class extends Decimal {})()],
+          ['DbNull mark', () => new (class extends DbNull {})()],
+        ] as const)(
+          'refuses a %s with the reserved name before the client call',
+          async (_label, makeValue) => {
+            const WriteError =
+              fields === undefined ? UnknownPayloadFieldError : InvalidFieldValueError;
+            for (const marker of [true, false]) {
+              const f = setup(['id'], fields);
+              const value = withReserved(makeValue(), marker);
+              for (const run of writeValue(f.source, value)) {
+                const error: unknown = await run().catch((error: unknown) => error);
+                expect(error).toBeInstanceOf(WriteError);
+                expect(httpStatusHintOf(error)?.status).toBe(400);
+              }
+              for (const run of readValue(f.source, value)) {
+                const error: unknown = await run().catch((error: unknown) => error);
+                expect(error).toBeInstanceOf(InvalidQueryError);
+                expect(httpStatusHintOf(error)?.status).toBe(400);
+              }
+              const error: unknown = await f.source.updateWhere!(
+                '1',
+                { name: value as unknown as string },
+                { name: new PrismaDecimal(1) },
+              ).catch((error: unknown) => error);
+              expect(error).toBeInstanceOf(UnsupportedQueryFeatureError);
+              expect(httpStatusHintOf(error)?.status).toBe(400);
+              expect([f.created, f.wheres]).toEqual([[], []]);
+            }
+          },
+        );
+
+        it('sends the text returned by toJSON from a condition with the reserved name', async () => {
+          const value = withReserved(
+            new (class extends Decimal {
+              toJSON(): string {
+                return 'ready';
+              }
+            })(),
+            true,
+          );
+          const f = setup(
+            ['id'],
+            fields === undefined ? undefined : { name: { typeName: 'String' } },
+          );
+          for (const run of readValue(f.source, value)) await run();
+          expect(f.wheres).toEqual([
+            { name: 'ready' },
+            { name: 'ready' },
+            { name: { in: ['ready'] } },
+          ]);
+        });
+      },
+    );
+  },
+);

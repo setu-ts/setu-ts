@@ -148,7 +148,13 @@ async function findD1Page(
   const keysetSort = resolveKeysetSort(query.orderBy, target.primaryKey);
   const nullable = (): boolean => true;
   if (decoded !== null) {
-    assertCursorKinds(decoded, query.orderBy, target.primaryKey, { nullable, date: false });
+    assertCursorKinds(decoded, query.orderBy, target.primaryKey, {
+      nullable,
+      date: false,
+      // D1/SQLite stores booleans as 0/1 numbers; a cursor carrying a boolean
+      // cannot have come from this source.
+      scalar: (_field, value) => typeof value !== 'boolean',
+    });
   }
   const keyset =
     decoded === null

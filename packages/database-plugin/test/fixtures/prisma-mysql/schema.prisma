@@ -19,6 +19,12 @@ model Row {
   @@map("rows")
 }
 
+model Amount {
+  id String @id @db.VarChar(191)
+  amount Decimal? @db.Decimal(20, 5)
+  @@map("amounts")
+}
+
 model Compound {
   tenantId String @db.VarChar(191)
   id String @db.VarChar(191)
@@ -180,6 +186,7 @@ model CursorPagingRow {
   name      String    @db.VarChar(191)
   createdAt DateTime  @db.DateTime(6)
   seen      DateTime? @db.DateTime(6)
+  active    Boolean?
 
   @@map("cursor_paging_rows")
 }

@@ -83,7 +83,7 @@ async function withFixture(
           const adapter = new PrismaAdapter({ prismaClient: client, provider: 'mysql', entities });
           try {
             await pool.query(
-              'CREATE TABLE cursor_paging_rows (id varchar(191) PRIMARY KEY, name varchar(191) NOT NULL, createdAt datetime(6) NOT NULL, seen datetime(6))',
+              'CREATE TABLE cursor_paging_rows (id varchar(191) PRIMARY KEY, name varchar(191) NOT NULL, createdAt datetime(6) NOT NULL, seen datetime(6), active boolean)',
             );
             for (const [kind, table] of Object.entries(timeKeyTables)) {
               await pool.query(
@@ -103,11 +103,10 @@ async function withFixture(
                   name,
                 ]),
               insert: (id, fraction, seen) =>
-                pool.query("INSERT INTO cursor_paging_rows VALUES (?, 'match', ?, ?)", [
-                  id,
-                  prefix + fraction,
-                  seen === undefined ? null : prefix + seen,
-                ]),
+                pool.query(
+                  "INSERT INTO cursor_paging_rows (id, name, createdAt, seen, active) VALUES (?, 'match', ?, ?, NULL)",
+                  [id, prefix + fraction, seen === undefined ? null : prefix + seen],
+                ),
               move: (id, value) =>
                 pool.query('UPDATE cursor_paging_rows SET createdAt = ? WHERE id = ?', [value, id]),
             });
@@ -143,7 +142,7 @@ async function withFixture(
   try {
     await pool.query(`CREATE SCHEMA "${schema}"`);
     await pool.query(
-      `CREATE TABLE ${table} (id text PRIMARY KEY, name text NOT NULL, "createdAt" timestamptz(6) NOT NULL, seen timestamptz(6))`,
+      `CREATE TABLE ${table} (id text PRIMARY KEY, name text NOT NULL, "createdAt" timestamptz(6) NOT NULL, seen timestamptz(6), active boolean)`,
     );
     for (const [kind, keyTable] of Object.entries(timeKeyTables)) {
       await pool.query(
@@ -163,11 +162,10 @@ async function withFixture(
           name,
         ]),
       insert: (id, fraction, seen) =>
-        pool.query(`INSERT INTO ${table} VALUES ($1, 'match', $2, $3)`, [
-          id,
-          prefix + fraction + '+00',
-          seen === undefined ? null : prefix + seen + '+00',
-        ]),
+        pool.query(
+          `INSERT INTO ${table} (id, name, "createdAt", seen, active) VALUES ($1, 'match', $2, $3, NULL)`,
+          [id, prefix + fraction + '+00', seen === undefined ? null : prefix + seen + '+00'],
+        ),
       move: (id, value) =>
         pool.query(`UPDATE ${table} SET "createdAt" = $1 WHERE id = $2`, [value + '+00', id]),
     });
@@ -299,6 +297,39 @@ for (const { dialect, enabled } of [
         expect((await source.findPage!(query)).rows).toEqual([]);
       });
     });
+
+    it.each(['asc', 'desc'] as const)(
+      'walks a nullable boolean sort field %s',
+      async (direction) => {
+        await withFixture(dialect, async ({ source }) => {
+          const createdAt = new Date(prefix + '000Z');
+          for (const [id, active] of [
+            ['a', true],
+            ['b', false],
+            ['c', null],
+            ['d', false],
+            ['e', true],
+            ['f', null],
+          ] as const)
+            await source.create({ id, name: 'match', createdAt, active });
+          const query = page({ active: direction }, 1);
+          const ids: unknown[] = [];
+          let cursor: string | undefined;
+          for (let step = 0; step < 7; step++) {
+            const next = await source.findPage!({
+              ...query,
+              ...(cursor === undefined ? {} : { cursor }),
+            });
+            ids.push(...next.rows.map((row) => row['id']));
+            if (next.nextCursor === null) break;
+            cursor = next.nextCursor;
+          }
+          const values = direction === 'asc' ? 'bdae' : 'aebd';
+          const nullsFirst = (dialect === 'mysql') === (direction === 'asc');
+          expect(ids.join('')).toBe(nullsFirst ? 'cf' + values : values + 'cf');
+        });
+      },
+    );
 
     it('refuses a cursor without precision metadata', async () => {
       await withFixture(dialect, async ({ source }) => {

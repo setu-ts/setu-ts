@@ -5,7 +5,8 @@
  * commit/rollback, rawQuery, createDataSourceForEntity, and connect-time
  * branches (operator loading, table validation, injected-driver errors).
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { expectUnknownReadField } from '../fixtures/unknown-read-field.ts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDrizzleDataSource,
   DrizzleAdapter,
@@ -443,21 +444,26 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
       );
     });
 
-    it('rejects an orderBy field that is not a column on the table', async () => {
-      await adapter.connect();
-      const ds = createDrizzleDataSource(fakeDb, 'user', tables, ops);
-      await expect(ds.findAll(normalizeQuery({ orderBy: { nickname: 'asc' } }))).rejects.toThrow(
-        'has no "nickname" column',
-      );
-    });
-
-    it('rejects a select field that is not a column on the table', async () => {
-      await adapter.connect();
-      const ds = createDrizzleDataSource(fakeDb, 'user', tables, ops);
-      await expect(ds.findAll(normalizeQuery({ select: ['nickname'] }))).rejects.toThrow(
-        'has no "nickname" column',
-      );
-    });
+    it.each(['findAll', 'findPage'] as const)(
+      '%s refuses unknown read fields before building a statement',
+      async (method) => {
+        await adapter.connect();
+        const select = vi.spyOn(fakeDb, 'select');
+        const ds = createDrizzleDataSource(fakeDb, 'user', tables, ops);
+        try {
+          for (const query of [
+            normalizeQuery({ limit: 1, orderBy: { nickname: 'asc' } }),
+            normalizeQuery({ limit: 1, select: ['nickname'] }),
+          ]) {
+            const error: unknown = await ds[method]!(query).catch((error: unknown) => error);
+            expect(select).not.toHaveBeenCalled();
+            expectUnknownReadField(error, '"nickname"');
+          }
+        } finally {
+          select.mockRestore();
+        }
+      },
+    );
 
     it('combines multiple where fields with and()', async () => {
       await adapter.connect();

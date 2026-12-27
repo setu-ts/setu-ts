@@ -18,11 +18,13 @@ const row = (
   id: string,
   version?: number | null,
   role?: string | null,
+  active?: boolean | null,
 ): Record<string, unknown> => ({
   id,
   name: 'match',
   ...(version === undefined ? {} : { version }),
   ...(role === undefined ? {} : { role }),
+  ...(active === undefined ? {} : { active }),
 });
 
 const nullOrder = (
@@ -67,6 +69,70 @@ export function pagingCases(
             ? nullOrder(direction, nulls, direction === 'asc' ? 'cd' : 'dc', 'a', 'b')
             : nullOrder(direction, nulls, direction === 'asc' ? 'cd' : 'dc', 'ab'),
         documentOnly: true,
+      });
+    }
+    cases.push({
+      name: `walks a nullable boolean sort field ${direction}`,
+      rows: [
+        row('d', undefined, undefined, true),
+        row('b', undefined, undefined, null),
+        row('c', undefined, undefined, false),
+        row('a', undefined, undefined, null),
+      ],
+      orderBy: { active: direction },
+      expected: nullOrder(direction, nulls, direction === 'asc' ? 'cd' : 'dc', 'ab'),
+    });
+    cases.push({
+      name: `walks a tied nullable boolean sort field ${direction}`,
+      rows: [
+        row('e', undefined, undefined, true),
+        row('c', undefined, undefined, false),
+        row('a', undefined, undefined, false),
+        row('d', undefined, undefined, null),
+        row('b', undefined, undefined, true),
+        row('f', undefined, undefined, null),
+      ],
+      orderBy: { active: direction },
+      expected: nullOrder(direction, nulls, direction === 'asc' ? 'acbe' : 'beac', 'df'),
+    });
+    if (missing !== 'none') {
+      cases.push({
+        name: `walks absent and null boolean fields ${direction}`,
+        rows: [
+          row('a', undefined, undefined, null),
+          row('b'),
+          row('d', undefined, undefined, true),
+          row('c', undefined, undefined, false),
+        ],
+        orderBy: { active: direction },
+        expected:
+          missing === 'distinct'
+            ? nullOrder(direction, nulls, direction === 'asc' ? 'cd' : 'dc', 'a', 'b')
+            : nullOrder(direction, nulls, direction === 'asc' ? 'cd' : 'dc', 'ab'),
+        documentOnly: true,
+      });
+    }
+    const tiedBoolean = [
+      row('a', null, undefined, null),
+      row('b', 1, undefined, false),
+      row('c', null, undefined, true),
+      row('d', 1, undefined, false),
+      row('e', 2, undefined, null),
+      row('f', 1, undefined, true),
+    ];
+    for (const first of [true, false]) {
+      const expected = {
+        lowest: { asc: first ? 'aebdcf' : 'acbdfe', desc: first ? 'fcbdea' : 'efbdca' },
+        highest: { asc: first ? 'bdfcea' : 'bdfeca', desc: first ? 'aecfbd' : 'acefbd' },
+        last: { asc: first ? 'bdfcea' : 'bdfeca', desc: first ? 'fcbdea' : 'efbdca' },
+      }[nulls][direction];
+      cases.push({
+        name: `walks boolean and number sort fields with boolean ${first ? 'first' : 'second'} ${direction}`,
+        rows: tiedBoolean,
+        orderBy: first
+          ? { active: direction, version: direction }
+          : { version: direction, active: direction },
+        expected: expected.split(''),
       });
     }
     for (const first of [true, false]) {
