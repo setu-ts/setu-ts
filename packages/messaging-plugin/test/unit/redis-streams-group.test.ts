@@ -301,6 +301,42 @@ describe('a consumer group that disappears', () => {
     await clock.finish(broker.disconnect());
   });
 
+  it('delivers a claimed message once while the rest of its page is still claimed', async () => {
+    const { clock, client, broker, add } = await setup();
+    const gate = Promise.withResolvers<void>();
+    const seen: unknown[] = [];
+    let fails = true;
+    await broker.subscribeBatch(
+      't',
+      (messages) => {
+        if (fails) throw new Error('not yet');
+        seen.push(...messages.map(({ message }) => message));
+      },
+      { queue: 'g', maxSize: 2 },
+    );
+    for (const id of ['1-1', '2-1']) await add(id, id);
+    await clock.advance(5);
+    fails = false;
+    const claim = client.xclaim.bind(client);
+    const claimed: string[] = [];
+    vi.spyOn(client, 'xclaim').mockImplementation(async (...args) => {
+      claimed.push(args[4]!);
+      if (args[4] === '2-1') await gate.promise;
+      return await claim(...args);
+    });
+    await clock.advance(30);
+    // The first is claimed, and the server has not answered for the second.
+    expect(claimed).toEqual(['1-1', '2-1']);
+    expect(seen).toEqual([]);
+    await client.xgroup('DELETE', 't', 'g');
+    await clock.advance(10);
+    gate.resolve();
+    await clock.advance(20);
+    expect(seen.filter((message) => message === '1-1')).toHaveLength(1);
+    expect(seen.filter((message) => message === '2-1')).toHaveLength(1);
+    await clock.finish(broker.disconnect());
+  });
+
   it('is not created again by a subscription that ends', async () => {
     const { client, broker, log } = await setup();
     const subscription = await broker.subscribe('t', () => {}, { queue: 'g' });

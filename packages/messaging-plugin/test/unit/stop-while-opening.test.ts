@@ -233,6 +233,35 @@ describe('Kafka, disconnected while it connects', () => {
   );
 });
 
+describe('Kafka through a client without an admin, disconnected while it connects', () => {
+  it('closes the producer again when it connects late', async () => {
+    const clock = clockRuntime();
+    const gate = Promise.withResolvers<void>();
+    const factory = new FakeKafkaFactory();
+    const producer = factory.producer();
+    const client = { producer: () => producer, consumer: factory.consumer.bind(factory) };
+    let isOpen = false;
+    vi.spyOn(producer, 'connect').mockImplementation(async () => {
+      await gate.promise;
+      isOpen = true;
+    });
+    vi.spyOn(producer, 'disconnect').mockImplementation(() => {
+      isOpen = false;
+      return Promise.resolve();
+    });
+    const broker = new KafkaBroker(clock.runtime, new JsonSerializer(), { client });
+    const refused = expect(broker.connect()).rejects.toThrow(
+      'disconnected while it was connecting',
+    );
+    await flushCloud();
+    await clock.finish(broker.disconnect());
+    gate.resolve();
+    await refused;
+    expect(isOpen).toBe(false);
+    expect(broker.isReady()).toBe(false);
+  });
+});
+
 describe('an application stopped while its broker connects', () => {
   function app(connect: () => Promise<void>) {
     const disconnect = vi.fn(() => Promise.resolve());

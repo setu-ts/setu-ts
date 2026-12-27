@@ -605,19 +605,12 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       // or takes long, and a declared subscription below that rejects, must
       // each find this one, or the open connection keeps the process alive. It
       // reads `broker` at close time, so it reaches the decorators applied below.
-      let isConnected = false;
       let isClosed = false;
       ctx.lifecycle.onClose(async () => {
         isClosed = true;
-        try {
-          await broker.disconnect();
-        } catch (error) {
-          // The connect that failed is the error to report.
-          if (isConnected) throw error;
-        }
+        await broker.disconnect();
       });
       await broker.connect();
-      isConnected = true;
       if (isClosed) {
         // The hook ran before there was a connection to close.
         await broker.disconnect();

@@ -10,6 +10,7 @@ import {
   ServiceBusBroker,
   JsonSerializer,
 } from '../../src/index.ts';
+import { createServedTopics } from './kafka-topics.ts';
 
 /** The six cross-process broker arms used by both messaging and backplane conformance. */
 export const REAL_FAN_OUT_ARMS = [
@@ -196,10 +197,7 @@ export async function realFanOutPair(
     const admin = kafka.admin();
     await admin.connect();
     try {
-      await admin.createTopics({
-        topics: [{ topic, numPartitions: 1, replicationFactor: 1 }],
-        waitForLeaders: true,
-      });
+      await createServedTopics(admin, [{ topic, numPartitions: 1, replicationFactor: 1 }]);
     } catch (error) {
       await admin.disconnect();
       throw error;

@@ -17,6 +17,7 @@ import { FakeRedisStreamsClient } from '../fixtures/fake-ioredis-client.ts';
 import { pubSubTransport, serviceBusTransport, flushCloud } from '../fixtures/cloud-transports.ts';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { untilReal } from '../fixtures/real-fan-out.ts';
+import { createServedTopics } from '../fixtures/kafka-topics.ts';
 
 const arms = ['rabbitmq', 'redis-streams', 'nats', 'kafka', 'pubsub', 'service-bus'] as const;
 const REAL_VARIABLES = {
@@ -150,10 +151,10 @@ for (const arm of arms) {
         const broker = new KafkaBroker(runtime, serializer, { brokers, consumerRetry });
         try {
           await admin.connect();
-          await admin.createTopics({
-            waitForLeaders: true,
-            topics: [topic, target].map((name) => ({ topic: name, numPartitions: 1 })),
-          });
+          await createServedTopics(
+            admin,
+            [topic, target].map((name) => ({ topic: name, numPartitions: 1 })),
+          );
           await broker.connect();
           await broker.subscribe(topic, handler, { queue });
           await broker.publish(topic, payload);
