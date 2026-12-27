@@ -16,6 +16,8 @@ import {
   UnknownPayloadFieldError,
 } from '@setu-ts/common';
 
+import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
+import { DatabaseService } from '../../src/services/database-service.ts';
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
 import { TenantColumnUnresolvedError, TenantIdRefusedError } from '../../src/errors.ts';
 import {
@@ -665,5 +667,34 @@ describe('an adapter that refuses a column only when it runs', () => {
     ]) {
       expect(await answer(other)).toBe(other);
     }
+  });
+
+  it('leaves a longer name alone, which the message does not show whole', async () => {
+    const service = new FakeDatabaseService();
+    const repo = service.getRepository('Note') as unknown as FakeRepository;
+    const refusal = new UnknownPayloadFieldError('Note', `${'t'.repeat(64)}_b`);
+    repo.findAll = () => Promise.reject(refusal);
+    const store = new DatabaseTenantDataStore(service, `${'t'.repeat(64)}_a`);
+    expect(await store.findAll('t1', 'Note').catch((error: unknown) => error)).toBe(refusal);
+  });
+
+  it('answers no row when a custom adapter fails the read for another reason', async () => {
+    const adapter = new MemoryAdapter();
+    let reads = 0;
+    const service = new DatabaseService(
+      adapter,
+      (entity) => ({
+        ...adapter.createDataSource(entity),
+        findById: () => Promise.resolve({ id: 'n1', title: 'one' }),
+        findAll: () => {
+          reads += 1;
+          return Promise.reject(new Error('no scan'));
+        },
+      }),
+      'custom',
+    );
+    const store = new DatabaseTenantDataStore(service, 'tenantId');
+    expect(await store.findById('t1', 'Note', 'n1')).toBeNull();
+    expect(reads).toBe(1);
   });
 });

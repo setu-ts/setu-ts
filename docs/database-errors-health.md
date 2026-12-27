@@ -259,8 +259,8 @@ The data of a Prisma write is refused with `InvalidFieldValueError` (400) when o
 than 1,000 objects and lists, when an object in it has a `toStringTag` of `[object Decimal]` and
 holds no finite decimal, or when the answer of a `toJSON()` holds an object with text in a `$type`
 key. A plain object with a `$type` key is stored as it is, unless the key holds empty text, which is
-refused too. What such an object holds is stored as it is, so the rules for `$type` do not apply
-there.
+refused too. Inside an object with text in `$type` the rules for `$type` do not apply; the others
+do.
 
 On Prisma the data of a write names the columns of the model; another name, such as a relation, is
 refused with `UnknownPayloadFieldError` (400), unless its value is `undefined` or `Prisma.skip`. A

@@ -531,6 +531,7 @@ export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
  * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow, or an empty row; the overflow and the empty row are branded with
  *   a `400` status hint and a caller-safe `detail`
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildInsert(target: D1Target, data: Partial<Record<string, unknown>>): D1Statement {
   const entries = Object.entries(data);
@@ -570,6 +571,7 @@ export function buildInsert(target: D1Target, data: Partial<Record<string, unkno
  * @returns The statement and its parameters
  * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  * overflow, an empty patch, or a key missing a column
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildUpdate(
   target: D1Target,

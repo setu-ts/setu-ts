@@ -243,13 +243,19 @@ describe('buildSelect', () => {
     expect(() => buildSelect({ entity: bad, table: bad, primaryKey: ['id'] }, query())).toThrow(
       CloudflareUnsupportedError,
     );
-    expect(() => buildSelect(TARGET, query({ where: { [bad]: 1 } }))).toThrow(
+    // A configured key column is the configuration's name, any other the caller's.
+    expect(() => buildSelect({ ...TARGET, primaryKey: [bad] }, query({ select: [bad] }))).toThrow(
       CloudflareUnsupportedError,
     );
-    expect(() => buildSelect(TARGET, query({ orderBy: { [bad]: 'asc' } }))).toThrow(
-      CloudflareUnsupportedError,
-    );
-    expect(() => buildSelect(TARGET, query({ select: [bad] }))).toThrow(CloudflareUnsupportedError);
+    for (const part of [
+      { where: { [bad]: 1 } },
+      { orderBy: { [bad]: 'asc' } },
+      { select: [bad] },
+    ]) {
+      expect(() => buildSelect(TARGET, query(part as Partial<NormalizedQuery>))).toThrow(
+        UnknownPayloadFieldError,
+      );
+    }
   });
 
   it('accepts exactly the parameter budget and refuses one more', () => {

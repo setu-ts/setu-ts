@@ -2105,7 +2105,8 @@ Update the table and entity together when upgrading.
 and the `entities.<Entity>.primaryKey` remedy. Explicit configured keys are checked at connect for
 registered tables; query-only tables without a key override are checked when a repository is
 requested. `TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions)`
-names a tenant column that resolves to no property or multiple properties, with a `ColumnStrategy`
+names a tenant column that resolves to no property or multiple properties, or that the table lacks
+when a call of the tenant store runs (the refusal is then its `cause`), with a `ColumnStrategy`
 remedy. Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its
 own configured column to the Drizzle property once per entity; caller payload keys are never
 translated.

@@ -48,13 +48,14 @@ const failure = (run: Promise<unknown>): Promise<unknown> =>
 type Call = (
   store: Pick<
     DatabaseTenantDataStore,
-    'findAll' | 'find' | 'create' | 'update' | 'delete' | 'updateWhere' | 'deleteWhere'
+    'findAll' | 'findById' | 'find' | 'create' | 'update' | 'delete' | 'updateWhere' | 'deleteWhere'
   >,
 ) => Promise<unknown>;
 
-/** Every call that names the tenant column to the adapter. */
+/** Every call of the store in the column arm. */
 const CALLS: Readonly<Record<string, Call>> = {
   findAll: (store) => store.findAll('t1', 'Note'),
+  findById: (store) => store.findById('t1', 'Note', 'n1'),
   find: (store) => store.find('t1', 'Note', { title: 'one' }),
   create: (store) => store.create('t1', 'Note', { id: 'n3', title: 'three' }),
   update: (store) => store.update('t1', 'Note', 'n1', { title: 'new' }),
@@ -84,12 +85,29 @@ describe('the tenant column on D1', () => {
     );
   }
 
+  it('answers no row for a key that finds none, and for a row without a tenant', async () => {
+    await withStore('tenantId', async (store) => {
+      expect(await store.findById('t1', 'Note', 'absent')).toBeNull();
+    });
+    await withStore('tenant', async (store, db) => {
+      await db.getRepository('Note').create({ id: 'n4', title: 'four' });
+      expect(await store.findById('t1', 'Note', 'n4')).toBeNull();
+      expect(await store.findById('t1', 'Note', 'n2')).toBeNull();
+    });
+  });
+
   it('does so for a read in a unit of work', async () => {
     await withStore('tenantId', async (store, db) => {
       const error = await failure(
         db.transaction((unitOfWork) => store.withUnitOfWork(unitOfWork).findAll('t1', 'Note')),
       );
       expect(error).toBeInstanceOf(TenantColumnUnresolvedError);
+      const write = await failure(
+        db.transaction((unitOfWork) =>
+          store.withUnitOfWork(unitOfWork).update('t1', 'Note', 'n1', { title: 'new' }),
+        ),
+      );
+      expect(write).toBeInstanceOf(TenantColumnUnresolvedError);
     });
   });
 

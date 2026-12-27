@@ -1045,7 +1045,8 @@ export class MissingKeyColumnError extends Error {
 }
 
 /**
- * A tenant column cannot be resolved to exactly one entity property.
+ * A tenant column cannot be resolved to exactly one entity property, or the table
+ * refused it when a call of the tenant store ran.
  * This configuration fault has no HTTP status hint.
  * @since 0.11.0
  */

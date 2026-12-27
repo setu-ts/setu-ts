@@ -468,7 +468,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     } catch (error) {
       if (
         error instanceof UnknownPayloadFieldError &&
-        // The error names its field only in its message.
+        // The error names its field only in its message, which cuts a longer name.
+        col.length <= 64 &&
         error.message === new UnknownPayloadFieldError(entity, col).message
       ) {
         throw new TenantColumnUnresolvedError(entity, col, { cause: error });
@@ -694,8 +695,29 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   ): Promise<Record<string, unknown> | null> {
     const col = this.#column(entity);
     const row = await this.#repo(entity).findById(id);
-    if (row === null || row[col] !== tenantId) return null;
-    return row;
+    if (row === null) return null;
+    if (row[col] === undefined) await this.#probeColumn(tenantId, entity, col);
+    return row[col] === tenantId ? row : null;
+  }
+
+  /**
+   * Names the tenant column in a read, after a row came without it: a table that
+   * lacks the column refuses the read. Any other outcome says nothing about the
+   * column: the row belongs to no tenant.
+   *
+   * @throws {TenantColumnUnresolvedError} When the table lacks the tenant column
+   */
+  async #probeColumn(tenantId: string, entity: string, col: string): Promise<void> {
+    const type = repositoryAdapterOf(this.#unitOfWork ?? this.#service, this.#service)?.type;
+    // The rows of the others can lack a field, or their columns were checked before.
+    if (type !== 'custom' && type !== 'prisma') return;
+    try {
+      await this.#scoped(entity, col, () =>
+        this.#repo(entity).findAll({ where: { [col]: tenantId }, limit: 1 }),
+      );
+    } catch (error) {
+      if (error instanceof TenantColumnUnresolvedError) throw error;
+    }
   }
 
   async findById<E, Id>(tenantId: string, entity: string, id: Id): Promise<E | null> {
