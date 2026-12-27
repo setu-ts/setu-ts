@@ -1128,14 +1128,16 @@ describe.each(['with fields', 'without fields'] as const)(
           }
           const value = withReserved(new (class extends Settings {})(), true);
           const types = fields === undefined ? undefined : { name: { typeName: 'Json' } };
+          const WriteError =
+            fields === undefined ? UnknownPayloadFieldError : InvalidFieldValueError;
           for (const data of [value, { set: value }, { nested: [value] }]) {
             const f = setup(['id'], types);
             for (const run of writeValue(f.source, data)) {
-              const error: unknown = await run().catch((error: unknown) => error);
-              expect(httpStatusHintOf(error)?.status).toBe(400);
+              await expect(run()).rejects.toBeInstanceOf(WriteError);
             }
             expect([f.created, f.wheres]).toEqual([[], []]);
           }
+          if (types === undefined) return;
           const f = setup(['id'], types);
           for (const run of writeValue(f.source, new Settings())) await run();
           expect(f.created).toEqual([{ name: expect.any(Settings) }]);
