@@ -57,6 +57,7 @@ const cases = {
   etag: bool,
   ranges: bool,
   compressed: bool,
+  dotfiles: bool,
   maxBufferBytes: { kind: 'number', accept: optional, refuse: ['negative'], control: 0 },
 } satisfies Record<keyof Required<StaticPluginOptions>, Case>;
 

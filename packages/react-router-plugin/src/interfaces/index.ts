@@ -233,6 +233,16 @@ export interface ReactRouterCommonOptions {
   readonly publicFiles?: boolean | ReactRouterPublicFilesOptions;
 
   /**
+   * Serve files whose path has a segment starting with a dot, from both
+   * {@linkcode ReactRouterCommonOptions.assetUrlPrefix} and the client-build
+   * root. Default `false`: such a path answers as if the file were missing,
+   * except below `.well-known/` at the top of the served folder.
+   *
+   * @since 0.15.0
+   */
+  readonly dotfiles?: boolean;
+
+  /**
    * Mount prefix for the SSR catch-all route. Default `/`.
    * MUST match the app's `react-router.config.ts` `basename` for flat/nested
    * routes to resolve.

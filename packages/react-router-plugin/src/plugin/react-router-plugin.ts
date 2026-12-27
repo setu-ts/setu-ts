@@ -186,6 +186,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       : (checks.path('basename', options.basename) ?? DEFAULT_BASENAME);
   const assetsDir = checks.text('assetsDir', options.assetsDir);
   const assetUrlPrefix = readAssetUrlPrefix(options.assetUrlPrefix);
+  const dotfiles = checks.boolean('dotfiles', options.dotfiles);
   const publicFiles = options.publicFiles;
   const publicFileOptions =
     typeof publicFiles === 'boolean' ? undefined : checks.object('publicFiles', publicFiles);
@@ -283,6 +284,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             assetsDir: publicRoot,
             basename,
             cacheControl,
+            dotfiles,
             logger: ctx.logger,
           });
           if (middlewareGroups === undefined) {
@@ -346,6 +348,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             fs: runtime.fs,
             assetsDir,
             assetUrlPrefix,
+            dotfiles,
             logger: ctx.logger,
           });
           ctx.router.get(assetRoutePattern, assetHandler);

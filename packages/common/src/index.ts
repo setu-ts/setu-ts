@@ -11,7 +11,11 @@
 
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
-export { assertRealPathContained, isLexicallyContained } from './static/path-containment.ts';
+export {
+  assertRealPathContained,
+  isHiddenPath,
+  isLexicallyContained,
+} from './static/path-containment.ts';
 export { createStaticFileRoute } from './static/file-route.ts';
 export type { StaticFileRouteOptions } from './static/file-route.ts';
 export { sendStaticFile } from './static/serve-file.ts';

@@ -17,6 +17,7 @@ import {
   acceptsMediaType,
   appendVary,
   createStaticFileRoute,
+  isHiddenPath,
   isLexicallyContained,
   isUnreachablePathError,
   optionChecks,
@@ -51,6 +52,8 @@ export type StaticHandlerOptions = {
   ranges?: boolean | undefined;
   /** Whether to negotiate precompressed sidecars (default: true) */
   compressed?: boolean | undefined;
+  /** Whether to serve paths with a segment starting with a dot (default: false) */
+  dotfiles?: boolean | undefined;
   /** Maximum file size to read fully into memory (default: 1MB) */
   maxBufferBytes?: number | undefined;
 };
@@ -114,6 +117,7 @@ export function readStaticOptions(
     etag: checks.boolean('etag', options.etag) ?? true,
     ranges: checks.boolean('ranges', options.ranges) ?? true,
     compressed: checks.boolean('compressed', options.compressed) ?? true,
+    dotfiles: checks.boolean('dotfiles', options.dotfiles) ?? false,
     maxBufferBytes:
       checks.number('maxBufferBytes', options.maxBufferBytes, { min: 0 }) ?? 1_048_576,
   };
@@ -149,6 +153,7 @@ export function buildStaticHandler(
     etag,
     ranges,
     compressed,
+    dotfiles,
     maxBufferBytes,
   } = options;
   const prefixWithSlash = normalizedPrefix === '/' ? '/' : `${normalizedPrefix}/`;
@@ -186,8 +191,9 @@ export function buildStaticHandler(
 
         // Symlink-safe containment check. A path that cannot be resolved is missing,
         // or cannot be checked; neither is served, whatever `stat` says of it.
-        let resolved = true;
-        if (fs.realPath) {
+        // A hidden path is missing too, and is never looked up.
+        let resolved = dotfiles === true || !isHiddenPath(normalizedPath);
+        if (resolved && fs.realPath) {
           let realBase: string;
           try {
             realBase = await fs.realPath(root);

@@ -442,6 +442,16 @@ Import a page's generated types as \`import type { Route } from './+types/<file>
       appFactoryContext: { swaggerAssets: 'cdn' },
       removePackages: [],
       addPlugins: [],
+      // The rule the page plugin applies on the other runtimes, where it serves these files.
+      files: [
+        {
+          path: 'public/.assetsignore',
+          contents: `# Files the platform does not serve. The build copies this file into build/client.
+.*
+!/.well-known
+`,
+        },
+      ],
       wranglerToml: `
 # The client build is served as platform assets before the Worker runs, so a
 # file in it answers instead of an application route with the same path, and

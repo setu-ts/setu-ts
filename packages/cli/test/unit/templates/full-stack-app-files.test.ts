@@ -6,7 +6,8 @@ import {
   FULL_STACK_README_SECTION,
 } from '../../../src/templates/full-stack-app-files.ts';
 import { fullStackModuleFiles } from '../../../src/templates/full-stack-module-files.ts';
-import { cliInvocation } from '../../../src/templates/project-files.ts';
+import { cliInvocation, resolveHost } from '../../../src/templates/project-files.ts';
+import { getTemplate } from '../../../src/templates/registry.ts';
 
 function contentsOf(path: string): string {
   const file = FULL_STACK_APP_FILES.find((candidate) => candidate.path === path);
@@ -134,6 +135,16 @@ describe('full-stack app files', () => {
     expect(contentsOf('app/root.tsx')).toContain(
       "<link rel='icon' href='/favicon.svg' type='image/svg+xml' />",
     );
+  });
+
+  it('gives only a Workers project a list of names the platform does not serve', () => {
+    for (const runtime of ['node', 'deno', 'bun', 'cloudflare-workers'] as const) {
+      const file = resolveHost(getTemplate('full-stack')!, runtime).files.find(
+        ({ path }) => path === 'public/.assetsignore',
+      );
+      const rules = file?.contents.split('\n').filter((line) => line && !line.startsWith('#'));
+      expect(rules).toEqual(runtime === 'cloudflare-workers' ? ['.*', '!/.well-known'] : undefined);
+    }
   });
 
   it('documents who renders a route-middleware refusal', () => {

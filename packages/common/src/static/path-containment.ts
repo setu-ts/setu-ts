@@ -51,6 +51,24 @@ export function isLexicallyContained(relativePath: string): boolean {
 }
 
 /**
+ * Whether a path names a hidden file: one of its segments starts with a dot.
+ *
+ * `.well-known` as the first segment does not count, because clients look for
+ * `security.txt` and certificate checks there (RFC 8615). `/` and `\\` both
+ * separate segments.
+ *
+ * @param relativePath - The decoded path, relative to the served folder
+ * @returns True if a segment is hidden
+ * @since 0.15.0
+ */
+export function isHiddenPath(relativePath: string): boolean {
+  return relativePath
+    .replace(/^[/\\]+/, '')
+    .split(/[/\\]/)
+    .some((segment, at) => segment.startsWith('.') && !(at === 0 && segment === '.well-known'));
+}
+
+/**
  * Asserts that a target path is contained within a root by comparing canonical paths.
  *
  * This function uses the filesystem's realPath capability to resolve symlinks

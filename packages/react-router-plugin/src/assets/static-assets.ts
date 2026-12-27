@@ -30,6 +30,7 @@ import type {
 } from '@setu-ts/common';
 import {
   createStaticFileRoute,
+  isHiddenPath,
   isLexicallyContained,
   isUnreachablePathError,
 } from '@setu-ts/common';
@@ -90,6 +91,7 @@ interface ResolvedFile {
  * @param fs - The injected filesystem seam
  * @param baseDir - The directory every served path must stay inside
  * @param containsPath - The sidecar containment check
+ * @param dotfiles - Whether a path with a segment starting with a dot is looked up
  * @returns The resolver and the sidecar containment check
  * @since 0.14.1
  */
@@ -97,6 +99,7 @@ function createContainedResolver(
   fs: IFileSystem,
   baseDir: string,
   containsPath: (root: string, path: string) => Promise<boolean>,
+  dotfiles: boolean,
 ): {
   resolve: (relativePath: string) => Promise<ResolvedFile | undefined>;
   contains: (path: string) => Promise<boolean>;
@@ -104,7 +107,7 @@ function createContainedResolver(
   let baseRealPath: string | undefined;
 
   const resolve = async (relativePath: string): Promise<ResolvedFile | undefined> => {
-    if (!isLexicallyContained(relativePath)) {
+    if (!isLexicallyContained(relativePath) || (!dotfiles && isHiddenPath(relativePath))) {
       return undefined;
     }
 
@@ -157,14 +160,20 @@ export function createStaticAssetHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
   assetUrlPrefix: string;
+  /** Serve paths with a segment starting with a dot (default: false). @since 0.15.0 */
+  dotfiles?: boolean | undefined;
   /** Reports changes in filesystem availability. @since 0.15.0 */
   logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): RouteHandler {
-  const { fs, assetsDir, assetUrlPrefix, logger } = checks.required.object('options', options);
+  const { fs, assetsDir, assetUrlPrefix, dotfiles, logger } = checks.required.object(
+    'options',
+    options,
+  );
   return buildAssetHandler({
     fs,
     assetsDir: checks.required.text('assetsDir', assetsDir),
     assetUrlPrefix: readAssetUrlPrefix(assetUrlPrefix),
+    dotfiles: checks.boolean('dotfiles', dotfiles),
     logger,
   });
 }
@@ -176,6 +185,8 @@ export function buildAssetHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
   assetUrlPrefix: string;
+  /** Serve paths with a segment starting with a dot (default: false). @since 0.15.0 */
+  dotfiles?: boolean | undefined;
   /** Reports changes in filesystem availability. @since 0.15.0 */
   logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): RouteHandler {
@@ -187,7 +198,12 @@ export function buildAssetHandler(options: {
     notFound: (ctx) => ctx.response.status(404).send(),
     malformed: (ctx) => ctx.response.status(400).send(new TextEncoder().encode('Bad Request')),
     create: (filesystem, respond, containsPath) => {
-      const { resolve, contains } = createContainedResolver(filesystem, assetsDir, containsPath);
+      const { resolve, contains } = createContainedResolver(
+        filesystem,
+        assetsDir,
+        containsPath,
+        options.dotfiles === true,
+      );
       return async (ctx, decodedPath) => {
         // Strip the URL prefix to get the relative file path.
         const relativePath = decodedPath.startsWith(assetUrlPrefix)
@@ -241,14 +257,20 @@ export function createPublicFileHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
   cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
+  /** Serve paths with a segment starting with a dot (default: false). @since 0.15.0 */
+  dotfiles?: boolean | undefined;
   /** Reports changes in filesystem availability. @since 0.15.0 */
   logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): (ctx: IRequestContext) => Promise<HandlerResult | undefined> {
-  const { fs, assetsDir, cacheControl, logger } = checks.required.object('options', options);
+  const { fs, assetsDir, cacheControl, dotfiles, logger } = checks.required.object(
+    'options',
+    options,
+  );
   return buildPublicFileHandler({
     fs,
     assetsDir: checks.required.text('assetsDir', assetsDir),
     cacheControl: readPublicCacheControl(cacheControl, options),
+    dotfiles: checks.boolean('dotfiles', dotfiles),
     logger,
   });
 }
@@ -262,6 +284,8 @@ export function buildPublicFileHandler(options: {
   /** Where the pages live. A file is looked up without it first. @since 0.15.0 */
   basename?: string;
   cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
+  /** Serve paths with a segment starting with a dot (default: false). @since 0.15.0 */
+  dotfiles?: boolean | undefined;
   /** Reports changes in filesystem availability. @since 0.15.0 */
   logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): (ctx: IRequestContext) => Promise<HandlerResult | undefined> {
@@ -275,7 +299,12 @@ export function buildPublicFileHandler(options: {
     notFound: (ctx) => ctx.response.status(404).send(),
     malformed: (ctx) => ctx.response.status(400).send(new TextEncoder().encode('Bad Request')),
     create: (filesystem, respond, containsPath) => {
-      const { resolve, contains } = createContainedResolver(filesystem, assetsDir, containsPath);
+      const { resolve, contains } = createContainedResolver(
+        filesystem,
+        assetsDir,
+        containsPath,
+        options.dotfiles === true,
+      );
       return async (ctx, decodedPath) => {
         // The bare root is not a file; let SSR render whatever it maps to.
         if (decodedPath === '' || decodedPath === '/') return undefined;

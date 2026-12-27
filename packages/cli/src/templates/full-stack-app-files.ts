@@ -1055,7 +1055,8 @@ export const FULL_STACK_README_SECTION = (
 
 Everything in \`build/client\` is served by the platform before the Worker runs, so those requests
 skip the application's middleware: no security headers and no authentication apply to them. Put only
-public files in \`public/\`.
+public files in \`public/\`. \`public/.assetsignore\` lists what the platform leaves out: names that
+start with a dot, except \`/.well-known\`.
 `;
   return `## Modules and pages
 

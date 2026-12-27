@@ -523,6 +523,7 @@ allowlist for baggage before forwarding it.
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
 | `isErr`                               | function  |
+| `isHiddenPath`                        | function  |
 | `isLexicallyContained`                | function  |
 | `isMissingFileError`                  | function  |
 | `isNone`                              | function  |

@@ -61,6 +61,7 @@ const common = {
   assetsDir: { kind: 'text', accept: optional, control: '/build/client/assets' },
   assetUrlPrefix: optionalPath,
   publicFiles: { kind: 'object', accept: [...optional, 'true', 'false'], control: {} },
+  dotfiles: { kind: 'boolean', accept: optional, control: true },
   basename: { ...optionalPath, accept: [...optional, 'empty text'] },
   populateLoadContext: fn,
   mode: { kind: 'oneOf', accept: optional, control: 'development' },
@@ -100,12 +101,14 @@ const assetHandler = {
   assetsDir: { kind: 'text', control: '/build/client/assets' },
   fs: { skip: 'Injected filesystem.' },
   assetUrlPrefix: { kind: 'path', accept: optional, control: '/files' },
+  dotfiles: common.dotfiles,
   logger: { skip: 'Injected logger.' },
 } satisfies Record<keyof Required<Parameters<typeof createStaticAssetHandler>[0]>, Case>;
 const publicHandler = {
   assetsDir: assetHandler.assetsDir,
   fs: assetHandler.fs,
   logger: assetHandler.logger,
+  dotfiles: common.dotfiles,
   ...publicFiles,
 } satisfies Record<keyof Required<Parameters<typeof createPublicFileHandler>[0]>, Case>;
 const vite = {
