@@ -180,3 +180,29 @@ it('reports a dotted MongoDB sort field without an own value as unmintable', asy
   );
   expect(httpStatusHintOf(error)).toBeUndefined();
 });
+
+it.each([
+  ['asc', [8, 6, 0, 2, 3, 4, 5, 1, 7]],
+  ['desc', [1, 7, 4, 5, 3, 0, 2, 6, 8]],
+] as const)('returns every row of a field with numbers and text once, %s', async (rank, order) => {
+  const values = [2, 'a', 2, 3, '10', '10', new Date(1), 'a', -1];
+  const rows = values.map((value, index) => ({ id: `${index}`, rank: value }));
+  const expected = order.map(String);
+  const orderBy = { rank };
+  const source = new MemoryAdapter().createDataSource('Tile');
+  expect(applyOrderBy(rows, orderBy).map(({ id }) => id)).toEqual(expected);
+  expect(
+    (await walkPagingCase(source, { name: 'two kinds', orderBy, rows, expected })).ids,
+  ).toEqual(expected);
+});
+
+it('sorts NaN before the numbers, and any other object after text', () => {
+  const rows = [{ rank: {} }, { rank: 1 }, { rank: 'a' }, { rank: Number.NaN }, { rank: 0 }];
+  expect(applyOrderBy(rows, { rank: 'asc' }).map(({ rank }) => rank)).toEqual([
+    Number.NaN,
+    0,
+    1,
+    'a',
+    {},
+  ]);
+});

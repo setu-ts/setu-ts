@@ -265,7 +265,19 @@ export function applyOrderBy<Entity extends Record<string, unknown>>(
 }
 
 /**
- * Compare rows in memory sort order, with null and missing after scalar values.
+ * The place of a value's kind in a sort: numbers, times and booleans, then text,
+ * then any other object. `<` alone gives no order across kinds: `1` and `2` both
+ * tie with `'a'`, and every number with `NaN`, which comes first here.
+ */
+function sortKind(value: NonNullable<unknown>): number {
+  if (typeof value === 'string') return 2;
+  if (typeof value === 'object' && !(value instanceof Date)) return 3;
+  return Number.isNaN(Number(value)) ? 0 : 1;
+}
+
+/**
+ * Compare rows in memory sort order: numbers before text, and null and missing
+ * after every value.
  * @example
  * compareOrderedRows({ rank: 1 }, { rank: null }, [['rank', 'desc']]); // -1
  * @since 0.15.0
@@ -281,7 +293,7 @@ export function compareOrderedRows(
     if (av === bv) continue;
     if (av === undefined || bv === undefined) return av === undefined ? 1 : -1;
     if (av === null || bv === null) return av === null ? 1 : -1;
-    const comparison = av < bv ? -1 : av > bv ? 1 : 0;
+    const comparison = sortKind(av) - sortKind(bv) || (av < bv ? -1 : av > bv ? 1 : 0);
     if (comparison !== 0) return direction === 'desc' ? -comparison : comparison;
   }
   return 0;

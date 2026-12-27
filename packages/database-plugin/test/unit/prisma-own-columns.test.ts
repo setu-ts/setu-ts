@@ -133,7 +133,7 @@ const OWN: readonly { label: string; data: Row; sent?: Row }[] = [
   { label: 'a JSON object', data: { js: { create: { deep: [{ connect: { id: 1 } }] } } } },
   { label: 'a JSON list', data: { js: [{ deleteMany: {} }] } },
   { label: 'Prisma.DbNull', data: { js: dbNull } },
-  { label: 'Prisma.skip', data: { score: skip, js: skip } },
+  { label: 'Prisma.skip', data: { score: skip, js: 1 }, sent: { js: 1 } },
   { label: 'a time', data: { at: new Date(0) } },
   { label: 'a decimal', data: { amount: decimal } },
   { label: 'bytes', data: { bytes: new Uint8Array([1]) } },
@@ -179,6 +179,33 @@ describe('the data of a write through Prisma names columns of the model only', (
       const ways = WRITES({ score: 1, lines });
       for (const [, run] of ways) await run(service);
       expect(written).toHaveLength(ways.length);
+      for (const one of written) expect(one['lines']).toBeUndefined();
+    }
+  });
+
+  it('sends nothing for a field it takes for Prisma.skip', async () => {
+    const hidden = Object.defineProperty(new Skip(), 'create', { value: { title: 'x' } });
+    // Has fields from its second or a later reading on.
+    const changing = (from: number) => {
+      let reads = 0;
+      return new Proxy(new Skip(), {
+        ownKeys: () => (reads++ >= from ? ['create'] : []),
+        getOwnPropertyDescriptor: () => ({ value: {}, enumerable: true, configurable: true }),
+      });
+    };
+    for (const fields of [FIELDS, null]) {
+      const { written, service } = await database(fields);
+      for (const lines of [() => hidden, ...[1, 2, 3, 4].map((from) => () => changing(from))]) {
+        for (const at of WRITES({}).keys()) {
+          await WRITES({ score: 1, lines: lines() })
+            .at(at)![1](service)
+            .catch((error: unknown) => {
+              expect(error).toBeInstanceOf(UnknownPayloadFieldError);
+            });
+        }
+      }
+      expect(written).not.toEqual([]);
+      for (const one of written) expect(one['lines']).toBeUndefined();
     }
   });
 
@@ -250,11 +277,10 @@ describe('the data of a write through Prisma names columns of the model only', (
       at: new Date(0),
       amount: decimal,
       js: dbNull,
-      left: skip,
       tags: ['a'],
       none: null,
     };
-    await docs.create(data);
+    await docs.create({ ...data, left: skip });
     expect(written).toEqual([data]);
     for (const object of [{ js: { a: 1 } }, { score: { increment: 1 } }]) {
       await expect(docs.update(1, object)).rejects.toBeInstanceOf(UnknownPayloadFieldError);

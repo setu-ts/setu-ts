@@ -307,7 +307,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — On Drizzle, `where: { field: null }` matches the rows whose
   field is null (`IS NULL`); it matched none.
 - **database-plugin** (PR pending) — The memory adapter matches a `Date` by its instant in `where`,
-  `eq` and `in`.
+  `eq` and `in`, and sorts numbers before text in a field that holds both, so `findPage` returns
+  every row once.
 - **cli** (#660) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
   500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
   Not breaking: an existing project keeps its files
