@@ -340,6 +340,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   #resolvedColumn: string | undefined;
   readonly #fields = new Map<string, string>();
   readonly #writeChecks = new Map<string, WriteDataCheck>();
+  /** The entities whose table took a read that names the tenant column. */
+  readonly #probed = new Set<string>();
   /**
    * The isolation arm adopted via {@linkcode useIsolation}; the column
    * arm until one is handed over.
@@ -461,6 +463,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * field; the store added that name, so the fault is the configuration's.
    *
    * @throws {TenantColumnUnresolvedError} When the table lacks the tenant column
+   *   and the name has at most 64 characters
    */
   async #scoped<T>(entity: string, col: string, call: () => Promise<T>): Promise<T> {
     try {
@@ -536,6 +539,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       this.#resolvedColumn = column;
       this.#fields.clear();
       this.#writeChecks.clear();
+      this.#probed.clear();
       this.#isolation = { kind: 'column' };
       return;
     }
@@ -687,6 +691,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * it only when it belongs to `tenantId`; `null` otherwise. In the schema and
    * database arms the row is read by key alone: it lives in the tenant's own
    * schema or database, so a foreign tenant's key simply does not exist there.
+   *
+   * @throws {TenantColumnUnresolvedError} When the row lacks the tenant column
+   *   because the table does
    */
   async #ownedRow(
     tenantId: string,
@@ -702,21 +709,28 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
 
   /**
    * Names the tenant column in a read, after a row came without it: a table that
-   * lacks the column refuses the read. Any other outcome says nothing about the
-   * column: the row belongs to no tenant.
+   * lacks the column refuses the read. A read that succeeds is not repeated for
+   * the entity. Any other failure leaves the row unowned, but in a unit of work it
+   * is thrown: it can have ended the transaction.
    *
    * @throws {TenantColumnUnresolvedError} When the table lacks the tenant column
+   *   and the name has at most 64 characters
    */
   async #probeColumn(tenantId: string, entity: string, col: string): Promise<void> {
     const type = repositoryAdapterOf(this.#unitOfWork ?? this.#service, this.#service)?.type;
     // The rows of the others can lack a field, or their columns were checked before.
     if (type !== 'custom' && type !== 'prisma') return;
+    const probed = (this.#parent ?? this).#probed;
+    if (probed.has(entity)) return;
     try {
       await this.#scoped(entity, col, () =>
         this.#repo(entity).findAll({ where: { [col]: tenantId }, limit: 1 }),
       );
+      probed.add(entity);
     } catch (error) {
-      if (error instanceof TenantColumnUnresolvedError) throw error;
+      if (this.#unitOfWork !== undefined || error instanceof TenantColumnUnresolvedError) {
+        throw error;
+      }
     }
   }
 
