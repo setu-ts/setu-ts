@@ -41,9 +41,9 @@ All notable changes to this project are documented here. The format follows
   an ioredis client without a cast. The lock now passes `PX`, the time and then `NX` to `set`, which
   a hand-written client must accept
   ([upgrade step](docs/upgrading.md#update-a-hand-written-iredislockclient)).
-- **BREAKING — messaging, queue** (PR pending) — RabbitMQ needs `amqplib` 2.4.5 or later, which
-  takes in that library's published security fixes; 0.10 is no longer accepted
-  ([upgrade step](docs/upgrading.md#raise-amqplib-to-245-or-later)).
+- **BREAKING — messaging, queue** (PR pending) — RabbitMQ needs `amqplib` 2.4.5 or a later 2.x,
+  which takes in that library's published security fixes; 0.10 is no longer accepted
+  ([upgrade step](docs/upgrading.md#raise-amqplib-to-245-or-a-later-2x)).
 - **BREAKING — messaging, scheduler** (PR pending) — A stop waits up to 5 seconds each for running
   message handlers and scheduled jobs. Manifests generated earlier may end the process before that
   ([upgrade step](docs/upgrading.md#give-the-process-more-time-to-stop-draintimeoutms)).

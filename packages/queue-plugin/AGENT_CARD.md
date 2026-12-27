@@ -44,24 +44,24 @@ export function createReceiptJobProcessor(
 
 - `add` returns the ID. `delayMs` delays a job. `priority` (0–9) runs higher values first; SQS,
   Workers and Redis without scripting refuse any above 0.
-- An empty queue is polled every `pollIntervalMs` (1000), so tests must wait.
+- Empty queues are polled every `pollIntervalMs` (1000).
 - Processor `options` set concurrency (default 1), callbacks and limits.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs after the last attempt.
-- `timeoutMs` bounds each attempt. Pass `job.signal` to cancellable work: it aborts at the timeout
-  and before the shutdown drain ends.
+- `timeoutMs` bounds each attempt. Pass on `job.signal`: it aborts at the timeout and before the
+  shutdown drain ends.
 - Await `job.updateProgress` (0–100 or JSON up to 4 KiB). `onProgress(job, progress)` observes it;
   `onCompleted(job, result)` gets the result.
 
 ## Options
 
 - `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`. Close a
-  client you pass in after `app.stop()`.
-- Payloads are JSON, in memory too: a Date arrives as a string.
+  client you pass in after `app.stop()`, except `fromNodeRedis(() => ...)`.
+- Payloads are JSON, also in memory: a Date becomes text.
 - SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy. One
   standard queue per name, never `.fifo`.
 - Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
   `getJob(name, id)` for state, progress and results. Records carry no owner: check the caller.
 - `results` sets record limits and retention; false disables it. RabbitMQ/SQS refuse it. Unsupported
   reads throw `JobStateUnavailableError`. A RabbitMQ .ready queue without x-max-priority: 9 is
-  refused (`RabbitMqQueueRefusedError`): empty it with the old version, then delete it.
+  refused (`RabbitMqQueueRefusedError`): empty it with the old version, delete it, restart.
 - `schedule` adds recurring jobs; `behaviors` wraps processors.

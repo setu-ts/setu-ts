@@ -47,14 +47,13 @@ export const messaging = MessagingPlugin({
   one `subscribe` per topic may omit `queue` and `fanOut`, others throw. `publish` resolves before
   handlers finish; make consumers idempotent.
 - `name` provides only `messaging.<name>`.
-- Failing messages are retried, then dead-lettered (`consumerRetry`); not on memory, nor for
-  `fanOut` on RabbitMQ, Redis Streams, Kafka and NATS, nor on RabbitMQ without `queue`. Kafka needs
-  the topic `<topic>.dead.<group>`, NATS `_setu_dead.<stream>.>` in the stream, Pub/Sub
-  `deadLetterTopic`.
+- Failures are retried, then dead-lettered (`consumerRetry`); not on memory, nor for `fanOut` on
+  RabbitMQ, Redis Streams, Kafka and NATS, nor on RabbitMQ without `queue`. Kafka needs the topic
+  `<topic>.dead.<group>`, NATS `_setu_dead.<stream>.>` in the stream, Pub/Sub `deadLetterTopic`.
 - `app.stop()` waits up to `drainTimeoutMs` (5000) for running handlers.
 - `{ fanOut: true }`: one copy per instance; verify `subscription.fanOut`.
-- `delayMs` works on memory, Service Bus, NATS JetStream 2.12+ and Workers Queues; others and the
-  outbox reject it above 0 (`ScheduledDeliveryUnsupportedError`).
+- `delayMs` works on memory, Service Bus, NATS JetStream 2.12+ and Workers Queues; other built-in
+  brokers and outbox reject it above 0 (`ScheduledDeliveryUnsupportedError`).
 - With `errorHandler`, an RPC timeout is 504, a remote failure 502.
 
 ## Other options

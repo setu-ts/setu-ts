@@ -49,7 +49,7 @@ unit of work the `db.transaction(async (uow) => ...)` callback receives.
 The lock now calls `set(key, value, 'PX', ttl, 'NX')`; the flags were in the order
 `'NX', 'PX', ttl`.
 
-### Raise `amqplib` to 2.4.5 or later
+### Raise `amqplib` to 2.4.5 or a later 2.x
 
 **Who:** applications that use RabbitMQ with `@setu-ts/messaging-plugin` or `@setu-ts/queue-plugin`.
 

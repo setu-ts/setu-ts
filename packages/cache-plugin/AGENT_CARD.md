@@ -34,7 +34,7 @@ const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSec
 
 ## Behaviour the types do not show
 
-- `X-Cache`: `MISS` (handler ran), `HIT` (replayed), `COALESCED` (shared another run).
+- `X-Cache`: `MISS` (handler ran), `HIT` (replayed), `COALESCED` (shared a run).
 - Caches GET and HEAD, status `200`, 60 seconds by default. Never a stream, a cookie-setting,
   private, no-store, no-cache or `Vary: *` response. One entry per Vary variant.
 - Put it after the guard: a `HIT` runs nothing behind it. Callers with a credential get and store
@@ -55,7 +55,7 @@ const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSec
 - Middleware: `key(ctx)`, `vary(ctx)`, `bypass(ctx)`, `store`, `credentialCookies` (omitted: any
   cookie counts), `credentialHeaders`.
 - The registry returns `ICacheStore`: check for `getOrSet` before using `ICacheService`. Workers KV
-  has none. Its third argument is TTL seconds or `GetOrSetOptions`; `staleSeconds` allows one
+  has none. `getOrSet` takes TTL seconds or `GetOrSetOptions` third; `staleSeconds` allows one
   background refresh.
 - `store: 'custom'` wraps an app-built `ICacheStore` given as `options.store`.
 
