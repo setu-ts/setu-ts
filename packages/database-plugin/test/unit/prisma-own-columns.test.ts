@@ -205,7 +205,7 @@ describe('the data of a write through Prisma names columns of the model only', (
     for (const data of all) expect(data['lines']).toBeUndefined();
   });
 
-  it('takes Prisma.skip and Prisma.DbNull with no field of their own only', async () => {
+  it('refuses a Prisma.skip or Prisma.DbNull that has a field or a toJSON()', async () => {
     const { written, service } = await database(null);
     const related = { create: { title: 'x' } };
     for (const lines of [

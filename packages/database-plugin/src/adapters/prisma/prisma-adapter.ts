@@ -1835,8 +1835,9 @@ function isOneValue(value: object | null): boolean {
 }
 
 /**
- * Whether `value` is a mark of Prisma, which it knows by a method: `Prisma.skip` by `ifUndefined`,
- * `Prisma.DbNull` and its like by `_getName`. An object with a field, or a `toJSON()`, is none.
+ * Whether `value` looks like a mark of Prisma, told here by its method: `ifUndefined` for
+ * `Prisma.skip`, `_getName` for `Prisma.DbNull` and its like. An object with a field, or a
+ * `toJSON()`, is none.
  */
 function isMark(value: object, method: 'ifUndefined' | '_getName'): boolean {
   const { [method]: known, toJSON } = value as Record<string, unknown>;

@@ -54,7 +54,8 @@ All notable changes to this project are documented here. The format follows
   key and the data of a write
   ([upgrade step](docs/upgrading.md#keep-prisma-decimal-values-within-1000-digits)).
 - **BREAKING — database-plugin** (PR pending) — On Prisma, `select` takes the columns of the model;
-  another name, such as a relation, is refused with `UnknownPayloadFieldError` (400)
+  another name, such as a relation, is refused with `UnknownPayloadFieldError` (400), unless the
+  client's models show no `fields`
   ([upgrade step](docs/upgrading.md#name-only-columns-in-a-prisma-select)).
 - **BREAKING — database-plugin** (PR pending) — A record key that is not text, a number or a record
   is refused with `InvalidQueryError` (400), and a key type DynamoDB, Cosmos DB or Bigtable refuses
