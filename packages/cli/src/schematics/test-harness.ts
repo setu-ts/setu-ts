@@ -284,11 +284,25 @@ export async function startTestServer(): Promise<
 `;
 }
 
+/** Matches the protocol and empty path of a parsed PostgreSQL address. */
+const POSTGRES_WITHOUT_DATABASE = /^postgres(?:ql)?:\/?$/;
+
+export const TEST_DATABASE_NAME_REQUIRED = 'Add the database name to DATABASE_URL in .env.test.';
+export const TEST_DATABASE_REFERENCE: string =
+  'DATABASE_URL in .env.test refers to another variable. ' +
+  'Write the address in full, with %24 for a literal $.';
+
+/** Whether an address leaves the PostgreSQL database name to driver defaults. */
+export function postgresAddressNeedsDatabase(address: string): boolean {
+  const target = URL.parse(address);
+  return target !== null && POSTGRES_WITHOUT_DATABASE.test(target.protocol + target.pathname);
+}
+
 /** The check both support files run before they build the application. */
 const ASSERT_TEST_DATABASE = `/**
  * Stops the tests when DATABASE_URL is not the test database \`.env.test\` names, or when
- * \`setu add database\` gave them one and the file names none. A variable exported in the
- * shell wins over the file, and these tests write records.
+ * \`setu add database\` configured them and the file names none. PostgreSQL addresses
+ * must name a database. A variable exported in the shell wins over the file.
  */
 function assertTestDatabase(): void {
   let text = '';
@@ -299,7 +313,7 @@ function assertTestDatabase(): void {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
   const expected = parseEnv(text).DATABASE_URL;
-  if (!expected) {
+  if (expected === undefined || expected.trim() === '') {
     // \`setu add database\` writes this script when it gives the tests a database.
     if (!existsSync(fileURLToPath(new URL('./migrate.ts', import.meta.url).href))) return;
     // An unset DATABASE_URL is no protection: the application may have a default of its own.
@@ -312,9 +326,12 @@ function assertTestDatabase(): void {
     // ConfigPlugin fills references in from the environment, so the application can open
     // another database than the one this file seems to name.
     throw new Error(
-      'DATABASE_URL in .env.test refers to another variable. ' +
-        'Write the address in full, with %24 for a literal $.',
+      '${TEST_DATABASE_REFERENCE}',
     );
+  }
+  const target = URL.parse(expected);
+  if (target !== null && ${POSTGRES_WITHOUT_DATABASE}.test(target.protocol + target.pathname)) {
+    throw new Error('${TEST_DATABASE_NAME_REQUIRED}');
   }
   if (process.env.DATABASE_URL === expected) return;
   const literal = expected.includes('$')

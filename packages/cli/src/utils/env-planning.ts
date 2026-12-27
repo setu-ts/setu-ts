@@ -1,5 +1,5 @@
 /**
- * The dotenv planning `setu add` and `setu credentials init` share (M147).
+ * The dotenv planning `setu add` and `setu credentials init` share.
  *
  * Both commands write a generated secret into the project's dotenv file, and
  * they must agree on WHICH file that is: the one the configuration declares,
@@ -21,7 +21,7 @@
  * @module
  */
 
-import { posix } from 'node:path';
+import { posix, win32 } from 'node:path';
 
 import type { IFileSystem } from '@setu-ts/common';
 
@@ -40,9 +40,15 @@ import {
 } from '../workspace/manifest.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 import { brokerSpec } from '../workspace/transport.ts';
-import { type GeneratedFile, joinPath, readExistingText } from './file-writer.ts';
+import {
+  assertInsideProject,
+  type GeneratedFile,
+  joinPath,
+  readExistingText,
+} from './file-writer.ts';
 import { assignedEnvValue } from './env-assignment.ts';
 import { escapeName } from './names.ts';
+import { decidingRule, ignoreRulesOf, ruleHidingFolder } from './git-ignore.ts';
 
 /** The effects the dotenv planners read and write through. */
 export interface IEnvPlanningDependencies {
@@ -267,6 +273,8 @@ export async function planIgnoreEntries(
 export interface ISecretEnvFileGuards {
   /** `false` after reporting an unreadable ignore file, so the run must stop. */
   readonly ok: boolean;
+  /** The nested ignore file that re-includes the dotenv file, when setup is manual. */
+  readonly blockedBy?: string;
   /**
    * The lines saying what the planned edits do, in order. The caller prints
    * them when it chooses: `setu add` at once, `setu credentials init` only after
@@ -275,42 +283,95 @@ export interface ISecretEnvFileGuards {
   readonly notices: readonly string[];
 }
 
+/** Explains why the secret belongs in the environment instead of the dotenv file. */
+export function secretEnvIgnoreNotice(variableName: string, ignoreFile: string): string {
+  return `Set ${variableName} in the environment: ${escapeName(ignoreFile)} re-includes the dotenv file.`;
+}
+
+/** Reads nested rules in the order Git enters the folders. */
+async function nestedDotenvException(
+  deps: IEnvPlanningDependencies,
+  dir: string,
+  edits: readonly GeneratedFile[],
+  envFile: string,
+  rootText: string,
+): Promise<string | undefined | null> {
+  const parts = envFile.split('/');
+  const ancestors: { readonly depth: number; readonly rules: readonly string[] }[] = [
+    { depth: 0, rules: ignoreRulesOf(rootText) },
+  ];
+  let blockedBy: string | undefined;
+  for (let depth = 1; depth < parts.length; depth++) {
+    for (let index = ancestors.length - 1; index >= 0; index--) {
+      const { depth: base, rules } = ancestors[index]!;
+      const folder = parts.slice(base, depth).join('/');
+      const rule = decidingRule(rules, folder, true);
+      if (rule === undefined) continue;
+      // Ancestor folders already passed this check. Apply the deepest rule for this folder.
+      if (ruleHidingFolder([rule], folder) !== undefined) return undefined;
+      break;
+    }
+    const file = `${parts.slice(0, depth).join('/')}/.gitignore`;
+    const path = joinPath(dir, file);
+    try {
+      await assertInsideProject(deps.fs, dir, path);
+    } catch (cause) {
+      deps.error(`Cannot read ${escapeName(file)}: ${escapeName(String(cause))}`);
+      return null;
+    }
+    const text = await readProjectText(deps, path, file);
+    if (text === null) return null;
+    const current = edits.find((edit) => edit.path === path)?.contents ?? text;
+    if (current === undefined) continue;
+    const rules = ignoreRulesOf(current);
+    ancestors.push({ depth, rules });
+    const rule = decidingRule(rules, parts.slice(depth).join('/'));
+    if (rule !== undefined) blockedBy = rule.startsWith('!') ? file : undefined;
+  }
+  return blockedBy;
+}
+
 /**
  * Lists the project's dotenv file in `.gitignore`, the one entry both secret
  * writers need and no pattern can stand in for.
  *
  * The dotenv file is where the generated secrets live, so it is listed exactly
  * as `config/master.key` is for an encrypted-credentials setup: an exact entry,
- * appended when absent. No pattern is evaluated; next to an existing `.env*`
- * rule the entry is merely redundant. Whether Git already TRACKS the file is not
- * something a CLI that does not run Git can know, so the caller says so when the
- * file was already there.
+ * appended when absent. For a nested dotenv file, the rules on its path must
+ * leave the file ignored. The caller warns about existing files because the
+ * planner does not check whether Git tracks them.
  *
- * Nothing is printed here: the caller turns the result into its own line.
+ * The caller reports the planned entry or the need for manual setup.
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
  * @param edits - The planned files, extended in place
  * @param envFile - The dotenv file to list, relative to the project directory
- * @returns Whether the plan landed and whether it appended an entry
+ * @returns Whether the plan landed, appended an entry, or needs manual setup
  */
 async function planDotenvIgnore(
   deps: IEnvPlanningDependencies,
   dir: string,
   edits: GeneratedFile[],
   envFile: string,
-): Promise<{ readonly ok: boolean; readonly added: boolean }> {
+): Promise<{ readonly ok: boolean; readonly added: boolean; readonly blockedBy?: string }> {
   const ignorePath = joinPath(dir, '.gitignore');
   const read = await readProjectText(deps, ignorePath, '.gitignore');
   if (read === null) return { ok: false, added: false };
   const pending = edits.find((edit) => edit.path === ignorePath);
   const current = pending?.contents ?? read;
-  if (listedLast(current ?? '', [envFile, `/${envFile}`])) return { ok: true, added: false };
+  const alreadyListed = listedLast(current ?? '', [envFile, `/${envFile}`]);
   const base =
     current === undefined || current === '' || current.endsWith('\n')
       ? (current ?? '')
       : `${current}\n`;
-  const contents = `${base}${envFile}\n`;
+  const contents = alreadyListed ? base : `${base}${envFile}\n`;
+  if (envFile.includes('/')) {
+    const blockedBy = await nestedDotenvException(deps, dir, edits, envFile, contents);
+    if (blockedBy === null) return { ok: false, added: false };
+    if (blockedBy !== undefined) return { ok: true, added: false, blockedBy };
+  }
+  if (alreadyListed) return { ok: true, added: false };
   if (pending === undefined) edits.push({ path: ignorePath, contents });
   else edits.splice(edits.indexOf(pending), 1, { path: ignorePath, contents });
   return { ok: true, added: true };
@@ -324,9 +385,8 @@ async function planDotenvIgnore(
  * dotenv path in a workspace manifest is {@linkcode planMemberEnvFileRecord}'s
  * job, which both commands also call.
  *
- * One implementation for both commands, because the safeguards are one rule —
- * a file holding a generated secret is never committed and never copied into
- * an image — and a second copy would drift from the first.
+ * A nested Git exception that restores visibility requires manual setup.
+ * Neither ignore file is edited in that case.
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
@@ -334,7 +394,7 @@ async function planDotenvIgnore(
  * @param envFile - The dotenv file holding the secret, relative to the project
  * @param variableName - The variable the logged lines name
  * @param existed - Whether the dotenv file was already there, so Git may track it
- * @returns Whether every plan landed, and the lines describing the planned edits
+ * @returns The planned notices, a blocking nested rule, or a read failure
  */
 export async function planSecretEnvFileGuards(
   deps: IEnvPlanningDependencies,
@@ -347,6 +407,7 @@ export async function planSecretEnvFileGuards(
   const notices: string[] = [];
   const ignore = await planDotenvIgnore(deps, dir, edits, envFile);
   if (!ignore.ok) return { ok: false, notices };
+  if (ignore.blockedBy !== undefined) return { ok: true, notices, blockedBy: ignore.blockedBy };
   if (ignore.added) {
     notices.push(`Added ${escapeName(envFile)} to .gitignore: it holds ${variableName}.`);
     if (existed)
@@ -523,22 +584,38 @@ export type DatabaseFilePath =
  * writes, the one the project's dotenv file holds, and the one its own
  * `.env.test` names — because a second copy of the rule could let one source
  * list a file the other refuses. A `file:` URL counts when its path, without
- * its query, stays inside the project and an ignore entry can spell it: ASCII
+ * its query, resolves inside the project and an ignore entry can spell it: ASCII
  * letters, digits and `_`, `.`, `/`, `-` only. Anything else either names no
  * file to keep out (`:memory:`, another server, a path outside the project) or
  * is reported for the developer to add by hand: a name no entry can spell, and
- * an address holding `${`, which is expanded before any driver reads it.
+ * an address holding `${`, which is expanded before any driver reads it. Paths
+ * with percent escapes require manual setup.
  *
  * @param address - A database address as a dotenv value holds it
+ * @param projectDir - The absolute directory of the project or member that owns it
  * @returns What the address means for the ignore files
  * @since 0.15.0
  */
-export function databaseFilePath(address: string): DatabaseFilePath {
+export function databaseFilePath(address: string, projectDir: string): DatabaseFilePath {
   if (address.includes('${')) return { kind: 'unresolved' };
-  if (!address.startsWith('file:')) return { kind: 'outside' };
-  const own = posix.normalize(address.slice('file:'.length).split('?')[0]!);
-  // Absolute, escaping the project, or SQLite's in-memory database: nothing to keep out.
-  if (/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) return { kind: 'outside' };
+  if (!/^file:/i.test(address)) return { kind: 'outside' };
+  let file = address.slice('file:'.length).split('?')[0]!;
+  if (file.startsWith('//')) {
+    const slash = file.indexOf('/', 2);
+    const host = slash === -1 ? file.slice(2) : file.slice(2, slash);
+    if (host !== '' && host.toLowerCase() !== 'localhost') return { kind: 'outside' };
+    file = slash === -1 ? '' : file.slice(slash);
+  }
+  if (file === '' || posix.normalize(file) === ':memory:') return { kind: 'outside' };
+  if (file.includes('%')) return { kind: 'unwritable' };
+  const windows = /^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(projectDir);
+  const paths = windows ? win32 : posix;
+  // A Windows file URL spells an absolute drive path as /C:/path.
+  if (windows && /^\/[a-z]:[\\/]/i.test(file)) file = file.slice(1);
+  const relative = paths.relative(projectDir, paths.resolve(projectDir, file));
+  const own = windows ? relative.replaceAll('\\', '/') : relative;
+  if (own === '' || paths.isAbsolute(relative) || /^\.\.(?:\/|$)/.test(own))
+    return { kind: 'outside' };
   // The manifest's own rule check too: a rule it refuses would make the manifest unreadable.
   if (/^[\w./-]+$/.test(own) && dockerignoreLineProblem(`${own}-*`) === undefined)
     return { kind: 'inside', path: own };

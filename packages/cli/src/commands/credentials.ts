@@ -27,6 +27,7 @@ import {
   planAddEnvVariable,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
+  secretEnvIgnoreNotice,
   readProjectText,
   resolveEnvFile,
 } from '../utils/env-planning.ts';
@@ -126,20 +127,14 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  * Runs `setu credentials init`: creates one encrypted credentials file for
  * `SecretsPlugin({ provider: 'credentials-file' })` under the project lock,
  * through the same write chokepoint every command uses. The key is generated in
- * this process. When the project loads a dotenv file it is written there — a
- * file this command creates is owner-only (0600), an existing one keeps its
- * mode — listed in `.gitignore`, and never printed — beside the empty row its
- * committed example carries. That file is never `.env.test`, which is committed; a
- * project that loads no other (a Deno one whose configuration declares no
- * `envFilePath`, or one that lists only `.env.test`), or whose
- * `envFilePath` the reader cannot prove (a computed value, for example), gets the
- * key printed exactly once, only when this run created the file. The
- * declaration is read from the parsed syntax tree by `envFileDeclaration`, and
- * a form it cannot prove is never guessed at — the key is printed instead of
- * written where the application may not load it. In a workspace member whose
- * dotenv file is a custom name the generated `.env`/`.env.*` rules miss, the path is
- * recorded in `setu.workspace.json` so the root `.dockerignore` lists it. An
- * existing target is refused, never overwritten, so values change only through
+ * this process. A project whose configuration identifies an ignored dotenv file
+ * gets the key there, alongside an empty row in the committed example. A new
+ * dotenv file is owner-only (0600), and an existing file keeps its mode.
+ * A missing or uncertain dotenv path, or a nested Git rule that exposes the
+ * dotenv file, requires manual setup. The command prints the key once after
+ * creating the sealed file. A workspace member's custom dotenv path is
+ * recorded in `setu.workspace.json` when the key is written there, so the
+ * root `.dockerignore` lists it. An existing target is refused, never overwritten, so values change only through
  * the editing script in the secrets-plugin README — or, when the key is lost, by
  * deleting the file and running this again.
  *
@@ -261,10 +256,29 @@ async function credentialsUnlocked(
     const runtime = await detectTargetRuntime(deps.fs, dir);
     const config = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
     if (config === null) return EXIT_ERROR;
-    const envFile = await resolveEnvFile(runtime, config ?? undefined);
-    // A workspace member with a custom dotenv name needs that name in the
-    // manifest: the root `.dockerignore` is rendered from it, and the generated
-    // `.env`/`.env.*` rules cannot cover a name they do not match.
+    const candidate = await resolveEnvFile(runtime, config ?? undefined);
+    const currentEnv =
+      candidate === undefined
+        ? undefined
+        : await readProjectText(deps, joinPath(dir, candidate), candidate);
+    if (currentEnv === null) return EXIT_ERROR;
+    const guardEdits: GeneratedFile[] = [];
+    const guards =
+      candidate === undefined
+        ? undefined
+        : await planSecretEnvFileGuards(
+            deps,
+            dir,
+            guardEdits,
+            candidate,
+            keyName,
+            currentEnv !== undefined,
+          );
+    if (guards?.ok === false) return EXIT_ERROR;
+    const blockedBy = guards?.blockedBy;
+    if (blockedBy !== undefined) deps.log(secretEnvIgnoreNotice(keyName, blockedBy));
+    const envFile = blockedBy === undefined ? candidate : undefined;
+    // Record a custom dotenv path for the generated workspace container rules.
     const workspace = await workspaceMemberOf(deps.fs, dir);
     const memberEnvFile =
       workspace !== undefined &&
@@ -272,17 +286,11 @@ async function credentialsUnlocked(
       !isCoveredDotenvName(envFile.split('/').at(-1) ?? '')
         ? envFile
         : undefined;
-    // Whether the dotenv file was already there: a file Git may already track
-    // gets the untrack hint beside the entry added for it.
-    let envExisted = false;
     if (envFile !== undefined) {
-      const text = await readProjectText(deps, joinPath(dir, envFile), envFile);
-      if (text === null) return EXIT_ERROR;
-      envExisted = text !== undefined;
       // A file that already assigns the variable — commented out included —
       // keeps the value it holds: this command writes a NEW key, and a key that
       // opens nothing is worse than no key at all.
-      if (assignedEnvValue(text ?? '', keyName) !== undefined) {
+      if (assignedEnvValue(currentEnv ?? '', keyName) !== undefined) {
         deps.error(
           `${escapeName(keyName)} is already assigned in ${escapeName(envFile)}; ` +
             '`setu credentials init` never overwrites it. Remove that line, or run ' +
@@ -311,16 +319,7 @@ async function credentialsUnlocked(
           '',
         );
         if (!dotenv.ok) return EXIT_ERROR;
-        planned.push(...rows);
-        const guards = await planSecretEnvFileGuards(
-          deps,
-          dir,
-          planned,
-          envFile,
-          keyName,
-          envExisted,
-        );
-        if (!guards.ok) return EXIT_ERROR;
+        planned.push(...rows, ...guardEdits);
         if (memberEnvFile !== undefined && workspace !== undefined) {
           // The manifest and the root container files are updates of existing
           // files, reported like the other rows; the plan writes none of them.
@@ -354,7 +353,7 @@ async function credentialsUnlocked(
     const contents = await sealCredentials(crypto.subtle, key, {}, randomBytes);
     throwIfInterrupted(deps.interrupt);
     const edits: GeneratedFile[] = [];
-    let notices: readonly string[] = [];
+    const notices = guards?.notices ?? [];
     let workspaceEdits: readonly GeneratedFile[] = [];
     if (envFile !== undefined) {
       const planned = await planAddEnvVariable(
@@ -367,13 +366,7 @@ async function credentialsUnlocked(
         key,
       );
       if (!planned.ok) return EXIT_ERROR;
-      // The dotenv file holds a secret, so it gets the safeguards `setu add auth`
-      // gives the file its signing secrets live in: the .gitignore entry with its
-      // line and untrack hint, and the .dockerignore row. Their lines are printed
-      // only once the write below has succeeded.
-      const guards = await planSecretEnvFileGuards(deps, dir, edits, envFile, keyName, envExisted);
-      if (!guards.ok) return EXIT_ERROR;
-      notices = guards.notices;
+      edits.push(...guardEdits);
       // A custom name in a workspace member is recorded so the managed root
       // `.dockerignore` lists it: the generated `.env`/`.env.*` rules miss it,
       // and the image would otherwise copy the key beside the sealed file.

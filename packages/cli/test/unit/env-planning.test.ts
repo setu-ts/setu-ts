@@ -79,21 +79,36 @@ async function planned(
 }
 
 describe('the path rule a database address goes through', () => {
+  const project = '/home/me/shop';
+
   it.each([
     ['file:mine.db', 'mine.db'],
     ['file:./mine.db', 'mine.db'],
+    ['file:./local.db', 'local.db'],
     ['file:./.data/mine.db', '.data/mine.db'],
     ['file:data/./mine.db', 'data/mine.db'],
     ['file:data/../mine.db', 'mine.db'],
     ['file:mine.db?mode=rwc', 'mine.db'],
+    ['file:data/a.db?mode=rwc', 'data/a.db'],
+    ['FILE:up.db', 'up.db'],
+    ['file:../shop/back.db', 'back.db'],
+    ['file:/home/me/shop/data/abs.db', 'data/abs.db'],
+    ['file:///home/me/shop/data/abs.db', 'data/abs.db'],
+    ['file://localhost/home/me/shop/data/abs.db', 'data/abs.db'],
   ] as const)('reads %s as the project file %s', (address, path) => {
-    expect(databaseFilePath(address)).toEqual({ kind: 'inside', path });
+    expect(databaseFilePath(address, project)).toEqual({ kind: 'inside', path });
   });
 
   it.each([
     'file:../shared.db',
     'file:data/../../shared.db',
     'file:/var/shared.db',
+    'file:../other/x.db',
+    'file:/home/me/shop-old/x.db',
+    'file:/home/me/shop',
+    './data/bare.db',
+    'file://other/home/me/shop/db',
+    'file://localhost',
     'file:///var/shared.db',
     'file:',
     ':memory:',
@@ -101,19 +116,31 @@ describe('the path rule a database address goes through', () => {
     'file::memory:?cache=shared',
     'libsql://ws.example.dev/db',
     'postgresql://u:hidden@db/app',
+    'postgres://localhost/app',
   ] as const)('reads %s as nothing to list', (address) => {
-    expect(databaseFilePath(address)).toEqual({ kind: 'outside' });
+    expect(databaseFilePath(address, project)).toEqual({ kind: 'outside' });
   });
 
   it.each(['file:${DB}.db', '${DATABASE}'])('cannot tell what %s names', (address) => {
-    expect(databaseFilePath(address)).toEqual({ kind: 'unresolved' });
+    expect(databaseFilePath(address, project)).toEqual({ kind: 'unresolved' });
   });
 
   it.each([
     ['holds a space', 'file:./shared.db copy'],
+    ['holds an escape', 'file:./shared%20db'],
     ['is longer than a manifest rule may be', `file:${'x'.repeat(4096)}`],
   ])('reports a name that %s, without spelling it', (_reason, address) => {
-    expect(databaseFilePath(address)).toEqual({ kind: 'unwritable' });
+    expect(databaseFilePath(address, project)).toEqual({ kind: 'unwritable' });
+  });
+
+  it.each([
+    ['file:./data/test.db', { kind: 'inside', path: 'data/test.db' }],
+    ['file:///C:/Shop/data/absolute.db', { kind: 'inside', path: 'data/absolute.db' }],
+    ['file://localhost/c:/shop/data/absolute.db', { kind: 'inside', path: 'data/absolute.db' }],
+    ['file:D:/Shop/data/absolute.db', { kind: 'outside' }],
+    ['file:C:/Shop-old/data/absolute.db', { kind: 'outside' }],
+  ] as const)('resolves %s in a Windows project', (address, expected) => {
+    expect(databaseFilePath(address, 'C:/Shop')).toEqual(expected);
   });
 });
 

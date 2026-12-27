@@ -29,6 +29,22 @@ import { createFakeFs } from '../fixtures/fake-fs.ts';
 const POSTGRES = 'postgresql://postgres:postgres@127.0.0.1:5432/app_test';
 const SQLITE = 'file:./test.db';
 
+const TEST_ADDRESSES = [
+  [' ', '.env.test names no test database'],
+  ['postgres://localhost', 'Add the database name'],
+  ['postgres://localhost/', 'Add the database name'],
+  ['postgresql://u:p@db:5432', 'Add the database name'],
+  ['postgresql://u:hidden@db:5432', 'Add the database name'],
+  ['POSTGRES://localhost', 'Add the database name'],
+  ['postgres://localhost?sslmode=disable', 'Add the database name'],
+  ['postgres://localhost/app_test', undefined],
+  ['postgres:///app_test?host=/tmp', undefined],
+  ['mysql://localhost/app_test', undefined],
+  ['file:./test.db', undefined],
+  ['libsql://db-org.turso.io', undefined],
+  ['postgres://u:hidden@bad host/app_test', undefined],
+] as const;
+
 /** A scaffolded project in memory, with what its commands printed. */
 async function project(runtime = 'node', template = 'rest') {
   const fs = createFakeFs();
@@ -134,6 +150,48 @@ describe('setu add database and the test database', () => {
       expect(p.out.join('\n')).toContain(`: those that use ${other} stop with an error.`);
     }
   });
+
+  it.each([
+    ['a direct call', 'assertTestDatabase();', true],
+    ['an awaited call', 'await assertTestDatabase();', true],
+    ['a call on the same line as its condition', 'if (x) assertTestDatabase();', true],
+    ['a parenthesized callee', '(assertTestDatabase)();', true],
+    ['a block comment', '/*\nassertTestDatabase();\n*/', false],
+    ['a line comment', '// assertTestDatabase();', false],
+    ['template text', 'const text = `\nassertTestDatabase();\n`;', false],
+    ['a declaration', 'function assertTestDatabase() {}', false],
+    ['an import', "import { assertTestDatabase } from './mine.ts';", false],
+    ['an incomplete file', 'assertTestDatabase();\nconst =', false],
+  ] as const)('finds the check only in a parsed call: %s', async (_title, source, found) => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) await p.write(file, source);
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
+      expect(p.read(file)).toBe(source);
+      expect(p.out.join('\n').includes(`${file} was edited`)).toBe(!found);
+    }
+    expect(p.out.join('\n').includes('stop with an error')).toBe(found);
+  });
+
+  it.each(TEST_ADDRESSES.filter(([, reason]) => reason !== undefined))(
+    'reports a refused test address without promising a database: %s',
+    async (address, reason) => {
+      const p = await project();
+      const text = `DATABASE_URL=${JSON.stringify(address)}\n`;
+      await p.write('.env.test', text);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.read('.env.test')).toBe(text);
+      const out = p.out.join('\n');
+      expect(out).toContain(
+        reason === '.env.test names no test database' ? 'have no database of their own' : reason,
+      );
+      expect(out).not.toContain('The tests have their own database');
+      expect(out).not.toContain('stop with an error');
+      if (address.trim() !== '') expect(out).not.toContain(address);
+      expect(out).not.toContain('hidden');
+    },
+  );
 
   it('looks for the check once in a file of blank lines', async () => {
     const p = await project();
@@ -280,6 +338,18 @@ describe('setu add database and the test database', () => {
     }
   });
 
+  it('ignores an absolute SQLite address in the project dotenv file', async () => {
+    const p = await project();
+    await p.write('.env', 'DATABASE_URL=file:///work/svc/data/local-absolute.db\n');
+    expect(
+      await p.run(['add', 'database', '--dialect', 'sqlite', '--type', 'drizzle', '--yes']),
+    ).toBe(0);
+    for (const ignore of ['.gitignore', '.dockerignore'])
+      expect(p.read(ignore).split('\n')).toEqual(
+        expect.arrayContaining(['data/local-absolute.db', 'data/local-absolute.db-*']),
+      );
+  });
+
   it('gives each workspace member a test database of its own', async () => {
     const fs = createFakeFs();
     const out: string[] = [];
@@ -403,6 +473,19 @@ describe('a workspace member keeps its file database out of the image', () => {
       rootDockerignore: () => fs.read('/work/shop/.dockerignore'),
     };
   }
+
+  it('records an absolute SQLite address relative to its workspace member', async () => {
+    const m = await member();
+    await m.fs.writeFile(
+      `${m.dir}/.env`,
+      new TextEncoder().encode(`DATABASE_URL=file:${m.dir}/data/member-absolute.db\n`),
+    );
+    expect(await m.run(ADD, m.dir), m.out.join('\n')).toBe(0);
+    expect(m.readManifest().members[0]?.deploy?.dockerignore).toEqual(
+      expect.arrayContaining(['data/member-absolute.db', 'data/member-absolute.db-*']),
+    );
+    expect(m.rootDockerignore()).toContain('apps/api/data/member-absolute.db\n');
+  });
 
   it.each(['node', 'bun', 'deno'])(
     'records the files a %s member writes in the manifest and the root .dockerignore, and a re-run writes nothing',
@@ -695,9 +778,33 @@ describe('the generated files, run', () => {
     }
   });
 
-  it('leaves a project without a test database of its own as it was', async () => {
+  it.each(TEST_ADDRESSES)(
+    'checks a test database address before starting: %s',
+    async (address, refusal) => {
+      await files({
+        '.env.test': `DATABASE_URL=${JSON.stringify(address)}\n`,
+        'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
+        'test/support/server.ts': renderTestServer('node'),
+        'run.ts':
+          "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+        [MIGRATE_TEST_PATH]: '// test migration entry\n',
+      });
+      const result = node('run.ts', { DATABASE_URL: address });
+      expect(result.code).toBe(1);
+      expect(result.text).toContain(refusal ?? 'Error: started');
+      expect(result.text.includes('Error: started')).toBe(refusal === undefined);
+      if (refusal !== undefined && address.trim() !== '')
+        expect(result.text).not.toContain(address);
+      expect(result.text).not.toContain('hidden');
+    },
+  );
+
+  it.each([
+    ['an unset address', 'SESSION_SECRET=x\n'],
+    ['a blank address', 'DATABASE_URL=" "\n'],
+  ])('allows %s in a project without a migration script', async (_title, text) => {
     await files({
-      '.env.test': 'SESSION_SECRET=x\n',
+      '.env.test': text,
       'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
       'test/support/server.ts': renderTestServer('node'),
       'run.ts':

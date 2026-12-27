@@ -387,16 +387,28 @@ export async function planAdoption(
         `still at the root into ${memberRoot} by hand, and list it in ${memberIgnore}.`,
     );
   else if (declaration.kind === 'paths' && configuredPath === undefined) {
-    // `.env.test` is committed; it and a file in a folder that moves are moved already.
     const own = declaration.paths.filter((path) => !isEnvTestPath(path));
-    const left = own.filter((path) => !files.some((file) => file.from === path));
-    if (own.length > 0)
+    const moving = new Set(files.map((file) => file.from));
+    // Root and moving test files need no instruction. Other test files are
+    // moved by hand and stay committed at the new path.
+    const left = declaration.paths.filter((path) => {
+      if (moving.has(path)) return false;
+      if (!isEnvTestPath(path)) return true;
+      return path.includes('/') && !ADOPTED_DIRECTORIES.includes(path.split('/')[0] ?? '');
+    });
+    const move =
+      left.length > 0
+        ? `Move those you have of ${left.join(', ')} into ${memberRoot} by hand`
+        : undefined;
+    const list = own.length > 0 ? `${own.join(', ')} in ${memberIgnore}` : undefined;
+    if (move !== undefined || list !== undefined)
       notes.push(
         `${CONFIG_MODULE} names several dotenv files. ` +
-          (left.length > 0
-            ? `Move those you have of ${left.join(', ')} into ${memberRoot} by hand, and list `
-            : 'List ') +
-          `${own.join(', ')} in ${memberIgnore}.`,
+          (move === undefined
+            ? `List ${list}.`
+            : list === undefined
+              ? `${move}.`
+              : `${move}, and list ${list}.`),
       );
   }
   // Inside a folder that moves, the file goes with it and its path still holds.

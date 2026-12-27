@@ -22,6 +22,8 @@ import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
 import {
+  loadConfigParser,
+  parseFile,
   parseConfigAst,
   type AuthSignedValuesState,
   type FactSource,
@@ -52,6 +54,8 @@ import {
   withControllerArtifact,
 } from '../seams/http.ts';
 import { renderModuleIndex } from '../seams/modules.ts';
+import { identifierName, isNode, type AstNode } from '../diagnostics/ast.ts';
+import { AST_METADATA } from '../diagnostics/config-bindings.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
@@ -93,6 +97,7 @@ import {
   planMemberDatabaseIgnores,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
+  secretEnvIgnoreNotice,
   readProjectText,
   withEnvVariable,
   resolveEnvFile,
@@ -114,6 +119,9 @@ import {
   APP_SUPPORT_PATH,
   MODULE_CONTEXT_PATH,
   renderModuleContextSupport,
+  postgresAddressNeedsDatabase,
+  TEST_DATABASE_NAME_REQUIRED,
+  TEST_DATABASE_REFERENCE,
   renderTestAppSupport,
   renderTestServer,
   renderTestServerWithoutDatabaseCheck,
@@ -5432,10 +5440,27 @@ async function addOne(
       return value;
     });
     if (!env.ok) return EXIT_ERROR;
-    const { envFile } = env;
+    const candidate = env.envFile;
+    const existing =
+      candidate === undefined
+        ? undefined
+        : await readProjectText(deps, joinPath(dir, candidate), candidate);
+    if (existing === null) return EXIT_ERROR;
+    const guards =
+      candidate === undefined
+        ? undefined
+        : await planSecretEnvFileGuards(
+            deps,
+            dir,
+            edits,
+            candidate,
+            variableName,
+            existing !== undefined,
+          );
+    if (guards?.ok === false) return EXIT_ERROR;
+    const blockedBy = guards?.blockedBy;
+    const envFile = blockedBy === undefined ? candidate : undefined;
     if (envFile !== undefined) {
-      const existing = await readProjectText(deps, joinPath(dir, envFile), envFile);
-      if (existing === null) return EXIT_ERROR;
       // The registration is written only for a value the app can load: one this
       // run generated, or one the file already holds at the 32-byte floor the
       // signing plugins refuse below. A commented-out, inline-emptied or short
@@ -5548,31 +5573,19 @@ async function addOne(
           else signedValuesUsable = true;
         }
       }
-      // The dotenv file is where the signing secret lives, so it gets every
-      // safeguard the shared planner owes one: the .gitignore entry with its
-      // line and the untrack hint, and the .dockerignore row keeping an image
-      // from copying it.
-      const guards = await planSecretEnvFileGuards(
-        deps,
-        dir,
-        edits,
-        envFile,
-        variableName,
-        existing !== undefined,
-      );
-      if (!guards.ok) return EXIT_ERROR;
-      // A dry run writes nothing, so it must never claim it added an entry; the
-      // planned "would create"/"would update" lines below carry the plan.
-      if (args.flags['dry-run'] !== true) for (const notice of guards.notices) deps.log(notice);
+      if (args.flags['dry-run'] !== true)
+        for (const notice of guards?.notices ?? []) deps.log(notice);
       edits.push(...envEdits);
     } else {
-      deps.log(secretEnvironmentLine(declaration, variableName));
+      deps.log(secretEnvironmentLine(declaration, variableName, blockedBy));
       if (signedValuesRequested) {
-        deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
+        deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET', blockedBy));
         signedValuesProblem =
-          declaration?.kind === 'unreadable'
-            ? `The CLI could not tell which dotenv file ${CONFIG_MODULE} loads, so signedValues was not added.`
-            : "This project's config names no dotenv file for its secrets, so signedValues was not added.";
+          blockedBy !== undefined
+            ? `The nested ignore rule requires manual setup, so signedValues was not added.`
+            : declaration?.kind === 'unreadable'
+              ? `The CLI could not tell which dotenv file ${CONFIG_MODULE} loads, so signedValues was not added.`
+              : "This project's config names no dotenv file for its secrets, so signedValues was not added.";
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
@@ -6358,6 +6371,13 @@ async function addOne(
       if (testValues === undefined) return EXIT_ERROR;
       // Both files that start the application for tests check the address first.
       const checking: string[] = [];
+      const supportParser = await loadConfigParser();
+      const editedSupport = (file: string): void =>
+        deps.log(
+          `  ${file} was edited, so it was left alone. Check the address before createApp(): throw ` +
+            'when .env.test names no DATABASE_URL, its address contains ${, or process.env.DATABASE_URL is another address. ' +
+            'A PostgreSQL address also needs a database name.',
+        );
       for (const [file, written, checked] of [
         [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
         [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer(runtime)],
@@ -6365,8 +6385,12 @@ async function addOne(
         const path = joinPath(dir, file);
         const current = await readExistingText(deps.fs, path);
         if (current === undefined) continue;
-        // A call, not a mention: the message below promises that these files stop.
-        if (/^[ \t]*assertTestDatabase\(\)/m.test(current)) {
+        const support = parseFile(supportParser, current);
+        if (support === undefined) {
+          editedSupport(file);
+          continue;
+        }
+        if (callsTestDatabaseCheck(support.program)) {
           checking.push(file);
           continue;
         }
@@ -6382,10 +6406,7 @@ async function addOne(
         if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text))) {
           edits.push({ path, contents: checked });
           checking.push(file);
-        } else
-          deps.log(
-            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when .env.test names no DATABASE_URL, its address contains \${, or process.env.DATABASE_URL is another address.`,
-          );
+        } else editedSupport(file);
       }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
       if ((await readExistingText(deps.fs, migratePath)) === undefined) {
@@ -6397,19 +6418,27 @@ async function addOne(
       }
       const testAddress = parseNodeEnv(testValues)['DATABASE_URL'];
       const stops =
-        checking.length === 0 ? '' : `: those that use ${checking.join(' or ')} stop with an error`;
-      deps.log(
-        !testAddress
-          ? configText !== undefined && configNamesEnvTest(configText)
+        checking.length === 0 || (testAddress !== undefined && testAddress !== '')
+          ? ''
+          : `: those that use ${checking.join(' or ')} stop with an error`;
+      if (testAddress === undefined || testAddress.trim() === '')
+        deps.log(
+          configText !== undefined && configNamesEnvTest(configText)
             ? `  The tests have no database of their own while setu.config.ts names .env.test${stops}.`
-            : `  The tests have no database of their own until .env.test names one as DATABASE_URL${stops}. Then run db:migrate:test before them, and again after every new migration.`
-          : `  The tests have their own database, ${
-              // A project's own address may hold a real password.
-              testAddress === testUrl
-                ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
-                : 'the one .env.test names'
-            }. Run db:migrate:test before them, and again after every new migration.`,
-      );
+            : `  The tests have no database of their own until .env.test names one as DATABASE_URL${stops}. Then run db:migrate:test before them, and again after every new migration.`,
+        );
+      else if (testAddress.includes('${')) deps.log(`  ${TEST_DATABASE_REFERENCE}`);
+      else if (postgresAddressNeedsDatabase(testAddress))
+        deps.log(`  ${TEST_DATABASE_NAME_REQUIRED}`);
+      else
+        deps.log(
+          `  The tests have their own database, ${
+            // A project's own address may hold a real password.
+            testAddress === testUrl
+              ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
+              : 'the one .env.test names'
+          }. Run db:migrate:test before them, and again after every new migration.`,
+        );
       // A file database lives in the project: never committed, never copied into an image.
       // One path rule decides for every address this run knows: the local and test ones it
       // writes, the one .env.test names, and the one the project's dotenv file holds.
@@ -6417,16 +6446,16 @@ async function addOne(
       const unspelled: string[] = [];
       const unresolved: string[] = [];
       const keepOut = (address: string, from: string) => {
-        const file = databaseFilePath(address);
+        const file = databaseFilePath(address, dir);
         if (file.kind === 'inside') files.add(file.path);
         else if (file.kind === 'unwritable') unspelled.push(from);
         else if (file.kind === 'unresolved') unresolved.push(from);
       };
-      const localFile = databaseFilePath(config.localUrl);
+      const localFile = databaseFilePath(config.localUrl, dir);
       if (localFile.kind === 'inside') {
         files.add(localFile.path);
         // testUrl is a file: URL exactly when the local one is.
-        const testFile = databaseFilePath(testUrl);
+        const testFile = databaseFilePath(testUrl, dir);
         if (testFile.kind === 'inside') files.add(testFile.path);
         keepOut(testAddress ?? '', ENV_TEST_FILE);
         // The value a dotenv file already assigns counts, in every file the project
@@ -7508,18 +7537,38 @@ async function startTaskBlocks(
     : { file: manifest.file, blocked: access === 'blocked' };
 }
 
+/** Finds a direct call of the test database check in a parsed support file. */
+function callsTestDatabaseCheck(program: AstNode): boolean {
+  const pending = [program];
+  while (pending.length > 0) {
+    const node = pending.pop()!;
+    if (node.type === 'CallExpression' && identifierName(node.callee) === 'assertTestDatabase')
+      return true;
+    for (const [key, value] of Object.entries(node)) {
+      if (AST_METADATA.has(key)) continue;
+      if (Array.isArray(value)) {
+        for (const child of value) if (isNode(child)) pending.push(child);
+      } else if (isNode(value)) pending.push(value);
+    }
+  }
+  return false;
+}
+
 /**
  * The line a run prints for a signing secret when the project loads no dotenv
  * file the CLI may write it in: where to set it instead, and why the CLI could not write it.
  *
  * @param declaration - What the configuration declares, when it could be read
  * @param variableName - The variable the line names
+ * @param blockedBy - A nested ignore file that exposes the dotenv file
  * @returns The message for the log sink
  */
 function secretEnvironmentLine(
   declaration: EnvFileDeclaration | undefined,
   variableName: string,
+  blockedBy: string | undefined,
 ): string {
+  if (blockedBy !== undefined) return secretEnvIgnoreNotice(variableName, blockedBy);
   return declaration?.kind === 'absent'
     ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
         "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."

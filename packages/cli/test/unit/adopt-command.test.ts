@@ -1227,6 +1227,14 @@ describe('runAdoptCommand', () => {
         'setu.config.ts names several dotenv files. Move those you have of .env.local into apps/svc by hand, and list .env.local, src/.env in apps/svc/.gitignore.',
       ],
       [
+        "['conf/.env.test', '.env.test', 'src/.env.test']",
+        'setu.config.ts names several dotenv files. Move those you have of conf/.env.test into apps/svc by hand.',
+      ],
+      [
+        "['conf/.env.test', '.env.local', 'src/.env.test']",
+        'setu.config.ts names several dotenv files. Move those you have of conf/.env.test, .env.local into apps/svc by hand, and list .env.local in apps/svc/.gitignore.',
+      ],
+      [
         "['src/.env', '.env.test']",
         'setu.config.ts names several dotenv files. List src/.env in apps/svc/.gitignore.',
       ],
@@ -1237,6 +1245,8 @@ describe('runAdoptCommand', () => {
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
           `export const config = ConfigPlugin({ envFilePath: ${value} });\n`,
         '/work/svc/.env.local': 'SECRET=1\n',
+        '/work/svc/conf/.env.test': 'ISOLATED=1\n',
+        '/work/svc/src/.env.test': 'ISOLATED=2\n',
         '/work/svc/src/.env': 'OTHER=1\n',
       });
 
@@ -1244,6 +1254,8 @@ describe('runAdoptCommand', () => {
 
       expect(h.fs.read('/work/svc/.env.local')).toBe('SECRET=1\n');
       expect(h.fs.read('/work/svc/apps/svc/src/.env')).toBe('OTHER=1\n');
+      expect(h.fs.read('/work/svc/conf/.env.test')).toBe('ISOLATED=1\n');
+      expect(h.fs.read('/work/svc/apps/svc/src/.env.test')).toBe('ISOLATED=2\n');
       expect(h.out.text()).toContain(note);
     });
 
