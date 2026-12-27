@@ -350,6 +350,7 @@ it.each(['its own', 'an injected'])(
     await flushCloud();
     // Each attempt gave the same connection, and each closes what it got.
     if (kind === 'its own') {
+      expect(amqplib.connect.mock.calls.length).toBeGreaterThan(1);
       expect(connection.closing).toHaveBeenCalledTimes(amqplib.connect.mock.calls.length - 1);
     } else expect(old.channels.map(({ closed }) => closed)).toEqual([true, true]);
   },

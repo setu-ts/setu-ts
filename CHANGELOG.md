@@ -148,7 +148,7 @@ All notable changes to this project are documented here. The format follows
   broker, that is not well-formed Unicode text is refused
   ([upgrade step](docs/upgrading.md#use-well-formed-text-for-queue-and-defaultqueue)).
 - **BREAKING — messaging-plugin** (PR pending) — Once the broker begins to stop, `subscribe`,
-  `subscribeBatch` and `respond` reject on every broker
+  `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
   ([upgrade step](docs/upgrading.md#subscribe-while-the-application-starts)).
 
 ### Added
@@ -484,6 +484,8 @@ All notable changes to this project are documented here. The format follows
   compresses a dead-letter copy first when its key or headers are large.
 - **messaging-plugin** (PR pending) — A custom broker whose `drain()` fails is logged also with
   `drainTimeoutMs: 0`.
+- **messaging-plugin** (PR pending) — A stop no longer waits without a limit when Redis or RabbitMQ
+  does not answer a reply inbox that is still opening.
 - **messaging-plugin** (PR pending) — A custom broker that is connected again is drained at each
   stop.
 - **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a

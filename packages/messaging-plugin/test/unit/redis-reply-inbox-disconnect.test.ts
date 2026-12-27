@@ -1,6 +1,7 @@
 /** A Redis Streams reply inbox that opens while its broker disconnects, and one that begins too late. */
 import { describe, expect, it, vi } from 'vitest';
 import { RedisStreamsBroker } from '../../src/brokers/redis-streams-broker.ts';
+import { RequestReplyCore } from '../../src/brokers/request-reply-core.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { flushCloud } from '../fixtures/cloud-transports.ts';
@@ -136,6 +137,45 @@ describe('a Redis Streams handler that waits for a reply while the broker discon
     },
   );
 
+  it('makes an inbox expire although Redis does not answer until after the stop', async () => {
+    const clock = clockRuntime();
+    const client = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+      client,
+      pollIntervalMs: 5,
+    });
+    await broker.connect();
+    const group = vi.spyOn(client, 'xgroup').mockReturnValue(new Promise(() => {}));
+    const refused = broker.request('price', {}).catch((error: Error) => error.message);
+    await flushCloud();
+    await clock.finish(broker.disconnect());
+    expect(group).toHaveBeenCalledOnce();
+    expect(
+      client.calls.filter(({ method, args }) => method === 'call' && args[0] === 'EXPIRE'),
+    ).toHaveLength(1);
+    await refused;
+  });
+
+  it.each([
+    [2_000, 3_000],
+    [0, 6_000],
+  ])(
+    'waits for the blocking read of an open inbox (blockSizeMs %i)',
+    async (blockSizeMs, bound) => {
+      const clock = clockRuntime();
+      const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+        client: new FakeRedisStreamsClient({ now: clock.runtime.hrtime }),
+        pollIntervalMs: 5,
+        blockSizeMs,
+      });
+      await broker.connect();
+      const close = vi.spyOn(RequestReplyCore.prototype, 'close');
+      await clock.finish(broker.disconnect());
+      expect(close).toHaveBeenCalledWith({ retireBoundMs: bound });
+      close.mockRestore();
+    },
+  );
+
   it('ends the stop when Redis never answers an inbox that is opening', async () => {
     const clock = clockRuntime();
     const client = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
@@ -151,7 +191,7 @@ describe('a Redis Streams handler that waits for a reply while the broker discon
     await flushCloud();
     const started = clock.runtime.hrtime();
     await clock.finish(broker.disconnect());
-    expect(clock.runtime.hrtime() - started).toBeLessThanOrEqual(1_000);
+    expect(clock.runtime.hrtime() - started).toBeLessThanOrEqual(1_100);
     expect(await refused).toBe('Broker disconnected before a reply was received');
     expect(clock.timerCount()).toBe(0);
   });
