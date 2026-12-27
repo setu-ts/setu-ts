@@ -106,7 +106,8 @@ describe('SMTP', () => {
         port: await smtp(script),
         connectionTimeoutMs: 300,
         greetingTimeoutMs: 300,
-        socketTimeoutMs: 300,
+        // The first limit reached decides the status, so only one of them may be short.
+        socketTimeoutMs: script.greeting === silence ? 5_000 : 300,
       });
       await provider.connect();
       expect(await statusOf(provider.send(mail))).toBe(status);
