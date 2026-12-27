@@ -6992,19 +6992,20 @@ instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
   checks them after its write and deletes its own write when one is present (a `'refused'` outcome,
   no `Set-Cookie`, one `debug` line with no id). It holds on a linearizable store that does not
   evict live keys. Since 0.15.0 a commit or regeneration whose row is gone is refused also without a
-  marker, except a regeneration when another one has already moved the session to a new id and
-  nobody signed out there. `restoreRevocationCheck` closes the one-round-trip window for a request
-  that starts during a racing commit. Markers expire one second after `maxAge`, and a commit whose
-  request loaded the session `maxAge` or more ago is refused (a regeneration or a `clear()` sign-out
-  refused that way still revokes the old id); a commit that reaches its marker check that late ends
-  its session (deleting its row under a `revoked` marker, which every commit and regeneration that
-  checks its markers afterwards refuses (one that committed during the stall keeps its new id),
-  without following its successor links; a stalled regeneration deletes only its new row). A
-  regeneration that stays in the store also writes a link, `successor:<old id>`, before its marker
-  check, naming the new id, and a sign-out of the old id revokes the whole chain of linked ids, also
-  when the old id was replaced before the request arrived, if that request commits its session or
-  throws after `clear()` and `regenerate()` (a failed regeneration's cleanup never touches a link);
-  when two requests regenerate one id at once, only the later successor is named.
+  marker, except a regeneration when another one has already moved the session to a new id and no
+  sign-out there is seen (the session README, "Revocation under concurrency", names the limits).
+  `restoreRevocationCheck` closes the one-round-trip window for a request that starts during a
+  racing commit. Markers expire one second after `maxAge`, and a commit whose request loaded the
+  session `maxAge` or more ago is refused (a regeneration or a `clear()` sign-out refused that way
+  still revokes the old id); a commit that reaches its marker check that late ends its session
+  (deleting its row under a `revoked` marker, which every commit and regeneration that checks its
+  markers afterwards refuses (one that committed during the stall keeps its new id), without
+  following its successor links; a stalled regeneration deletes only its new row). A regeneration
+  that stays in the store also writes a link, `successor:<old id>`, before its marker check, naming
+  the new id, and a sign-out of the old id revokes the whole chain of linked ids, also when the old
+  id was replaced before the request arrived, if that request commits its session or throws after
+  `clear()` and `regenerate()` (a failed regeneration's cleanup never touches a link); when two
+  requests regenerate one id at once, only the later successor is named.
 - **Cache marking (0.14.0).** The middleware writes `Cache-Control: private, no-store` and
   `Vary: Cookie` on a response for a restored session holding application data (before the handler),
   at the first application write, and at a `getCsrfToken` read; an anonymous response that read the
@@ -7048,11 +7049,11 @@ instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
   (`SESSION_TENANT_BINDING_KEY` in `@setu-ts/common`), the commit seals the data into the cookie
   under an internal `held: 'cookie'` marker and writes no store row, and the load restores it
   without a store read; a marker over any other key is refused as no session. The first write of
-  another key writes the row and returns the cookie to an opaque id; a `clear()` or a `regenerate()`
-  that leaves only reserved keys deletes the row of a stored session, so a copy of the earlier
-  id-only cookie restores nothing. Deleting its last key with `delete()` keeps an empty row (since
-  0.15.0) and is no sign-out. Anonymous traffic rendering a form therefore adds no row. A build
-  before 0.10.0 reading such a cookie misses the store and starts a fresh session. No
+  another key writes the row and returns the cookie to an opaque id; a `clear()`, `regenerate()` or
+  `setPersistence()` that leaves only reserved keys deletes the row of a stored session, so a copy
+  of the earlier id-only cookie restores nothing. Deleting its last key with `delete()` keeps an
+  empty row (since 0.15.0) and is no sign-out. Anonymous traffic rendering a form therefore adds no
+  row. A build before 0.10.0 reading such a cookie misses the store and starts a fresh session. No
   `ISessionStore` member changes.
 - **Expiry is server-authoritative.** A cookie's `Max-Age` is client-controlled, so `maxAge` is
   enforced from a wall-clock stamp inside the sealed payload. Both stamps come from `runtime.now()`

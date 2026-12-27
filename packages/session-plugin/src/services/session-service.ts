@@ -294,8 +294,8 @@ export class SessionService implements ISessionService {
    * markers after its write and deletes its own write when the session was
    * signed out or superseded while this request ran, so an in-flight request
    * cannot undo a `destroy()` or `regenerate()`. A commit whose row is gone is
-   * refused too, except a regeneration another regeneration overtook, when nobody
-   * signed out there. A refused
+   * refused too, except a regeneration another regeneration overtook, when no sign-out
+   * there is seen. A refused
    * commit sends no cookie.
    *
    * @param ctx - The request context

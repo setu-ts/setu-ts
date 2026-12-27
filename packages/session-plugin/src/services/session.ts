@@ -19,7 +19,7 @@ import { CSRF_SESSION_KEY } from '../csrf/token.ts';
 /**
  * The reserved keys the framework itself writes: the form-CSRF token and the tenant binding. On the
  * store strategy a session holding only these is sealed into the cookie (M113e, V9-46), except a
- * stored one whose last key was deleted, which keeps its row. Reading or writing them does not make a response per-visitor: only the application's own keys do.
+ * stored one whose last key a `delete()` removed, which keeps its row. Reading or writing them does not make a response per-visitor: only the application's own keys do.
  */
 export const RESERVED_SESSION_KEYS: ReadonlySet<string> = new Set([
   CSRF_SESSION_KEY,

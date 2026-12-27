@@ -162,7 +162,7 @@ Deleting the last key keeps the session in the store, empty. The session keeps i
 
 A request no longer writes back a session whose row is gone; the visitor is signed out. The
 exception is a request that calls `regenerate()` or `setPersistence()` itself after another one has
-already moved the session to a new id, when nobody has signed out there. Also when another request
+already moved the session to a new id, when no sign-out there is seen. Also when another request
 called `regenerate()` and then failed, a second `regenerate()` is refused, and the visitor signs in
 again. Use Redis with `noeviction`, or a dedicated instance, so that no row disappears early.
 
@@ -2536,7 +2536,7 @@ below 10 (or 125) if it must run first.
 
 - A commit writes this request's changes onto the current row; set `storeCommit: 'snapshot'` to keep
   writing the whole payload. A commit whose row is gone is refused (with `'snapshot'`, and for
-  `regenerate()`, since 0.15.0).
+  `regenerate()`, [since 0.15.0](#keep-sessions-in-a-store-that-does-not-evict-them)).
 - A sign-out or regeneration writes a `revoked:<id>` or `superseded:<id>` marker beside the session
   rows, so a custom `ISessionStore` sees those ids; a commit finding its session revoked is refused
   and sends no cookie.
