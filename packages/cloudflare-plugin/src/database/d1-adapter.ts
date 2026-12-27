@@ -21,6 +21,7 @@ import type { ID1Database } from '../bindings/facades.ts';
 import { isD1Database } from '../bindings/facades.ts';
 import { CloudflareBindingMissingError, CloudflareUnsupportedError } from '../errors.ts';
 import type { D1Target } from './d1-sql.ts';
+import { foldName } from './d1-sql.ts';
 import {
   createD1DataSource,
   createD1TransactionDataSource,
@@ -230,7 +231,19 @@ export class D1Adapter implements IDatabaseAdapter {
   entityKey(entity: string): string {
     const table = this.#tables[entity]?.table ?? entity;
     if (typeof table !== 'string') return entity;
-    return table.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    return foldName(table);
+  }
+
+  /**
+   * The key of the column `field` reaches: its name with ASCII `A`–`Z`
+   * lowercased, since SQLite ignores ASCII case in a column name.
+   *
+   * @param field - The field name of a write or a query
+   * @returns The key of the column that name reaches
+   * @since 0.15.0
+   */
+  fieldKey(field: string): string {
+    return foldName(field);
   }
 
   /**

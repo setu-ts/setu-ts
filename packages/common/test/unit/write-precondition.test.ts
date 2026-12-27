@@ -9,6 +9,10 @@ function problemOf(...args: [unknown] | [unknown, unknown]): string | undefined 
   return checked.ok ? undefined : checked.problem;
 }
 
+/** An equality map of `count` fields. */
+const named = (count: number): WritePrecondition =>
+  Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, 1]));
+
 describe('portable write preconditions', () => {
   const accepted: WritePrecondition[] = [
     { status: 'pending' },
@@ -19,9 +23,10 @@ describe('portable write preconditions', () => {
     Object.assign(Object.create(null), { n: 1 }),
     { n: -0 },
     { n: Number.MAX_VALUE },
+    named(1_000),
   ];
   for (const where of accepted) {
-    it(`accepts ${JSON.stringify(where)}`, () => {
+    it(`accepts ${JSON.stringify(where).slice(0, 60)}`, () => {
       expect(problemOf(where)).toBeUndefined();
       expect(problemOf(where, { status: 'sent' })).toBeUndefined();
     });
@@ -46,6 +51,7 @@ describe('portable write preconditions', () => {
     { '': 'x' },
     { $where: 'x' },
     { 'a.b': 1 },
+    named(1_001),
   ];
   for (const [index, where] of refused.entries()) {
     it(`refuses input ${index} without echoing caller input`, () => {
@@ -56,6 +62,20 @@ describe('portable write preconditions', () => {
       expect(problemOf(where, { n: 2 })).toBeDefined();
     });
   }
+  it.each([
+    [1_000, undefined],
+    [1_001, 'The write precondition may not name more than 1000 fields.'],
+  ])('reads the names of %i fields once', (count, problem) => {
+    let reads = 0;
+    const counted = new Proxy(named(count), {
+      ownKeys: (target) => {
+        reads++;
+        return Reflect.ownKeys(target);
+      },
+    });
+    expect(problemOf(counted)).toBe(problem);
+    expect(reads).toBe(1);
+  });
   it('refuses empty, undefined and non-plain update payloads', () => {
     for (const data of [{}, undefined, null, [], 'x', new Date(0), Object.create({ n: 1 })]) {
       expect(problemOf({ status: 'pending' }, data)).toBeDefined();

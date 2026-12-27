@@ -244,6 +244,51 @@ describe('createDatabaseRoleSource', () => {
     ]);
   });
 
+  it('asks about 2,001 scopes with one clause for each scope type', async () => {
+    const filters: unknown[] = [];
+    const service = {
+      getRepository: () => ({
+        findAll: (options: { filter: unknown }) => {
+          filters.push(options.filter);
+          return Promise.resolve([]);
+        },
+      }),
+    } as unknown as IDatabaseService;
+    const scopes = [
+      ...Array.from({ length: 2_000 }, (_, index) => ({ type: 'tenant', id: `t${index}` })),
+      { type: 'project', id: 'p1' },
+    ];
+    await createDatabaseRoleSource({ entity: 'roles' })(registry(service)).rolesFor(scopes, live);
+    const compare = (field: string, operator: string, value: unknown) => ({
+      type: 'comparison',
+      field,
+      operator,
+      value,
+    });
+    expect(filters).toEqual([
+      {
+        type: 'or',
+        filters: [
+          {
+            type: 'and',
+            filters: [
+              compare('scopeType', 'eq', 'tenant'),
+              compare(
+                'scopeId',
+                'in',
+                scopes.slice(0, 2_000).map(({ id }) => id),
+              ),
+            ],
+          },
+          {
+            type: 'and',
+            filters: [compare('scopeType', 'eq', 'project'), compare('scopeId', 'eq', 'p1')],
+          },
+        ],
+      },
+    ]);
+  });
+
   it('makes no query for no scopes, and refuses a dead deadline', async () => {
     const source = createDatabaseRoleSource({ entity: 'roles' })(registry(await seededRoles()));
     expect(await source.rolesFor([], live)).toEqual([]);

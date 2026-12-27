@@ -752,7 +752,7 @@ describe('filter conformance — one query, every adapter (§3.7)', () => {
     const adapter = new PrismaAdapter({ prismaClient: bare });
     await adapter.connect();
     const ds = adapter.createDataSource('User');
-    expect(() => ds.findAll(query({ filter: CASES[0].filter }))).toThrow(/provider/);
+    await expect(ds.findAll(query({ filter: CASES[0].filter }))).rejects.toThrow(/provider/);
   });
 
   it('Memory and Drizzle both refuse an unknown orderBy column, by name', async () => {
@@ -950,8 +950,8 @@ describe('findPage cursor-walk conformance — one walk, every data source (§3.
         `${name} rows`,
       ).toEqual(referenceRows);
       // The shared `mintNextCursor` produces a byte-identical token on every
-      // adapter — the whole point of the helpers living in `common`.
-      if (name === 'd1') {
+      // adapter but two: D1 binds the table too, and Prisma adds a precision mark.
+      if (name === 'd1' || name === 'prisma') {
         const { decodeCursor } = await import('@setu-ts/common');
         expect(decodeCursor(page.nextCursor!)?.orderedValues).toEqual(
           decodeCursor(referenceCursor!)?.orderedValues,

@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/pg-proxy';
 import { pgTable, text } from 'drizzle-orm/pg-core';
 import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import { createDrizzleDatabase } from '../../src/query/drizzle-database.ts';
-import { UnknownPayloadFieldError } from '../../src/errors.ts';
+import { InvalidQueryError, UnknownPayloadFieldError } from '../../src/errors.ts';
 import { unknownColumnError } from '../../src/query/query-builder.ts';
 import { renderDiagnosticName, renderKeyValue } from '../../src/errors/diagnostic-name.ts';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
@@ -143,6 +143,6 @@ describe('non-string names (M113g audit L7)', () => {
         select: [123 as unknown as string],
       });
     }).not.toThrow();
-    await expect(result).rejects.toThrow(/has no <number> column/);
+    await expect(result).rejects.toThrow(InvalidQueryError);
   });
 });

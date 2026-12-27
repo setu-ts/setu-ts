@@ -598,7 +598,8 @@ export function renderRootPackageJson(): string {
       engines: { node: NODE_ENGINES_RANGE },
       type: 'module',
       scripts: {
-        check: 'tsc -p tsconfig.check.json --noEmit',
+        check:
+          'node --max-old-space-size=8192 node_modules/typescript/bin/tsc -p tsconfig.check.json --noEmit',
         'ci:local': 'node scripts/local-ci.ts',
         'check:apps': 'node scripts/check-apps.ts',
         'check:browser': 'node apps/full-stack/browser/harness.ts',

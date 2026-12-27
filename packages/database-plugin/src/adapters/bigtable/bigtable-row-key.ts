@@ -9,6 +9,7 @@
  * @module
  */
 import type { EntityKey } from '@setu-ts/common';
+import { InvalidFieldValueError } from '@setu-ts/common';
 import { UnsupportedQueryFeatureError } from '../../errors.ts';
 import type { BigtableTarget } from './bigtable-mapping.ts';
 
@@ -23,8 +24,9 @@ const ADAPTER = 'bigtable';
  * @param value - The field's value
  * @param operation - The calling operation, quoted in a refusal
  * @returns The rendered segment
+ * @throws {InvalidFieldValueError} When the value is not a string or a number
  * @throws {UnsupportedQueryFeatureError} When the value is absent, is not a
- *   string or finite number, or contains the separator
+ *   finite number, or contains the separator
  */
 function renderKeySegment(
   target: BigtableTarget,
@@ -32,7 +34,7 @@ function renderKeySegment(
   value: unknown,
   operation: string,
 ): string {
-  if (value === undefined || value === null) {
+  if (value === undefined) {
     throw new UnsupportedQueryFeatureError(
       'row-key',
       ADAPTER,
@@ -42,12 +44,13 @@ function renderKeySegment(
     );
   }
   if (typeof value !== 'string' && typeof value !== 'number') {
-    throw new UnsupportedQueryFeatureError(
-      'row-key',
-      ADAPTER,
-      `Bigtable entity '${target.entity}' received a ${typeof value} for row-key field ` +
-        `'${field}' in ${operation}. A row key is composed from string or number fields only.`,
-    );
+    throw new InvalidFieldValueError(target.entity, {
+      cause: new Error(
+        `Bigtable entity '${target.entity}' received ${value === null ? 'null' : `a ${typeof value}`} ` +
+          `for row-key field '${field}' in ${operation}. A row key is composed from string or ` +
+          'number fields only.',
+      ),
+    });
   }
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new UnsupportedQueryFeatureError(
@@ -98,6 +101,7 @@ function renderKeySegment(
  * @param id - The primary key, scalar or composite
  * @param operation - The calling operation, quoted in a refusal
  * @returns The row key
+ * @throws {InvalidFieldValueError} When a key field is not text or a number
  * @throws {UnsupportedQueryFeatureError} When the key cannot compose one
  * @since 0.2.0
  */
@@ -125,6 +129,7 @@ export function composeRowKey(target: BigtableTarget, id: EntityKey, operation: 
  * @param fields - The bag to read key fields from
  * @param operation - The calling operation, quoted in a refusal
  * @returns The row key
+ * @throws {InvalidFieldValueError} When a key field is not text or a number
  * @throws {UnsupportedQueryFeatureError} When a key field is missing or unusable
  * @since 0.2.0
  */

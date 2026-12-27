@@ -47,6 +47,7 @@ export async function mysqlHarness(
   const pool = createPool({ ...options, database: name, connectionLimit: connections });
   owned.unshift(() => pool.end());
   let adapter: IDatabaseAdapter | undefined;
+  let prisma: { $extends(extension: unknown): unknown } | undefined;
   try {
     for (const fixture of [
       'outbox',
@@ -71,7 +72,7 @@ export async function mysqlHarness(
     } else {
       const generated = new URL(`./${prismaClient}/client.ts`, import.meta.url).href;
       const { PrismaClient } = await import(generated);
-      const client: unknown = new PrismaClient({
+      const client = new PrismaClient({
         adapter: new PrismaMariaDb({
           ...options,
           database: name,
@@ -81,6 +82,7 @@ export async function mysqlHarness(
             : { initSql: `SET SESSION innodb_lock_wait_timeout = ${lockWaitTimeout}` }),
         }),
       });
+      prisma = client;
       adapter = new PrismaAdapter({
         prismaClient: client,
         provider: 'mysql',
@@ -99,6 +101,8 @@ export async function mysqlHarness(
     return {
       name,
       pool,
+      /** The Prisma client, for a test that extends it. */
+      client: prisma,
       adapter: connected,
       database,
       // The service's close disconnects the adapter, so it replaces that step.

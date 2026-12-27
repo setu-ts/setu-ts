@@ -516,9 +516,9 @@ describe('classifyDriverError — duplicate-key signals (409, not retryable)', (
     expect(classifyDriverError({ code: 409 })).toBeNull();
   });
 
-  it('maps NOT NULL and leaves CHECK constraint failures alone', () => {
+  it('maps NOT NULL and CHECK constraint failures', () => {
     expect(classifyDriverError(new Error('NOT NULL constraint failed: a.email'))).toBe('not-null');
-    expect(classifyDriverError(new Error('CHECK constraint failed: positive'))).toBeNull();
+    expect(classifyDriverError(new Error('CHECK constraint failed: positive'))).toBe('check');
   });
 
   it('a duplicate signal outranks a retryable label beside it', () => {
@@ -687,11 +687,35 @@ describe('M113g measured pg timeout signals', () => {
   });
 });
 
+describe('DynamoDB key refusals', () => {
+  it.each([
+    'The provided key element does not match the schema',
+    'One or more parameter values were invalid: Type mismatch for key pk expected: S actual: N',
+    'One or more parameter values were invalid: Condition parameter type does not match schema type',
+  ])('is a refused value: %s', (message) => {
+    const error = Object.assign(new Error(message), { name: 'ValidationException' });
+    expect(refusedInputOf(error)).toEqual({ kind: 'value' });
+    expect(refusedInputOf(new Error(message))).toBeNull();
+  });
+
+  it('leaves any other validation failure an internal fault', () => {
+    for (const message of [
+      'ExpressionAttributeValues must not be empty',
+      'Query condition missed key schema element: pk',
+    ]) {
+      const error = Object.assign(new Error(message), { name: 'ValidationException' });
+      expect(refusedInputOf(error)).toBeNull();
+    }
+  });
+});
+
 describe('M119e refusedInputOf', () => {
   it('matches the PostgreSQL refusal table, including bounded nested causes', async () => {
     const { refusedInputOf } = await import('../../src/errors/classify.ts');
     const cases: readonly (readonly [unknown, unknown])[] = [
-      ...['22P02', '22003', '22007', '22008'].map((code) => [{ code }, { kind: 'value' }] as const),
+      ...['22P02', '22003', '22007', '22008', '22021'].map(
+        (code) => [{ code }, { kind: 'value' }] as const,
+      ),
       [{ cause: { code: '22P02' } }, { kind: 'value' }],
       [{ code: '22012' }, null],
       [{ code: '23505' }, null],

@@ -279,7 +279,10 @@ export async function constructDatabaseService(
  *
  * // Prisma adapter with an application-generated Prisma v7 client. A v7 client
  * // needs a driver adapter:
- * //   new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
+ * //   new PrismaClient({
+ * //     adapter: new PrismaPg({ connectionString }),
+ * //     queryPlanCacheMaxSize: 100, // Prisma 7.8 or later
+ * //   })
  * app.register(DatabasePlugin({
  *   type: 'prisma',
  *   options: {

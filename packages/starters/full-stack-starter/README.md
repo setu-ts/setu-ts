@@ -329,6 +329,8 @@ const app = await createFullStackAppFromConfig(
   (config): FullStackStarterOptions => ({
     // `prismaClient` is generated and constructed by the application — a Prisma v7
     // client carries its own connection configuration, so `url` is not an option.
+    // Create it with `queryPlanCacheMaxSize: 100` (Prisma 7.8 or later), or the
+    // plugin logs a warning.
     database: { type: 'prisma', options: { prismaClient } },
     session: { secret: config.getOrThrow<string>('SESSION_SECRET'), csrf: {} },
     messaging: {

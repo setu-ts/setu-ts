@@ -13,6 +13,7 @@
  * @module
  */
 
+import { checkedSource } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -35,13 +36,14 @@ import {
   checkWritePrecondition,
   decodeCursor,
   DuplicateKeyError,
-  keysetPredicate,
+  assertCursorKinds,
   mintNextCursor,
   resolveKeysetSort,
   sortFingerprint,
 } from '@setu-ts/common';
 import {
   applyOrderBy,
+  compareOrderedRows,
   applyPagination,
   matchesFilter,
   matchesWhere,
@@ -147,7 +149,13 @@ function overlayKeyPart(value: unknown): string {
   if (value === undefined) return 'u0:';
   // The text of a date stops at the second.
   if (value instanceof Date) return `d${value.getTime()}:`;
-  const text = String(value);
+  let text: string;
+  try {
+    text = String(value);
+  } catch {
+    // No text, such as `{ toString: 1 }`: a call cannot name this row by its key.
+    return 'o0:';
+  }
   return `x${text.length}:${text}`;
 }
 
@@ -707,7 +715,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
       );
     };
 
-    return {
+    return checkedSource({
       [KEY_COLUMNS]: this.getStore(entity).primaryKey,
       findAll: (query) => {
         let results = effectiveRecords();
@@ -811,7 +819,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
         }
         return Promise.resolve(results.length);
       },
-    };
+    });
   }
 
   /**
@@ -839,7 +847,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
    */
   createDataSource(entity: string, primaryKey: string | readonly string[] = 'id'): DataSource {
     const store = this.getStore(entity, primaryKey); // Ensure the store (and its key) exists.
-    return {
+    return checkedSource({
       [KEY_COLUMNS]: store.primaryKey,
       findAll: (query) => this.queryEntities(entity, query),
       findById: (id) => this.findEntityById(entity, id),
@@ -879,7 +887,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
       count: (where, filter) => this.countEntities(entity, where, filter),
       findPage: (query) =>
         this.findPageInternal(entity, query, () => this.getStore(entity).records),
-    };
+    });
   }
 
   /**
@@ -1053,34 +1061,15 @@ export class MemoryAdapter implements IDatabaseAdapter {
    * callers — the committed store and the per-tx overlay — each supply their
    * visible row set without duplicating the cursor-handling logic.
    *
-   * Pipeline:
-   * 1. Decode the incoming cursor. When absent, the walk starts at page one.
-   *    When malformed, reject by name.
-   * 2. When present, verify the sort fingerprint so a cross-sort cursor is
-   *    refused rather than served a silently wrong page.
-   * 3. Build the portable keyset predicate with {@linkcode keysetPredicate},
-   *    conjoin it with the caller's own filter (when present), and apply
-   *    `where` / `filter` / `orderBy` in the same order as {@linkcode findAll}.
-   * 4. Fetch `limit + 1` rows (the one-extra-row probe): if more than `limit`
-   *    are returned there IS a next page and the last returned row yields the
-   *    next cursor; otherwise the page is terminal and `nextCursor` is `null`.
-   * 5. When a projection is active, the key columns are added to the internal
-   *    select so they participate in the probe and are available for cursor
-   *    minting; they are stripped from the returned rows so the caller's
-   *    projection is what comes back — plan §8 risk.
-   *
-   * `decoded.orderedValues` carries the value of EVERY ordered field (in
-   * `orderBy` order) from the last row of the previous page — not just key
-   * column values. This is what {@linkcode keysetPredicate} indexes by
-   * position to build the "row after this one" comparison.
+   * The sort and cursor use the same row comparator, including absent fields.
    *
    * @param entity - Entity name
    * @param query - Normalized page query (carries `cursor`, `filter`,
    *   `orderBy`, `limit`, and `select`)
    * @param getRecords - Thunk supplying the visible rows at call time
    * @returns A {@linkcode PageResult} carrying `rows` and the `nextCursor`
-   * @throws {UnsupportedQueryFeatureError} When the token is malformed or the
-   *   fingerprint does not match the current sort
+   * @throws {InvalidCursorError} When the cursor cannot continue the resolved sort
+   * @since 0.15.0
    */
   findPageInternal(
     entity: string,
@@ -1130,21 +1119,37 @@ export class MemoryAdapter implements IDatabaseAdapter {
     if (query.where && Object.keys(query.where).length > 0) {
       results = results.filter((row) => matchesWhere(row, query.where));
     }
+    const sort = resolveKeysetSort(query.orderBy, keyColumns);
     if (decoded !== null) {
-      const predicate = keysetPredicate(
-        decoded.orderedValues,
-        decoded.keyValues,
-        query.orderBy,
-        keyColumns,
-      );
-      results = results.filter((row) => matchesFilter(row, predicate));
+      try {
+        assertCursorKinds(decoded, query.orderBy, keyColumns, {
+          nullable: () => true,
+          missing: true,
+        });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      const anchor = Object.fromEntries([
+        ...keyColumns.map((field, index) => [field, decoded.keyValues[index]] as const),
+        ...Object.keys(query.orderBy).map((field, index) => {
+          const value = decoded.orderedValues[index];
+          return [
+            field,
+            value !== null && typeof value === 'object' && !(value instanceof Date)
+              ? undefined
+              : value,
+          ] as const;
+        }),
+      ]);
+      const fields = Object.entries(sort);
+      results = results.filter((row) => compareOrderedRows(row, anchor, fields) > 0);
     }
 
     if (query.filter !== undefined) {
       const filter = query.filter;
       results = results.filter((row) => matchesFilter(row, filter));
     }
-    results = applyOrderBy(results, resolveKeysetSort(query.orderBy, keyColumns));
+    results = applyOrderBy(results, sort);
 
     // 4. One-extra-row probe. `limit + 1` rows tells us whether a next page
     //    exists: more than `limit` means there is, and the LAST row mints the
@@ -1176,6 +1181,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
       keyColumns,
       fingerprint,
       hasMore,
+      (row, field) => (row[field] === undefined ? { t: 'U' } : row[field]),
     );
 
     return Promise.resolve({

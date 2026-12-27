@@ -95,6 +95,74 @@ it(
   },
 );
 
+it(
+  'Prisma PostgreSQL stores the members of a list as they are given',
+  { skip: skipReal },
+  async () => {
+    const { Pool } = await import('pg');
+    const { PrismaPg } = await import('@prisma/adapter-pg');
+    const generated = (await import(GENERATED_CLIENT_URL.href)) as GeneratedClientModule;
+    const pool = new Pool({ connectionString: url });
+    const schema = `lists_${crypto.randomUUID().replaceAll('-', '')}`;
+    const client = new generated.PrismaClient({
+      adapter: new PrismaPg({ connectionString: url }, { schema }),
+    });
+    const adapter = new PrismaAdapter({ prismaClient: client, provider: 'postgresql' });
+    try {
+      await pool.query(`CREATE SCHEMA "${schema}"`);
+      await pool.query(
+        `CREATE TABLE "${schema}".scalar_list_rows (id integer PRIMARY KEY, bytes bytea[], times time(3)[], stamps timestamptz(3)[], decimals numeric[], wholes bigint[], amount numeric)`,
+      );
+      await adapter.connect();
+      const rows = adapter.createDataSource('ScalarListRow');
+      const time = '2024-01-02T22:04:05.123Z';
+      const texts = {
+        bytes: ['AQI=', 'Aw=='],
+        times: [time],
+        stamps: [time],
+        decimals: ['1.50', 2],
+        wholes: ['9007199254740993', 1],
+      };
+      const values = { ...texts, bytes: [new Uint8Array([1, 2]), new Uint8Array([3])] };
+      const stored = {
+        bytes: ['0102', '03'],
+        times: '{22:04:05.123}',
+        stamps: true,
+        decimals: '{1.50,2}',
+        wholes: '{9007199254740993,1}',
+      };
+      await rows.create({ id: 1, ...texts });
+      await rows.create({ id: 2, ...values });
+      await rows.create({ id: 3 });
+      await rows.update(3, values);
+      await rows.create({ id: 4 });
+      await rows.update(4, {
+        bytes: { push: texts.bytes },
+        times: { set: texts.times },
+        stamps: { push: time },
+        decimals: { push: texts.decimals },
+        wholes: { set: texts.wholes },
+      });
+      const { rows: read } = await pool.query(
+        `SELECT ARRAY(SELECT encode(b, 'hex') FROM unnest(bytes) AS b) AS bytes, times::text, stamps = ARRAY[$1::timestamptz] AS stamps, decimals::text, wholes::text FROM "${schema}".scalar_list_rows ORDER BY id`,
+        [time],
+      );
+      expect(read).toEqual([stored, stored, stored, stored]);
+      for (const number of [NaN, Infinity, -Infinity]) {
+        for (const data of [{ amount: number }, { decimals: [number] }]) {
+          await expect(rows.create({ id: 5, ...data })).rejects.toMatchObject({
+            name: 'PrismaClientValidationError',
+          });
+        }
+      }
+    } finally {
+      await adapter.disconnect();
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
+    }
+  },
+);
+
 /** The structural surface of a generated model delegate this suite drives. */
 interface ModelDelegate {
   findUnique(args: { where: Record<string, unknown> }): Promise<Record<string, unknown> | null>;
@@ -717,6 +785,50 @@ describe('PrismaAdapter against live PostgreSQL — duplicate key', () => {
 });
 
 it(
+  'bounds the digits of a Decimal field and keeps the values within it',
+  { skip: skipReal },
+  async () => {
+    const { Pool } = await import('pg');
+    const pool = new Pool({ connectionString: url });
+    try {
+      await pool.query(
+        'CREATE TABLE IF NOT EXISTS "PortableValue" (id uuid PRIMARY KEY, age integer NOT NULL)',
+      );
+      await pool.query('ALTER TABLE "PortableValue" ADD COLUMN IF NOT EXISTS amount numeric');
+    } finally {
+      await pool.end();
+    }
+    const client = await connectPrisma();
+    const adapter = new PrismaAdapter({ prismaClient: client });
+    await adapter.connect();
+    const service = new DatabaseService(adapter, (e) => adapter.createDataSource(e), 'prisma');
+    const repo = service.getRepository<{ id: string; age: number; amount: unknown }>(
+      'PortableValue',
+    );
+    const id = crypto.randomUUID();
+    try {
+      await repo.create({ id, age: 1, amount: '1.5' });
+      const refused = { name: 'InvalidFieldValueError' };
+      for (const amount of ['1e1000', '1'.repeat(1_001), '1e-1001']) {
+        await expect(repo.count({ where: { amount } })).rejects.toMatchObject(refused);
+        await expect(repo.update(id, { amount })).rejects.toMatchObject(refused);
+        await expect(repo.update(id, { amount: { increment: amount } })).rejects.toMatchObject(
+          refused,
+        );
+      }
+      expect(await repo.count({ where: { id, amount: '1.50' } })).toBe(1);
+      const exact = `1.${'3'.repeat(20)}`;
+      await repo.update(id, { amount: exact });
+      expect(await repo.count({ where: { id, amount: exact } })).toBe(1);
+    } finally {
+      await repo.delete(id);
+      await adapter.disconnect();
+      await client.$disconnect();
+    }
+  },
+);
+
+it(
   'M119e maps all three measured Prisma input refusals and serves fixed 400 details',
   { skip: skipReal },
   async () => {
@@ -730,6 +842,7 @@ it(
       await pool.query(
         'CREATE TABLE IF NOT EXISTS "PortableValue" (id uuid PRIMARY KEY, age integer NOT NULL)',
       );
+      await pool.query('ALTER TABLE "PortableValue" ADD COLUMN IF NOT EXISTS amount numeric');
     } finally {
       await pool.end();
     }
@@ -763,7 +876,8 @@ it(
         path: '/unknown-field',
         work: () => repo.create({ id: crypto.randomUUID(), age: 1, surprise: 'canary-value' }),
         errorClass: UnknownPayloadFieldError,
-        causeMessage: 'Prisma refused the input (PrismaClientValidationError).',
+        // Refused before Prisma is asked, so no error of Prisma stands behind it.
+        causeMessage: undefined,
         detail: 'The request names a field this resource does not have.',
       },
     ];
@@ -783,16 +897,14 @@ it(
       const field: unknown = await source
         .create({ id: crypto.randomUUID(), age: 1, surprise: 'canary-value' })
         .catch((error: unknown) => error);
-      expect(field).toHaveProperty('name', 'PrismaClientValidationError');
-      expect(field).not.toHaveProperty('code');
-      expect((field as Error).message).toContain('Unknown argument `surprise`');
+      expect(field).toBeInstanceOf(UnknownPayloadFieldError);
       await app.start();
       for (const row of cases) {
         const mapped: unknown = await row.work().catch((error: unknown) => error);
         expect(mapped).toBeInstanceOf(row.errorClass);
-        expect((mapped as Error).cause).toBeInstanceOf(Error);
-        expect(((mapped as Error).cause as Error).message).toBe(row.causeMessage);
-        expect((mapped as Error).cause).not.toHaveProperty('cause');
+        const cause = (mapped as Error).cause as Error | undefined;
+        expect(cause?.message).toBe(row.causeMessage);
+        expect(cause?.cause).toBeUndefined();
         const response = await app.inject({ method: 'GET', url: row.path });
         expect(response.statusCode).toBe(400);
         expect(response.json()).toEqual({

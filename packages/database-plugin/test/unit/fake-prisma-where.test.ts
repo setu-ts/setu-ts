@@ -138,6 +138,10 @@ describe("the adapter's own NOT-emitting path evaluates through the fixture", ()
     // This drives the REAL adapter, so the emitted shape and the fixture's
     // reading of it are checked together rather than separately.
     const fake = createFakePrismaClient({ activeProvider: 'postgresql' });
+    // A client shows which fields are JSON, so an object may be written to one.
+    Object.assign((fake as unknown as { user: object }).user, {
+      fields: { id: { typeName: 'String' }, profile: { typeName: 'Json' } },
+    });
     const adapter = new PrismaAdapter({ prismaClient: fake } as PrismaAdapterOptions);
     await adapter.connect();
     const source = adapter.createDataSource('User');

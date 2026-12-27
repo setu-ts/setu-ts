@@ -424,6 +424,7 @@ allowlist for baggage before forwarding it.
 | ------------------------------------- | --------- |
 | `acceptsMediaType`                    | function  |
 | `appendVary`                          | function  |
+| `assertCursorKinds`                   | function  |
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
 | `assertRealPathContained`             | function  |
@@ -495,6 +496,7 @@ allowlist for baggage before forwarding it.
 | `isWorkerTaskReply`                   | function  |
 | `isWorkerTaskRequest`                 | function  |
 | `jsonSchemaOf`                        | function  |
+| `keysetAfter`                         | function  |
 | `keysetPredicate`                     | function  |
 | `markPerVisitorResponse`              | function  |
 | `maskUrlUserinfo`                     | function  |
@@ -1109,6 +1111,8 @@ allowlist for baggage before forwarding it.
 | `ConnectionErrorLogger`               | type      |
 | `Constructor`                         | type      |
 | `ContainerToken`                      | type      |
+| `CursorExactTime`                     | type      |
+| `CursorMissing`                       | type      |
 | `CursorValue`                         | type      |
 | `DataClassification`                  | type      |
 | `DecoratorHandler`                    | type      |
@@ -1160,6 +1164,7 @@ allowlist for baggage before forwarding it.
 | `JobState`                            | type      |
 | `JsonValue`                           | type      |
 | `KeysAccepting`                       | type      |
+| `KeysetClause`                        | type      |
 | `KeysServing`                         | type      |
 | `LifecyclePhase`                      | type      |
 | `LoadBalanceStrategy`                 | type      |
@@ -1389,3 +1394,25 @@ carry fixed 400 HTTP details without caller field names or values. The former is
 `@setu-ts/database-plugin`. `sortFingerprint(orderBy, { entity, keyColumns })` binds a cursor to its
 entity, key columns and sort; omitting scope preserves the legacy string. The fingerprint checks
 correctness; authorization still comes from the query's tenant predicates.
+
+<!-- version:history -->
+
+### The cursor contract (0.15.0)
+
+`CursorValue` is what a keyset cursor carries for one sort or key field:
+
+- `string`, `number` or `Date`;
+- `null`, for a field that is null in the cursor row; a key column never carries it;
+- `CursorExactTime` (`{ t: 'X', v }`), a time with every stored fractional second, as the database
+  renders it;
+- `CursorMissing` (`{ t: 'U' }`), a field absent from the row.
+
+`keysetPredicate` takes the three scalars and throws `InvalidCursorError` for any other value.
+`keysetAfter(payload, orderBy, keyColumns, { nulls, nullable, distinguishesMissing? })` builds the
+"row after this one" comparison for every `CursorValue`, as legs of `KeysetClause`: `eq`, `gt` or
+`lt` with a value, or `is-null`, `not-null` or `is-missing`. `nulls` is `'lowest'` or `'highest'`,
+where the store sorts nulls. A backend translates the clauses into its own query language.
+`assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
+throws `InvalidCursorError` for a value the store cannot compare on its field. `mintNextCursor`
+takes a sixth argument, `cursorValue(row, field)`, through which a backend returns an exact time or
+a missing field, as a new object: one the row itself stores is refused.

@@ -55,6 +55,15 @@ describe('relationModeOf', () => {
   const cases: readonly [string, unknown, string | undefined][] = [
     ['an explicit "prisma"', { _engineConfig: { inlineSchema: PRISMA_MODE } }, 'prisma'],
     [
+      'a setting after a comment that ends with a carriage return',
+      {
+        _engineConfig: {
+          inlineSchema: schemaWith(['  provider = "mysql" // text\r  relationMode = "prisma"']),
+        },
+      },
+      'prisma',
+    ],
+    [
       'an explicit "foreignKeys"',
       {
         _engineConfig: {
