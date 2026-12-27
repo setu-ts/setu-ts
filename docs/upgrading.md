@@ -442,6 +442,15 @@ the address in `.env.test`, written in full. It keeps edited files and prints wh
 
 Tests that relied on development records now start with an empty database.
 
+### Plugin commands load a dotenv file only when the CLI can tell which
+
+**Who:** projects on Node or Bun whose `setu.config.ts` takes `createApp`, its options or its plugin
+list from another file, or names `envFilePath` in a form the CLI cannot read.
+
+Plugin commands, `setu commands` and `setu client` print `Cannot read the envFilePath declaration`
+and no longer load `.env` for them. Build the application in `setu.config.ts` and write
+`envFilePath` there as a plain path, or export the variables in the shell.
+
 ### Keep a member's SQLite files out of its image
 
 **Who:** Bun and Deno workspace members with `@setu-ts/database-plugin` on SQLite.
