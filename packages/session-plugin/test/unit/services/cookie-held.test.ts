@@ -58,7 +58,7 @@ async function harness(
   const ring = await deriveKeyRing(crypto.subtle, [SECRET], mode);
   const clock = makeClock(NOW);
   const service = new SessionService(
-    resolveSessionConfig({ mode, storeCommit }),
+    resolveSessionConfig({ mode, ...(store === null ? {} : { store, storeCommit }) }),
     ring,
     {
       subtle: crypto.subtle,

@@ -46,14 +46,12 @@ describe('a Redis client given to the cache', () => {
 
   it('is ended after 5 seconds when it does not answer QUIT', async () => {
     const disconnect = vi.fn();
-    const own = Object.assign(
-      fromNodeRedis(() => nodeRedisFake()),
-      {
-        status: 'ready',
-        quit: () => new Promise<never>(() => {}),
-        disconnect,
-      },
-    );
+    const own = fromNodeRedis(() => nodeRedisFake());
+    Object.defineProperties(own, {
+      status: { value: 'ready' },
+      quit: { value: () => new Promise<never>(() => {}) },
+      disconnect: { value: disconnect },
+    });
     const store = new RedisStore('p:', { client: own });
     await store.connect();
     vi.useFakeTimers();
