@@ -383,7 +383,7 @@ export class RedisLock implements IDistributedLock {
         signal.addEventListener('abort', onAbort, { once: true });
         try {
           const release = client.eval(RELEASE_SCRIPT, 1, key, claim.token).then((answer) => {
-            if (answer !== 0 && answer !== 1)
+            if (answer !== 0 && answer !== 1 && answer !== '0' && answer !== '1')
               throw new Error('Redis lock release returned an unusable answer');
             this.#forgetUncertain(key, claim);
           });

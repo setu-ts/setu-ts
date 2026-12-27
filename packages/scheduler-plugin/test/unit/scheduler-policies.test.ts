@@ -97,24 +97,202 @@ describe('delay claims', () => {
     },
   );
 
-  it('releases a claim that arrives after remove and replacement', async () => {
+  it.each([1, 3])('runs the last delay after %s replacements during a claim', async (count) => {
     const { service, runtime, lock } = await setup();
-    const first = Promise.withResolvers<string>();
-    const acquire = vi.spyOn(lock, 'acquire').mockImplementationOnce(() => first.promise);
-    const release = vi.spyOn(lock, 'release');
-    const abandoned = vi.fn();
-    const registering = service.delay('once', 0, abandoned);
+    const answer = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const take = lock.acquire.bind(lock);
+    const acquire = vi.spyOn(lock, 'acquire').mockImplementationOnce(async (key, ttl) => {
+      const token = await take(key, ttl);
+      await answer.promise;
+      return token;
+    });
+    const give = lock.release.bind(lock);
+    const release = vi.spyOn(lock, 'release').mockImplementationOnce(async (key, token) => {
+      await released.promise;
+      await give(key, token);
+    });
+    const handlers = Array.from({ length: count + 1 }, () => vi.fn());
+    const calls = [service.delay('once', 0, handlers[0]!)];
+    try {
+      await runtime.advanceTo(runtime.now());
+      for (const handler of handlers.slice(1)) {
+        await service.remove('once');
+        calls.push(service.delay('once', 0, handler));
+        await runtime.advanceTo(runtime.now());
+      }
+      expect(acquire).toHaveBeenCalledTimes(1);
+      answer.resolve();
+      await runtime.advanceTo(runtime.now());
+      expect(release).toHaveBeenCalledWith(
+        'scheduler:once:once',
+        await acquire.mock.results[0]!.value,
+      );
+      expect(acquire).toHaveBeenCalledTimes(1);
+      released.resolve();
+      await Promise.all(calls);
+      await runtime.advanceTo(runtime.now());
+      for (const handler of handlers.slice(0, -1)) expect(handler).not.toHaveBeenCalled();
+      expect(handlers.at(-1)).toHaveBeenCalledTimes(1);
+    } finally {
+      answer.resolve();
+      released.resolve();
+      await Promise.all(calls);
+      await service.disconnect();
+    }
+  });
+
+  it('waits for a renewal across pause and resume after a lock outage', async () => {
+    const { service, runtime, lock } = await setup(500);
+    const renewal = Promise.withResolvers<void>();
+    const take = lock.acquire.bind(lock);
+    const acquire = vi.spyOn(lock, 'acquire').mockImplementation(async (key, ttl) => {
+      if (key === 'scheduler:run:once' && runtime.hrtime() === 0) throw new Error('Unavailable');
+      const token = await take(key, ttl);
+      if (key === 'scheduler:once:once' && runtime.hrtime() === 1000) await renewal.promise;
+      return token;
+    });
+    const handler = vi.fn();
+    await service.delay('once', 0, handler);
+    await runtime.advanceTo(runtime.now() + 1000);
+    await service.pause('once');
+    const resuming = service.resume('once');
+    try {
+      await runtime.advanceTo(runtime.now());
+      expect(acquire.mock.calls.filter(([key]) => key === 'scheduler:once:once')).toHaveLength(2);
+      renewal.resolve();
+      await resuming;
+      await runtime.advanceTo(runtime.now());
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      renewal.resolve();
+      await resuming;
+      await service.disconnect();
+    }
+  });
+
+  it.each(['remove', 'success'] as const)(
+    'takes no new slot for a delay that a %s is ending',
+    async (ending) => {
+      const { service, runtime, lock } = await setup();
+      const released = Promise.withResolvers<void>();
+      const give = lock.release.bind(lock);
+      const release = vi.spyOn(lock, 'release').mockImplementation(async (key, token) => {
+        if (key === 'scheduler:once:once') await released.promise;
+        await give(key, token);
+      });
+      const finish = Promise.withResolvers<void>();
+      const handler = vi.fn(() => finish.promise);
+      await service.delay('once', ending === 'remove' ? 100 : 0, handler);
+      let removing: Promise<void> | undefined;
+      if (ending === 'remove') {
+        await service.pause('once');
+        removing = service.remove('once');
+      } else {
+        await runtime.advanceTo(runtime.now());
+        await service.pause('once');
+        finish.resolve();
+        await vi.waitFor(() =>
+          expect(release.mock.calls.map(([key]) => key)).toContain('scheduler:once:once'),
+        );
+      }
+      const resuming = service.resume('once');
+      await runtime.advanceTo(runtime.now());
+      released.resolve();
+      await removing;
+      await resuming;
+      await vi.waitFor(() => expect(service.getNextRun('once')).rejects.toThrow('No scheduled'));
+      const next = vi.fn();
+      await service.delay('once', 0, next);
+      await runtime.advanceTo(runtime.now());
+      expect(next).toHaveBeenCalledTimes(1);
+      await service.disconnect();
+    },
+  );
+
+  it('resumes a delay whose paused fire could not renew its slot', async () => {
+    const { service, runtime, lock } = await setup(500);
+    const refuse = Promise.withResolvers<void>();
+    const take = lock.acquire.bind(lock);
+    vi.spyOn(lock, 'acquire').mockImplementation((key, ttl) =>
+      key === 'scheduler:run:once' && runtime.hrtime() === 0
+        ? Promise.reject(new Error('Unavailable'))
+        : take(key, ttl),
+    );
+    const release = vi.spyOn(lock, 'release').mockImplementationOnce(async () => {
+      await refuse.promise;
+      throw new Error('raw fault');
+    });
+    const handler = vi.fn();
+    await service.delay('once', 0, handler);
+    await runtime.advanceTo(runtime.now() + 1000);
+    expect(release).toHaveBeenCalledTimes(1);
+    await service.pause('once');
+    const resuming = service.resume('once');
+    refuse.resolve();
+    await expect(resuming).resolves.toBeUndefined();
+    await runtime.advanceTo(runtime.now() + 1000);
+    expect(handler).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+  });
+
+  it('a queued delay respects the slot another replica acquired', async () => {
+    const { service, runtime, lock } = await setup();
+    const replica = new SchedulerService(runtime, lock);
+    const answer = Promise.withResolvers<void>();
+    const acquire = vi.spyOn(lock, 'acquire').mockImplementationOnce(async () => {
+      await answer.promise;
+      throw new Error('No reply');
+    });
+    await replica.connect();
+    const obsolete = expect(service.delay('once', 0, () => {})).rejects.toThrow(
+      'could not claim fire slot',
+    );
     await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
     await service.remove('once');
     const replacement = vi.fn();
-    await service.delay('once', 0, replacement);
-    first.resolve('removed-token');
-    await registering;
+    const owner = vi.fn();
+    const registering = service.delay('once', 100, replacement);
+    try {
+      await runtime.advanceTo(runtime.now());
+      expect(acquire).toHaveBeenCalledTimes(1);
+      await replica.delay('once', 100, owner);
+      answer.resolve();
+      await obsolete;
+      await registering;
+      await runtime.advanceTo(runtime.now() + 100);
+      expect(owner).toHaveBeenCalledTimes(1);
+      expect(replacement).not.toHaveBeenCalled();
+    } finally {
+      answer.resolve();
+      await obsolete;
+      await registering;
+      await replica.disconnect();
+      await service.disconnect();
+    }
+  });
+
+  it('stops without waiting for an unanswered claim or sending its queued replacement', async () => {
+    const runtime = new FakeRuntime();
+    const lock = new MemoryLock(runtime);
+    const acquire = vi.spyOn(lock, 'acquire').mockImplementationOnce(() => new Promise(() => {}));
+    const service = new SchedulerService(runtime, lock, { acquireTimeoutMs: 50 });
+    await service.connect();
+    const obsolete = expect(service.delay('once', 10, () => {})).rejects.toThrow(
+      'could not claim fire slot',
+    );
     await runtime.advanceTo(runtime.now());
-    expect(release).toHaveBeenCalledWith('scheduler:once:once', 'removed-token');
-    expect(abandoned).not.toHaveBeenCalled();
-    expect(replacement).toHaveBeenCalledTimes(1);
+    await service.remove('once');
+    const registering = service.delay('once', 10, () => {});
+    await runtime.advanceTo(runtime.now());
+    await service.drain();
     await service.disconnect();
+    expect(runtime.hrtime()).toBe(0);
+    await runtime.advanceTo(runtime.now() + 50);
+    await obsolete;
+    await registering;
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(runtime.getPendingTimerCount()).toBe(0);
   });
 
   it('a failed resume leaves the delay paused and the next resume claims again', async () => {
@@ -539,12 +717,180 @@ describe('scheduler clock steps', () => {
     await service.disconnect();
   });
 
-  it('reports the next grid occurrence after now even when the wall clock moves backwards', async () => {
+  it('reports the armed wall time after forward and backward steps', async () => {
     const { runtime, service } = await setup();
-    await service.every('tick', 1000, () => {});
-    runtime.setTime(runtime.now() - 20_000);
-    await expect(service.getNextRun('tick')).resolves.toBe(runtime.now() + 1000);
+    const seen: number[] = [];
+    await service.every('tick', 30_000, () => {
+      seen.push(runtime.now());
+    });
+    for (const [index, step] of [12_000, -8000].entries()) {
+      runtime.setTime(runtime.now() + step);
+      const predicted = await service.getNextRun('tick');
+      await runtime.advanceTo(predicted - 1);
+      expect(seen).toHaveLength(index);
+      await runtime.advanceTo(predicted);
+      expect(seen.at(-1)).toBe(predicted);
+    }
     await service.disconnect();
+  });
+
+  it.each([
+    [30_000, -20_000],
+    [30_000, -40_000],
+    [30_000, -50_000],
+    [1000, 400],
+    [1000, -400],
+    [1000, -1000],
+  ])('reports the next run of an every(%s) that ran before a %s ms step', async (every, step) => {
+    const { runtime, service } = await setup();
+    const seen: number[] = [];
+    await service.every('tick', every, () => {
+      seen.push(runtime.now());
+    });
+    await runtime.advanceTo(await service.getNextRun('tick'));
+    expect(seen).toHaveLength(1);
+    runtime.setTime(runtime.now() + step);
+    const predicted = await service.getNextRun('tick');
+    await runtime.advanceTo(predicted - 1);
+    expect(seen).toHaveLength(1);
+    await runtime.advanceTo(predicted);
+    expect(seen.at(-1)).toBe(predicted);
+    await service.disconnect();
+  });
+
+  it('releases the slot of a delay whose claim outlived a disconnect', async () => {
+    const answer = Promise.withResolvers<string>();
+    const release = vi.fn(() => Promise.resolve());
+    const acquire = vi.fn(() => answer.promise);
+    const service = new SchedulerService(new FakeRuntime(), { acquire, release });
+    await service.connect();
+    const adding = service.delay('once', 60_000, () => {});
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+    await service.pause('once');
+    await service.disconnect();
+    await service.connect();
+    answer.resolve('token');
+    await adding;
+    expect(release).not.toHaveBeenCalled();
+    await service.disconnect();
+    expect(release).toHaveBeenCalledExactlyOnceWith('scheduler:once:once', 'token');
+  });
+
+  it('cancels the timer of a delay whose claim was not sent before a disconnect', async () => {
+    const { service, runtime } = await setup();
+    const handler = vi.fn();
+    const adding = service.delay('once', 1000, handler);
+    const stopped = service.disconnect();
+    // Reconnected once the claim was given up, before the timer is armed.
+    await Promise.resolve();
+    await service.connect();
+    await Promise.all([adding, stopped]);
+    const clear = vi.spyOn(runtime, 'clearTimeout');
+    await service.disconnect();
+    expect(clear).toHaveBeenCalledTimes(1);
+    await runtime.advanceTo(runtime.now() + 2000);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('reports the grid time a shared early fire waits for', async () => {
+    const runtime = new FakeRuntime();
+    const memory = new MemoryLock(runtime);
+    const shared = {
+      acquire: memory.acquire.bind(memory),
+      release: memory.release.bind(memory),
+    };
+    const service = new SchedulerService(runtime, shared, { ttlMs: 30_000 });
+    await service.connect();
+    const seen: number[] = [];
+    await service.every('tick', 120_000, () => {
+      seen.push(runtime.now());
+    });
+    const grid = await service.getNextRun('tick');
+    expect(grid % 120_000).toBe(0);
+    await runtime.advanceTo(grid - 1000);
+    runtime.setTime(grid - 41_000);
+    expect(await service.getNextRun('tick')).toBe(grid);
+    await runtime.advanceTo(grid);
+    expect(seen).toEqual([grid]);
+    await service.disconnect();
+  });
+
+  it('reports whole grid times when the monotonic clock has fractions', async () => {
+    const { runtime, service } = await setup();
+    const hrtime = runtime.hrtime.bind(runtime);
+    vi.spyOn(runtime, 'hrtime').mockImplementation(() => hrtime() + 0.3);
+    await service.every('tick', 60_000, () => {});
+    vi.mocked(runtime.hrtime).mockImplementation(() => hrtime() + 0.7);
+    expect((await service.getNextRun('tick')) % 60_000).toBe(0);
+    runtime.setTime(runtime.now() + 12_000);
+    expect(Number.isInteger(await service.getNextRun('tick'))).toBe(true);
+    await service.disconnect();
+  });
+
+  it('realigns after one duplicate occurrence under alternating timer jitter', async () => {
+    const { runtime, service } = await setup();
+    const handler = vi.fn();
+    await service.every('tick', 100, handler);
+    runtime.setTime(runtime.now() - 51);
+    for (let tick = 0; tick < 20; tick++) {
+      const next = runtime.getNextTimerDelay();
+      expect(next).not.toBeNull();
+      await runtime.advance(next! + (tick % 2 === 0 ? 2 : 0));
+      expect(handler).toHaveBeenCalledTimes(tick === 0 ? 1 : tick);
+    }
+    await service.disconnect();
+  });
+
+  it('shares grid occurrences after clock steps without claiming or observing an early slot', async () => {
+    const interval = 120_000;
+    const ttlMs = 30_000;
+    for (const step of [-40_000, -15_000, -10_000, 10_000, 80_000]) {
+      const a = new FakeRuntime();
+      const b = new FakeRuntime();
+      const grid = Math.ceil(b.now() / interval) * interval + interval;
+      const start = grid - 100_000;
+      b.setTime(start);
+      a.setTime(start - step);
+      const backing = new MemoryLock(b);
+      const collector = new SchedulerObservationCollector(
+        'scheduler',
+        new Map([['tick', 'tick']]),
+        () => a.now(),
+        () => a.hrtime(),
+      );
+      const observed = vi.spyOn(collector, 'fireBegin');
+      const claims: Array<{ occurrence: number; at: number }> = [];
+      const shared = {
+        acquire: (key: string, ttl: number) => {
+          if (key.startsWith('scheduler:slot:'))
+            claims.push({ occurrence: Number(key.split(':')[2]), at: b.now() });
+          return backing.acquire(key, ttl);
+        },
+        release: backing.release.bind(backing),
+      };
+      const replicaA = new SchedulerService(a, shared, { ttlMs });
+      const replicaB = new SchedulerService(b, shared, { ttlMs });
+      const occurrences: number[] = [];
+      await replicaA.connect();
+      await replicaB.connect();
+      attachSchedulerCollector(replicaA, collector);
+      await replicaA.every('tick', interval, () => {
+        occurrences.push(Math.round(a.now() / interval) * interval);
+      });
+      await replicaB.every('tick', interval, () => {
+        occurrences.push(Math.round(b.now() / interval) * interval);
+      });
+      a.setTime(start);
+      for (let tick = start + 1000; tick <= grid + 2 * interval + ttlMs; tick += 1000) {
+        await b.advanceTo(tick);
+        await a.advanceTo(tick);
+        if (tick === grid - ttlMs / 2) expect(observed, `Step ${step}`).not.toHaveBeenCalled();
+      }
+      expect(occurrences, `Step ${step}`).toEqual([grid, grid + interval, grid + 2 * interval]);
+      expect(claims.every(({ occurrence, at }) => occurrence - at < ttlMs / 2)).toBe(true);
+      await replicaA.disconnect();
+      await replicaB.disconnect();
+    }
   });
 
   it('waits for the cron wall time after a backwards step and keeps retry backoff elapsed', async () => {

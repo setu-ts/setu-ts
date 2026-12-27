@@ -583,6 +583,32 @@ describe('RedisLock uncertain claims', () => {
     }
   });
 
+  it.each([0, 1])('accepts a text Redis release reply of %s', async (reply) => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    const set = client.set.bind(client);
+    vi.spyOn(client, 'set').mockImplementationOnce(async (...args) => {
+      if (reply === 1) await set(...args);
+      throw new Error('The SET answer was lost');
+    });
+    const evaluate = client.eval.bind(client);
+    const release = vi
+      .spyOn(client, 'eval')
+      .mockImplementation(async (...args) => String(await evaluate(...args)));
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+    await lock.connect();
+    try {
+      await expect(lock.acquire('key', 5000)).rejects.toThrow('The SET answer was lost');
+      await runtime.advanceTo(runtime.now());
+      expect(release).toHaveBeenCalledTimes(1);
+      await expect(lock.acquire('key', 5000)).resolves.toBeTypeOf('string');
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      await lock.disconnect();
+      client.reset();
+    }
+  });
+
   it.each(['expiry', 'stop'] as const)('stops uncertain releases on %s', async (mode) => {
     const runtime = new FakeRuntime();
     const client = new FakeRedisClient();

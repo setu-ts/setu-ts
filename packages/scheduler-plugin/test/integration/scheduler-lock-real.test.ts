@@ -133,65 +133,69 @@ describe.skipIf(url === undefined)('scheduler with Redis', () => {
     }
   });
 
-  it('a stored delay with a lost answer can be registered again immediately and fires once', async () => {
-    const prefix = `scheduler-test:${crypto.randomUUID()}:`;
-    const proxy = await redisProxy(url!);
-    const redis = new Redis(url!, { commandTimeout: 1000 });
-    const throughProxy = new Redis(proxy.url, {
-      commandTimeout: 1000,
-      autoResendUnfulfilledCommands: false,
-      retryStrategy: () => 10,
-    });
-    const app = createApplication({
-      plugins: [
-        RuntimePlugin(),
-        SchedulerPlugin({
-          distributedLock: {
-            enabled: true,
-            storage: 'redis',
-            keyPrefix: prefix,
-            client: throughProxy,
-            acquireTimeoutMs: 150,
-          },
-        }),
-      ],
-    });
-    try {
-      await throughProxy.ping();
-      await app.start();
-      const scheduler = app.services.get<IScheduler>(CAPABILITIES.SCHEDULER);
-      const handler = vi.fn();
-      proxy.dropNextReply();
-      const registering = scheduler.delay('same:job', 5, handler);
-      const refused = expect(registering).rejects.toBeInstanceOf(SchedulerLockUnavailableError);
-      await vi.waitFor(
-        async () =>
-          expect(await redis.get(`${prefix}scheduler:once:same:job`)).toBeTypeOf('string'),
-        { interval: 5 },
-      );
-      await refused;
-      expect(proxy.dropped()).toBe(1);
-      await scheduler.delay('same:job', 5, handler);
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
-      await vi.waitFor(async () => {
-        await expect(scheduler.getNextRun('same:job')).rejects.toThrow('No scheduled job');
+  it.each([false, true])(
+    'a stored delay with a lost answer fires once after re-registration (text numbers: %s)',
+    async (stringNumbers) => {
+      const prefix = `scheduler-test:${crypto.randomUUID()}:`;
+      const proxy = await redisProxy(url!);
+      const redis = new Redis(url!, { commandTimeout: 1000 });
+      const throughProxy = new Redis(proxy.url, {
+        commandTimeout: 1000,
+        autoResendUnfulfilledCommands: false,
+        stringNumbers,
+        retryStrategy: () => 10,
       });
-      expect(await redis.get(`${prefix}scheduler:once:same:job`)).toBeNull();
-      expect(handler).toHaveBeenCalledTimes(1);
-    } finally {
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          SchedulerPlugin({
+            distributedLock: {
+              enabled: true,
+              storage: 'redis',
+              keyPrefix: prefix,
+              client: throughProxy,
+              acquireTimeoutMs: 150,
+            },
+          }),
+        ],
+      });
       try {
-        await app.stop();
+        await throughProxy.ping();
+        await app.start();
+        const scheduler = app.services.get<IScheduler>(CAPABILITIES.SCHEDULER);
+        const handler = vi.fn();
+        proxy.dropNextReply();
+        const registering = scheduler.delay('same:job', 5, handler);
+        const refused = expect(registering).rejects.toBeInstanceOf(SchedulerLockUnavailableError);
+        await vi.waitFor(
+          async () =>
+            expect(await redis.get(`${prefix}scheduler:once:same:job`)).toBeTypeOf('string'),
+          { interval: 5 },
+        );
+        await refused;
+        expect(proxy.dropped()).toBe(1);
+        await scheduler.delay('same:job', 5, handler);
+        await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+        await vi.waitFor(async () => {
+          await expect(scheduler.getNextRun('same:job')).rejects.toThrow('No scheduled job');
+        });
+        expect(await redis.get(`${prefix}scheduler:once:same:job`)).toBeNull();
+        expect(handler).toHaveBeenCalledTimes(1);
       } finally {
         try {
-          await removeKeys(redis, prefix);
+          await app.stop();
         } finally {
-          throughProxy.disconnect();
-          redis.disconnect();
-          await proxy.close();
+          try {
+            await removeKeys(redis, prefix);
+          } finally {
+            throughProxy.disconnect();
+            redis.disconnect();
+            await proxy.close();
+          }
         }
       }
-    }
-  });
+    },
+  );
 
   it.each(['url', 'node-redis factory'] as const)(
     'forces a silent owned %s connection closed',

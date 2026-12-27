@@ -92,13 +92,33 @@ describe('SchedulerService `every` grid alignment', () => {
       runs++;
     });
 
-    await runtime.advance(INTERVAL);
+    await runtime.advance(1000);
 
     expect(runs).toBe(1);
     const nextRun = await service.getNextRun('tick');
     expect(nextRun).toBe(gridNext(runtime.now()));
     expect(nextRun % INTERVAL).toBe(0);
     expect(nextRun).toBeGreaterThan(runtime.now() - INTERVAL);
+  });
+
+  it('reports the run after a fire so late that it counts for the next grid time', async () => {
+    const runtime = new FakeRuntime();
+    const service = new SchedulerService(runtime, new MemoryLock(runtime));
+    await service.connect();
+    let runs = 0;
+    await service.every('tick', INTERVAL, () => {
+      runs++;
+    });
+
+    // The clock jumps, so the fire due at T0+1000 comes 2000 ms late.
+    await runtime.advance(INTERVAL);
+    expect(runs).toBe(1);
+    const nextRun = await service.getNextRun('tick');
+    expect(nextRun).toBe(1_700_000_007_000);
+    await runtime.advance(1000);
+    expect(runs).toBe(1);
+    await runtime.advance(nextRun - runtime.now());
+    expect(runs).toBe(2);
   });
 
   it('resume lands on the grid', async () => {

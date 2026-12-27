@@ -187,8 +187,10 @@ export class SchedulerService implements IScheduler {
   #running = new Map<RegistryEntry<unknown>, Promise<void>>();
   /** Entries resumed while a fire was in flight; armed when that fire settles. */
   #rearmOnSettle = new WeakSet<RegistryEntry<unknown>>();
-  /** A resume still awaiting its slot re-claim; a second resume waits for it. */
-  #pendingResume = new WeakMap<RegistryEntry<unknown>, Promise<void>>();
+  /** The last queued claim for each delay name, including its cleanup. */
+  #pendingDelayClaims = new Map<string, { entry: DelayRegistryEntry; claim: Promise<void> }>();
+  /** Delays that are over or removed, while their slot is still being released. */
+  #ended = new WeakSet<DelayRegistryEntry>();
   /** Counts pause() calls per entry, so a resume can see a pause made during its await. */
   #pauseCount = new WeakMap<RegistryEntry<unknown>, number>();
   /** Set once a drain began: nothing arms a timer or starts a fire until the next connect(). */
@@ -360,9 +362,9 @@ export class SchedulerService implements IScheduler {
    * Disconnect the service: stop future attempts, clear timers, and release
    * every one-shot slot this service holds, each release bounded by the
    * acquire timeout. In-flight handlers may still reach a final outcome. A
-   * slot still being claimed by an unfinished `delay()` call is not released
-   * here; it expires on its own TTL. It does not wait for a running fire:
-   * {@linkcode SchedulerService.drain} does that.
+   * delay claim that is answered later gives its token back while the lock
+   * still can; otherwise the slot expires on its own TTL. It does not wait for
+   * a running fire: {@linkcode SchedulerService.drain} does that.
    */
   async disconnect(): Promise<void> {
     this.#connected = false;
@@ -667,21 +669,13 @@ export class SchedulerService implements IScheduler {
 
     this.#registry.add(entry);
     this.#names.add(name);
-    const claim = this.#claimDelaySlot(entry, delayMs + this.#ttlMs);
-    this.#pendingResume.set(entry, claim);
     try {
-      await claim;
+      await this.#claimDelaySlot(entry, delayMs + this.#ttlMs);
     } catch (error) {
       this.#forget(entry);
       throw error;
-    } finally {
-      this.#pendingResume.delete(entry);
     }
-    if (!this.#connected || this.#intakeStopped || !this.#isRegistered(entry)) {
-      await this.#releaseDelaySlot(entry);
-      return;
-    }
-    if (!entry.paused) this.#armTimer(entry);
+    if (this.#canArmDelay(entry) && !entry.paused) this.#armTimer(entry);
   }
 
   #isRegistered(entry: RegistryEntry): boolean {
@@ -735,30 +729,25 @@ export class SchedulerService implements IScheduler {
       return;
     }
 
-    const pending = this.#pendingResume.get(entry);
-    if (pending !== undefined) {
-      await pending;
-      return this.resume(name);
-    }
-
-    if (entry.kind === 'delay' && !entry.contended && entry.slotToken === null) {
-      // The slot was released at disconnect; another replica may hold it now.
+    if (entry.kind === 'delay') {
       const pauses = this.#pauseCount.get(entry) ?? 0;
-      const claim = this.#claimDelaySlot(entry, entry.delayMs + this.#ttlMs);
-      this.#pendingResume.set(entry, claim);
-      try {
-        await claim;
-      } finally {
-        this.#pendingResume.delete(entry);
+      const pending = this.#pendingDelayClaims.get(name);
+      if (pending?.entry === entry) {
+        try {
+          await pending.claim;
+        } catch (error) {
+          // The claim of a fire that was paused; this resume makes its own.
+          if (!this.#isRegistered(entry)) throw error;
+        }
+        if (!this.#canArmDelay(entry) || (this.#pauseCount.get(entry) ?? 0) !== pauses) return;
+        // A renewal may have been cancelled before taking a token.
+        return this.resume(name);
       }
-      if (!this.#connected || this.#intakeStopped || !this.#isRegistered(entry)) {
-        // Removed, replaced or disconnected during the claim: give back the
-        // slot just taken, or no replica could run the job until its TTL.
-        await this.#releaseDelaySlot(entry);
-        return;
+
+      if (!entry.contended && entry.slotToken === null) {
+        await this.#claimDelaySlot(entry, entry.delayMs + this.#ttlMs);
+        if (!this.#canArmDelay(entry) || (this.#pauseCount.get(entry) ?? 0) !== pauses) return;
       }
-      // A pause during the claim wins; the entry stays paused, slot held.
-      if ((this.#pauseCount.get(entry) ?? 0) !== pauses) return;
     }
 
     if (this.#running.has(entry)) {
@@ -772,9 +761,6 @@ export class SchedulerService implements IScheduler {
 
   /** Computes the resumed entry's next fire and arms it. */
   #armResumed(entry: RegistryEntry<unknown>): void {
-    // disconnect() clears #names; a job armed after a reconnect must be
-    // visible to the next disconnect, which walks #names.
-    this.#names.add(entry.name);
     const now = this.#runtime.now();
 
     let nextRunAtMs: number;
@@ -815,6 +801,7 @@ export class SchedulerService implements IScheduler {
     // F2: a delay entry leaving the registry through remove() releases its
     // registration-time slot, so the name can be re-registered fresh.
     if (entry.kind === 'delay') {
+      this.#ended.add(entry);
       await this.#releaseDelaySlot(entry);
     }
     this.#forget(entry);
@@ -832,8 +819,13 @@ export class SchedulerService implements IScheduler {
       case 'delay':
         if (running) throw new Error(`Job '${name}' is already running`);
         return now + Math.max(0, entry.dueAt - this.#runtime.hrtime());
-      case 'every':
+      case 'every': {
+        const armed = now + (entry.dueAt - this.#runtime.hrtime());
+        if (!running && this.#connected && !this.#intakeStopped && armed > now) {
+          return this.#plannedEveryRun(entry, now, armed);
+        }
         return this.#gridAlignedNextRun(now, entry.intervalMs);
+      }
       case 'cron':
         return running || scheduled <= now
           ? cronNextInZone(entry.compiled, entry.clock, now)
@@ -843,17 +835,38 @@ export class SchedulerService implements IScheduler {
 
   // --- Internal helpers ---
 
+  /** When the armed timer of an idle `every` job leads to a run. */
+  #plannedEveryRun(entry: EveryRegistryEntry<unknown>, now: number, armed: number): number {
+    const occurrence = Math.round(armed / entry.intervalMs) * entry.intervalMs;
+    const early = occurrence - armed;
+    const waits = !this.#isLocalLock() && early >= this.#ttlMs / 2;
+    if (occurrence === entry.lastOccurrence) {
+      // That occurrence ran already: the timer only realigns to a later one.
+      const next = this.#gridAlignedNextRun(waits ? occurrence : armed, entry.intervalMs);
+      return next === occurrence ? next + entry.intervalMs : next;
+    }
+    // A small difference is the drift of two clocks, not a clock step.
+    const drift = Math.min(1000, entry.intervalMs / 10);
+    const onGrid = waits || Math.abs(early) < drift;
+    return onGrid && occurrence > now ? occurrence : Math.ceil(armed);
+  }
+
+  /** Whether the lock is this process's own, so that no replica shares its slots. */
+  #isLocalLock(): boolean {
+    return Object.getPrototypeOf(this.#lock) === MemoryLock.prototype;
+  }
+
   /**
-   * Arms bounded chunks to `nextRunAtMs`, checking the due time on every wake.
-   * `every` retains its epoch grid alignment. Every re-arm updates the live
-   * handle so pause, remove and disconnect cancel the current chunk. A
-   * draining service arms nothing: the timer would start a fire after the
-   * drain began.
+   * Arms bounded waits on the wall clock for cron and on the monotonic clock
+   * for interval and delay jobs. Each re-arm stores the handle used by pause,
+   * remove and disconnect. A draining service arms no timers.
    */
   #armTimer(entry: RegistryEntry<unknown>): void {
     if (this.#intakeStopped) {
       return;
     }
+    // disconnect() clears #names; the next one must find a job armed since.
+    this.#names.add(entry.name);
     const controller = new AbortController();
     this.#runControllers.set(entry, controller);
     armAt(
@@ -891,17 +904,65 @@ export class SchedulerService implements IScheduler {
     return `${this.#keyPrefix}scheduler:once:${entry.name}`;
   }
 
-  /** Claims the delay slot or reports why the lock could not answer. */
-  async #claimDelaySlot(entry: DelayRegistryEntry, ttlMs: number): Promise<void> {
-    const expiresAt = this.#runtime.hrtime() + ttlMs;
+  #canArmDelay(entry: DelayRegistryEntry): boolean {
+    return (
+      this.#connected &&
+      !this.#intakeStopped &&
+      this.#isRegistered(entry) &&
+      !this.#ended.has(entry)
+    );
+  }
+
+  /**
+   * Queues the claim behind the previous claim of the name, and behind the
+   * release of a token that claim took for a delay that is gone. A lock whose
+   * acquire is answered after its bound is not waited for.
+   */
+  #claimDelaySlot(entry: DelayRegistryEntry, ttlMs: number, renewal?: AbortSignal): Promise<void> {
+    const name = entry.name;
+    const previous = this.#pendingDelayClaims.get(name)?.claim;
+    const ready = previous?.catch(() => {}) ?? Promise.resolve();
+    const claim = ready
+      .then(() => this.#takeDelaySlot(entry, ttlMs, renewal))
+      .finally(() => {
+        if (this.#pendingDelayClaims.get(name)?.claim === claim)
+          this.#pendingDelayClaims.delete(name);
+      });
+    this.#pendingDelayClaims.set(name, { entry, claim });
+    return claim;
+  }
+
+  async #takeDelaySlot(
+    entry: DelayRegistryEntry,
+    ttlMs: number,
+    renewal?: AbortSignal,
+  ): Promise<void> {
+    if (
+      !this.#connected ||
+      !this.#isRegistered(entry) ||
+      this.#ended.has(entry) ||
+      renewal?.aborted
+    ) {
+      return;
+    }
+    const key = this.#delaySlotKey(entry);
     try {
-      const token = await this.#acquire(this.#delaySlotKey(entry), ttlMs, entry.name);
+      if (renewal !== undefined && entry.slotToken !== null) {
+        await this.#releaseBounded(key, entry.slotToken);
+        entry.slotToken = null;
+        if (renewal.aborted) return;
+      }
+      const expiresAt = this.#runtime.hrtime() + ttlMs;
+      const token = await this.#acquire(key, ttlMs, entry.name);
       entry.slotToken = token;
       entry.contended = token === null;
       entry.slotExpiresAt = expiresAt;
     } catch (error) {
       throw new SchedulerLockUnavailableError(entry.name, error);
     }
+    if (!this.#canArmDelay(entry)) return this.#releaseDelaySlot(entry);
+    // A disconnect during the claim cleared the names; the next one must find this slot.
+    this.#names.add(entry.name);
   }
 
   /**
@@ -940,16 +1001,6 @@ export class SchedulerService implements IScheduler {
       timing: this.#timing,
       onTimeout: () => new Error('The lock release timed out'),
     });
-  }
-
-  /** A renewal waits for the old token to be released before acquiring a new one. */
-  async #renewDelaySlot(entry: DelayRegistryEntry, signal: AbortSignal): Promise<void> {
-    const token = entry.slotToken;
-    if (token !== null) {
-      await this.#releaseBounded(this.#delaySlotKey(entry), token);
-      entry.slotToken = null;
-    }
-    if (!signal.aborted) await this.#claimDelaySlot(entry, this.#ttlMs);
   }
 
   /**
@@ -1152,17 +1203,29 @@ export class SchedulerService implements IScheduler {
         : entry.nextRunAtMs;
     const previous = entry.kind === 'every' ? entry.lastOccurrence : undefined;
     const high = entry.kind === 'every' ? entry.highestOccurrence : undefined;
+    const local = entry.kind === 'every' && this.#isLocalLock();
+    let realign = false;
     if (entry.kind === 'every') {
+      if (!local && occurrence - now >= this.#ttlMs / 2) {
+        // Wait for the grid time so the slot claim still covers replicas that fire there.
+        entry.nextRunAtMs = occurrence;
+        entry.dueAt = this.#runtime.hrtime() + (occurrence - now);
+        this.#armTimer(entry);
+        return;
+      }
+      if (occurrence === previous && entry.lastOccurrenceDueAt !== undefined) {
+        // A full interval can round back to the same slot. Restore the timer's grid phase.
+        realign = this.#runtime.hrtime() >= entry.lastOccurrenceDueAt + entry.intervalMs;
+      } else {
+        entry.lastOccurrenceDueAt = entry.dueAt;
+      }
       entry.lastOccurrence = occurrence;
       entry.highestOccurrence = Math.max(high ?? occurrence, occurrence);
     }
 
     if (occurrence !== previous) {
       const fireObs = this.#collector?.fireBegin(entry.name, occurrence) ?? null;
-      const localClockStep =
-        high !== undefined &&
-        occurrence <= high &&
-        Object.getPrototypeOf(this.#lock) === MemoryLock.prototype;
+      const localClockStep = local && high !== undefined && occurrence <= high;
       const slotKey = `${this.#keyPrefix}scheduler:slot:${occurrence}:${entry.name}`;
       const lockKey = `${this.#keyPrefix}scheduler:run:${entry.name}`;
       if (localClockStep) {
@@ -1184,13 +1247,11 @@ export class SchedulerService implements IScheduler {
     } else {
       const mono = this.#runtime.hrtime();
       entry.nextRunAtMs = this.#gridAlignedNextRun(wall, entry.intervalMs);
-      if (Math.abs(now - occurrence) < this.#ttlMs / 2) {
+      if (!realign && Math.abs(now - occurrence) < this.#ttlMs / 2) {
         const intervals = Math.max(1, Math.floor((mono - entry.dueAt) / entry.intervalMs) + 1);
         entry.dueAt += intervals * entry.intervalMs;
       } else {
-        // The wall clock was set while this fire waited. So far from the grid,
-        // another replica's claim of the same occurrence can have ended before
-        // this one asks for it, so the next wait leads back to the grid.
+        // Align the next wait after a clock step or a repeated rounded occurrence.
         if (entry.nextRunAtMs === occurrence) entry.nextRunAtMs += entry.intervalMs;
         entry.dueAt = mono + (entry.nextRunAtMs - wall);
       }
@@ -1229,7 +1290,7 @@ export class SchedulerService implements IScheduler {
       let ready = true;
       if (entry.slotExpiresAt <= this.#runtime.hrtime() || entry.slotToken === null) {
         try {
-          await this.#renewDelaySlot(entry, signal);
+          await this.#claimDelaySlot(entry, this.#ttlMs, signal);
           renewalFailed = false;
         } catch (error) {
           if (!renewalFailed) {
@@ -1268,6 +1329,7 @@ export class SchedulerService implements IScheduler {
       outcome !== 'shutdown'
     )
       return;
+    this.#ended.add(entry);
     await this.#releaseDelaySlot(entry);
     this.#forget(entry);
   }
