@@ -43,7 +43,7 @@ import { assertTimeZone, DEFAULT_TIME_ZONE, ZoneClock } from '../cron/time-zone.
 import { cronNextInZone } from '../cron/zoned-next.ts';
 import { DEFAULT_ACQUIRE_TIMEOUT_MS } from '../lock/distributed-lock.ts';
 import { JobRegistry } from '../jobs/job-registry.ts';
-import { copyJobData, run } from '../jobs/job-executor.ts';
+import { copyJobData, messageOf, run } from '../jobs/job-executor.ts';
 import type { RunOutcome } from '../jobs/job-executor.ts';
 import { checkJob } from '../options.ts';
 import { armAt, sleepUntil } from '../timers/bounded-timer.ts';
@@ -105,11 +105,6 @@ export interface SchedulerServiceOptions {
 
 /** The lock answered an acquire with neither a token nor `null`. */
 class UnusableLockAnswer extends Error {}
-
-/** The text a log line carries for what was thrown. */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** Whether an acquire's answer proves the lock is held here. */
 function isLockToken(answer: unknown): answer is string {

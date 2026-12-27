@@ -52,8 +52,12 @@ async function redisProxy(targetUrl: string) {
   await listening.promise;
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('Proxy did not bind TCP');
+  // The proxy speaks plain TCP on its own port; the rest of the URL stays.
+  const proxied = new URL(target);
+  proxied.hostname = '127.0.0.1';
+  proxied.port = String(address.port);
   return {
-    url: `redis://127.0.0.1:${address.port}`,
+    url: proxied.href,
     commands,
     dropped: () => dropped,
     dropNextReply: () => {

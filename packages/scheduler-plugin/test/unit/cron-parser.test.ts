@@ -249,7 +249,11 @@ it.each(cronRunSequences)('runs %s in clock order after %s', (expression, start,
   }
 });
 
-it.each(['25,*/15 0 * * *', '*/15,25 0 * * *'])(
-  'classifies %s as an interval for either item order',
-  (expression) => expect(compileCron(expression).jobClass).toBe('interval'),
+it.each([
+  ['25,*/15 0 * * *', 'fixed-time'],
+  ['*/15,25 0 * * *', 'interval'],
+  ['0 2,*/6 * * *', 'fixed-time'],
+  ['0 */6,2 * * *', 'interval'],
+])('classifies %s by the first character of a field, as %s', (expression, jobClass) =>
+  expect(compileCron(expression).jobClass).toBe(jobClass),
 );

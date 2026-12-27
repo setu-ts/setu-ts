@@ -99,11 +99,8 @@ export function compileCron(expression: string): CompiledCron {
     daysOfWeek: parseField(parts[4], 'day of week', 0, 6),
     domSpecified: !parts[2].split(',').includes('*'),
     dowSpecified: !parts[4].split(',').includes('*'),
-    jobClass: [parts[0], parts[1]].some((field) =>
-      field.split(',').some((item) => item.startsWith('*')),
-    )
-      ? 'interval'
-      : 'fixed-time',
+    // Only the first character of the whole field counts, as in Linux cron.
+    jobClass: parts[0].startsWith('*') || parts[1].startsWith('*') ? 'interval' : 'fixed-time',
   };
 }
 

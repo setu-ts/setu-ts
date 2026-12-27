@@ -297,7 +297,7 @@ export async function run<T = unknown>(
       }
     }
 
-    const message = failure.error instanceof Error ? failure.error.message : String(failure.error);
+    const message = messageOf(failure.error);
     if (attempt === limit) {
       logger()?.error(`Job '${jobName}' failed after ${attempt} attempt(s)`, { error: message });
       throw failure.error;
@@ -316,6 +316,15 @@ export async function run<T = unknown>(
     await sleepUntil(runtime, runtime.hrtime() + backoffMs, signal, () => runtime.hrtime());
   }
   return attempt === 0 ? 'not-started' : 'cancelled';
+}
+
+/** The text a log line carries for what was thrown. It never throws, so no retry depends on it. */
+export function messageOf(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return 'A non-Error value was thrown and could not be described.';
+  }
 }
 
 /**
