@@ -27,6 +27,13 @@ const forged = encodeCursor({
   sortFingerprint: sortFingerprint(orderBy, { entity: 'item', keyColumns: ['id'] }),
 });
 
+const forgedPrisma = encodeCursor({
+  orderedValues: [PRIVATE],
+  keyValues: [PRIVATE],
+  sortFingerprint:
+    sortFingerprint(orderBy, { entity: 'item', keyColumns: ['id'] }) + '|precision:exact',
+});
+
 function page(cursor?: string): NormalizedQuery {
   return {
     where: {},
@@ -102,7 +109,7 @@ describe('Prisma page: a mistyped cursor value', () => {
     const validation = Object.assign(new Error(`Invalid value "${PRIVATE}" for Int`), {
       name: 'PrismaClientValidationError',
     });
-    const error: unknown = await prismaSource(validation).findPage!(page(forged)).then(
+    const error: unknown = await prismaSource(validation).findPage!(page(forgedPrisma)).then(
       () => null,
       (rejection: unknown) => rejection,
     );
@@ -112,9 +119,9 @@ describe('Prisma page: a mistyped cursor value', () => {
   });
 
   it('answers InvalidCursorError for a class 22 code from PostgreSQL', async () => {
-    await expect(prismaSource(dataException()).findPage!(page(forged))).rejects.toBeInstanceOf(
-      InvalidCursorError,
-    );
+    await expect(
+      prismaSource(dataException()).findPage!(page(forgedPrisma)),
+    ).rejects.toBeInstanceOf(InvalidCursorError);
   });
 
   it('keeps the error unchanged on a page without a cursor', async () => {
@@ -132,6 +139,7 @@ describe('isValueTypeRefusal', () => {
       Object.assign(new Error('x'), { name: 'PrismaClientValidationError' }),
       true,
     ],
+    ['a NUL character', Object.assign(new Error('x'), { code: '22021' }), true],
     ['a unique violation', Object.assign(new Error('x'), { code: '23505' }), false],
     [
       'division by zero, a server data fault',

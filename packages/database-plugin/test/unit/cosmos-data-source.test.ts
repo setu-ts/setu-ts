@@ -11,7 +11,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NormalizedQuery } from '@setu-ts/common';
 import {
-  conjoinFilters,
   createCosmosDataSource,
   missingRow,
   partitionsByPrimaryKey,
@@ -185,7 +184,10 @@ describe('findById', () => {
     const { source } = makeSource({
       containers: { Order: { partitionKeyPaths: ['/id'] } },
     });
-    await expect(source.findById(7)).rejects.toThrow(/document id must be a string/);
+    await expect(source.findById(7)).rejects.toMatchObject({
+      name: 'InvalidFieldValueError',
+      cause: { message: expect.stringMatching(/document id must be a string/) as string },
+    });
   });
 
   it('reads a hierarchical partition key as an ordered array', async () => {
@@ -377,7 +379,10 @@ describe('create', () => {
     const { source, fake } = makeSource({
       containers: { Order: { partitionKeyPaths: ['/id'] } },
     });
-    await expect(source.create({ id: 5 })).rejects.toThrow(/must be a string/);
+    await expect(source.create({ id: 5 })).rejects.toMatchObject({
+      name: 'InvalidFieldValueError',
+      cause: { message: expect.stringMatching(/must be a string/) as string },
+    });
     expect(fake.documents.size).toBe(0);
   });
 
@@ -552,15 +557,6 @@ describe('pure helpers', () => {
     expect(partitionsByPrimaryKey({ paths: [['tenantId']] }, target)).toBe(false);
     expect(partitionsByPrimaryKey({ paths: [['a'], ['b']] }, target)).toBe(false);
     expect(partitionsByPrimaryKey({ paths: [['a', 'b']] }, target)).toBe(false);
-  });
-
-  it('conjoinFilters prefers the single expression over a one-child group', () => {
-    const left = { type: 'comparison', field: 'a', operator: 'eq', value: 1 } as const;
-    const right = { type: 'comparison', field: 'b', operator: 'eq', value: 2 } as const;
-    expect(conjoinFilters(undefined, undefined)).toBeUndefined();
-    expect(conjoinFilters(left, undefined)).toBe(left);
-    expect(conjoinFilters(undefined, right)).toBe(right);
-    expect(conjoinFilters(left, right)).toEqual({ type: 'and', filters: [left, right] });
   });
 
   it('statusOf reads a numeric code and nothing else', () => {

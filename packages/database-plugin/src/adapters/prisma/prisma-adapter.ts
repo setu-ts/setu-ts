@@ -10,11 +10,30 @@
  * @module
  */
 
+import { OWN_COLUMNS_ONLY } from '../../query/field-names.ts';
+import {
+  checkValueCount,
+  checkedSource,
+  checkExpandedPathLists,
+  PRISMA_RESERVED_NAME,
+  isWellFormedText,
+} from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
+import {
+  dataForm,
+  DECIMAL_TEXT,
+  planCacheWarning,
+  staysInPlan,
+  hasFourDigitYear,
+  valueForm,
+} from './prisma-forms.ts';
+import { inlineSchemaOf, plainSchemaOf } from './prisma-schema.ts';
 import {
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
   EntityNotFoundError,
+  InvalidFieldValueError,
+  UnknownPayloadFieldError,
 } from '@setu-ts/common';
 
 import type {
@@ -24,6 +43,7 @@ import type {
 } from '../../interfaces/index.ts';
 import type {
   CursorPayload,
+  KeysetClause,
   EntityKey,
   FilterExpression,
   IAdapterTransaction,
@@ -35,17 +55,25 @@ import type {
   TransactionOptions,
 } from '@setu-ts/common';
 import {
+  assertCursorKinds,
   checkWritePrecondition,
   decodeCursor,
-  keysetPredicate,
+  encodeCursor,
+  keysetAfter,
   mintNextCursor,
   resolveKeysetSort,
   sortFingerprint,
 } from '@setu-ts/common';
-import { isValueTypeRefusal } from '../../errors/classify.ts';
+import {
+  CALL_CONTEXT,
+  type CallContextConsumer,
+  transactionOutcome,
+} from '../../query/transaction-outcome.ts';
+import { endsMysqlTransaction, isValueTypeRefusal } from '../../errors/classify.ts';
 import { refusalErrorOf } from '../../errors/refusal.ts';
 import type { DataSource } from '../../repositories/base-repository.ts';
 import {
+  InvalidQueryError,
   UnsupportedFilterOperatorError,
   UnsupportedIsolationLevelError,
   UnsupportedQueryFeatureError,
@@ -151,9 +179,8 @@ function relationModeRefusalFor(
  * @internal
  */
 export function relationModeOf(client: unknown): string | undefined {
-  const config = (client as { _engineConfig?: unknown } | null | undefined)?._engineConfig;
-  const schema = (config as { inlineSchema?: unknown } | null | undefined)?.inlineSchema;
-  if (typeof schema !== 'string') return undefined;
+  const schema = inlineSchemaOf(client);
+  if (schema === undefined) return undefined;
   let inDatasource = false;
   let found = false;
   let mode: string | undefined;
@@ -184,6 +211,59 @@ export function relationModeOf(client: unknown): string | undefined {
   if (!found) return undefined;
   // On MongoDB Prisma allows only "prisma" emulation, so that is its default.
   return mode ?? (provider === 'mongodb' ? 'prisma' : 'foreignKeys');
+}
+
+/**
+ * The line of the schema that declares `field` of `model`, without comments and
+ * the text in quotes, or `undefined` when the schema shows none.
+ */
+function fieldLineOf(client: unknown, model: unknown, field: string): string | undefined {
+  if (typeof model !== 'string') return undefined;
+  const schema = plainSchemaOf(client);
+  let open = false;
+  for (const line of schema?.split('\n') ?? []) {
+    if (!open) open = /^\s*(?:model|view)\s+(\w+)\s*\{/.exec(line)?.[1] === model;
+    else if (/^\s*\}/.test(line)) return undefined;
+    else if (/^\s*(\w+)\s+\w/.exec(line)?.[1] === field) return line;
+  }
+  return undefined;
+}
+
+/**
+ * Whether the schema declares `field` of `model` as `Json[]`. Prisma's own field
+ * references name the type `Json` for a list too.
+ */
+function isJsonList(client: unknown, model: unknown, field: string): boolean {
+  return /^\s*\w+\s+Json\s*\[/.test(fieldLineOf(client, model, field) ?? '');
+}
+
+/** The type of a column, such as `Timestamp` with 0 decimals, as far as the schema shows it. */
+interface IColumnType {
+  readonly name?: string;
+  readonly decimals?: number;
+}
+
+/** The column types read so far, per configuration of a client: its transactions share it. */
+const COLUMN_TYPES = new WeakMap<object, Map<string, IColumnType>>();
+
+/** The column type `field` of `model` declares. The schema is read once for each column. */
+function columnTypeOf(client: unknown, model: unknown, field: string): IColumnType {
+  const config = (client as { _engineConfig?: unknown } | null | undefined)?._engineConfig;
+  if (typeof config !== 'object' || config === null) return {};
+  let types = COLUMN_TYPES.get(config);
+  if (types === undefined) COLUMN_TYPES.set(config, (types = new Map()));
+  const column = `${String(model)}.${field}`;
+  let type = types.get(column);
+  if (type === undefined) types.set(column, (type = declaredType(client, model, field)));
+  return type;
+}
+
+/** The column type the schema shows for `field` of `model`. */
+function declaredType(client: unknown, model: unknown, field: string): IColumnType {
+  const [, name, decimals] =
+    /@\w+\.(\w+)(?:\s*\(\s*(\d+)\s*\))?/.exec(fieldLineOf(client, model, field) ?? '') ?? [];
+  if (name === undefined) return {};
+  return decimals === undefined ? { name } : { name, decimals: Number(decimals) };
 }
 
 /**
@@ -260,6 +340,12 @@ type PrismaClient = {
  * passed to `getRepository()` / `createPrismaDataSource()`.
  */
 type ModelDelegate = {
+  /** Prisma's field references, by field name. */
+  readonly fields?: PrismaFields;
+  findFirst(args: {
+    where: Record<string, unknown>;
+    select: Record<string, true>;
+  }): Promise<Record<string, unknown> | null>;
   findUnique(args: { where: Record<string, unknown> }): Promise<Record<string, unknown> | null>;
   findMany(args?: {
     where?: Record<string, unknown>;
@@ -271,6 +357,7 @@ type ModelDelegate = {
     orderBy?: readonly Record<string, unknown>[];
     take?: number;
     skip?: number;
+    cursor?: Record<string, unknown>;
     select?: Record<string, unknown>;
   }): Promise<Record<string, unknown>[]>;
   create(args: { data: Record<string, unknown> }): Promise<Record<string, unknown>>;
@@ -338,11 +425,13 @@ export class PrismaAdapter implements IDatabaseAdapter {
   private readonly _options: DatabaseAdapterOptions | PrismaAdapterOptions | undefined;
   /** The resolved connector, or `undefined` when it could not be determined. */
   private _provider: PrismaSqlProvider | undefined;
+  private readonly _pagingNullability = new Map<string, boolean>();
   private _conditionalPath: 'single' | 'count' = 'count';
   /** Set at `connect()` when the count path refuses conditional writes. */
   private _relationModeRefusal: RelationModeRefusal;
   private readonly _warn: ((message: string) => void) | undefined;
   private _relationModeWarned = false;
+  private _planCacheWarned = false;
 
   /** Portable levels available from the resolved Prisma connector. */
   get transactionIsolationLevels(): readonly TransactionIsolationLevel[] {
@@ -430,6 +519,11 @@ export class PrismaAdapter implements IDatabaseAdapter {
             : "They are refused until the options assert relationMode: 'foreignKeys' for a schema confirmed to use that mode."),
       );
     }
+    const planCache = this._planCacheWarned ? undefined : planCacheWarning(this._client);
+    if (planCache !== undefined) {
+      this._planCacheWarned = true;
+      this._warn?.(planCache);
+    }
     await this._client.$connect();
     this._connected = true;
   }
@@ -477,6 +571,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
     // Capture for the returned transaction's data-source factory, whose `this`
     // is the transaction object, not this adapter.
     const provider = this._provider;
+    const pagingNullability = this._pagingNullability;
     const conditionalPath = this._conditionalPath;
     const relationModeRefusal = this._relationModeRefusal;
     const transactionTimeout = this._options?.transactionTimeout ?? 30_000;
@@ -514,38 +609,49 @@ export class PrismaAdapter implements IDatabaseAdapter {
     // Private sentinel so rollback can swallow only its own rejection.
     const rollbackSentinel = { code: 'ROLLBACK_SENTINEL' };
 
-    return {
-      createDataSource(entity: string): DataSource {
-        return createPrismaDataSourceInner(
-          tx,
-          entity,
-          provider,
-          entities?.[entity]?.keyColumns ?? ['id'],
-          entities?.[entity]?.compositeKeyName,
-          'transaction',
-          conditionalPath,
-          transactionTimeout,
-          relationModeRefusal,
-        );
-      },
-
-      async commit(): Promise<void> {
+    const checkAborted =
+      provider === undefined ||
+      provider === 'postgresql' ||
+      provider === 'postgres' ||
+      provider === 'cockroachdb';
+    const outcome = transactionOutcome(
+      checkAborted ? () => tx.$queryRawUnsafe('select 1') : undefined,
+      async () => {
         hold.resolve();
         await outer;
       },
-
-      async rollback(): Promise<void> {
+      async () => {
         hold.reject(rollbackSentinel);
         try {
           await outer;
         } catch (err) {
-          // Swallow only our sentinel — rethrow anything else.
-          if (err !== rollbackSentinel) {
-            throw err;
-          }
+          if (err !== rollbackSentinel) throw err;
         }
       },
+      provider === undefined || provider === 'mysql' ? endsMysqlTransaction : undefined,
+    );
+
+    const handle: IAdapterTransaction & CallContextConsumer = {
+      createDataSource: (entity: string) =>
+        outcome.observe(
+          createPrismaDataSourceInner(
+            tx,
+            entity,
+            provider,
+            entities?.[entity]?.keyColumns ?? ['id'],
+            entities?.[entity]?.compositeKeyName,
+            'transaction',
+            conditionalPath,
+            transactionTimeout,
+            relationModeRefusal,
+            pagingNullability,
+          ),
+        ),
+      commit: outcome.commit,
+      rollback: outcome.rollback,
+      [CALL_CONTEXT]: outcome[CALL_CONTEXT],
     };
+    return handle;
   }
 
   /**
@@ -595,6 +701,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
       this._conditionalPath,
       this._options?.transactionTimeout ?? 30_000,
       this._relationModeRefusal,
+      this._pagingNullability,
     );
   }
 
@@ -721,6 +828,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
  * @param columns - The resolved key columns
  * @param compoundKeyField - The compound-key field name, or `undefined` for a scalar key
  * @param operation - The repository operation, for the diagnostic
+ * @param fields - The model's field references, to know an `Int` or `Decimal` column
  * @returns The `where` argument for `findUnique`/`update`/`delete`
  * @throws {Error} When the key shape does not match the resolved columns
  */
@@ -730,8 +838,11 @@ function buildKeyWhere(
   columns: readonly string[],
   compoundKeyField: string | undefined,
   operation: string,
+  fields: PrismaFields | undefined,
 ): Record<string, unknown> {
-  const values = keyValues(id, columns, `${operation} on '${entity}'`);
+  const values = keyValues(id, columns, `${operation} on '${entity}'`).map((value, index) =>
+    conditionValue(entity, fields, columns[index], value),
+  );
   if (compoundKeyField === undefined) {
     // Single-column key: address the resolved column by name.
     return { [columns[0]]: values[0] };
@@ -742,6 +853,12 @@ function buildKeyWhere(
   }
   return { [compoundKeyField]: record };
 }
+
+/**
+ * The largest `take` and `skip` Prisma keeps whole; it stores both in 32 bits. A
+ * larger offset skips this many rows, so it finds nothing unless more rows match.
+ */
+const PRISMA_MAX_ROWS = 2_147_483_647;
 
 /**
  * Translate a normalized query into a Prisma `findMany` argument object.
@@ -783,10 +900,10 @@ function buildFindManyArgs(
     args.orderBy = sortFields.map(([field, dir]) => ({ [field]: dir }));
   }
   if (limit > 0) {
-    args.take = limit;
+    args.take = Math.min(limit, PRISMA_MAX_ROWS);
   }
   if (offset > 0) {
-    args.skip = offset;
+    args.skip = Math.min(offset, PRISMA_MAX_ROWS);
   }
   if (select.length > 0) {
     args.select = {} as Record<string, unknown>;
@@ -797,157 +914,450 @@ function buildFindManyArgs(
   return args;
 }
 
-/**
- * Conjoin two optional portable filters, preferring the single expression when
- * only one is present — an `and` node with one child would be a shape the
- * caller never wrote and every backend translates differently.
- *
- * @param base - The caller's own filter, or `undefined`
- * @param extra - The keyset predicate, or `undefined` on the first page
- * @returns The conjoined expression, or `undefined` when neither is present
- */
-function conjoinFilters(
-  base: FilterExpression | undefined,
-  extra: FilterExpression | undefined,
-): FilterExpression | undefined {
-  if (base === undefined) return extra;
-  if (extra === undefined) return base;
-  return { type: 'and', filters: [base, extra] };
+type PrismaWhere = Record<string, unknown>;
+type PrismaSort = ReadonlyArray<readonly [string, OrderDirection]>;
+type PrismaNullability = Map<string, boolean>;
+
+interface IPrismaPageCursor {
+  readonly payload: CursorPayload;
+  readonly inexactPosition: number;
+  readonly key: PrismaWhere;
+  readonly successor?: PrismaWhere;
+}
+
+interface IPrismaPaging {
+  readonly delegate: ModelDelegate;
+  readonly entity: string;
+  readonly provider: PrismaSqlProvider | undefined;
+  readonly keyColumns: readonly string[];
+  readonly compoundKeyField: string | undefined;
+  readonly nullability: PrismaNullability;
+}
+
+function cursorKey(fields: readonly string[], values: readonly unknown[]): PrismaWhere {
+  return Object.fromEntries(fields.map((field, index) => [field, values[index]]));
+}
+
+function sameCursorValue(a: unknown, b: unknown): boolean {
+  return a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+}
+
+/** Prisma sends neither broken Unicode text nor a time outside the years 0 to 9999. */
+function isPrismaCursorValue(value: unknown): boolean {
+  if (typeof value === 'string') return isWellFormedText(value);
+  return !(value instanceof Date) || /^\d{4}-/.test(value.toISOString());
+}
+
+const PRISMA_PRECISION_SUFFIX = '|precision:';
+
+function decodePrismaPage(
+  token: string,
+  orderBy: Record<string, OrderDirection>,
+  fields: PrismaSort,
+  fingerprint: string,
+  keyColumns: readonly string[],
+  types: PrismaFields | undefined,
+): IPrismaPageCursor {
+  const payload = decodeCursor(token);
+  const prefix = fingerprint + PRISMA_PRECISION_SUFFIX;
+  if (payload === null || !payload.sortFingerprint.startsWith(prefix)) {
+    throw new InvalidCursorError('Prisma cursor fingerprint or precision metadata mismatch.');
+  }
+  const suffix = payload.sortFingerprint.slice(prefix.length);
+  const exact = suffix === 'exact';
+  const inexactPosition = exact ? -1 : Number(suffix);
+  if (
+    !exact &&
+    (!Number.isSafeInteger(inexactPosition) ||
+      inexactPosition < 0 ||
+      String(inexactPosition) !== suffix)
+  ) {
+    throw new InvalidCursorError('Malformed Prisma cursor precision metadata.');
+  }
+  const inexact = fields[inexactPosition];
+  if (
+    payload.orderedValues.length !== Object.keys(orderBy).length ||
+    payload.keyValues.length !== keyColumns.length * (exact ? 1 : 2) ||
+    (!exact &&
+      (inexact === undefined ||
+        keyColumns.includes(inexact[0]) ||
+        !(payload.orderedValues[inexactPosition] instanceof Date)))
+  ) {
+    throw new InvalidCursorError('Prisma cursor key or precision shape mismatch.');
+  }
+  assertCursorKinds(payload, orderBy, keyColumns, { nullable: () => true });
+  const ordered = Object.keys(orderBy);
+  if (
+    ![...payload.orderedValues, ...payload.keyValues].every(isPrismaCursorValue) ||
+    payload.orderedValues.some(
+      (value, index) => misfitOf(types, ordered[index], value) !== undefined,
+    ) ||
+    payload.keyValues.some(
+      (value, index) => misfitOf(types, keyColumns[index % keyColumns.length], value) !== undefined,
+    )
+  )
+    throw new InvalidCursorError('Prisma cannot send a value of this cursor.');
+
+  const key = cursorKey(keyColumns, payload.keyValues);
+  if (
+    ordered.some(
+      (field, index) =>
+        keyColumns.includes(field) && !sameCursorValue(payload.orderedValues[index], key[field]),
+    )
+  ) {
+    throw new InvalidCursorError('Prisma cursor sorts by inconsistent key values.');
+  }
+  return exact
+    ? { payload, inexactPosition, key }
+    : {
+        payload,
+        inexactPosition,
+        key,
+        successor: cursorKey(keyColumns, payload.keyValues.slice(keyColumns.length)),
+      };
 }
 
 /**
- * Core `findPage` for the Prisma data source — the §3.8 keyset pipeline, one
- * implementation shared with the transaction data source (both are built by
- * {@linkcode createPrismaDataSourceInner}).
- *
- * Pipeline:
- * 1. `normalizePageQuery` — a non-zero `offset` beside a `cursor` is refused
- *    by name before any backend call (§3.10).
- * 2. Decode the incoming cursor. Malformed is refused by name; absent starts
- *    the walk at page one.
- * 3. Verify the sort fingerprint, so a cursor minted under one sort and
- *    presented under another is refused rather than served a silently wrong
- *    page.
- * 4. Build the portable keyset predicate with {@linkcode keysetPredicate} and
- *    conjoin it with the caller's `where` and `filter` — the predicate is a
- *    `FilterExpression`, so it translates through the existing
- *    {@linkcode prismaFilter} path with no new translation code.
- * 5. `findMany` with `take: limit + 1` (the one-extra-row probe): more than
- *    `limit` rows means a next page exists and the LAST returned row mints the
- *    next cursor; otherwise the page is terminal and `nextCursor` is `null`.
- * 6. When a projection is present, the key columns (and the ordered fields the
- *    cursor minting reads) join the internal select so they participate in the
- *    probe and cursor minting, and are stripped from the returned rows so the
- *    caller's projection is what comes back — plan §8 risk.
- *
- * @param delegate - The Prisma model delegate for the entity
- * @param query - The normalized page query, carrying an optional `cursor`
- * @param entity - Entity name, quoted in every refusal
- * @param provider - The Prisma SQL provider (connector)
- * @param keyColumns - The resolved primary-key columns
- * @returns A {@linkcode PageResult} carrying `rows` and the `nextCursor`
- * @throws {UnsupportedQueryFeatureError} When the token is malformed or the
- *   fingerprint does not match the current sort (rejected, never a synchronous
- *   throw)
+ * Whether a sort field takes null. Only the answer is kept: the probe itself
+ * runs on one page's client, which may be a transaction that ends. An answer is
+ * kept only for a field the model has.
  */
-async function findPrismaPage(
-  delegate: ModelDelegate,
-  query: NormalizedQuery,
-  entity: string,
-  provider: PrismaSqlProvider | undefined,
-  keyColumns: readonly string[],
-): Promise<PageResult> {
-  // 1. §3.10 — offset and cursor are contradictory; refuse before any call.
-  const normalized = normalizePageQuery(query);
-  if (normalized instanceof PageNormalizationError) {
-    return Promise.reject(normalized);
-  }
-
-  // 2. Decode cursor. A missing cursor means start of the walk; a malformed
-  //    token is refused by name.
-  let decoded: CursorPayload | null = null;
-  if (normalized.cursor !== undefined) {
-    decoded = decodeCursor(normalized.cursor);
-    if (decoded === null) {
-      return Promise.reject(new InvalidCursorError(`Entity '${entity}': malformed cursor token.`));
-    }
-  }
-
-  // 3. Sort-fingerprint guard — a cross-sort cursor would return a silently
-  //    wrong page.
-  const fingerprint = sortFingerprint(normalized.orderBy, { entity, keyColumns });
-  if (decoded !== null && decoded.sortFingerprint !== fingerprint) {
-    return Promise.reject(
-      new InvalidCursorError(`Entity '${entity}': cursor fingerprint mismatch.`),
-    );
-  }
-  if (
-    decoded !== null &&
-    (decoded.keyValues.length !== keyColumns.length ||
-      decoded.orderedValues.length !== Object.keys(normalized.orderBy).length)
-  ) {
-    return Promise.reject(new InvalidCursorError(`Entity '${entity}': cursor key shape mismatch.`));
-  }
-
-  // 4. Keyset predicate through the shared builder; it is a FilterExpression,
-  //    so it reaches the delegate through the existing prismaFilter path.
-  // The sort the keyset comparison is expanded over — the caller's `orderBy`
-  // plus the key columns it lacks. ORDER BY must use THIS, not `orderBy`:
-  // ordering by the caller's fields alone leaves tied rows in an order the
-  // database picks freely, and the predicate then skips or repeats them.
-  const keysetSort = resolveKeysetSort(normalized.orderBy, keyColumns);
-  const keyset =
-    decoded === null
-      ? undefined
-      : keysetPredicate(decoded.orderedValues, decoded.keyValues, normalized.orderBy, keyColumns);
-
-  // 5. One-extra-row probe. A non-zero skip is never applied: the keyset
-  //    position replaces offset (and §3.10 refused the two together).
-  const probeLimit = normalized.limit > 0 ? normalized.limit + 1 : normalized.limit;
-  const internalSelect =
-    normalized.select.length > 0
-      ? [...new Set([...normalized.select, ...keyColumns, ...Object.keys(normalized.orderBy)])]
-      : [];
-  let found: Record<string, unknown>[];
+async function prismaNullable(paging: IPrismaPaging, field: string): Promise<boolean> {
+  const cacheKey = JSON.stringify([paging.entity, field]);
+  const known = paging.nullability.get(cacheKey);
+  if (known !== undefined) return known;
+  let nullable = true;
   try {
-    found = await delegate.findMany(
-      buildFindManyArgs(
-        prismaWhere(normalized.where, conjoinFilters(normalized.filter, keyset), provider),
-        keysetSort,
-        probeLimit,
-        // A cursor replaces the offset outright (§3.10 refuses the two
-        // together), but a cursor-LESS page must still honour it — passing a
-        // literal 0 silently served page one for `findPage({ offset: 20 })`.
-        decoded === null ? normalized.offset : 0,
-        internalSelect,
-      ),
-    );
+    await paging.delegate.findMany({ where: { [field]: null }, take: 0 });
   } catch (error) {
-    // A well-formed cursor carrying a value of the wrong type for its sort
-    // column: Prisma refuses it before any SQL (PrismaClientValidationError)
-    // and PostgreSQL with a class 22 code. Either way it is the client's
-    // cursor, answered 400 (M113g, plan §3.5a). No cause is kept: Prisma's
-    // validation message renders the whole query, values included.
+    if (!(error instanceof Error && error.name === 'PrismaClientValidationError')) throw error;
+    nullable = false;
+    // Prisma refuses the probe alike for a required field and an unknown one.
+    if (!(await prismaHasField(paging, field))) return false;
+  }
+  paging.nullability.set(cacheKey, nullable);
+  return nullable;
+}
+
+async function prismaHasField(paging: IPrismaPaging, field: string): Promise<boolean> {
+  try {
+    await paging.delegate.findMany({ select: { [field]: true }, take: 0 });
+    return true;
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'PrismaClientValidationError')) throw error;
+    return false;
+  }
+}
+
+function requirePrismaNullOrder(paging: IPrismaPaging): void {
+  if (paging.provider === undefined) {
+    throw new UnsupportedQueryFeatureError(
+      'cursor-pagination',
+      'prisma',
+      'Set provider to page over a nullable Prisma sort column.',
+    );
+  }
+}
+
+function nextMillisecond(value: Date): Date {
+  return new Date(value.getTime() + 1);
+}
+
+function matchKey(row: Record<string, unknown> | undefined, key: PrismaWhere): boolean {
+  return (
+    row !== undefined &&
+    Object.entries(key).every(([field, value]) => sameCursorValue(row[field], value))
+  );
+}
+
+function prismaPageClause(clause: KeysetClause): PrismaWhere {
+  switch (clause.op) {
+    case 'is-null':
+      return { [clause.field]: null };
+    case 'not-null':
+      return { [clause.field]: { not: null } };
+    case 'is-missing':
+      throw new InvalidCursorError('Prisma sort columns cannot be missing.');
+    case 'eq':
+      return { [clause.field]: clause.value };
+    default:
+      return { [clause.field]: { [clause.op]: clause.value } };
+  }
+}
+
+async function cursorQuery<T>(query: () => Promise<T>): Promise<T> {
+  try {
+    return await query();
+  } catch (error) {
     // drops-cause: Prisma's validation message renders the query's values.
-    if (decoded !== null && isValueTypeRefusal(error)) {
-      throw new InvalidCursorError(`Entity '${entity}': cursor value rejected by the database.`);
-    }
+    if (isValueTypeRefusal(error)) throw new InvalidCursorError('Cursor value rejected by Prisma.');
     throw error;
   }
+}
 
-  // 6. Probe outcome: more than `limit` rows means a next page exists and the
-  //    LAST returned row mints the cursor; otherwise the page is terminal.
+async function readPrismaContinuation(
+  paging: IPrismaPaging,
+  cursor: IPrismaPageCursor,
+  query: NormalizedQuery,
+  fields: PrismaSort,
+  orderBy: Record<string, OrderDirection>,
+  base: PrismaWhere,
+  select: readonly string[],
+): Promise<Record<string, unknown>[]> {
+  const { delegate, keyColumns } = paging;
+  const { payload, inexactPosition, key, successor } = cursor;
+  // CockroachDB sorts nulls first ascending, unlike PostgreSQL.
+  const nulls =
+    paging.provider === 'postgresql' || paging.provider === 'postgres' ? 'highest' : 'lowest';
+  const nonKeySort = fields.filter(([field]) => !keyColumns.includes(field));
+  const orderedValues = new Map(
+    Object.keys(query.orderBy).map((field, index) => [field, payload.orderedValues[index]]),
+  );
+  for (const [field] of nonKeySort) {
+    const value = orderedValues.get(field);
+    if (value === null || paging.provider === undefined) {
+      const nullable = await prismaNullable(paging, field);
+      if (nullable) requirePrismaNullOrder(paging);
+      else if (value === null)
+        throw new InvalidCursorError('Prisma cursor contains null for a required field.');
+    }
+  }
+
+  const limit = query.limit > 0 ? query.limit + 1 : query.limit;
+  if (successor !== undefined) {
+    const [field] = fields[inexactPosition];
+    const value = payload.orderedValues[inexactPosition] as Date;
+    const end = nextMillisecond(value);
+    if (!Number.isFinite(end.getTime()))
+      throw new InvalidCursorError('Prisma cursor time window is out of range.');
+    const pins = cursorKey(
+      fields.slice(0, inexactPosition).map(([name]) => name),
+      payload.orderedValues,
+    );
+    const conflict = await cursorQuery(() =>
+      delegate.findFirst({
+        where: { AND: [base, pins, { [field]: { gte: value, lt: end } }, { NOT: key }] },
+        select: { [keyColumns[0]]: true },
+      }),
+    );
+    if (conflict !== null) {
+      const compound = paging.compoundKeyField;
+      if (keyColumns.length > 1 && compound === undefined) {
+        throw new InvalidCursorError('Set compositeKeyName to resume this Prisma cursor.');
+      }
+      const nativeCursor = compound === undefined ? key : { [compound]: key };
+      const rows = await cursorQuery(() =>
+        delegate.findMany({
+          ...buildFindManyArgs(base, orderBy, limit > 0 ? limit + 1 : limit, 0, select),
+          cursor: nativeCursor,
+        }),
+      );
+      if (!matchKey(rows[0], key) || !matchKey(rows[1], successor))
+        throw new InvalidCursorError(
+          'The Prisma cursor row and its successor are no longer adjacent.',
+        );
+      return rows.slice(1, limit > 0 ? limit + 1 : undefined);
+    }
+  }
+
+  // An inexact anchor with an empty window needs only the legs through
+  // its first inexact field. Earlier legs still use their own null order.
+  const nullable = new Set<string>();
+  const prefixLength = inexactPosition < 0 ? fields.length : inexactPosition + 1;
+  for (const [field, direction] of fields.slice(0, prefixLength)) {
+    if (
+      !keyColumns.includes(field) &&
+      (nulls === 'highest') === (direction === 'asc') &&
+      orderedValues.get(field) !== null &&
+      (await prismaNullable(paging, field))
+    ) {
+      nullable.add(field);
+    }
+  }
+  const legs = keysetAfter(payload, query.orderBy, keyColumns, {
+    nulls,
+    nullable: (field) => nullable.has(field) || orderedValues.get(field) === null,
+  }).filter((leg) => leg.length <= prefixLength);
+  if (legs.length === 0) return [];
+  const keyset = {
+    OR: legs.map((leg) => {
+      const terms = leg.map(prismaPageClause);
+      return terms.length === 1 ? terms[0] : { AND: terms };
+    }),
+  };
+  const predicates = [
+    ...(Object.keys(base).length === 0 ? [] : [base]),
+    keyset,
+    ...(successor === undefined ? [] : [{ NOT: key }]),
+  ];
+  const where = predicates.length === 1 ? keyset : { AND: predicates };
+  return cursorQuery(() => delegate.findMany(buildFindManyArgs(where, orderBy, limit, 0, select)));
+}
+
+function refusePrismaTimeKey(field: string): UnsupportedQueryFeatureError {
+  return new UnsupportedQueryFeatureError(
+    'cursor-pagination',
+    'prisma',
+    `Key column '${field}' stores times finer than a millisecond, which Prisma cannot read. ` +
+      'Use a millisecond column (@db.Timestamptz(3) or @db.DateTime(3)) or another key.',
+  );
+}
+
+async function checkPrismaTimeKeys(paging: IPrismaPaging, key: PrismaWhere): Promise<void> {
+  const entries = Object.entries(key);
+  for (const [field, value] of entries) {
+    if (!(value instanceof Date)) continue;
+    const end = nextMillisecond(value);
+    if (!Number.isFinite(end.getTime())) throw refusePrismaTimeKey(field);
+    const others = Object.fromEntries(
+      entries
+        .filter(([name]) => name !== field)
+        .map(([name, part]) => [
+          name,
+          part instanceof Date ? { gte: part, lt: nextMillisecond(part) } : part,
+        ]),
+    );
+    const hit = await paging.delegate.findFirst({
+      where: { AND: [others, { [field]: { gt: value, lt: end } }] },
+      select: { [field]: true },
+    });
+    if (hit !== null) throw refusePrismaTimeKey(field);
+  }
+}
+
+async function mintPrismaPage(
+  paging: IPrismaPaging,
+  orderBy: Record<string, OrderDirection>,
+  fingerprint: string,
+  anchor: Record<string, unknown>,
+  next: Record<string, unknown>,
+): Promise<string> {
+  const { delegate, keyColumns } = paging;
+  // Reuse the codec's stored-value checks before using values in a probe.
+  const payload = decodeCursor(mintNextCursor([anchor], orderBy, keyColumns, fingerprint, true)!)!;
+  const key = cursorKey(keyColumns, payload.keyValues);
+  await checkPrismaTimeKeys(paging, key);
+
+  const ordered = Object.keys(orderBy);
+  if (paging.provider === undefined) {
+    for (const [index, field] of ordered.entries()) {
+      if (
+        !keyColumns.includes(field) &&
+        (payload.orderedValues[index] === null || (await prismaNullable(paging, field)))
+      ) {
+        requirePrismaNullOrder(paging);
+      }
+    }
+  }
+  const dates = ordered.flatMap((field, index) => {
+    const value = payload.orderedValues[index];
+    return !keyColumns.includes(field) && value instanceof Date ? [{ field, index, value }] : [];
+  });
+  const select: Record<string, true> = { [keyColumns[0]]: true };
+  let inexact = -1;
+  if (dates.length > 0) {
+    const all = Object.fromEntries(dates.map(({ field, value }) => [field, value]));
+    if ((await delegate.findFirst({ where: { AND: [key, all] }, select })) === null) {
+      // Calling an exact time inexact is always safe, so the first one also
+      // stands in when the row changed between these reads.
+      inexact = dates[0].index;
+      for (const { field, index, value } of dates.length === 1 ? [] : dates) {
+        const hit = await delegate.findFirst({
+          where: { AND: [key, { [field]: value }] },
+          select,
+        });
+        if (hit === null) {
+          inexact = index;
+          break;
+        }
+      }
+    }
+  }
+
+  const suffix = inexact < 0 ? 'exact' : String(inexact);
+  let keyValues = payload.keyValues;
+  if (inexact >= 0) {
+    const successor = decodeCursor(
+      mintNextCursor([next], {}, keyColumns, fingerprint, true)!,
+    )!.keyValues;
+    await checkPrismaTimeKeys(paging, cursorKey(keyColumns, successor));
+    keyValues = [...keyValues, ...successor];
+  }
+  return encodeCursor({
+    ...payload,
+    keyValues,
+    sortFingerprint: fingerprint + PRISMA_PRECISION_SUFFIX + suffix,
+  });
+}
+
+/**
+ * Walk a Prisma sort using value comparisons whenever the cursor position is
+ * known at millisecond precision. With other rows in the first inexact sort
+ * field's millisecond, the native cursor must return the recorded row and
+ * its original successor adjacent. In this path, removing either row,
+ * changing whether it matches the query, or inserting a row between them
+ * requires restarting. If both rows move and remain adjacent, this check cannot
+ * detect the move.
+ *
+ * All reads, including precision and nullability probes, use the page's
+ * delegate so transaction pages see their own transaction's rows.
+ *
+ * @since 0.15.0
+ */
+async function findPrismaPage(paging: IPrismaPaging, query: NormalizedQuery): Promise<PageResult> {
+  const normalized = normalizePageQuery(query);
+  if (normalized instanceof PageNormalizationError) throw normalized;
+  const { delegate, entity, provider, keyColumns } = paging;
+  const fingerprint = sortFingerprint(normalized.orderBy, { entity, keyColumns });
+  const orderBy = resolveKeysetSort(normalized.orderBy, keyColumns);
+  const fields = Object.entries(orderBy);
+  const decoded =
+    normalized.cursor === undefined
+      ? undefined
+      : decodePrismaPage(
+          normalized.cursor,
+          normalized.orderBy,
+          fields,
+          fingerprint,
+          keyColumns,
+          delegate.fields,
+        );
+  checkColumns(entity, delegate.fields, normalized.select);
+  const internalSelect =
+    normalized.select.length === 0
+      ? []
+      : [...new Set([...normalized.select, ...Object.keys(orderBy)])];
+  const where = prismaWhere({ entity, delegate, provider }, normalized.where, normalized.filter);
+  const limit = normalized.limit > 0 ? normalized.limit + 1 : normalized.limit;
+  const found =
+    decoded === undefined
+      ? await delegate.findMany(
+          buildFindManyArgs(where, orderBy, limit, normalized.offset, internalSelect),
+        )
+      : await readPrismaContinuation(
+          paging,
+          decoded,
+          normalized,
+          fields,
+          orderBy,
+          where ?? {},
+          internalSelect,
+        );
   const hasMore = normalized.limit > 0 && found.length > normalized.limit;
   const pageRows = hasMore ? found.slice(0, normalized.limit) : found;
-  const nextCursor = mintNextCursor(pageRows, normalized.orderBy, keyColumns, fingerprint, hasMore);
-
-  // 7. The caller's projection is what comes back — the key columns and the
-  //    ordered fields joined the internal select only for the probe and the
-  //    cursor minting, and are stripped here.
+  const nextCursor = hasMore
+    ? await mintPrismaPage(
+        paging,
+        normalized.orderBy,
+        fingerprint,
+        pageRows[pageRows.length - 1],
+        found[normalized.limit],
+      )
+    : null;
   const rows =
-    internalSelect.length > 0
-      ? pageRows.map((row) => projectFields(row, normalized.select) as Record<string, unknown>)
-      : pageRows;
+    internalSelect.length === 0
+      ? pageRows
+      : pageRows.map((row) => projectFields(row, normalized.select) as Record<string, unknown>);
   return { rows, nextCursor };
 }
 
@@ -1040,6 +1450,7 @@ function createPrismaDataSourceInner(
   conditionalPath: 'single' | 'count' = conditionalPathFor(provider),
   transactionTimeout = 30_000,
   relationModeRefusal: RelationModeRefusal = undefined,
+  nullability: PrismaNullability = new Map(),
 ): DataSource {
   // Resolve delegate: 'User' → client.user (the ONE rule, via
   // `prismaDelegateKey`, shared with `PrismaAdapter.entityKey`).
@@ -1066,7 +1477,10 @@ function createPrismaDataSourceInner(
     return payload;
   };
 
-  const assertPreconditionFields = (where: Readonly<Record<string, string | number>>): void => {
+  /** The write condition as Prisma takes it, once each field can hold its value. */
+  const preconditionOf = (
+    where: Readonly<Record<string, string | number>>,
+  ): Record<string, unknown> => {
     if (
       Object.keys(where).some(
         (field) =>
@@ -1079,15 +1493,23 @@ function createPrismaDataSourceInner(
         'Prisma write preconditions may not name operators or the compound-key field.',
       );
     }
+    return Object.fromEntries(
+      Object.entries(where).map(([field, value]) => [
+        field,
+        conditionValue(entity, delegate.fields, field, value),
+      ]),
+    );
   };
 
   const countedWrite = async (
     operation: 'updateWhere' | 'deleteWhere',
     id: EntityKey,
-    where: Readonly<Record<string, string | number>>,
+    where: Readonly<Record<string, unknown>>,
     data?: Record<string, unknown>,
   ): Promise<Record<string, unknown> | null | boolean> => {
-    const values = keyValues(id, keyColumns, `${operation} on '${entity}'`);
+    const values = keyValues(id, keyColumns, `${operation} on '${entity}'`).map((value, index) =>
+      conditionValue(entity, delegate.fields, keyColumns[index], value),
+    );
     const columnsWhere = Object.fromEntries(
       keyColumns.map((column, index) => [column, values[index]]),
     );
@@ -1120,8 +1542,16 @@ function createPrismaDataSourceInner(
       : await client.$transaction(run, { maxWait: 2000, timeout: transactionTimeout });
   };
 
-  return {
+  const target: IWriteTarget = {
+    client,
+    entity,
+    fields: delegate.fields,
+    provider,
+  };
+  return checkedSource({
     [KEY_COLUMNS]: keyColumns,
+    [OWN_COLUMNS_ONLY]: (data: Readonly<Record<string, unknown>>) =>
+      checkOwnColumns(entity, delegate.fields, dropSkipped({ ...data })),
     async findById(id) {
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(
@@ -1131,15 +1561,29 @@ function createPrismaDataSourceInner(
             `Pass entities.\`${entity}\`.compositeKeyName and entities.\`${entity}\`.keyColumns via PrismaAdapterOptions to enable.`,
         );
       }
-      return await delegate.findUnique({
-        where: buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'findById'),
-      });
+      const where = buildKeyWhere(
+        id,
+        entity,
+        keyColumns,
+        compoundKeyField,
+        'findById',
+        delegate.fields,
+      );
+      // Prisma joins the lookups of one moment into one query, so a key is checked
+      // before it is sent.
+      const columns = compoundKeyField === undefined ? where : where[compoundKeyField];
+      for (const [field, value] of Object.entries(columns as Record<string, unknown>)) {
+        const type = delegate.fields?.[field]?.typeName;
+        refuseMisfit(entity, field, keyMisfit(type, provider, value));
+      }
+      return await delegate.findUnique({ where });
     },
 
     findAll: (query) => {
+      checkColumns(entity, delegate.fields, query.select);
       return delegate.findMany(
         buildFindManyArgs(
-          prismaWhere(query.where, query.filter, provider),
+          prismaWhere({ entity, delegate, provider }, query.where, query.filter),
           query.orderBy,
           query.limit,
           query.offset,
@@ -1148,12 +1592,18 @@ function createPrismaDataSourceInner(
       );
     },
 
-    findPage: (query) => findPrismaPage(delegate, query, entity, provider, keyColumns),
+    findPage: (query) =>
+      findPrismaPage(
+        { delegate, entity, provider, keyColumns, compoundKeyField, nullability },
+        query,
+      ),
 
-    create: (data) => delegate.create({ data }),
+    async create(data) {
+      return await delegate.create({ data: checkedData(target, data) });
+    },
 
     async update(id, data) {
-      data = withoutKeyColumns(id, data);
+      data = checkedData(target, withoutKeyColumns(id, data));
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(
           'composite-key',
@@ -1162,10 +1612,17 @@ function createPrismaDataSourceInner(
             `Pass entities.\`${entity}\`.compositeKeyName and entities.\`${entity}\`.keyColumns via PrismaAdapterOptions to enable.`,
         );
       }
-      const where = buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'update');
+      const where = buildKeyWhere(
+        id,
+        entity,
+        keyColumns,
+        compoundKeyField,
+        'update',
+        delegate.fields,
+      );
       return await delegate.update({ where, data }).catch(async (err: unknown) => {
-        // Prisma raises P2025 for a missing related row in a nested write too,
-        // so only a second read says which row was missing. When that read
+        // An extension of the client may raise P2025 for a row it looks up itself,
+        // so only a second read says whether this row was missing. When that read
         // fails, Prisma's own error stands.
         if ((err as { code?: string } | null)?.code !== 'P2025') throw err;
         const missing = await delegate.findUnique({ where }).then(
@@ -1189,7 +1646,7 @@ function createPrismaDataSourceInner(
       }
       try {
         await delegate.delete({
-          where: buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'delete'),
+          where: buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'delete', delegate.fields),
         });
         return true;
       } catch (err) {
@@ -1213,20 +1670,26 @@ function createPrismaDataSourceInner(
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'prisma', checked.problem);
       }
-      where = checked.where;
-      data = withoutKeyColumns(id, checked.data);
-      assertPreconditionFields(where);
+      data = checkedData(target, withoutKeyColumns(id, checked.data));
+      const condition = preconditionOf(checked.where);
       try {
         if (conditionalPath === 'count') {
-          return (await countedWrite('updateWhere', id, where, data)) as Record<
+          return (await countedWrite('updateWhere', id, condition, data)) as Record<
             string,
             unknown
           > | null;
         }
         return await delegate.update({
           where: {
-            ...buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'updateWhere'),
-            AND: [where],
+            ...buildKeyWhere(
+              id,
+              entity,
+              keyColumns,
+              compoundKeyField,
+              'updateWhere',
+              delegate.fields,
+            ),
+            AND: [condition],
           },
           data,
         });
@@ -1249,15 +1712,21 @@ function createPrismaDataSourceInner(
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'prisma', checked.problem);
       }
-      where = checked.where;
-      assertPreconditionFields(where);
+      const condition = preconditionOf(checked.where);
       try {
         if (conditionalPath === 'count')
-          return (await countedWrite('deleteWhere', id, where)) as boolean;
+          return (await countedWrite('deleteWhere', id, condition)) as boolean;
         await delegate.delete({
           where: {
-            ...buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'deleteWhere'),
-            AND: [where],
+            ...buildKeyWhere(
+              id,
+              entity,
+              keyColumns,
+              compoundKeyField,
+              'deleteWhere',
+              delegate.fields,
+            ),
+            AND: [condition],
           },
         });
         return true;
@@ -1267,20 +1736,438 @@ function createPrismaDataSourceInner(
       }
     },
     count: (where, filter) => {
-      const predicate = prismaWhere(where, filter, provider);
+      const predicate = prismaWhere({ entity, delegate, provider }, where, filter);
       return delegate.count(predicate === undefined ? {} : { where: predicate });
     },
-  };
+  });
+}
+
+/** Prisma's own references to a model's fields, with the type of each in the schema. */
+type PrismaFields = Readonly<
+  Record<string, { readonly modelName?: unknown; readonly typeName?: unknown } | undefined>
+>;
+
+/** The digits a `Decimal` may have on either side of the point; few columns are declared to take more. */
+const MAX_DECIMAL_DIGITS = 1_000;
+
+/** The most values in one condition, and the most members in the lists of one write. */
+const MAX_PRISMA_VALUES = 10_000;
+
+/** Whether `text` is a decimal of at most {@linkcode MAX_DECIMAL_DIGITS} on either side of the point. */
+function isBoundedDecimal(text: string): boolean {
+  // Both sides, and a sign, a point and an exponent.
+  if (text.length > 2 * MAX_DECIMAL_DIGITS + 10) return false;
+  const parts = DECIMAL_TEXT.exec(text);
+  if (parts === null) return false;
+  const [, , whole = '', fraction = '', exponent = '0'] = parts;
+  return (
+    whole.replaceAll('_', '').length + Number(exponent) <= MAX_DECIMAL_DIGITS &&
+    fraction.length - Number(exponent) <= MAX_DECIMAL_DIGITS
+  );
+}
+
+/** Whether `value` is a `Date`, of another realm too, as Prisma tells. */
+function isDate(value: unknown): value is Date {
+  return Object.prototype.toString.call(value) === '[object Date]';
+}
+
+/** Why Prisma is not sent `value` as a time, or `undefined` when it is or is no `Date`. */
+function timeMisfit(value: unknown): string | undefined {
+  return isDate(value) && !hasFourDigitYear(value.getTime())
+    ? 'takes a time in the years 0000 to 9999.'
+    : undefined;
+}
+
+/** What the data of a write is checked against. */
+interface IWriteTarget {
+  readonly client: unknown;
+  readonly entity: string;
+  readonly fields: PrismaFields | undefined;
+  readonly provider: PrismaSqlProvider | undefined;
+}
+
+/** The first time Prisma reads back from MySQL as it was written. */
+const FIRST_MYSQL_TIME = Date.parse('0100-01-01T00:00:00.000Z');
+
+/** The first time after the year 9999. */
+const YEAR_10000 = Date.parse('+010000-01-01T00:00:00.000Z');
+
+/** The milliseconds of a day. */
+const DAY = 86_400_000;
+
+/**
+ * Why a `DateTime` column would not give `value` back, or `undefined` when it
+ * would or `value` is no `Date`. The schema is read only when the column decides.
+ */
+function storedTimeMisfit(
+  provider: PrismaSqlProvider | undefined,
+  columnType: () => IColumnType,
+  value: unknown,
+): string | undefined {
+  if (!isDate(value)) return undefined;
+  const time = value.getTime();
+  const early = provider === 'mysql' && time < FIRST_MYSQL_TIME;
+  const timeOfDay = ((time % DAY) + DAY) % DAY;
+  // No column rounds by more than half a second.
+  if (!early && timeOfDay < DAY - 500) return undefined;
+  const { name, decimals } = columnType();
+  if (name === 'Date') return undefined;
+  // MySQL keeps no decimals in a type declared without their number.
+  const kept = decimals ?? (provider === 'mysql' && name !== undefined ? 0 : undefined);
+  const roundsUp = kept !== undefined && timeOfDay >= DAY - 500 / 10 ** kept;
+  if (name === 'Time' || name === 'Timetz') {
+    return roundsUp
+      ? 'keeps fewer decimals than this time of day, which would round to midnight.'
+      : undefined;
+  }
+  if (early) return 'takes a time from the year 0100 on MySQL.';
+  return roundsUp && time >= YEAR_10000 - DAY
+    ? 'keeps fewer decimals than this time, which would round to the year 10000.'
+    : undefined;
+}
+
+/** Whether Prisma reads `value` as one value: a time, bytes, a decimal, `Prisma.DbNull` and its like. */
+function isOneValue(value: object | null): boolean {
+  return (
+    value === null ||
+    isDate(value) ||
+    ArrayBuffer.isView(value) ||
+    isDecimal(value) ||
+    isMark(value, '_getName')
+  );
+}
+
+/**
+ * Whether `value` looks like a mark of Prisma, told here by its method: `ifUndefined` for
+ * `Prisma.skip`, `_getName` for `Prisma.DbNull` and its like. An object with a field, or a
+ * `toJSON()`, is none.
+ */
+function isMark(value: object, method: 'ifUndefined' | '_getName'): boolean {
+  const { [method]: known, toJSON } = value as Record<string, unknown>;
+  if (typeof known !== 'function' || typeof toJSON === 'function') return false;
+  for (const _name in value) return false;
+  return true;
+}
+
+/** Whether `value` has the shape Prisma reads as a decimal. */
+function isDecimal(value: unknown): value is { d: unknown[]; e?: number; toFixed(): string } {
+  const { d, toFixed } = (value ?? {}) as Record<string, unknown>;
+  return typeof toFixed === 'function' && Array.isArray(d);
+}
+
+/**
+ * The text of a number Prisma would write out digit by digit, or `undefined`
+ * for any other value. A decimal too long to write out answers `'e'`, which is
+ * no number.
+ */
+function digitsOf(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (!isDecimal(value)) return undefined;
+  const tooLong =
+    Math.abs(value.e ?? 0) > MAX_DECIMAL_DIGITS || value.d.length > MAX_DECIMAL_DIGITS;
+  return tooLong ? 'e' : value.toFixed();
+}
+
+/** Why Prisma is not sent `value` as a decimal, or `undefined` when it is or is no decimal. */
+function digitMisfit(value: unknown): string | undefined {
+  const digits = digitsOf(value);
+  return digits === undefined || isBoundedDecimal(digits)
+    ? undefined
+    : `takes a finite decimal number with at most ${MAX_DECIMAL_DIGITS} digits on either side of the point, and no "_" after it.`;
+}
+
+/**
+ * Why `field` cannot hold `value`, or `undefined` when it can or Prisma answers
+ * by itself. An `Int` takes no fraction, which Prisma would drop. A `Decimal`
+ * takes a bounded number of digits, because Prisma writes out every one. A
+ * `Date` has a year of four digits.
+ */
+function misfitOf(
+  fields: PrismaFields | undefined,
+  field: string | undefined,
+  value: unknown,
+): string | undefined {
+  const time = timeMisfit(value);
+  if (time !== undefined) return time;
+  const type = field === undefined ? undefined : fields?.[field]?.typeName;
+  if (type === 'Decimal' || (type !== 'Int' && isDecimal(value))) return digitMisfit(value);
+  if (type !== 'Int') return undefined;
+  const whole =
+    typeof value === 'number'
+      ? Number.isInteger(value)
+      : // A decimal answers with its own digits: a double would round 1.99…9 to 2.
+        !isDecimal(value) || /^-?\d{1,20}(?:\.0*)?$/.test(digitsOf(value)!);
+  return whole ? undefined : 'is an Int: it takes whole numbers within its range.';
+}
+
+/**
+ * Why no `String`, `Int` or `BigInt` key column of `type` can take `value`, or
+ * `undefined` when one can. The size of the column is not known here.
+ */
+function keyMisfit(
+  type: unknown,
+  provider: PrismaSqlProvider | undefined,
+  value: unknown,
+): string | undefined {
+  if (value === null) return 'is a key column: it takes no null.';
+  if (value === undefined || typeof value === 'object') return undefined;
+  const postgres = provider?.startsWith('postgres') === true || provider === 'cockroachdb';
+  if (type === 'String') {
+    return typeof value !== 'string' || (postgres && value.includes('\0'))
+      ? 'is a String: a key takes text the database can store.'
+      : undefined;
+  }
+  if (type === 'Int') {
+    // An `Int` field can stand for a column above 32 bits, such as `oid`.
+    return !Number.isSafeInteger(value)
+      ? 'is an Int: a key takes a whole number within its range.'
+      : undefined;
+  }
+  return type === 'BigInt' && !isBigIntKey(value, postgres)
+    ? 'is a BigInt: a key takes a whole number within its range.'
+    : undefined;
+}
+
+/** Whether a `BigInt` key takes `value`: text within 64 bits, or a whole number. */
+function isBigIntKey(value: unknown, postgres: boolean): boolean {
+  if (typeof value === 'string') {
+    return /^[-+]?0*\d{1,19}$/.test(value) && fitsInt64(BigInt(value));
+  }
+  if (typeof value !== 'bigint' && !Number.isInteger(value)) return false;
+  return !postgres || fitsInt64(value as number | bigint);
+}
+
+function fitsInt64(value: number | bigint): boolean {
+  return value >= -(2n ** 63n) && value < 2n ** 63n;
+}
+
+/**
+ * Refuses write data that names anything but a column of the model, except a
+ * name set to `undefined`. A client that does not list its fields
+ * cannot tell a relation from a JSON column, so there an object or a function is
+ * refused as the value of either, one with a `toJSON()` too, unless it is a
+ * time, bytes, a decimal or `Prisma.DbNull` and its like.
+ */
+function checkOwnColumns(
+  entity: string,
+  fields: PrismaFields | undefined,
+  data: Readonly<Record<string, unknown>>,
+): void {
+  // Prisma leaves out a field set to `undefined`, or refuses it with `strictUndefinedChecks`.
+  const names = Object.keys(data).filter((name) => data[name] !== undefined);
+  if (fields !== undefined) {
+    checkColumns(entity, fields, names);
+    return;
+  }
+  const nested = names.find((name) => {
+    const value = data[name];
+    if (typeof value === 'function') return true;
+    return typeof value === 'object' && !Array.isArray(value) && !isOneValue(value);
+  });
+  if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
+}
+
+/** Removes the fields set to `Prisma.skip`, which Prisma would leave out, from `copy`. */
+function dropSkipped(copy: Record<string, unknown>): Record<string, unknown> {
+  for (const [name, value] of Object.entries(copy)) {
+    if (typeof value === 'object' && value !== null && isMark(value, 'ifUndefined')) {
+      delete copy[name];
+    }
+  }
+  return copy;
+}
+
+/** Refuses a name that is no column of the model, such as a relation. */
+function checkColumns(
+  entity: string,
+  fields: PrismaFields | undefined,
+  names: readonly string[],
+): void {
+  // Prisma's own list is a proxy that answers `hasOwn` with true for every name.
+  const unknown = fields && names.find((name) => fields[name]?.typeName === undefined);
+  if (unknown !== undefined) throw new UnknownPayloadFieldError(entity, unknown);
+}
+
+/** Refuses a value for `field` when there is a `misfit` to name. */
+function refuseMisfit(entity: string, field: string, misfit: string | undefined): void {
+  if (misfit !== undefined) {
+    throw new InvalidFieldValueError(entity, {
+      cause: new Error(`Prisma field '${field}' ${misfit}`),
+    });
+  }
+}
+
+/** {@linkcode checkedValue} in the form that is sent to Prisma. */
+function conditionValue(
+  entity: string,
+  fields: PrismaFields | undefined,
+  field: string,
+  value: unknown,
+): unknown {
+  return valueForm(fields?.[field]?.typeName, checkedValue(entity, fields, field, value));
+}
+
+/** The value of a condition as Prisma accepts it, refused when its field cannot hold it. */
+function checkedValue(
+  entity: string,
+  fields: PrismaFields | undefined,
+  field: string,
+  value: unknown,
+): unknown {
+  const sent = prismaValue(value);
+  refuseMisfit(entity, field, misfitOf(fields, field, sent));
+  return sent;
+}
+
+/**
+ * A copy of the own fields of a write's data, which names columns of the model
+ * only, checked at every depth for what Prisma cannot take as data: an object
+ * with the name Prisma reserves, a decimal with too many digits, a time that
+ * would not be read back, and lists with too many members together. Text is read
+ * as a decimal or a time only for a field of that type. Data for a JSON field is
+ * one value: the lists and dates inside are not looked at.
+ */
+function checkedData(
+  target: IWriteTarget,
+  data: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const { client, entity, fields, provider } = target;
+  const copy = { ...data };
+  assertUnreserved(entity, copy);
+  checkOwnColumns(entity, fields, dropSkipped(copy));
+  let members = 0;
+  const jsonMembers: [field: string, count: number][] = [];
+  for (const [field, value] of Object.entries(copy)) {
+    const type = fields?.[field]?.typeName;
+    const decimal = type === 'Decimal';
+    const json = type === 'Json';
+    let column: IColumnType | undefined;
+    const columnType = (): IColumnType =>
+      (column ??= columnTypeOf(client, fields?.[field]?.modelName, field));
+    /** Refuses a time, or text that names one, that the column would not give back. */
+    const checkStoredTime = (time: unknown): void => {
+      if (type !== 'DateTime') return;
+      refuseMisfit(entity, field, storedTimeMisfit(provider, columnType, valueForm(type, time)));
+    };
+    if (json) jsonMembers.push([field, outerMembers(value)]);
+    const open: unknown[] = [value];
+    const seen = new Set<unknown>();
+    while (open.length > 0) {
+      const one = open.pop();
+      if (isDecimal(one) || typeof one !== 'object' || one === null) {
+        if (decimal || isDecimal(one)) refuseMisfit(entity, field, digitMisfit(one));
+        checkStoredTime(one);
+        continue;
+      }
+      // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
+      if (ArrayBuffer.isView(one)) continue;
+      if (seen.has(one)) continue;
+      seen.add(one);
+      if (!json && Array.isArray(one)) {
+        members += one.length;
+        if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
+      }
+      if (!json) refuseMisfit(entity, field, timeMisfit(one));
+      const { toJSON } = one as { toJSON?: unknown };
+      if (typeof toJSON === 'function') {
+        if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
+        else if (type === 'DateTime') checkStoredTime(isDate(one) ? one : toJSON.call(one));
+        continue;
+      }
+      assertUnreserved(entity, one);
+      // Inherited fields too, as Prisma reads them.
+      for (const name in one) open.push((one as Record<string, unknown>)[name]);
+    }
+    copy[field] = dataForm(type, value);
+  }
+  // The schema is read only when the lists of JSON decide.
+  if (jsonMembers.reduce((sum, [, count]) => sum + count, members) > MAX_PRISMA_VALUES) {
+    for (const [field, count] of jsonMembers) {
+      if (isJsonList(client, fields?.[field]?.modelName, field)) members += count;
+    }
+    if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
+  }
+  return copy;
+}
+
+/** The members a list field is given: those of `value`, or of the lists of its operations. */
+function outerMembers(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return 0;
+  let members = 0;
+  for (const name in value) {
+    const one: unknown = (value as Record<string, unknown>)[name];
+    if (Array.isArray(one)) members += one.length;
+  }
+  return members;
+}
+
+/** Refuses data whose lists hold more members than one write takes. */
+function refuseLongLists(entity: string): never {
+  throw new InvalidFieldValueError(entity, {
+    cause: new Error(`The lists of one write hold at most ${MAX_PRISMA_VALUES} members together.`),
+  });
+}
+
+/** Refuses an object with the name Prisma keeps for its own arguments. */
+function assertUnreserved(entity: string, value: object): void {
+  if (PRISMA_RESERVED_NAME in value) {
+    throw new InvalidFieldValueError(entity, {
+      cause: new Error('Prisma keeps a name in the data for its own arguments.'),
+    });
+  }
+}
+
+/**
+ * The value Prisma sends for `value`. Prisma sends the classes named here, and
+ * an instance whose `toJSON()` returns text, a finite number or a boolean, as one
+ * value; any other instance, and text that is not well-formed Unicode, is refused.
+ */
+function prismaValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    if (isWellFormedText(value)) return value;
+    throw new InvalidQueryError('Prisma takes only well-formed Unicode text as a value.');
+  }
+  if (typeof value !== 'object' || value === null) return value;
+  const { toJSON, modelName, typeName } = value as Record<string, unknown>;
+  if (
+    isOneValue(value) ||
+    // A `prisma.model.fields` reference.
+    (typeof modelName === 'string' && typeof typeName === 'string')
+  ) {
+    return value;
+  }
+  const sent: unknown = typeof toJSON === 'function' ? toJSON.call(value) : undefined;
+  if (typeof sent === 'string') return prismaValue(sent);
+  if (typeof sent === 'boolean' || Number.isFinite(sent)) return sent;
+  throw new InvalidQueryError(
+    'Prisma takes a class instance as a value only when it is a Date, bytes, a Decimal, a field ' +
+      'reference, DbNull, JsonNull, AnyNull or has a toJSON() that returns text, a finite number or a boolean.',
+  );
+}
+
+/** The model a condition is translated for. */
+interface IPrismaModel {
+  readonly entity: string;
+  readonly delegate: ModelDelegate;
+  readonly provider: PrismaSqlProvider | undefined;
 }
 
 function prismaWhere(
+  model: IPrismaModel,
   where: Record<string, unknown>,
   filter?: FilterExpression,
-  provider?: PrismaSqlProvider,
 ): Record<string, unknown> | undefined {
-  const equality = Object.keys(where).length === 0 ? undefined : where;
+  const { fields } = model.delegate;
+  checkValueCount(where, filter, MAX_PRISMA_VALUES);
+  const entries = Object.entries(where).map(([field, value]) => [
+    field,
+    conditionValue(model.entity, fields, field, value),
+  ]);
+  const equality = entries.length === 0 ? undefined : Object.fromEntries(entries);
   if (filter === undefined) return equality;
-  const expression = prismaFilter(filter, provider);
+  checkExpandedPathLists(filter, (field, value) => staysInPlan(fields?.[field]?.typeName, value));
+  const expression = prismaFilter(model, filter);
   if (equality === undefined) return expression;
   return { AND: [equality, expression] };
 }
@@ -1358,16 +2245,34 @@ function pathOperator(
   return { [root]: { path, [operator]: value } };
 }
 
-function prismaFilter(
-  filter: FilterExpression,
-  provider?: PrismaSqlProvider,
-): Record<string, unknown> {
+function prismaFilter(model: IPrismaModel, filter: FilterExpression): Record<string, unknown> {
+  const { entity, delegate, provider } = model;
   if (filter.type !== 'comparison') {
     return filter.type === 'and'
-      ? { AND: filter.filters.map((f) => prismaFilter(f, provider)) }
-      : { OR: filter.filters.map((f) => prismaFilter(f, provider)) };
+      ? { AND: filter.filters.map((f) => prismaFilter(model, f)) }
+      : { OR: filter.filters.map((f) => prismaFilter(model, f)) };
   }
   const field = Array.isArray(filter.field) ? filter.field : [filter.field];
+  const { operator } = filter;
+  // `contains` takes text on every field, so its value keeps its form.
+  const valueOf = (value: unknown): unknown =>
+    operator === 'contains'
+      ? checkedValue(entity, delegate.fields, field[0], value)
+      : conditionValue(entity, delegate.fields, field[0], value);
+  filter = {
+    ...filter,
+    // Equal members are one before the conversion, which makes an object of each.
+    value: Array.isArray(filter.value)
+      ? [...new Set(filter.value)].map(valueOf)
+      : valueOf(filter.value),
+  } as typeof filter;
+  if (
+    ['gt', 'gte', 'lt', 'lte'].includes(filter.operator) &&
+    (filter.value === null || typeof filter.value === 'boolean') &&
+    (field.length > 1 || delegate.fields?.[field[0]]?.typeName === 'Json')
+  ) {
+    refuseMisfit(entity, field[0], 'is Json: a range comparison takes text or a number.');
+  }
   switch (filter.operator) {
     case 'eq':
       return field.length === 1
@@ -1399,7 +2304,7 @@ function prismaFilter(
         ? { [field[0]]: { lte: filter.value } }
         : pathOperator(field, 'lte', filter.value, provider);
     case 'in': {
-      const nonNullValues = filter.value.filter((value) => value !== null);
+      const nonNullValues = [...new Set(filter.value)].filter((value) => value !== null);
       if (field.length === 1) {
         if (!filter.value.includes(null)) {
           return { [field[0]]: { in: nonNullValues } };

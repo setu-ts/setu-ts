@@ -22,10 +22,11 @@
 import type {
   EntityKey,
   FilterExpression,
+  KeysetClause,
   NormalizedQuery,
   WritePrecondition,
 } from '@setu-ts/common';
-import { UnknownPayloadFieldError, withHttpStatusHint } from '@setu-ts/common';
+import { InvalidCursorError, UnknownPayloadFieldError, withHttpStatusHint } from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 
 /**
@@ -39,6 +40,41 @@ import { CloudflareUnsupportedError } from '../errors.ts';
  */
 export const D1_MAX_BOUND_PARAMS = 100;
 
+/** The SQL of each portable filter operator that orders a column against one value. */
+const ORDERED_OPERATORS: ReadonlyMap<unknown, string> = new Map([
+  ['gt', '>'],
+  ['gte', '>='],
+  ['lt', '<'],
+  ['lte', '<='],
+]);
+
+/** The fixed, caller-safe `detail` of a read whose options no adapter accepts. */
+const D1_QUERY_REFUSED_DETAIL = 'The query options are not valid.';
+
+/**
+ * Refuses a read option with a `400`. A repository has checked its options
+ * already; this answers a caller that holds the data source itself.
+ *
+ * @param rule - The option and the rule it broke, without any value
+ * @returns The branded refusal, for the caller to throw
+ */
+function queryRefusal(rule: string): CloudflareUnsupportedError {
+  return d1CallerRefusal(new CloudflareUnsupportedError(`D1: ${rule}`), D1_QUERY_REFUSED_DETAIL);
+}
+
+/**
+ * Checks a row limit, where `-1` means no limit.
+ *
+ * @param limit - The limit the query carries
+ * @param smallest - The smallest limit the method takes: `0` for a list, `1` for a page
+ * @throws {CloudflareUnsupportedError} When it is not `-1` or a whole number from `smallest` up
+ * @internal
+ */
+export function assertD1Limit(limit: number, smallest: 0 | 1): void {
+  if (limit === -1 || (Number.isSafeInteger(limit) && limit >= smallest)) return;
+  throw queryRefusal(`'limit' must be a whole number of ${smallest} or more, or -1 for no limit.`);
+}
+
 /**
  * The fixed, caller-safe `detail` of a write the CALLER shaped wrong, served
  * with its `400`. Each sentence names no table, no value and no platform
@@ -50,6 +86,7 @@ export const D1_WRITE_REFUSED_DETAILS = {
   empty: 'The write has no fields.',
   tooManyFields: 'The write has too many fields.',
   missingKey: 'The write has no value for its key.',
+  notFields: 'The write is not an object of fields.',
 } as const;
 
 /**
@@ -65,6 +102,86 @@ export const D1_WRITE_REFUSED_DETAILS = {
  */
 export function d1CallerRefusal<T extends Error>(error: T, detail: string): T {
   return withHttpStatusHint(error, { status: 400, title: 'Bad Request', detail });
+}
+
+/**
+ * A table or column name as SQLite compares it: ASCII case is ignored.
+ *
+ * @param name - The name
+ * @returns The name with `A`–`Z` lowercased
+ * @internal
+ */
+export function foldName(name: string): string {
+  return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Refuses a write that names one column twice, or a key column in another
+ * spelling than the mapping: SQLite ignores the case of a column name.
+ *
+ * @param target - The table and primary key the write addresses
+ * @param data - The fields of the write
+ * @throws {UnknownPayloadFieldError} For a key column in the other spelling, or
+ *   the second name of one column (400)
+ * @internal
+ */
+export function assertD1WriteNames(
+  target: D1Target,
+  data: Readonly<Record<string, unknown>>,
+): void {
+  const spellings = new Map(target.primaryKey.map((column) => [foldName(column), column]));
+  for (const name of Object.keys(data)) {
+    const key = foldName(name);
+    if ((spellings.get(key) ?? name) !== name) {
+      throw new UnknownPayloadFieldError(target.entity, name);
+    }
+    spellings.set(key, name);
+  }
+}
+
+/**
+ * The row an update leaves, with each column under the name the row has.
+ *
+ * @param current - The row before the update
+ * @param data - The fields of the update
+ * @returns A new row
+ * @internal
+ */
+export function updatedRow(
+  current: Readonly<Record<string, unknown>>,
+  data: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const columns = new Map(Object.keys(current).map((column) => [foldName(column), column]));
+  const written = Object.entries(data).map(
+    ([name, value]) => [columns.get(foldName(name)) ?? name, value] as const,
+  );
+  return { ...current, ...Object.fromEntries(written) };
+}
+
+/**
+ * Refuses data of a write that is not an object of fields, or whose names
+ * {@linkcode assertD1WriteNames} refuses.
+ *
+ * @param target - The table and primary key the write addresses
+ * @param data - What `create` or `update` received
+ * @throws {CloudflareUnsupportedError} When it is text, a list, a buffer or no object (400)
+ * @throws {UnknownPayloadFieldError} When a name is refused (400)
+ * @internal
+ */
+export function assertD1WriteData(target: D1Target, data: unknown): void {
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    Array.isArray(data) ||
+    ArrayBuffer.isView(data) ||
+    data instanceof ArrayBuffer
+  ) {
+    throw d1CallerRefusal(
+      new CloudflareUnsupportedError('D1: the data of a write must be an object of fields.'),
+      D1_WRITE_REFUSED_DETAILS.notFields,
+    );
+  }
+  assertD1WriteNames(target, data as Record<string, unknown>);
 }
 
 /** A statement plus the values to bind into it, in positional order. */
@@ -152,6 +269,7 @@ function buildWhere(
   where: Record<string, unknown>,
   filter: FilterExpression | undefined,
   params: unknown[],
+  keyset?: readonly (readonly KeysetClause[])[],
 ): string {
   const entries = Object.entries(where);
   const clauses = entries.map(([column, value]) => {
@@ -163,16 +281,49 @@ function buildWhere(
   if (filter !== undefined) {
     clauses.push(buildFilter(filter, params));
   }
+  if (keyset !== undefined) clauses.push(buildKeyset(keyset, params));
   if (clauses.length === 0) return '';
   return ` WHERE ${clauses.join(' AND ')}`;
 }
 
+/** Compile an internal keyset independently of the portable filter. */
+function buildKeyset(legs: readonly (readonly KeysetClause[])[], params: unknown[]): string {
+  if (legs.length === 0) return '0 = 1';
+  return `(${legs
+    .map(
+      (leg) =>
+        `(${leg
+          .map((clause) => {
+            const field = quoteIdentifier(clause.field, 'cursor column');
+            switch (clause.op) {
+              case 'is-null':
+                return `${field} IS NULL`;
+              case 'not-null':
+                return `${field} IS NOT NULL`;
+              case 'is-missing':
+                throw new InvalidCursorError('SQLite has no missing column values.');
+              default: {
+                params.push(clause.value);
+                const operator = clause.op === 'eq' ? '=' : ORDERED_OPERATORS.get(clause.op);
+                return `${field} ${operator} ?${params.length}`;
+              }
+            }
+          })
+          .join(' AND ')})`,
+    )
+    .join(' OR ')})`;
+}
+
 /** Translate the portable filter AST to a parenthesized SQLite predicate. */
 function buildFilter(filter: FilterExpression, params: unknown[]): string {
-  if (filter.type !== 'comparison') {
+  if (filter.type === 'and' || filter.type === 'or') {
     if (filter.filters.length === 0) return filter.type === 'and' ? '1 = 1' : '0 = 1';
     const joiner = filter.type === 'and' ? ' AND ' : ' OR ';
     return `(${filter.filters.map((item) => buildFilter(item, params)).join(joiner)})`;
+  }
+
+  if (filter.type !== 'comparison') {
+    throw queryRefusal("a 'filter' node's type must be 'comparison', 'and' or 'or'.");
   }
 
   // D1 refuses nested paths and Date values in ordered arms — SQLite has no
@@ -220,15 +371,11 @@ function buildFilter(filter: FilterExpression, params: unknown[]): string {
     return `(${column} IS NULL OR ${column} IN (${placeholders.join(', ')}))`;
   }
 
+  const operator = ORDERED_OPERATORS.get(filter.operator);
+  if (operator === undefined) {
+    throw queryRefusal("a 'filter' operator must be one of eq, contains, gt, gte, lt, lte and in.");
+  }
   params.push(filter.value);
-  const operator =
-    filter.operator === 'gt'
-      ? '>'
-      : filter.operator === 'gte'
-        ? '>='
-        : filter.operator === 'lt'
-          ? '<'
-          : '<=';
   return `${column} ${operator} ?${params.length}`;
 }
 
@@ -242,10 +389,12 @@ function buildOrderBy(orderBy: Record<string, string>): string {
   const entries = Object.entries(orderBy);
   if (entries.length === 0) return '';
 
-  const clauses = entries.map(
-    ([column, direction]) =>
-      `${quoteIdentifier(column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`,
-  );
+  const clauses = entries.map(([column, direction]) => {
+    if (direction !== 'asc' && direction !== 'desc') {
+      throw queryRefusal("an 'orderBy' direction must be 'asc' or 'desc'.");
+    }
+    return `${quoteIdentifier(column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`;
+  });
   return ` ORDER BY ${clauses.join(', ')}`;
 }
 
@@ -257,10 +406,16 @@ function buildOrderBy(orderBy: Record<string, string>): string {
  *
  * @param target - The table being queried
  * @param query - The normalized query
+ * @param keyset - Optional internal continuation predicate
  * @returns The statement and its parameters
  * @throws {CloudflareUnsupportedError} On an invalid identifier or a parameter overflow
  */
-export function buildSelect(target: D1Target, query: NormalizedQuery): D1Statement {
+export function buildSelect(
+  target: D1Target,
+  query: NormalizedQuery,
+  keyset?: readonly (readonly KeysetClause[])[],
+): D1Statement {
+  assertD1Limit(query.limit, 0);
   const params: unknown[] = [];
   const columns =
     query.select.length === 0
@@ -268,10 +423,10 @@ export function buildSelect(target: D1Target, query: NormalizedQuery): D1Stateme
       : query.select.map((c) => quoteIdentifier(c, 'selected column')).join(', ');
 
   let sql = `SELECT ${columns} FROM ${quoteIdentifier(target.table, 'table name')}`;
-  sql += buildWhere(query.where, query.filter, params);
+  sql += buildWhere(query.where, query.filter, params, keyset);
   sql += buildOrderBy(query.orderBy);
 
-  if (query.limit > 0) {
+  if (query.limit >= 0) {
     params.push(query.limit);
     sql += ` LIMIT ?${params.length}`;
   } else if (query.offset > 0) {

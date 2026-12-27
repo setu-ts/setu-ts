@@ -485,15 +485,13 @@ describe('PrismaAdapter', () => {
       });
       await adapter.connect();
       const ds = adapter.createDataSource('User');
-      // Translation is synchronous, so the refusal throws from findAll rather
-      // than rejecting.
-      expect(() =>
+      await expect(
         ds.findAll(
           query({
             filter: { type: 'comparison', field: 'name', operator: 'contains', value: 'x' },
           }),
         ),
-      ).toThrow(UnsupportedFilterOperatorError);
+      ).rejects.toThrow(UnsupportedFilterOperatorError);
     });
 
     it('refuses when the connector cannot be determined, naming the provider option', async () => {
@@ -516,13 +514,13 @@ describe('PrismaAdapter', () => {
       const adapter = new PrismaAdapter({ prismaClient: bare });
       await adapter.connect();
       const ds = adapter.createDataSource('User');
-      expect(() =>
+      await expect(
         ds.findAll(
           query({
             filter: { type: 'comparison', field: 'name', operator: 'contains', value: 'x' },
           }),
         ),
-      ).toThrow(/provider/);
+      ).rejects.toThrow(/provider/);
     });
 
     it('lets an explicit provider option beat structural detection', async () => {
@@ -675,13 +673,15 @@ describe('PrismaAdapter', () => {
   describe('findPage — keyset cursor pagination (§3.8)', () => {
     /** Build the sort fingerprint in the format every minted cursor carries. */
     function fingerprintOf(orderBy: Record<string, string>): string {
-      return JSON.stringify([
-        'User',
-        ['id'],
-        Object.entries(orderBy)
-          .map(([field, dir]) => `${field}:${dir}`)
-          .join(','),
-      ]);
+      return (
+        JSON.stringify([
+          'User',
+          ['id'],
+          Object.entries(orderBy)
+            .map(([field, dir]) => `${field}:${dir}`)
+            .join(','),
+        ]) + '|precision:exact'
+      );
     }
 
     it('pages against the recorded arguments: take is limit+1 and no skip is sent', async () => {
@@ -720,7 +720,7 @@ describe('PrismaAdapter', () => {
       );
     });
 
-    it('decodes the presented cursor into the keyset where via prismaFilter', async () => {
+    it('decodes the presented cursor into the keyset where', async () => {
       await adapter.connect();
       const ds = adapter.createDataSource('User');
       await ds.create({ id: 'u1', createdAt: '2024-01-01' });
@@ -745,10 +745,9 @@ describe('PrismaAdapter', () => {
         cursor: p1.nextCursor!,
       });
 
-      // The where is the decoded payload's keyset tree — or(lt, and(eq, gt)) —
-      // translated through the existing prismaFilter path; its leaf values are
-      // exactly the values the previous page minted into the token.
-      const call = fakeClient.recordedCalls.find((c) => c.action === 'findMany');
+      const call = fakeClient.recordedCalls.find(
+        (c) => c.action === 'findMany' && c.args.take === 3,
+      );
       expect(call?.args.where).toEqual({
         OR: [
           { createdAt: { gt: '2024-01-02' } },
@@ -785,19 +784,16 @@ describe('PrismaAdapter', () => {
         cursor,
       });
 
-      const call = fakeClient.recordedCalls.find((c) => c.action === 'findMany');
+      const call = fakeClient.recordedCalls.find(
+        (c) => c.action === 'findMany' && c.args.take === 3,
+      );
       expect(call?.args.where).toEqual({
         AND: [
-          { role: 'admin' },
+          { AND: [{ role: 'admin' }, { name: { contains: 'a' } }] },
           {
-            AND: [
-              { name: { contains: 'a' } },
-              {
-                OR: [
-                  { createdAt: { gt: '2024-01-02' } },
-                  { AND: [{ createdAt: '2024-01-02' }, { id: { gt: 'u2' } }] },
-                ],
-              },
+            OR: [
+              { createdAt: { gt: '2024-01-02' } },
+              { AND: [{ createdAt: '2024-01-02' }, { id: { gt: 'u2' } }] },
             ],
           },
         ],
@@ -1158,11 +1154,11 @@ it('refuses a nested JSON path on an unspecified connector by name', async () =>
   const adapter = new PrismaAdapter({ prismaClient: client });
   await adapter.connect();
   const ds = adapter.createDataSource('User');
-  expect(() =>
+  await expect(
     ds.findAll(
       query({ filter: { type: 'comparison', field: ['data', 'key'], operator: 'eq', value: 'x' } }),
     ),
-  ).toThrow(/unknown/);
+  ).rejects.toThrow(/unknown/);
   expect(client.recordedCalls.filter((call) => call.action === 'findMany')).toEqual([]);
   await adapter.disconnect();
 });

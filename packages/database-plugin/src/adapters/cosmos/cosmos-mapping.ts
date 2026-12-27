@@ -225,6 +225,22 @@ export function fromDocument(
 }
 
 /**
+ * Whether a stored property is left out of the rows {@linkcode fromDocument}
+ * returns: a system property, or `id` when another primary key is mapped.
+ *
+ * @param field - The property name
+ * @param target - The resolved entity target
+ * @returns `true` when a row never carries it
+ * @since 0.15.0
+ */
+export function isHiddenProperty(field: string, target: CosmosTarget): boolean {
+  return (
+    SYSTEM_PROPERTIES.includes(field) ||
+    (field === DOCUMENT_ID_FIELD && target.primaryKey !== DOCUMENT_ID_FIELD)
+  );
+}
+
+/**
  * Maps a repository row onto the document Cosmos stores: the mapped
  * primary-key field is renamed to `id`.
  *

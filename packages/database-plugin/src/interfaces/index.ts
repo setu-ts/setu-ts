@@ -29,10 +29,12 @@ import type { BigtableEntityMapping } from '../adapters/bigtable/bigtable-mappin
 // Re-export query option types so consumers don't need internal paths.
 export type {
   CountOptions,
+  FieldOf,
   FindOptions,
   OrderDirection,
   Page,
   PageOptions,
+  WhereOf,
 } from '../query/find-options.ts';
 
 /**
@@ -70,9 +72,10 @@ export type PrismaSqlProvider =
  *
  * @typeParam Entity - The entity shape the repository manages
  * @typeParam Id - Primary key type, constrained to {@linkcode EntityKey} (scalar `string`/`number` or composite record). Defaults to `string`.
+ * @typeParam Create - The data {@linkcode IRepository.create} takes. Defaults to `Partial<Entity>`.
  * @since 0.1.0
  */
-export interface IRepository<Entity, Id extends EntityKey = string> {
+export interface IRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>> {
   /**
    * Fetch a single entity by its primary key.
    *
@@ -85,11 +88,15 @@ export interface IRepository<Entity, Id extends EntityKey = string> {
   /**
    * Fetch entities with optional filtering, sorting, and pagination.
    *
+   * A misspelled field name in `where`, `orderBy` or `select` does not
+   * compile. Pass the entity type as the first type argument of
+   * `getRepository` to get that check.
+   *
    * @param options - Find options (filter, sort, paginate)
    * @returns Matching entities
    * @since 0.1.0
    */
-  findAll(options?: FindOptions): Promise<Entity[]>;
+  findAll(options?: FindOptions<Entity>): Promise<Entity[]>;
 
   /**
    * Fetch the first entity matching the optional filter.
@@ -98,16 +105,16 @@ export interface IRepository<Entity, Id extends EntityKey = string> {
    * @returns The first matching entity, or `null` when none matches
    * @since 0.2.0
    */
-  findOne(options?: FindOptions): Promise<Entity | null>;
+  findOne(options?: FindOptions<Entity>): Promise<Entity | null>;
 
   /**
    * Insert a new entity.
    *
-   * @param data - Partial entity (at minimum the required fields)
+   * @param data - The fields {@linkcode IRepository.create} takes for this repository: `Create`, by default `Partial<Entity>`
    * @returns The persisted entity (with generated fields populated)
    * @since 0.1.0
    */
-  create(data: Partial<Entity>): Promise<Entity>;
+  create(data: Create): Promise<Entity>;
 
   /**
    * Update an existing entity by primary key.
@@ -172,21 +179,25 @@ export interface IRepository<Entity, Id extends EntityKey = string> {
   /**
    * Count entities with optional filtering.
    *
+   * A misspelled field name in `where` does not compile.
+   *
    * @param options - Count options (equality and portable expression filters)
    * @returns Matching entity count
    * @since 0.1.0
    */
-  count(options?: CountOptions): Promise<number>;
+  count(options?: CountOptions<Entity>): Promise<number>;
 
   /**
    * Find a page of entities by cursor pagination.
+   *
+   * A misspelled field name in `where`, `orderBy` or `select` does not compile.
    *
    * @param options - Find options, optionally carrying a cursor position
    * @returns The page of entities plus a `nextCursor` that is `null` when the page is the last
    * @throws {UnsupportedQueryFeatureError} When the bound data source lacks `findPage`
    * @since 0.2.0
    */
-  findPage(options: PageOptions): Promise<Page<Entity>>;
+  findPage(options: PageOptions<Entity>): Promise<Page<Entity>>;
 }
 
 /**
@@ -203,11 +214,14 @@ export interface IUnitOfWork {
    *
    * @typeParam Entity - Entity shape
    * @typeParam Id - Primary key type
+   * @typeParam Create - The data `create` takes. Defaults to `Partial<Entity>`
    * @param entity - Entity name (e.g. `'User'`)
    * @returns Repository bound to the current transaction
    * @since 0.1.0
    */
-  getRepository<Entity, Id extends EntityKey = string>(entity: string): IRepository<Entity, Id>;
+  getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
+    entity: string,
+  ): IRepository<Entity, Id, Create>;
 }
 
 /**
@@ -221,13 +235,19 @@ export interface IDatabaseService extends ITransactionRunner {
   /**
    * Get a repository for the named entity type.
    *
+   * Pass the entity type as the first type argument: a misspelled field name
+   * in `where`, `orderBy` or `select` then does not compile.
+   *
    * @typeParam Entity - Entity shape
    * @typeParam Id - Primary key type
+   * @typeParam Create - The data `create` takes. Defaults to `Partial<Entity>`
    * @param entity - Entity name (e.g. `'User'`)
    * @returns Repository for the entity
    * @since 0.1.0
    */
-  getRepository<Entity, Id extends EntityKey = string>(entity: string): IRepository<Entity, Id>;
+  getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
+    entity: string,
+  ): IRepository<Entity, Id, Create>;
 
   /**
    * Execute the `work` callback within a database transaction.
@@ -614,6 +634,7 @@ export interface MemoryDatabaseOptions extends DatabaseConnectionOptions {
  *   options: {
  *     prismaClient: new PrismaClient({
  *       adapter: new PrismaPg({ connectionString: config.getOrThrow('DATABASE_URL') }),
+ *       queryPlanCacheMaxSize: 100, // Prisma 7.8 or later
  *     }),
  *   },
  * });
@@ -737,7 +758,9 @@ export interface DatabaseAdapterOptions {
    *
    * A Prisma 7 client needs a driver adapter of its own
    * (`new PrismaClient({ adapter: new PrismaPg({ connectionString }) })`); the
-   * engine-bundled `new PrismaClient()` constructor was removed in v7.
+   * engine-bundled `new PrismaClient()` constructor was removed in v7. Without
+   * `queryPlanCacheMaxSize` of 100 or less (Prisma 7.8 or later), the adapter logs
+   * a warning when it connects.
    *
    * @since 0.1.0
    */
@@ -866,7 +889,9 @@ export interface PrismaAdapterOptions extends DatabaseAdapterOptions {
   /**
    * The application-generated Prisma v7 client. Required — a framework package
    * cannot locate an application-selected generated-client output path, and
-   * `PrismaAdapter.connect()` rejects without it.
+   * `PrismaAdapter.connect()` rejects without it. Create it with
+   * `queryPlanCacheMaxSize: 100` (Prisma 7.8 or later); without that, or above
+   * 100, the adapter logs a warning when it connects.
    *
    * Its schema's `relationMode` is read at `connect()` (see `provider`): off
    * PostgreSQL, `"prisma"` refuses conditional writes with

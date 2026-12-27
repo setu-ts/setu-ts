@@ -8,35 +8,121 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
-- **BREAKING — react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a
+- **BREAKING — database-plugin** (#661) — `where` refuses `undefined`, `NaN`, infinite numbers,
+  invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field that begins
+  with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot send as one
+  value. `filter` accepts known operators and 50 nested levels, `orderBy` only `'asc'` or `'desc'`
+  ([upgrade step](docs/upgrading.md#where-values-are-plain-values)).
+- **BREAKING — cloudflare-plugin** (#661) — The D1 data source refuses with a 400 an unknown
+  `filter` operator or node type and an `orderBy` direction other than `'asc'` or `'desc'`
+  ([upgrade step](docs/upgrading.md#d1s-data-source-checks-filter-and-orderby)).
+- **BREAKING — database-plugin, cloudflare-plugin** (#661) — `limit` is a whole number: `0` returns
+  no rows, `findPage` needs `1` or more, and `-1` keeps meaning no limit. Anything else is refused
+  with a 400 ([upgrade step](docs/upgrading.md#limit-is-a-whole-number)).
+- **BREAKING — database-plugin** (#661) — Drizzle on MySQL compares a value in the type of its
+  column: a number, bigint or boolean is sent as text to a text column, and a number column refuses
+  a `Date` and text that is not a number (a whole number for an integer column) with
+  `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#handle-invalidfieldvalueerror-from-mysql-comparisons)).
+- **BREAKING — database-plugin** (#661) — A Prisma `Int` field refuses a number that is not whole
+  with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
+  ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
+- **BREAKING — database-plugin** (#661) — The lists in the data of one Prisma write hold at most
+  10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; what is inside a
+  JSON value is not counted
+  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
+- **BREAKING — database-plugin** (#661) — On Prisma, `create`, `update` and `updateWhere` of a
+  repository and a tenant store take the model's own columns; a relation, or an object as a value
+  when the client's models show no `fields`, is refused with `UnknownPayloadFieldError` (400)
+  ([upgrade step](docs/upgrading.md#write-related-prisma-records-through-their-own-repositories)).
+- **BREAKING — database-plugin** (#661) — A time that a Prisma `DateTime` column would not give back
+  is refused with `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#write-times-that-a-prisma-datetime-column-can-give-back)).
+- **BREAKING — common, database-plugin, cloudflare-plugin** (#661) — On D1, a key, tenant, stamped
+  or encrypted column takes its configured spelling, and a write names a column once. A custom
+  adapter opts in with `IDatabaseAdapter.fieldKey`
+  ([upgrade step](docs/upgrading.md#spell-field-names-on-d1-as-they-are-configured-and-implement-fieldkey-in-a-custom-adapter)).
+- **BREAKING — database-plugin, cloudflare-plugin, multi-tenancy-plugin** (#661) — `create`,
+  `update` and `updateWhere` of a tenant store take an object of fields. Text, a list, bytes, `null`
+  and `undefined` are refused with a 400
+  ([upgrade step](docs/upgrading.md#pass-create-and-update-an-object-of-fields)).
+- **BREAKING — database-plugin** (#661) — One write names at most 10,000 fields, and Cloud Bigtable
+  refuses a column named like a member of every object, such as `toString`, with a 400
+  ([upgrade step](docs/upgrading.md#name-at-most-10000-fields-in-one-create-or-update)).
+- **BREAKING — database-plugin** (#661) — A Prisma `Decimal` field takes at most 1,000 digits on
+  either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
+  key and the data of a write
+  ([upgrade step](docs/upgrading.md#keep-prisma-decimal-values-within-1000-digits)).
+- **BREAKING — database-plugin** (#661) — On Prisma, `select` takes the columns of the model;
+  another name, such as a relation, is refused with `UnknownPayloadFieldError` (400), unless the
+  client's models show no `fields`
+  ([upgrade step](docs/upgrading.md#name-only-columns-in-a-prisma-select)).
+- **BREAKING — database-plugin** (#661) — A record key that is not text, a number or a record is
+  refused with `InvalidQueryError` (400), and a key type DynamoDB, Cosmos DB or Bigtable refuses
+  with `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#handle-invalidfieldvalueerror-for-a-key-of-the-wrong-type)).
+- **BREAKING — database-plugin** (#661) — A failed statement on PostgreSQL and CockroachDB, and a
+  deadlock or a full lock table (`1206`) on MySQL, end the transaction also when the work catches
+  the error: `transaction()` rejects with `TransactionRollbackOnlyError`,
+  `reason: 'failed-statement'`
+  ([upgrade step](docs/upgrading.md#handle-transactionrollbackonlyerror-at-the-commit)).
+- **BREAKING — database-plugin** (#661) — `FindOptions<Entity>`, `PageOptions<Entity>` and
+  `CountOptions<Entity>` check field names against the entity type, and `IRepository`, `IUnitOfWork`
+  and `IDatabaseService` take a third type argument, `Create`
+  ([upgrade step](docs/upgrading.md#query-options-of-irepository-are-checked-against-the-entity-type),
+  [implementations](docs/upgrading.md#classes-that-implement-irepository-iunitofwork-or-idatabaseservice)).
+- **BREAKING — common** (#661) — `CursorValue` also covers `null`, an exact time and a missing
+  field; `keysetPredicate` refuses those with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 
 ### Added
 
-- **cli** (#PENDING) — `setu g module --page` refuses a page name whose first path segment a plugin
+- **database-plugin** (#661) — `InvalidQueryError` (400) answers a query option no adapter accepts,
+  on every adapter, and rejects the promise the method returns.
+- **database-plugin** (#661) — A condition with too many values is refused with `InvalidQueryError`
+  (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL, where a path inside a
+  document counts as one more value, and above 10,000 through Prisma
+  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
+- **database-plugin, common** (#661) — `where`, `orderBy`, `select` and a write condition name up to
+  1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path names. More
+  is refused with a 400. On Prisma some `in` values count as one more each
+  ([upgrade step](docs/upgrading.md#keep-a-filter-within-1000-conditions)).
+- **database-plugin** (#661) — On Prisma, a warning at start asks for `queryPlanCacheMaxSize: 100`
+  or less on the client, and values are sent in the type of their field
+  ([upgrade step](docs/upgrading.md#create-the-prisma-client-with-queryplancachemaxsize-100)).
+- **database-plugin** (#661) — `CheckConstraintViolationError` (400, type `check-violation`) answers
+  a refused CHECK constraint. The served detail names no constraint; the cause keeps its name.
+- **database-plugin** (#661) — `WhereOf<Entity>` and `FieldOf<Entity>` are the field types `where`,
+  `orderBy` and `select` accept for an entity.
+- **common** (#661) — `keysetAfter`, `assertCursorKinds`, `KeysetClause`, `CursorExactTime` and
+  `CursorMissing` let a backend page through null sort values, missing fields and times finer than a
+  millisecond.
+- **cli** (#660) — `setu g module --page` refuses a page name whose first path segment a plugin
   serves, or one the project's starter can register, such as `health` or `graphql`, instead of
   generating a page that never opens.
-- **cli** (#PENDING) — `setu check` reports a route file under `app/routes/` that `app/routes.ts`
-  does not read, as `setu.W010`, instead of leaving it silently unrouted.
-- **cli** (#PENDING) — Generated full-stack forms use styled labels and inputs and a shared
-  `Button`; while a submission is pending the button is disabled and shows a pending label, and the
-  generated page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
-- **cli** (#PENDING) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
+- **cli** (#660) — `setu check` reports a route file under `app/routes/` that `app/routes.ts` does
+  not read, as `setu.W010`, instead of leaving it silently unrouted.
+- **cli** (#660) — Generated full-stack forms use styled labels and inputs and a shared `Button`;
+  while a submission is pending the button is disabled and shows a pending label, and the generated
+  page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
+- **cli** (#660) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
   `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
   application against another database. Not breaking: a project keeps its files until it runs the
   command again, or `setu g module`, which adds the check to `test/support/server.ts`
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
-- **cli** (#PENDING) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
+- **cli** (#660) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
   full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
   matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include). Not breaking: an
   existing project keeps its files
   ([upgrade step](docs/upgrading.md#react-router-typegen-runs-before-check-and-build)).
-- **cli** (#PENDING) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each
-  text file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not
-  Workers), which the server sends in place of the larger file. Not breaking: an existing project
-  keeps its files
+- **cli** (#660) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each text
+  file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not Workers),
+  which the server sends in place of the larger file. Not breaking: an existing project keeps its
+  files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
 - **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
   default bearer header document guarded routes as `bearerAuth` automatically when the app and its
@@ -123,21 +209,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **cli** (#PENDING) — `start:dev` restarts the full-stack server on edits under `src/` or
+- **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
+  answers 504 `database-timeout` with reason `bound` instead of a masked 500
+  ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
+- **cli** (#660) — `start:dev` restarts the full-stack server on edits under `src/` or
   `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
   `wrangler dev`. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
-- **cli** (#PENDING) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header
-  and sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route
-  errors. Not breaking: an existing project keeps its files
+- **cli** (#660) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header and
+  sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route errors.
+  Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
-- **cli** (#PENDING) — Generated full-stack module unit tests run through `withModuleContext` in
+- **cli** (#660) — Generated full-stack module unit tests run through `withModuleContext` in
   `test/support/context.ts`, which gives each test an empty in-memory database when
   `@setu-ts/database-plugin` is installed.
-- **cli** (#PENDING) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
+- **cli** (#660) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
   `radix-ui` in `optimizeDeps.include`, so the dev server no longer discovers them on the first page
   load and reloads it.
-- **common, static-plugin, react-router-plugin** (#PENDING) — Text file types are sent with
+- **common, static-plugin, react-router-plugin** (#660) — Text file types are sent with
   `charset=utf-8` (`text/*`, JavaScript, `application/json`), so a browser no longer guesses the
   encoding of a served file.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
@@ -204,11 +293,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **cli** (#PENDING) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
+- **database-plugin** (#661) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take text or a
+  number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
+- **database-plugin** (#661) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key of
+  the wrong type or range before the lookup, with `InvalidFieldValueError` (400). `create` sends the
+  own fields of its data.
+- **database-plugin, cloudflare-plugin** (#661) — `findPage` walks through null sort values and
+  times finer than a millisecond on every adapter that sorts by a field. On Prisma, when the sort
+  time is finer than that and other rows share its millisecond, a cursor whose row moved or stopped
+  matching is refused with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#restart-an-old-prisma-cursor-on-invalidcursorerror)).
+- **database-plugin** (#661) — On Drizzle, `where: { field: null }` matches the rows whose field is
+  null (`IS NULL`); it matched none.
+- **database-plugin** (#661) — The memory adapter matches a `Date` by its instant in `where`, `eq`
+  and `in`, and sorts numbers before text in a field that holds both, so `findPage` returns every
+  row once. Plain objects and lists come after text and are not sorted among themselves.
+- **cli** (#660) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
   500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
   Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
-- **cli** (#PENDING) — The generated page test looks for the record it created, by a unique value,
+- **cli** (#660) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
 - **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
   options into a plugin call that holds a comment.

@@ -58,11 +58,11 @@ function failingService(
     ...inner,
     // Only `findAll` is reached by `verify()`: the spread keeps the type, and
     // the one method the store calls is supplied explicitly.
-    getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-      const repo = inner.getRepository<E, Id>(entity);
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+      const repo = inner.getRepository<E, Id, Create>(entity);
       return {
         ...repo,
-        findAll: (options?: FindOptions) =>
+        findAll: (options?: FindOptions<E>) =>
           failures.scan === undefined ? repo.findAll(options) : Promise.reject(failures.scan),
       };
     },

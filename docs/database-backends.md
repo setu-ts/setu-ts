@@ -131,9 +131,10 @@ still honoured — and **validated** against the definition, refused by name whe
   more request units than a point read, and an `id` is unique only WITHIN a partition, so a lookup
   matching two documents is refused by name rather than answered with one of them.
 
-A primary key must be a **string**: the service refuses a non-string `id` outright, and converting
-one silently would return a key of a different type than the caller supplied. A partition-key value
-of any other JSON scalar type is passed through untouched.
+A primary key must be a **string**: the service refuses a non-string `id` outright
+(`InvalidFieldValueError`, 400), and converting one silently would return a key of a different type
+than the caller supplied. A partition-key value of any other JSON scalar type is passed through
+untouched.
 
 **`update`** merges the payload server-side with a `patch` while it fits within one request, and
 falls back to a read-merge-`replace` guarded by the document's `_etag` beyond that — a concurrent
@@ -369,6 +370,10 @@ behind `query(sql, params)` — its data plane is ReadRows, MutateRow and CheckA
 `IDatabaseService.query()` is unavailable on this arm and an application reaches the injected client
 directly.
 
+**Column names.** A write that names a column like a member every object has, such as `toString`, is
+refused with `UnknownPayloadFieldError` (400), because the client library cannot read it back. Map
+the field to another column with `columns`.
+
 **Transactions are one row.** Bigtable's only atomicity unit is the single row: a multi-row batch is
 atomic per entry and not as a whole. So `beginTransaction()` buffers writes, refuses a second row
 key **at the write that crosses the bound** with `BigtableTransactionScopeError`, and commits the
@@ -419,7 +424,51 @@ expression. The two are conjoined, so existing `where`-only calls are unchanged.
 adapter — Memory, Prisma, Drizzle, and cloudflare-plugin's D1 — translates the same operators: `eq`,
 `contains`, `gt`, `gte`, `lt`, `lte`, and `in`, composed with `and` / `or`.
 
+`where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances such
+as `Date`. SQLite has no date type, so on D1 pass a time as the text or number it is stored as.
+`where`, `orderBy`, `select` and a write condition name at most 1,000 fields each. Write a
+comparison as a `filter`, which nests up to 50 levels, holds up to 1,000 comparisons and groups, and
+up to 10,000 names in its paths together, below their fields. `undefined`, an array, a plain object,
+a `Map`, a `Set`, a promise, `NaN`, an infinite number and an invalid `Date` are refused with
+`InvalidQueryError` (400) before any query runs. There is no portable equality on a whole array or
+JSON object: filter on a field inside it, or use a native query. A record-key member that is one of
+these, but `undefined`, is refused the same way. The key itself is text, a finite number or a record
+of key columns; a boolean, a bigint, `null`, `undefined`, an array, a `Date`, bytes, a `Map`, a
+`Set` and a promise are refused. To find a `NaN` or an infinite number a PostgreSQL column stores,
+write the value in a native query, as in `score = 'NaN'`; Prisma finds no row when it is a number
+parameter. `null` matches the rows whose field is null on every adapter; a Prisma field that is
+required, or of type `Json?`, refuses it with `InvalidFieldValueError` (400). An instance with a
+field that begins with `$` is refused too, and Prisma takes only a `Date`, bytes, a decimal and an
+instance whose `toJSON()` returns text, a finite number or a boolean, and refuses text that is not
+well-formed Unicode. In a `filter`, Prisma also takes a `prisma.<model>.fields` reference with `gt`,
+`gte`, `lt` and `lte`, and `Prisma.DbNull`, `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and
+`in` on a path inside a JSON field. DynamoDB takes as instances only a `Date` with a declared
+encoding and a `Uint8Array`. DynamoDB, D1, Cosmos DB and Bigtable take no bigint. A Prisma `Int`
+field refuses a number that is not whole with `InvalidFieldValueError` (400), but drops the fraction
+in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the
+point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
+data of one Prisma write hold at most 10,000 members together, not counting what is inside a JSON
+value; the data names the columns of the model, and a relation is refused with
+`UnknownPayloadFieldError` (400); a time that would not be read back is refused, see
+[What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
+A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
+with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
+may begin with `$`. Drizzle on PostgreSQL, CockroachDB and MySQL, Prisma and D1 also refuse a
+condition with too many values; see
+[What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
+
+Pass the entity type to `getRepository`. The compiler then refuses a field of `where`, `orderBy` or
+`select` that the entity does not have; it does not check the names inside a `filter`.
+
 ```typescript
+interface User {
+  id: string;
+  email: string;
+  name: string;
+  age: number;
+  active: boolean;
+}
+
 const repo = db.getRepository<User>('User');
 
 const user = await repo.findOne({
@@ -466,6 +515,54 @@ character is the connector's own default:
 When the connector cannot be determined the same error is thrown naming the `provider` option; pass
 `provider` (e.g. `provider: 'postgresql'`) in the adapter options to name it explicitly.
 
+## Cursor paging
+
+`findPage` walks a sort with a cursor. The sort is the `orderBy` fields followed by the key columns,
+and a walk passes through null sort values and through times finer than a millisecond. Each database
+places nulls in its own order, and a walk follows that order:
+
+| Database                    | Ascending                         | Descending                       |
+| --------------------------- | --------------------------------- | -------------------------------- |
+| PostgreSQL                  | Nulls last                        | Nulls first                      |
+| MySQL, SQLite, D1           | Nulls first                       | Nulls last                       |
+| CockroachDB through Prisma  | Nulls first                       | Nulls last                       |
+| CockroachDB through Drizzle | Nulls last                        | Nulls first                      |
+| MongoDB                     | Null and a missing field first    | Null and a missing field last    |
+| Cosmos DB                   | A missing field, then null, first | Null, then a missing field, last |
+| Memory adapter              | Null and a missing field last     | Null and a missing field last    |
+
+In a field that holds both, the memory adapter sorts numbers before text, and text first in `desc`.
+Plain objects and lists have no order of their own: they follow text, in `desc` come before it, and
+keep the order of the next sort field or of the store.
+
+On PostgreSQL and CockroachDB the Drizzle adapter writes the null order into the statement. Through
+Prisma, CockroachDB uses its own default: leave its `null_ordered_last` setting off to page by a
+nullable field.
+
+DynamoDB and Bigtable page in key order only. DynamoDB serves `orderBy` only when it names the
+access path's sort key, and Bigtable only when it names the mapped key fields, all ascending. Any
+other sort is refused with `UnsupportedQueryFeatureError`.
+
+Prisma reads a time to the millisecond. When a cursor row's sort time is stored finer than that, the
+cursor also records the key of the row after it. While other rows share the cursor row's
+millisecond, the next page is read with Prisma's own cursor and must return those two rows side by
+side. When the cursor row, or the row after it, moved in the sort, stopped matching or was deleted,
+or a row was inserted between them, the page is refused with `InvalidCursorError` (400): start again
+from the first page. Two rows that both move and stay side by side are not detected.
+
+On Prisma, paging by a nullable field needs the `provider` option when the connector cannot be read
+from the client; without it the page is refused with `UnsupportedQueryFeatureError` (`501`). A
+primary-key time finer than a millisecond is refused with the same error: use a millisecond column
+or another key. A Prisma cursor from an earlier version is refused once with `InvalidCursorError`.
+
+A cursor is refused with `InvalidCursorError` (400) when it was made under another sort, when its
+values do not fit the entity's key, or when a value cannot be compared on its column: D1 refuses a
+`Date`. Restart the walk from the first page. A walk cannot sort by a stored value the row does not
+carry, such as Cosmos DB's `_ts` or an `_id` mapped to another key name; sort by a field the row
+carries, which is the mapped key for `_id` and your own timestamp field for `_ts`. Through Drizzle,
+a column read as a `Date` cannot be paged by when it holds a MySQL zero date, or when PostgreSQL's
+`DateStyle` is not ISO.
+
 ## The Memory adapter's guarantees
 
 `MemoryAdapter` is the default because it needs no driver, not because it is a stand-in for one. It
@@ -491,10 +588,9 @@ value is accepted; it is compared as a string for `string`, `number`, `bigint` a
 values, and by time for `Date` values.
 
 That is why `update('5', { id: 5 })` is accepted — a route parameter is a string, a JSON body
-carries a number — while `'05'` against `5` is refused. The check covers scalar key columns. Through
-Prisma, a body passed straight to `update` can still change a key column that is also a relation's
-foreign key with a nested relation write such as `{ tenant: { connect: … } }`; this case has not
-been tested against a generated client, so write the fields you mean rather than forwarding a body.
+carries a number — while `'05'` against `5` is refused. The check covers scalar key columns, and a
+relation is no field of a repository on Prisma. Write the fields you mean rather than forwarding a
+body.
 
 The first two rows are things this adapter can decide, and it does. The primary key is the one
 constraint it knows, and every lookup by id addresses the first match, so a `create` whose
@@ -506,10 +602,14 @@ call. Two consequences of measuring rather than declaring are worth knowing: a f
 least one row counts as known (so a sparse optional column works), and an entity holding no rows at
 all accepts anything, because there is nothing to observe and nothing to return.
 
-`where` and `filter` are deliberately **not** checked. Without a schema this adapter cannot tell an
-unknown column from one that is absent on every row, and returning no rows is a defensible answer to
-the second — whereas ordering by a column no row has returns rows in an arbitrary order and
-projecting one silently changes the response shape.
+The field names of `where` and `filter` are deliberately **not** checked. Without a schema this
+adapter cannot tell an unknown column from one that is absent on every row, and returning no rows is
+a defensible answer to the second — whereas ordering by a column no row has returns rows in an
+arbitrary order and projecting one silently changes the response shape. The values of `where` are
+checked here as on every adapter: `undefined`, `NaN`, an infinite number, an invalid `Date`, an
+array, a plain object, a `Map`, a `Set`, a promise and an instance with a field that begins with `$`
+are refused with `InvalidQueryError` (`400`), and so is a `limit` other than `-1` or a whole number
+from `0` up.
 
 Uniqueness and types are outside what any schema-less store can do. **Use the Memory adapter for
 development and tests, and run integration tests against the backend you deploy on.**

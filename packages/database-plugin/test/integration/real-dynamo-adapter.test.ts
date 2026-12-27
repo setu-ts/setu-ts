@@ -16,6 +16,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import {
   CAPABILITIES,
+  type EntityKey,
   type IDataSource,
   type ILogger,
   type IPlugin,
@@ -299,6 +300,30 @@ describe('DynamoAdapter against DynamoDB Local (guarded)', () => {
       await expect(source.findById('one')).resolves.toEqual({ id: 'one', name: 'second' });
       await expect(source.delete('one')).resolves.toBe(true);
       await expect(source.findById('one')).resolves.toBeNull();
+    } finally {
+      await adapter.disconnect();
+    }
+  });
+
+  it('answers a repository key of the wrong type with a 400', { skip: skipReal }, async () => {
+    const { adapter } = await connectedSource('Crud', mapping(tables.crud, 'id'));
+    try {
+      const repository = new DatabaseService(
+        adapter,
+        (e) => adapter.createDataSource(e),
+        'dynamodb',
+      ).getRepository<{ id: string; name: string }, EntityKey>('Crud');
+      for (const key of [1, { id: 1 }]) {
+        for (const run of [
+          () => repository.findById(key),
+          () => repository.update(key, { name: 'x' }),
+          () => repository.delete(key),
+          () => repository.updateWhere!(key, { name: 'a' }, { name: 'x' }),
+          () => repository.deleteWhere!(key, { name: 'a' }),
+        ]) {
+          await expect(run()).rejects.toMatchObject({ name: 'InvalidFieldValueError' });
+        }
+      }
     } finally {
       await adapter.disconnect();
     }

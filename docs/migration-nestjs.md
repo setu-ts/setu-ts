@@ -577,7 +577,8 @@ import { DatabasePlugin, type IDatabaseService } from '@setu-ts/database-plugin'
 // application-owned and cannot be located by this package.
 //
 // In a real application this import points at your own `prisma generate`
-// output, e.g. `import { PrismaClient } from './generated/prisma/client.ts';`
+// output, e.g. `import { PrismaClient } from './generated/prisma/client.ts';`,
+// created with `queryPlanCacheMaxSize: 100` (Prisma 7.8 or later).
 declare const myPrismaClient: unknown;
 
 app.register(

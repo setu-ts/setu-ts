@@ -294,10 +294,11 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // its existing fence preserves these inventory counts.
   'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },
   // +1: the write-stamps `actor()` example (the signed-in user from an async context).
+  // +1: the savepoint inside a transaction whose statement may fail.
   'docs/database-transactions.md': {
-    total: 6,
-    ts: 6,
-    compile: 6,
+    total: 7,
+    ts: 7,
+    compile: 7,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -445,11 +446,12 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The JSR mirror: +1 skipped shell fence in docs/getting-started.md.
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
+  // The savepoint example after a failed statement (+1 compiling) in docs/database-transactions.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
-  total: 533,
-  ts: 370,
-  compile: 328,
+  total: 534,
+  ts: 371,
+  compile: 329,
   external: 33,
   pseudocode: 0,
   skipped: 163,

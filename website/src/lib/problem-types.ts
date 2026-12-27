@@ -93,6 +93,13 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     action: 'Send a value for it.',
   },
   {
+    slug: 'check-violation',
+    title: 'Check Violation',
+    status: 400,
+    meaning: 'A database check rejected the write.',
+    action: 'Correct the input before retrying.',
+  },
+  {
     slug: 'invalid-field-value',
     title: 'Invalid Field Value',
     status: 400,
@@ -118,7 +125,7 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     slug: 'database-timeout',
     title: 'Database Timeout',
     status: 504,
-    meaning: 'The database did not answer in time.',
+    meaning: 'The database did not answer in time or cancelled the statement.',
     action: CHECK_FIRST,
   },
   {

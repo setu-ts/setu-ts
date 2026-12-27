@@ -27,6 +27,7 @@ import {
   getDrizzleTransaction,
 } from '../../src/index.ts';
 import type { DrizzleDatabase } from '../../src/index.ts';
+import { InvalidQueryError } from '../../src/errors.ts';
 import { DatabaseService } from '../../src/services/database-service.ts';
 
 /** Default operator builders matching the adapter's fallback `eq` shape. */
@@ -476,6 +477,32 @@ describe('DrizzleAdapter', () => {
           { op: 'gte', col: USER_TABLE.name, val: 'A' },
         ],
       });
+    });
+
+    it.each([
+      ['postgresql', false],
+      ['mysql', false],
+      ['sqlite', true],
+      [undefined, true],
+    ] as const)('takes more than 65,000 values on %s: %s', async (jsonDialect, accepted) => {
+      const source = createDrizzleDataSource(
+        fakeDb,
+        'user',
+        { user: USER_TABLE },
+        { ...OPERATORS, ...(jsonDialect === undefined ? {} : { jsonDialect }) },
+      );
+      const list = (length: number): NormalizedQuery =>
+        query({
+          filter: {
+            type: 'comparison',
+            field: 'id',
+            operator: 'in',
+            value: Array.from({ length }, () => 'u1'),
+          },
+        });
+      expect(await source.findAll(list(65_000))).toEqual([]);
+      if (accepted) expect(await source.findAll(list(65_001))).toEqual([]);
+      else await expect(source.findAll(list(65_001))).rejects.toBeInstanceOf(InvalidQueryError);
     });
 
     it('refuses a filter when the required operators were not supplied', async () => {

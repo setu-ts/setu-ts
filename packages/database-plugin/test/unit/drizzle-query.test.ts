@@ -70,7 +70,7 @@ describe('MySQL portable query SQL', () => {
         await source.findAll({
           where: {},
           orderBy: {},
-          limit: 0,
+          limit: -1,
           offset: 2,
           select: [],
           filter: { type: 'comparison', field, operator: 'contains', value: '%_!' },
@@ -122,7 +122,7 @@ describe('MySQL portable query SQL', () => {
       await source.findAll({
         where: {},
         orderBy: {},
-        limit: 0,
+        limit: -1,
         offset: 0,
         select: [],
         filter: { type: 'comparison', field: 'name', operator: 'contains', value },
@@ -154,7 +154,11 @@ function transaction(): IAdapterTransaction {
 
 function externalService(): IDatabaseService {
   return {
-    getRepository: <Entity, Id extends EntityKey = string>(): IRepository<Entity, Id> => {
+    getRepository: <Entity, Id extends EntityKey = string, Create = Partial<Entity>>(): IRepository<
+      Entity,
+      Id,
+      Create
+    > => {
       throw new Error('unused');
     },
     transaction: <T>(): Promise<T> => Promise.reject(new Error('unused')),
@@ -265,7 +269,11 @@ describe('typed Drizzle accessors', () => {
     );
     expect(() => getDrizzleDatabase(externalService(), database)).toThrow(invalid);
     const externalUow: IUnitOfWork = {
-      getRepository: <Entity, Id extends EntityKey = string>(): IRepository<Entity, Id> => {
+      getRepository: <
+        Entity,
+        Id extends EntityKey = string,
+        Create = Partial<Entity>,
+      >(): IRepository<Entity, Id, Create> => {
         throw new Error('unused');
       },
     };

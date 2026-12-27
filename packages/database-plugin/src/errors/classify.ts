@@ -26,6 +26,7 @@ import {
   DatabaseUnavailableError,
   SerializationConflictError,
   ForeignKeyViolationError,
+  CheckConstraintViolationError,
   NotNullViolationError,
 } from '../errors.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
@@ -46,11 +47,12 @@ import type { DatabaseAdapterType } from '../interfaces/index.ts';
  * - `'foreign-key'` — the write refers to a missing record or removes a
  *   referenced record; the caller must change the write (`409`).
  * - `'not-null'` — a required field has no value (`400`).
+ * - `'check'` — a CHECK constraint refused the write (`400`).
  *
  * @since 0.5.0
  */
 export type DriverErrorClass =
-  'conflict' | 'unavailable' | 'duplicate' | 'timeout' | 'foreign-key' | 'not-null';
+  'conflict' | 'unavailable' | 'duplicate' | 'timeout' | 'foreign-key' | 'not-null' | 'check';
 
 /**
  * The maximum number of `cause` hops the walk performs.
@@ -237,7 +239,8 @@ export function classifyDriverError(
       error instanceof DatabaseTimeoutError ||
       error instanceof DuplicateKeyError ||
       error instanceof ForeignKeyViolationError ||
-      error instanceof NotNullViolationError
+      error instanceof NotNullViolationError ||
+      error instanceof CheckConstraintViolationError
     ) {
       return null;
     }
@@ -320,11 +323,38 @@ export function prismaAdapterCause(node: object): DriverErrorMembers | undefined
       labels: undefined,
       message: originalMessage,
       kind,
-      ...(kind === 'mysql' ? { namespace: 'mysql-adapter' as const } : {}),
+      namespace: kind === 'mysql' ? 'mysql-adapter' : 'prisma-driver',
     };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether a statement was refused because its transaction was already aborted.
+ * @example
+ * isAbortedTransaction({ code: '25P02' }); // true
+ * @since 0.15.0
+ */
+export function isAbortedTransaction(error: unknown): boolean {
+  return classificationMembers(error).some(({ code }) => code === '25P02');
+}
+
+/**
+ * Whether MySQL ended the whole transaction: a deadlock (`1213`) or a full lock
+ * table (`1206`). A lock wait timeout (`1205`) does so only on a server started
+ * with `innodb_rollback_on_timeout`, which its error does not tell.
+ * @example
+ * endsMysqlTransaction({ code: 'ER_LOCK_DEADLOCK' }); // true
+ * @since 0.15.0
+ */
+export function endsMysqlTransaction(error: unknown): boolean {
+  return classificationMembers(error).some(
+    ({ code, namespace }) =>
+      code === 'ER_LOCK_DEADLOCK' ||
+      code === 'ER_LOCK_TABLE_FULL' ||
+      (namespace !== undefined && (code === '1213' || code === '1206')),
+  );
 }
 
 /**
@@ -450,6 +480,7 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   '22003',
   '22007',
   '22008',
+  '22021',
   'ER_DATA_TOO_LONG',
   'ER_WARN_DATA_OUT_OF_RANGE',
   'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
@@ -468,9 +499,20 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
  */
 const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1265', '1366', '1292', '1525']);
 
-/** One value-refusal vocabulary for repositories and keyset cursors. */
-function isValueRefusal({ code, name, kind, namespace }: DriverErrorMembers): boolean {
+/**
+ * DynamoDB's words for a key value of another type than the key's. It reports
+ * them, and every other refused input, as one `ValidationException`. A lookup
+ * whose key names other attributes than the table's gets the second sentence too.
+ */
+const DYNAMO_KEY_REFUSAL =
+  /Type mismatch for key|provided key element does not match the schema|parameter type does not match schema type/;
+
+/** The value refusals of repositories; {@linkcode isValueTypeRefusal} adds more for cursors. */
+function isValueRefusal({ code, name, kind, namespace, message }: DriverErrorMembers): boolean {
   return (
+    (name === 'ValidationException' &&
+      typeof message === 'string' &&
+      DYNAMO_KEY_REFUSAL.test(message)) ||
     (typeof code === 'string' && VALUE_REFUSAL_CODES.has(code)) ||
     (namespace === 'mysql-adapter' &&
       typeof code === 'string' &&
@@ -507,12 +549,12 @@ export function isLockTimeout(
  * Whether the database refused a supplied value as the wrong type for its
  * column: a SQLSTATE input refusal (`22001` too long,
  * `22P02` invalid text representation, `22003` numeric value out of range,
- * `22007` invalid datetime format, `22008` datetime field overflow) anywhere
- * in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
+ * `22007` invalid datetime format, `22008` datetime field overflow, `22021` a NUL
+ * character in text) anywhere in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
  * length, range, wrong-type and wrong-value codes (`1265`/`1366`/`1292`/`1525` are
  * read only from Prisma's MySQL adapter cause). Prisma client validation runs
- * before any SQL. Other class 22 codes (division by zero, `22012`) are data
- * faults the server computes, not a refused input (M113g audit round 3, L5).
+ * before any SQL. The other class 22 codes count too, except division by zero (`22012`), a data fault the server
+ * computes.
  *
  * Internal. The Drizzle and Prisma keyset pages use it to answer a forged,
  * well-formed cursor carrying a mistyped value with `InvalidCursorError`
@@ -523,7 +565,24 @@ export function isLockTimeout(
  * @returns `true` when the backend rejected a value's type
  */
 export function isValueTypeRefusal(error: unknown): boolean {
-  return classificationMembers(error).some(isValueRefusal);
+  return classificationMembers(error).some(
+    (members) =>
+      isValueRefusal(members) ||
+      (typeof members.code === 'string' && /^22(?!012)[0-9A-Z]{3}$/.test(members.code)),
+  );
+}
+
+/**
+ * Whether Prisma refused a query for holding more values than one statement
+ * takes (`P2029`). It refuses before it sends that statement.
+ *
+ * @param error - The thrown value
+ * @returns `true` when the query holds too many values
+ */
+export function isTooManyValues(error: unknown): boolean {
+  return classificationMembers(error).some(
+    ({ name, code }) => name === 'PrismaClientKnownRequestError' && code === 'P2029',
+  );
 }
 
 /**
@@ -697,8 +756,8 @@ type DriverErrorMembers = {
   names?: readonly string[];
   labels: readonly unknown[] | undefined;
   message: unknown;
-  /** Set when the code comes from Prisma's MySQL adapter, whose codes are numeric strings. */
-  namespace?: 'mysql-adapter';
+  /** Prisma driver adapter codes can include numeric strings. */
+  namespace?: 'mysql-adapter' | 'prisma-driver';
   /** Prisma's portable driver-adapter discriminant, independent of numeric code namespaces. */
   kind?: unknown;
 };
@@ -710,7 +769,7 @@ type DriverErrorMembers = {
  * and messages from wrappers elsewhere in the cause chain.
  */
 function classifyStructured(
-  { code, labels, namespace, kind, name }: DriverErrorMembers,
+  { code, labels, namespace, kind, name, message }: DriverErrorMembers,
   adapterType: DatabaseAdapterType | undefined,
 ): DriverErrorClass | null {
   if (kind === 'UniqueConstraintViolation') return 'duplicate';
@@ -750,9 +809,26 @@ function classifyStructured(
     if (MARIADB_UNAVAILABLE_CODES.has(code)) return 'unavailable';
     if (code === MARIADB_SOCKET_CLOSED) return 'timeout';
     if (code === '1205') return 'conflict';
+    if (
+      code === '4025' &&
+      typeof message === 'string' &&
+      /^(?:CHECK constraint failed|CONSTRAINT .+ failed for )/s.test(message)
+    )
+      return 'check';
   }
   if (typeof code === 'string') {
     if (DUPLICATE_KEY_CODES.has(code)) return 'duplicate';
+    if (
+      code === '23514' ||
+      code === 'ER_CHECK_CONSTRAINT_VIOLATED' ||
+      code === 'ER_CONSTRAINT_FAILED'
+    )
+      return 'check';
+    if (code === '57014' || code === 'ER_QUERY_TIMEOUT') return 'timeout';
+    if (namespace !== undefined) {
+      if (code === '3819') return 'check';
+      if (code === '3024') return 'timeout';
+    }
     if (
       code === '23503' ||
       code === '23001' ||
@@ -831,6 +907,7 @@ function classifyFallback(
     const text = message.startsWith('D1_ERROR: ') ? message.slice('D1_ERROR: '.length) : message;
     if (text.startsWith('FOREIGN KEY constraint failed')) return 'foreign-key';
     if (text.startsWith('NOT NULL constraint failed:')) return 'not-null';
+    if (text.startsWith('CHECK constraint failed')) return 'check';
     if (
       message.startsWith(SQLITE_UNIQUE_ANCHOR) ||
       message.startsWith(`D1_ERROR: ${SQLITE_UNIQUE_ANCHOR}`)

@@ -80,11 +80,13 @@ describe('DatabaseIdempotencyStore.run (M109b §3.1, §3.6)', () => {
       transaction: (work) =>
         inner.transaction((uow) =>
           work({
-            getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-              const repo = uow.getRepository<E, Id>(entity);
+            getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(
+              entity: string,
+            ) => {
+              const repo = uow.getRepository<E, Id, Create>(entity);
               return {
                 ...repo,
-                create: (data: Partial<E>) => {
+                create: (data: Create) => {
                   creates += 1;
                   return creates === 2
                     ? Promise.reject(new Error('commit refused'))
@@ -174,7 +176,9 @@ describe('DatabaseIdempotencyStore.find (M109b §3.1)', () => {
 describe('DatabaseIdempotencyStore.purge (M109b §3.10)', () => {
   it('keeps both rows and replays when the second purge delete fails', async () => {
     const inner = await memoryService();
-    const failResultDelete = <E, Id extends EntityKey>(repo: IRepository<E, Id>) =>
+    const failResultDelete = <E, Id extends EntityKey, Create = Partial<E>>(
+      repo: IRepository<E, Id, Create>,
+    ) =>
       new Proxy(repo, {
         get(target, property) {
           if (property === 'delete') {
@@ -189,13 +193,14 @@ describe('DatabaseIdempotencyStore.purge (M109b §3.10)', () => {
       });
     const service: IDatabaseService = {
       ...inner,
-      getRepository: <E, Id extends EntityKey = string>(entity: string) =>
-        failResultDelete(inner.getRepository<E, Id>(entity)),
+      getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) =>
+        failResultDelete(inner.getRepository<E, Id, Create>(entity)),
       transaction: (work) =>
         inner.transaction((uow) =>
           work({
-            getRepository: <E, Id extends EntityKey = string>(entity: string) =>
-              failResultDelete(uow.getRepository<E, Id>(entity)),
+            getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(
+              entity: string,
+            ) => failResultDelete(uow.getRepository<E, Id, Create>(entity)),
           }),
         ),
     };

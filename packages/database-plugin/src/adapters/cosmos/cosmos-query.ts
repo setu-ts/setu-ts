@@ -13,7 +13,12 @@
  *
  * @module
  */
-import type { FilterExpression, NormalizedQuery, OrderDirection } from '@setu-ts/common';
+import type {
+  KeysetClause,
+  FilterExpression,
+  NormalizedQuery,
+  OrderDirection,
+} from '@setu-ts/common';
 import type { CosmosQueryParameter, CosmosQuerySpec } from './cosmos-client-types.ts';
 import type { CosmosTarget } from './cosmos-mapping.ts';
 import { documentField } from './cosmos-mapping.ts';
@@ -187,6 +192,37 @@ const COMPARISON_OPERATORS: Readonly<Record<'gt' | 'gte' | 'lt' | 'lte', string>
   lte: '<=',
 };
 
+/** Compile the continuation using Cosmos's separate null and undefined values. */
+function keysetExpression(
+  legs: readonly (readonly KeysetClause[])[],
+  target: CosmosTarget,
+  bag: ParameterBag,
+): string {
+  if (legs.length === 0) return 'false';
+  return `(${legs
+    .map(
+      (leg) =>
+        `(${leg
+          .map((clause) => {
+            const field = fieldExpression(clause.field, target);
+            switch (clause.op) {
+              case 'is-missing':
+                return `NOT IS_DEFINED(${field})`;
+              case 'is-null':
+                return `IS_NULL(${field})`;
+              case 'not-null':
+                return `(IS_DEFINED(${field}) AND NOT IS_NULL(${field}))`;
+              default: {
+                const operator = clause.op === 'eq' ? '=' : COMPARISON_OPERATORS[clause.op];
+                return `${field} ${operator} ${bag.bind(clause.value)}`;
+              }
+            }
+          })
+          .join(' AND ')})`,
+    )
+    .join(' OR ')})`;
+}
+
 /**
  * Renders the `WHERE` clause for an equality map conjoined with an optional
  * portable expression.
@@ -195,6 +231,7 @@ const COMPARISON_OPERATORS: Readonly<Record<'gt' | 'gte' | 'lt' | 'lte', string>
  * @param filter - The portable expression, or none
  * @param target - The resolved entity target
  * @param bag - The parameter accumulator
+ * @param keyset - Optional store-specific continuation clauses
  * @returns The clause including its leading `WHERE`, or an empty string
  * @since 0.2.0
  */
@@ -203,12 +240,14 @@ export function whereClause(
   filter: FilterExpression | undefined,
   target: CosmosTarget,
   bag: ParameterBag,
+  keyset?: readonly (readonly KeysetClause[])[],
 ): string {
   const predicates: string[] = [];
   for (const [field, value] of Object.entries(where)) {
     predicates.push(equality(fieldExpression(field, target), value, bag));
   }
   if (filter !== undefined) predicates.push(filterExpression(filter, target, bag));
+  if (keyset !== undefined) predicates.push(keysetExpression(keyset, target, bag));
   return predicates.length === 0 ? '' : ` WHERE ${predicates.join(' AND ')}`;
 }
 
@@ -280,13 +319,18 @@ export function selectClause(select: readonly string[], target: CosmosTarget): s
  *
  * @param query - The normalized query
  * @param target - The resolved entity target
+ * @param keyset - Optional store-specific continuation clauses
  * @returns The parameterized statement
  * @since 0.2.0
  */
-export function buildQuery(query: NormalizedQuery, target: CosmosTarget): CosmosQuerySpec {
+export function buildQuery(
+  query: NormalizedQuery,
+  target: CosmosTarget,
+  keyset?: readonly (readonly KeysetClause[])[],
+): CosmosQuerySpec {
   const bag = new ParameterBag();
   const projection = selectClause(query.select, target);
-  const where = whereClause(query.where, query.filter, target, bag);
+  const where = whereClause(query.where, query.filter, target, bag, keyset);
   const order = orderByClause(query.orderBy, target);
   const pagination = paginationClause(query.limit, query.offset, bag);
   return {

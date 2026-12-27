@@ -15,12 +15,14 @@ import type { DatabaseAdapterType } from '../../interfaces/index.ts';
  *
  * @typeParam Entity - Entity shape
  * @typeParam Id - Primary key type, constrained to {@linkcode EntityKey}
+ * @typeParam Create - The data `create` takes. Defaults to `Partial<Entity>`
  * @since 0.1.0
  */
 export class PrismaRepository<
   Entity extends Record<string, unknown>,
   Id extends EntityKey = string,
-> extends BaseRepository<Entity, Id> {
+  Create = Partial<Entity>,
+> extends BaseRepository<Entity, Id, Create> {
   constructor(
     protected override readonly _dataSource: DataSource,
     adapterType: DatabaseAdapterType = 'prisma',
