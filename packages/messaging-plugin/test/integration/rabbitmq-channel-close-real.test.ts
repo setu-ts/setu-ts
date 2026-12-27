@@ -158,4 +158,63 @@ describe('RabbitMqBroker shared channel closed by the server', { skip: url === u
       }
     },
   );
+
+  it(
+    'keeps its connection when a message is refused and others follow at once',
+    { timeout: 90000 },
+    async () => {
+      if (url === undefined) throw new Error('Backend guard failed');
+      const amqp = await import('amqplib');
+      const admin = await amqp.connect(url);
+      const adminChannel = await admin.createChannel();
+      // Over the default `max_message_size` of 16 MiB. A broker learns the
+      // limit from the first refusal, so every round needs a new one.
+      const tooLarge = 'x'.repeat(17 * 1024 * 1024);
+      try {
+        for (let round = 0; round < 4; round++) {
+          const name = `refused-message-${crypto.randomUUID()}`;
+          const logs: string[] = [];
+          const log = (message: string): void => void logs.push(message);
+          const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+            url,
+            exchangeName: name,
+            logger: { warn: log, error: log },
+            // No retry topology: this test then creates only what it deletes.
+            consumerRetry: false,
+          });
+          try {
+            await broker.connect();
+            const received: number[] = [];
+            await broker.subscribe<number>(
+              'refused.message',
+              async (message) => {
+                received.push(message);
+                await new Promise((resolve) => setTimeout(resolve, 300));
+              },
+              { queue: name },
+            );
+            // More than the 32 it handles at once: some are unsettled at the
+            // refusal, and a lost connection would deliver those again.
+            const before = Array.from({ length: 40 }, (_, n) => n);
+            const after = Array.from({ length: 20 }, (_, n) => 100 + n);
+            await Promise.all(before.map((n) => broker.publish('refused.message', n)));
+            await expect(broker.publish('refused.message', tooLarge)).rejects.toThrow(RangeError);
+            await Promise.all(after.map((n) => broker.publish('refused.message', n)));
+
+            await until(() => received.length >= before.length + after.length, 15000);
+            // Long enough for a second delivery to have arrived.
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            expect(received.toSorted((a, b) => a - b)).toEqual([...before, ...after]);
+            expect(logs.filter((line) => line.includes('connection lost'))).toEqual([]);
+          } finally {
+            await broker.disconnect();
+            await adminChannel.deleteQueue(name).catch(() => undefined);
+            await adminChannel.deleteExchange(name).catch(() => undefined);
+          }
+        }
+      } finally {
+        await admin.close();
+      }
+    },
+  );
 });
