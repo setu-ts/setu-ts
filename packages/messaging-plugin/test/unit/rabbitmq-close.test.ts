@@ -139,6 +139,33 @@ describe('disconnect()', () => {
     await clock.finish(closing);
   });
 
+  it('refuses a reply inbox that was opening, also once it is connected again', async () => {
+    const broker = create();
+    await broker.connect();
+    const channel = connection.channels[0]!;
+    const opening = Promise.withResolvers<void>();
+    const declare = channel.assertQueue.bind(channel);
+    vi.spyOn(channel, 'assertQueue').mockImplementationOnce(async (...args) => {
+      await opening.promise;
+      return await declare(...args);
+    });
+    const requesting = broker.request('ask', {}, { timeoutMs: 60_000 });
+    await flushCloud();
+    const closing = broker.disconnect();
+    await flushCloud();
+    opening.resolve();
+    await clock.finish(closing);
+    // Connected again: the request stayed refused, and nothing was opened for
+    // its inbox on the new connection.
+    await broker.connect();
+    await expect(requesting).rejects.toThrow('Broker disconnected before a reply was received');
+    const next = connection.channels.at(-1)!;
+    expect(next.calls.map(({ method }) => method)).not.toContain('consume');
+    // The inbox was retired on the connection it opened on.
+    expect(channel.calls.map(({ method }) => method)).toContain('cancel');
+    await clock.finish(broker.disconnect());
+  });
+
   it('closes its channel on a connection of the application, which stays open', async () => {
     const broker = create({ client: connection });
     await broker.connect();

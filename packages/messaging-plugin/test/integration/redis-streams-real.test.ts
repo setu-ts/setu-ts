@@ -203,13 +203,14 @@ describe('Redis Streams on a real server', { skip: url === undefined }, () => {
       { queue: 'g' },
     );
     for (const n of [1, 2, 3]) await stopping.publish(topic, n);
-    await untilReal(() => seen.length === 1);
+    await untilReal(() => seen.includes('first 1'));
     const drained = stopping.drainHandlers('shared', 20_000);
     gate.resolve();
     await expect(drained).resolves.toBe(0);
     const next = await connect({ consumerRetry: { delaysMs: [60_000] } });
     await next.subscribe(topic, (n) => void seen.push(`second ${n}`), { queue: 'g' });
-    await untilReal(() => seen.length === 3);
+    // The messages the first process never started, not just any three.
+    await untilReal(() => seen.includes('second 2') && seen.includes('second 3'));
     expect(seen).toEqual(['first 1', 'second 2', 'second 3']);
     await untilReal(async () => (await admin.xpending(topic, 'g'))[0] === 0);
   });

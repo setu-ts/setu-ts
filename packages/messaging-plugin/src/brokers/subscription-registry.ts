@@ -21,6 +21,21 @@ export interface SubscriptionClaim {
   readonly options?: SubscribeOptions | undefined;
 }
 
+/**
+ * Refuses a queue name with half of a surrogate pair. Every such half is sent
+ * as the same replacement character, so the server would know another name than
+ * the application, and two names could become one group.
+ *
+ * @param queue - The name
+ * @param option - What the caller calls it
+ * @throws {TypeError} When it is not well-formed Unicode
+ */
+export function checkQueueText(queue: string, option: string): void {
+  if (!queue.isWellFormed()) {
+    throw new TypeError(`messaging: ${option} must be well-formed Unicode text`);
+  }
+}
+
 interface QueueOwner {
   readonly topic: string;
   readonly holders: Set<symbol>;
@@ -40,7 +55,8 @@ export class SubscriptionRegistry {
    *
    * @param claim - The topic, kind and options
    * @returns Gives the claim back; calling it again does nothing
-   * @throws {TypeError} When `queue` is given and is not a non-empty string
+   * @throws {TypeError} When `queue` is given and is not a non-empty string of
+   *   well-formed Unicode
    * @throws {QueueTopicConflictError} When the queue already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
    *   without `queue` and `fanOut`
@@ -55,6 +71,7 @@ export class SubscriptionRegistry {
           'messaging: queue must be a non-empty string; leave it out for the default queue',
         );
       }
+      checkQueueText(queue, 'queue');
       let owner = this.#queues.get(queue);
       if (owner !== undefined && owner.topic !== topic) {
         throw new QueueTopicConflictError(queue, owner.topic, topic);

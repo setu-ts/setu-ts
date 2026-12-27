@@ -137,6 +137,27 @@ export async function createGroup(
   }
 }
 
+/** A part of a group that would read as the separator before it, or as one escaped already. */
+const DEAD_PART = /\.(?:dead|_+64ead)(?=\.)/gu;
+
+/**
+ * The dead-letter stream of one topic and consumer group.
+ *
+ * Two pairs never share a name: a part `dead` of the group that another part
+ * follows is written `_64ead`, as on Kafka, and a part that looks like this
+ * already gets one more `_`. Any other group stands in the name as it is.
+ *
+ * @param topic - The topic subscribed to
+ * @param groupId - The consumer group
+ * @returns `<topic>.dead.<group>`
+ */
+export function deadStreamName(topic: string, groupId: string): string {
+  const group = `.${groupId}`.replace(DEAD_PART, (part) =>
+    part === '.dead' ? '._64ead' : `._${part.slice(1)}`,
+  );
+  return `${topic}.dead${group}`;
+}
+
 /** The two numbers of an entry id; `undefined` for a text of another shape. */
 function numbersOf(id: string): readonly [ms: bigint, seq: bigint] | undefined {
   const match = /^(\d+)-(\d+)$/.exec(id);
@@ -195,6 +216,7 @@ export class StreamGroup {
   #polling: Promise<void> | undefined;
   #reclaiming: Promise<void> | undefined;
   #closing: Promise<void> | undefined;
+  /** Entries on their way to the handler or being handled, those waiting for their batch included. */
   readonly #delivering = new Set<string>();
   /** Entries this subscription read and has not settled. */
   readonly #unsettled = new Set<string>();
@@ -301,6 +323,9 @@ export class StreamGroup {
 
   async #poll(): Promise<void> {
     const { groupId, consumerId, topic, count } = this.#deps;
+    // The group can exist while its old position is not restored yet, and a read
+    // that succeeds would leave it at that.
+    if (this.#groupLost) return await this.#restore(this.#restored);
     // A subscription for single messages reads ONE entry at a time. A batched
     // read leases every entry at read time, so an entry queued behind earlier
     // handlers ages toward the first retry delay and another replica's reclaim
@@ -351,11 +376,25 @@ export class StreamGroup {
     const claimed: Delivery[] = [];
     const next = this.#pendingStart;
     try {
-      for (const [id, , idle, deliveries] of pending) {
+      for (const [id, , listedIdle, listedDeliveries] of pending) {
         if (this.#stopped) break;
         // Should this entry end the pass with an error, the next one begins
         // behind it: it must not keep the later ones waiting.
         this.#pendingStart = `(${id}`;
+        if (listedIdle < delayAfter(listedDeliveries) || this.#delivering.has(id)) continue;
+        // Handlers may have run since the page was listed, and another consumer
+        // may have handled this entry meanwhile: its count and its wait are new.
+        const [current] = (await client.xpending(
+          topic,
+          groupId,
+          'IDLE',
+          String(delayAfter(1)),
+          id,
+          id,
+          '1',
+        )) as typeof pending;
+        if (current === undefined) continue;
+        const [, , idle, deliveries] = current;
         const delay = delayAfter(deliveries);
         if (idle < delay || this.#delivering.has(id)) continue;
         // The server rechecks min-idle atomically. An empty reply can mean a
@@ -376,11 +415,19 @@ export class StreamGroup {
             continue;
           }
           this.#unsettled.add(id);
-          if (this.#stopped) await this.#giveBack([[entry, deliveries + 1]]);
-          // Claimed for its fields, but never handled beyond its budget.
-          else if (deliveries >= policy.maxAttempts) await this.#deadLetter(entry, deliveries);
-          else if (batch) claimed.push([entry, deliveries + 1]);
-          else await this.#deliver([[entry, deliveries + 1]]);
+          this.#delivering.add(id);
+          if (batch && !this.#stopped && deliveries < policy.maxAttempts) {
+            claimed.push([entry, deliveries + 1]);
+            continue;
+          }
+          try {
+            if (this.#stopped) await this.#giveBack([[entry, deliveries + 1]]);
+            // Claimed for its fields, but never handled beyond its budget.
+            else if (deliveries >= policy.maxAttempts) await this.#deadLetter(entry, deliveries);
+            else await this.#deliver([[entry, deliveries + 1]]);
+          } finally {
+            this.#delivering.delete(id);
+          }
         }
       }
       this.#pendingStart = next;
@@ -398,15 +445,22 @@ export class StreamGroup {
     const { batch, count, track } = this.#deps;
     const size = batch ? count : 1;
     const failures: unknown[] = [];
+    // All of them from the start: a group created again meanwhile delivers those
+    // that still wait a second time.
+    for (const [[id]] of deliveries) this.#delivering.add(id);
+    const release = (ended: readonly Delivery[]): void => {
+      for (const [[id]] of ended) this.#delivering.delete(id);
+    };
     for (let at = 0; at < deliveries.length; at += size) {
       if (this.#stopped) {
-        await this.#giveBack(deliveries.slice(at));
+        const rest = deliveries.slice(at);
+        await this.#giveBack(rest).finally(() => release(rest));
         break;
       }
+      const chunk = deliveries.slice(at, at + size);
       // Each delivery is counted already, so an error keeps none from the handler.
-      await track(this.#run(deliveries.slice(at, at + size))).catch((error: unknown) =>
-        failures.push(error),
-      );
+      await track(this.#run(chunk)).catch((error: unknown) => failures.push(error));
+      release(chunk);
     }
     if (failures.length > 0) throw failures[0];
   }
@@ -444,23 +498,18 @@ export class StreamGroup {
   /** Runs the handler for messages that could be read, and settles them. */
   async #handle(items: readonly BatchMessage<unknown>[], kept: readonly Delivery[]): Promise<void> {
     const { client, topic, groupId } = this.#deps;
-    for (const [[id]] of kept) this.#delivering.add(id);
     try {
-      try {
-        await this.#deps.handle(items);
-      } catch (error) {
-        for (const [entry, attempt] of kept) await this.#fail(entry, attempt, error);
-        return;
-      }
-      // An ACK error is a transport failure, never the handler's: it reaches
-      // the pass's report, and the entries stay pending for the reclaim.
-      for (const [[id]] of kept) {
-        if (this.#abandoned) return;
-        await client.xack(topic, groupId, id);
-        this.#unsettled.delete(id);
-      }
-    } finally {
-      for (const [[id]] of kept) this.#delivering.delete(id);
+      await this.#deps.handle(items);
+    } catch (error) {
+      for (const [entry, attempt] of kept) await this.#fail(entry, attempt, error);
+      return;
+    }
+    // An ACK error is a transport failure, never the handler's: it reaches
+    // the pass's report, and the entries stay pending for the reclaim.
+    for (const [[id]] of kept) {
+      if (this.#abandoned) return;
+      await client.xack(topic, groupId, id);
+      this.#unsettled.delete(id);
     }
   }
 
@@ -484,7 +533,7 @@ export class StreamGroup {
       const body = kept.findIndex((name, at) => at % 2 === 0 && name === 'payload');
       const fits = kept.length <= MAX_DEAD_VALUES;
       await client.xadd(
-        `${topic}.dead.${groupId}`,
+        deadStreamName(topic, groupId),
         'MAXLEN',
         '~',
         String(deadLetterMaxLen),
@@ -511,21 +560,19 @@ export class StreamGroup {
   /**
    * Returns entries that will not be handled here to the group: another
    * consumer takes them at its next reclaim, and the delivery is not counted.
-   * One that another consumer has taken over already is left to it.
+   * One that another consumer has taken over already is left to it. A client
+   * without `call()` cannot do this in one step, so there the entry stays with
+   * this consumer, and the next reclaim takes it as a counted delivery.
    */
   async #giveBack(deliveries: readonly Delivery[]): Promise<void> {
     const { client, topic, groupId, consumerId, policy } = this.#deps;
+    if (client.call === undefined) return;
     for (const [[id], attempt] of deliveries) {
       if (this.#abandoned) return;
       const before = attempt - 1;
       const due = String(retryDelay(policy, Math.max(1, before)));
       const count = String(before);
-      if (client.call !== undefined) {
-        await client.call('EVAL', GIVE_BACK, '1', topic, groupId, consumerId, id, due, count);
-      } else if ((await client.xpending(topic, groupId, id, id, '1', consumerId)).length > 0) {
-        const state = ['IDLE', due, 'RETRYCOUNT', count, 'JUSTID'];
-        await client.xclaim(topic, groupId, consumerId, '0', id, ...state);
-      }
+      await client.call('EVAL', GIVE_BACK, '1', topic, groupId, consumerId, id, due, count);
       this.#unsettled.delete(id);
     }
   }
@@ -565,7 +612,6 @@ export class StreamGroup {
             : await client.call?.('EVAL', MOVE_GROUP_BACK, '1', topic, groupId, from);
         moved = answer === 1;
       }
-      await this.#renew();
     } catch (error) {
       if (this.#restoreFailed) return;
       this.#restoreFailed = true;
@@ -579,6 +625,12 @@ export class StreamGroup {
         ? `${name} exists again and reads from ${from}`
         : `${name} exists again; another process created it`,
     );
+    try {
+      await this.#renew();
+    } catch (error) {
+      // The inbox works without it; the upkeep sets it later.
+      logger?.warn(`${name} exists again without an expiry: ${describeError(error)}`);
+    }
   }
 
   /** Keeps the stream of a reply inbox from expiring while its owner is open. */

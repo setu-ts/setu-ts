@@ -281,7 +281,11 @@ describe('a stream that does not keep dead letters', () => {
   it.each([
     ['captures no dead-letter subject', { subjects: ['orders.>'] }, 'orders.eu'],
     ['drops messages without interest', { subjects: STREAM, retention: 'interest' }, 'orders.eu'],
-    ['gives the copies to this consumer', { subjects: STREAM, retention: 'workqueue' }, '>'],
+    [
+      'drops what it has acknowledged',
+      { subjects: ['orders.>'], retention: 'workqueue' },
+      'orders.eu',
+    ],
   ])('%s: warns once and never drops the message', async (_name, config, topic) => {
     await start({ consumerRetry: { maxAttempts: 1, delaysMs: [100, 2000] } }, config);
     await broker!.subscribe(topic, () => Promise.reject(new Error('boom')), queue);
@@ -296,22 +300,6 @@ describe('a stream that does not keep dead letters', () => {
     ]);
     expect(server.dead()).toEqual([]);
     expect(lines('error')[0]).toMatch(/could not be dead-lettered.*again in 2000 ms.*boom/);
-  });
-
-  it.each([
-    ['*.*.*.>', 'orders.a.b.c', 'nak', 1],
-    ['*.*.eu', 'orders.new.eu', 'term', 0],
-    // The copy of a message is `_setu_dead.MESSAGING.<subject>.workers`.
-    ['*.*.eu.>', 'orders.new.eu.x', 'term', 0],
-    ['*.*.eu.>', 'eu.new.eu.x', 'nak', 0],
-  ])('on a work-queue stream, %s answers %s with %s', async (topic, subject, answer, warnings) => {
-    const config = { subjects: ['>'], retention: 'workqueue' };
-    await start({ consumerRetry: { maxAttempts: 1, delaysMs: [100] } }, config);
-    await broker!.subscribe(topic, () => Promise.reject(new Error('boom')), queue);
-    server.store(subject, '1');
-    await clock.advance(50);
-    expect(answers()).toEqual([[answer, 0, ...(answer === 'nak' ? [100] : [])]]);
-    expect(lines('warn').length).toBe(warnings);
   });
 
   it('keeps the message when storing the copy fails, until it succeeds', async () => {
@@ -345,6 +333,34 @@ describe('a stream that does not keep dead letters', () => {
       '_setu_sched.MESSAGING.>',
       '_setu_dead.MESSAGING.>',
     ]);
+  });
+});
+
+describe('a topic that begins with a wildcard on a work-queue stream', () => {
+  it.each(['*', '>', '*.eu.>'])('refuses %s before any consumer is created', async (topic) => {
+    await start({}, { subjects: ['>'], retention: 'workqueue' });
+    await expect(broker!.subscribe(topic, () => {}, queue)).rejects.toThrow(
+      /begins with a wildcard/,
+    );
+    await expect(
+      broker!.subscribeBatch(topic, () => {}, { ...queue, maxWaitMs: 1000 }),
+    ).rejects.toThrow(TypeError);
+    expect([...server.consumers.keys()]).toEqual([]);
+  });
+
+  it.each(['a.*', 'a.>'])('accepts %s there', async (topic) => {
+    await start({}, { subjects: ['>'], retention: 'workqueue' });
+    await expect(broker!.subscribe(topic, () => {}, queue)).resolves.toBeDefined();
+    await expect(
+      broker!.subscribeBatch(topic, () => {}, { queue: 'batches', maxWaitMs: 1000 }),
+    ).resolves.toBeDefined();
+    expect([...server.consumers.keys()].toSorted()).toEqual(['batches', 'workers']);
+  });
+
+  it('accepts *.eu on a limits stream', async () => {
+    await start();
+    await expect(broker!.subscribe('*.eu', () => {}, queue)).resolves.toBeDefined();
+    expect([...server.consumers.keys()]).toEqual(['workers']);
   });
 });
 

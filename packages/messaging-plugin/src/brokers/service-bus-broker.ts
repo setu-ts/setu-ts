@@ -57,7 +57,7 @@ import {
   SHUTDOWN_DRAIN_MS,
 } from './handler-drain.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
-import { SubscriptionRegistry } from './subscription-registry.ts';
+import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import { PublishTimeoutError, ReplyInboxUnavailableError } from '../errors.ts';
@@ -1155,6 +1155,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     this.#adminConnectionString = options?.adminConnectionString ?? options?.connectionString ?? '';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? DEFAULT_QUEUE;
+    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#logger = guardLogger(options?.logger);
     this.#retryOptions = options?.retryOptions;
@@ -1371,6 +1372,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   /** Waits for running deliveries when the application stops. @internal */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#running.stopOpening(phase);
     for (const subscription of this.#subscriptions.values()) {
       if (subscription.phase === phase) subscription.stop();
     }
@@ -2353,6 +2355,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       this.#running.track(phase, running.track(phase, work));
     const active = (): boolean =>
       !ended && generation === this.#generation && transport === this.#transport;
+    const isStopped = this.#running.opening(phase);
     const warnings = independent ? new Set<string>() : this.#warnings;
     const warnOnce = (kind: string, message: string): void => {
       const key = kind + ':' + topic + '/' + queue;
@@ -2400,7 +2403,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       }
       if (!active()) throw new Error('ServiceBusBroker disconnected while subscribing');
       const opened = await openBatch(topic, queue);
-      if (!active() || this.#disconnecting > 0) {
+      if (!active() || this.#disconnecting > 0 || isStopped()) {
         await opened.close().catch(() => {});
         throw new Error('ServiceBusBroker disconnected while subscribing');
       }

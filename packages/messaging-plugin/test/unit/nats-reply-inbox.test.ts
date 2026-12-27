@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
 import { REPLY_INBOX_TRANSIENT } from '../../src/brokers/inbox.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { clockRuntime } from '../fixtures/clock-runtime.ts';
+import { FakeHeaders, FakeJetStream } from '../fixtures/fake-jetstream.ts';
 import { FakeNatsConnection } from '../fixtures/fake-nats-client.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -133,4 +135,50 @@ describe('NATS ephemeral reply inbox', () => {
     expect(jsm.calls.filter((c) => c.method === 'consumers.delete')).toHaveLength(2);
     await broker.disconnect();
   });
+});
+
+describe('a NATS handler that waits for a reply while the broker disconnects', () => {
+  it.each(['before', 'after'] as const)(
+    'receives it when the reply inbox opened %s the disconnect began',
+    async (opened) => {
+      const clock = clockRuntime();
+      const server = new FakeJetStream(clock.runtime, { subjects: ['>'] });
+      const start = async (): Promise<NatsBroker> => {
+        const broker = new NatsBroker(clock.runtime, new JsonSerializer(), {
+          client: server.client,
+          headersFactory: () => new FakeHeaders(),
+        });
+        await broker.connect();
+        return broker;
+      };
+      const [broker, other] = [await start(), await start()];
+      await other.respond('price', () => 7);
+      if (opened === 'before') {
+        await expect(clock.finish(broker.request('price', {}))).resolves.toBe(7);
+      }
+      const gate = Promise.withResolvers<void>();
+      const outcomes: unknown[] = [];
+      await broker.subscribe(
+        'orders',
+        async () => {
+          await gate.promise;
+          outcomes.push(await broker.request('price', {}).catch((error: Error) => error.message));
+        },
+        { queue: 'workers' },
+      );
+      server.store('orders', '{}');
+      await clock.advance(1);
+
+      const disconnected = broker.disconnect();
+      gate.resolve();
+      await clock.finish(disconnected);
+
+      expect(outcomes).toEqual([7]);
+      expect(server.consumer('workers').settlements.at(-1)![0]).toBe('ack');
+      // The inbox went with the broker.
+      expect([...server.consumers.keys()].filter((name) => name.includes('inbox'))).toEqual([]);
+      await clock.finish(other.disconnect());
+      server.dispose();
+    },
+  );
 });

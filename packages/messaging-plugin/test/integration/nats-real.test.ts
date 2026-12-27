@@ -123,6 +123,40 @@ describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () 
     }
   });
 
+  it.each(['before', 'after'] as const)(
+    'a handler receives a reply during disconnect(), its inbox opened %s that began',
+    async (opened) => {
+      const f = await fixture();
+      try {
+        const { broker } = await f.boot();
+        const other = await f.boot();
+        const [price, orders] = [`${f.scope}.price`, `${f.scope}.orders`];
+        await other.broker.respond(price, () => 7);
+        const ask = () => broker.request(price, {}, { timeoutMs: 4000 });
+        if (opened === 'before') expect(await ask()).toBe(7);
+        const started = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        const outcomes: unknown[] = [];
+        await broker.subscribe(orders, async () => {
+          started.resolve();
+          await gate.promise;
+          outcomes.push(await ask().catch((error: Error) => error.message));
+        });
+        await other.broker.publish(orders, {});
+        await started.promise;
+        const disconnected = broker.disconnect();
+        gate.resolve();
+        await disconnected;
+        expect(outcomes).toEqual([7]);
+        const names = (await f.jsm.consumers.list(f.streamName).next()).map(({ name }) => name);
+        expect(names.filter((name) => name.startsWith('rr_2einbox_2e'))).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+    20000,
+  );
+
   it('recreates a deleted running inbox and removes it on app.stop()', async () => {
     const f = await fixture();
     try {

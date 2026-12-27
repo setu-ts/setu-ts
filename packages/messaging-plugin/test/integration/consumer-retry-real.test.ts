@@ -413,7 +413,8 @@ describe('REAL RabbitMQ consumer retry', () => {
   });
 
   it('changing delays between two app boots avoids a 406', guard, async () => {
-    const f = await fixture([200]);
+    // Long enough that the message still waits when the first application has stopped.
+    const f = await fixture([3000]);
     let first = 0;
     const app = f.application(() => {
       first++;
@@ -427,11 +428,11 @@ describe('REAL RabbitMQ consumer retry', () => {
       await app.start();
       await app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING).publish(f.topic, 'm1');
       await until(
-        async () => (await f.channel.checkQueue(`${f.queue}.retry.200ms`)).messageCount === 1,
+        async () => (await f.channel.checkQueue(`${f.queue}.retry.3000ms`)).messageCount === 1,
       );
       await app.stop();
       await next.start();
-      await until(() => delivered === 1);
+      await until(() => delivered === 1, 15000);
       expect(first).toBe(1);
     } finally {
       await app.stop();

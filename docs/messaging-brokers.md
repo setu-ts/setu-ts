@@ -52,7 +52,8 @@ These rules hold on every built-in broker, for `subscribe`, `subscribeBatch` and
   `SharedDefaultQueueError`: give each its own `queue`, or pass `fanOut: true` for its own copy of
   every message. A responder does not count. Several without a `queue` share the requests of a
   topic, except on RabbitMQ and memory, where each one runs every request.
-- `queue` is a name: an empty one is refused with a `TypeError`. Leave it out for the default.
+- `queue` is a name: an empty one, or one that is not well-formed Unicode text, is refused with a
+  `TypeError`. Leave it out for the default.
 - A group that is new on the server starts at the messages published after it. An existing group
   goes on where it stopped. A NATS stream with work-queue retention is the exception: a new group
   starts with everything stored, because nobody has handled it yet.
@@ -119,7 +120,7 @@ process; elsewhere they wait at the broker.
 ### Stopping
 
 When the application stops, running handlers finish first. On an external broker, a `subscribe` that
-is not done when the broker disconnects is rejected. `drainTimeoutMs` on `MessagingPlugin` (default
+is not done when its step below begins is rejected. `drainTimeoutMs` on `MessagingPlugin` (default
 5000, `0` does not wait) bounds the wait:
 
 1. While the application still serves requests, subscriptions without `fanOut` stop taking messages.
@@ -377,18 +378,19 @@ rotating through a larger backlog adds passes. Reclaimed entries may arrive afte
 `aggregateVersion` when the application needs ordered effects.
 
 Deserialize failures, missing payloads, and `IntegrationEventRejectedError` go directly to
-`<topic>.dead.<group>`. Exhausted deliveries go there too. The stream carries the original fields
-(of more than 10,000, only `payload`) plus `x-setu-source-id` and `x-setu-deliveries`, written with
-`XADD MAXLEN ~` **before** source `XACK`. A crash between those commands can duplicate a dead-letter
-entry; a failed write preserves the source pending entry. Approximate trimming can exceed the
-configured length by Redis allocation blocks. Dead-letter streams retain message data; apply
-suitable Redis ACLs and retention.
+`<topic>.dead.<group>`. Exhausted deliveries go there too. A group part `dead` that another part
+follows is written `_64ead`, as on Kafka: `a.dead.b` gives `<topic>.dead.a._64ead.b`. The stream
+carries the original fields (of more than 10,000, only `payload`) plus `x-setu-source-id` and
+`x-setu-deliveries`, written with `XADD MAXLEN ~` **before** source `XACK`. A crash between those
+commands can duplicate a dead-letter entry; a failed write preserves the source pending entry.
+Approximate trimming can exceed the configured length by Redis allocation blocks. Dead-letter
+streams retain message data; apply suitable Redis ACLs and retention.
 
-Each pass adds a pending query, up to ten claims, and a consumer-info query; cleanup adds deletion
-commands as needed. Clean unsubscribe/disconnect deletes its own consumer only when pending count is
-zero. Pending consumers survive shutdown for another replica to reclaim. Redis 6.2 uses consumer
-`idle` for the sweep; Redis 7.2+ uses `inactive` (falling back to `idle` for consumers that have
-never delivered).
+Each pass adds a pending query, one more with a claim for up to ten entries, and a consumer-info
+query; cleanup adds deletion commands as needed. Clean unsubscribe/disconnect deletes its own
+consumer only when pending count is zero. Pending consumers survive shutdown for another replica to
+reclaim. Redis 6.2 uses consumer `idle` for the sweep; Redis 7.2+ uses `inactive` (falling back to
+`idle` for consumers that have never delivered).
 
 Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` (`STREAM`,
 `CONSUMERS` and `GROUPS`) as well as the existing methods, and support `xgroup('DELCONSUMER', ...)`.
@@ -460,8 +462,10 @@ creates captures `_setu_dead.<stream>.>`. Add that subject to a stream you creat
 nats stream edit messaging --subjects 'orders.>,_setu_dead.messaging.>'
 ```
 
-Until then the message is delivered again at the last delay, and one warning says so. A stream with
-`interest` retention cannot keep the copies, because no consumer waits for them.
+Until then the message is delivered again at the last delay, and one warning says so. Messages that
+keep failing this way count toward the consumer's `max_ack_pending`, and when they fill it, no new
+message arrives. A stream with `interest` retention cannot keep the copies, because no consumer
+waits for them.
 
 - `consumerRetry: false` delivers a failing message again without limit and keeps no copy.
 - An attempt is a delivery, so one that ended with its process counts too.
@@ -472,8 +476,8 @@ Until then the message is delivered again at the last delay, and one warning say
   which keeps telling NATS that it is working on them. A message waiting for a retry counts toward
   the consumer's `max_ack_pending`.
 - Topics that start with `_setu_sched.` or `_setu_dead.` are refused with a `TypeError`.
-- On a stream with work-queue retention, do not begin a topic with a wildcard. `*.*.eu.>` also
-  matches the copies under `_setu_dead.`, and can remove those of another subscription.
+- On a stream with work-queue retention, a topic that begins with a wildcard is refused with a
+  `TypeError`.
 
 Give `<stream>` your `streamName`. The copies hold your message data, so limit who can read the
 subject.

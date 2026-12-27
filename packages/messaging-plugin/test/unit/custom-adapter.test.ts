@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { asBrokerAdapter } from '../../src/brokers/custom-adapter.ts';
 import type {
   BatchMessage,
@@ -314,5 +314,18 @@ describe('asBrokerAdapter', () => {
       ['shared', 50],
       ['rest', 20],
     ]);
+  });
+
+  it('reports a drain that fails when the stop does not wait for it', async () => {
+    const warnings: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const adapter = asBrokerAdapter(createMinimalBroker({ drain: () => gate.promise }), (line) =>
+      warnings.push(line),
+    );
+    await expect(adapter.drainHandlers!('shared', 0)).resolves.toBe(0);
+    expect(warnings).toEqual([]);
+    gate.reject(new Error('busy'));
+    await vi.waitFor(() => expect(warnings).toHaveLength(1));
+    expect(warnings[0]).toMatch(/^Custom message broker did not drain: .*busy/);
   });
 });

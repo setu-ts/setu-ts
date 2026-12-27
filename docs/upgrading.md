@@ -87,6 +87,30 @@ Create the topic `<topic>.dead.<group>` for each Kafka subscription, or add the 
 message whose attempts are used up holds its Kafka partition, or is retried on NATS.
 `consumerRetry: false` keeps no copy.
 
+### Read the renamed Redis dead-letter streams (`._64ead.`)
+
+**Who:** applications on Redis Streams whose `queue` or `defaultQueue` has `dead` between dots or at
+the start before a dot, such as `a.dead.b` or `dead.b`.
+
+Failed messages now go to `<topic>.dead.a._64ead.b` instead of `<topic>.dead.a.dead.b`. Read the new
+stream, and handle what the old one still holds. A part `_64ead` in the same place gets one more
+`_`. Every other name keeps its stream, also one that ends in `.dead`.
+
+### Begin NATS topics on a `work-queue` stream with a fixed part
+
+**Who:** applications that subscribe to a topic such as `*.eu` or `>` on a stream with work-queue
+retention.
+
+Such a subscription is now refused with a `TypeError`. Begin the topic with a fixed part, as in
+`orders.*.eu`, or use a stream with limits retention.
+
+### Use well-formed text for `queue` and `defaultQueue`
+
+**Who:** applications that build these names from cut or random text.
+
+A name with half of a surrogate pair is now refused with a `TypeError`. Use another name, or call
+`toWellFormed()` on it.
+
 ### Set `concurrency` to 1 for handlers that need order
 
 **Who:** applications on NATS or Pub/Sub whose handlers rely on running one at a time.

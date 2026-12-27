@@ -68,12 +68,16 @@ describe('isBrokerOutage', () => {
 
   it('answers outage for an unavailable broker without asking anything', async () => {
     const clock = outboxClock();
-    expect(await isBrokerOutage(unavailable, false, neverAsk, clock.runtime, 100)).toBe(true);
+    const ask = vi.fn(neverAsk);
+    expect(await isBrokerOutage(unavailable, false, ask, clock.runtime, 100)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('answers ordinary for an ordinary failure without asking anything', async () => {
     const clock = outboxClock();
-    expect(await isBrokerOutage(ordinary, false, neverAsk, clock.runtime, 100)).toBe(false);
+    const ask = vi.fn(neverAsk);
+    expect(await isBrokerOutage(ordinary, false, ask, clock.runtime, 100)).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('answers outage for an uncertain outcome with no probe', async () => {

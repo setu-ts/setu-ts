@@ -159,6 +159,8 @@ export function asBrokerAdapter(
       }
       if (instance.drain === undefined || drained) return 0;
       drained = true;
+      const failed = (error: unknown): void =>
+        report(describeLogText(`Custom message broker did not drain: ${describeError(error)}`));
       try {
         const waiting = withDeadline(async () => await instance.drain?.(timeoutMs), {
           timeoutMs,
@@ -166,9 +168,9 @@ export function asBrokerAdapter(
           ...(runtime !== undefined ? { timing: resolveProbeTiming(runtime) } : {}),
         });
         if (timeoutMs > 0) await waiting;
-        else waiting.catch(() => {});
+        else waiting.catch(failed);
       } catch (error) {
-        report(describeLogText(`Custom message broker did not drain: ${describeError(error)}`));
+        failed(error);
       }
       return 0;
     },

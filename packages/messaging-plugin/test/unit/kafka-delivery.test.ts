@@ -208,6 +208,36 @@ describe('a message near the size limit', () => {
     expect(publishCopy.mock.calls.map(([, , isCompressed]) => isCompressed)).toEqual([true]);
   });
 
+  it('is sent compressed from the start when its key is over 1 MiB', async () => {
+    const delivery = create({ maxAttempts: 1 });
+    handle.mockRejectedValueOnce(new Error('boom'));
+    await delivery.page(page({ ...record(1), key: new Uint8Array(1_048_577).fill(32) }));
+    expect(publishCopy.mock.calls.map(([, , isCompressed]) => isCompressed)).toEqual([true]);
+  });
+
+  it('is sent compressed from the start when a header is over 1 MiB', async () => {
+    const delivery = create({ maxAttempts: 1 });
+    handle.mockRejectedValueOnce(new Error('boom'));
+    await delivery.page(page({ ...record(1), headers: { trace: 'x'.repeat(1_048_577) } }));
+    expect(publishCopy.mock.calls.map(([, , isCompressed]) => isCompressed)).toEqual([true]);
+  });
+
+  it('counts a header of several values', async () => {
+    const delivery = create({ maxAttempts: 1 });
+    handle.mockRejectedValueOnce(new Error('boom'));
+    await delivery.page(
+      page({ ...record(1), headers: { list: ['x'.repeat(1_048_577)], raw: new Uint8Array(4) } }),
+    );
+    expect(publishCopy.mock.calls.map(([, , isCompressed]) => isCompressed)).toEqual([true]);
+  });
+
+  it('counts nothing for a header without a value', async () => {
+    const delivery = create({ maxAttempts: 1 });
+    handle.mockRejectedValueOnce(new Error('boom'));
+    await delivery.page(page({ ...record(1), headers: { gone: undefined, empty: null } }));
+    expect(publishCopy.mock.calls.map(([, , isCompressed]) => isCompressed)).toEqual([false]);
+  });
+
   it('is sent plain only after every compressed try when its body is over 1 MiB', async () => {
     const delivery = create({ maxAttempts: 1 });
     handle.mockRejectedValueOnce(new Error('boom'));

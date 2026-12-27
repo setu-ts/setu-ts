@@ -99,9 +99,10 @@ export interface IRedisStreamsClient {
   xinfo(command: 'GROUPS', name: string): Promise<unknown>;
   /**
    * Optional ioredis command surface, used to remove idle consumers, to trim
-   * handled messages and to expire reply streams. Without it none of the three
-   * happens: a snapshot followed by a deletion could drop work delivered in
-   * between.
+   * handled messages, to expire reply streams and to give messages back when a
+   * subscription stops. Without it none of these happens, because each needs
+   * one atomic step: a message that is not given back is delivered again after
+   * its `consumerRetry` delay, and that delivery counts.
    */
   call?(command: string, ...args: string[]): Promise<unknown>;
   /** Acknowledge processed messages. */

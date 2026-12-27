@@ -52,7 +52,7 @@ import { createStreamReader, forceClose } from './redis-streams-reader.ts';
 import { trimHandledEntries } from './redis-streams-trim.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
 import { serializeMessage } from './serialized-message.ts';
-import { SubscriptionRegistry } from './subscription-registry.ts';
+import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
 import { isReplyOutage } from './reply-outage.ts';
 
 /**
@@ -248,7 +248,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param options - Redis connection and polling options
    * @throws {RangeError} If a retry, reclaim, retention, sweep, stream-length
    *   or publish bound is invalid
-   * @throws {TypeError} If `trimHandled` is not a boolean
+   * @throws {TypeError} If `trimHandled` is not a boolean, or `defaultQueue` is
+   *   not well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RedisStreamsOptions) {
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
@@ -257,6 +258,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#url = options?.url ?? 'redis://localhost:6379';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
+    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#pollIntervalMs = options?.pollIntervalMs ?? 100;
     this.#blockSizeMs = options?.blockSizeMs ?? 100;
     this.#retry = resolveConsumerRetry(options?.consumerRetry, 'RedisStreamsBroker', {
@@ -465,6 +467,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#running.stopOpening(phase);
     for (const subscription of this.#activeSubscriptions) {
       if (subscription.phase === phase) subscription.stopReceiving();
     }
@@ -674,6 +677,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     const generation = this.#generation;
     const groupId = options?.queue ?? this.#defaultQueue;
     const { phase } = rules;
+    const isStopped = this.#running.opening(phase);
     // Read before the group exists, so the position a lost group goes back to
     // cannot be past a message published in between.
     const stream = await this.#describeStream(client, topic);
@@ -697,7 +701,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     }
 
     const position = created ? undefined : await this.#groupPosition(client, topic, groupId);
-    if (this.#disconnecting || generation !== this.#generation)
+    if (this.#disconnecting || generation !== this.#generation || isStopped())
       throw new Error('RedisStreamsBroker disconnected while subscribing');
 
     const group = new StreamGroup({
@@ -922,8 +926,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       throw new TypeError('RedisStreamsBroker fanOut requires client.xread');
     if (typeof client.xrevrange !== 'function')
       throw new TypeError('RedisStreamsBroker fanOut requires client.xrevrange');
+    const isStopped = this.#running.opening('rest');
     const latest = await client.xrevrange(topic, '+', '-', 'COUNT', '1');
-    if (this.#disconnecting || generation !== this.#generation)
+    if (this.#disconnecting || generation !== this.#generation || isStopped())
       throw new Error('RedisStreamsBroker disconnected while subscribing');
     let lastId = latest[0]?.[0] ?? '0-0';
     let stopped = false;

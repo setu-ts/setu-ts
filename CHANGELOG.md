@@ -137,6 +137,17 @@ All notable changes to this project are documented here. The format follows
   production, returned as `pageRoutes`
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
 
+- **BREAKING — messaging-plugin** (PR pending) — On Redis Streams, a group with `dead` as a whole
+  part before another part, such as `a.dead.b`, keeps its failed messages in a stream of its own,
+  `<topic>.dead.a._64ead.b`
+  ([upgrade step](docs/upgrading.md#read-the-renamed-redis-dead-letter-streams-_64ead)).
+- **BREAKING — messaging-plugin** (PR pending) — NATS refuses a topic that begins with a wildcard on
+  a stream with work-queue retention
+  ([upgrade step](docs/upgrading.md#begin-nats-topics-on-a-work-queue-stream-with-a-fixed-part)).
+- **BREAKING — messaging-plugin** (PR pending) — A `queue`, or the `defaultQueue` of an external
+  broker, that is not well-formed Unicode text is refused
+  ([upgrade step](docs/upgrading.md#use-well-formed-text-for-queue-and-defaultqueue)).
+
 ### Added
 
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
@@ -450,6 +461,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **messaging-plugin** (PR pending) — On Redis Streams a message is not delivered again before its
+  `consumerRetry` delay when another process handled it meanwhile, nor twice when its group is
+  created again while it waits for its batch.
+- **messaging-plugin** (PR pending) — A Redis consumer group that is created again reads from its
+  old place, also when the first try fails, and no longer counts as unreachable when only the expiry
+  of a reply inbox could not be set.
+- **messaging-plugin** (PR pending) — A stop while the broker still connects closes the connection,
+  and a `subscribe` that is still opening when its kind of subscription stops is rejected.
+- **messaging-plugin** (PR pending) — A NATS handler that waits for a reply while the broker
+  disconnects still receives it.
+- **messaging-plugin** (PR pending) — After a NATS consumer was created again with another
+  `ack_wait`, long handlers confirm their messages in time for it. Kafka compresses a dead-letter
+  copy first when its key or headers are large.
+- **messaging-plugin** (PR pending) — A custom broker whose `drain()` fails is logged also with
+  `drainTimeoutMs: 0`.
+- **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a
+  command that node-redis drops in `destroy()`.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in

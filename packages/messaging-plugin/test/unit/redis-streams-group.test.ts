@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MessageMetadata } from '@setu-ts/common';
 import { RedisStreamsBroker } from '../../src/index.ts';
 import type { RedisStreamsOptions } from '../../src/index.ts';
-import { idBefore } from '../../src/brokers/redis-streams-group.ts';
+import { deadStreamName, idBefore } from '../../src/brokers/redis-streams-group.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { FakeRedisStreamsClient, ownedByReceiver } from '../fixtures/fake-ioredis-client.ts';
@@ -239,6 +239,68 @@ describe('a consumer group that disappears', () => {
     await broker.disconnect();
   });
 
+  it('is moved back at the next read when the first try failed', async () => {
+    const { clock, client, broker, log, add } = await setup({ reclaimIntervalMs: MINUTE });
+    Object.assign(client, { ping: () => Promise.resolve('PONG') });
+    const seen: unknown[] = [];
+    await broker.subscribe(
+      't',
+      (message) => {
+        seen.push(message);
+        if (seen.length === 1) throw new Error('not yet');
+      },
+      { queue: 'g' },
+    );
+    await add('1-1', 'fails');
+    await clock.advance(5);
+    await client.xgroup('DELETE', 't', 'g');
+    const create = client.xgroup.bind(client);
+    vi.spyOn(client, 'xgroup').mockImplementationOnce(async (...args) => {
+      await create('CREATE', 't', 'g', '$');
+      return await create(...args);
+    });
+    const call = client.call.bind(client);
+    let refusals = 1;
+    vi.spyOn(client, 'call').mockImplementation((...args) =>
+      String(args[1]).includes('SETID') && refusals-- > 0
+        ? Promise.reject(new Error('connection lost'))
+        : call(...args),
+    );
+    await clock.advance(30);
+    expect(seen).toEqual(['fails', 'fails']);
+    expect(log.at(-1)).toMatch(/^info .*exists again and reads from/);
+    await expect(broker.reachability()).resolves.toBe(true);
+    await broker.disconnect();
+  });
+
+  it('delivers a claimed message once that still waits for its batch', async () => {
+    const { clock, client, broker, add } = await setup();
+    const gate = Promise.withResolvers<void>();
+    const seen: unknown[] = [];
+    let waits = false;
+    await broker.subscribeBatch(
+      't',
+      (messages) => {
+        if (!waits) throw new Error('not yet');
+        seen.push(...messages.map(({ message }) => message));
+        return gate.promise;
+      },
+      { queue: 'g', maxSize: 1 },
+    );
+    for (const id of ['1-1', '2-1', '3-1']) await add(id, id);
+    await clock.advance(5);
+    waits = true;
+    // All three are claimed, and the first is being handled.
+    await clock.advance(30);
+    expect(seen).toEqual(['1-1']);
+    await client.xgroup('DELETE', 't', 'g');
+    await clock.advance(10);
+    gate.resolve();
+    await clock.advance(10);
+    expect(seen).toEqual(['1-1', '2-1', '3-1']);
+    await clock.finish(broker.disconnect());
+  });
+
   it('is not created again by a subscription that ends', async () => {
     const { client, broker, log } = await setup();
     const subscription = await broker.subscribe('t', () => {}, { queue: 'g' });
@@ -257,6 +319,77 @@ describe('a consumer group that disappears', () => {
     ['not an id', 'not an id'],
   ])('the id before %s is %s', (id, before) => {
     expect(idBefore(id)).toBe(before);
+  });
+});
+
+describe('a message that waits for its retry', () => {
+  it('is left alone when another process failed it while this one was busy', async () => {
+    const { clock, client, broker, add } = await setup({
+      consumerRetry: { maxAttempts: 5, delaysMs: [20, 200] },
+    });
+    const gate = Promise.withResolvers<void>();
+    const seen: unknown[] = [];
+    await broker.subscribe(
+      't',
+      (message) => {
+        seen.push(message);
+        if (seen.length <= 2) throw new Error('not yet');
+        return message === 'a' ? gate.promise : undefined;
+      },
+      { queue: 'g' },
+    );
+    await add('1-1', 'a');
+    await add('2-1', 'b');
+    await clock.advance(30);
+    // Both were listed, and the handler of the first is still running.
+    expect(seen).toEqual(['a', 'b', 'a']);
+    await client.xclaim('t', 'g', 'other', '0', '2-1');
+    await clock.advance(50);
+    gate.resolve();
+    await clock.advance(50);
+    expect(seen).toEqual(['a', 'b', 'a']);
+    await clock.advance(120);
+    expect(seen).toEqual(['a', 'b', 'a', 'b']);
+    await clock.finish(broker.disconnect());
+  });
+});
+
+describe('the dead-letter stream', () => {
+  it.each([
+    ['t', 'g', 't.dead.g'],
+    ['t', 'orders.eu', 't.dead.orders.eu'],
+    ['t', 'x.dead', 't.dead.x.dead'],
+    ['t', 'deadline.x', 't.dead.deadline.x'],
+    ['t', '64ead.x', 't.dead.64ead.x'],
+    ['t', 'x.dead.g', 't.dead.x._64ead.g'],
+    ['t', 'dead.g', 't.dead._64ead.g'],
+    ['t', 'dead.dead.g', 't.dead._64ead._64ead.g'],
+    ['t', 'x._64ead.g', 't.dead.x.__64ead.g'],
+    ['t', 'x.__64ead.g', 't.dead.x.___64ead.g'],
+  ])('of topic %s and group %s is %s', (topic, group, name) => {
+    expect(deadStreamName(topic, group)).toBe(name);
+  });
+
+  it('is another one for every topic and group', () => {
+    const parts = ['x', 'dead', '_64ead', '__64ead', '64ead'];
+    const groups = parts.flatMap((a) => [
+      a,
+      ...parts.flatMap((b) => [`${a}.${b}`, ...parts.map((c) => `${a}.${b}.${c}`)]),
+    ]);
+    // A topic that itself ends in `.dead.<group>` is the one a reader names.
+    const topics = ['t', 't.dead.x', 't.dead.x.dead.x'];
+    const names = topics.flatMap((topic) => groups.map((group) => deadStreamName(topic, group)));
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('gets the message of a group with such a name', async () => {
+    const { clock, client, broker, add } = await setup({ consumerRetry: { maxAttempts: 1 } });
+    await broker.subscribe('t', () => Promise.reject(new Error('no')), { queue: 'x.dead.g' });
+    await add('1-1', 'fails');
+    await clock.advance(50);
+    expect(client.entries('t.dead.x._64ead.g')).toHaveLength(1);
+    expect(client.entries('t.dead.x.dead.g')).toEqual([]);
+    await clock.finish(broker.disconnect());
   });
 });
 
@@ -314,7 +447,8 @@ describe('stopping', () => {
         ['2-1', true],
         ['3-1', false],
       ]);
-      expect(left.map(([, , , count]) => count)).toEqual([3, 1]);
+      // Without `call()` the delivery stays counted.
+      expect(left.map(([, , , count]) => count)).toEqual([3, hasCall ? 1 : 2]);
     },
   );
 
@@ -459,6 +593,26 @@ describe('the stream of a reply inbox', () => {
     expect(client.entries(inbox as string)).toHaveLength(1);
     await clock.finish(broker.disconnect());
     expect(sent('call', 'DEL')).toEqual([['DEL', inbox]]);
+  });
+
+  it('works again when only its expiry could not be set', async () => {
+    const { clock, client, broker, sent, log } = await setup();
+    Object.assign(client, { ping: () => Promise.resolve('PONG') });
+    await broker.respond<number, number>('rpc', (n) => n * 2);
+    await expect(clock.finish(broker.request('rpc', 21))).resolves.toBe(42);
+    client.drop(sent('call', 'EXPIRE')[0]![1] as string);
+    const call = client.call.bind(client);
+    vi.spyOn(client, 'call').mockImplementation((...args) =>
+      args[0] === 'EXPIRE' ? Promise.reject(new Error('refused')) : call(...args),
+    );
+    await clock.advance(20);
+    expect(log.slice(-2)).toEqual([
+      expect.stringMatching(/^info .*exists again/),
+      expect.stringMatching(/^warn .*exists again without an expiry: .*refused/),
+    ]);
+    await expect(broker.reachability()).resolves.toBe(true);
+    await expect(clock.finish(broker.request('rpc', 4))).resolves.toBe(8);
+    await clock.finish(broker.disconnect());
   });
 
   it('is not created again by a reply that comes too late', async () => {

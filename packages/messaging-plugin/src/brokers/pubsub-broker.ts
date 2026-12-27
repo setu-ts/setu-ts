@@ -60,7 +60,7 @@ import { classifyPublishFailure } from './pubsub-faults.ts';
 import { MAX_ORDERING_KEYS, PubSubOrdering } from './pubsub-ordering.ts';
 import { PubSubStream } from './pubsub-stream.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
-import { SubscriptionRegistry } from './subscription-registry.ts';
+import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import {
@@ -920,6 +920,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
       );
     }
     this.#defaultQueue = options?.defaultQueue ?? DEFAULT_QUEUE;
+    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#enableMessageOrdering =
       options?.enableMessageOrdering ??

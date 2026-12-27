@@ -69,6 +69,7 @@ export class HandlerDrain {
   readonly #clock: DrainClock;
   readonly #running: Record<DrainPhase, number> = { shared: 0, rest: 0 };
   readonly #idle: Record<DrainPhase, Set<() => void>> = { shared: new Set(), rest: new Set() };
+  readonly #stops: Record<DrainPhase, number> = { shared: 0, rest: 0 };
 
   /** @param clock - Timer source for the bound */
   constructor(clock: DrainClock) {
@@ -92,6 +93,28 @@ export class HandlerDrain {
     };
     work.then(done, done);
     return work;
+  }
+
+  /**
+   * Remembers a phase while a subscription opens. The broker cannot stop one it
+   * does not know yet, so the subscription asks once it is open.
+   *
+   * @param phase - Its phase; `null` is the reply inbox, which no phase stops
+   * @returns Whether the phase was stopped since
+   */
+  opening(phase: DrainPhase | null): () => boolean {
+    if (phase === null) return () => false;
+    const stops = this.#stops[phase];
+    return () => stops !== this.#stops[phase];
+  }
+
+  /**
+   * Stops the subscriptions of a phase that are still opening.
+   *
+   * @param phase - The phase that stops
+   */
+  stopOpening(phase: DrainPhase): void {
+    this.#stops[phase]++;
   }
 
   /**
