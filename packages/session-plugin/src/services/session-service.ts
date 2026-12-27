@@ -14,6 +14,7 @@ import type {
   ISession,
   ISessionService,
   ISessionStore,
+  SessionData,
   SessionView,
 } from '@setu-ts/common';
 import {
@@ -379,7 +380,7 @@ export class SessionService implements ISessionService {
         // session's data to a fresh id. The row is read too, because a store can lose a marker.
         const [revoked, row] = await Promise.all([
           this.#hasMarker(source, ['revoked']),
-          store.read(source),
+          this.#readRow(source),
         ]);
         if (revoked) return this.#refused(ctx);
         // Another regeneration may have replaced the row. It writes its link before it deletes the
@@ -389,7 +390,10 @@ export class SessionService implements ISessionService {
           await this.revokeSuperseded(session);
           return this.#refused(ctx);
         }
-      } else if (this.#config.storeCommit === 'snapshot' && (await store.read(source)) === null) {
+      } else if (
+        this.#config.storeCommit === 'snapshot' &&
+        (await this.#readRow(source)) === null
+      ) {
         return await this.#refusedWithoutRow(ctx, session, source);
       }
     }
@@ -412,7 +416,7 @@ export class SessionService implements ISessionService {
       !session.wasRegenerated &&
       this.#config.storeCommit === 'changes';
     if (mergesOntoRow) {
-      const current = await store.read(source);
+      const current = await this.#readRow(source);
       if (current === null) {
         return await this.#refusedWithoutRow(ctx, session, source);
       }
@@ -577,9 +581,8 @@ export class SessionService implements ISessionService {
       return restoreSession(snapshot, now, this.#deps.uuid, this.#config.idleTimeoutMs);
     }
 
-    const store = this.#store;
     const [stored, marked] = await Promise.all([
-      store.read(snapshot.id),
+      this.#readRow(snapshot.id),
       this.#config.restoreRevocationCheck
         ? this.#hasMarker(snapshot.id, MARKER_KINDS)
         : Promise.resolve(false),
@@ -611,8 +614,9 @@ export class SessionService implements ISessionService {
   /**
    * Revokes a stored id: writes its marker FIRST, then deletes the row. A
    * marker that is written fences every later commit to the id even when the
-   * delete then fails. A marker write that fails still attempts the delete and
-   * then rethrows, so a sign-out never reports success with its marker missing.
+   * delete then fails. Every step is attempted even after one failed, and the
+   * first fault is then thrown, so a sign-out never reports success with a step
+   * missing.
    *
    * A regeneration also writes a successor link, `successor:<old>`, naming
    * its new id, before its fence (a regeneration the fence refuses leaves a
@@ -666,20 +670,47 @@ export class SessionService implements ISessionService {
       fault ??= { error };
     }
     try {
-      await store.destroy(id);
+      await this.#removeRow(id, kind);
     } catch (error) {
-      if (fault === undefined) throw error;
+      fault ??= { error };
     }
-    if (fault !== undefined) throw fault.error;
     if (kind === 'revoked' && followChain) {
-      // The whole chain. Overlapping regenerations link to each other in a ring, so the visited set
-      // is what ends the walk.
-      const next = await this.#successorOf(id);
-      if (next !== undefined && !visited.has(next)) {
-        await this.#revoke(next, 'revoked', undefined, visited);
+      // The whole chain, also after a fault here: a later id may still be within reach.
+      // Overlapping regenerations link to each other in a ring, so the visited set is what ends the
+      // walk.
+      try {
+        const next = await this.#successorOf(id);
+        if (next !== undefined && !visited.has(next)) {
+          await this.#revoke(next, 'revoked', undefined, visited);
+        }
+      } catch (error) {
+        fault ??= { error };
       }
     }
+    if (fault !== undefined) throw fault.error;
     return replaced;
+  }
+
+  /**
+   * Deletes a session row. When the delete fails, the row is overwritten with a marker, which
+   * {@linkcode SessionService.#readRow} reads as no row, and the delete's error is thrown.
+   */
+  async #removeRow(id: string, kind: MarkerKind): Promise<void> {
+    const store = this.#store!;
+    try {
+      await store.destroy(id);
+    } catch (error) {
+      // As long as a marker: a commit that finds this row is refused, so no cookie outlives it.
+      const ttlMs = this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS;
+      await store.write(id, { [MARKER_FIELD]: kind }, ttlMs).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Reads a session row; one that a failed delete overwrote with a marker counts as gone. */
+  async #readRow(id: string): Promise<SessionData | null> {
+    const row = await this.#store!.read(id);
+    return MARKER_KINDS.some((kind) => row?.[MARKER_FIELD] === kind) ? null : row;
   }
 
   /**
@@ -801,7 +832,7 @@ export class SessionService implements ISessionService {
         marked = await this.#hasMarker(source, kinds);
       }
     } catch (error) {
-      await this.#store!.destroy(written).catch(() => false);
+      await this.#removeRow(written, 'superseded').catch(() => undefined);
       throw error;
     }
     // The read above saw every marker still alive when it ran. A marker lives at least the longest
@@ -810,7 +841,7 @@ export class SessionService implements ISessionService {
     const now = this.#deps.now();
     const stale = now - (this.#loadedAt.get(session) ?? now) >= this.#config.longestLifetimeMs;
     if (marked || (stale && session.wasRegenerated)) {
-      await this.#store!.destroy(written);
+      await this.#removeRow(written, 'revoked');
     } else if (stale) {
       // The row is this session's own, shared by every request on it, and no marker can now say
       // whether it was signed out: end it under a `revoked` marker, which every commit and

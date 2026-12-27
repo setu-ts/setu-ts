@@ -345,7 +345,8 @@ describe('revocation markers', () => {
     store.failing = undefined;
     inflightSession.set('cart', 1);
     expect(await service.commit(inflight.ctx, inflightSession)).toBe('refused');
-    expect(store.rows.has(id)).toBe(false);
+    // The failed delete overwrote the row, so it holds no session.
+    expect(await store.read(id)).toEqual({ __setu_marker: 'revoked' });
   });
 
   it('writes no marker and deletes nothing for a new, cookie-held or never-written id', async () => {
