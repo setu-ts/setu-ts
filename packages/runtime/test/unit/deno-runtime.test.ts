@@ -316,6 +316,30 @@ describe('createDenoRuntimeServices — mtime null branch', () => {
 // onSignal (B1 / M70h)
 // ---------------------------------------------------------------------------
 
+/** A host that keeps its signal listeners as Deno does, and records how the process ends. */
+function signalHost(onKill: () => void = () => {}) {
+  const listeners: { signal: RuntimeSignal; handler: () => void }[] = [];
+  const calls: string[] = [];
+  const host = createFakeDenoHost({
+    pid: 42,
+    addSignalListener: (signal, handler) => void listeners.push({ signal, handler }),
+    removeSignalListener: (signal, handler) => {
+      const at = listeners.findIndex((one) => one.signal === signal && one.handler === handler);
+      if (at >= 0) listeners.splice(at, 1);
+    },
+    kill: (pid, signal) => {
+      onKill();
+      const left = listeners.map((one) => one.signal).join(' ');
+      calls.push(`kill ${pid} ${signal}, listeners left: ${left}`);
+    },
+    exit: (code) => {
+      calls.push(`exit ${code}`);
+      throw new Error(`exit ${code}`);
+    },
+  });
+  return { host, listeners, calls };
+}
+
 describe('createDenoRuntimeServices | onSignal', () => {
   it('registers the handler through the host', () => {
     const seen: string[] = [];
@@ -350,6 +374,61 @@ describe('createDenoRuntimeServices | onSignal', () => {
     captured?.();
 
     expect(ran).toBe(true);
+  });
+
+  it('ends the process with SIGHUP when it exits after one, with no listener left', () => {
+    const { host, listeners, calls } = signalHost();
+    const services = createDenoRuntimeServices(host);
+    let ran = 0;
+    services.onSignal?.('SIGHUP', () => ran++);
+    services.onSignal?.('SIGHUP', () => ran++);
+    services.onSignal?.('SIGTERM', () => {});
+
+    for (const { signal, handler } of [...listeners]) if (signal === 'SIGHUP') handler();
+    expect(() => services.exit(0)).toThrow('exit 0');
+
+    expect(ran).toBe(2);
+    expect(calls).toEqual(['kill 42 SIGHUP, listeners left: SIGTERM', 'exit 0']);
+  });
+
+  for (const received of ['SIGTERM', 'SIGINT'] as const) {
+    it(`exits plainly after ${received}`, () => {
+      const { host, listeners, calls } = signalHost();
+      const services = createDenoRuntimeServices(host);
+      for (const signal of ['SIGHUP', received] as const) services.onSignal?.(signal, () => {});
+
+      for (const { signal, handler } of [...listeners]) if (signal === received) handler();
+      expect(() => services.exit(3)).toThrow('exit 3');
+
+      expect(calls).toEqual(['exit 3']);
+    });
+  }
+
+  it('still exits when the signal cannot be sent', () => {
+    const { host, listeners, calls } = signalHost(() => {
+      throw new Error('not permitted');
+    });
+    const services = createDenoRuntimeServices(host);
+    services.onSignal?.('SIGHUP', () => {});
+
+    for (const { handler } of [...listeners]) handler();
+    expect(() => services.exit(1)).toThrow('exit 1');
+
+    expect(calls).toEqual(['exit 1']);
+  });
+
+  it('exits plainly after SIGHUP on a host that cannot send signals', () => {
+    const listeners: (() => void)[] = [];
+    const services = createDenoRuntimeServices(
+      createFakeDenoHost({
+        addSignalListener: (_signal, handler) => void listeners.push(handler),
+      }),
+    );
+    services.onSignal?.('SIGHUP', () => {});
+
+    for (const handler of listeners) handler();
+
+    expect(() => services.exit(0)).toThrow('exit called with code 0');
   });
 
   it('OMITS onSignal on Windows, because Deno.addSignalListener throws there', () => {

@@ -416,6 +416,29 @@ describe('the generated files, run', () => {
     expect(text).not.toContain('pa$word');
   });
 
+  it.each([
+    ['${DB_NAME}', false],
+    ['app_${DB_NAME}_test', false],
+    ['%24%7BDB_NAME%7D', true],
+    ['$DB_NAME', true],
+  ])('stops on an address that refers to another variable: %s', async (name, starts) => {
+    const url = `postgresql://u:hidden@db/${name}`;
+    await files({
+      '.env.test': `DATABASE_URL='${url}'\nDB_NAME=tests\n`,
+      'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
+      'test/support/server.ts': renderTestServer('node'),
+      'run.ts':
+        "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+    });
+    // Node passes the text on as it stands, so it equals the file's.
+    const { text } = node('run.ts', { DATABASE_URL: url });
+    expect(text.includes('Error: started'), text).toBe(starts);
+    expect(text.includes('refers to another variable. Write the address in full'), text).toBe(
+      !starts,
+    );
+    expect(text).not.toContain('hidden');
+  });
+
   /** A stand-in for the schema tool, which records the command and the address it got. */
   async function tool(name: string, exit = 0): Promise<NodeJS.ProcessEnv> {
     const path = join(dir, 'bin', name);

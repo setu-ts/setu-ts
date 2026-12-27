@@ -95,16 +95,30 @@ Workers projects get neither: the platform compresses the files and there is no 
 **Who:** projects on Node, Bun or Deno that have, or later add, `@setu-ts/database-plugin` with
 Drizzle or Prisma.
 
-Run `setu add database --type <type>` (again). It names a test database in `.env.test`, makes the
-test scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
-which Deno prints instead. `test/support/server.ts` and `app.ts` then stop when `DATABASE_URL` is
-not the address in `.env.test`, or that file names none. It keeps edited files and prints what to
-add. Then run `db:migrate:test`, and again after each new migration.
+Run `setu add database --type <type>` (again). It names a test database in `.env.test`, loads that
+file in the test scripts, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
+which Deno prints instead. `test/support/server.ts` and `app.ts` then stop unless `DATABASE_URL` is
+the address in `.env.test`, written in full. It keeps edited files and prints what to add. Then run
+`db:migrate:test`, and again after each new migration.
 
 `setu g module` also adds the check to `test/support/server.ts`. In a project without
 `test/support/migrate.ts`, it acts once `.env.test` names a `DATABASE_URL`.
 
 Tests that relied on development records now start with an empty database.
+
+### Full-stack Workers tests run one file at a time
+
+**Who:** full-stack projects on Cloudflare Workers with more than one test file.
+
+Add `--test-concurrency=1` before the quoted pattern in the `test` and `test:e2e` scripts of
+`package.json`. Each test file builds the project, and one build deletes what another file reads.
+
+### A Deno application ends with `SIGHUP` after its terminal closes
+
+**Who:** Deno applications whose supervisor reads the exit status after sending `SIGHUP`.
+
+After `app.stop()`, `runtime.exit(0)` now ends the process with that signal: a shell reports 129.
+Accept 129 for a clean stop, or send `SIGTERM`, which still exits with 0.
 
 ### `serverBuild` and `serverBuildPath` are checked at start
 

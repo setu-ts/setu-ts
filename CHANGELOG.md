@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
+- **BREAKING — runtime** (#PENDING) — On Deno, an application that stops on `SIGHUP` ends with that
+  signal, so its exit status is 129 instead of 0, and `deno run --watch` no longer keeps running
+  after its terminal closes
+  ([upgrade step](docs/upgrading.md#a-deno-application-ends-with-sighup-after-its-terminal-closes)).
 
 ### Added
 
@@ -210,6 +214,12 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
 - **cli** (#660) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
+- **cli** (#PENDING) — `test` and `test:e2e` of a full-stack Workers project run one test file at a
+  time, so one file's build no longer deletes what another reads. Not breaking: an existing project
+  keeps its scripts
+  ([upgrade step](docs/upgrading.md#full-stack-workers-tests-run-one-file-at-a-time)).
+- **cli** (#PENDING) — Generated tests stop when `DATABASE_URL` in `.env.test` refers to another
+  variable, such as `${DB_NAME}`, because the application could then open a different database.
 - **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
   options into a plugin call that holds a comment.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the

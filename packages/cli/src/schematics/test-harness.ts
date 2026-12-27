@@ -308,6 +308,14 @@ function assertTestDatabase(): void {
         'Set DATABASE_URL in .env.test to a database they may change.',
     );
   }
+  if (expected.includes('\${')) {
+    // ConfigPlugin fills references in from the environment, so the application can open
+    // another database than the one this file seems to name.
+    throw new Error(
+      'DATABASE_URL in .env.test refers to another variable. ' +
+        'Write the address in full, with %24 for a literal $.',
+    );
+  }
   if (process.env.DATABASE_URL === expected) return;
   const literal = expected.includes('$')
     ? ' Write each $ in the address as %24: some runtimes expand $NAME.'

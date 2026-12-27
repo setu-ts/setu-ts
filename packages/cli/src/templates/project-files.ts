@@ -1764,14 +1764,20 @@ function generatedTestScripts(
   // Each runtime's own runner, matching the harness the schematic emits — `bun
   // test` for `bun:test`, and `node --test` under the same loader `start` uses,
   // since the generated test is TypeScript.
+  // Every Worker a test file starts runs the build `wrangler.toml` names, and each
+  // build empties the folder the others read, so those files run one at a time.
+  const oneAtATime =
+    runtime === 'cloudflare-workers' && manifest?.npmBuild !== undefined
+      ? '--test-concurrency=1 '
+      : '';
   const test =
     runtime === 'bun'
       ? `bun test ${envFile}--path-ignore-patterns='**/*.e2e.test.ts'`
-      : `${NODE_RUNNER} ${envFile}--test --test-force-exit '**/!(*.e2e).test.ts'`;
+      : `${NODE_RUNNER} ${envFile}--test --test-force-exit ${oneAtATime}'**/!(*.e2e).test.ts'`;
   const e2e =
     runtime === 'bun'
       ? `bun test ${envFile}.e2e.test`
-      : `${NODE_RUNNER} ${envFile}--test --test-force-exit '**/*.e2e.test.ts'`;
+      : `${NODE_RUNNER} ${envFile}--test --test-force-exit ${oneAtATime}'**/*.e2e.test.ts'`;
   const build = runtime === 'cloudflare-workers' ? 'npm run build' : manifest?.npmBuild?.script;
   return manifest?.npmBuild === undefined
     ? { test, 'test:e2e': e2e }

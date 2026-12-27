@@ -480,6 +480,8 @@ module.
   `*.e2e.test.ts` files boot `test/support/server.ts` instead, so a backend they connect to stays
   connected.
 - On Workers, the in-process checks run with `fetch` against the Worker `startTestServer()` boots.
+  In a full-stack Workers project each test file's Worker runs the project's build first, so `test`
+  and `test:e2e` run one file at a time (`--test-concurrency=1`).
 - The e2e test's 400 check runs only with schemas; it also checks `/openapi.json` lists the module
   when `openapi-plugin` is installed.
 - The `rest` template's sample is `src/controllers/greeting.controller.ts` and

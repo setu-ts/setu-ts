@@ -168,18 +168,20 @@ describe('functional hosts and generated test tasks', () => {
             : target === 'deno' && files.some(({ path }) => path === '.env')
               ? `--env-file=.env ${name === 'full-stack' ? '--env-file=.env.test ' : ''}`
               : '';
+        const oneAtATime =
+          target === 'cloudflare-workers' && name === 'full-stack' ? '--test-concurrency=1 ' : '';
         const unit =
           target === 'deno'
             ? `deno test -A ${env}--ignore='**/*.e2e.test.ts'`
             : target === 'bun'
               ? "bun test --path-ignore-patterns='**/*.e2e.test.ts'"
-              : `tsx ${env}--test --test-force-exit '**/!(*.e2e).test.ts'`;
+              : `tsx ${env}--test --test-force-exit ${oneAtATime}'**/!(*.e2e).test.ts'`;
         const e2e =
           target === 'deno'
             ? `deno test -A ${env}'**/*.e2e.test.ts'`
             : target === 'bun'
               ? 'bun test .e2e.test'
-              : `tsx ${env}--test --test-force-exit '**/*.e2e.test.ts'`;
+              : `tsx ${env}--test --test-force-exit ${oneAtATime}'**/*.e2e.test.ts'`;
         const prefix =
           name !== 'full-stack'
             ? ''

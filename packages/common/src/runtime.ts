@@ -647,8 +647,12 @@ export interface IRuntimeServices {
    * always provides it.
    *
    * Handlers are additive: registering twice for one signal runs both, in
-   * registration order. The framework never removes them — a process that has
-   * received a termination signal is ending.
+   * registration order. The framework keeps them until `exit()` — a process that
+   * has received a termination signal is ending.
+   *
+   * On Deno, `exit()` after a `SIGHUP` ends the process with that signal, so a
+   * shell reports 129 and not the given code: `deno run --watch` would otherwise
+   * keep running after its terminal closed.
    *
    * @param signal - The signal to listen for
    * @param handler - Invoked when the signal arrives; must not throw

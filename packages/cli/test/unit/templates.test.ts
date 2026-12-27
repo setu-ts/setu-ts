@@ -36,12 +36,10 @@ describe('the scaffolded application smoke test', () => {
           const parsed = JSON.parse(files.find((file) => file.path === 'package.json')!.contents);
           const buildsFirst = host.manifest?.npmBuild !== undefined;
           expect(parsed.scripts.test.startsWith('npm run build && ')).toBe(buildsFirst);
-          expect(
-            parsed.scripts.test.endsWith("tsx --test --test-force-exit '**/!(*.e2e).test.ts'"),
-          ).toBe(true);
-          expect(
-            parsed.scripts['test:e2e'].endsWith("tsx --test --test-force-exit '**/*.e2e.test.ts'"),
-          ).toBe(true);
+          // Only a project whose Worker is built first runs its test files one at a time.
+          const runner = `tsx --test --test-force-exit ${buildsFirst ? '--test-concurrency=1 ' : ''}`;
+          expect(parsed.scripts.test.endsWith(`${runner}'**/!(*.e2e).test.ts'`)).toBe(true);
+          expect(parsed.scripts['test:e2e'].endsWith(`${runner}'**/*.e2e.test.ts'`)).toBe(true);
           expect(parsed.devDependencies.tsx).toBe('^4.20.0');
           expect(parsed.devDependencies['@types/node']).toBe('^24.0.0');
           expect(parsed.dependencies['@setu-ts/testing']).toBeUndefined();
