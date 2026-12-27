@@ -62,6 +62,10 @@ await app.start({ port: 3000 });
 | `populateLoadContext` | `PopulateLoadContext`                      | —              | Adds application values to the per-request React Router context, on top of the `servicesContext` and `userContext` keys the plugin always sets. Called after those keys are set; it mutates the provider the plugin built rather than returning one.                                                                                                                          |
 | `mode`                | `'production' \| 'development'`            | `'production'` | Mode passed to `createRequestHandler(build, mode)`.                                                                                                                                                                                                                                                                                                                           |
 
+React Router's `prerender` option is not supported: the plugin renders every page per request and
+refuses to start in production on a build that lists prerendered paths. A custom
+`loadRequestHandler` is checked when it returns `pageRoutes`.
+
 On Cloudflare Workers leave `assetsDir` unset — there is no `runtime.fs`, so the asset handler has
 nothing to read, and omitting it registers no route rather than throwing. The server build arrives
 as a module: supply `serverBuild` (the generated full-stack Workers entry does this) rather than

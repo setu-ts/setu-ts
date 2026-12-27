@@ -113,7 +113,7 @@ Tests that relied on development records now start with an empty database.
 With the default loader, the start now refuses a build with no `routes`, `entry.module` or `assets`,
 naming the missing parts and the server file to use (such as `build/server/index.js`). Point the
 option at that file instead of the client build or a wrong path. A build given as a function is
-checked when it is called.
+checked at a production start, and otherwise when it is called.
 
 ### Check the `bearerAuth` sign-in in your starter's OpenAPI document
 
@@ -123,6 +123,32 @@ checked when it is called.
 The document now declares `bearerAuth`, lists it and a `WWW-Authenticate` header on routes with an
 auth guard, and marks `publicRoute()` routes as public. `openapi: { securitySchemes: {} }` leaves
 the document as it was.
+
+### Copy the development server's address into `dev.ts`
+
+**Who:** full-stack projects on Node, Bun or Deno, whose `dev.ts` the CLI wrote earlier.
+
+The new `dev.ts` matches Vite's own defaults: it listens on this machine and answers the host names
+`server.allowedHosts` permits. In yours, add the address and pass it to `app.start()`:
+
+```ts
+const hostname = runtime.env.DEV_HOST || '127.0.0.1';
+// …
+await app.start({ port, hostname, drainTimeoutMs: 10_000 });
+```
+
+To open the server from another device or a container, set `DEV_HOST=0.0.0.0`.
+
+Then add `isAllowedHost` and the `development-hosts` middleware from
+[the development guide](react-router-dev.md#4-add-the-host-check-and-the-proxy-route) before the
+proxy route.
+
+### Remove `prerender` from `react-router.config.ts`
+
+**Who:** applications on `@setu-ts/react-router-plugin` whose configuration sets `prerender`.
+
+The plugin now refuses such a production build, also from a custom `loadRequestHandler` that returns
+`pageRoutes`. Remove the setting and build again: every page is rendered per request.
 
 ### Stay on `prisma` 7
 

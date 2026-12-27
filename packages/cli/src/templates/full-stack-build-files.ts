@@ -494,7 +494,7 @@ const BASE = '/__vite/';
 const runtime: IRuntimeServices = createRuntimeServices();
 const port = ${port === undefined ? `Number(${runtimeEnvRead('PORT', '3000')})` : port.symbol};
 const vitePort = ${port === undefined ? `Number(${runtimeEnvRead('VITE_PORT', '5173')})` : 'VITE_PORT'};
-
+${LISTEN_ADDRESS}
 // A file module always has a directory; the fallback only satisfies the type.
 const root = import.meta.dirname ?? '.';
 
@@ -536,7 +536,7 @@ try {
 
 const viteServer = server;
 
-// Re-read on every request, so an edited route is served without a restart.
+${HOST_RULE}// Re-read on every request, so an edited route is served without a restart.
 const loadServerBuild = async (): Promise<ServerBuild> =>
   (await viteServer.ssrLoadModule('virtual:react-router/server-build')) as ServerBuild;
 
@@ -558,7 +558,7 @@ ${options.publicFiles === false ? '' : PUBLIC_FILES_OPTION}    loadRequestHandle
     },
   });
 
-  app.router.get(\`\${BASE}*\`, async (ctx) => {
+${HOST_CHECK}  app.router.get(\`\${BASE}*\`, async (ctx) => {
     const url = new URL(ctx.request.url);
     const upstream = await fetch(\`http://localhost:\${vitePort}\${url.pathname}\${url.search}\`, {
       headers: ctx.request.headers,
@@ -594,7 +594,7 @@ ${options.publicFiles === false ? '' : PUBLIC_FILES_OPTION}    loadRequestHandle
     });
   }
 
-  await app.start({ port, drainTimeoutMs: 10_000 });
+  await app.start({ port, hostname, drainTimeoutMs: 10_000 });
 ${targetRuntime === 'deno' ? '' : '  console.log(`Listening on http://localhost:${port}/`);\n'}  return app;
 }
 
@@ -611,6 +611,48 @@ const startup = boot().catch(async (error: unknown) => {
 await startup;
 `,
   };
+}
+
+/** The line of `dev.ts` that chooses the address the development server listens on. */
+const LISTEN_ADDRESS = `// This machine only. DEV_HOST=0.0.0.0 opens the port to a network you trust.
+const hostname = ${runtimeEnvRead('DEV_HOST', '127.0.0.1')};
+`;
+
+/** The function of `dev.ts` that applies Vite's `server.allowedHosts` to a host name. */
+const HOST_RULE = `// As Vite does on its own port, allows localhost, an IP address in any spelling, or a
+// name in server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.
+function isAllowedHost(host: string): boolean {
+  const allowed = viteServer.config.server.allowedHosts ?? [];
+  if (allowed === true || host === 'localhost' || host.endsWith('.localhost')) return true;
+  // A URL writes an IPv4 host as four numbers and an IPv6 host in brackets.
+  if (host.startsWith('[') || /^\\d+(\\.\\d+){3}$/.test(host)) return true;
+  return allowed.some((name) =>
+    name.startsWith('.') ? host === name.slice(1) || host.endsWith(name) : host === name
+  );
+}
+
+`;
+
+/** The middleware of `dev.ts` that refuses other host names before anything else runs. */
+const HOST_CHECK = `  app.middleware.add(
+    (ctx, next) => {
+      const host = new URL(ctx.request.url).hostname;
+      if (isAllowedHost(host)) return next();
+      ctx.response
+        .status(403)
+        .text(\`Host \${JSON.stringify(host)} is not in server.allowedHosts (vite.config.ts).\`);
+      return Promise.resolve();
+    },
+    { priority: -1, name: 'development-hosts' },
+  );
+
+`;
+
+/** Renders the start the way earlier releases wrote it, to recognise their files. */
+function withEarlierStart(source: string): string {
+  return [LISTEN_ADDRESS, HOST_RULE, HOST_CHECK]
+    .reduce((text, part) => text.replace(part, ''), source)
+    .replace('app.start({ port, hostname, ', 'app.start({ port, ');
 }
 
 /** The lines of `dev.ts` that make the development server answer for `public/`. */
@@ -708,7 +750,8 @@ export function fullStackDevEntryVariants(
   runtime: TargetRuntime,
 ): readonly { path: string; contents: string }[] {
   // Every release before the public files were served wrote the entry without them.
-  const current = renderFullStackDevEntry(undefined, runtime, { publicFiles: false });
+  const rendered = renderFullStackDevEntry(undefined, runtime, { publicFiles: false });
+  const current = { ...rendered, contents: withEarlierStart(rendered.contents) };
   const start = current.contents.indexOf('let server: vite.ViteDevServer | undefined;');
   const end =
     current.contents.indexOf('const viteServer = server;') + 'const viteServer = server;'.length;
@@ -762,7 +805,7 @@ export function fullStackDevEntryVariants(
       path: current.path,
       contents: withLegacyShutdown(current.contents),
     },
-    // 0.14.0 and 0.14.1 wrote today's layout without the public files.
+    // 0.14.0 and 0.14.1 wrote this layout.
     current,
   ];
 }

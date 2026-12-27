@@ -202,9 +202,34 @@ plugin then refuses to start without it, because it cannot match a request to a 
 build React Router serves. Return it whenever the seam can, so adding a page policy later needs no
 change here.
 
-#### 4. Add the single proxy route
+#### 4. Add the host check and the proxy route
+
+The middleware applies Vite's own `server.allowedHosts` rule to the application port, and `hostname`
+keeps that port on this machine, which is where Vite listens by default too.
 
 ```typescript
+function isAllowedHost(host: string): boolean {
+  const allowed = viteServer.config.server.allowedHosts ?? [];
+  if (allowed === true || host === 'localhost' || host.endsWith('.localhost')) return true;
+  // A URL writes an IPv4 host as four numbers and an IPv6 host in brackets.
+  if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) return true;
+  return allowed.some((name) =>
+    name.startsWith('.') ? host === name.slice(1) || host.endsWith(name) : host === name,
+  );
+}
+
+app.middleware.add(
+  (ctx, next) => {
+    const host = new URL(ctx.request.url).hostname;
+    if (isAllowedHost(host)) return next();
+    ctx.response
+      .status(403)
+      .text(`Host ${JSON.stringify(host)} is not in server.allowedHosts (vite.config.ts).`);
+    return Promise.resolve();
+  },
+  { priority: -1, name: 'development-hosts' },
+);
+
 app.router.get(`${BASE}*`, async (ctx) => {
   const url = new URL(ctx.request.url);
   const upstream = await fetch(`http://localhost:${VITE_PORT}${url.pathname}${url.search}`, {
@@ -221,7 +246,7 @@ app.router.get(`${BASE}*`, async (ctx) => {
   return ctx.response.stream(upstream.body!);
 });
 
-await app.start({ port: 5299 });
+await app.start({ port: 5299, hostname: '127.0.0.1' });
 ```
 
 `/__vite/*` carries one static segment while the plugin's `/*` catch-all carries none, so it

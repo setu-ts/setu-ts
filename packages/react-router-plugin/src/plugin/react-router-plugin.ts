@@ -14,11 +14,16 @@ import type {
   RouteHandler,
 } from '@setu-ts/common';
 // IRuntimeServices type used via ctx.runtime (non-optional property)
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, describeError, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { ReactRouterPluginOptions } from '../interfaces/index.ts';
 import { createPublicFileHandler, createStaticAssetHandler } from '../assets/static-assets.ts';
 import { SsrService } from '../services/ssr-service.ts';
-import { assertSsrRuntime, loadRequestHandler } from '../handler/server-build.ts';
+import {
+  assertSsrRuntime,
+  loadRequestHandler,
+  refusePrerenderedBuild,
+  UnsupportedServerBuildError,
+} from '../handler/server-build.ts';
 import { createPagePolicies } from '../policies/page-policies.ts';
 import { VERSION } from '../version.ts';
 
@@ -143,6 +148,20 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       const ssrRuntime = assertSsrRuntime(
         await getLoadRequestHandler(buildPath, mode, loaderOptions),
       );
+      // A custom loader, or a build given as a function, is checked here. A
+      // development build writes no pages.
+      if (mode === 'production') {
+        // A build that cannot load yet fails the requests that need it, not the
+        // start. `pagePolicies` do need it here: their route ids are checked below.
+        const load = async (): Promise<unknown> => await ssrRuntime.pageRoutes?.build();
+        const build = await load().catch((error: unknown) => {
+          if (error instanceof UnsupportedServerBuildError) throw error;
+          ctx.logger?.warn('react-router: the server build could not be loaded at start', {
+            error: describeError(error),
+          });
+        });
+        refusePrerenderedBuild(build);
+      }
       const { handler, createLoadContext } = ssrRuntime;
       const middlewareGroups = await createPagePolicies(
         options.pagePolicies,

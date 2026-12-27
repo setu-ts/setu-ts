@@ -124,13 +124,19 @@ export function assembleHandler(
   return createRequestHandler(build, mode) as SsrRequestHandler;
 }
 
+/** A server build this plugin cannot serve, which stops the start, unlike one that cannot load. */
+export class UnsupportedServerBuildError extends Error {
+  override readonly name: string = 'UnsupportedServerBuildError';
+}
+
 /**
  * Returns `build` when it has the parts React Router reads from a server build,
  * so a wrong file stops the start instead of failing every request.
  *
  * @param build - The unwrapped React Router `ServerBuild`
  * @param source - What supplied the build, for the message
- * @throws {Error} Naming the parts that are missing
+ * @throws {UnsupportedServerBuildError} Naming the parts that are missing, or when the build lists
+ *   prerendered paths
  * @since 0.15.0
  */
 export function assertServerBuild(build: unknown, source: string): object {
@@ -142,10 +148,33 @@ export function assertServerBuild(build: unknown, source: string): object {
     ...(isObject(parts.entry) && isObject(parts.entry.module) ? [] : ['entry.module']),
     ...(isObject(parts.assets) ? [] : ['assets']),
   ];
-  if (missing.length === 0) return parts;
-  throw new Error(
+  if (missing.length === 0) {
+    refusePrerenderedBuild(parts);
+    return parts;
+  }
+  throw new UnsupportedServerBuildError(
     `${source} is not a React Router server build: it has no ${missing.join(', ')}. ` +
       `Use the server file of the build, such as 'build/server/index.js'.`,
+  );
+}
+
+/**
+ * Refuses a server build made with React Router's `prerender` option, whose
+ * pages this plugin renders per request instead.
+ *
+ * @param build - The unwrapped React Router `ServerBuild`
+ * @throws {UnsupportedServerBuildError} When the build lists prerendered paths
+ * @since 0.15.0
+ */
+export function refusePrerenderedBuild(build: unknown): void {
+  const paths = (build as { readonly prerender?: unknown } | null | undefined)?.prerender;
+  if (!Array.isArray(paths) || paths.length === 0) return;
+  const named = paths.slice(0, 5).map((path) => JSON.stringify(path));
+  if (paths.length > named.length) named.push(`and ${paths.length - named.length} more`);
+  throw new UnsupportedServerBuildError(
+    `The React Router build uses 'prerender' (${named.join(', ')}), which ReactRouterPlugin does ` +
+      `not support. Remove 'prerender' from react-router.config.ts and build again: every page ` +
+      `is then rendered per request.`,
   );
 }
 
@@ -166,7 +195,8 @@ export function assertServerBuild(build: unknown, source: string): object {
  * @param options - Optional override for the react-router import seam
  * @returns A promise resolving to the handler, context factory, and page route source
  * @throws {Error} When either import fails, or the module lacks `createRequestHandler`,
- *   `matchRoutes`, or `RouterContextProvider`, naming the missing specifier or export
+ *   `matchRoutes`, or `RouterContextProvider`, naming the missing specifier or export, or when
+ *   the build was made with React Router's `prerender` option
  * @since 0.1.0
  */
 export async function loadRequestHandler(

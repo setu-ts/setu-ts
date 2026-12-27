@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { run as runProcess, tempDir } from '../../../../test/node-helpers.ts';
 import { randomBytes } from 'node:crypto';
 import * as nodeFs from 'node:fs/promises';
@@ -828,6 +829,43 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
     }
   });
 
+  it('listens on 127.0.0.1 unless DEV_HOST is set, and checks the host as the example does', () => {
+    const text = (source: string) => source.replaceAll(/,?\s+/g, ' ');
+    const part = (source: string, from: string, to: string) => {
+      const start = source.indexOf(from);
+      expect(start, from).toBeGreaterThan(-1);
+      return text(source.slice(start, source.indexOf(to, start)));
+    };
+    // apps/full-stack/test/e2e/dev-server.e2e.test.ts runs this code.
+    const example = readFileSync(
+      new URL('../../../../apps/full-stack/dev.ts', import.meta.url),
+      'utf8',
+    );
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const files = projectFiles('probe', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime));
+      const dev = files.find((file) => file.path === 'dev.ts')!.contents;
+      for (const [from, to] of [
+        ['// This machine only.', '// A file module'],
+        ['// As Vite does on its own port', '// Re-read on every request'],
+        ['app.middleware.add(', 'app.router.get('],
+      ] as const) {
+        expect(part(dev, from, to), runtime).toBe(part(example, from, to));
+      }
+      expect(dev, runtime).toContain(
+        'await app.start({ port, hostname, drainTimeoutMs: 10_000 });',
+      );
+      expect(files.find((file) => file.path === 'README.md')!.contents, runtime).toContain(
+        'DEV_HOST=0.0.0.0',
+      );
+    }
+    const workers = projectFiles(
+      'probe',
+      'cloudflare-workers',
+      resolveHost(FULL_STACK_TEMPLATE, 'cloudflare-workers'),
+    );
+    expect(workers.find((file) => file.path === 'README.md')!.contents).not.toContain('DEV_HOST');
+  });
+
   it('installs the stop loop before start, drains 20 s and exits 0 on a cancelled start', () => {
     for (const runtime of ['node', 'deno', 'bun'] as const) {
       const dev = projectFiles('probe', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
@@ -840,7 +878,7 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
       expect(dev.indexOf("['SIGTERM', 'SIGINT', 'SIGHUP']")).toBeLessThan(
         dev.indexOf('await app.start('),
       );
-      expect(dev).toContain('await app.start({ port, drainTimeoutMs: 10_000 });');
+      expect(dev).toContain('await app.start({ port, hostname, drainTimeoutMs: 10_000 });');
       expect(dev).toContain("import { StartCancelledError } from '@setu-ts/kernel';");
       // The logger is resolved at signal time, once the app exists.
       const loop = dev.slice(dev.indexOf('for (const signal'), dev.indexOf('await app.start('));

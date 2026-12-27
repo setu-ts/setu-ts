@@ -259,6 +259,78 @@ describe('react-router-plugin', () => {
     );
   });
 
+  it.each([
+    ['production', true],
+    ['development', false],
+  ] as const)(
+    'a custom loader with prerendered paths, mode %s: refused %s',
+    async (mode, refused) => {
+      const plugin = ReactRouterPlugin({
+        serverBuildPath: './build/server',
+        mode,
+        loadRequestHandler: () =>
+          Promise.resolve({
+            handler: () => Promise.resolve(new Response('ok')),
+            createLoadContext: createFakeLoadContextFactory(),
+            pageRoutes: {
+              build: () => Promise.resolve({ routes: {}, prerender: ['/about'] }),
+              matchRoutes: () => null,
+            },
+          }),
+      });
+      const fakeCtx = buildFakeCtx();
+      if (refused)
+        await expect(plugin.register(fakeCtx)).rejects.toThrow(`uses 'prerender' ("/about")`);
+      else await plugin.register(fakeCtx);
+      expect(fakeCtx.services.get(CAPABILITIES.SSR) === undefined).toBe(refused);
+    },
+  );
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('Transform failed'))],
+    [
+      'throws',
+      () => {
+        throw new Error('Transform failed');
+      },
+    ],
+  ])('starts when a custom loader has a build that %s', async (_, build) => {
+    const plugin = ReactRouterPlugin({
+      serverBuildPath: './build/server',
+      loadRequestHandler: () =>
+        Promise.resolve({
+          handler: () => Promise.resolve(new Response('ok')),
+          createLoadContext: createFakeLoadContextFactory(),
+          pageRoutes: { build, matchRoutes: () => null },
+        }),
+    });
+    const fakeCtx = buildFakeCtx();
+    const warnings: unknown[][] = [];
+    fakeCtx.logger = { warn: (...line: unknown[]) => warnings.push(line) };
+    await plugin.register(fakeCtx);
+    expect(fakeCtx.services.get(CAPABILITIES.SSR)).toBeDefined();
+    expect(warnings).toEqual([
+      [
+        'react-router: the server build could not be loaded at start',
+        { error: expect.stringContaining('Transform failed') },
+      ],
+    ]);
+  });
+
+  it.each([
+    ['lists prerendered paths', { prerender: ['/about'] }, `uses 'prerender' ("/about")`],
+    ['is no server build', { routes: undefined }, 'is not a React Router server build'],
+  ])('refuses a build given as a function that %s', async (_, change, message) => {
+    const build = { routes: {}, entry: { module: {} }, assets: {}, ...change };
+    const serverBuild = { default: () => Promise.resolve(build) };
+    const fakeCtx = buildFakeCtx();
+    await expect(ReactRouterPlugin({ serverBuild }).register(fakeCtx)).rejects.toThrow(message);
+    expect(fakeCtx.services.get(CAPABILITIES.SSR)).toBeUndefined();
+    // Development writes no pages, and an edit can repair the build.
+    await ReactRouterPlugin({ serverBuild, mode: 'development' }).register(fakeCtx);
+    expect(fakeCtx.services.get(CAPABILITIES.SSR)).toBeDefined();
+  });
+
   it('register() does not register the SSR capability when the seam shape is wrong', async () => {
     const plugin = ReactRouterPlugin({
       serverBuildPath: './build/server',

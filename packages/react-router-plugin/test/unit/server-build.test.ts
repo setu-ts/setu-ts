@@ -12,6 +12,7 @@ import {
   assertSsrRuntime,
   createLoadContextFactory,
   loadRequestHandler,
+  refusePrerenderedBuild,
 } from '../../src/handler/server-build.ts';
 import { createFakeLoadContextFactory, createSimpleFakeHandler } from '../fixtures/fake-handler.ts';
 
@@ -104,6 +105,31 @@ describe('server-build', () => {
     await expect(bad.handler(new Request('http://localhost/'), {})).rejects.toThrow(
       'it has no entry.module, assets.',
     );
+  });
+
+  it.each([
+    ['a namespace', (build: object) => build],
+    ['a default export', (build: object) => ({ default: build })],
+  ])('refuses a build with prerendered paths, given as %s, in either mode', async (_, wrap) => {
+    for (const mode of ['production', 'development']) {
+      await expect(
+        loadRequestHandler('<module>', mode, {
+          serverBuild: wrap({ ...BUILD, prerender: ['/', '/about'] }),
+          rrImportHook: () => Promise.reject(new Error('must not be reached')),
+        }),
+      ).rejects.toThrow(`uses 'prerender' ("/", "/about"), which ReactRouterPlugin does not`);
+    }
+  });
+
+  it('refusePrerenderedBuild accepts a build without prerendered paths', () => {
+    for (const build of [{ prerender: [] }, { prerender: false }, {}, null, undefined]) {
+      expect(() => refusePrerenderedBuild(build)).not.toThrow();
+    }
+  });
+
+  it('refusePrerenderedBuild names five paths and counts the rest', () => {
+    const prerender = Array.from({ length: 7 }, (_, index) => `/p${index}`);
+    expect(() => refusePrerenderedBuild({ prerender })).toThrow('"/p4", and 2 more)');
   });
 
   it('names a missing matchRoutes export', async () => {
