@@ -247,7 +247,7 @@ its column is refused with `InvalidCursorError` (400).
 
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
 field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
-`fields`.
+`fields`. With such a client, check the names in `select` yourself.
 
 On Prisma the data of a write names the columns of the model; another name, such as a relation, is
 refused with `UnknownPayloadFieldError` (400). A client whose models show no `fields` cannot tell a

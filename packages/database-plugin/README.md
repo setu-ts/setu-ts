@@ -259,10 +259,11 @@ and so does each whole number below -2,147,483,648 or above 2,147,483,647 in an 
 takes text and `in` an array of plain values. `orderBy` takes `'asc'` or `'desc'`, and `select`
 takes field names; on Prisma they are the columns of the model, and another name, such as a relation
 or a computed field, is refused with `UnknownPayloadFieldError` (400), unless the client's models
-show no `fields`. Any other operator, group, value or direction is refused with `InvalidQueryError`.
-The compiler checks the field names of `where`, `orderBy` and `select` against the entity type; it
-does not check the names inside a `filter`. A field whose type is an object, an array or includes
-`undefined` compiles in `where` and is refused at run time.
+show no `fields`. With such a client, check the names in `select` yourself. Any other operator,
+group, value or direction is refused with `InvalidQueryError`. The compiler checks the field names
+of `where`, `orderBy` and `select` against the entity type; it does not check the names inside a
+`filter`. A field whose type is an object, an array or includes `undefined` compiles in `where` and
+is refused at run time.
 
 `limit` is a whole number. `0` returns no rows, and `findPage` needs `1` or more. `-1` means no
 limit. Anything else is refused with `InvalidQueryError`. `findOne` ignores it.

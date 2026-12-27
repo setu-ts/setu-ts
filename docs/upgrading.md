@@ -143,7 +143,7 @@ from 0000 to 9999; anything else answers `InvalidFieldValueError` (400). What is
 counted, except each member of a `Json[]` list. A `Date` in it is not checked: pass it as text.
 Split longer lists, or use your own Prisma client. Keep other times in a text or `BigInt` column.
 
-### Write related Prisma records through their own repositories
+### Write related `Prisma` records through their own repositories
 
 **Who:** applications on Prisma that write a relation, such as `lines: { create: … }`, through a
 repository or tenant store, or use a hand-made client.

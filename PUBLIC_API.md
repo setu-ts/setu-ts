@@ -2795,7 +2795,8 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   or `Float` field. The paths of one `filter` hold at most 10,000 names together below their fields.
   `orderBy` takes `'asc'` or `'desc'`; `select` takes field names; on Prisma they are the columns of
   the model, and another name, such as a relation or a computed field, is refused with
-  `UnknownPayloadFieldError` (400), unless the client's models show no `fields`.
+  `UnknownPayloadFieldError` (400), unless the client's models show no `fields`. With such a client,
+  check the names in `select` yourself.
 - A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
   with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
   may begin with `$`.
@@ -3232,11 +3233,11 @@ Scope is a correctness check, not authorization; tenant predicates remain requir
 `UnknownPayloadFieldError(entity: string, field: string, options?: ErrorOptions)` has name
 `UnknownPayloadFieldError`, a capped, single-line field diagnostic and the fixed hint
 `{ status: 400, title: 'Bad Request', detail: 'The request names a field this resource does not have.' }`.
-On Prisma, a `select` name that is no column of the model is refused with it too, and so is, on an
-adapter with `fieldKey`, another spelling of the tenant column in the data of a tenant store's
-write, of a stamped field in the data of any write, and of a column of field encryption anywhere.
-`InvalidFieldValueError(entity: string, options?: ErrorOptions)` has name `InvalidFieldValueError`
-and hint
+On Prisma, a `select` name that is no column of a model that shows its `fields` is refused with it
+too, and so is, on an adapter with `fieldKey`, another spelling of the tenant column in the data of
+a tenant store's write, of a stamped field in the data of any write, and of a column of field
+encryption anywhere. `InvalidFieldValueError(entity: string, options?: ErrorOptions)` has name
+`InvalidFieldValueError` and hint
 `{ status: 400, title: 'Bad Request', detail: 'A supplied value does not fit the type of its field.' }`.
 Its message is `Entity '<entity>': the database refused a supplied value for its field type.` No
 supplied value, key or field is included. Repository mappings retain a scrubbed driver error as
