@@ -397,6 +397,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
           await this.hset(recordKey, 'state', state);
           await this.hset(recordKey, 'attempts', '0');
           await this.hset(recordKey, 'enqueuedAt', String(this.serverNowMs));
+          await this.hset(recordKey, 'dueAt', String(due));
         }
         return 1;
       }
@@ -569,8 +570,14 @@ export class FakeEvalRedisClient extends FakeRedisClient {
         await this.hdel(keys[13]!, String(args[0]));
         if (args[4] === '1') {
           const recordKey = `${keys[14]!}${String(args[0])}`;
-          await this.hset(recordKey, 'state', 'delayed');
-          await this.hset(recordKey, 'attempts', String(args[5]));
+          // The caller counts the attempt that comes next; the record counts
+          // the runs already started, so one comes off, never below zero.
+          let recorded = Math.floor(Number(args[5]) || 0) - 1;
+          if (recorded < 0) recorded = 0;
+          const state = due > this.serverNowMs ? 'delayed' : 'waiting';
+          await this.hset(recordKey, 'state', state);
+          await this.hset(recordKey, 'attempts', String(recorded));
+          await this.hset(recordKey, 'dueAt', String(due));
         }
         return 1;
       }
@@ -612,11 +619,19 @@ export class FakeEvalRedisClient extends FakeRedisClient {
         return [ready, await this.zcard(keys[10]!), await this.zcard(keys[11]!)];
       }
       case GET_RECORD_SCRIPT: {
-        // KEYS: the record hash. Returns the flat HGETALL list.
+        // KEYS: the record hash. Returns the flat HGETALL list, with a
+        // `delayed` record whose due time has come reading as `waiting`.
         const hash = await this.hgetall(keys[0]!);
         const flat: string[] = [];
         for (const [field, value] of Object.entries(hash)) {
           flat.push(field, value);
+        }
+        if (hash['state'] === 'delayed' && hash['dueAt'] !== undefined) {
+          if (Number(hash['dueAt']) <= this.serverNowMs) {
+            for (let i = 0; i + 1 < flat.length; i += 2) {
+              if (flat[i] === 'state') flat[i + 1] = 'waiting';
+            }
+          }
         }
         return flat;
       }

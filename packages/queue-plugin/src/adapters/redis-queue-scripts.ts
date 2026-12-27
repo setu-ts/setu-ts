@@ -53,7 +53,9 @@ end
  * none was given) is measured from the TIME read here, and without a wait the
  * carried `availableAtMs` is kept as the due time. The caller's clock is never
  * compared against the server's, so replicas whose clocks disagree agree
- * about when a job is due.
+ * about when a job is due. The record carries that due time as `dueAt`, with
+ * the state `delayed` while it is ahead of the server's clock and `waiting`
+ * once it is not.
  *
  * KEYS: jobs, ready levels 0–9 (level `p` at index `2 + p`), record prefix.
  * ARGV: id, payload, availableAtMs, priority, recordsEnabled, name, waitMs.
@@ -70,7 +72,7 @@ if due > now then state = 'delayed' end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('ZADD', KEYS[2 + prio], waitingScore(KEYS[2 + prio], due), ARGV[1])
 if ARGV[5] == '1' then
-  redis.call('HSET', KEYS[12] .. ARGV[1], 'id', ARGV[1], 'name', ARGV[6], 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now))
+  redis.call('HSET', KEYS[12] .. ARGV[1], 'id', ARGV[1], 'name', ARGV[6], 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now), 'dueAt', tostring(due))
 end
 return 1
 `;
@@ -283,8 +285,11 @@ return 1
  *
  * The due time comes from the server's clock: a wait (`ARGV[7]`, empty when
  * none was given) is measured from the TIME read here, and without a wait the
- * carried `availableAtMs` is kept as the due time. The record still reads
- * `delayed`; the record read decides when that time has come.
+ * carried `availableAtMs` is kept as the due time. The record carries that
+ * due time as `dueAt`, the state `delayed` while the due time is ahead of the
+ * server's clock and `waiting` once it is not, and the number of runs already
+ * started — the caller counts the attempt that comes next, so one is taken
+ * off (never below zero).
  *
  * KEYS: jobs, processing, ready levels 0–9 (level `p` at index `3 + p`),
  * claims, stalls, record prefix.
@@ -308,7 +313,12 @@ redis.call('ZADD', KEYS[3 + prio], waitingScore(KEYS[3 + prio], due), ARGV[1])
 redis.call('HDEL', KEYS[13], ARGV[1])
 redis.call('HDEL', KEYS[14], ARGV[1])
 if ARGV[5] == '1' then
-  redis.call('HSET', KEYS[15] .. ARGV[1], 'state', 'delayed', 'attempts', ARGV[6])
+  local recorded = tonumber(ARGV[6]) or 0
+  recorded = math.floor(recorded) - 1
+  if recorded < 0 then recorded = 0 end
+  local state = 'waiting'
+  if due > now then state = 'delayed' end
+  redis.call('HSET', KEYS[15] .. ARGV[1], 'state', state, 'attempts', tostring(recorded), 'dueAt', tostring(due))
 end
 return 1
 `;
@@ -360,11 +370,31 @@ return 1
  * a concurrent ack, requeue or expiry cannot tear the fields apart.
  * Records already require `eval`, so the read uses the same path.
  *
+ * The read takes the server's TIME and answers `waiting` for a record whose
+ * state is `delayed` and whose `dueAt` has come — a job whose wait is over
+ * reads as available although nothing has touched it. A record without a
+ * `dueAt`, as every record written before the field existed, reads with the
+ * state it carries.
+ *
  * KEYS: the record hash (`queue:<name>:record:<id>`). Returns the flat
  * `{field, value, …}` list, empty for a missing key.
  */
 export const GET_RECORD_SCRIPT = `
-return redis.call('HGETALL', KEYS[1])
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local flat = redis.call('HGETALL', KEYS[1])
+local state = nil
+local dueAt = nil
+for i = 1, #flat, 2 do
+  if flat[i] == 'state' then state = flat[i + 1] end
+  if flat[i] == 'dueAt' then dueAt = tonumber(flat[i + 1]) end
+end
+if state == 'delayed' and dueAt ~= nil and dueAt <= now then
+  for i = 1, #flat, 2 do
+    if flat[i] == 'state' then flat[i + 1] = 'waiting' end
+  end
+end
+return flat
 `;
 
 /**
