@@ -4355,7 +4355,9 @@ public route answers as usual; the guards answer `503` with the detail
 Another valid credential on the request still counts, and the session keeps its record. The log gets
 one `warn` a minute for each source, with the error's class only; an issuer's keys are logged once
 for each change of reason, with a reason code. `AuthenticationUnavailableError` from any strategy
-answers `503` on public routes too.
+answers `503` on public routes too. `SessionPlugin` reads the session store before authentication
+runs, so while that store is down a request with a stored session fails on every route, public ones
+included, with the store's own error.
 
 **Usable principals.** A principal's `id` is non-empty text; `roles`, `permissions` and `scopes` are
 lists of text, `claims` is an object, and `actor` has a usable `id`. A callback that answers with

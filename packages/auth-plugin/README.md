@@ -265,6 +265,10 @@ database error leave these callbacks, and answer `null` only for "no user". An A
 that throws or takes longer than five seconds answers `503` on public routes too, as described
 above.
 
+`SessionPlugin` reads the session store before authentication runs. While that store is down, a
+request with a stored session therefore fails on every route, public ones included, with the store's
+own error.
+
 A strategy of your own that throws ends the chain, is logged, and leaves a guarded route at `401`.
 To report an outage it throws `AuthenticationUnavailableError`, which answers `503` on public routes
 too, like a failed API-key validator. WebSocket guards and GraphQL resolvers see a request without a

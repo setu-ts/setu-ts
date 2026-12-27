@@ -395,6 +395,11 @@ export function requireUser({ context }: { context: Context }, next: () => Promi
 }
 ```
 
+If you set `signIn.refreshPrincipal` or `signIn.sessionStamp`, also protect the pages with
+`pagePolicies` and `requireAuth({ signInPage: '/login' })` ([Pages](pages.md)), which runs before
+this guard. It answers `503` when one of them cannot answer; the guard alone would redirect to
+`/login`.
+
 `principal.id` is the id your `local.verify` returned. Once the action no longer writes the session,
 remove `getSession` from the login route's imports: React Router refuses to build a route that keeps
 an import from a `.server.ts` module no loader or action uses.
