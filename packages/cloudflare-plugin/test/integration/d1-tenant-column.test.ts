@@ -52,7 +52,7 @@ type Call = (
   >,
 ) => Promise<unknown>;
 
-/** The calls that name the tenant column to D1, which has no row to read first. */
+/** The calls that name the tenant column to D1 without reading a row first. */
 const CALLS: Readonly<Record<string, Call>> = {
   findAll: (store) => store.findAll('t1', 'Note'),
   find: (store) => store.find('t1', 'Note', { title: 'one' }),

@@ -2106,10 +2106,9 @@ and the `entities.<Entity>.primaryKey` remedy. Explicit configured keys are chec
 registered tables; query-only tables without a key override are checked when a repository is
 requested. `TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions)`
 names a tenant column that resolves to no property or multiple properties, or that the table lacks
-when a call of the tenant store runs (the refusal is then its `cause`), with a `ColumnStrategy`
-remedy. Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its
-own configured column to the Drizzle property once per entity; caller payload keys are never
-translated.
+when a call that names it runs (the refusal is then its `cause`), with a `ColumnStrategy` remedy.
+Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its own
+configured column to the Drizzle property once per entity; caller payload keys are never translated.
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is
