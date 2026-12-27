@@ -28,7 +28,8 @@ import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import { CONFIG_MODULE } from '../constants.ts';
 import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
-import { configuredEnvFilePath, isCoveredDotenvName } from '../templates/env-file.ts';
+import { isCoveredDotenvName } from '../templates/env-file.ts';
+import { configuredEnvFilePath } from '../diagnostics/env-declaration.ts';
 import {
   configNamesEnvTest,
   ENV_TEST_FILE,
@@ -374,7 +375,7 @@ export async function planAdoption(
   let envFilePath: string | undefined;
   const creates: AdoptCreatedFile[] = [];
   const ignoreRules: string[] = [];
-  const configuredPath = configuredEnvFilePath(source);
+  const configuredPath = await configuredEnvFilePath(source);
   // Inside a folder that moves, the file goes with it and its path still holds.
   const movesWithFolder =
     configuredPath?.includes('/') === true &&

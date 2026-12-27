@@ -1092,7 +1092,9 @@ describe('M139d add request and backend contracts', () => {
     async (arm) => {
       const h = harness({
         '/app/package.json': '{}',
-        '/app/setu.config.ts': "const options = {envFilePath: ['env/first.env', 'env/local.env']};",
+        '/app/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          "export const plugins = [ConfigPlugin({ envFilePath: ['env/first.env', 'env/local.env'] })];",
       });
       expect(await h.run(['database', '--type', arm])).toBe(0);
       const source = h.read(`/app/${arm}.config.ts`);
@@ -7371,10 +7373,19 @@ describe('account-flow choices', () => {
         notContains: ['was not merged', ...armWords],
       },
       // — rest starter (createRestApp) —
+      // The spread holds only literals the env reader can prove carry no
+      // `config` arm, so the dotenv resolution stays readable while the
+      // registration itself cannot be split.
       {
         name: 'rest starter, unreadable options and no call: the registration is unconfirmed',
         command: authCmd,
-        config: starterConfig('createRestApp', 'rest-starter', '{ ...shared }', '', undefined),
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ ...{ port: 3000 } }',
+          '',
+          undefined,
+        ),
         rerun: false,
         expectedCalls: 0,
         contains: ['Could not confirm signedValues in setu.config.ts; check'],
@@ -7386,7 +7397,7 @@ describe('account-flow choices', () => {
         config: starterConfig(
           'createRestApp',
           'rest-starter',
-          '{ ...shared }',
+          '{ ...{ port: 3000 } }',
           authImport,
           'AuthPlugin({ jwt: {} })',
         ),
@@ -7566,7 +7577,7 @@ export function legacy() {
         notContains: ["in the existing SessionPlugin call's options"],
       },
       {
-        name: 'a config the CLI cannot parse: could not confirm, never silent',
+        name: 'a config the CLI cannot parse: no dotenv file is guessed, never silent',
         command: authCmd,
         config: `import { createApplication } from '@setu-ts/kernel';
 import { AuthPlugin } from '@setu-ts/auth-plugin';
@@ -7578,9 +7589,11 @@ const broken = ;
         rerun: false,
         expectedCalls: 1,
         contains: [
-          'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+          'Set JWT_SECRET where the app reads configuration; its dotenv path could not be determined.',
+          'Set SIGNING_SECRET where the app reads configuration; its dotenv path could not be determined.',
+          'The CLI could not tell which dotenv file setu.config.ts loads, so signedValues was not added.',
         ],
-        notContains: ['was not merged', ...armWords],
+        notContains: ['was not merged', 'names no dotenv file', ...armWords],
       },
       {
         name: 'a config the CLI cannot parse: session could not confirm, never silent',

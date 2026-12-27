@@ -27,7 +27,7 @@ import { gatherFacts } from '../../src/agents/facts.ts';
 import { renderBrief } from '../../src/agents/render.ts';
 import { BRIEF_BEGIN } from '../../src/agents/brief-file.ts';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../../src/devtool/npm-manifest.ts';
-import { envFileDeclaration } from '../../src/templates/env-file.ts';
+import { envFileDeclaration } from '../../src/diagnostics/env-declaration.ts';
 import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 import { CachePlugin } from '@setu-ts/cache-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
@@ -647,8 +647,8 @@ describe('generated code and guidance', () => {
   it('a fresh project and app member write the dev script devtool enable recomputes', async () => {
     const h = harness();
     expect(await h.run(['new', 'api', '--template', 'rest', '--devtool'])).toBe(0);
-    const flagFromConfig = (config: string): string => {
-      const declaration = envFileDeclaration(config);
+    const flagFromConfig = async (config: string): Promise<string> => {
+      const declaration = await envFileDeclaration(config);
       return nodeDevtoolEnvFileFlag(declaration.kind === 'paths' ? declaration.paths : ['.env']);
     };
     // One function builds the flag for new, app and devtool enable: the manifest
@@ -657,7 +657,7 @@ describe('generated code and guidance', () => {
       planNodeDevtool(
         h.fs.read('/work/api/package.json'),
         'package.json',
-        flagFromConfig(h.fs.read('/work/api/setu.config.ts')),
+        await flagFromConfig(h.fs.read('/work/api/setu.config.ts')),
       ),
     ).toEqual({ ok: true });
 
@@ -667,7 +667,7 @@ describe('generated code and guidance', () => {
       planNodeDevtool(
         h.fs.read('/work/ws/apps/orders/package.json'),
         'package.json',
-        flagFromConfig(h.fs.read('/work/ws/apps/orders/setu.config.ts')),
+        await flagFromConfig(h.fs.read('/work/ws/apps/orders/setu.config.ts')),
       ),
     ).toEqual({ ok: true });
   });

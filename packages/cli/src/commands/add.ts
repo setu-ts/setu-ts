@@ -119,7 +119,8 @@ import {
   TEST_SERVER_PATH,
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
-import { envFileDeclaration, isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
+import { isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
+import { envFileDeclaration, type EnvFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
@@ -3219,12 +3220,12 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
  *
  * @param configText - The configuration, or undefined for a project without one
  * @returns The file, `.env` without a configuration, or undefined when the
- *   configuration loads none, loads `.env.test` alone, or names it in a form the
- *   CLI cannot read
+ *   configuration loads none, loads `.env.test` alone, or names it in a form
+ *   the CLI cannot read
  */
-function dotenvFile(configText: string | undefined): string | undefined {
+async function dotenvFile(configText: string | undefined): Promise<string | undefined> {
   if (configText === undefined) return '.env';
-  const declaration = envFileDeclaration(configText);
+  const declaration = await envFileDeclaration(configText);
   return declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
 }
 
@@ -3251,7 +3252,7 @@ async function planLocalServicesReadme(
   if (base === undefined || base.includes(`\n${LOCAL_TRANSPORT_HEADING}\n`)) return true;
   const configText = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
   if (configText === null) return false;
-  const envFile = dotenvFile(configText);
+  const envFile = await dotenvFile(configText);
   const example = envFile === undefined ? undefined : joinPath(dir, `${envFile}.example`);
   const tracked =
     example !== undefined &&
@@ -5418,7 +5419,7 @@ async function addOne(
       description: 'Use a random signing secret of at least 32 characters.',
       generated: 'secret',
     };
-    const declaration = configText === undefined ? undefined : envFileDeclaration(configText);
+    const declaration = configText === undefined ? undefined : await envFileDeclaration(configText);
     const envEdits: GeneratedFile[] = [];
     // The JWT secret this run generated, when it generated one: a generated
     // SIGNING_SECRET is drawn until it differs from it, because AuthPlugin
@@ -5568,7 +5569,9 @@ async function addOne(
       if (signedValuesRequested) {
         deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
         signedValuesProblem =
-          "This project's config names no dotenv file for its secrets, so signedValues was not added.";
+          declaration?.kind === 'unreadable'
+            ? `The CLI could not tell which dotenv file ${CONFIG_MODULE} loads, so signedValues was not added.`
+            : "This project's config names no dotenv file for its secrets, so signedValues was not added.";
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
@@ -5990,7 +5993,7 @@ async function addOne(
     // cannot read, gets no guess.
     const declaration =
       configText !== undefined
-        ? envFileDeclaration(configText)
+        ? await envFileDeclaration(configText)
         : ({ kind: 'paths', paths: ['.env'] } as const);
     const envFile = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
     const updated: string[] = [];
@@ -6284,19 +6287,18 @@ async function addOne(
           `  ${MODULE_CONTEXT_PATH} was edited, so it was left alone: start its test application with DatabasePlugin({ type: 'memory' }) for services that read the database.`,
         );
     }
+    // The paths the configuration declares, `.env` when none is readable: the
+    // rendered drizzle/prisma config reads exactly those files.
+    const declared = configText === undefined ? undefined : await envFileDeclaration(configText);
+    const envPaths = declared?.kind === 'paths' ? declared.paths : ['.env'];
     const config = databaseConfig(
       backendArm,
       // The dialect the project actually runs: a kept config's dialect wins over
       // the flag, so the dotenv names the URL the app's server speaks.
       schemaDialect,
-      configText === undefined
-        ? ['.env']
-        : (() => {
-            const declaration = envFileDeclaration(configText);
-            return declaration.kind === 'paths' ? declaration.paths : ['.env'];
-          })(),
+      envPaths,
       runtime,
-      resolveEnvFile(runtime, configText) !== undefined,
+      (await resolveEnvFile(runtime, configText)) !== undefined,
     );
     if (config !== undefined) {
       const env = await planAddEnvVariable(
@@ -7458,7 +7460,7 @@ async function startTaskBlocks(
  * @returns The message for the log sink
  */
 function secretEnvironmentLine(
-  declaration: ReturnType<typeof envFileDeclaration> | undefined,
+  declaration: EnvFileDeclaration | undefined,
   variableName: string,
 ): string {
   return declaration?.kind === 'absent'

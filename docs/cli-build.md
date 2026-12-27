@@ -210,13 +210,15 @@ setu db:migrate -- --verbose --dry
 - The printed registration line names `keyName` only for a non-default variable; with `--dir` and a
   relative `--file`, a line says the path is relative to that directory, where the app must start.
 - A project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, or an
-  `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI finds it cannot read
-  (`envFilePath: file`, `envFilePath: file()`, a template literal, or a path that is not a plain
-  relative one, such as `./.env` or one outside the project), prints the key once, only when it
-  created the file, and names the variable to store it as — `SETU_CREDENTIALS_KEY` unless
-  `--key-name` says otherwise. Write `envFilePath: ` followed by a plain path or a list of them: the
-  CLI reads the text without running it, so it can misread another form and write the key to a file
-  your application does not load.
+  `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI cannot read, prints the
+  key once, only when it created the file, and names the variable to store it as —
+  `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
+- The CLI reads `envFilePath` from the parsed configuration without running it: a plain relative
+  path or a list of them, written in the call or in a `const` of the same file. The call is
+  `ConfigPlugin`, `loadConfig` or a starter's `config` option, imported from its package. It does
+  not guess at anything else, such as a computed value (`file()`, `'.env.' + name`), an imported
+  one, options it cannot follow, calls that disagree, or a path like `./.env` or one outside the
+  project.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

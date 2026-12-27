@@ -132,10 +132,11 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  * committed example carries. That file is never `.env.test`, which is committed; a
  * project that loads no other (a Deno one whose configuration declares no
  * `envFilePath`, or one that lists only `.env.test`), or whose
- * `envFilePath` the CLI finds it cannot read (`envFilePath: file`, for example), gets the
- * key printed exactly once, only when this run created the file. A form
- * `envFileDeclaration` in `templates/env-file.ts` misreads can send the key to a file
- * the application does not load. In a workspace member whose
+ * `envFilePath` the reader cannot prove (a computed value, for example), gets the
+ * key printed exactly once, only when this run created the file. The
+ * declaration is read from the parsed syntax tree by `envFileDeclaration`, and
+ * a form it cannot prove is never guessed at — the key is printed instead of
+ * written where the application may not load it. In a workspace member whose
  * dotenv file is a custom name the generated `.env`/`.env.*` rules miss, the path is
  * recorded in `setu.workspace.json` so the root `.dockerignore` lists it. An
  * existing target is refused, never overwritten, so values change only through
@@ -260,7 +261,7 @@ async function credentialsUnlocked(
     const runtime = await detectTargetRuntime(deps.fs, dir);
     const config = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
     if (config === null) return EXIT_ERROR;
-    const envFile = resolveEnvFile(runtime, config ?? undefined);
+    const envFile = await resolveEnvFile(runtime, config ?? undefined);
     // A workspace member with a custom dotenv name needs that name in the
     // manifest: the root `.dockerignore` is rendered from it, and the generated
     // `.env`/`.env.*` rules cannot cover a name they do not match.

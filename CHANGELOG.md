@@ -208,6 +208,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (#PENDING) — Commands that write keys and secrets read `envFilePath` from the parsed
+  configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
+  `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
+  the variable for you to set.
 - **cli** (#660) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
   500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
   Not breaking: an existing project keeps its files

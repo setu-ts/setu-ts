@@ -1050,7 +1050,9 @@ describe('runAdoptCommand', () => {
     const withEnv = (envFilePath: string, files: Readonly<Record<string, string>>) =>
       harness({
         ...PROJECT,
-        '/work/svc/setu.config.ts': `export const config = { envFilePath: '${envFilePath}', envFileOptional: true };\n`,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: '${envFilePath}', envFileOptional: true });\n`,
         ...files,
       });
 
@@ -1120,7 +1122,9 @@ describe('runAdoptCommand', () => {
       for (const existing of ['coverage/', 'coverage/\n']) {
         const fs = createFakeFs({
           ...PROJECT,
-          '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
+          '/work/svc/setu.config.ts':
+            "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+            `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
           '/work/svc/.env': 'SECRET=1\n',
           '/work/svc/apps/svc/.gitignore': existing,
         });
@@ -1156,7 +1160,9 @@ describe('runAdoptCommand', () => {
       const target = '/work/svc/apps/svc/.gitignore';
       const fs = createFakeFs({
         ...PROJECT,
-        '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
         '/work/svc/.env': 'SECRET=1\n',
         [target]: 'x'.repeat(64 * 1024 + 1),
       });
@@ -1252,7 +1258,9 @@ describe('runAdoptCommand', () => {
       // would list the whole directory as one move rather than walk it.
       const fs = createFakeFs({
         ...PROJECT,
-        '/work/svc/setu.config.ts': `export const config = { envFilePath: 'src', envFileOptional: true };\n`,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: 'src', envFileOptional: true });\n`,
       });
       const plan = await planAdoption(fs, '/work/svc', 'apps/svc');
 
@@ -1265,7 +1273,9 @@ describe('runAdoptCommand', () => {
       // A second move would list the same destination twice.
       const fs = createFakeFs({
         ...PROJECT,
-        '/work/svc/setu.config.ts': `export const config = { envFilePath: 'README.md', envFileOptional: true };\n`,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: 'README.md', envFileOptional: true });\n`,
       });
       const plan = await planAdoption(fs, '/work/svc', 'apps/svc');
 
@@ -1278,7 +1288,9 @@ describe('runAdoptCommand', () => {
     it('refuses a configured path that resolves outside the project', async () => {
       const fs = createFakeFs({
         ...PROJECT,
-        '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
         '/work/svc/.env': 'SECRET=1\n',
       });
       const realPath = fs.realPath?.bind(fs);
@@ -1299,7 +1311,9 @@ describe('runAdoptCommand', () => {
       // it has read.
       const fs = createFakeFs({
         ...PROJECT,
-        '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
         '/work/svc/.env': 'SECRET=1\n',
       });
       const readFile = fs.readFile.bind(fs);
@@ -2588,7 +2602,9 @@ describe('walkProjectFiles on a large folder', () => {
 /** A project whose own config moves a dotenv pair with the member. */
 const DOTENV_PROJECT: Readonly<Record<string, string>> = {
   ...PROJECT,
-  '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
+  '/work/svc/setu.config.ts':
+    "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+    `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
   '/work/svc/.env': 'SECRET=1\n',
   '/work/svc/.env.example': 'SECRET=\n',
 };

@@ -24,7 +24,8 @@
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
-import { envFileDeclaration, localDotenvPath } from '../templates/env-file.ts';
+import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
+import { localDotenvPath } from '../templates/env-file.ts';
 import { ENV_TEST_IGNORE_LINE, isEnvTestPath } from '../templates/env-test-file.ts';
 import type { EnvVariable } from '../templates/registry.ts';
 import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
@@ -104,21 +105,22 @@ export function withEnvVariable(
  * loads none.
  *
  * The same resolution every secret-writing command follows: Cloudflare Workers
- * keep theirs in `.dev.vars`; a configuration that declares `envFilePath` names
- * the file ({@linkcode localDotenvPath}, so never `.env.test`); a
- * project with no configuration at all keeps the `.env` convention; and a Deno
- * project whose configuration declares no dotenv file loads none, so it gets no
- * guess.
+ * keep theirs in `.dev.vars`; a configuration that declares `envFilePath` —
+ * read from the parsed syntax tree by {@linkcode envFileDeclaration} — names
+ * the file ({@linkcode localDotenvPath}, so never `.env.test`); a project with
+ * no configuration at all keeps the `.env` convention; and a Deno project
+ * whose configuration declares no dotenv file loads none, so it gets no guess.
+ * A declaration the reader cannot prove (`unreadable`) gets no guess either.
  *
  * @param runtime - The project's target runtime
  * @param config - The project's `setu.config.ts` text, when it has one
  * @returns The dotenv file relative to the project directory, or `undefined`
  */
-export function resolveEnvFile(
+export async function resolveEnvFile(
   runtime: TargetRuntime,
   config: string | undefined,
-): string | undefined {
-  const declaration = config === undefined ? undefined : envFileDeclaration(config);
+): Promise<string | undefined> {
+  const declaration = config === undefined ? undefined : await envFileDeclaration(config);
   return runtime === 'cloudflare-workers'
     ? '.dev.vars'
     : declaration?.kind === 'paths'
@@ -154,7 +156,7 @@ export async function planAddEnvVariable(
 ): Promise<
   { readonly ok: true; readonly envFile?: string; readonly added: boolean } | { readonly ok: false }
 > {
-  const envFile = resolveEnvFile(runtime, config);
+  const envFile = await resolveEnvFile(runtime, config);
   if (envFile === undefined) return { ok: true, added: false };
   const local = typeof value === 'function' ? value() : value;
   let added = false;
