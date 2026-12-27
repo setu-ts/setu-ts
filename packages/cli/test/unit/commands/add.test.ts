@@ -1766,7 +1766,7 @@ describe('M121 transport additions', () => {
   it('does not take an unrelated object with the same literal for the configured call', async () => {
     const source = `import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' };
-export function createApp(): IKernelApplication {
+export function createApp(_env?: unknown, devtool?: { plugins?: readonly IPlugin[] }): IKernelApplication {
   return createApplication({ plugins: [MessagingPlugin(), ...(devtool?.plugins ?? [])] });
 }
 `;
@@ -2252,7 +2252,10 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
         'envFilePath: process.env.ENV_FILE',
         'The CLI cannot tell which dotenv file setu.config.ts loads',
       ],
-      ["envFileOptional: true, other: '.env'", 'loads no dotenv file (no envFilePath)'],
+      [
+        "envFileOptional: true, other: '.env'",
+        'setu.config.ts loads no dotenv file (no envFilePath)',
+      ],
     ] as const) {
       const h = await scaffold();
       const before = await retarget(h, value);
@@ -2260,9 +2263,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
       expect(await h.run(['queue', '--queue', 'redis', '--dir', '/app/portal'])).toBe(0);
       expect(h.read('/app/portal/.env')).toBe(before);
       expect(h.read('/app/portal/.env.example')).toBe(example);
-      expect(h.out.join('\n')).toContain(
-        `setu.config.ts ${reason}; set REDIS_URL where the app reads it.`,
-      );
+      expect(h.out.join('\n')).toContain(`${reason}; set REDIS_URL where the app reads it.`);
       expect(h.out.join('\n')).not.toContain('Added REDIS_URL');
     }
   });
@@ -2924,7 +2925,10 @@ const CLASS_BASED_MANIFEST = JSON.stringify(
 /** The class-based config with its decorator wiring removed: a functional scaffold. */
 const FUNCTIONAL_CONFIG = `import { createApplication } from '@setu-ts/kernel';
 
-export function createApp() {
+export function createApp(
+  _env?: Readonly<Record<string, unknown>>,
+  devtool?: { plugins?: readonly IPlugin[] },
+) {
   return createApplication({
     plugins: [
       ...(devtool?.plugins ?? []),
@@ -2937,7 +2941,10 @@ const CLASS_BASED_INGRESS_CONFIG = `import { createApplication } from '@setu-ts/
 import { DecoratorPlugin } from '@setu-ts/decorator-plugin';
 import { INGRESS_HANDLERS } from './src/ingress/index.ts';
 
-export function createApp() {
+export function createApp(
+  _env?: Readonly<Record<string, unknown>>,
+  devtool?: { plugins?: readonly IPlugin[] },
+) {
   return createApplication({
     plugins: [
       DecoratorPlugin({
@@ -3784,7 +3791,7 @@ describe('runAddCommand', () => {
   // the configuration still read it — a TS2339 produced entirely by CLI commands.
   it('keeps the backplane row across a later add', async () => {
     const source = CLASS_BASED_INGRESS_CONFIG.replace(
-      'export function createApp() {',
+      'export function createApp(\n  _env?: Readonly<Record<string, unknown>>,\n  devtool?: { plugins?: readonly IPlugin[] },\n) {',
       `export function createApp(\n  devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },\n): IKernelApplication {`,
     );
     const h = harness({
@@ -3862,7 +3869,7 @@ describe('runAddCommand', () => {
 
   it('refreshes an opted-in source module and gates the newly wired plugin', async () => {
     const source = CLASS_BASED_INGRESS_CONFIG.replace(
-      'export function createApp() {',
+      'export function createApp(\n  _env?: Readonly<Record<string, unknown>>,\n  devtool?: { plugins?: readonly IPlugin[] },\n) {',
       `export function createApp(\n  devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },\n): IKernelApplication {`,
     );
     const h = harness({
@@ -7294,7 +7301,7 @@ describe('account-flow choices', () => {
     // A functional config whose one provider call lives at module level, bound to
     // a const passed in `plugins`.
     const moduleCall = (call: string, imp: string): string =>
-      `import { createApplication } from '@setu-ts/kernel';\n${imp}\nconst made = ${call};\n\nexport function createApp() {\n  return createApplication({\n    plugins: [made, ...(devtool?.plugins ?? [])],\n  });\n}\n`;
+      `import { createApplication } from '@setu-ts/kernel';\n${imp}\nconst made = ${call};\n\nexport function createApp(\n  _env?: Readonly<Record<string, unknown>>,\n  devtool?: { plugins?: readonly IPlugin[] },\n) {\n  return createApplication({\n    plugins: [made, ...(devtool?.plugins ?? [])],\n  });\n}\n`;
     // A starter config with the given options and an optional registered call.
     const starterConfig = (
       starterSymbol: string,

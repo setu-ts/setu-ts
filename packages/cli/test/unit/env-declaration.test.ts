@@ -937,7 +937,8 @@ describe('generated projects keep being read', () => {
       });
       expect(code, out.join('\n')).toBe(0);
       const config = fs.read('/work/shop/setu.config.ts');
-      expect(config).toContain('DEVTOOL_SOURCES');
+      // Only a project with a ConfigPlugin has a source list for the devtool to extend.
+      expect(config.includes('DEVTOOL_SOURCES'), runtime).toBe(expected !== ABSENT);
       expect(await envFileDeclaration(config), runtime).toEqual(expected);
     }
   });
