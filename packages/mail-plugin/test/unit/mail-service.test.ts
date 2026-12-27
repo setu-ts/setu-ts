@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Component, IViewEngine } from '@setu-ts/common';
 
 import { MailService } from '../../src/services/mail-service.ts';
+import type { MailServiceOptions } from '../../src/services/mail-service.ts';
 import { TemplateEngine } from '../../src/templates/template-engine.ts';
 import type { MailProvider, OutgoingMail } from '../../src/interfaces/index.ts';
 
@@ -244,5 +245,110 @@ describe('MailService.sendTemplate — component arm (M102)', () => {
       svc.sendTemplate('welcome', { to: 'u@x.com', subject: 'W' }, { name: 'Ada' }),
     ).rejects.toThrow('render failed');
     expect(provider.sent).toHaveLength(0);
+  });
+});
+
+/** A promise that rejects 5 ms after it was made. */
+function lateRejection(): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error('failed 5 ms later')), 5);
+  });
+}
+
+/**
+ * Asserts the constructor refuses with a message naming `expected`, and that
+ * no rejected value among the refused inputs surfaces as an unhandled
+ * rejection.
+ */
+async function refusedAtConstruction(build: () => unknown, expected: string): Promise<void> {
+  const unhandledRejection = vi.fn();
+  process.on('unhandledRejection', unhandledRejection);
+  try {
+    expect(build).toThrow(expected);
+  } finally {
+    // A refusal observes every promise it was given; give a 5 ms rejection
+    // its turn before the listener goes away.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    process.off('unhandledRejection', unhandledRejection);
+  }
+  expect(unhandledRejection).not.toHaveBeenCalled();
+}
+
+describe('MailService constructor — interceptors and event sink', () => {
+  const engine = (): TemplateEngine => new TemplateEngine({ file: { text: 'body' } });
+
+  it.each([
+    { label: '{}', make: () => ({}) },
+    { label: 'text', make: () => 'nope' },
+    { label: 'a number', make: () => 42 },
+    { label: 'null', make: () => null },
+    { label: 'a promise that fails 5 ms later', make: lateRejection },
+  ])('refuses interceptors that are $label, naming the option', async ({ make }) => {
+    const value = make();
+    await refusedAtConstruction(
+      () =>
+        new MailService(new RecordingProvider(), engine(), {
+          interceptors: [value] as never,
+        }),
+      'interceptors[0]',
+    );
+  });
+
+  it.each([
+    { label: '{}', make: () => ({}) },
+    { label: 'text', make: () => 'nope' },
+    { label: 'a number', make: () => 42 },
+    { label: 'null', make: () => null },
+    { label: 'a promise that fails 5 ms later', make: lateRejection },
+  ])('refuses an event sink that is $label, naming the option', async ({ make }) => {
+    const value = make();
+    await refusedAtConstruction(
+      () =>
+        new MailService(new RecordingProvider(), engine(), {
+          onEvent: value as never,
+        }),
+      'onEvent',
+    );
+  });
+
+  it('refuses an interceptors value that is no list, naming the option', async () => {
+    await refusedAtConstruction(
+      () =>
+        new MailService(new RecordingProvider(), engine(), {
+          interceptors: 'nope' as never,
+        }),
+      "'interceptors' must be a list of functions",
+    );
+  });
+
+  it('keeps interceptors left out, undefined, empty, and a working sink and interceptor, working', async () => {
+    const provider = new RecordingProvider();
+    const events: string[] = [];
+    const svc = new MailService(provider, engine(), {
+      interceptors: [(message) => ({ ...message, subject: `Interceptor — ${message.subject}` })],
+      onEvent: (event) => {
+        events.push(event.type);
+        return Promise.resolve();
+      },
+    });
+    await svc.send({ from: 'a@x.com', to: 'b@x.com', subject: 'Hello', text: 'body' });
+    // The interceptor ran, in order, before the provider saw the message.
+    expect(provider.sent).toHaveLength(1);
+    expect(provider.sent[0]?.subject).toBe('Interceptor — Hello');
+    // The sink received the lifecycle events of the send.
+    expect(events).toEqual(['sending', 'sent']);
+
+    // Left out, undefined and empty all keep sending without any of them.
+    const without: readonly MailServiceOptions[] = [
+      {},
+      { interceptors: undefined, onEvent: undefined } as unknown as MailServiceOptions,
+      { interceptors: [] },
+    ];
+    for (const options of without) {
+      const plain = new MailService(new RecordingProvider(), engine(), options);
+      await expect(
+        plain.send({ from: 'a@x.com', to: 'b@x.com', subject: 'Hello', text: 'body' }),
+      ).resolves.toBeUndefined();
+    }
   });
 });

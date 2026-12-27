@@ -57,6 +57,21 @@ function readList<T>(name: 'routes' | 'behaviors', value: readonly T[] | undefin
 }
 
 /**
+ * Checks one entry of `behaviors`: a declared one, or the one its factory
+ * returned.
+ *
+ * @param behavior - The entry
+ * @param index - Its index in the declared list
+ * @returns The same entry
+ * @throws {TypeError} When the entry is no object with a `handle` method
+ */
+function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
+  checks.required.object(`behaviors[${index}]`, behavior);
+  checks.required.func(`behaviors[${index}].handle`, behavior.handle);
+  return behavior;
+}
+
+/**
  * Creates the WebSocketPlugin.
  *
  * Registers an {@linkcode IWebSocketService} under `CAPABILITIES.WEBSOCKET`.
@@ -87,8 +102,9 @@ function readList<T>(name: 'routes' | 'behaviors', value: readonly T[] | undefin
  *   not a list of absolute http(s) origins
  * @throws {TypeError} When `scalingNotice` is not a boolean,
  *   `heartbeatPayload` is not text, a number option is not a number, `routes`
- *   or `behaviors` is not a list, or a declared route's path, handlers or
- *   options are not of their documented type
+ *   or `behaviors` is not a list, a declared route's path, handlers or
+ *   options are not of their documented type, or a declared `behaviors`
+ *   entry is no object with a `handle` method
  * @throws {RangeError} When `maxConnections` or `maxMessageBytes` is not a
  *   whole number from 0 to 2^31-1, `heartbeatMs` or `idleTimeoutMs` is
  *   negative or not finite, or `heartbeatMs` is above 2^31-1
@@ -117,6 +133,13 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
     resolveRoute(definition.path, definition.handlers, definition.options, where);
   }
   const behaviors = readList('behaviors', options?.behaviors);
+  // Declared entries are checked HERE, in the plugin factory, before anything
+  // is registered. A factory entry (a function) is checked when it is called
+  // at `onInit`, right after it is resolved, so a wrong result still stops
+  // the start.
+  for (const [index, entry] of behaviors.entries()) {
+    if (typeof entry !== 'function') checkBehavior(entry, index);
+  }
 
   // The registration arms are split ONCE, here at plugin construction, so
   // `register` and the `onInit` hook each read a single list (the M70d arm
@@ -295,10 +318,13 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
           service.replaceIngressBehaviors(
             behaviors.map((entry, index) =>
               typeof entry === 'function'
-                ? resolveRegistryEntry(
-                    entry,
-                    ctx.services,
-                    `WebSocketPlugin({ behaviors })[${index}]`,
+                ? checkBehavior(
+                    resolveRegistryEntry(
+                      entry,
+                      ctx.services,
+                      `WebSocketPlugin({ behaviors })[${index}]`,
+                    ),
+                    index,
                   )
                 : entry,
             ),

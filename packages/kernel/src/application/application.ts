@@ -627,6 +627,10 @@ class Application implements IKernelApplication {
     // later `register()` calls refuse the same values before anything is kept.
     checks.required.object('plugin', plugin);
     checks.number('priority', plugin.priority);
+    // A plugin without a `register` method can never run: refuse it here, at
+    // registration, rather than at `start()`. Reading the member reaches an
+    // inherited one, so a class instance keeps working.
+    checks.required.func('plugin.register', plugin.register);
     this.#plugins.push(plugin);
     return this;
   }

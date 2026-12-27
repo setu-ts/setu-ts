@@ -233,14 +233,20 @@ export class MailService implements IMailer {
    * @param templates - The template engine (built from plugin options)
    * @param options - Default sender, interceptors, the event sink and the
    *   sink-failure logger
+   * @throws {TypeError} When `defaultFrom` is not text, an `interceptors`
+   *   entry is no function, or a present `onEvent` is no function
    */
   constructor(provider: MailProvider, templates: TemplateEngine, options?: MailServiceOptions) {
     this.#provider = provider;
     this.#templates = templates;
     this.#defaultFrom = checks.text('defaultFrom', options?.defaultFrom);
     this.#probe = buildProbe(provider, options?.probeTiming);
-    this.#interceptors = options?.interceptors ?? [];
-    this.#onEvent = options?.onEvent;
+    // Checked at construction, so a directly built service refuses an
+    // interceptor or sink that can never run instead of failing at the first
+    // send. (`MailPlugin` validates its own `interceptors` option with its
+    // own messages before it builds this service.)
+    this.#interceptors = checks.functionList('interceptors', options?.interceptors) ?? [];
+    this.#onEvent = checks.func('onEvent', options?.onEvent);
     this.#logger = options?.logger;
   }
 

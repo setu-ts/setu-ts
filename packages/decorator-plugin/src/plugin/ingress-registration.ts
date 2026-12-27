@@ -30,6 +30,7 @@ import {
   causeMessage,
   composeBehaviorChain,
   NO_ACKNOWLEDGEMENT,
+  optionChecks,
   parseBatchSubscribeOptions,
   resolveRegistryEntry,
 } from '@setu-ts/common';
@@ -43,6 +44,9 @@ import type {
 } from '../metadata/metadata-store.ts';
 import { metadataStore } from '../metadata/metadata-store.ts';
 import { carrierOwner } from '../metadata/pending.ts';
+
+/** The checks for this package's own options. */
+const checks = optionChecks('decorator-plugin');
 
 type Method = (...args: unknown[]) => unknown | Promise<unknown>;
 
@@ -387,12 +391,38 @@ function ingressBehaviors(
 }
 
 /**
+ * Checks one behaviour a `@UseIngressBehaviors` factory returned: the class
+ * and method the decorator sits on are named beside the decorator and the
+ * entry's declared index, so the refusal points at the exact declaration.
+ *
+ * @param behavior - The factory's result
+ * @param target - The class carrying the decorator
+ * @param handler - The decorated method's name
+ * @param index - The entry's index in the method's declared list
+ * @returns The same behaviour
+ * @throws {TypeError} When the result is no object with a `handle` method
+ */
+function checkedResolvedBehavior(
+  behavior: IIngressBehavior,
+  target: Constructor,
+  handler: string,
+  index: number,
+): IIngressBehavior {
+  const at = `${memberLabel(target, handler)} (@UseIngressBehaviors[${index}])`;
+  checks.required.object(at, behavior);
+  checks.required.func(`${at}.handle`, behavior.handle);
+  return behavior;
+}
+
+/**
  * Resolves one handler's recorded behaviours against the registry: an
  * `IIngressBehavior` passes through, a `RegistryFactory` is called ONCE here
  * at registration — the same rule `MessagingPlugin({ behaviors })` and
  * `QueuePlugin({ behaviors })` apply to their own lists. A throwing factory
  * refuses `start()` naming the class and method, with the original error as
- * `cause`.
+ * `cause`. A factory's result is checked right after it is resolved, so a
+ * result that can never wrap a handler also refuses `start()`, naming the
+ * class, the method, the decorator and the entry's index.
  */
 function resolveBehaviors(
   ctx: IPluginContext,
@@ -400,12 +430,17 @@ function resolveBehaviors(
   handler: string,
   behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[],
 ): readonly IIngressBehavior[] {
-  return behaviors.map((behavior) =>
+  return behaviors.map((behavior, index) =>
     typeof behavior === 'function'
-      ? resolveRegistryEntry(
-          behavior,
-          ctx.services,
-          `${memberLabel(target, handler)} (@UseIngressBehaviors)`,
+      ? checkedResolvedBehavior(
+          resolveRegistryEntry(
+            behavior,
+            ctx.services,
+            `${memberLabel(target, handler)} (@UseIngressBehaviors)`,
+          ),
+          target,
+          handler,
+          index,
         )
       : behavior,
   );

@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES, RouteRegistrationError } from '@setu-ts/common';
 import type {
   EnvVarSpec,
@@ -539,6 +539,78 @@ describe('options objects', () => {
       expect(() => new Router().get('/x', value as RouteDefinition), label).toThrow(
         RouteRegistrationError,
       );
+    }
+  });
+});
+
+describe('a plugin is received through one gate', () => {
+  it.each([
+    {
+      label: 'an object without a register method',
+      make: (): unknown => ({ name: 'empty', version: '1.0.0' }),
+    },
+    {
+      label: 'a register member that is undefined',
+      make: (): unknown => ({ name: 'u', version: '1.0.0', register: undefined }),
+    },
+    {
+      label: 'a register member that is null',
+      make: (): unknown => ({ name: 'n', version: '1.0.0', register: null }),
+    },
+    {
+      label: 'a register member that is text',
+      make: (): unknown => ({ name: 't', version: '1.0.0', register: 'nope' }),
+    },
+    {
+      label: 'a register member that is a number',
+      make: (): unknown => ({ name: 'i', version: '1.0.0', register: 42 }),
+    },
+    {
+      label: 'a register member that is a promise failing 5 ms later',
+      make: (): unknown => ({
+        name: 'p',
+        version: '1.0.0',
+        register: new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('failed 5 ms later')), 5);
+        }),
+      }),
+    },
+  ])('refuses $label, naming plugin.register, at both ways a plugin gets in', async ({ make }) => {
+    const unhandledRejection = vi.fn();
+    process.on('unhandledRejection', unhandledRejection);
+    try {
+      const plugin = make() as IPlugin;
+      // `createApplication({ plugins })` and a later `register()` call both
+      // reach the one gate, before the application is started at all.
+      expect(() => createApplication().register(plugin)).toThrow('plugin.register');
+      expect(() => createApplication({ plugins: [plugin] })).toThrow('plugin.register');
+      // The refusal observes the promise it was given; give it its turn.
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    } finally {
+      process.off('unhandledRejection', unhandledRejection);
+    }
+    expect(unhandledRejection).not.toHaveBeenCalled();
+  });
+
+  it('keeps a class instance whose register is inherited working, and serves a request', async () => {
+    class InheritedRegisterPlugin implements IPlugin {
+      readonly name = 'inherited-register';
+      readonly version = '1.0.0';
+      register(ctx: IPluginContext): void {
+        ctx.router.get('/inherited', {
+          handler: (ctx: IRequestContext) => ctx.response.text('served'),
+        });
+      }
+    }
+    class Sub extends InheritedRegisterPlugin {}
+
+    const app = createApplication({ plugins: [runtimePlugin(), new Sub()] });
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'GET', url: 'http://localhost/inherited' });
+      expect(response.body).toBe('served');
+    } finally {
+      await app.stop();
     }
   });
 });

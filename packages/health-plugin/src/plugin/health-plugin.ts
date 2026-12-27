@@ -66,11 +66,27 @@ function createDisabledHealthSource(): IHealthDiagnosticsSource {
   };
 }
 
+/**
+ * Checks one indicator: a declared instance of `indicators`, or the one its
+ * factory returned.
+ *
+ * @param indicator - The indicator
+ * @param index - Its index in the declared list
+ * @returns The same indicator
+ * @throws {TypeError} When the indicator is no object, or its `check` is no
+ *   function
+ */
+function checkedIndicator(indicator: IHealthIndicator, index: number): IHealthIndicator {
+  checks.required.object(`indicators[${index}]`, indicator);
+  checks.required.func(`indicators[${index}].check`, indicator.check);
+  return indicator;
+}
+
 function checkedIndicatorEntry(entry: unknown, index: number): HealthIndicatorEntry {
   if (typeof entry === 'function') {
     return checks.required.func(`indicators[${index}]`, entry as RegistryFactory<IHealthIndicator>);
   }
-  return checks.required.object(`indicators[${index}]`, entry as IHealthIndicator);
+  return checkedIndicator(entry as IHealthIndicator, index);
 }
 
 /**
@@ -78,7 +94,9 @@ function checkedIndicatorEntry(entry: unknown, index: number): HealthIndicatorEn
  *
  * @param options - Plugin configuration options
  * @returns A plugin that registers an `IHealthService` under `'health'`
- * @throws {TypeError} If details is not a boolean or readiness membership is invalid
+ * @throws {TypeError} If details is not a boolean, readiness membership is
+ *   invalid, or a declared indicator entry is no object with a `check`
+ *   function
  *
  * @example
  * ```typescript
@@ -269,10 +287,15 @@ export function HealthPlugin(options?: HealthPluginOptions): IPlugin {
       // A factory that throws rejects start(), naming the option and entry.
       ctx.lifecycle.onInit(() => {
         for (const slot of factories) {
-          const indicator = resolveRegistryEntry(
-            slot.entry,
-            ctx.services,
-            `HealthPlugin({ indicators })[${slot.index}]`,
+          // The factory's result is checked right after it is resolved, so a
+          // result that can never report still stops the start.
+          const indicator = checkedIndicator(
+            resolveRegistryEntry(
+              slot.entry,
+              ctx.services,
+              `HealthPlugin({ indicators })[${slot.index}]`,
+            ),
+            slot.index,
           );
           registerIndicator(indicator);
         }
