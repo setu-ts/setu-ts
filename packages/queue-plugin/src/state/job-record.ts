@@ -14,8 +14,8 @@
  * @module
  */
 
-import type { JobProgress, JobState, JobStateRecord } from '@setu-ts/common';
-import { checks } from '../options.ts';
+import type { JobProgress, JobState, JobStateRecord, JsonValue } from '@setu-ts/common';
+import { checks, MAX_JOB_ATTEMPTS } from '../options.ts';
 
 /**
  * The `failure.name` stored beside a `completed` job whose resolved value was
@@ -181,8 +181,58 @@ export function enqueueRecordFields(
   return { id, name, state, attempts: '0', enqueuedAt: String(enqueuedAtMs) };
 }
 
+/** The states a stored record may carry; any other value is damage. */
+const RECORD_STATES: ReadonlySet<string> = new Set([
+  'waiting',
+  'delayed',
+  'active',
+  'completed',
+  'failed',
+]);
+
+/** The span of a JavaScript date, in milliseconds. */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 /**
- * Rebuilds the committed record from stored hash fields.
+ * Reads one stored JSON field.
+ *
+ * @param text - The field as stored
+ * @returns The value in an object, which tells a stored JSON `null` from a
+ * text that is no JSON; `null` for the latter
+ */
+function parseStoredJson(text: string): { readonly value: JsonValue } | null {
+  try {
+    return { value: JSON.parse(text) as JsonValue };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads one stored number.
+ *
+ * @param text - The field as stored
+ * @param max - The largest accepted value
+ * @returns The number, or `null` when the text is empty, no number, negative
+ * or above `max`
+ */
+function parseStoredNumber(text: string, max: number): number | null {
+  const value = text.trim() === '' ? Number.NaN : Number(text);
+  return value >= 0 && value <= max ? value : null;
+}
+
+/** Whether a stored value is one that `encodeJobProgress` writes. */
+function isJobProgress(value: JsonValue): value is JobProgress {
+  if (typeof value === 'number') return value >= 0 && value <= 100;
+  return typeof value === 'object' && value !== null && isJsonObject(value);
+}
+
+/**
+ * Rebuilds the committed record from stored hash fields. A field that does
+ * not survive its read — a state outside the known states, an attempt count
+ * or a timestamp that is no possible one, a progress no processor can report,
+ * a result that is no JSON — refuses the whole record: a half-readable record
+ * would present damaged storage as a job state.
  *
  * @param fields - The stored fields, with `id` and `name` present
  * @returns The record, or `null` when the fields do not describe a job
@@ -190,24 +240,34 @@ export function enqueueRecordFields(
 export function decodeJobRecord(fields: JobRecordFields): JobStateRecord | null {
   const { id, name, state, attempts, enqueuedAt } = fields;
   if (id === undefined || name === undefined || state === undefined) return null;
-  const parsedAttempts = Number(attempts ?? '0');
-  if (!Number.isFinite(parsedAttempts)) return null;
+  if (!RECORD_STATES.has(state)) return null;
+  const storedAttempts = parseStoredNumber(attempts ?? '0', Number.MAX_VALUE);
+  if (storedAttempts === null) return null;
+  const enqueuedMs = parseStoredNumber(enqueuedAt ?? '0', MAX_DATE_MS);
+  if (enqueuedMs === null) return null;
+  const finishedMs =
+    fields['finishedAt'] === undefined
+      ? undefined
+      : parseStoredNumber(fields['finishedAt'], MAX_DATE_MS);
+  if (finishedMs === null) return null;
+  const progressRead =
+    fields['progress'] === undefined ? undefined : parseStoredJson(fields['progress']);
+  if (progressRead === null) return null;
+  if (progressRead !== undefined && !isJobProgress(progressRead.value)) return null;
+  const resultRead = fields['result'] === undefined ? undefined : parseStoredJson(fields['result']);
+  if (resultRead === null) return null;
+  const failureName = fields['failure'];
   return {
     id,
     name,
     state: state as JobState,
-    attempts: parsedAttempts,
-    ...(fields['progress'] === undefined
-      ? {}
-      : { progress: JSON.parse(fields['progress']) as JobProgress }),
-    ...(fields['result'] === undefined ? {} : { result: JSON.parse(fields['result']) }),
-    ...(fields['failure'] === undefined || fields['failure'] === ''
-      ? {}
-      : { failure: { name: fields['failure'] } }),
-    enqueuedAt: new Date(Number(enqueuedAt ?? '0')),
-    ...(fields['finishedAt'] === undefined
-      ? {}
-      : { finishedAt: new Date(Number(fields['finishedAt'])) }),
+    // The count a body carries is brought to the same ceiling when it is read.
+    attempts: Math.min(Math.trunc(storedAttempts), MAX_JOB_ATTEMPTS),
+    ...(progressRead === undefined ? {} : { progress: progressRead.value as JobProgress }),
+    ...(resultRead === undefined ? {} : { result: resultRead.value }),
+    ...(failureName === undefined || failureName === '' ? {} : { failure: { name: failureName } }),
+    enqueuedAt: new Date(enqueuedMs),
+    ...(finishedMs === undefined ? {} : { finishedAt: new Date(finishedMs) }),
   };
 }
 

@@ -30,9 +30,11 @@ import {
   RATE_CONFIG_CONFLICT,
   REQUEUE_SCRIPT,
   RESERVE_SCRIPT,
+  SET_ASIDE_SCRIPT,
   UPDATE_PROGRESS_SCRIPT,
 } from './redis-queue-scripts.ts';
 import { checks } from '../options.ts';
+import { parseStoredJob } from './stored-job.ts';
 import {
   decodeJobRecord,
   type QueueResultsOptions,
@@ -211,6 +213,13 @@ export function validateClient(client: unknown): client is IRedisQueueClient {
 const MAX_DEAD_LETTER_TTL_MS = 8_640_000_000_000_000;
 
 /**
+ * The most unreadable bodies one reserve call sets aside. A run of unreadable
+ * bodies must not turn one reserve call into an unbounded walk of the ready
+ * set; the next call picks up where this one stopped.
+ */
+const RESERVE_MAX_SET_ASIDE = 100;
+
+/**
  * Checks the Redis options, for `QueuePlugin` and for `RedisQueue` itself.
  * `results` has its own check, `resolveResultsOptions`.
  *
@@ -323,6 +332,11 @@ export class RedisQueue implements QueueAdapter {
    * per name and setting — a NEW different setting warns again).
    */
   readonly #rateConflictWarned = new Set<string>();
+  /**
+   * Name-and-id keys whose damaged-record warning already fired (once per
+   * record — a repeated read of the same damaged record stays silent).
+   */
+  readonly #recordWarned = new Set<string>();
   #warnedInactiveLease = false;
   /** Renewed lease, present only while connected to an eval-capable client. */
   claimRenewal?: NonNullable<QueueAdapter['claimRenewal']>;
@@ -591,43 +605,72 @@ export class RedisQueue implements QueueAdapter {
     const readyKeys = this.#readyKeys(name);
     const processingKey = this.#key(name, 'processing');
     const jobsKey = this.#key(name, 'jobs');
+    const reserveKeys = [
+      ...readyKeys,
+      processingKey,
+      jobsKey,
+      this.#key(name, 'claims'),
+      this.#key(name, 'stalls'),
+      this.#key(name, 'claimseq'),
+      this.#key(name, 'rate'),
+      this.#key(name, 'rate', 'config'),
+      this.#recordPrefix(name),
+    ];
+    const limiterActive = limiter === undefined ? '0' : '1';
+    const limiterMax = limiter === undefined ? 0 : limiter.max;
+    const limiterDurationMs = limiter === undefined ? 0 : limiter.durationMs;
+    const recordsEnabled = this.#recordsKept() ? '1' : '0';
 
-    const atomic = this.#atomic(
-      [
-        ...readyKeys,
-        processingKey,
-        jobsKey,
-        this.#key(name, 'claims'),
-        this.#key(name, 'stalls'),
-        this.#key(name, 'claimseq'),
-        this.#key(name, 'rate'),
-        this.#key(name, 'rate', 'config'),
-        this.#recordPrefix(name),
-      ],
-      [
-        limit,
-        this.#visibilityTimeoutMs,
-        limiter === undefined ? '0' : '1',
-        limiter === undefined ? 0 : limiter.max,
-        limiter === undefined ? 0 : limiter.durationMs,
-        this.#recordsKept() ? '1' : '0',
-        // No nowMs: the script reads the server's TIME itself, so due
-        // selection and reclaim do not follow the caller's clock.
-      ],
-    );
-    if (atomic !== null) {
-      const rows = (await atomic(RESERVE_SCRIPT)) as unknown[];
-      // The conflict marker precedes the rows; the warning runs AFTER the
-      // rows are mapped and GUARDED: a throwing warn sink must
-      // never reject the reserve and strand the leased jobs in processing.
-      const conflict = typeof rows[0] === 'string' && rows[0] === RATE_CONFIG_CONFLICT;
-      if (conflict) rows.shift();
-      const leased = rows.map((row) => {
-        const [raw, stalls, claimToken] = row as readonly [string, number, string];
-        const job = JSON.parse(raw) as StoredJob<T>;
-        return { ...job, attempts: Math.max(job.attempts, 1) + stalls, claimToken };
-      });
-      if (conflict) this.#warnRateConflict(name, limiter);
+    if (typeof this.#client.eval === 'function') {
+      const leased: StoredJob<T>[] = [];
+      let setAside = 0;
+      // Unreadable rows give their slots back, so another round reads on until
+      // the slots are filled, nothing more is due, or the cap is reached.
+      while (leased.length < limit && setAside < RESERVE_MAX_SET_ASIDE) {
+        const atomic = this.#atomic(reserveKeys, [
+          limit - leased.length,
+          this.#visibilityTimeoutMs,
+          limiterActive,
+          limiterMax,
+          limiterDurationMs,
+          recordsEnabled,
+          // No nowMs: the script reads the server's TIME itself, so due
+          // selection and reclaim do not follow the caller's clock.
+        ]);
+        if (atomic === null) break;
+        let rows: unknown[];
+        try {
+          rows = (await atomic(RESERVE_SCRIPT)) as unknown[];
+        } catch (error) {
+          // The jobs of an earlier round are leased to this caller already, so
+          // they are handed over; the next reserve meets the fault again.
+          if (leased.length > 0) break;
+          throw error;
+        }
+        // The conflict marker precedes the rows; the warning runs GUARDED:
+        // a throwing warn sink must never reject the reserve and strand
+        // leased jobs in processing.
+        const conflict = typeof rows[0] === 'string' && rows[0] === RATE_CONFIG_CONFLICT;
+        if (conflict) rows.shift();
+        if (conflict) this.#warnRateConflict(name, limiter);
+        const unreadable: { id: string; token: string }[] = [];
+        for (const row of rows) {
+          const [id, raw, stalls, claimToken] = row as readonly [string, string, number, string];
+          const parsed = parseStoredJob(raw, name, id);
+          if (parsed === null) {
+            unreadable.push({ id, token: claimToken });
+            continue;
+          }
+          leased.push({
+            ...parsed,
+            attempts: Math.max(parsed.attempts, 1) + stalls,
+            claimToken,
+          } as StoredJob<T>);
+        }
+        if (unreadable.length === 0) break;
+        setAside += unreadable.length;
+        if (!(await this.#setAsideRows(name, unreadable, nowMs))) break;
+      }
       return leased;
     }
 
@@ -647,6 +690,7 @@ export class RedisQueue implements QueueAdapter {
     }
 
     const jobs: StoredJob<T>[] = [];
+    let setAside = false;
 
     // For each due job: remove from ready, add to processing, fetch payload
     for (const id of dueIds) {
@@ -658,13 +702,148 @@ export class RedisQueue implements QueueAdapter {
 
       // Fetch payload
       const raw = await this.#client.hget(jobsKey, id);
-      if (raw) {
-        const job = JSON.parse(raw) as StoredJob<T>;
-        jobs.push(job);
+      if (raw === null) {
+        // Nothing to deliver, and the id must not sit in processing forever.
+        await this.#client.zrem(processingKey, id);
+        continue;
       }
+      const parsed = parseStoredJob(raw, name, id);
+      if (parsed === null) {
+        await this.#setAside(name, id, '', nowMs);
+        this.#warnUnreadable(name, id);
+        setAside = true;
+        continue;
+      }
+      jobs.push(parsed as StoredJob<T>);
     }
+    if (setAside) await this.#sweepAfterSetAside(name, nowMs);
 
     return jobs as readonly StoredJob<T>[];
+  }
+
+  /**
+   * Sets aside the leased rows of one round whose stored body no reader
+   * accepts. The rows go together, so one that waits for its time limit does
+   * not use up the lease of the jobs taken with it. Rows that fail are
+   * reported once, stay leased, and are tried again when the lease runs out.
+   * A claim that another delivery took over is left alone, silently: that
+   * delivery owns the job.
+   *
+   * @param name - Job name
+   * @param rows - The id and claim token of each unreadable row
+   * @param nowMs - Caller time, stamped on the dead set
+   * @returns Whether at least one row was set aside
+   */
+  async #setAsideRows(
+    name: string,
+    rows: readonly { id: string; token: string }[],
+    nowMs: number,
+  ): Promise<boolean> {
+    const settled = await Promise.allSettled(
+      rows.map(({ id, token }) => this.#setAside(name, id, token, nowMs)),
+    );
+    let moved = false;
+    const failed: string[] = [];
+    settled.forEach((outcome, index) => {
+      const { id } = rows[index];
+      if (outcome.status === 'rejected') {
+        failed.push(id);
+      } else if (outcome.value) {
+        moved = true;
+        this.#warnUnreadable(name, id);
+      }
+    });
+    if (failed.length > 0) this.#warnSetAsideFailed(name, failed[0], failed.length);
+    if (moved) await this.#sweepAfterSetAside(name, nowMs);
+    return moved;
+  }
+
+  /**
+   * Moves one job with an unreadable body to the dead set, its bytes
+   * unchanged. With `eval` one claim-checked script does it; without, the
+   * payload moves before the dead-set insert, as in {@link RedisQueue.deadLetter}.
+   *
+   * @param name - Job name
+   * @param id - Job id
+   * @param token - The claim token of this delivery
+   * @param nowMs - Caller time, stamped on the dead set
+   * @returns `false` when another delivery holds the claim
+   */
+  async #setAside(name: string, id: string, token: string, nowMs: number): Promise<boolean> {
+    const client = this.#client;
+    if (client === null) throw new Error('RedisQueue is not connected');
+    const processingKey = this.#key(name, 'processing');
+    const deadKey = this.#key(name, 'dead');
+    const atomic = this.#atomic(
+      [
+        processingKey,
+        deadKey,
+        this.#key(name, 'jobs'),
+        this.#key(name, 'dead-jobs'),
+        this.#key(name, 'claims'),
+        this.#key(name, 'stalls'),
+        this.#key(name, 'rate'),
+        this.#recordPrefix(name),
+      ],
+      [
+        id,
+        token,
+        this.#retention() === null ? '0' : '1',
+        this.#recordsKept() ? '1' : '0',
+        this.#results === false ? 0 : this.#results.retainFailedMs,
+        nowMs,
+      ],
+    );
+    if (atomic !== null) return (await atomic(SET_ASIDE_SCRIPT)) !== 0;
+    await client.zrem(processingKey, id);
+    await this.#moveDeadLetterPayload(name, id);
+    await client.zadd(deadKey, nowMs, id);
+    return true;
+  }
+
+  /**
+   * Applies the dead-letter retention after a set-aside. A failure changes
+   * nothing for the jobs of the call: the next dead job sweeps again.
+   */
+  async #sweepAfterSetAside(name: string, nowMs: number): Promise<void> {
+    try {
+      await this.#sweepDeadLetters(name, nowMs);
+    } catch {
+      // The next dead-letter or set-aside repeats the sweep.
+    }
+  }
+
+  /**
+   * Reports one unreadable stored body, with the job's name and id and
+   * nothing from the body itself. Guarded: a throwing warn sink must not
+   * reject the reserve.
+   */
+  #warnUnreadable(name: string, id: string): void {
+    try {
+      this.#reportWarning?.(
+        `RedisQueue: the stored body of job ${JSON.stringify(id)} on ${JSON.stringify(name)} ` +
+          'is not a readable job; the job was set aside in the dead set',
+      );
+    } catch {
+      // A throwing warn sink must not reject the reserve.
+    }
+  }
+
+  /**
+   * Reports once for all rows of one round that could not be set aside, with
+   * the job's name, the first id and the count, and nothing from the body or
+   * the error. Guarded: a throwing warn sink must not reject the reserve.
+   */
+  #warnSetAsideFailed(name: string, id: string, count: number): void {
+    const others = count === 1 ? '' : ` and ${count - 1} more`;
+    try {
+      this.#reportWarning?.(
+        `RedisQueue: setting aside the unreadable body of job ${JSON.stringify(id)}${others} on ` +
+          `${JSON.stringify(name)} failed; it stays leased and is tried again when its lease runs out`,
+      );
+    } catch {
+      // A throwing warn sink must not reject the reserve.
+    }
   }
 
   /**
@@ -750,14 +929,27 @@ export class RedisQueue implements QueueAdapter {
 
     // Fetch current job
     const raw = await this.#client.hget(jobsKey, id);
-    if (!raw) {
+    if (raw === null) {
       if (typeof this.#client.eval === 'function') throw new StaleClaimError();
       return;
     }
 
-    const job = JSON.parse(raw) as StoredJob<T>;
+    const parsed = parseStoredJob(raw, name, id);
+    if (parsed === null) {
+      // The stored body is no longer a job that can run again. A fault or a
+      // lost claim is answered as for any other requeue.
+      const nowMs = availableAtMs - (waitMs ?? 0);
+      if (!(await this.#setAside(name, id, claimToken ?? '', nowMs))) throw new StaleClaimError();
+      this.#warnUnreadable(name, id);
+      await this.#sweepAfterSetAside(name, nowMs);
+      return;
+    }
 
-    // Update job
+    // Update job from the STORED text: a body parseStoredJob accepted is
+    // valid JSON of a valid job, and re-reading it keeps every stored
+    // member in its stored place instead of rewriting the body in a
+    // canonical order.
+    const job = JSON.parse(raw) as StoredJob<T>;
     const updated: StoredJob<T> = { ...job, availableAtMs, attempts };
     const payload = JSON.stringify(updated);
 
@@ -1085,7 +1277,23 @@ export class RedisQueue implements QueueAdapter {
       // The key names the job, so the call's own name and id are its identity:
       // a record the reserve script created (a producer that keeps no
       // records) holds no `id` or `name` field of its own.
-      return decodeJobRecord({ ...fields, id, name });
+      const decoded = decodeJobRecord({ ...fields, id, name });
+      if (decoded === null) {
+        const seen = `${name}\u0000${id}`;
+        if (!this.#recordWarned.has(seen)) {
+          this.#recordWarned.add(seen);
+          try {
+            this.#reportWarning?.(
+              `RedisQueue: the stored record of job ${JSON.stringify(id)} on ` +
+                `${JSON.stringify(name)} is damaged and reads as if none was kept`,
+            );
+          } catch {
+            // A throwing warn sink must not reject the read.
+          }
+        }
+        return null;
+      }
+      return decoded;
     };
   }
 

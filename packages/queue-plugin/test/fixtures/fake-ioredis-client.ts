@@ -18,6 +18,7 @@ import {
   RATE_CONFIG_CONFLICT,
   REQUEUE_SCRIPT,
   RESERVE_SCRIPT,
+  SET_ASIDE_SCRIPT,
   UPDATE_PROGRESS_SCRIPT,
 } from '../../src/adapters/redis-queue-scripts.ts';
 
@@ -453,7 +454,8 @@ export class FakeEvalRedisClient extends FakeRedisClient {
         }
         if (conflict) out.push(RATE_CONFIG_CONFLICT);
         let remaining = budget;
-        for (let p = 9; p >= 0 && remaining > 0; p--) {
+        let gone = 0;
+        for (let p = 9; p >= 0 && remaining > 0 && gone < 1000;) {
           const ids = await this.zrangebyscore(
             keys[p]!,
             '-inf',
@@ -462,6 +464,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
             0,
             remaining,
           );
+          if (ids.length === 0) p--;
           for (const id of ids) {
             if (remaining <= 0) break;
             await this.zrem(keys[p]!, id);
@@ -496,9 +499,10 @@ export class FakeEvalRedisClient extends FakeRedisClient {
                   await this.hset(recordKey, 'enqueuedAt', String(this.serverNowMs));
                 }
               }
-              out.push([raw, stalls, token]);
+              out.push([id, raw, stalls, token]);
               remaining--;
             } else {
+              gone++;
               await this.zrem(keys[10]!, id);
               await this.hdel(keys[12]!, id);
               await this.hdel(keys[13]!, id);
@@ -506,6 +510,31 @@ export class FakeEvalRedisClient extends FakeRedisClient {
           }
         }
         return out;
+      }
+      case SET_ASIDE_SCRIPT: {
+        // KEYS: processing, dead, jobs, dead-jobs, claims, stalls, rate,
+        // record prefix. ARGV: id, token, move, recordsEnabled,
+        // retainFailedMs, nowMs.
+        if ((await this.hget(keys[4]!, args[0]!)) !== args[1]) return 0;
+        await this.zrem(keys[0]!, String(args[0]));
+        await this.hdel(keys[4]!, String(args[0]));
+        await this.hdel(keys[5]!, String(args[0]));
+        if (args[2] === '1') {
+          const raw = await this.hget(keys[2]!, String(args[0]));
+          if (raw !== null) {
+            await this.hset(keys[3]!, String(args[0]), raw);
+            await this.hdel(keys[2]!, String(args[0]));
+          }
+        }
+        await this.zadd(keys[1]!, Number(args[5]), String(args[0]));
+        await this.zrem(keys[6]!, String(args[1]));
+        if (args[3] === '1') {
+          const recordKey = `${keys[7]!}${String(args[0])}`;
+          await this.hset(recordKey, 'state', 'failed');
+          await this.hset(recordKey, 'finishedAt', String(args[5]));
+          await this.pexpire(recordKey, Number(args[4]));
+        }
+        return 1;
       }
       case ACK_SCRIPT: {
         // KEYS: processing, jobs, claims, stalls, record prefix. ARGV: id,

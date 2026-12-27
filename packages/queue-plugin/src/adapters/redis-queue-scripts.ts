@@ -93,7 +93,8 @@ return 1
  * ARGV: limit, visibilityTimeoutMs, limiterActive, limiterMax,
  * limiterDurationMs, recordsEnabled.
  *
- * Returns the leased rows as `{payload, stalls, token}` tables. The rate
+ * Returns the leased rows as `{id, payload, stalls, token}` tables, so the
+ * caller can read the stored body against the id it was stored under. The rate
  * window is shared across instances, and each reserve enforces ITS OWN
  * limiter on it: the count is `ZCOUNT` over [now − its durationMs, now], so
  * a shorter window never empties the window for other instances. The prune
@@ -158,9 +159,13 @@ if budget > 0 then
   local remaining = budget
   -- Every step of this millisecond is due.
   local past = '(' .. string.format('%.17g', math.floor(now) + 1)
+  -- An id whose payload is gone takes no slot, so a level is read again after
+  -- one; at most 1000 of them are dropped in one call.
+  local gone = 0
   for p = 9, 0, -1 do
-    if remaining <= 0 then break end
+   while remaining > 0 and gone < 1000 do
     local ids = redis.call('ZRANGEBYSCORE', KEYS[1 + p], '-inf', past, 'LIMIT', 0, remaining)
+    if #ids == 0 then break end
     for _, id in ipairs(ids) do
       redis.call('ZREM', KEYS[1 + p], id)
       local raw = redis.call('HGET', KEYS[12], id)
@@ -188,18 +193,61 @@ if budget > 0 then
             redis.call('HSET', rk, 'enqueuedAt', tostring(now))
           end
         end
-        table.insert(out, {raw, stalls, token})
+        table.insert(out, {id, raw, stalls, token})
         remaining = remaining - 1
         if remaining <= 0 then break end
       else
+        gone = gone + 1
         redis.call('ZREM', KEYS[11], id)
         redis.call('HDEL', KEYS[13], id)
         redis.call('HDEL', KEYS[14], id)
       end
     end
+   end
   end
 end
 return out
+`;
+
+/**
+ * `reserve` and `requeue` use this to set aside one leased row whose stored
+ * body no reader accepts. The claim is checked first, exactly as
+ * `DEAD_LETTER_SCRIPT` checks it: when another delivery owns the job, nothing
+ * is touched. This delivery's lease, claim, stall count and start-rate entry
+ * go; the payload moves to the dead-jobs hash when a retention is
+ * configured and stays where dead jobs keep it otherwise; the id joins the
+ * dead set; and the record finishes as `failed`. The dead-set score and the
+ * record stamp are the caller's time, as in `DEAD_LETTER_SCRIPT`, so one sweep
+ * reads every score of the dead set. The payload bytes are never re-encoded.
+ *
+ * KEYS: processing, dead, jobs, dead-jobs, claims, stalls, rate, record
+ * prefix.
+ * ARGV: id, token, move ('1' when a retention is configured),
+ * recordsEnabled, retainFailedMs, nowMs.
+ *
+ * Returns `1` when this delivery owned the claim and the job was set aside,
+ * `0` when the claim belonged to another delivery, which then owns the job.
+ */
+export const SET_ASIDE_SCRIPT = `
+if redis.call('HGET', KEYS[5], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('HDEL', KEYS[5], ARGV[1])
+redis.call('HDEL', KEYS[6], ARGV[1])
+if ARGV[3] == '1' then
+  local raw = redis.call('HGET', KEYS[3], ARGV[1])
+  if raw then
+    redis.call('HSET', KEYS[4], ARGV[1], raw)
+    redis.call('HDEL', KEYS[3], ARGV[1])
+  end
+end
+redis.call('ZADD', KEYS[2], ARGV[6], ARGV[1])
+redis.call('ZREM', KEYS[7], ARGV[2])
+if ARGV[4] == '1' then
+  local rk = KEYS[8] .. ARGV[1]
+  redis.call('HSET', rk, 'state', 'failed', 'finishedAt', ARGV[6])
+  redis.call('PEXPIRE', rk, ARGV[5])
+end
+return 1
 `;
 
 /**
