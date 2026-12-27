@@ -1,6 +1,6 @@
 /**
- * Classifies session-store failures and wraps a store so every call is
- * classified.
+ * Classifies session-store failures and wraps a store so that `read`, `write`
+ * and `destroy` failures are classified.
  *
  * Internal: never exported from the package barrel.
  *
@@ -49,9 +49,10 @@ function isShapedHttpError(error: unknown): error is Error {
 }
 
 /**
- * Wraps a session store so a failed `read`, `write` or `destroy` answers as a
- * backend fault, while `isHealthy` and `close` stay optional and their errors
- * are unchanged. Each method is called on the original store.
+ * Wraps a session store so a recognised backend failure of `read`, `write` or
+ * `destroy` is thrown as a backend fault. Every other error, and every error of
+ * `isHealthy` and `close`, is unchanged. Each method is called on the original
+ * store.
  *
  * @param store - The store to wrap
  * @returns A store with the same optional methods and classified failures

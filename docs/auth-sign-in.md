@@ -836,10 +836,13 @@ A shared `ITotpStore` implementation must preserve these operations across repli
 | `saveRecoveryCodes(principalId, digests)`               | Replace the whole recovery set with SHA-256 hex digests, never plaintext; `void`                                                                                                                                                      | Regeneration replaces the previous set                                       |
 | `consumeRecoveryCode(principalId, digest)`              | Atomically find and consume; `true` once, `false` when absent or already used                                                                                                                                                         | Concurrent uses of one recovery code cannot both succeed                     |
 
-When an `ITotpStore` call throws, a backend failure is classified: an unreachable store throws
-`BackendUnavailableError` (`503`) and a call with no timely answer throws
-`BackendOutcomeUnknownError` (`504`), keeping the original error as `cause`; an error that already
-carries its own HTTP status is re-thrown unchanged, as is any other error.
+A connection failure of the store is recognised by `toBackendFault`. A refused connection throws
+`BackendUnavailableError` (`503`). A lost connection or an expired driver timeout, after which the
+call may have been applied, throws `BackendOutcomeUnknownError` (`504`); a stopped Redis behind
+ioredis is usually this one. The original error is the `cause`. Clients see these statuses when
+`errorHandler` is registered. An error that carries its own HTTP status, and one that is not
+recognised, is thrown unchanged. The plugin sets no time limit on the call, so set one in your
+driver.
 
 A password-only application sets `providers: []` with `mfa` and records its own principal through
 `IAuthSessionService.signIn`, as the `/login` route below does; `signIn` then supplies the

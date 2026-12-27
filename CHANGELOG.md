@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — auth, session** (PR pending) — A lost connection to your own `ISessionStore` or
+  `ITotpStore` answers `503` or `504` through `errorHandler` instead of `500`, on every route that
+  uses a stored session; the driver's error is the `cause`
+  ([upgrade step](docs/upgrading.md#read-a-session-or-totp-store-error-from-cause)).
 - **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (#663) — A Redis client you
   pass in stays open when the application stops; the plugins close only the clients they create
   ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).
@@ -322,10 +326,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **auth, session** (PR pending) — Every route that uses a server-side session, and every TOTP call,
-  answers `503` when its store is unreachable and `504` when the store does not answer in time,
-  instead of `500`. The driver's error is kept as `cause`; an error with its own status is
-  unchanged.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.

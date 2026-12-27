@@ -164,6 +164,25 @@ const CASES: ReadonlyArray<readonly [StoreMethod, (ctx: CaseContext) => Promise<
     },
   ],
   [
+    'clearAttempts',
+    async (ctx) => {
+      const { secret } = await ctx.service.beginEnrolment('u1', 'alice');
+      const code = await codeAt(ctx.runtime, secret, totpCounter(ctx.runtime.now()));
+      ctx.store.failOn = 'clearAttempts';
+      return await ctx.service.confirmEnrolment('u1', code);
+    },
+  ],
+  [
+    'clearAttempts',
+    async (ctx) => {
+      const { recoveryCodes } = await enrolConfirmed(ctx);
+      const code = recoveryCodes[0];
+      if (code === undefined) throw new Error('expected a recovery code');
+      ctx.store.failOn = 'clearAttempts';
+      return await ctx.service.verifyRecoveryCode('u1', code);
+    },
+  ],
+  [
     'saveRecoveryCodes',
     async (ctx) => {
       const { secret } = await ctx.service.beginEnrolment('u1', 'alice');

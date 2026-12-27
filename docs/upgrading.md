@@ -12,6 +12,16 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Read a session or TOTP store error from `cause`
+
+**Who:** applications with their own `ISessionStore` or `ITotpStore`, and alerts that read a masked
+`500` or the driver's error class in a log as an outage of that store.
+
+With `errorHandler`, expect `503` when the connection was refused, and `504` when it was lost or the
+driver's timeout expired, so the call may have been applied. Code that catches such an error finds
+the driver's `code` and `name` on `error.cause`. An error that carries its own HTTP status, or that
+is not recognised as an outage, is unchanged.
+
 ### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's

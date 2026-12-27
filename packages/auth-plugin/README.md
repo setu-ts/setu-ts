@@ -266,8 +266,8 @@ that throws or takes longer than five seconds answers `503` on public routes too
 above.
 
 `SessionPlugin` reads the session store before authentication runs. While that store is down, a
-request with a stored session therefore fails on every route, public ones included, with the store's
-own error.
+request with a stored session therefore fails on every route, public ones included: `503` or `504`
+for a recognised connection failure, otherwise the store's own error.
 
 A strategy of your own that throws ends the chain, is logged, and leaves a guarded route at `401`.
 To report an outage it throws `AuthenticationUnavailableError`, which answers `503` on public routes
