@@ -444,15 +444,16 @@ Tests that relied on development records now start with an empty database.
 
 ### Plugin commands load a dotenv file only when the CLI can tell which
 
-**Who:** projects whose `setu.config.ts` takes `createApp`, a plugin list or `ConfigPlugin`'s
-options from another file, even in part, or builds them with code instead of writing them out.
+**Who:** projects whose `setu.config.ts` takes `createApp`, its options, a plugin list or
+`ConfigPlugin`'s options from another file, even in part, builds them with code instead of writing
+them out, or loads a module with `import()`.
 
 Run `setu commands`. If it prints `Cannot read the envFilePath declaration`, plugin commands,
-`setu commands` and `setu client` no longer load this project's dotenv file.
+`setu commands` and `setu client` load no dotenv file for this project.
 
 Write the application, its plugin list and all of `ConfigPlugin`'s options out in `setu.config.ts`,
-with `envFilePath` as a plain path, or export the variables in the shell. An `import()` of a package
-from outside the framework, or of a project file, has the same effect: use a normal import.
+with `envFilePath` as a plain path, or export the variables in the shell. If only an `import()`
+causes it, writing `envFilePath` is enough.
 
 ### Keep a member's SQLite files out of its image
 
