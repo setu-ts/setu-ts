@@ -3,8 +3,8 @@
  *
  * This test delegates classification and compilation to the shared fence engine
  * at test/fixtures/snippets/fence-engine.ts, which provides:
- *   - four explicit classifications (compile-complete, compile-fragment,
- *     external-source, non-runnable-pseudocode),
+ *   - five explicit classifications (compile-complete, compile-fragment,
+ *     compile-in-project, external-source, non-runnable-pseudocode),
  *   - a deterministic prelude for fragment compilation,
  *   - and the policy that a @setu-ts/ fence MUST compile (never auto-excluded).
  *
@@ -92,6 +92,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 16,
   },
+  'docs/tutorial.md': { total: 37, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 28 },
   'docs/programmatic-api.md': {
     total: 41,
     ts: 41,
@@ -335,9 +336,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 21,
-    ts: 19,
-    compile: 19,
+    total: 24,
+    ts: 22,
+    compile: 22,
     external: 0,
     pseudocode: 0,
     skipped: 2,
@@ -449,12 +450,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
   // The password check in docs/auth-sign-in.md and the sign-in limits in
   // docs/auth-limits-events.md (+2 compiling).
-  total: 496,
-  ts: 361,
-  compile: 328,
+  // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
+  total: 536,
+  ts: 373,
+  compile: 331,
   external: 33,
   pseudocode: 0,
-  skipped: 135,
+  skipped: 163,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
@@ -557,6 +559,10 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     );
     expect(aggregate).toEqual(EXPECTED_AGGREGATE);
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
+    const projectFences = all.filter(({ kind }) => kind === 'compile-in-project');
+    expect(projectFences.map(({ fence }) => fence.guide)).toEqual(
+      Array(9).fill('docs/tutorial.md'),
+    );
   });
 
   it('compiles every docs page that carries a TypeScript fence, or names it as not yet gated', async () => {

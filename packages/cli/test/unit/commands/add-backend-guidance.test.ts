@@ -246,14 +246,14 @@ describe('setu add backend guidance', () => {
     ).toHaveLength(1);
   });
 
-  it('ignores nothing extra for a PostgreSQL database', async () => {
+  it('adds only the .env.test exception for a PostgreSQL database', async () => {
     const p = await project();
     const before = p.read('.gitignore');
     expect(
       await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'postgresql']),
       p.err.text(),
     ).toBe(0);
-    expect(p.read('.gitignore')).toBe(before);
+    expect(p.read('.gitignore').trimEnd()).toBe(`${before.trimEnd()}\n!/.env.test`);
   });
 
   it('gives the drizzle PostgreSQL arm a local postgres service, README section and DATABASE_URL', async () => {

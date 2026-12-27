@@ -347,6 +347,118 @@ sort time is finer than a millisecond and other rows share its millisecond, the 
 cursor whose row, or the row after it, moved in the sort, stopped matching or was deleted. Restart
 the walk from the first page on that error.
 
+### `start:dev` restarts on server edits
+
+**Who:** full-stack projects on Node or Bun that run `start:dev`, and on Deno that run `dev`.
+
+Add the watcher to the existing command: `tsx watch` on Node, `bun --watch run` on Bun, and
+`--watch` after `deno run -A` in Deno's `dev` task (its `start:dev` already watches). Edits under
+`src/` or in `setu.config.ts` then restart the server, and records held in memory are lost. Edits
+under `app/` still update the page without a restart, except in a file `setu.config.ts` imports.
+Workers has no `dev.ts`: `wrangler dev` is unchanged.
+
+```json
+// Node: "start:dev": "tsx --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts"
+// becomes:
+"start:dev": "tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts"
+```
+
+### `react-router typegen` runs before `check` and `build`
+
+**Who:** full-stack projects whose pages import `./+types/…`, on any runtime.
+
+Prefix `check`, and `build` on Node and Bun, with `react-router typegen && `. On Deno, set
+`check:app` to
+`deno task install && react-router typegen && deno check src/**/*.ts && deno check --unstable-sloppy-imports app/**/*.ts app/**/*.tsx`.
+Then add the generated types beside the project's own roots:
+
+```json
+// tsconfig.json, in "compilerOptions" (deno.json: only this entry)
+"rootDirs": [".", "./.react-router/types"]
+// tsconfig.json, beside "compilerOptions"; without "**/*" the rest is not checked
+"include": ["**/*", ".react-router/types/**/*"]
+```
+
+### The layout scrolls the window (`AppLayout.tsx`)
+
+**Who:** full-stack projects with the generated `app/components/layouts/AppLayout.tsx`.
+
+Remove the `useEffect`/`useRef` pair that reset a content region's `scrollTop`, and drop the frame's
+`flex h-dvh flex-col overflow-hidden`. Make the header `sticky top-0 z-40 … bg-background`, the
+sidebar `sticky top-14 h-[calc(100dvh-3.5rem)] …`, and the content wrapper a plain `flex`; give
+`main` no `ref` or `overflow-y-auto`, but add `[&_[id]]:scroll-mt-14`. For page titles, export
+`meta = () => [{ title: 'Orders' }]` from each route.
+
+### `handleError` logs route errors of 500 and above
+
+**Who:** full-stack projects with the generated `app/entry.server.tsx`.
+
+Every route error except a 404 was logged as a failure, a 403 included. Replace the 404-only early
+return with the status check below; one of 500 or above is logged with its `status` and
+`statusText`, not its data:
+
+```ts
+if (isRouteErrorResponse(error)) {
+  if (error.status < 500) return;
+  getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
+    path: new URL(request.url).pathname,
+    requestId: context.get(requestIdContext),
+    status: error.status,
+    statusText: error.statusText,
+  });
+  return;
+}
+```
+
+### `vite.config.ts` writes compressed copies and lists first-load packages
+
+**Who:** full-stack projects on Node, Bun or Deno that serve the client build themselves.
+
+Copy the `compressClientFiles` function from a new project's `vite.config.ts` (or from
+`apps/full-stack/vite.config.ts` in this repository), add it to the `plugins` array, and add the
+imports it uses (`existsSync`, `writeFileSync`, `join`, `resolve`, `brotliCompressSync`, `gzipSync`,
+and `type Plugin`). Then add this line to the config:
+
+```ts
+optimizeDeps: { include: ['class-variance-authority', 'cn', 'radix-ui'] },
+```
+
+Workers projects get neither: the platform compresses the files and there is no `dev.ts`.
+
+### A test database of its own (`.env.test`, `db:migrate:test`)
+
+**Who:** projects on Node, Bun or Deno that have, or later add, `@setu-ts/database-plugin` with
+Drizzle or Prisma.
+
+Run `setu add database --type <type>` (again). It names a test database in `.env.test`, makes the
+test scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
+which Deno prints instead. `test/support/server.ts` and `app.ts` then refuse a `DATABASE_URL` that
+is not the address in `.env.test`. It keeps files you edited and prints what to add to them. Then
+run `db:migrate:test`, and again after each new migration.
+
+`setu g module` also adds the check to `test/support/server.ts`. In a project without
+`test/support/migrate.ts`, it acts once `.env.test` names a `DATABASE_URL`.
+
+Tests that relied on development records now start with an empty database.
+
+### `serverBuild` and `serverBuildPath` are checked at start
+
+**Who:** applications that pass `serverBuild` or `serverBuildPath` to `ReactRouterPlugin`.
+
+With the default loader, the start now refuses a build with no `routes`, `entry.module` or `assets`,
+naming the missing parts and the server file to use (such as `build/server/index.js`). Point the
+option at that file instead of the client build or a wrong path. A build given as a function is
+checked when it is called.
+
+### Check the `bearerAuth` sign-in in your starter's OpenAPI document
+
+**Who:** starter applications whose only sign-in is a JWT in `Authorization: Bearer`, with none of
+`securitySchemes`, `security` and `deriveSecurity` set in `openapi` or in a named document.
+
+The document now declares `bearerAuth`, lists it and a `WWW-Authenticate` header on routes with an
+auth guard, and marks `publicRoute()` routes as public. `openapi: { securitySchemes: {} }` leaves
+the document as it was.
+
 ### Stay on `prisma` 7
 
 **Who:** applications with `@setu-ts/database-plugin` and Prisma.

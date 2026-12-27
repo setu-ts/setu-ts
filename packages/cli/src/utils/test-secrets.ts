@@ -12,6 +12,7 @@ import type { TargetRuntime } from '../constants.ts';
 import {
   renderTestServer,
   renderWorkersTestServerWithoutSecrets,
+  TEST_SERVER_PATH,
 } from '../schematics/test-harness.ts';
 import {
   configNamesEnvTest,
@@ -28,8 +29,8 @@ import { type IEnvPlanningDependencies, readProjectText } from './env-planning.t
 import { type GeneratedFile, joinPath } from './file-writer.ts';
 import { decidingRule, ignoreRulesOf } from './git-ignore.ts';
 
-/** The Workers test server a generated test boots the application with. */
-const TEST_SERVER = 'test/support/server.ts';
+/** What to do when the application loads the test file. */
+const STOP_LOADING = 'Take it out of setu.config.ts, then run this command again.';
 
 /** What {@linkcode planTestSecrets} plans for. */
 export interface TestSecretsRequest {
@@ -45,6 +46,8 @@ export interface TestSecretsRequest {
   readonly names: readonly string[];
   /** Creates one random value. */
   readonly secret: () => string;
+  /** Plain test values this command declares, such as the test database's address. */
+  readonly values?: Readonly<Record<string, string>>;
   /** The planned files, extended in place. */
   readonly edits: GeneratedFile[];
 }
@@ -82,32 +85,49 @@ function plan(request: TestSecretsRequest, file: string, contents: string): void
  * Plans a project's test secrets and everything that loads them.
  *
  * The file is created, or gains what it lacks when the CLI wrote it. One the
- * project wrote itself is never changed or un-ignored, and one its configuration
- * loads is never created: a production start would then accept a committed value.
+ * project wrote itself is never changed or un-ignored, though the test scripts
+ * still load it, and one its configuration loads is neither created nor changed: a
+ * production start would then accept a committed value.
  *
  * @param deps - The filesystem and output sinks
  * @param request - The project and the secrets it gains
- * @returns False after reporting a file that cannot be read
+ * @returns The text the tests will read (`''` when they read no such file), or
+ *   `undefined` after reporting a file that cannot be read
  */
 export async function planTestSecrets(
   deps: IEnvPlanningDependencies,
   request: TestSecretsRequest,
-): Promise<boolean> {
-  if (request.config !== undefined && configNamesEnvTest(request.config)) {
-    deps.log(
-      `No test secret was written: setu.config.ts names ${ENV_TEST_FILE}, so the application would load a committed value.`,
-    );
-    return true;
-  }
+): Promise<string | undefined> {
   const existing = await currentText(deps, request, ENV_TEST_FILE);
-  if (existing === null) return false;
-  if (existing !== undefined && !isGeneratedEnvTest(existing)) {
-    const missing = request.names.filter((name) => assignedEnvValue(existing, name) === undefined);
+  if (existing === null) return undefined;
+  const loadedByApp = request.config !== undefined && configNamesEnvTest(request.config);
+  if (loadedByApp && existing === undefined) {
+    deps.log(
+      `${ENV_TEST_FILE} was not written: setu.config.ts names it, so the application would load a committed value. ${STOP_LOADING}`,
+    );
+    return '';
+  }
+  if (existing !== undefined && (loadedByApp || !isGeneratedEnvTest(existing))) {
+    const unset = (name: string): boolean => assignedEnvValue(existing, name) === undefined;
+    const missing = request.names.filter(unset);
+    if (loadedByApp) {
+      missing.push(...Object.keys(request.values ?? {}).filter(unset));
+      if (missing.length > 0)
+        deps.log(
+          `${ENV_TEST_FILE} was left without ${missing.join(' and ')}: setu.config.ts names it, so the application would load a committed value. ${STOP_LOADING}`,
+        );
+      return (await planLoading(deps, request)) ? existing : undefined;
+    }
     if (missing.length > 0)
       deps.log(
         `${ENV_TEST_FILE} is this project's own, so it was left alone: set ${missing.join(' and ')} there, or in the environment the tests run in.`,
       );
-    return true;
+    for (const [name, value] of Object.entries(request.values ?? {}))
+      if (unset(name))
+        deps.log(
+          `${ENV_TEST_FILE} is this project's own, so it was left alone: add ${name}=${value} there. Until then, tests that start the application stop with an error when ${name} is set.`,
+        );
+    return (await planLoading(deps, request)) ? existing : undefined;
   }
 
   let names = request.names;
@@ -117,24 +137,49 @@ export async function planTestSecrets(
       request.envFile === undefined
         ? undefined
         : await currentText(deps, request, `${request.envFile}.example`);
-    if (example === null) return false;
+    if (example === null) return undefined;
     names = SIGNING_SECRETS.filter(
       (name) => names.includes(name) || assignedEnvValue(example ?? '', name) !== undefined,
     );
     const ignore = await currentText(deps, request, '.gitignore');
-    if (ignore === null) return false;
+    if (ignore === null) return undefined;
     if (!unignoredLast(ignore ?? '')) {
       const base = ignore === undefined || ignore === '' || ignore.endsWith('\n');
       plan(request, '.gitignore', `${ignore ?? ''}${base ? '' : '\n'}${ENV_TEST_IGNORE_LINE}\n`);
     }
   }
-  const contents = withTestSecrets(existing, names, request.secret);
+  const contents = withTestSecrets(existing, names, request.secret, request.values);
   if (contents !== undefined) plan(request, ENV_TEST_FILE, contents);
   if (existing === undefined)
-    deps.log(`Commit ${ENV_TEST_FILE}: a clone's tests read their secrets from it.`);
+    deps.log(`Commit ${ENV_TEST_FILE}: a clone's tests read their values from it.`);
+  return (await planLoading(deps, request)) ? (contents ?? existing ?? '') : undefined;
+}
+
+/** Makes the tests load the file; false after reporting a file that cannot be read. */
+async function planLoading(
+  deps: IEnvPlanningDependencies,
+  request: TestSecretsRequest,
+): Promise<boolean> {
   return request.runtime === 'cloudflare-workers'
     ? await planWorkersTestServer(deps, request)
     : await planTestScripts(deps, request, request.runtime);
+}
+
+/**
+ * Whether a file still holds what the CLI wrote. A project formats its own files, so
+ * layout, quotes and closing commas and semicolons do not count.
+ *
+ * @param current - The file's text
+ * @param written - The text the CLI writes
+ * @returns True when they differ in formatting alone
+ */
+export function sameButFormatted(current: string, written: string): boolean {
+  const shape = (text: string): string =>
+    text
+      .replace(/\s+/g, '')
+      .replaceAll('"', "'")
+      .replace(/[,;](?=[)\]}>;])/g, '');
+  return shape(current) === shape(written);
 }
 
 /** Lets the Workers test server read the file, when that server is the CLI's own. */
@@ -142,20 +187,14 @@ async function planWorkersTestServer(
   deps: IEnvPlanningDependencies,
   request: TestSecretsRequest,
 ): Promise<boolean> {
-  const current = await currentText(deps, request, TEST_SERVER);
+  const current = await currentText(deps, request, TEST_SERVER_PATH);
   if (current === null) return false;
   if (current === undefined) return true;
-  // A project formats its own files, so layout, quotes and closing commas and semicolons do not count.
-  const shape = (text: string): string =>
-    text
-      .replace(/\s+/g, '')
-      .replaceAll('"', "'")
-      .replace(/[,;](?=[)\]}>;])/g, '');
-  if (shape(current) === shape(renderWorkersTestServerWithoutSecrets())) {
-    plan(request, TEST_SERVER, renderTestServer(request.runtime));
+  if (sameButFormatted(current, renderWorkersTestServerWithoutSecrets())) {
+    plan(request, TEST_SERVER_PATH, renderTestServer(request.runtime));
   } else if (!current.includes(ENV_TEST_FILE)) {
     deps.log(
-      `${TEST_SERVER} was edited, so it was left alone: pass the values of ${ENV_TEST_FILE} as \`secrets\` to createTestHarness().`,
+      `${TEST_SERVER_PATH} was edited, so it was left alone: pass the values of ${ENV_TEST_FILE} as \`secrets\` to createTestHarness().`,
     );
   }
   return true;

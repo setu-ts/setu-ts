@@ -24,7 +24,7 @@
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
-import { envFileDeclaration } from '../templates/env-file.ts';
+import { envFileDeclaration, localDotenvPath } from '../templates/env-file.ts';
 import { ENV_TEST_IGNORE_LINE, isEnvTestPath } from '../templates/env-test-file.ts';
 import type { EnvVariable } from '../templates/registry.ts';
 import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
@@ -105,8 +105,7 @@ export function withEnvVariable(
  *
  * The same resolution every secret-writing command follows: Cloudflare Workers
  * keep theirs in `.dev.vars`; a configuration that declares `envFilePath` names
- * the file (its LAST entry, because ConfigPlugin lets an earlier file override a
- * later one, so a value written there never shadows one the developer set); a
+ * the file ({@linkcode localDotenvPath}, so never `.env.test`); a
  * project with no configuration at all keeps the `.env` convention; and a Deno
  * project whose configuration declares no dotenv file loads none, so it gets no
  * guess.
@@ -123,7 +122,7 @@ export function resolveEnvFile(
   return runtime === 'cloudflare-workers'
     ? '.dev.vars'
     : declaration?.kind === 'paths'
-      ? declaration.paths.at(-1)
+      ? localDotenvPath(declaration.paths)
       : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
         ? '.env'
         : undefined;

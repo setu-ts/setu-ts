@@ -316,6 +316,11 @@ function lines(finding: Finding): readonly string[] {
           : []),
         ...f.lines.map((line) => `    ${line}`),
       ];
+    case 'route-file-unlisted':
+      return [
+        `${escapeName(f.path)} is not read by app/routes.ts, so it never becomes a route.`,
+        '  Move it into app/routes/_app/ or app/routes/_auth/, or name it in app/routes.ts. A component that is not a page belongs outside app/routes/.',
+      ];
     case 'agent-brief-stale':
       return [
         `${escapeName(f.path)} holds a stale setu agents section; this CLI renders different content.`,

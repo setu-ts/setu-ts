@@ -68,6 +68,8 @@ function commandGloss(name: string, facts: ProjectFacts): string {
     case 'db:migrate':
     case 'db:deploy':
       return 'schema migrations; data migrations use setu g migration and src/migrations/run.ts';
+    case 'db:migrate:test':
+      return 'migrate the test database; run before the tests and after each new migration';
     case 'client':
       return 'generate src/clientsdk/api.ts. Use --document for a named spec or --input to skip boot';
     case 'client:check':
@@ -78,9 +80,11 @@ function commandGloss(name: string, facts: ProjectFacts): string {
         return `development loop on workerd${facts.commands.includes('build') ? ' (builds first)' : ''}`;
       if (facts.devtool || body.includes('main.dev.ts'))
         return 'devtool entry; launcher credentials required';
-      return facts.commands.includes('start:dev')
-        ? 'development entry that does not restart on server edits; prefer start:dev'
-        : '';
+      if (!facts.commands.includes('start:dev')) return '';
+      // A project written by an earlier version runs this task without a watcher.
+      return body.includes('--watch')
+        ? 'the same development loop; prefer start:dev'
+        : 'development entry that does not restart on server edits; prefer start:dev';
     }
     default:
       return '';

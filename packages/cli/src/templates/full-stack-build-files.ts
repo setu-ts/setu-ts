@@ -57,6 +57,59 @@ export function sourceMapsRefusal(value: string): string {
   return `SETU_SOURCE_MAPS accepts only 'off' (or no value); got '${escapeTerminalControls(value)}'.`;
 }
 
+/** The plugin of `vite.config.ts` that writes compressed copies of the client files. */
+const COMPRESS_CLIENT_FILES = `/**
+ * Writes a \`.br\` and a \`.gz\` copy beside each text file of the client build. The
+ * server sends the copy a browser accepts; it compresses nothing per request.
+ */
+function compressClientFiles(): Plugin {
+  return {
+    name: 'compress-client-files',
+    apply: 'build',
+    buildApp: {
+      // After React Router has moved its last file into the client build.
+      order: 'post',
+      handler: (builder) => {
+        const outDir = builder.environments.client?.config.build.outDir;
+        if (outDir === undefined) return Promise.resolve();
+        const files = readdirSync(resolve(builder.config.root, outDir), {
+          recursive: true,
+          withFileTypes: true,
+        });
+        for (const file of files) {
+          if (
+            !file.isFile() ||
+            !/\\.(?:m?js|css|html|json|svg|txt|xml|webmanifest|wasm)$/.test(file.name)
+          )
+            continue;
+          const path = join(file.parentPath, file.name);
+          const contents = readFileSync(path);
+          if (contents.length < 1024) continue;
+          for (const [suffix, compress] of [
+            ['.br', brotliCompressSync],
+            ['.gz', gzipSync],
+          ] as const) {
+            const copy = compress(contents);
+            // A copy that came from \`public/\` stays as it is.
+            if (copy.length < contents.length && !existsSync(path + suffix)) {
+              writeFileSync(path + suffix, copy);
+            }
+          }
+        }
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
+`;
+
+/** The packages the copied components import, which Vite otherwise finds only on the first page. */
+const OPTIMIZE_DEPS = `  // Imported only by components: without this the development server finds them
+  // during the first page load and reloads it.
+  optimizeDeps: { include: ['class-variance-authority', 'cn', 'radix-ui'] },
+`;
+
 /**
  * Renders `vite.config.ts` for a given set of framework packages.
  *
@@ -66,15 +119,24 @@ export function sourceMapsRefusal(value: string): string {
  * context keys would not match the entry's.
  *
  * @param frameworkPackages - Bare `@setu-ts` package names
+ * @param selfServed - Whether the application itself serves the client files:
+ * false on Workers, where the platform compresses them and there is no `dev.ts`
  * @returns The `vite.config.ts` contents
  */
-function renderViteConfig(frameworkPackages: readonly string[]): string {
+function renderViteConfig(frameworkPackages: readonly string[], selfServed: boolean): string {
   const externals = frameworkPackages.map((pkg) => `\n  '@setu-ts/${pkg}',`).join('');
 
-  return `import { readdirSync, readFileSync } from 'node:fs';
-import { reactRouter } from '@react-router/dev/vite';
+  return `${
+    selfServed
+      ? `import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+`
+      : `import { readdirSync, readFileSync } from 'node:fs';
+`
+  }import { reactRouter } from '@react-router/dev/vite';
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import { defineConfig${selfServed ? ', type Plugin' : ''} } from 'vite';
 
 /**
  * Vite builds the client bundle and the server build; it does NOT serve the
@@ -193,9 +255,9 @@ function dropTrailingCommas(text: string): string {
 const isDeclared = (names: readonly string[], id: string): boolean =>
   names.some((name) => id === name || id.startsWith(name + '/'));
 
-export default defineConfig({
-  plugins: [tailwindcss(), reactRouter()],
-  resolve: { tsconfigPaths: true },
+${selfServed ? COMPRESS_CLIENT_FILES : ''}export default defineConfig({
+  plugins: [tailwindcss(), reactRouter()${selfServed ? ', compressClientFiles()' : ''}],
+${selfServed ? OPTIMIZE_DEPS : ''}  resolve: { tsconfigPaths: true },
   // Declared per environment: React Router builds through Vite's Environment
   // API, and neither a top-level \`ssr.external\` nor
   // \`environments.ssr.resolve.external\` is applied to that build.
@@ -231,21 +293,21 @@ export default defineConfig({
 /**
  * Build files emitted for every runtime target.
  *
- * Runtime-independent by design: the frontend build produces the same artifacts
- * whichever server runtime serves them, and the one platform-dependent choice —
- * whether the framework serves static assets itself — lives in
- * `setu.config.ts`, not here.
+ * The frontend build produces the same bundles whichever server runtime serves
+ * them; only a build the application serves itself gets compressed copies.
  *
  * @param frameworkPackages - Bare `@setu-ts` package names the emitted
  * app imports, which the server build must treat as external
+ * @param selfServed - Whether the application itself serves the client files
  * @returns The build files to emit
  */
 export function buildFullStackBuildFiles(
   frameworkPackages: readonly string[],
+  selfServed: boolean,
 ): readonly GeneratedFile[] {
   return [
     { path: 'react-router.config.ts', contents: reactRouterConfig },
-    { path: 'vite.config.ts', contents: renderViteConfig(frameworkPackages) },
+    { path: 'vite.config.ts', contents: renderViteConfig(frameworkPackages, selfServed) },
   ];
 }
 
@@ -308,6 +370,9 @@ export const FULL_STACK_TSCONFIG_OPTIONS: Readonly<Record<string, unknown>> = {
   types: ['vite/client'],
   allowImportingTsExtensions: true,
   noEmit: true,
+  // The generated route types live under `.react-router/types`, beside the
+  // project's own roots; `rootDirs` lets a page import them as `./+types/…`.
+  rootDirs: ['.', './.react-router/types'],
   paths: { '~/*': ['./app/*'], '~kernel/*': ['./src/*'] },
 };
 
@@ -341,6 +406,9 @@ export const FULL_STACK_DENO_COMPILER_OPTIONS: Readonly<Record<string, unknown>>
   jsx: 'react-jsx',
   jsxImportSource: 'react',
   lib: ['deno.window', 'dom', 'dom.iterable', 'esnext'],
+  // As in `tsconfig.json`: the generated route types live under
+  // `.react-router/types`, so `deno check` resolves `./+types/…` imports.
+  rootDirs: ['.', './.react-router/types'],
 };
 
 /**
@@ -357,9 +425,16 @@ export const FULL_STACK_DENO_COMPILER_OPTIONS: Readonly<Record<string, unknown>>
  * globbed `app/` only, and `deno check main.ts setu.config.ts` never reached
  * `src/` because nothing imported it. A deliberate type error in a generated
  * service was clean under both.
+ *
+ * `react-router typegen` runs first, so the `./+types/…` imports a page may
+ * make resolve against freshly generated types. Those files name `root.tsx` as
+ * `root.js`, which Deno resolves only with `--unstable-sloppy-imports`. `src/`
+ * is checked on its own without the flag: Deno runs it directly and refuses an
+ * import without its extension, while Vite bundles `app/`.
  */
 export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
-  'check:app': 'deno check app/**/*.ts app/**/*.tsx src/**/*.ts',
+  'check:app':
+    'deno task install && react-router typegen && deno check src/**/*.ts && deno check --unstable-sloppy-imports app/**/*.ts app/**/*.tsx',
 };
 
 /**

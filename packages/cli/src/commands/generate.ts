@@ -767,6 +767,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       : scan.artifacts,
     module === undefined ? modules : [],
     module,
+    page,
   );
   if (conflict !== undefined) {
     deps.error(

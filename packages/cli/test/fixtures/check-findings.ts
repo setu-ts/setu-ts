@@ -124,4 +124,5 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     discovery: true,
     lines: ['...transportPlugins(),  // in the plugins array'],
   },
+  { kind: 'route-file-unlisted', path: 'app/routes/orphan.tsx' },
 ];

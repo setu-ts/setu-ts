@@ -137,9 +137,7 @@ describe('project brief rendering', () => {
           expect(facts.commands.slice(0, 3)).toEqual(['start', 'start:dev', 'start:debug']);
           expect(facts.commandBodies['start:dev']).toBeTruthy();
           if (runtime === 'deno' && template === 'full-stack')
-            expect(text).toContain(
-              '`deno task dev` — development entry that does not restart on server edits; prefer start:dev',
-            );
+            expect(text).toContain('`deno task dev` — the same development loop; prefer start:dev');
           else expect(text).not.toContain(`\`${runner} dev\``);
         }
       });
@@ -158,6 +156,15 @@ describe('project brief rendering', () => {
     ).toBe(0);
     expect(renderBrief(await gatherFacts(fs, '/work/app'))).toContain(
       '`deno task dev` — devtool entry; launcher credentials required',
+    );
+  });
+  it('says that a dev task without a watcher does not restart', () => {
+    const facts = agentFacts({
+      commands: ['start:dev', 'dev'],
+      commandBodies: { dev: 'deno task install && deno run -A dev.ts' },
+    });
+    expect(renderBrief(facts)).toContain(
+      'development entry that does not restart on server edits; prefer start:dev',
     );
   });
   it('leaves an unrecognized dev script without a gloss when no start:dev exists', () => {

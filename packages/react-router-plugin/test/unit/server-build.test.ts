@@ -15,6 +15,9 @@ import {
 } from '../../src/handler/server-build.ts';
 import { createFakeLoadContextFactory, createSimpleFakeHandler } from '../fixtures/fake-handler.ts';
 
+/** The parts of a server build the default loader checks. */
+const BUILD = { routes: {}, entry: { module: {} }, assets: {} };
+
 describe('server-build', () => {
   it.each(['createRequestHandler', 'matchRoutes', 'RouterContextProvider'])(
     'names the React Router 8 contract when %s is missing',
@@ -28,7 +31,7 @@ describe('server-build', () => {
       let thrown: unknown;
       try {
         await loadRequestHandler('<module>', 'production', {
-          serverBuild: {},
+          serverBuild: BUILD,
           rrImportHook: () => Promise.resolve(module),
         });
       } catch (error) {
@@ -41,7 +44,7 @@ describe('server-build', () => {
     },
   );
   it('supplies the unwrapped build and the exact module matcher', async () => {
-    const build = { routes: {} };
+    const build = { ...BUILD };
     const matchRoutes = () => null;
     const runtime = await loadRequestHandler('<module>', 'production', {
       serverBuild: { default: build },
@@ -56,10 +59,57 @@ describe('server-build', () => {
     expect(runtime.pageRoutes!.matchRoutes).toBe(matchRoutes);
   });
 
+  it.each([
+    ['no routes', { ...BUILD, routes: undefined }, 'it has no routes.'],
+    ['no entry module', { ...BUILD, entry: {} }, 'it has no entry.module.'],
+    ['no assets', { ...BUILD, assets: null }, 'it has no assets.'],
+    ['an empty object', {}, 'it has no routes, entry.module, assets.'],
+    ['a string', 'build/server/index.js', 'it has no routes, entry.module, assets.'],
+  ])('refuses a build with %s, whichever way it is supplied', async (_, build, message) => {
+    const rrImportHook = () => Promise.reject(new Error('must not be reached'));
+    await expect(
+      loadRequestHandler('<module>', 'production', { serverBuild: build, rrImportHook }),
+    ).rejects.toThrow(`'serverBuild' is not a React Router server build: ${message}`);
+
+    const directory = await tempDir({ prefix: 'rr-shape-' });
+    try {
+      const path = `${directory}/build.mjs`;
+      await nodeFs.writeFile(path, `export default ${JSON.stringify(build)};`);
+      await expect(loadRequestHandler(path, 'production', { rrImportHook })).rejects.toThrow(
+        `The module "${path}" is not a React Router server build: ${message}`,
+      );
+    } finally {
+      await nodeFs.rm(directory, { recursive: true });
+    }
+  });
+
+  it('checks the build a function returns when React Router asks for it', async () => {
+    const load = (build: unknown) =>
+      loadRequestHandler('<module>', 'development', {
+        serverBuild: { default: () => Promise.resolve(build) },
+        rrImportHook: () =>
+          Promise.resolve({
+            createRequestHandler: (given: () => Promise<object>) => async () =>
+              Response.json(await given()),
+            RouterContextProvider: class {},
+            matchRoutes: () => null,
+          }),
+      });
+    const good = await load(BUILD);
+    expect(await good.pageRoutes!.build()).toBe(BUILD);
+    const answer = await good.handler(new Request('http://localhost/'), {});
+    expect(await answer.json()).toEqual(BUILD);
+
+    const bad = await load({ routes: {} });
+    await expect(bad.handler(new Request('http://localhost/'), {})).rejects.toThrow(
+      'it has no entry.module, assets.',
+    );
+  });
+
   it('names a missing matchRoutes export', async () => {
     await expect(
       loadRequestHandler('<module>', 'production', {
-        serverBuild: {},
+        serverBuild: BUILD,
         rrImportHook: () =>
           Promise.resolve({
             createRequestHandler: () => () => {},
@@ -231,7 +281,7 @@ describe('server-build', () => {
     const tmp = await tempDir({ prefix: 'rr-crh-' });
     try {
       const buildPath = `${tmp}/build.mjs`;
-      await nodeFs.writeFile(buildPath, 'export default { routes: {} };');
+      await nodeFs.writeFile(buildPath, `export default ${JSON.stringify(BUILD)};`);
 
       await expect(
         loadRequestHandler(buildPath, 'production', {
@@ -266,13 +316,13 @@ describe('loadRequestHandler — the module arm (M113d §3.10)', () => {
     const tmp = await tempDir({ prefix: 'rr-module-arm-' });
     try {
       const buildPath = `${tmp}/build.mjs`;
-      await nodeFs.writeFile(buildPath, 'export default { routes: {} };\n');
+      await nodeFs.writeFile(buildPath, `export default ${JSON.stringify(BUILD)};\n`);
       const byPath = await loadRequestHandler(buildPath, 'production', {
         rrImportHook: () => Promise.resolve(fakeRR()),
       });
       const byModule = await loadRequestHandler('<serverBuild>', 'production', {
         rrImportHook: () => Promise.resolve(fakeRR()),
-        serverBuild: { default: { routes: {} } },
+        serverBuild: { default: BUILD },
       });
       expect(typeof byPath.handler).toBe('function');
       expect(typeof byModule.handler).toBe('function');
@@ -297,11 +347,11 @@ describe('loadRequestHandler — the module arm (M113d §3.10)', () => {
   it('unwraps a default-export module, and uses a bare namespace as-is', async () => {
     const unwrapped = await loadRequestHandler('<serverBuild>', 'production', {
       rrImportHook: () => Promise.resolve(fakeRR()),
-      serverBuild: { default: { routes: {} } },
+      serverBuild: { default: BUILD },
     });
     const bare = await loadRequestHandler('<serverBuild>', 'production', {
       rrImportHook: () => Promise.resolve(fakeRR()),
-      serverBuild: { routes: {} },
+      serverBuild: BUILD,
     });
     expect(typeof unwrapped.handler).toBe('function');
     expect(typeof bare.handler).toBe('function');

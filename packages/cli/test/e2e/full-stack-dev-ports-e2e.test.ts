@@ -200,10 +200,13 @@ it(
         `SESSION_SECRET=development-only-secret\nVITE_PORT=${address.port}\n`,
       );
       const run = start(project, ['run', 'start:dev']);
-      await until(() => Promise.resolve(run.child.exitCode !== null), 'Vite refusal', run.output);
-      expect(run.child.exitCode, run.output()).toBe(1);
+      // `tsx watch` stays up after the refusal, waiting for an edit, so its text is the signal.
+      await until(
+        () => Promise.resolve(run.output().includes('choose another VITE_PORT')),
+        'Vite refusal',
+        run.output,
+      );
       expect(run.output()).toContain('Startup failed: Vite could not listen on');
-      expect(run.output()).toContain('VITE_PORT');
       expect(run.output()).not.toMatch(/\n\s+at /);
     } finally {
       await overlay.close();

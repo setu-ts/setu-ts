@@ -477,6 +477,7 @@ it('renders each stable id with its severity and strict counts', () => {
     'src/controllers/index.ts registers src/controllers/billing.routes.ts, and setu no longer lists `.routes.ts` files: rewriting it would drop its routes.',
     'src/modules/orders/index.ts does not export registerOrdersModule, which src/modules/index.ts imports from it.',
     'setu.config.ts imports nothing from src/transport/index.ts, so `setu workspace broker`, and `setu workspace rpc` for this member or one it calls, can refuse; add:',
+    'app/routes/orphan.tsx is not read by app/routes.ts, so it never becomes a route.',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {
