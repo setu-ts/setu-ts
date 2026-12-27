@@ -21,6 +21,8 @@
 
 import type {
   AuthenticationEventReason,
+  IPrincipal,
+  SignInOutcome,
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
@@ -47,6 +49,10 @@ import { RETURN_TO_QUERY_PARAM, safeReturnTo } from './return-to.ts';
 import { authorizationUrl, exchangeCode, fetchUserInfo } from './token-exchange.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
 import type { StateChangeReporter } from '../issuers/failure-reporter.ts';
+import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { reportAuthFailure } from '../utils/failure-log.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
 
 /** State and nonce entropy in bytes. */
 const ENTROPY_BYTES = 32;
@@ -63,9 +69,16 @@ export { RETURN_TO_QUERY_PARAM } from './return-to.ts';
  * branch on them and a provider's own wording never reaches a URL.
  */
 export type SignInErrorCode =
-  'provider-denied' | 'state-invalid' | 'exchange-failed' | 'profile-unavailable';
+  | 'provider-denied'
+  | 'state-invalid'
+  | 'exchange-failed'
+  | 'profile-unavailable'
+  | 'provider-unavailable';
 
-/** The fixed detail a login route answers `503` with when endpoints are unavailable. */
+/**
+ * The fixed code of a sign-in that could not be decided: the provider did not
+ * answer, or the application's `toPrincipal`, `sessionStamp` or `mfa.required` failed. A login route answers `503` with it.
+ */
 export const PROVIDER_UNAVAILABLE_DETAIL = 'provider-unavailable';
 
 /** The fixed detail a callback answers with when `toPrincipal` refuses. */
@@ -95,6 +108,8 @@ export interface SignInRouteDeps {
    * implementation is ignored; omitted, the line is dropped.
    */
   readonly warn?: (message: string) => void;
+  /** Runs each `toPrincipal`; the ambient timers bound it when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /** A provider's endpoints, from discovery (`oidc`) or configuration (`oauth2`). */
@@ -102,6 +117,8 @@ interface ResolvedEndpoints {
   readonly authorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly endSessionEndpoint: string | null;
+  /** The provider promises an `iss` on every callback (RFC 9207 §3). */
+  readonly namesItself: boolean;
 }
 
 /** The outcome of {@linkcode resolveEndpoints}: endpoints, or a fixed reason code. */
@@ -163,6 +180,7 @@ async function resolveEndpoints(
         authorizationEndpoint: provider.authorizationEndpoint ?? '',
         tokenEndpoint: provider.tokenEndpoint ?? '',
         endSessionEndpoint: null,
+        namesItself: false,
       },
     };
   }
@@ -190,6 +208,7 @@ async function resolveEndpoints(
       authorizationEndpoint,
       tokenEndpoint,
       endSessionEndpoint: isBrowserEndpoint(endSession) ? endSession : null,
+      namesItself: document.authorization_response_iss_parameter_supported === true,
     },
   };
 }
@@ -211,7 +230,8 @@ function providerUnavailableMessage(provider: CompiledProvider, reason: string):
 
 /**
  * Answers a callback failure: a redirect with a fixed code when the provider
- * configured `failureRedirect`, otherwise a `401` with the code as its detail,
+ * configured `failureRedirect`, otherwise a `401` with the code as its detail
+ * (`503` for `provider-unavailable`, which says nothing about the caller),
  * written through the error responder so it honours the application's
  * configured error format.
  *
@@ -227,11 +247,16 @@ function fail(
   const target = provider.failureRedirect;
   if (target === undefined) {
     // Fixed detail, never a provider message: an unauthorized caller learns only
-    // which check failed, in one of four words.
-    respondWithError(ctx, { status: 401, title: 'Unauthorized', detail: code });
+    // which check failed, in one fixed word.
+    respondWithError(
+      ctx,
+      code === PROVIDER_UNAVAILABLE_DETAIL
+        ? { status: 503, title: 'Service Unavailable', detail: code }
+        : { status: 401, title: 'Unauthorized', detail: code },
+    );
     return null;
   }
-  // The code is one of four literals, so nothing here can be influenced by the
+  // The code is one of a few literals, so nothing here can be influenced by the
   // caller or by the provider.
   const separator = target.includes('?') ? '&' : '?';
   return `${target}${separator}error=${code}`;
@@ -383,7 +408,8 @@ function registerLogin(
 }
 
 /**
- * Verifies an `oidc` ID token and returns its claims, or `null`.
+ * Verifies an `oidc` ID token and returns its claims, `null` when it is refused,
+ * or `'no-key-set'` when the provider's keys could not be read.
  *
  * The verifier is the one M100b uses for bearer access tokens from the same
  * provider, so an ID token cannot be checked to a weaker standard than an access
@@ -397,7 +423,7 @@ async function verifyIdToken(
   idToken: string,
   expectedNonce: string | undefined,
   deps: SignInRouteDeps,
-): Promise<Readonly<Record<string, unknown>> | null> {
+): Promise<Readonly<Record<string, unknown>> | 'no-key-set' | null> {
   const keySet = deps.keySets.get(provider.name);
   const issuer = provider.compiledIssuer;
   if (keySet === undefined || issuer === undefined) {
@@ -415,7 +441,7 @@ async function verifyIdToken(
   const outcome = await verifier.verify(idToken);
   if (outcome.ok === false) {
     deps.debug?.(`auth-plugin: signIn['${provider.name}'] id_token refused (${outcome.reason})`);
-    return null;
+    return outcome.reason === 'no-key-set' ? outcome.reason : null;
   }
   const claims = outcome.claims;
   // OIDC Core §3.1.3.7 step 2. The shared verifier leaves `iss` to its caller
@@ -435,13 +461,27 @@ async function verifyIdToken(
     deps.debug?.(`auth-plugin: signIn['${provider.name}'] id_token azp mismatch`);
     return null;
   }
+  // OIDC Core §2: `sub` is the user's identity, so a mapper must never see a token without one.
+  if (typeof claims.sub !== 'string' || claims.sub === '') {
+    deps.debug?.(`auth-plugin: signIn['${provider.name}'] id_token has no sub`);
+    return null;
+  }
   return claims;
 }
 
 /**
+ * The two errors a provider reports through the browser instead of a `500` or
+ * `503`, which a redirect cannot carry (RFC 6749 §4.1.2.1). Neither is a refusal.
+ */
+const PROVIDER_OUTAGE_ERRORS: ReadonlySet<string> = new Set([
+  'server_error',
+  'temporarily_unavailable',
+]);
+
+/**
  * Registers one provider's callback route.
  *
- * The order is fixed (plan §3.6): provider-reported error → `state` → code →
+ * The order is fixed: `state` → issuer → provider-reported error → code →
  * endpoints → token exchange → ID-token or userinfo verification → `toPrincipal`
  * → `signIn` → `onTokens` → redirect. The pending entry is consumed BEFORE the
  * exchange, so a replayed callback finds nothing.
@@ -450,16 +490,21 @@ function registerCallback(
   router: IRouterApi,
   provider: CompiledProvider,
   deps: SignInRouteDeps,
+  reporter: StateChangeReporter,
 ): void {
+  // Apart from the login route's key: a login that can read the provider's
+  // document says nothing about a token endpoint that is down.
+  const reportKey = `${provider.name} callback`;
+  // The browser carries this one, so it neither hides nor ends what the server saw.
+  const redirectKey = `${provider.name} redirect`;
+  const unavailable = (ctx: IRequestContext, reason: string): FlowOutcome => {
+    reporter.failed(reportKey, reason, providerUnavailableMessage(provider, reason));
+    return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+  };
   router.get(
     provider.callbackPath,
     flowRoute(async (ctx): Promise<FlowOutcome> => {
       const session = deps.sessionService.from(ctx);
-      // A provider that reports its own failure first — the user denied, or the
-      // request was rejected. `error_description` is read by nobody.
-      if (typeof ctx.query.error === 'string') {
-        return failWithEvent(provider, ctx, 'provider-denied', deps);
-      }
       const taken = takePending(
         session,
         ctx.query.state ?? null,
@@ -488,13 +533,34 @@ function registerCallback(
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] callback refused (iss mismatch)`);
         return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
+      // A provider that promises to name itself and did not is refused for the
+      // same reason. Endpoints that could not be read are reported further down.
+      const resolved = await resolveEndpoints(provider, deps.keySets);
+      if (reportedIssuer === undefined && resolved.ok && resolved.endpoints.namesItself) {
+        deps.debug?.(`auth-plugin: signIn['${provider.name}'] callback refused (iss missing)`);
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
+      }
+      // The provider's own failure: the user denied, or the request was rejected.
+      // Read after `state`, so nobody else can report one for this login.
+      // `error_description` is read by nobody.
+      if (typeof ctx.query.error === 'string') {
+        if (PROVIDER_OUTAGE_ERRORS.has(ctx.query.error)) {
+          // One reason for both codes: the caller must not choose when a line is a new one.
+          reporter.failed(
+            redirectKey,
+            'reported-by-redirect',
+            providerUnavailableMessage(provider, ctx.query.error),
+          );
+          return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+        }
+        return failWithEvent(provider, ctx, 'provider-denied', deps);
+      }
       const code = ctx.query.code;
       if (typeof code !== 'string' || code.length === 0) {
         return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }
-      const resolved = await resolveEndpoints(provider, deps.keySets);
       if (!resolved.ok) {
-        return failWithEvent(provider, ctx, 'exchange-failed', deps);
+        return unavailable(ctx, resolved.reason);
       }
       const endpoints = resolved.endpoints;
 
@@ -510,7 +576,10 @@ function registerCallback(
           signal,
         }),
       );
-      if (exchanged === null || exchanged.ok === false) {
+      if (exchanged === null || (!exchanged.ok && exchanged.reason === 'provider-unavailable')) {
+        return unavailable(ctx, 'token-endpoint');
+      }
+      if (!exchanged.ok) {
         return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }
       const tokens = exchanged.tokens;
@@ -524,6 +593,9 @@ function registerCallback(
           return failWithEvent(provider, ctx, 'exchange-failed', deps);
         }
         const verified = await verifyIdToken(provider, idToken, entry.nonce, deps);
+        if (verified === 'no-key-set') {
+          return unavailable(ctx, verified);
+        }
         if (verified === null) {
           return failWithEvent(provider, ctx, 'exchange-failed', deps);
         }
@@ -536,21 +608,34 @@ function registerCallback(
             signal,
           }),
         );
-        if (profile === null || profile.ok === false) {
+        if (profile === null || (!profile.ok && profile.reason === 'provider-unavailable')) {
+          return unavailable(ctx, 'userinfo-endpoint');
+        }
+        if (!profile.ok) {
           return failWithEvent(provider, ctx, 'profile-unavailable', deps);
         }
         claims = profile.claims;
       }
+      reporter.recovered(reportKey);
+      reporter.recovered(redirectKey);
 
-      let principal;
+      // A callback of the application that failed has decided nothing: a mapper
+      // refuses with `null`.
+      const undecided = (error: unknown): FlowOutcome => {
+        // An unusable user is the application's mistake, thrown as such.
+        if (!(error instanceof AuthCheckError)) throw error;
+        // Its class only: the text may quote claims.
+        reportAuthFailure(ctx.services, error.source, error.cause);
+        return failWithEvent(provider, ctx, PROVIDER_UNAVAILABLE_DETAIL, deps);
+      };
+      const source = `signIn['${provider.name}'].toPrincipal`;
+      let principal: IPrincipal | null;
       try {
-        principal = await provider.toPrincipal(claims);
-      } catch {
-        // A throwing mapper is a refusal, not a 500: the exception text may quote
-        // claims, and the outcome for the user is the same as returning `null`.
-        refusePrincipal(ctx);
-        reportFailure(deps, ctx, 'principal-refused');
-        return null;
+        principal = await (deps.check ?? runAuthCheck)(source, async () =>
+          checkedPrincipal(await provider.toPrincipal(claims), source),
+        );
+      } catch (error) {
+        return undecided(error);
       }
       if (principal === null) {
         // The application refused this identity (a deactivated account, say): 403,
@@ -562,10 +647,15 @@ function registerCallback(
 
       // Awaited: an unawaited rejection would leave the user looking at a
       // redirected page where no identity was recorded.
-      const outcome = await deps.authSessionService.signIn(ctx, principal, {
-        methods: ['fed'],
-        eventMethod: 'oauth',
-      });
+      let outcome: SignInOutcome;
+      try {
+        outcome = await deps.authSessionService.signIn(ctx, principal, {
+          methods: ['fed'],
+          eventMethod: 'oauth',
+        });
+      } catch (error) {
+        return undecided(error);
+      }
       // The completed federated sign-in is reported HERE, not by
       // `signIn`: the record's `'fed'` method cannot say which federation
       // carried it, and this route is the only place that knows. A sign-in
@@ -693,7 +783,7 @@ export function registerSignInRoutes(deps: SignInRouteDeps): void {
   });
   for (const provider of deps.config.providers) {
     registerLogin(deps.router, provider, deps, reporter);
-    registerCallback(deps.router, provider, deps);
+    registerCallback(deps.router, provider, deps, reporter);
   }
   registerLogout(deps.router, deps, reporter);
 }

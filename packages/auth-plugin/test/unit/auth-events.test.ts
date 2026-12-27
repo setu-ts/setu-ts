@@ -1091,10 +1091,8 @@ describe('sign-in paths — real kernel applications', () => {
     harness = await buildSignInApp();
     const log = recordOn(harness.app);
     const jar = new CookieJar();
-    const response = await jar.fetch(
-      harness.app,
-      '/auth/idp/callback?error=SECRET-DENIED&state=SECRET-STATE',
-    );
+    const state = (await followLogin(harness, jar, 'idp')).get('state') ?? '';
+    const response = await callback(harness, jar, { error: 'SECRET-DENIED', state });
     expect(response.status).toBe(401);
     await vi.waitFor(() =>
       expect(log.events).toEqual([
@@ -1102,7 +1100,7 @@ describe('sign-in paths — real kernel applications', () => {
       ]),
     );
     expect(JSON.stringify(log.events)).not.toContain('SECRET-DENIED');
-    expect(JSON.stringify(log.events)).not.toContain('SECRET-STATE');
+    expect(JSON.stringify(log.events)).not.toContain(state);
   });
 
   it('an unknown state emits sign-in-failed/oauth/state-invalid, never the state', async () => {
@@ -1124,12 +1122,12 @@ describe('sign-in paths — real kernel applications', () => {
     expect(serialized).not.toContain('SECRET-CODE');
   });
 
-  it('a failed token exchange emits sign-in-failed/oauth/exchange-failed, never the code', async () => {
+  it('a refused token exchange emits sign-in-failed/oauth/exchange-failed, never the code', async () => {
     harness = await buildSignInApp();
     const log = recordOn(harness.app);
     const jar = new CookieJar();
     const params = await followLogin(harness, jar, 'idp');
-    harness.state.tokenAnswer = { status: 500, body: 'SECRET-TOKEN' };
+    harness.state.tokenAnswer = { status: 400, body: 'SECRET-TOKEN' };
     const response = await callback(harness, jar, {
       state: params.get('state') ?? '',
       code: 'SECRET-CODE',
@@ -1145,12 +1143,12 @@ describe('sign-in paths — real kernel applications', () => {
     expect(serialized).not.toContain('SECRET-TOKEN');
   });
 
-  it('a userinfo failure emits sign-in-failed/oauth/profile-unavailable', async () => {
+  it('a userinfo refusal emits sign-in-failed/oauth/profile-unavailable', async () => {
     harness = await buildSignInApp();
     const log = recordOn(harness.app);
     const jar = new CookieJar();
     const params = await followLogin(harness, jar, 'gh');
-    harness.state.userinfo = { status: 500, body: 'down' };
+    harness.state.userinfo = { status: 403, body: '{}' };
     const response = await callback(
       harness,
       jar,
@@ -1318,10 +1316,11 @@ describe('sign-in paths — real kernel applications', () => {
     const log = recordOn(harness.app);
     const jar = new CookieJar();
     // provider-denied: the provider's own error value is read by nobody.
-    await jar.fetch(harness.app, '/auth/idp/callback?error=SECRET-DENIED&state=SECRET-STATE');
+    const denied = (await followLogin(harness, jar, 'idp')).get('state') ?? '';
+    await callback(harness, jar, { error: 'SECRET-DENIED', state: denied });
     // state-invalid: the unknown state is never carried.
     await jar.fetch(harness.app, '/auth/idp/callback?state=SECRET-STATE&code=SECRET-CODE');
-    // exchange-failed: a fresh login, then a failing token endpoint.
+    // provider-unavailable: a fresh login, then a failing token endpoint.
     const first = await followLogin(harness, jar, 'idp');
     harness.state.tokenAnswer = { status: 500, body: 'SECRET-TOKEN' };
     await callback(harness, jar, { state: first.get('state') ?? '', code: 'SECRET-CODE' });
@@ -1330,6 +1329,12 @@ describe('sign-in paths — real kernel applications', () => {
     const second = await followLogin(harness, jar, 'idp');
     await callback(harness, jar, { state: second.get('state') ?? '', code: 'SECRET-CODE' });
     await vi.waitFor(() => expect(log.events).toHaveLength(4));
+    expect(log.events.map((event) => 'reason' in event && event.reason)).toEqual([
+      'provider-denied',
+      'state-invalid',
+      'provider-unavailable',
+      'principal-refused',
+    ]);
     const serialized = JSON.stringify(log.events);
     for (const secret of [
       'SECRET-DENIED',
@@ -1504,6 +1509,8 @@ describe('passkey paths — real ceremonies', () => {
     // exists to name a principal.
     const outcome = await harness.ceremonies.verifyAuthentication(harness.ctx, {
       id: 'cred-1',
+      rawId: 'cred-1',
+      type: 'public-key',
       response: { clientDataJSON: 'x', authenticatorData: 'y', signature: 'z' },
     });
     expect(outcome).toEqual({ ok: false, reason: 'challenge-missing' });

@@ -49,6 +49,7 @@ export async function setupStrategy(
   const keySet = new IssuerKeySet(compiled, runtime, fake.http, {
     failed: () => {},
     recovered: () => {},
+    weakKeys: () => {},
   });
   const strategy = new IssuerStrategy({
     bindings: [{ issuer: compiled, keySet }],

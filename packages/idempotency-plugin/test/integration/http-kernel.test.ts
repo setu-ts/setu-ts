@@ -6,7 +6,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { AUTHENTICATION_FAILURE_STATE_KEY, CAPABILITIES } from '@setu-ts/common';
 import type { IPluginContext, IResponseSchemaService, MiddlewareFunction } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -343,4 +343,89 @@ describe('idempotent() through app.fetch (M109a §3.6, §3.8, §3.10, §10 D1)',
       await app.stop();
     }
   });
+});
+
+describe('a request user without a usable id', () => {
+  it.each(['optional', 'required'] as const)(
+    'fails before a key is claimed (principal: %s)',
+    async (principal) => {
+      let calls = 0;
+      let user: unknown;
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          IdempotencyPlugin(),
+          {
+            name: 'test-routes',
+            version: '1.0.0',
+            register(ctx: IPluginContext): void {
+              ctx.middleware.add(async (c, next) => {
+                c.request.user = user as { id: string };
+                await next();
+              });
+              ctx.router.post('/payments', {
+                middleware: [idempotent({ principal })],
+                handler: (c) => c.response.json({ calls: ++calls }),
+              });
+            },
+          },
+        ],
+      });
+      await app.start();
+      try {
+        const send = () => app.fetch(keyedRequest('/payments', { 'Idempotency-Key': 'k-1' }));
+        for (const odd of [{}, { id: '' }, { id: 42 }]) {
+          user = odd;
+          expect((await send()).status).toBe(500);
+        }
+        expect(calls).toBe(0);
+        // The same key is still free for a real user.
+        user = { id: 'u1' };
+        expect(await (await send()).json()).toEqual({ calls: 1 });
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+});
+
+describe('nobody could tell who the caller is', () => {
+  it.each(['optional', 'required'] as const)(
+    'answers 503 before a key is claimed (principal: %s)',
+    async (principal) => {
+      let calls = 0;
+      let down = true;
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          IdempotencyPlugin(),
+          {
+            name: 'test-routes',
+            version: '1.0.0',
+            register(ctx: IPluginContext): void {
+              ctx.middleware.add(async (c, next) => {
+                if (down) c.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+                else c.request.user = { id: 'u1' };
+                await next();
+              });
+              ctx.router.post('/payments', {
+                middleware: [idempotent({ principal })],
+                handler: (c) => c.response.json({ calls: ++calls }),
+              });
+            },
+          },
+        ],
+      });
+      await app.start();
+      try {
+        const send = () => app.fetch(keyedRequest('/payments', { 'Idempotency-Key': 'k-1' }));
+        expect((await send()).status).toBe(503);
+        expect(calls).toBe(0);
+        down = false;
+        expect(await (await send()).json()).toEqual({ calls: 1 });
+      } finally {
+        await app.stop();
+      }
+    },
+  );
 });

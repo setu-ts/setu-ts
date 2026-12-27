@@ -58,27 +58,23 @@ export async function digestSessionStamp(
 /**
  * Whether the principal's current stamp matches the one recorded at sign-in.
  *
- * Fails closed: a reader that throws or returns a non-string answers `reader-fault`,
- * never the recorded value. Two `null`s match; a `null` and a string do not.
+ * Two `null`s match; a `null` and a string do not. A reader that fails is thrown
+ * to the caller: it is no reason to end the session.
  *
  * @param check - The reader and the digest primitive
  * @param principal - The principal the request resolved
  * @param recorded - The digest the session recorded, or `null`
- * @returns Match, definite mismatch, or reader fault; only a mismatch revokes
+ * @returns Whether they match
+ * @throws Whatever {@linkcode digestSessionStamp} throws
  */
 export async function sessionStampMatches(
   check: SessionStampCheck,
   principal: IPrincipal,
   recorded: string | null,
-): Promise<'match' | 'mismatch' | 'reader-fault'> {
-  let current: string | null;
-  try {
-    current = await digestSessionStamp(check, principal);
-  } catch {
-    return 'reader-fault';
-  }
+): Promise<boolean> {
+  const current = await digestSessionStamp(check, principal);
   if (current === null || recorded === null) {
-    return current === recorded ? 'match' : 'mismatch';
+    return current === recorded;
   }
-  return constantTimeEquals(current, recorded) ? 'match' : 'mismatch';
+  return constantTimeEquals(current, recorded);
 }

@@ -20,7 +20,11 @@ import type { CompiledIssuer } from '../issuers/trusted-issuer.ts';
 import { decodeJsonSegment, JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
 import { extraAudienceOf } from '../resource-server/extra-audience.ts';
-import { AuthPluginConfigurationError } from '../errors.ts';
+import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.ts';
+import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { checkedSnapshot } from '../utils/principal.ts';
+import { tenantClaimMatches } from '../utils/tenant-claim.ts';
 import { bearerTokenOf } from './bearer-token.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
@@ -48,6 +52,8 @@ export interface IssuerStrategyOptions {
    * every other host (the RFC 8707 binding).
    */
   readonly perHostAudience?: boolean;
+  /** Runs each issuer's `toPrincipal`; the ambient timers bound it when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -62,6 +68,7 @@ export class IssuerStrategy implements IAuthStrategy {
   readonly #header: string;
   readonly #scheme: string;
   readonly #perHostAudience: boolean;
+  readonly #check: RunAuthCheck;
 
   /**
    * @param options - Bindings, runtime, reporter, and the header/scheme to read
@@ -88,6 +95,7 @@ export class IssuerStrategy implements IAuthStrategy {
     this.#report = options.report;
     this.#header = options.header ?? 'authorization';
     this.#perHostAudience = options.perHostAudience ?? false;
+    this.#check = options.check ?? runAuthCheck;
     if (this.#header.toLowerCase() === 'cookie') {
       throw new AuthPluginConfigurationError('Issuer header must not be Cookie');
     }
@@ -99,6 +107,8 @@ export class IssuerStrategy implements IAuthStrategy {
    *
    * @param request - The incoming request
    * @returns The principal, or `null` to continue the chain
+   * @throws {AuthCheckError} When the issuer's keys cannot be read, or its
+   *   `toPrincipal` fails: neither says anything about the token
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
     const compact = bearerTokenOf(request.headers.get(this.#header), this.#scheme);
@@ -128,9 +138,8 @@ export class IssuerStrategy implements IAuthStrategy {
       return null;
     }
 
-    // One try/catch around verification AND the application's mapping, exactly as
-    // before the extraction: a throw anywhere in here must not escape into the
-    // strategy chain, which would turn a refused token into a 500.
+    // A throw from the verification must not escape into the strategy chain: the
+    // token is refused.
     try {
       // The per-call extra audience (M143l §3.7, revised): the request's
       // accepted extra audience, recorded by the auth middleware from the
@@ -141,6 +150,10 @@ export class IssuerStrategy implements IAuthStrategy {
       const outcome = await verifier.verify(compact, extraAudience);
       if (outcome.ok === false) {
         this.#report(binding.issuer.name, outcome.reason);
+        if (outcome.reason === 'no-key-set') {
+          // The key-set cache has logged why it holds no keys.
+          throw new AuthCheckError(`the keys of issuer '${binding.issuer.name}'`, undefined, true);
+        }
         return null;
       }
       // Keycloak marks an ID token with `typ: "ID"` in its claims. Refused on the
@@ -160,33 +173,36 @@ export class IssuerStrategy implements IAuthStrategy {
         return null;
       }
       const tenantClaim = binding.issuer.tenantClaim;
-      if (tenantClaim !== undefined) {
-        const tenant = outcome.claims[tenantClaim];
-        if (
-          request.tenant === undefined
-            ? Object.hasOwn(outcome.claims, tenantClaim)
-            : typeof tenant !== 'string' || tenant !== request.tenant.id
-        ) {
-          this.#report(binding.issuer.name, 'tenant-mismatch');
-          return null;
-        }
+      if (
+        tenantClaim !== undefined &&
+        !tenantClaimMatches(outcome.claims, tenantClaim, request.tenant)
+      ) {
+        this.#report(binding.issuer.name, 'tenant-mismatch');
+        return null;
       }
-      const principal = await binding.issuer.toPrincipal(outcome.claims);
+      const source = `issuers['${binding.issuer.name}'].toPrincipal`;
+      // The copy's members are read from the object itself: a mapper may return a
+      // class instance whose `scopes` or `actor` is a getter, which a spread alone
+      // would drop, turning a scoped or delegated token into a direct one.
+      const principal = await this.#check(source, async () => {
+        const mapped = await binding.issuer.toPrincipal(outcome.claims);
+        const copy = checkedSnapshot(mapped, source);
+        return copy === null ? null : { ...mapped, ...copy };
+      });
       if (principal === null) {
         return null;
       }
       // The application's own mapping wins: only fill a member it left absent.
-      // Read once and written back explicitly: a mapper may return an object whose
-      // `scopes` is inherited or non-enumerable, which the spread below would drop,
-      // turning a scoped token into an unconfined one.
-      const mappedScopes = principal.scopes;
-      const scopes = mappedScopes === undefined ? parseScopeClaim(outcome.claims) : mappedScopes;
+      const scopes = principal.scopes ?? parseScopeClaim(outcome.claims);
       return {
         ...principal,
         ...(scopes === undefined ? {} : { scopes }),
         ...(principal.actor === undefined && act.actor !== undefined ? { actor: act.actor } : {}),
       };
-    } catch {
+    } catch (error) {
+      // Neither is a refused token: the mapper answered with an unusable user,
+      // or the token could not be checked.
+      if (error instanceof InvalidPrincipalError || error instanceof AuthCheckError) throw error;
       this.#report(binding.issuer.name, 'verification-error');
       return null;
     }

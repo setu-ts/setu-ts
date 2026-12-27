@@ -27,10 +27,13 @@ import type {
 } from '@setu-ts/common';
 import { readGrant } from '../scoped/model.ts';
 import type { RefreshPrincipal } from '../interfaces/index.ts';
-import { AuthPluginConfigurationError } from '../errors.ts';
+import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.ts';
 import type { AuthEventSource, ReportedAuthenticationEvent } from '../events/auth-events.ts';
 import { eventMethodOf } from '../events/auth-events.ts';
 import { digestSessionStamp, sessionStampMatches } from './session-stamp.ts';
+import { runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
 import type { SessionStampCheck } from './session-stamp.ts';
 
 /** The reserved session key holding the signed-in record. */
@@ -109,6 +112,24 @@ const EVENT_METHODS: readonly AuthenticationEventMethod[] = [
   'passkey',
   'mfa',
 ];
+
+/**
+ * The `methods` a caller of `signIn` passed.
+ *
+ * @throws {TypeError} For anything but a list of known methods: a misspelt one,
+ *   dropped, would record a sign-in without the factor it used
+ */
+function checkedMethods(methods: unknown): readonly AuthMethod[] {
+  if (methods === undefined) return [];
+  const known = (method: unknown): method is AuthMethod =>
+    AUTH_METHODS.includes(method as AuthMethod);
+  if (!Array.isArray(methods) || !methods.every(known)) {
+    throw new TypeError(
+      `auth-plugin: signIn options.methods must be a list of ${AUTH_METHODS.map((m) => `'${m}'`).join(', ')}.`,
+    );
+  }
+  return [...methods];
+}
 
 /** What the session holds under {@linkcode AUTH_SESSION_KEY}. */
 export interface AuthSessionRecord {
@@ -189,12 +210,9 @@ export function parseAuthSessionRecord(raw: unknown): AuthSessionRecord | null {
   }
   const candidate = raw as Partial<AuthSessionRecord>;
   const principal = candidate.principal;
-  if (
-    typeof principal !== 'object' ||
-    principal === null ||
-    Array.isArray(principal) ||
-    typeof (principal as IPrincipal).id !== 'string'
-  ) {
+  // The same rules as for a principal the application hands over: a stored one
+  // that breaks them (written before those rules, or corrupted) is nobody.
+  if (typeof principal !== 'object' || principal === null || principalProblem(principal) !== null) {
     return null;
   }
   if (!Array.isArray(candidate.methods)) {
@@ -232,12 +250,14 @@ export function parseAuthSessionRecord(raw: unknown): AuthSessionRecord | null {
 /** The per-read re-checks `signIn` configures (`refreshPrincipal`, `sessionStamp`). */
 export interface AuthSessionChecks {
   /**
-   * Re-reads the stored principal; `null`, a throw, or a principal whose `id`
-   * is not the session's makes the read anonymous.
+   * Re-reads the stored principal; `null`, or a principal whose `id` is not the
+   * session's, makes the read anonymous.
    */
   readonly refreshPrincipal?: RefreshPrincipal;
   /** Compares the user's current stamp with the recorded digest. */
   readonly sessionStamp?: SessionStampCheck;
+  /** Runs both; the ambient timers bound them when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -263,87 +283,48 @@ function withAmr(principal: IPrincipal, record: AuthSessionRecord): IPrincipal {
 }
 
 /**
- * A plain copy of a principal a `refreshPrincipal` re-read returned (V13-323).
- * A plain object (this realm's `Object.prototype` or `null` as its prototype:
- * a JSON snapshot, a literal) keeps its own enumerable properties, as a spread
- * does. Anything else — a class instance, an ORM document, an object from
- * another realm — is read field by field, so getters work and its own
- * internals (`raw`, `_doc`, a password hash) never reach the request. `claims`
- * is copied here too, so a throwing getter inside it fails the re-read (an
- * anonymous request) rather than the later `amr` merge.
- */
-function snapshotPrincipal(resolved: IPrincipal): IPrincipal {
-  const prototype: unknown = Object.getPrototypeOf(resolved);
-  // A plain object is copied by the engine's own spread, which reads each own
-  // enumerable property once (symbols included, a `__proto__` key kept as an
-  // own property). A class instance contributes nothing but its fields.
-  const copy: Record<PropertyKey, unknown> =
-    prototype === Object.prototype || prototype === null ? { ...resolved } : {};
-  // Each IPrincipal field comes from that copy, or — when it is not an own
-  // enumerable property (a class getter, a non-enumerable getter) — is read
-  // once from the object itself, so a getter cannot answer the id check and
-  // the request differently.
-  const source = resolved as unknown as Record<PropertyKey, unknown>;
-  const read = (key: keyof IPrincipal): unknown =>
-    Object.hasOwn(copy, key) ? copy[key] : source[key];
-  const roles = read('roles') as IPrincipal['roles'];
-  const permissions = read('permissions') as IPrincipal['permissions'];
-  const scopes = read('scopes') as IPrincipal['scopes'];
-  const actor = read('actor') as IPrincipal['actor'];
-  const readClaims = read('claims') as IPrincipal['claims'];
-  const claims =
-    typeof readClaims === 'object' && readClaims !== null ? { ...readClaims } : readClaims;
-  return {
-    ...copy,
-    id: read('id') as string,
-    ...(roles === undefined ? {} : { roles }),
-    ...(permissions === undefined ? {} : { permissions }),
-    ...(scopes === undefined ? {} : { scopes }),
-    ...(actor === undefined ? {} : { actor }),
-    ...(claims === undefined ? {} : { claims }),
-  };
-}
-
-/**
  * Turns a signed-in record into the principal it still authenticates, or `null`.
  *
  * The ONE implementation of the re-checks: the `auth-session` strategy runs it
  * for every request and {@linkcode AuthSessionService.verifiedCurrent} for the
  * package's own identity reads (passkey registration), so a session the stamp
- * or `refreshPrincipal` has ended cannot act anywhere. Fails closed: a
- * re-read that throws or returns another user's principal, or a stamp that
- * does not match, answers `null` — never the stale snapshot.
+ * or `refreshPrincipal` has ended cannot act anywhere. A re-read that returns
+ * another user's principal, or a stamp that does not match, answers `null`. One
+ * that throws or never answers is thrown: nobody knows whether the session has
+ * ended, so it is neither the stale snapshot nor "signed out".
  *
  * @param record - A parsed signed-in record
  * @param checks - The configured re-checks
  * @param onMismatch - Revokes a definite stamp mismatch; never called for a reader fault
  * @returns The frozen principal with `claims.amr` from the record, or `null`
+ * @throws {AuthCheckError} When `refreshPrincipal` or the stamp reader fails
+ * @throws {InvalidPrincipalError} When `refreshPrincipal` answers with an unusable user
  */
 export async function verifyAuthSessionRecord(
   record: AuthSessionRecord,
   checks: AuthSessionChecks,
   onMismatch?: () => void,
 ): Promise<IPrincipal | null> {
-  let principal: IPrincipal | null = record.principal;
+  const check = checks.check ?? runAuthCheck;
+  let principal: IPrincipal = record.principal;
   // What `sessionStamp` receives: the re-read's own object, so a reader may
   // recognise the principal its `refreshPrincipal` loaded (the WeakSet recipe
   // in `docs/auth-sign-in.md`); the request gets the snapshot.
   let stampSubject: IPrincipal = record.principal;
-  if (checks.refreshPrincipal !== undefined) {
-    // A failing identity store must not turn every signed-in request into a
-    // 500, and it must not fall back to the stale snapshot either.
-    // Its fields are read inside the try too: a getter that throws (a
+  const refresh = checks.refreshPrincipal;
+  if (refresh !== undefined) {
+    // Its fields are read inside the check too: a getter that throws (a
     // relation the ORM did not load) is a failed re-read, not a 500.
-    try {
-      const resolved = await checks.refreshPrincipal(record.principal);
-      if (typeof resolved !== 'object' || resolved === null) {
-        return null;
-      }
-      principal = snapshotPrincipal(resolved);
-      stampSubject = resolved;
-    } catch {
+    const reread = await check('signIn.refreshPrincipal', async () => {
+      const resolved = await refresh(record.principal);
+      const snapshot = checkedSnapshot(resolved, 'signIn.refreshPrincipal');
+      return resolved === null || snapshot === null ? null : { resolved, snapshot };
+    });
+    if (reread === null) {
       return null;
     }
+    principal = reread.snapshot;
+    stampSubject = reread.resolved;
     // The re-read may change what the user holds, never who the session is
     // for: a principal for another user ends this request as anonymous, like
     // `null` (V13-323). The id was read once, into the snapshot.
@@ -353,14 +334,13 @@ export async function verifyAuthSessionRecord(
   }
   // The stamp is compared against the principal this read resolved, so a
   // `refreshPrincipal` that loaded the user can carry the stamp in a claim.
-  if (checks.sessionStamp !== undefined) {
-    const result = await sessionStampMatches(
-      checks.sessionStamp,
-      stampSubject,
-      record.stamp ?? null,
+  const stamp = checks.sessionStamp;
+  if (stamp !== undefined) {
+    const matches = await check('the session stamp', () =>
+      sessionStampMatches(stamp, stampSubject, record.stamp ?? null),
     );
-    if (result !== 'match') {
-      if (result === 'mismatch') onMismatch?.();
+    if (!matches) {
+      onMismatch?.();
       return null;
     }
   }
@@ -382,12 +362,9 @@ export function parsePendingMfaRecord(raw: unknown): PendingSignIn | null {
   }
   const candidate = raw as Partial<PendingSignIn>;
   const principal = candidate.principal;
-  if (
-    typeof principal !== 'object' ||
-    principal === null ||
-    Array.isArray(principal) ||
-    typeof (principal as IPrincipal).id !== 'string'
-  ) {
+  // The same rules as for a principal the application hands over: a stored one
+  // that breaks them (written before those rules, or corrupted) is nobody.
+  if (typeof principal !== 'object' || principal === null || principalProblem(principal) !== null) {
     return null;
   }
   if (!Array.isArray(candidate.methods)) {
@@ -405,6 +382,8 @@ export function parsePendingMfaRecord(raw: unknown): PendingSignIn | null {
 
 /** Deps for {@linkcode AuthSessionService}. */
 export interface AuthSessionServiceDeps {
+  /** Runs the re-checks of `verifiedCurrent`; the ambient timers bound them when omitted. */
+  readonly check?: RunAuthCheck;
   /** Opens the session for a request; throws when the middleware did not run. */
   readonly sessionService: ISessionService;
   /** The wall-clock time in milliseconds. */
@@ -493,6 +472,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
     this.#checks = {
       ...(deps.refreshPrincipal === undefined ? {} : { refreshPrincipal: deps.refreshPrincipal }),
       ...(deps.sessionStamp === undefined ? {} : { sessionStamp: deps.sessionStamp }),
+      ...(deps.check === undefined ? {} : { check: deps.check }),
     };
   }
 
@@ -505,33 +485,54 @@ export class AuthSessionService implements IFederatedSignInOwner {
    * outcome is `{ status: 'second-factor-required' }`.
    *
    * @param ctx - The request context whose session signs in
-   * @param principal - The identity to record
+   * @param given - The identity to record; a plain copy of its `IPrincipal` members is stored
    * @param options - The methods that authenticated it, the completing route's
    *   event method (federation), and the optional remember-me choice
    * @returns `{ status: 'signed-in' }` or `{ status: 'second-factor-required' }`
    * @throws {Error} If the session middleware did not run for this request
    * @throws {AuthPluginConfigurationError} For `remember` when the session cannot set persistence
    * @throws {TypeError} For a non-boolean `remember`, or `remember: true` without `rememberMaxAge`
+   * @throws {TypeError} For `methods` that is not a list of known methods
+   * @throws {InvalidPrincipalError} For an unusable user; nothing is recorded
+   * @throws {AuthCheckError} When `sessionStamp` or `mfa.required` fails or does not
+   *   answer in time, or `mfa.required` answers neither `true` nor `false`; it carries
+   *   a `503` hint, and nothing is recorded
    */
   async signIn(
     ctx: IRequestContext,
-    principal: IPrincipal,
+    given: IPrincipal,
     options: FederatedSignInOptions,
   ): Promise<SignInOutcome> {
     const session = this.#sessionService.from(ctx);
     // `options` is required by the type, but a JavaScript caller may omit it.
-    const methods = (options?.methods ?? []).filter((method) => AUTH_METHODS.includes(method));
+    const methods = checkedMethods(options?.methods);
+    // Checked before anything runs, and stored as the checked copy: a session
+    // serializes what it holds, so a class instance would lose its getters there.
+    const principal = checkedSnapshot(given, 'signIn()');
+    if (principal === null) {
+      throw new InvalidPrincipalError('signIn()', 'there is no user; sign in only a known one');
+    }
     // Scoped grants are resolved before ANY write, for both outcomes below, so
     // a resolution failure records nothing and a second factor completed later
     // (through the synchronous `promotePending`) still arrives with them.
     const grants =
-      this.#scopedGrants === undefined ? undefined : await this.#scopedGrants.resolveAll(principal);
+      this.#scopedGrants === undefined ? undefined : await this.#scopedGrants.resolveAll(given);
     // The session stamp follows the same rule, and for the same reason: the
     // promotion that completes a second factor is synchronous and cannot read it.
+    const check = this.#checks.check ?? runAuthCheck;
+    const reader = this.#sessionStamp;
+    // Only the read is bounded: an answer of the wrong type is the application's
+    // mistake and keeps its own message.
     const stamp =
-      this.#sessionStamp === undefined
+      reader === undefined
         ? undefined
-        : await digestSessionStamp(this.#sessionStamp, principal);
+        : await digestSessionStamp(
+            {
+              subtle: reader.subtle,
+              read: (user) => check('the session stamp', () => reader.read(user)),
+            },
+            given,
+          );
     // Remember-me is validated before any write, so a refusal records nothing; the
     // mode lives in the session and survives the regeneration below and a
     // pending second factor's promotion.
@@ -559,7 +560,13 @@ export class AuthSessionService implements IFederatedSignInOwner {
     if (this.#mfa !== undefined) {
       const hasSecondFactor = methods.some((m) => m === 'otp' || m === 'pop');
       if (!hasSecondFactor) {
-        const required = await this.#mfa.required(principal, methods);
+        const policy = this.#mfa;
+        const required = await check('signIn.mfa.required', async () => {
+          // Only `true` or `false` is an answer.
+          const answer: unknown = await policy.required(given, methods);
+          if (typeof answer !== 'boolean') throw new TypeError('required must answer a boolean');
+          return answer;
+        });
         if (required) {
           persist();
           const pending: PendingSignIn = { principal, methods, at: this.#now() };
@@ -645,8 +652,9 @@ export class AuthSessionService implements IFederatedSignInOwner {
    *
    * @param ctx - The request context whose session is read
    * A definite stamp mismatch removes the auth record and regenerates the session;
-   * a reader fault suspends this read without changing the record.
+   * a reader fault changes nothing.
    * @returns The re-checked principal with `claims.amr`, or `null`
+   * @throws {AuthCheckError} When `refreshPrincipal` or the stamp reader fails
    * @throws {Error} If the session middleware did not run for this request
    */
   async verifiedCurrent(ctx: IRequestContext): Promise<IPrincipal | null> {

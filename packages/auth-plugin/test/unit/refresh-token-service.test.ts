@@ -6,12 +6,18 @@
  * invalid/expired/tampered-token null paths.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IPrincipal, IRequest } from '@setu-ts/common';
 import { JwtStrategy } from '../../src/strategies/jwt-strategy.ts';
 import { RefreshTokenService } from '../../src/services/refresh-token-service.ts';
+import type { TokenPair } from '../../src/services/refresh-token-service.ts';
 import { MemoryRefreshTokenStore } from '../../src/stores/refresh-token-store.ts';
+import type {
+  RefreshTokenRecord,
+  RefreshTokenStore,
+} from '../../src/stores/refresh-token-store.ts';
 import { MemoryAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
+import type { IAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -113,7 +119,7 @@ describe('RefreshTokenService', () => {
       expect(refreshPayload.exp - refreshPayload.iat).toBe(7 * 24 * 60 * 60);
     });
 
-    it('carries configured audience/issuer on both tokens so verify enforces them', async () => {
+    it('writes accessToken.audience and issuer into the access token only', async () => {
       const { jwt, service } = makeService({
         accessToken: { expiresIn: '15m', audience: 'my-app', issuer: 'auth-svc' },
       });
@@ -128,8 +134,10 @@ describe('RefreshTokenService', () => {
         pair.refreshToken,
       );
       expect(refreshPayload.type).toBe('refresh');
-      expect(refreshPayload.aud).toBe('my-app');
-      expect(refreshPayload.iss).toBe('auth-svc');
+      // They name who receives the access token; the refresh token comes back here.
+      expect(refreshPayload.aud).toBeUndefined();
+      expect(refreshPayload.iss).toBeUndefined();
+      expect(await service.refresh(pair.refreshToken)).not.toBeNull();
     });
 
     it('refreshTokenExpiresIn controls the store record expiry', async () => {
@@ -221,18 +229,22 @@ describe('RefreshTokenService', () => {
       expect((await strategy.authenticate(bearer(pair.accessToken)))?.scopes).toEqual(['read']);
     });
 
-    it('writes no scope claim for absent, empty, all-invalid or non-array scopes', async () => {
+    it('writes no scope claim for a user without scopes', async () => {
       const { jwt, service } = makeService();
-      const principals: IPrincipal[] = [
-        { id: 'u' },
-        { id: 'u', scopes: [] },
-        { id: 'u', scopes: ['a b'] },
-        { id: 'u', scopes: 'read write' as unknown as readonly string[] },
-      ];
-      for (const principal of principals) {
-        const pair = await service.issue(principal);
-        const payload = await jwt.verify<Record<string, unknown>>(pair.accessToken);
-        expect('scope' in payload).toBe(false);
+      const pair = await service.issue({ id: 'u' });
+      expect('scope' in (await jwt.verify<object>(pair.accessToken))).toBe(false);
+    });
+
+    it('keeps a user confined to no scopes confined, on every rotation', async () => {
+      const { jwt, service } = makeService();
+      const strategy = new JwtStrategy({ jwtService: jwt });
+      for (const scopes of [[], ['a b']]) {
+        let pair: TokenPair | null = await service.issue({ id: 'u', roles: ['admin'], scopes });
+        for (let round = 0; round < 2; round++) {
+          expect(await jwt.verify(pair!.accessToken)).toMatchObject({ scope: '' });
+          expect((await strategy.authenticate(bearer(pair!.accessToken)))?.scopes).toEqual([]);
+          pair = await service.refresh(pair!.refreshToken);
+        }
       }
     });
 
@@ -457,12 +469,11 @@ describe('RefreshTokenService', () => {
           expect(claims.exp - claims.iat).toBe(lifetime);
         }
       }
-      for (const expiresIn of ['', '   ', 'soon']) {
-        expect(() => create({ expiresIn })).toThrow(/[Dd]uration/);
-      }
-      // A zero, or a number from untyped code, would sign a token without `exp` or an expired one.
-      for (const expiresIn of ['0s', '0.5s', 0, NaN, Infinity] as string[]) {
-        expect(() => create({ expiresIn })).toThrow('accessToken.expiresIn must be at least 1s');
+      // Including a number from untyped code: each would sign an expired token or one without `exp`.
+      for (const expiresIn of ['', '   ', 'soon', '0s', '0.5s', 0, NaN, Infinity] as string[]) {
+        expect(() => create({ expiresIn })).toThrow(
+          /accessToken\.expiresIn (is not a duration|must be at least 1s)/,
+        );
       }
     });
 
@@ -518,6 +529,91 @@ describe('RefreshTokenService', () => {
       expect(await accessTokenRevocationStore.isRevoked(firstAccessJti)).toBe(true);
     });
 
+    it.each([
+      { accessTokenExpiresAt: null },
+      { accessTokenExpiresAt: new Date(3_600_000).toISOString() },
+      { accessTokenExpiresAt: NaN },
+      { accessTokenExpiresAt: -Infinity },
+      { accessTokenJti: null },
+      { accessTokenJti: '' },
+      { accessTokenJti: null, accessTokenExpiresAt: undefined },
+    ])('refuses a sign-out and a rotation when the store answers with %o', async (stored) => {
+      const message = 'accessTokenJti' in stored ? 'non-empty string' : 'finite number';
+      const runtime = createFakeRuntime(0);
+      const inner = new MemoryRefreshTokenStore(runtime);
+      let broken = false;
+      const damage = (record: RefreshTokenRecord): RefreshTokenRecord =>
+        broken ? ({ ...record, ...stored } as unknown as RefreshTokenRecord) : record;
+      const store: RefreshTokenStore = {
+        save: (record) => inner.save(record),
+        rotate: (jti, successor) => inner.rotate(jti, successor),
+        revoke: (jti) => inner.revoke(jti),
+        get: async (jti) => {
+          const record = await inner.get(jti);
+          return record === null ? null : damage(record);
+        },
+        revokeFamily: async (jti) => (await inner.revokeFamily(jti)).map(damage),
+      };
+      const revoke = vi.fn<IAccessTokenRevocationStore['revoke']>().mockResolvedValue();
+      const service = new RefreshTokenService({
+        resolvePrincipal: (stored) => stored,
+        jwt: new JwtService(runtime, {
+          algorithm: 'HS256',
+          secret: 'test-secret-at-least-32-characters',
+        }),
+        store,
+        runtime,
+        accessToken: { expiresIn: '1h' },
+        accessTokenRevocationStore: { revoke, isRevoked: () => Promise.resolve(false) },
+      });
+      const pair = await service.issue({ id: 'user-123' });
+      broken = true;
+      await expect(service.refresh(pair.refreshToken)).rejects.toThrow(message);
+      await expect(service.revoke(pair.refreshToken)).rejects.toThrow(message);
+      expect(revoke).not.toHaveBeenCalled();
+    });
+
+    it('revokes the rest of the family when one stored record is unusable', async () => {
+      const { jwt, store, service, accessTokenRevocationStore } = makeService({
+        accessToken: { expiresIn: '1h' },
+        withAccessTokenRevocationStore: true,
+      });
+      const first = await service.issue({ id: 'user-123' });
+      const second = await service.refresh(first.refreshToken);
+      const firstJti = (await jwt.verify<{ jti: string }>(first.refreshToken)).jti;
+      const revokeFamily = store.revokeFamily.bind(store);
+      const damaged = vi
+        .spyOn(store, 'revokeFamily')
+        .mockImplementation(async (jti) =>
+          (await revokeFamily(jti)).map((record) =>
+            record.jti === firstJti
+              ? ({ ...record, accessTokenExpiresAt: null } as unknown as RefreshTokenRecord)
+              : record,
+          ),
+        );
+      await expect(service.revoke(second!.refreshToken)).rejects.toThrow('finite number');
+      const secondAccess = (await jwt.verify<{ jti: string }>(second!.accessToken)).jti;
+      expect(await accessTokenRevocationStore!.isRevoked(secondAccess)).toBe(true);
+      damaged.mockRestore();
+      expect(await service.refresh(second!.refreshToken)).toBeNull();
+    });
+
+    it('signs out when the unusable id belongs to an access token that has expired', async () => {
+      const { store, service, runtime } = makeService({
+        accessToken: { expiresIn: '1s' },
+        withAccessTokenRevocationStore: true,
+      });
+      const pair = await service.issue({ id: 'user-123' });
+      const revokeFamily = store.revokeFamily.bind(store);
+      vi.spyOn(store, 'revokeFamily').mockImplementation(async (jti) =>
+        (await revokeFamily(jti)).map(
+          (record) => ({ ...record, accessTokenJti: null }) as unknown as RefreshTokenRecord,
+        ),
+      );
+      runtime.setNow(runtime.now() + 2_000);
+      expect(await service.revoke(pair.refreshToken)).toBe(true);
+    });
+
     it('returns false for a token that does not verify (tampered)', async () => {
       const { service } = makeService();
       const pair = await service.issue({ id: 'user-123' });
@@ -565,4 +661,93 @@ it('refuses refresh when the store loses the record during atomic rotation', asy
   const pair = await service.issue({ id: 'user' });
   store.rotate = () => Promise.resolve({ rotated: false, record: null });
   expect(await service.refresh(pair.refreshToken)).toBeNull();
+});
+
+describe('audience and issuer of a token pair', () => {
+  it('names the receiver on the access token alone, so the refresh token still works', async () => {
+    const runtime = createFakeRuntime();
+    const jwt = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret: 'test-secret-at-least-32-characters',
+      expectedAudience: 'this-service',
+      expectedIssuer: 'https://me.test',
+    });
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      resolvePrincipal: (stored) => stored,
+      accessToken: { audience: 'orders-api', issuer: 'https://tokens.test' },
+    });
+    const first = await service.issue({ id: 'u' });
+    expect(jwt.decode(first.accessToken)).toMatchObject({
+      aud: 'orders-api',
+      iss: 'https://tokens.test',
+    });
+    expect(jwt.decode(first.refreshToken)).toMatchObject({
+      aud: 'this-service',
+      iss: 'https://me.test',
+    });
+    const second = await service.refresh(first.refreshToken);
+    expect(jwt.decode(second!.accessToken)).toMatchObject({ aud: 'orders-api' });
+    expect(await service.revoke(second!.refreshToken)).toBe(true);
+  });
+});
+
+describe('a revocation store that fails', () => {
+  function withFailingStore() {
+    const runtime = createFakeRuntime();
+    const jwt = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret: 'test-secret-at-least-32-characters',
+    });
+    const revocations = new MemoryAccessTokenRevocationStore(runtime);
+    const real = revocations.revoke.bind(revocations);
+    const tried: string[] = [];
+    const failing = new Set<string>();
+    const jtiOf = (token: string) => jwt.decode<{ jti: string }>(token)!.jti;
+    revocations.revoke = async (jti, expiresAt) => {
+      tried.push(jti);
+      if (failing.has(jti)) throw new Error(`store down for ${jti}`);
+      await real(jti, expiresAt);
+    };
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      resolvePrincipal: (stored) => stored,
+      accessTokenRevocationStore: revocations,
+    });
+    return { runtime, service, revocations, tried, failing, jtiOf };
+  }
+
+  it('leaves the presented refresh token usable', async () => {
+    const { service, revocations, failing, jtiOf } = withFailingStore();
+    const pair = await service.issue({ id: 'u' });
+    const jti = jtiOf(pair.accessToken);
+    failing.add(jti);
+    await expect(service.refresh(pair.refreshToken)).rejects.toThrow('store down');
+    failing.clear();
+    expect(await service.refresh(pair.refreshToken)).not.toBeNull();
+    expect(await revocations.isRevoked(jti)).toBe(true);
+  });
+
+  it('still revokes the rest of the family, then reports the failure', async () => {
+    const { runtime, service, revocations, tried, failing, jtiOf } = withFailingStore();
+    const first = await service.issue({ id: 'u' });
+    const second = await service.refresh(first.refreshToken);
+    const third = await service.refresh(second!.refreshToken);
+    const jtis = [first, second!, third!].map((pair) => jtiOf(pair.accessToken));
+    tried.length = 0;
+    // The first access token was revoked when the second was issued; the store leaves it out.
+    failing.add(jtis[1]!);
+    await expect(service.revoke(third!.refreshToken)).rejects.toThrow('store down');
+    expect(new Set(tried)).toEqual(new Set([jtis[1], jtis[2]]));
+    expect(await revocations.isRevoked(jtis[2]!)).toBe(true);
+    // Access tokens past their end are refused anyway and cost no write.
+    tried.length = 0;
+    runtime.setNow(runtime.now() + 16 * 60_000);
+    await service.revoke(third!.refreshToken);
+    expect(tried).toEqual([]);
+  });
 });

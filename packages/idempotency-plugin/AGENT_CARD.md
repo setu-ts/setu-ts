@@ -24,7 +24,8 @@ export function registerPaymentRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - The default key comes from the Idempotency-Key header. Missing required keys answer 400 after the
-  principal check; missing principals answer 401 by default.
+  principal check; missing principals answer 401 by default, or 503/500 when authentication itself
+  failed.
 - A key with a different fingerprint answers 422; an active claim answers 409.
 - `leaseMs` and `ttlMs` are milliseconds, defaulting to 60000 and 86400000 for HTTP.
 - The default memory store is process-local; it cannot coordinate replicas. A completed record

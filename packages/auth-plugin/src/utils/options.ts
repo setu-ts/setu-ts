@@ -1,0 +1,92 @@
+/**
+ * Checks for plugin options that would otherwise be read as "off".
+ *
+ * An empty `jwt.audience` (an unset environment variable read with `?? ''`) must
+ * not turn the audience check off, so a blank or non-text value is refused when
+ * the plugin is built. Internal: never exported from the package barrel.
+ *
+ * @module
+ */
+
+import type { AuthPluginOptions } from '../interfaces/index.ts';
+import { AuthPluginConfigurationError } from '../errors.ts';
+
+/** RFC 9110 §5.6.2 `token`: what a header name and an authentication scheme are. */
+const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+/**
+ * Reads an optional text option.
+ *
+ * @param value - The option as given
+ * @param name - The option, as the application writes it
+ * @returns The text, or `undefined` when the option is absent
+ * @throws {AuthPluginConfigurationError} When it is present but blank or not text
+ */
+export function optionalText(value: unknown, name: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: ${name} must be a non-empty string, or left out`,
+    );
+  }
+  return value;
+}
+
+/** {@linkcode optionalText} for a header name or an authentication scheme. */
+export function optionalHttpToken(value: unknown, name: string): string | undefined {
+  const text = optionalText(value, name);
+  if (text !== undefined && !HTTP_TOKEN.test(text)) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: ${name} must hold no spaces or separators, like 'x-api-key' or 'Bearer'`,
+    );
+  }
+  return text;
+}
+
+/** Refuses a missing callback at construction rather than at the first request. */
+function requireFunction(value: unknown, name: string): void {
+  if (typeof value !== 'function') {
+    throw new AuthPluginConfigurationError(`auth-plugin: ${name} must be a function`);
+  }
+}
+
+/**
+ * Checks the options every strategy reads, before an application exists.
+ *
+ * @param options - The plugin options
+ * @throws {AuthPluginConfigurationError} Naming the first option that cannot be used
+ */
+export function checkStrategyOptions(options: AuthPluginOptions): void {
+  const { jwt, apiKey, session, local, strategies } = options;
+  if (jwt !== undefined) {
+    optionalText(jwt.audience, 'jwt.audience');
+    optionalText(jwt.issuer, 'jwt.issuer');
+    optionalText(jwt.tenantClaim, 'jwt.tenantClaim');
+    optionalHttpToken(jwt.header, 'jwt.header');
+    optionalHttpToken(jwt.scheme, 'jwt.scheme');
+    const algorithm: unknown = jwt.algorithm;
+    if (algorithm !== undefined && algorithm !== 'HS256' && algorithm !== 'RS256') {
+      throw new AuthPluginConfigurationError(
+        "auth-plugin: jwt.algorithm must be 'HS256' or 'RS256', or left out",
+      );
+    }
+  }
+  if (apiKey !== undefined) {
+    optionalHttpToken(apiKey.header, 'apiKey.header');
+    requireFunction(apiKey.validate, 'apiKey.validate');
+  }
+  if (session !== undefined) requireFunction(session.toPrincipal, 'session.toPrincipal');
+  if (local !== undefined) requireFunction(local.verify, 'local.verify');
+  if (strategies === undefined) return;
+  if (!Array.isArray(strategies)) {
+    throw new AuthPluginConfigurationError('auth-plugin: strategies must be a list');
+  }
+  strategies.forEach((strategy: unknown, index) => {
+    const { name, authenticate } = (strategy ?? {}) as { name?: unknown; authenticate?: unknown };
+    if (typeof name !== 'string' || name.trim() === '' || typeof authenticate !== 'function') {
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: strategies[${index}] needs a non-empty name and an authenticate method`,
+      );
+    }
+  });
+}

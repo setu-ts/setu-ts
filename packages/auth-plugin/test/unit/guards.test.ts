@@ -243,9 +243,11 @@ describe('requireAuth delegation', () => {
   });
 
   it('refuses an invalid delegation mode when the guard is built', () => {
-    expect(() => requireAuth({ delegation: 'sometimes' as never })).toThrow(
-      AuthPluginConfigurationError,
-    );
+    for (const delegation of ['sometimes', null, '', false]) {
+      expect(() => requireAuth({ delegation: delegation as never })).toThrow(
+        AuthPluginConfigurationError,
+      );
+    }
   });
 
   it('combines with signInPage', async () => {

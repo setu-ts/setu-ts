@@ -54,6 +54,9 @@ export interface ReserveAttemptResult {
  *
  * All methods are async so remote backends can implement the interface without
  * a breaking change.
+ *
+ * An answer declared `boolean` must be `true` or `false`; the caller throws a
+ * `TypeError` naming the method for anything else.
  */
 export interface ITotpStore {
   /**

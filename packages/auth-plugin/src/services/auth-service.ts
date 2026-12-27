@@ -11,7 +11,18 @@ import type {
   IRequest,
   IRequestContext,
 } from '@setu-ts/common';
+import { AUTHENTICATION_FAILURE_STATE_KEY } from '@setu-ts/common';
+import type { AuthenticationFailure } from '@setu-ts/common';
 import type { AuthEventSource } from '../events/auth-events.ts';
+import { AuthCheckError } from '../utils/auth-check.ts';
+import { isUnavailable } from '../errors.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
+
+/** The application callback behind a built-in strategy, as an error names it. */
+const CALLBACKS: ReadonlyMap<string, string> = new Map([
+  ['api-key', 'apiKey.validate'],
+  ['session', 'session.toPrincipal'],
+]);
 
 /**
  * Authentication service implementing IAuthService.
@@ -29,6 +40,7 @@ export class AuthService implements IAuthService {
    * @since 0.14.0
    */
   private readonly events: AuthEventSource | undefined;
+  private readonly reportFailure: (source: string, error: unknown) => void;
 
   constructor(
     strategies: readonly IAuthStrategy[],
@@ -41,17 +53,22 @@ export class AuthService implements IAuthService {
      * @since 0.14.0
      */
     events?: AuthEventSource,
+    /** Logs why a strategy failed, best-effort. @since 0.15.0 */
+    reportFailure: (source: string, error: unknown) => void = () => {},
   ) {
     this.strategies = strategies;
     this.localStrategy = localStrategy;
     this.recordExtraAudience = recordExtraAudience;
     this.events = events;
+    this.reportFailure = reportFailure;
   }
 
   /**
    * Run configured passive strategies in order.
    * First non-null principal wins, null if none match.
-   * @throws {AuthenticationUnavailableError} When an API-key validator throws
+   * A credential a store could not check counts as no match here, and is logged.
+   * @throws {AuthenticationUnavailableError} When an API-key validator fails or does not answer in time
+   * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
     return (await this.authenticateWithSource(request))?.principal ?? null;
@@ -74,7 +91,14 @@ export class AuthService implements IAuthService {
    * global middleware, a route-level `authMiddleware()`, and an excluded path —
    * records it. The recorder is skipped when no context is passed, which is the
    * case for a replaced `IAuthService` and for direct `authenticate` callers.
-   * @throws {AuthenticationUnavailableError} When an API-key validator throws
+   *
+   * A credential that could not be checked does not end the chain: another valid
+   * credential on the request still counts. It is recorded under
+   * `AUTHENTICATION_FAILURE_STATE_KEY`, so a guard that then finds no user, or
+   * not the one it needs, answers `503`. Any other throw ends the chain, so a
+   * strategy that throws to refuse cannot be overtaken by a later one.
+   * @throws {AuthenticationUnavailableError} When an API-key validator fails or does not answer in time
+   * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
   async authenticateWithSource(
     request: IRequest,
@@ -92,7 +116,22 @@ export class AuthService implements IAuthService {
       this.recordExtraAudience(ctx);
     }
     for (const strategy of this.strategies) {
-      const principal = await strategy.authenticate(request);
+      const source = CALLBACKS.get(strategy.name) ?? `the '${strategy.name}' strategy`;
+      let principal: IPrincipal | null;
+      try {
+        principal = checkedPrincipal(await strategy.authenticate(request), source);
+      } catch (error) {
+        if (!(error instanceof AuthCheckError)) {
+          if (!isUnavailable(error)) this.reportFailure(source, error);
+          throw error;
+        }
+        ctx?.state.set(
+          AUTHENTICATION_FAILURE_STATE_KEY,
+          'unavailable' satisfies AuthenticationFailure,
+        );
+        if (!error.reported) this.reportFailure(error.source, error.cause);
+        continue;
+      }
       if (principal !== null) {
         return { principal, credential: strategy.credential, name: strategy.name };
       }
@@ -110,6 +149,7 @@ export class AuthService implements IAuthService {
    * calls `signIn` next, and that reports `signed-in/password`; reporting it
    * here as well would double every password sign-in.
    * @param request - Optional request for application tenant-scoped lookup
+   * @throws {InvalidPrincipalError} When `local.verify` answers with an unusable user
    */
   async verifyCredentials(
     credentials: {
@@ -118,10 +158,9 @@ export class AuthService implements IAuthService {
     },
     /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
   ): Promise<IPrincipal | null> {
-    const principal = await this.localStrategy.verify(
-      credentials.identifier,
-      credentials.secret,
-      request,
+    const principal = checkedPrincipal(
+      await this.localStrategy.verify(credentials.identifier, credentials.secret, request),
+      'local.verify',
     );
     // Success reports nothing here (see above): `signIn` reports it.
     if (principal !== null) return principal;

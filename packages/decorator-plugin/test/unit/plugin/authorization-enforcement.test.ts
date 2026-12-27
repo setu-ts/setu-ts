@@ -211,14 +211,17 @@ describe('authorization middleware refusals', () => {
   it('brands every middleware with M57 security metadata so deriveSecurity sees it', () => {
     expect(securityMetadataOf(createRolesMiddleware(['admin']))?.authenticated).toBe(true);
     expect(securityMetadataOf(createPermissionsMiddleware(['p']))?.authenticated).toBe(true);
-    // Both answer 403 for a principal lacking the grant (M137b §3.1).
+    // Both answer 403 for a principal lacking the grant (M137b §3.1), and carry the names
+    // they check, so auth-plugin can warn at start-up when one is defined nowhere.
     expect(securityMetadataOf(createRolesMiddleware(['admin']))).toEqual({
       authenticated: true,
       forbids: true,
+      roles: ['admin'],
     });
     expect(securityMetadataOf(createPermissionsMiddleware(['p']))).toEqual({
       authenticated: true,
       forbids: true,
+      permissions: ['p'],
     });
   });
 });

@@ -32,6 +32,7 @@ export type {
   ProblemTypeInit,
 } from './errors/error-responder.ts';
 export {
+  authenticationFailureInit,
   authorizationFailureInit,
   respondWithAuthorizationFailure,
 } from './errors/authorization-responder.ts';
@@ -171,12 +172,15 @@ export {
   REQUIRED_SCOPES_STATE_KEY,
   CLIENT_IP_STATE_KEY,
   REQUEST_ORIGIN_STATE_KEY,
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CREDENTIAL_SOURCE_STATE_KEY,
   CSRF_EXEMPT_STATE_KEY,
   CSP_NONCE_STATE_KEY,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
 } from './state-keys.ts';
+export type { AuthenticationFailure } from './state-keys.ts';
+export { usablePrincipal } from './usable-principal.ts';
 export { publicRequestUrl, requestOriginOf } from './request-origin.ts';
 export type { RequestOrigin } from './request-origin.ts';
 
@@ -981,6 +985,9 @@ export { parseCookie, serializeCookie } from './cookie.ts';
 export { cacheControlDirectives } from './cache-control.ts';
 export { encodeRedirectLocation } from './redirect-location.ts';
 export type { CookieAttributes } from './cookie.ts';
+
+// IP addresses: the one canonical form and the 128-bit value every package compares
+export { ipv6ToBigInt, normalizeIp } from './ip-address.ts';
 
 // Worker pool contracts
 export type {

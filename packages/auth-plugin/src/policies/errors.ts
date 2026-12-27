@@ -4,6 +4,7 @@
  * @module
  */
 import { authorizationFailureInit, withHttpStatusHint } from '@setu-ts/common';
+import type { HttpStatusHint } from '@setu-ts/common';
 
 /**
  * Why a policy denied: no principal was signed in (`401`), or the signed-in
@@ -54,8 +55,10 @@ export class AuthorizationDeniedError extends Error {
    * @param failure - Why the ability was denied
    * @param policy - The policy name
    * @param ability - The ability name
+   * @param init - The answer to give instead of the one `failure` has: `503` or
+   *   `500` when nobody could tell who the caller is. @since 0.15.0
    */
-  constructor(failure: PolicyDenial, policy: string, ability: string) {
+  constructor(failure: PolicyDenial, policy: string, ability: string, init?: HttpStatusHint) {
     super(
       `auth-plugin: authorization denied by policy ${JSON.stringify(policy)} for ability ` +
         `${JSON.stringify(ability)} (${failure})`,
@@ -63,7 +66,7 @@ export class AuthorizationDeniedError extends Error {
     this.failure = failure;
     this.policy = policy;
     this.ability = ability;
-    withHttpStatusHint(this, authorizationFailureInit(failure));
+    withHttpStatusHint(this, init ?? authorizationFailureInit(failure));
   }
 }
 

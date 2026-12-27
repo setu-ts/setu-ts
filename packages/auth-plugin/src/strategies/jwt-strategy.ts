@@ -8,6 +8,9 @@ import type { IAuthStrategy, IJwtService, IPrincipal, IRequest } from '@setu-ts/
 import type { IAccessTokenRevocationStore } from '../stores/access-token-revocation-store.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
+import { runAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { tenantClaimMatches } from '../utils/tenant-claim.ts';
 
 /**
  * JWT strategy options.
@@ -20,6 +23,8 @@ export interface JwtStrategyOptions {
   /** Verified tenant claim; absent disables binding. @since 0.13.0 */
   readonly tenantClaim?: string;
   readonly accessTokenRevocationStore?: IAccessTokenRevocationStore;
+  /** Runs the revocation read; the ambient timers bound it when omitted. */
+  readonly check?: RunAuthCheck;
 }
 
 /**
@@ -33,6 +38,7 @@ export class JwtStrategy implements IAuthStrategy {
   private readonly scheme: string;
   private readonly tenantClaim: string | undefined;
   private readonly accessTokenRevocationStore: IAccessTokenRevocationStore | undefined;
+  private readonly check: RunAuthCheck;
 
   /**
    * @param options - Token verifier and header configuration
@@ -49,10 +55,13 @@ export class JwtStrategy implements IAuthStrategy {
     // configured `'Token'` would otherwise refuse every token sent with it.
     this.scheme = (options.scheme ?? 'bearer').toLowerCase();
     this.accessTokenRevocationStore = options.accessTokenRevocationStore;
+    this.check = options.check ?? runAuthCheck;
   }
 
   /**
    * Extract and verify JWT, refusing unusable subjects and tenant mismatches.
+   * @throws {AuthCheckError} When the revocation store does not say whether a
+   *   valid token was revoked
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
     const authHeader = request.headers.get(this.header);
@@ -71,61 +80,60 @@ export class JwtStrategy implements IAuthStrategy {
       return null;
     }
 
+    let payload: Record<string, unknown>;
     try {
-      const payload = await this.jwtService.verify<Record<string, unknown>>(token);
-      if (payload.type === 'refresh') {
-        return null;
-      }
-      if (
-        payload.type === 'access' &&
-        typeof payload.jti === 'string' &&
-        this.accessTokenRevocationStore !== undefined &&
-        (await this.accessTokenRevocationStore.isRevoked(payload.jti))
-      ) {
-        return null;
-      }
-
-      // Map JWT claims to IPrincipal (conditionally include optional fields
-      // via spread to satisfy exactOptionalPropertyTypes)
-      const id = payload.sub;
-      if (typeof id !== 'string' || id.length === 0) {
-        return null;
-      }
-      if (this.tenantClaim !== undefined) {
-        const tenant = payload[this.tenantClaim];
-        if (
-          request.tenant === undefined
-            ? Object.hasOwn(payload, this.tenantClaim)
-            : typeof tenant !== 'string' || tenant !== request.tenant.id
-        ) {
-          return null;
-        }
-      }
-      const roles = this.getArrayClaim(payload, 'roles');
-      const permissions = this.getArrayClaim(payload, 'permissions');
-      const scopes = parseScopeClaim(payload);
-      const act = parseActClaim(payload);
-      if (!act.ok) {
-        // A present but malformed `act` refuses the token: delegation that
-        // cannot be identified must not pass as a direct user token (M132 §3.9).
-        return null;
-      }
-      const claims = this.buildClaims(payload);
-
-      const principal: IPrincipal = {
-        id,
-        ...(roles ? { roles } : {}),
-        ...(permissions ? { permissions } : {}),
-        ...(scopes === undefined ? {} : { scopes }),
-        ...(act.actor === undefined ? {} : { actor: act.actor }),
-        ...(claims ? { claims } : {}),
-      };
-
-      return principal;
+      payload = await this.jwtService.verify<Record<string, unknown>>(token);
     } catch {
-      // Invalid token - return null (don't throw)
+      return null; // An invalid token
+    }
+    if (payload.type === 'refresh') {
       return null;
     }
+    const store = this.accessTokenRevocationStore;
+    const jti = payload.jti;
+    if (payload.type === 'access' && typeof jti === 'string' && store !== undefined) {
+      // Outside the catch above: a store that is down has not refused the token.
+      const revoked = await this.check('jwt.accessTokenRevocationStore', async () => {
+        const answer: unknown = await store.isRevoked(jti);
+        if (typeof answer !== 'boolean') throw new TypeError('isRevoked must answer a boolean');
+        return answer;
+      });
+      if (revoked) return null;
+    }
+
+    // Map JWT claims to IPrincipal (conditionally include optional fields
+    // via spread to satisfy exactOptionalPropertyTypes)
+    const id = payload.sub;
+    if (typeof id !== 'string' || id.length === 0) {
+      return null;
+    }
+    if (
+      this.tenantClaim !== undefined &&
+      !tenantClaimMatches(payload, this.tenantClaim, request.tenant)
+    ) {
+      return null;
+    }
+    const roles = this.getArrayClaim(payload, 'roles');
+    const permissions = this.getArrayClaim(payload, 'permissions');
+    const scopes = parseScopeClaim(payload);
+    const act = parseActClaim(payload);
+    if (!act.ok) {
+      // A present but malformed `act` refuses the token: delegation that
+      // cannot be identified must not pass as a direct user token (M132 §3.9).
+      return null;
+    }
+    const claims = this.buildClaims(payload);
+
+    const principal: IPrincipal = {
+      id,
+      ...(roles ? { roles } : {}),
+      ...(permissions ? { permissions } : {}),
+      ...(scopes === undefined ? {} : { scopes }),
+      ...(act.actor === undefined ? {} : { actor: act.actor }),
+      ...(claims ? { claims } : {}),
+    };
+
+    return principal;
   }
 
   /**

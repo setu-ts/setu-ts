@@ -203,7 +203,13 @@ describe('createQuota', () => {
     const receipt = await quota.reserve('tenant', 1);
     expect(reserve.mock.calls[0]?.[3]).toBeUndefined();
     await quota.settle(receipt, 3);
-    expect(adjust).toHaveBeenCalledWith('spend:tenant', '2026-01-31', 2, Date.UTC(2026, 1, 2));
+    expect(adjust).toHaveBeenCalledWith(
+      'spend:tenant',
+      '2026-01-31',
+      2,
+      Date.UTC(2026, 1, 2),
+      expect.any(String),
+    );
   });
 
   it.each(['utc-day', 'utc-month', 1000] as const)(
@@ -235,6 +241,183 @@ describe('createQuota', () => {
     await expect(
       createQuota({ ...options, name: 'other' }).reserve('tenant', 10),
     ).resolves.toBeDefined();
+  });
+
+  describe('settling a receipt', () => {
+    /** A quota whose store admits every reservation and answers `adjust` through the double. */
+    function withAdjust(adjust: IQuotaStore['adjust']) {
+      const { options } = setup();
+      return createQuota({
+        ...options,
+        store: {
+          read: vi.fn<IQuotaStore['read']>().mockResolvedValue(0),
+          reserve: vi.fn<IQuotaStore['reserve']>().mockResolvedValue({ admitted: true, used: 0 }),
+          adjust,
+        },
+      });
+    }
+
+    it('retries a failed settlement with the same adjustment id', async () => {
+      const adjust = vi
+        .fn<IQuotaStore['adjust']>()
+        .mockRejectedValueOnce(new Error('answer lost'))
+        .mockResolvedValue(undefined);
+      const quota = withAdjust(adjust);
+      const receipt = await quota.reserve('tenant', 10);
+      await expect(quota.settle(receipt, 4)).rejects.toThrow('answer lost');
+      await expect(quota.settle(receipt, 4)).resolves.toBeUndefined();
+      expect(adjust).toHaveBeenCalledTimes(2);
+      expect(adjust.mock.calls[1]).toEqual(adjust.mock.calls[0]);
+    });
+
+    it('counts a settlement once when the store applied it and the answer was lost', async () => {
+      const { options, store } = setup();
+      let loseAnswer = true;
+      const calls: number[] = [];
+      // The wrapper applies the adjustment and then fails, as a connection does that drops
+      // after Redis ran the script. A retry that carried no id would charge the delta twice.
+      const quota = createQuota({
+        ...options,
+        store: {
+          read: (key, windowId) => store.read(key, windowId),
+          reserve: (...args) => store.reserve(...args),
+          adjust: async (...args) => {
+            calls.push(args[2]);
+            await store.adjust(...args);
+            if (loseAnswer) {
+              loseAnswer = false;
+              throw new Error('answer lost');
+            }
+          },
+        },
+      });
+      const receipt = await quota.reserve('tenant', 10);
+      await expect(quota.settle(receipt, 4)).rejects.toThrow('answer lost');
+      await quota.settle(receipt, 4);
+      expect(calls).toEqual([-6, -6]);
+      expect(await quota.usage('tenant')).toMatchObject({ used: 4 });
+    });
+
+    it('tries a receipt again for 30 minutes after its first attempt, and then refuses', async () => {
+      const { options, runtime, store } = setup({ window: 'utc-month' });
+      let loseAnswer = true;
+      const adjust = vi.fn<IQuotaStore['adjust']>(async (...args) => {
+        await store.adjust(...args);
+        if (loseAnswer) throw new Error('answer lost');
+      });
+      const quota = createQuota({
+        ...options,
+        store: {
+          read: (key, windowId) => store.read(key, windowId),
+          reserve: (...args) => store.reserve(...args),
+          adjust,
+        },
+      });
+      const start = runtime.now();
+      const at = (elapsed: number, monotonic = elapsed) => {
+        runtime.setNow(start + elapsed);
+        runtime.setHrtime(monotonic);
+      };
+      const receipt = await quota.reserve('tenant', 10);
+      // Work may take longer than the retry time: it starts with the first attempt.
+      at(7_200_000);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('answer lost');
+      at(7_200_000 + 1_800_000);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('answer lost');
+      loseAnswer = false;
+      // By now the store has forgotten the id and would apply the difference again.
+      at(7_200_000 + 3_600_001);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
+      await expect(quota.release(receipt)).rejects.toThrow('cannot be repeated');
+      // The machine slept, so only the wall clock moved; then the wall clock was set back.
+      at(7_200_000 + 3_600_001, 7_200_001);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
+      at(7_200_000, 7_200_000 + 3_600_001);
+      await expect(quota.settle(receipt, 6)).rejects.toThrow('cannot be repeated');
+      expect(adjust).toHaveBeenCalledTimes(2);
+      expect(await store.read('spend:tenant', receipt.windowId)).toBe(6);
+    });
+
+    it('joins two settlements of one receipt that start together', async () => {
+      const adjust = vi.fn<IQuotaStore['adjust']>().mockRejectedValue(new Error('store down'));
+      const quota = withAdjust(adjust);
+      const receipt = await quota.reserve('tenant', 10);
+      const outcomes = await Promise.allSettled([quota.settle(receipt, 4), quota.release(receipt)]);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      expect(adjust).toHaveBeenCalledOnce();
+    });
+
+    it('treats a store that throws synchronously like one that rejects', async () => {
+      const adjust = vi.fn<IQuotaStore['adjust']>((): never => {
+        throw new Error('synchronous failure');
+      });
+      const quota = withAdjust(adjust);
+      const receipt = await quota.reserve('tenant', 10);
+      const outcomes = await Promise.allSettled([
+        quota.settle(receipt, 4),
+        quota.settle(receipt, 4),
+      ]);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      expect(adjust).toHaveBeenCalledOnce();
+      // The failure left the receipt open, so a later call reaches the store again.
+      await expect(quota.settle(receipt, 4)).rejects.toThrow('synchronous failure');
+      expect(adjust).toHaveBeenCalledTimes(2);
+    });
+
+    it('makes no further call once a receipt has settled', async () => {
+      const adjust = vi.fn<IQuotaStore['adjust']>().mockResolvedValue(undefined);
+      const quota = withAdjust(adjust);
+      const receipt = await quota.reserve('tenant', 10);
+      await Promise.all([quota.settle(receipt, 4), quota.release(receipt)]);
+      await quota.settle(receipt, 7);
+      await quota.release(receipt);
+      expect(adjust).toHaveBeenCalledOnce();
+    });
+
+    it('gives each receipt its own adjustment id, drawn from the runtime and kept off the receipt', async () => {
+      const { options, runtime } = setup();
+      const uuid = vi.spyOn(runtime, 'uuid');
+      const adjust = vi.fn<IQuotaStore['adjust']>().mockResolvedValue(undefined);
+      const quota = createQuota({
+        ...options,
+        store: {
+          read: vi.fn<IQuotaStore['read']>().mockResolvedValue(0),
+          reserve: vi.fn<IQuotaStore['reserve']>().mockResolvedValue({ admitted: true, used: 0 }),
+          adjust,
+        },
+      });
+      const [first, second] = await Promise.all([
+        quota.reserve('tenant', 1),
+        quota.reserve('tenant', 1),
+      ]);
+      // One id per reservation, made when the receipt is issued.
+      expect(uuid).toHaveBeenCalledTimes(2);
+      await quota.settle(first, 1);
+      await quota.settle(second, 1);
+      expect(adjust.mock.calls[0]?.[4]).toBe(uuid.mock.results[0]?.value);
+      expect(adjust.mock.calls[1]?.[4]).toBe(uuid.mock.results[1]?.value);
+      expect(adjust.mock.calls[0]?.[4]).not.toBe(adjust.mock.calls[1]?.[4]);
+      expect(Object.keys(first)).toEqual(['key', 'windowId', 'amount']);
+    });
+
+    it('still refuses a bad amount and a foreign receipt while a settlement is in flight', async () => {
+      let release: () => void = () => {};
+      const adjust = vi.fn<IQuotaStore['adjust']>(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const quota = withAdjust(adjust);
+      const receipt = await quota.reserve('tenant', 10);
+      const inFlight = quota.settle(receipt, 4);
+      await expect(quota.settle(receipt, -1)).rejects.toThrow(TypeError);
+      const foreign = await withAdjust(adjust).reserve('tenant', 1);
+      await expect(quota.settle(foreign, 4)).rejects.toThrow(TypeError);
+      expect(adjust).toHaveBeenCalledOnce();
+      release();
+      await inFlight;
+    });
   });
 
   it('validates policy names and windows once at construction', () => {

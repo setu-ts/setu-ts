@@ -32,7 +32,8 @@ import type { ISamlRequestStore } from '../stores/saml-request-store.ts';
 export interface JwtOptions {
   /**
    * Verified claim bound to the request tenant. With no tenant, a token carrying
-   * this claim is refused. Absent, tenant binding is disabled.
+   * this claim is refused. A whole number counts as its decimal text. Absent,
+   * tenant binding is disabled.
    * @since 0.13.0
    */
   readonly tenantClaim?: string;
@@ -75,7 +76,8 @@ export interface ApiKeyOptions {
    * Callback to validate the API key and return a principal.
    * Return `null` if the key is invalid. Under multi-tenancy, bind the key to
    * `request.tenant`: `tenantClaim` covers bearer tokens only.
-   * A thrown failure becomes AuthenticationUnavailableError (503 with errorHandler).
+   * A thrown failure, or no answer within five seconds, becomes
+   * AuthenticationUnavailableError (503 with errorHandler).
    * @param key - The key from the configured header
    * @param request - The request being authenticated
    * @returns The principal, or `null` when the key is invalid
@@ -92,7 +94,7 @@ export interface LocalOptions {
   /**
    * Callback to verify credentials (e.g., username/password).
    * Return `null` if credentials are invalid. Scope application lookups using
-   * the optional request tenant.
+   * the optional request tenant. It has no time limit of its own.
    * @param request - Optional request for application tenant-scoped lookup
    */
   readonly verify: (
@@ -203,7 +205,8 @@ export type IssuerKeySource = { readonly jwksUri: string } | { readonly discover
 export interface TrustedIssuer {
   /**
    * Verified claim bound to the request tenant. With no tenant, a token carrying
-   * this claim is refused. Absent, tenant binding is disabled.
+   * this claim is refused. A whole number counts as its decimal text. Absent,
+   * tenant binding is disabled.
    * @since 0.13.0
    */
   readonly tenantClaim?: string;
@@ -390,6 +393,9 @@ export interface AuthPluginOptions {
   /**
    * RBAC configuration. When absent, AuthPlugin registers JWT authentication
    * only and does not provide the authorization capability.
+   *
+   * Every role a role inherits must be configured too: another name refuses
+   * registration with `AuthPluginConfigurationError`, naming both roles.
    */
   readonly rbac?: RbacConfig;
   /**
@@ -513,7 +519,10 @@ export interface AccountRecord {
   readonly id: string;
   /** Its current email address. */
   readonly email: string;
-  /** Whether {@linkcode AccountRecord.email} is verified. */
+  /**
+   * Whether {@linkcode AccountRecord.email} is verified. The email verification
+   * flow throws `AccountFlowConfigurationError` for anything but `true` or `false`.
+   */
   readonly emailVerified: boolean;
   /** The stored password hash, or `null` for an account without a password. */
   readonly passwordHash: string | null;
@@ -824,10 +833,11 @@ export interface SamlProfile {
   /** The `AuthnStatement` `SessionIndex`, when the IdP sent one. */
   readonly sessionIndex?: string;
   /**
-   * The `AttributeStatement` values by attribute `Name`: a string for a single
-   * value, an array for several.
+   * The `AttributeStatement` text values by attribute `Name`: always a list,
+   * also for one value (`attributes.email?.[0]`). A value with child elements
+   * is left out, and an attribute without a text value is an empty list.
    */
-  readonly attributes: Readonly<Record<string, unknown>>;
+  readonly attributes: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -1005,6 +1015,11 @@ export interface RequireAuthOptions {
    * lacks `authenticateWithSource` records no strategy, so every request on a
    * `strategies` route is refused with `401`.
    *
+   * With AuthPlugin's own authentication service, a name no configured strategy
+   * has refuses the start with `AuthPluginConfigurationError` (since 0.15.0). The
+   * check reads the middleware of registered routes, not a guard added for the
+   * whole application with `app.middleware.add`.
+   *
    * @since 0.14.0
    */
   readonly strategies?: readonly string[];
@@ -1024,7 +1039,8 @@ export interface MfaOptions {
    * The principal is the one `toPrincipal` built (or the application's password
    * login produced), and `methods` are the methods that produced it so far.
    * An application whose provider already enforced MFA can answer `false` from
-   * the provider's claims.
+   * the provider's claims. Any other answer, `undefined` and `null` included,
+   * stops the sign-in with a `503`.
    */
   readonly required: (
     principal: IPrincipal,
@@ -1090,6 +1106,13 @@ export interface PasskeyOptions {
    * a first one, but never for a username-less sign-in.
    */
   readonly userVerification?: 'required' | 'preferred' | 'discouraged';
+  /**
+   * The account name the browser and the authenticator show for a passkey, such
+   * as the user's email address. Left out, they show the principal's `id`.
+   *
+   * @since 0.15.0
+   */
+  readonly userName?: (principal: IPrincipal) => string | Promise<string>;
   /**
    * An optional extra registration policy, consulted AFTER the built-in
    * rules: a principal who already holds a passkey must have proved a second

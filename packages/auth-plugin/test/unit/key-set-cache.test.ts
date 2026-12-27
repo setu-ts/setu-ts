@@ -6,7 +6,7 @@ import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createFakeHttp } from '../fixtures/issuer-tokens.ts';
 
 const JWKS = 'https://idp.test/jwks';
-const KEY = { kty: 'RSA', kid: 'k1', n: 'n', e: 'AQAB' };
+const KEY = { kty: 'RSA', kid: 'k1', n: `${'_'.repeat(341)}w`, e: 'AQAB' };
 
 /**
  * Wraps a `get` into a full `IAuthHttp` whose `post` fails loudly. A key-set or
@@ -37,7 +37,11 @@ function setup(body: unknown = { keys: [KEY] }, overrides: Partial<TrustedIssuer
   const fake = createFakeHttp({ [JWKS]: () => response });
   const failures: string[] = [];
   const recoveries: string[] = [];
+  const weak: number[] = [];
   const keySet = new IssuerKeySet(issuer(overrides), runtime, fake.http, {
+    weakKeys: (_name, count) => {
+      weak.push(count);
+    },
     failed: (_n, reason) => {
       failures.push(reason);
     },
@@ -51,6 +55,7 @@ function setup(body: unknown = { keys: [KEY] }, overrides: Partial<TrustedIssuer
     calls: fake.calls,
     failures,
     recoveries,
+    weak,
     respond: (next: { status?: number; body: unknown }) => {
       response = next;
     },
@@ -67,6 +72,7 @@ function discoverySetup(document: () => { status?: number; body: unknown }) {
   const failures: string[] = [];
   const recoveries: string[] = [];
   const keySet = new IssuerKeySet(issuer({ keys: { discovery: true } }), runtime, fake.http, {
+    weakKeys: () => {},
     failed: (_n, reason) => {
       failures.push(reason);
     },
@@ -102,6 +108,7 @@ describe('IssuerKeySet', () => {
     const failures: string[] = [];
     const recoveries: string[] = [];
     const keySet = new IssuerKeySet(issuer({ keys: { discovery: true } }), runtime, fake.http, {
+      weakKeys: () => {},
       failed: (_n, reason) => {
         failures.push(reason);
       },
@@ -127,10 +134,10 @@ describe('IssuerKeySet', () => {
     }));
     expect(await t.keySet.discovery()).toBeNull();
     expect(t.keySet.lastDiscoveryFailure()).toBe('discovery-issuer-mismatch');
-    // Within minRefreshIntervalMs: the cooldown is reported, but it is not a
-    // new cause and must not replace the mismatch.
+    // Within the wait: the refusal asked nobody, so it is not reported and must
+    // not replace the mismatch.
     expect(await t.keySet.discovery()).toBeNull();
-    expect(t.failures).toEqual(['discovery-issuer-mismatch', 'discovery-cooldown']);
+    expect(t.failures).toEqual(['discovery-issuer-mismatch']);
     expect(t.keySet.lastDiscoveryFailure()).toBe('discovery-issuer-mismatch');
   });
 
@@ -210,6 +217,94 @@ describe('IssuerKeySet', () => {
     }
   });
 
+  it('waits from the failure on, not from the start of an attempt that hung', async () => {
+    const runtime = createFakeRuntime();
+    const slow = () => {
+      runtime.setHrtime(runtime.hrtime() + 5000);
+      return { status: 503, body: 'down' };
+    };
+    const { http, calls } = createFakeHttp({
+      [JWKS]: slow,
+      [discoveryUrlFor('https://idp.test')]: slow,
+    });
+    const quiet = { weakKeys: () => {}, failed: () => {}, recovered: () => {} };
+    const keySet = new IssuerKeySet(issuer(), runtime, http, quiet);
+    const discovered = new IssuerKeySet(
+      issuer({ keys: { discovery: true } }),
+      runtime,
+      http,
+      quiet,
+    );
+    for (const read of [() => keySet.keys(), () => discovered.discovery()]) {
+      const before = calls.length;
+      expect(await read()).toBeNull();
+      expect(await read()).toBeNull();
+      expect(calls).toHaveLength(before + 1);
+      runtime.setHrtime(runtime.hrtime() + 1000);
+      expect(await read()).toBeNull();
+      expect(calls).toHaveLength(before + 2);
+    }
+  });
+
+  it('retries a failed first contact after 1, 2, 4 … seconds, up to the interval', async () => {
+    const t = setup(undefined, { keySet: { minRefreshIntervalMs: 60_000 } });
+    t.respond({ status: 503, body: 'down' });
+    let now = 0;
+    expect(await t.keySet.keys()).toBeNull();
+    let calls = 1;
+    for (const wait of [1, 2, 4, 8, 16, 32, 60, 60]) {
+      // Many requests inside the wait cost the provider nothing.
+      t.runtime.setHrtime(now + wait * 1000 - 1);
+      for (let i = 0; i < 5; i++) await t.keySet.keys(i % 2 === 0);
+      expect(t.calls).toHaveLength(calls);
+      now += wait * 1000;
+      t.runtime.setHrtime(now);
+      expect(await t.keySet.keys()).toBeNull();
+      expect(t.calls).toHaveLength(++calls);
+    }
+    // Once it answers, the ordinary interval applies again.
+    t.respond({ body: { keys: [KEY] } });
+    now += 60_000;
+    t.runtime.setHrtime(now);
+    expect(await t.keySet.keys()).toEqual([KEY]);
+    t.runtime.setHrtime(now + 59_999);
+    await t.keySet.keys(true);
+    expect(t.calls).toHaveLength(calls + 1);
+  });
+
+  it('waits the same way for discovery, and reads the keys as soon as it answers', async () => {
+    let document: { status?: number; body: unknown } = { status: 503, body: 'down' };
+    const runtime = createFakeRuntime();
+    const fake = createFakeHttp({
+      [discoveryUrlFor('https://idp.test')]: () => document,
+      [JWKS]: { body: { keys: [KEY] } },
+    });
+    const failures: string[] = [];
+    const keySet = new IssuerKeySet(
+      issuer({ keys: { discovery: true }, keySet: {} }),
+      runtime,
+      fake.http,
+      {
+        weakKeys: () => {},
+        failed: (_n, reason) => {
+          failures.push(reason);
+        },
+        recovered: () => {},
+      },
+    );
+    // A login asks for the document first, so the key read below asks nobody.
+    expect(await keySet.discovery()).toBeNull();
+    expect(await keySet.keys()).toBeNull();
+    expect(fake.calls).toHaveLength(1);
+    expect(failures).toEqual(['http-status']);
+    document = { body: { issuer: 'https://idp.test', jwks_uri: JWKS } };
+    runtime.setHrtime(999);
+    expect(await keySet.keys()).toBeNull();
+    // That refusal was not an attempt, so it does not push the next one back.
+    runtime.setHrtime(1000);
+    expect(await keySet.keys()).toEqual([KEY]);
+  });
+
   it('drops non-object entries from a key set', async () => {
     const t = setup({ keys: [KEY, null, 'x', [1]] });
     expect(await t.keySet.keys()).toEqual([KEY]);
@@ -231,6 +326,7 @@ describe('IssuerKeySet', () => {
           failures.push(reason);
         },
         recovered: () => {},
+        weakKeys: () => {},
       },
     );
     expect(await keySet.keys()).toBeNull();
@@ -255,6 +351,7 @@ describe('IssuerKeySet', () => {
           failures.push(reason);
         },
         recovered: () => {},
+        weakKeys: () => {},
       },
     );
     expect(await keySet.keys()).toBeNull();
@@ -273,6 +370,7 @@ describe('IssuerKeySet', () => {
           failures.push(reason);
         },
         recovered: () => {},
+        weakKeys: () => {},
       },
     );
     expect(await keySet.keys()).toBeNull();
@@ -285,7 +383,7 @@ describe('IssuerKeySet', () => {
       issuer(),
       runtime,
       getOnly(() => new Promise(() => {})),
-      { failed: () => {}, recovered: () => {} },
+      { failed: () => {}, recovered: () => {}, weakKeys: () => {} },
     );
     const pending = keySet.keys();
     keySet.close();
@@ -324,7 +422,7 @@ describe('IssuerKeySet', () => {
           });
         });
       }),
-      { failed: () => {}, recovered: () => {} },
+      { failed: () => {}, recovered: () => {}, weakKeys: () => {} },
     );
     const pending = keySet.keys();
     keySet.close();
@@ -361,7 +459,7 @@ describe('IssuerKeySet', () => {
           release = () => resolve({ status: 200, body: JSON.stringify({ keys: [KEY] }) });
         });
       }),
-      { failed: () => {}, recovered: () => {} },
+      { failed: () => {}, recovered: () => {}, weakKeys: () => {} },
     );
     await keySet.keys();
     runtime.setHrtime(100);
@@ -397,4 +495,26 @@ it('M139a refuses a discovered jwks_uri on a localhost subdomain before fetching
   expect(await t.keySet.keys()).toBeNull();
   expect(t.calls).toEqual(['https://idp.test/.well-known/openid-configuration']);
   expect(t.failures).toContain('discovery-jwks-uri-invalid');
+});
+
+describe('small RSA keys', () => {
+  it('leaves out RSA keys under 2048 bits or without a readable modulus, and says how many', async () => {
+    const small = { ...KEY, kid: 'small', n: `${'_'.repeat(170)}w` };
+    const padded = { ...KEY, kid: 'padded', n: `${'A'.repeat(4)}${KEY.n.slice(8)}` };
+    const curve = { kty: 'EC', kid: 'curve', crv: 'P-256', x: 'x', y: 'y' };
+    const unreadable = [
+      { ...KEY, n: '!' },
+      { ...KEY, n: 7 },
+      { ...KEY, n: '' },
+    ];
+    const t = setup({ keys: [small, KEY, padded, curve, ...unreadable, 'text'] });
+    expect(await t.keySet.keys()).toEqual([KEY, curve]);
+    expect(t.weak).toEqual([5]);
+  });
+
+  it('says nothing when every key is large enough', async () => {
+    const t = setup();
+    await t.keySet.keys();
+    expect(t.weak).toEqual([]);
+  });
 });

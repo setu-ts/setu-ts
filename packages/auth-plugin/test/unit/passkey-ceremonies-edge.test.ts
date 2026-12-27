@@ -149,6 +149,52 @@ describe('ceremony edge branches', () => {
     void fromBase64Url;
   });
 
+  it.each<[string, Record<string, unknown>]>([
+    ['another type', { type: 'password' }],
+    ['no type', { type: undefined }],
+    ['no rawId', { rawId: undefined }],
+    ['a rawId that is not the id', { rawId: 'AAAA' }],
+    ['an id that is not text', { id: 7, rawId: 7 }],
+  ])('refuses a credential with %s, at registration and at sign-in', async (_label, change) => {
+    const harness = createCeremoniesHarness();
+    const authenticator = await VirtualAuthenticator.create('ES256');
+    const alice = { id: 'alice' };
+    const at = { rpId: 'localhost', origin: ORIGIN };
+    const { challenge: first, user } = await registrationOptionsOf(harness);
+    authenticator.userHandle = fromBase64Url(user.id);
+    const created = await authenticator.registrationResult({ ...at, challenge: first });
+    const register = (body: unknown) =>
+      harness.ceremonies.verifyRegistration(harness.ctx, body, alice);
+    const malformed = { ok: false, reason: 'malformed' };
+    expect(await register({ ...created, ...change })).toEqual(malformed);
+    expect(await register(created)).toMatchObject({ ok: true });
+
+    const { challenge } = await harness.ceremonies.authenticationOptions(harness.ctx);
+    const answer = await authenticator.assertionResult({ ...at, challenge });
+    const signIn = (body: unknown) => harness.ceremonies.verifyAuthentication(harness.ctx, body);
+    expect(await signIn({ ...answer, ...change })).toEqual(malformed);
+    expect(await signIn(answer)).toMatchObject({ ok: true });
+  });
+
+  it('shows the name userName answers, and the principal id without it', async () => {
+    const plain = await registrationOptionsOf(createCeremoniesHarness());
+    expect(plain.user).toMatchObject({ name: 'alice', displayName: 'alice' });
+    const named = createCeremoniesHarness({
+      passkeys: { userName: ({ id }) => Promise.resolve(`${id}@corp.test`) },
+    });
+    expect((await registrationOptionsOf(named)).user).toMatchObject({
+      name: 'alice@corp.test',
+      displayName: 'alice@corp.test',
+    });
+  });
+
+  it.each([undefined, null, '', ' ', 7])('refuses %j as an answer of userName', async (name) => {
+    const harness = createCeremoniesHarness({ passkeys: { userName: () => name as string } });
+    await expect(harness.ceremonies.registrationOptions(harness.ctx)).rejects.toThrow(
+      'signIn.passkeys.userName must answer a non-empty string',
+    );
+  });
+
   it('reuses the per-principal user handle for a second credential', async () => {
     const harness = createCeremoniesHarness();
     const first = await registrationOptionsOf(harness);

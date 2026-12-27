@@ -4,6 +4,7 @@ import { encodeBase64Url } from '../../src/utils/base64url.ts';
 import { generateTestKey, rawToken, signToken } from '../fixtures/issuer-tokens.ts';
 import { request, setupStrategy, valid } from '../fixtures/issuer-strategy-setup.ts';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
+import { AuthCheckError } from '../../src/utils/auth-check.ts';
 import { IssuerStrategy } from '../../src/strategies/issuer-strategy.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -196,10 +197,14 @@ describe('IssuerStrategy refusals', () => {
     ]);
   });
 
-  it('refuses when no key set could be fetched', async () => {
-    expect(
-      await refusal((t) => signToken(t.key, valid()), { jwks: () => ({ status: 500, body: '' }) }),
-    ).toEqual(['no-key-set']);
+  it('cannot decide when no key set could be fetched, which is no refusal', async () => {
+    const t = await setupStrategy({ jwks: () => ({ status: 500, body: '' }) });
+    const token = await signToken(t.key, valid());
+    await expect(t.strategy.authenticate(request(`Bearer ${token}`))).rejects.toMatchObject({
+      source: "the keys of issuer 'idp'",
+      reported: true,
+    });
+    expect(t.refusals).toEqual(['no-key-set']);
   });
 
   it('refetches once for an unknown kid and picks up a rotated key', async () => {
@@ -232,7 +237,9 @@ describe('IssuerStrategy refusals', () => {
     const token = rawToken({ alg: 'RS256', kid: 'unknown' }, valid());
     await t.strategy.authenticate(request(`Bearer ${token}`));
     t.runtime.setHrtime(100_001);
-    await t.strategy.authenticate(request(`Bearer ${token}`));
+    await expect(t.strategy.authenticate(request(`Bearer ${token}`))).rejects.toThrow(
+      AuthCheckError,
+    );
     expect(t.refusals).toEqual(['no-matching-key', 'no-key-set']);
   });
 
@@ -259,20 +266,51 @@ describe('IssuerStrategy refusals', () => {
     ).toEqual(['malformed-signature']);
   });
 
-  it('reports a throwing toPrincipal and a null mapping', async () => {
-    expect(
-      await refusal((t) => signToken(t.key, valid()), {
-        issuer: {
-          toPrincipal: () => {
-            throw new Error('boom');
-          },
+  it('throws when toPrincipal throws, and yields on a null mapping', async () => {
+    const failing = await setupStrategy({
+      issuer: {
+        toPrincipal: () => {
+          throw new Error('boom');
         },
-      }),
-    ).toEqual(['verification-error']);
+      },
+    });
+    await expect(
+      failing.strategy.authenticate(request(`Bearer ${await signToken(failing.key, valid())}`)),
+    ).rejects.toMatchObject({ source: "issuers['idp'].toPrincipal" });
+    // Not reported as a refused token: nothing is wrong with it.
+    expect(failing.refusals).toEqual([]);
     const t = await setupStrategy({ issuer: { toPrincipal: () => null } });
     expect(
       await t.strategy.authenticate(request(`Bearer ${await signToken(t.key, valid())}`)),
     ).toBeNull();
+  });
+
+  it('reads getters of the mapped user, so a delegated or scoped token stays one', async () => {
+    class Account {
+      email = 'u@example.com';
+      get id() {
+        return 'u1';
+      }
+      get roles() {
+        return ['admin'];
+      }
+      get scopes() {
+        return ['read'];
+      }
+      get actor() {
+        return { id: 'agent', claims: {} };
+      }
+    }
+    const t = await setupStrategy({ issuer: { toPrincipal: () => new Account() } });
+    expect(
+      await t.strategy.authenticate(request(`Bearer ${await signToken(t.key, valid())}`)),
+    ).toEqual({
+      id: 'u1',
+      roles: ['admin'],
+      scopes: ['read'],
+      actor: { id: 'agent', claims: {} },
+      email: 'u@example.com',
+    });
   });
 
   it('hands toPrincipal a frozen copy of the full claims', async () => {
@@ -299,6 +337,7 @@ describe('M139a issuer tenant binding', () => {
     ['globex', 'acme', false],
     [undefined, 'acme', false],
     [42, 'acme', false],
+    [42, '42', true],
     [null, 'acme', false],
     [undefined, undefined, true],
     ['acme', undefined, false],

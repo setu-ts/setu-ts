@@ -838,16 +838,18 @@ export function isWebSocketUpgradeRequest(headers: Headers): boolean {
 }
 
 /**
- * What a middleware function enforces, for documentation generators.
+ * What a middleware function enforces, for documentation generators and start-up checks.
  *
- * This is a **description**, not a mechanism: the middleware still performs
- * the enforcement, and removing the metadata changes no runtime behaviour.
+ * This is a **description**, not a mechanism: the middleware still performs the
+ * enforcement, and removing the metadata changes no runtime behaviour.
  *
  * It carries authentication presence and, when the middleware enforces OAuth
  * scopes, the scopes it requires. Scopes are part of an OAuth security
- * requirement, which an OpenAPI document can name; roles and permissions are
- * not, because no declared scheme can be inferred from a role name — see
- * `@setu-ts/openapi-plugin` for what a generated document can and cannot say.
+ * requirement, which an OpenAPI document can name. Roles, permissions and
+ * strategy names are not: they are carried so the plugin that defines them can
+ * check at start-up that the names exist, and an OpenAPI document does not show
+ * them — see `@setu-ts/openapi-plugin` for what a generated document can and
+ * cannot say.
  *
  * @since 0.2.0
  */
@@ -864,6 +866,27 @@ export interface RouteSecurityMetadata {
    * "scopes".
    */
   readonly scopes?: readonly string[];
+  /**
+   * Role names the middleware checks, whether it needs all of them or any.
+   * For start-up checks that the names are configured; an OpenAPI document
+   * does not show them.
+   * @since 0.15.0
+   */
+  readonly roles?: readonly string[];
+  /**
+   * Permission names the middleware checks, whether it needs all of them or any.
+   * For start-up checks that a role grants the names; an OpenAPI document does
+   * not show them.
+   * @since 0.15.0
+   */
+  readonly permissions?: readonly string[];
+  /**
+   * Names of the authentication strategies whose principal the middleware
+   * accepts. For start-up checks that a strategy of that name is configured;
+   * an OpenAPI document does not show them.
+   * @since 0.15.0
+   */
+  readonly strategies?: readonly string[];
   /**
    * `true` when the middleware can refuse an authenticated caller with `403`
    * (a role, permission, scope, policy or second-factor check, or a delegation
@@ -946,18 +969,33 @@ function isRouteSecurityMetadata(value: unknown): value is RouteSecurityMetadata
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const candidate = value as { authenticated?: unknown; scopes?: unknown; forbids?: unknown };
+  const candidate = value as {
+    authenticated?: unknown;
+    scopes?: unknown;
+    roles?: unknown;
+    permissions?: unknown;
+    strategies?: unknown;
+    forbids?: unknown;
+  };
   if (typeof candidate.authenticated !== 'boolean') {
     return false;
   }
   if (candidate.forbids !== undefined && candidate.forbids !== true) {
     return false;
   }
-  const scopes = candidate.scopes;
-  if (scopes === undefined) {
-    return true;
-  }
-  return Array.isArray(scopes) && scopes.every((scope) => typeof scope === 'string');
+  return (
+    isNameList(candidate.scopes) &&
+    isNameList(candidate.roles) &&
+    isNameList(candidate.permissions) &&
+    isNameList(candidate.strategies)
+  );
+}
+
+/** Whether an optional list of names is absent, or an array of nothing but strings. */
+function isNameList(list: unknown): boolean {
+  return (
+    list === undefined || (Array.isArray(list) && list.every((name) => typeof name === 'string'))
+  );
 }
 
 /**
