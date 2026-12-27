@@ -17,12 +17,14 @@ import {
   callback,
   CLIENT_ID,
   CookieJar,
+  discoveryDocument,
   followLogin,
   GH,
   ISSUER,
   json,
 } from '../fixtures/sign-in-app.ts';
 import type { BuildOptions, SignInHarness } from '../fixtures/sign-in-app.ts';
+import { recordingLogger } from '../fixtures/scoped.ts';
 
 /** Asserts a 401 whose detail is the given fixed code. */
 async function expectRefused(response: Response, detail: string): Promise<void> {
@@ -108,6 +110,50 @@ describe('sign-in callback route', () => {
     await expectRefused(response, 'provider-denied');
   });
 
+  it.each(['server_error', 'temporarily_unavailable'])(
+    'answers 503 when the provider reports %s: it refused nobody',
+    async (error) => {
+      const logger = recordingLogger();
+      await start({ logger });
+      const params = await followLogin(harness, jar);
+      const response = await callback(harness, jar, { error, state: params.get('state') ?? '' });
+      expect(response.status).toBe(503);
+      expect((await json(response)).detail).toBe('provider-unavailable');
+      expect(
+        logger.records.filter(({ level }) => level === 'warn').map(({ message }) => message),
+      ).toEqual([`auth-plugin: signIn['idp'] provider unavailable (${error})`]);
+    },
+  );
+
+  it('warns once until a login succeeds, whichever outage the browser reports', async () => {
+    const logger = recordingLogger();
+    await start({ logger });
+    const warnings = () => logger.records.filter(({ level }) => level === 'warn').length;
+    const report = async (error: string) => {
+      const params = await followLogin(harness, jar);
+      await callback(harness, jar, { error, state: params.get('state') ?? '' });
+    };
+    for (const error of ['server_error', 'temporarily_unavailable', 'server_error']) {
+      await report(error);
+      expect(warnings()).toBe(1);
+    }
+    const params = await followLogin(harness, jar);
+    await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
+    await report('server_error');
+    expect(warnings()).toBe(2);
+  });
+
+  it('ignores an error that does not carry the state of this login', async () => {
+    await start();
+    const params = await followLogin(harness, jar);
+    const error = 'access_denied';
+    await expectRefused(await callback(harness, jar, { error }), 'state-invalid');
+    await expectRefused(await callback(harness, jar, { error, state: 'made-up' }), 'state-invalid');
+    // The login it was aimed at still completes.
+    const state = params.get('state') ?? '';
+    expect((await callback(harness, jar, { code: 'c', state })).status).toBe(302);
+  });
+
   it('refuses a missing, an unknown and a replayed state', async () => {
     await start();
     await expectRefused(await callback(harness, jar, { code: 'c' }), 'state-invalid');
@@ -149,6 +195,42 @@ describe('sign-in callback route', () => {
     });
     expect(response.status).toBe(302);
   });
+
+  it('requires iss from a provider that promises it, on errors as well', async () => {
+    await start({
+      discovery: discoveryDocument({ authorization_response_iss_parameter_supported: true }),
+    });
+    for (const answer of [{ code: 'c' }, { error: 'access_denied' }]) {
+      const state = (await followLogin(harness, jar)).get('state') ?? '';
+      await expectRefused(await callback(harness, jar, { ...answer, state }), 'state-invalid');
+    }
+    const state = (await followLogin(harness, jar)).get('state') ?? '';
+    const response = await callback(harness, jar, { code: 'c', state, iss: ISSUER });
+    expect(response.status).toBe(302);
+  });
+
+  it.each([undefined, null, '', 42, ['user-1']])(
+    'refuses an ID token whose sub is %j',
+    async (sub) => {
+      const seen: unknown[] = [];
+      await start({
+        oidc: {
+          toPrincipal: (claims) => {
+            seen.push(claims);
+            return { id: 'someone' };
+          },
+        },
+      });
+      const params = await followLogin(harness, jar);
+      harness.state.idClaims = { sub };
+      await harness.prepare();
+      await expectRefused(
+        await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' }),
+        'exchange-failed',
+      );
+      expect(seen).toEqual([]);
+    },
+  );
 
   it('refuses an expired attempt', async () => {
     await start();
@@ -234,7 +316,7 @@ describe('sign-in callback route', () => {
     expect(accepted.status).toBe(302);
   });
 
-  it('refuses a token response with no ID token, a provider error, and an unreachable provider', async () => {
+  it('refuses a token response with no ID token, and a provider error; an unreachable provider is 503', async () => {
     await start();
     let params = await followLogin(harness, jar);
     harness.state.omitIdToken = true;
@@ -253,19 +335,21 @@ describe('sign-in callback route', () => {
 
     params = await followLogin(harness, jar);
     // A body the fake cannot serialize makes the seam reject, as a network
-    // failure would: the refusal must still be the fixed detail, never a 500.
+    // failure would: a fixed detail, never a 500, and no word against the user.
     harness.state.tokenAnswer = {
       get body(): unknown {
         throw new Error('connection reset');
       },
     };
-    await expectRefused(
-      await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' }),
-      'exchange-failed',
-    );
+    const response = await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
+    expect(response.status).toBe(503);
+    expect(await json(response)).toEqual({
+      error: 'Service Unavailable',
+      detail: 'provider-unavailable',
+    });
   });
 
-  it('refuses with 403 when toPrincipal returns null or throws', async () => {
+  it('refuses with 403 when toPrincipal returns null, and answers 503 when it throws', async () => {
     await start({ oidc: { toPrincipal: () => null } });
     let params = await followLogin(harness, jar);
     let response = await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
@@ -282,8 +366,10 @@ describe('sign-in callback route', () => {
     });
     params = await followLogin(harness, jar);
     response = await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' });
-    expect(response.status).toBe(403);
-    expect(await response.text()).not.toContain('secret@corp');
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).toContain('provider-unavailable');
+    expect(text).not.toContain('secret@corp');
   });
 
   it('redirects to failureRedirect with a fixed error code instead of 401', async () => {
@@ -293,7 +379,11 @@ describe('sign-in callback route', () => {
     expect(response.headers.get('location')).toBe('/login?from=idp&error=state-invalid');
     await harness.app.stop();
     await start({ oidc: { failureRedirect: '/login' } });
-    const plain = await callback(harness, jar, { error: 'access_denied' });
+    const params = await followLogin(harness, jar);
+    const plain = await callback(harness, jar, {
+      error: 'access_denied',
+      state: params.get('state') ?? '',
+    });
     expect(plain.headers.get('location')).toBe('/login?error=provider-denied');
   });
 
@@ -339,10 +429,10 @@ describe('sign-in callback route', () => {
     expect(profile?.headers?.authorization).toBe('Bearer gh-token');
   });
 
-  it('refuses with profile-unavailable when userinfo fails', async () => {
+  it('refuses with profile-unavailable when userinfo refuses', async () => {
     await start();
     const params = await followLogin(harness, jar, 'gh');
-    harness.state.userinfo = { status: 500, body: 'down' };
+    harness.state.userinfo = { status: 403, body: '{}' };
     await expectRefused(
       await callback(harness, jar, { code: 'c', state: params.get('state') ?? '' }, 'gh'),
       'profile-unavailable',

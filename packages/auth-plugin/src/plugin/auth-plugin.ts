@@ -11,6 +11,7 @@ import type {
   IPluginContext,
   IRuntimeServices,
   PolicyDefinition,
+  RbacConfig,
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
@@ -19,8 +20,8 @@ import {
   resolveProbeTiming,
   SCOPED_RBAC_POLICY,
 } from '@setu-ts/common';
-import type { IAuthStrategy, IPrincipal, ISessionService } from '@setu-ts/common';
-import type { AuthPluginOptions } from '../interfaces/index.ts';
+import type { IAuthStrategy, ISessionService } from '@setu-ts/common';
+import type { ApiKeyOptions, AuthPluginOptions } from '../interfaces/index.ts';
 import { JwtService } from '../services/jwt-service.ts';
 import { AuthService, LocalStrategy } from '../services/auth-service.ts';
 import { RbacService } from '../services/rbac-service.ts';
@@ -40,6 +41,9 @@ import {
 import { compileIssuers } from '../issuers/trusted-issuer.ts';
 import { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
+import { createAuthCheck } from '../utils/auth-check.ts';
+import type { RunAuthCheck } from '../utils/auth-check.ts';
+import { reportAuthFailure } from '../utils/failure-log.ts';
 import { createDefaultAuthHttp } from '../issuers/auth-http.ts';
 import { IssuerStrategy } from '../strategies/issuer-strategy.ts';
 import { bearerTokenOf } from '../strategies/bearer-token.ts';
@@ -57,10 +61,11 @@ import { compilePasskeys } from '../passkeys/ceremonies.ts';
 import type { CompiledPasskeys } from '../passkeys/ceremonies.ts';
 import { PasskeyCeremonies } from '../passkeys/ceremonies.ts';
 import { registerPasskeyRoutes } from '../passkeys/routes.ts';
+import { readCertificates } from '../saml/certificates.ts';
 import { loadSaml } from '../saml/loader.ts';
 import { validatePolicyDefinition } from '../policies/define-policy.ts';
 import { PolicyService } from '../policies/policy-service.ts';
-import { scanPolicyGuards } from '../policies/startup-scan.ts';
+import { scanPolicyGuards, scanSecurityNames } from '../policies/startup-scan.ts';
 import { registerSamlRoutes } from '../saml/routes.ts';
 import { compileScopedRbac } from '../scoped/options.ts';
 import type { CompiledScopedRbac } from '../scoped/options.ts';
@@ -70,6 +75,7 @@ import { GrantResolutionError } from '../scoped/errors.ts';
 import type { LoadedSamlProvider } from '../saml/routes.ts';
 import { jwtAlgorithm, resolveJwtSecret } from '../secret/jwt-secret.ts';
 import { VERSION } from '../version.ts';
+import { checkStrategyOptions } from '../utils/options.ts';
 import { SignedValuesService } from '../signing/signed-values.ts';
 import { resolveSigningSecrets } from '../signing/signing-secret.ts';
 import { resolveAccountFlows } from '../accounts/config.ts';
@@ -94,7 +100,8 @@ const AUTH_MIDDLEWARE_PRIORITY = 300;
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
  * @throws {AuthPluginConfigurationError} For invalid options, or during registration
- *   when an HS256 key cannot resolve to at least 32 bytes or RS256 keys are incomplete
+ *   when an HS256 key cannot resolve to at least 32 bytes, RS256 keys are incomplete, or a
+ *   configured role inherits one that is not configured
  *
  * @example
  * ```typescript
@@ -118,14 +125,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     throw new AuthPluginConfigurationError('auth-plugin: confineScopedTokens must be a boolean');
   }
   const confineScopedTokens = options.confineScopedTokens ?? true;
-  if (
-    options.jwt?.tenantClaim !== undefined &&
-    (typeof options.jwt.tenantClaim !== 'string' || options.jwt.tenantClaim.length === 0)
-  ) {
-    throw new AuthPluginConfigurationError(
-      'auth-plugin: jwt.tenantClaim must be a non-empty string',
-    );
-  }
+  checkStrategyOptions(options);
   if (
     options.middleware !== undefined &&
     options.middleware !== false &&
@@ -236,6 +236,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
   ): void | Promise<void> {
     // Resolve runtime
     const runtime = ctx.services.get<IRuntimeServices>('runtime');
+    // Every callback and store a sign-in check waits for runs through this.
+    const check = createAuthCheck(resolveProbeTiming(runtime));
     // Scoped RBAC (M110b): built before the sign-in block, which reads it
     // for 'sign-in' timing. The logger is read at call time.
     const scoped: ScopedRbac | null =
@@ -275,9 +277,10 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // Build strategies list
     const strategies: IAuthStrategy[] = [];
     let jwtService: JwtService | null = null;
+    const jwtAlgorithmInUse = options.jwt === undefined ? null : jwtAlgorithm(options.jwt);
 
-    if (options.jwt !== undefined) {
-      const algorithm = jwtAlgorithm(options.jwt);
+    if (options.jwt !== undefined && jwtAlgorithmInUse !== null) {
+      const algorithm = jwtAlgorithmInUse;
       const jwtOptions: {
         secret?: string | Uint8Array;
         privateKey?: string;
@@ -309,7 +312,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         scheme?: string;
         tenantClaim?: string;
         accessTokenRevocationStore?: IAccessTokenRevocationStore;
-      } = { jwtService };
+        check: RunAuthCheck;
+      } = { jwtService, check };
       if (options.jwt.tenantClaim !== undefined) {
         jwtStrategyOpts.tenantClaim = options.jwt.tenantClaim;
       }
@@ -324,6 +328,16 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       }
       strategies.push(new JwtStrategy(jwtStrategyOpts));
     }
+
+    // One warning per provider for keys it publishes that are not used.
+    const weakKeyReporter = createStateChangeReporter({ warn, debug });
+    const weakKeys = (label: string) => (name: string, count: number) =>
+      weakKeyReporter.failed(
+        `${label} ${name}`,
+        'weak-keys',
+        `auth-plugin: ${label} '${name}' publishes ${count} RSA key(s) that are unreadable or ` +
+          'under 2048 bits; they are not used, so tokens signed with them are refused',
+      );
 
     // Outside-issuer strategy (M100b), immediately after the JWT strategy and
     // reading the same header and scheme. The logger is read at call time.
@@ -342,6 +356,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
               `auth-plugin: issuer '${name}' key-set refresh failed (${reason})`,
             ),
           recovered: (name) => issuerReporter.recovered(name),
+          weakKeys: weakKeys('issuer'),
         });
         issuerKeySets.push(keySet);
         return { issuer, keySet };
@@ -350,6 +365,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         new IssuerStrategy({
           bindings,
           runtime,
+          check,
           report: (name, reason) =>
             debug(`auth-plugin: issuer '${name}' token refused (${reason})`),
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
@@ -390,8 +406,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     if (options.apiKey) {
       const apiKeyOpts: {
         header?: string;
-        validate: (key: string) => Promise<IPrincipal | null>;
-      } = { validate: options.apiKey.validate };
+        validate: ApiKeyOptions['validate'];
+        check: RunAuthCheck;
+      } = { validate: options.apiKey.validate, check };
       if (options.apiKey.header !== undefined) {
         apiKeyOpts.header = options.apiKey.header;
       }
@@ -409,7 +426,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       }
       const sessionService = ctx.services.get<ISessionService>(CAPABILITIES.SESSION);
       strategies.push(
-        new SessionStrategy({ sessionService, toPrincipal: options.session.toPrincipal }),
+        new SessionStrategy({ sessionService, toPrincipal: options.session.toPrincipal, check }),
       );
     }
 
@@ -450,6 +467,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           failed: (name, reason) =>
             debug(`auth-plugin: signIn['${name}'] key-set refresh failed (${reason})`),
           recovered: () => {},
+          weakKeys: weakKeys('sign-in provider'),
         });
         keySets.set(provider.name, keySet);
         signInKeySets.push(keySet);
@@ -485,6 +503,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       ctx.lifecycle.onShutdown(() => events.drain(true));
       const authSessionService = new AuthSessionService({
         sessionService,
+        check,
         now: () => runtime.now(),
         events: authEvents,
         ...(sessionStamp === null ? {} : { sessionStamp }),
@@ -527,6 +546,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       strategies.push(
         new AuthSessionStrategy({
           sessionService,
+          check,
           ...(compiledSignIn.refreshPrincipal === null
             ? {}
             : { refreshPrincipal: compiledSignIn.refreshPrincipal }),
@@ -544,6 +564,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         keySets,
         debug,
         warn,
+        check,
       });
 
       // SAML (M100f): the library load is awaited by register() (below), so a
@@ -555,7 +576,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         loadSamlRoutes = async () => {
           const loaded: LoadedSamlProvider[] = [];
           for (const provider of samlProviders) {
-            loaded.push({ provider, SAML: await loadSaml(provider.module) });
+            const certs = await readCertificates(provider.name, provider.idp.certs);
+            loaded.push({
+              provider: { ...provider, idp: { ...provider.idp, certs } },
+              SAML: await loadSaml(provider.module),
+            });
           }
           registerSamlRoutes({
             router: ctx.router,
@@ -563,6 +588,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             authSessionService,
             runtime,
             debug,
+            check,
             ...(challengePath === undefined ? {} : { challengePath }),
           });
         };
@@ -579,6 +605,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           authSession: authSessionService,
           debug,
           mfaConfigured: compiledSignIn.mfa !== null,
+          check,
         });
         registerPasskeyRoutes({
           router: ctx.router,
@@ -656,6 +683,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       // The event source when `signIn` is configured, else undefined: a
       // refused password is reported through it.
       authEvents,
+      (source, error) => reportAuthFailure(ctx.services, source, error),
     );
 
     // Register services
@@ -735,6 +763,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // both are present. The boolean IAuthorizationService remains
     // authoritative and unchanged; a diagnostic failure can never alter an
     // allow/deny or a guard's short-circuit order.
+    if (options.rbac !== undefined) checkRoleInheritance(options.rbac);
     const rbacService =
       options.rbac === undefined ? null : new RbacService(options.rbac, confineScopedTokens);
     if (rbacService !== null) {
@@ -757,14 +786,25 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
     ctx.services.register(CAPABILITIES.AUTHORIZATION_POLICIES, policyService);
     // After every plugin has registered its routes and before the server
-    // listens: a guard naming an unregistered policy fails start(), and the
-    // policy set is then fixed for the life of the application.
+    // listens: a guard naming an unregistered policy, or a strategy nothing
+    // configured, fails start(), and the policy set is then fixed for the life
+    // of the application.
     ctx.lifecycle.onBootstrap(() => {
       scanPolicyGuards(
         ctx.router.listRoutes(),
         ctx.services.get<IAuthorizationPolicyService>(CAPABILITIES.AUTHORIZATION_POLICIES),
       );
       policyService.seal();
+      // The same moment for the names the other guards require: every route is registered,
+      // and nothing is listening yet.
+      scanSecurityNames(ctx.router.listRoutes(), {
+        services: ctx.services,
+        authService,
+        strategyNames: strategies.map((strategy) => strategy.name),
+        roles: options.rbac?.roles ?? null,
+        authorizationService: rbacService,
+        warn,
+      });
     });
 
     let authorizationSource: IAuthorizationDiagnosticsSource;
@@ -800,9 +840,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       }
     });
 
-    // Last, after every synchronous refusal above: a load failure rejects
-    // register() with SamlRuntimeLoadError.
-    return loadSamlRoutes === null ? undefined : loadSamlRoutes();
+    // Last, after every synchronous refusal above. Unusable signing keys reject
+    // register(), as does a SAML library that cannot be loaded.
+    const checkKeys = jwtAlgorithmInUse === 'RS256' ? jwtService?.checkKeys() : undefined;
+    if (loadSamlRoutes === null) return checkKeys;
+    return Promise.all([checkKeys, loadSamlRoutes()]).then(() => undefined);
   }
 
   return {
@@ -860,6 +902,33 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       return secret instanceof Promise ? secret.then(withJwt) : withJwt(secret);
     },
   };
+}
+
+/**
+ * Checks that every role a configured role inherits is configured too.
+ *
+ * An unconfigured parent contributes nothing when permissions are resolved, so
+ * a misspelled name would silently take its permissions away from the role
+ * that inherits it. Every such pair is named in one error.
+ *
+ * @param rbac - The configured roles
+ * @throws {AuthPluginConfigurationError} When a role inherits one that is not configured
+ */
+function checkRoleInheritance(rbac: RbacConfig): void {
+  const problems: string[] = [];
+  for (const [role, definition] of Object.entries(rbac.roles)) {
+    for (const parent of definition.inherits ?? []) {
+      // Own property only: `in` would also find `constructor` and `toString`.
+      if (!Object.hasOwn(rbac.roles, parent)) {
+        problems.push(`rbac role '${role}' inherits '${parent}', which is not configured`);
+      }
+    }
+  }
+  if (problems.length > 0) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: ${problems.join('; ')} — configure the inherited role, or remove it from inherits`,
+    );
+  }
 }
 
 /**

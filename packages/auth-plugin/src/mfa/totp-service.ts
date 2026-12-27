@@ -16,13 +16,14 @@
 
 import type { IAuthSessionService, IRequestContext, IRuntimeServices } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { ITotpStore } from '../stores/totp-store.ts';
+import type { ITotpStore, TotpEnrolment } from '../stores/totp-store.ts';
 import {
   asPendingPromotion,
   reportSignInEvent,
   tenantIdOf,
 } from '../sign-in/auth-session-service.ts';
 import { toBuffer } from '../utils/buffer.ts';
+import { storeAnswer } from '../utils/store-answer.ts';
 import { decodeBase32, encodeBase32 } from './base32.ts';
 import {
   computeTotpCode,
@@ -200,7 +201,7 @@ export class TotpService {
     code: string,
     proof?: string,
   ): Promise<ConfirmEnrolmentResult> {
-    const existing = await this.#store.getEnrolment(principalId);
+    const existing = await this.#enrolment(principalId);
     if (existing === null) {
       return { status: 'not-enrolled' };
     }
@@ -225,7 +226,7 @@ export class TotpService {
       if (proven !== 'ok') {
         return { status: proven };
       }
-    } else if (!(await this.#store.claimStep(principalId, step))) {
+    } else if (!(await this.#claimStep(principalId, step))) {
       // The code's step is already spent: a replay.
       return { status: 'invalid' };
     }
@@ -234,7 +235,8 @@ export class TotpService {
     if (!existing.confirmed || replacing) {
       // Atomic, and only if `awaiting` is STILL the staged secret: a secret
       // staged concurrently must not be confirmed on the strength of this code.
-      if (!(await this.#store.confirmSecret(principalId, awaiting, step))) {
+      const confirmed = await this.#store.confirmSecret(principalId, awaiting, step);
+      if (!storeAnswer(confirmed, 'ITotpStore.confirmSecret')) {
         return { status: 'invalid' };
       }
     }
@@ -264,13 +266,13 @@ export class TotpService {
     if (!(await this.#reserve(principalId))) {
       return 'locked';
     }
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#enrolment(principalId);
     if (enrolment === null || !enrolment.confirmed) {
       // A factor the user has never confirmed is not a factor yet.
       return 'not-enrolled';
     }
     const step = await this.#findStep(enrolment.secret, code);
-    if (step === null || !(await this.#store.claimStep(principalId, step))) {
+    if (step === null || !(await this.#claimStep(principalId, step))) {
       return 'invalid';
     }
     await this.#store.clearAttempts(principalId);
@@ -299,7 +301,21 @@ export class TotpService {
       limit: LOCKOUT_LIMIT,
       windowMs: LOCKOUT_WINDOW_MS,
     });
-    return attempt.allowed;
+    return storeAnswer(attempt.allowed, 'ITotpStore.reserveAttempt().allowed');
+  }
+
+  /** Reads the enrolment; `null` when the principal has none. */
+  async #enrolment(principalId: string): Promise<TotpEnrolment | null> {
+    const enrolment = await this.#store.getEnrolment(principalId);
+    if (enrolment !== null) {
+      storeAnswer(enrolment.confirmed, 'ITotpStore.getEnrolment().confirmed');
+    }
+    return enrolment;
+  }
+
+  /** Claims a code's step; `false` when it was already used. */
+  async #claimStep(principalId: string, step: number): Promise<boolean> {
+    return storeAnswer(await this.#store.claimStep(principalId, step), 'ITotpStore.claimStep');
   }
 
   /**
@@ -373,7 +389,7 @@ export class TotpService {
    * @returns The new codes, or why the regeneration was refused
    */
   async generateRecoveryCodes(principalId: string, proof?: string): Promise<RecoveryCodesResult> {
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#enrolment(principalId);
     if (enrolment === null || !enrolment.confirmed) {
       return { status: 'not-enrolled' };
     }
@@ -434,7 +450,7 @@ export class TotpService {
     const digest = bytesToHex(new Uint8Array(digestBytes));
 
     const consumed = await this.#store.consumeRecoveryCode(principalId, digest);
-    if (!consumed) {
+    if (!storeAnswer(consumed, 'ITotpStore.consumeRecoveryCode')) {
       return 'invalid';
     }
     await this.#store.clearAttempts(principalId);
@@ -457,7 +473,7 @@ export class TotpService {
    * @returns `'ok'`, or why the call was refused
    */
   async disable(principalId: string, proof?: string): Promise<DisableResult> {
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#enrolment(principalId);
     if (enrolment === null) {
       return 'not-enrolled';
     }

@@ -1,5 +1,49 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { harness, definition } from '../fixtures/harness.ts';
+import { AUTHENTICATION_FAILURE_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
+import { principalIdOf } from '../../src/approvals/approvals.ts';
+import type { IAgentRunStore } from '@setu-ts/common';
+
+/** Puts a run nobody owns into the store, waiting for the approval `a`. */
+async function storeOpenRun(store: IAgentRunStore, deadline: number): Promise<void> {
+  const run = {
+    id: 'open',
+    tenantId: 'tenant',
+    principalId: null,
+    definition: 'demo',
+    version: '1',
+    status: 'waiting' as const,
+    input: [],
+    leaseOwner: '',
+    leaseVersion: 0,
+    leaseUntil: 0,
+    entryCount: 0,
+    approvalIds: [],
+    chunkCount: 0,
+    stepChunkStart: 0,
+    toolTimeoutKey: '',
+    toolTimeouts: 0,
+    cancelRequested: false,
+    error: null,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  await store.create(run);
+  await store.createApproval(run, {
+    id: 'a',
+    runId: 'open',
+    tenantId: 'tenant',
+    seq: 0,
+    toolCallId: 'c',
+    toolName: 't',
+    input: {},
+    status: 'pending',
+    deadline,
+    decidedBy: null,
+    decidedAt: null,
+    reason: null,
+  });
+}
 describe('tenant isolation', () => {
   it('V12-137 preserves request access rules for explicitly started runs', async () => {
     const h = await harness();
@@ -91,6 +135,90 @@ describe('tenant isolation', () => {
       expect(seen).toContainEqual(['auditor', 'owner']);
     } finally {
       await open.close();
+    }
+  });
+});
+
+describe('a request user without a usable id', () => {
+  it('starts and decides nothing', async () => {
+    const h = await harness(definition({ approval: { tools: {}, canDecide: () => true } }));
+    try {
+      await storeOpenRun(h.store, h.runtime.now() + 1000);
+      const create = vi.spyOn(h.store, 'create');
+      const decide = vi.spyOn(h.store, 'decide');
+      for (const id of ['', 42, null, undefined]) {
+        const ctx = h.ctx();
+        Object.defineProperty(ctx.request, 'user', { value: { id } });
+        await expect(h.service.start(ctx, 'demo', { messages: [] })).rejects.toThrow(TypeError);
+        await expect(h.service.decide(ctx, 'open', 'a', { approved: true })).rejects.toThrow(
+          TypeError,
+        );
+        expect(() => principalIdOf(ctx)).toThrow("no usable 'id'");
+      }
+      expect(decide).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(principalIdOf(h.ctx('tenant', ''))).toBeNull();
+      expect(principalIdOf(h.ctx('tenant', 'user'))).toBe('user');
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('a caller nobody could identify', () => {
+  it('starts and decides nothing, and is answered 503', async () => {
+    const h = await harness(definition({ approval: { tools: {}, canDecide: () => true } }));
+    try {
+      await storeOpenRun(h.store, h.runtime.now() + 1000);
+      const create = vi.spyOn(h.store, 'create');
+      const decide = vi.spyOn(h.store, 'decide');
+      const ctx = h.ctx('tenant', '');
+      ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+      for (const call of [
+        () => h.service.start(ctx, 'demo', { messages: [] }),
+        () => h.service.decide(ctx, 'open', 'a', { approved: true }),
+      ])
+        expect(httpStatusHintOf(await call().catch((e: unknown) => e))?.status).toBe(503);
+      expect(create).not.toHaveBeenCalled();
+      expect(decide).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('gets the same 503 for a run with an owner and for a run that does not exist', async () => {
+    const h = await harness();
+    try {
+      const { runId } = await h.service.start(h.ctx('tenant', 'owner'), 'demo', { messages: [] });
+      await h.settle();
+      const ctx = h.ctx('tenant', '');
+      ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+      for (const id of [runId, 'missing'])
+        for (const call of [
+          () => h.service.get(ctx, id),
+          () => h.service.respond(ctx, id),
+          () => h.service.cancel(ctx, id),
+          () => h.service.decide(ctx, id, 'a', { approved: true }),
+        ]) {
+          const error = await call().catch((e: unknown) => e);
+          expect(httpStatusHintOf(error)?.status).toBe(503);
+          expect((error as Error).message).toContain('could not be authenticated');
+        }
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('still reads a run that is open to its tenant', async () => {
+    const h = await harness();
+    try {
+      const { runId } = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: [] });
+      await h.settle();
+      const ctx = h.ctx('tenant', '');
+      ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+      expect((await h.service.get(ctx, runId)).status).toBe('completed');
+    } finally {
+      await h.close();
     }
   });
 });

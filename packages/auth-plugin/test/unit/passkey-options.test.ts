@@ -122,6 +122,12 @@ describe('compilePasskeys', () => {
     ).toThrow(AuthPluginConfigurationError);
   });
 
+  it('refuses a userName that is not a function', () => {
+    expect(() => compilePasskeys(valid({ userName: 'alice' as never }))).toThrow(
+      'signIn.passkeys userName must be a function',
+    );
+  });
+
   it('refuses a mayRegister that is not a function', () => {
     expect(() =>
       compilePasskeys({

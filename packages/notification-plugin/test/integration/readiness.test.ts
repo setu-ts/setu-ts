@@ -57,6 +57,22 @@ function notificationApp(
   });
 }
 
+/** An RSA private key of `modulusLength` bits, as PEM. */
+async function privateKeyPem(modulusLength: number): Promise<string> {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const der = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  return `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`;
+}
+
 describe('M131a V11-11 notification readiness membership', () => {
   it('a failing channel makes /health down but /ready 200 (out of readiness by default)', async () => {
     const app = await notificationApp({ details: true });
@@ -83,6 +99,39 @@ describe('M131a V11-11 notification readiness membership', () => {
       expect(ready.statusCode).toBe(503);
       const checks = ready.json<HealthReport>().checks;
       expect(checks.notification?.status).toBe('down');
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('the push channel service-account key', () => {
+  it.each([
+    [
+      'unreadable',
+      () => Promise.resolve('pem'),
+      'FCM "privateKey" cannot be read: PEM must start with',
+    ],
+    ['weak', () => privateKeyPem(1024), 'has 1024 bits'],
+    ['good', () => privateKeyPem(2048), undefined],
+  ])('is read while the application starts: %s', async (_name, key, message) => {
+    const privateKey = await key();
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        NotificationPlugin({
+          channels: {
+            push: {
+              provider: 'fcm',
+              options: { projectId: 'p', clientEmail: 'a@b.iam.gserviceaccount.com', privateKey },
+            },
+          },
+        }),
+      ],
+    });
+    try {
+      if (message === undefined) await app.start();
+      else await expect(app.start()).rejects.toThrow(message);
     } finally {
       await app.stop();
     }

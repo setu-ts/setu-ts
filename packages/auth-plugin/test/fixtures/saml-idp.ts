@@ -6,7 +6,7 @@
  * a freshly generated RSA key through real xml-crypto, and verified by the
  * REAL node-saml the plugin loads, so a test passing here has exercised every
  * check the ACS performs. No key material is committed — each run generates
- * its own, and node-saml verifies against the public key in PEM form.
+ * its own, and node-saml verifies against a certificate written around it.
  *
  * @module
  */
@@ -20,6 +20,7 @@ import type { SessionPluginOptions } from '@setu-ts/session-plugin';
 
 import { AuthPlugin, requireAuth } from '../../src/index.ts';
 import type { MfaOptions, SamlProvider } from '../../src/index.ts';
+import { certificateFor, rsaPair, toPem } from './certificate.ts';
 
 /** Base URL for `app.fetch` requests (no socket). */
 export const BASE = 'http://localhost';
@@ -39,33 +40,21 @@ export const SESSION_SECRET = 'saml-session-secret-at-least-32-characters';
 const SAML_NS = 'urn:oasis:names:tc:SAML:2.0:assertion';
 const SAMLP_NS = 'urn:oasis:names:tc:SAML:2.0:protocol';
 
-/** A signing key in the two PEM forms the fixture needs. */
+/** A signing key in the PEM forms the fixture needs. */
 export interface TestSigningKey {
   readonly privatePem: string;
   readonly publicPem: string;
-}
-
-function toPem(label: string, der: ArrayBuffer): string {
-  const base64 = btoa(String.fromCharCode(...new Uint8Array(der)));
-  const lines = base64.match(/.{1,64}/g) ?? [];
-  return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`;
+  /** The certificate an application configures as `idp.certs`. */
+  readonly certPem: string;
 }
 
 /** Generates a fresh RSA-2048 signing key. */
 export async function generateSigningKey(): Promise<TestSigningKey> {
-  const pair = await crypto.subtle.generateKey(
-    {
-      name: 'RSASSA-PKCS1-v1_5',
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: 'SHA-256',
-    },
-    true,
-    ['sign', 'verify'],
-  );
+  const pair = await rsaPair();
   return {
     privatePem: toPem('PRIVATE KEY', await crypto.subtle.exportKey('pkcs8', pair.privateKey)),
     publicPem: toPem('PUBLIC KEY', await crypto.subtle.exportKey('spki', pair.publicKey)),
+    certPem: await certificateFor(pair.publicKey),
   };
 }
 
@@ -116,12 +105,23 @@ export function assertionXml(fields: AssertionFields): string {
   )}" SessionIndex="session-1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement><saml:AttributeStatement>${attributes}</saml:AttributeStatement></saml:Assertion>`;
 }
 
+/** The algorithms of one signature, as XML-Signature URIs. */
+export interface SignatureAlgorithms {
+  readonly signature?: string;
+  readonly digest?: string;
+}
+
 /** Signs the element whose `ID` is `id`, placing the signature after its Issuer. */
-export function signElement(xml: string, id: string, key: TestSigningKey): string {
+export function signElement(
+  xml: string,
+  id: string,
+  key: TestSigningKey,
+  algorithms: SignatureAlgorithms = {},
+): string {
   const signer = new SignedXml({
     privateKey: key.privatePem,
     canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#',
-    signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+    signatureAlgorithm: algorithms.signature ?? 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
   });
   signer.addReference({
     xpath: `//*[@ID='${id}']`,
@@ -129,7 +129,7 @@ export function signElement(xml: string, id: string, key: TestSigningKey): strin
       'http://www.w3.org/2000/09/xmldsig#enveloped-signature',
       'http://www.w3.org/2001/10/xml-exc-c14n#',
     ],
-    digestAlgorithm: 'http://www.w3.org/2001/04/xmlenc#sha256',
+    digestAlgorithm: algorithms.digest ?? 'http://www.w3.org/2001/04/xmlenc#sha256',
   });
   signer.computeSignature(xml, {
     location: { reference: `//*[@ID='${id}']/*[local-name()='Issuer']`, action: 'after' },
@@ -151,7 +151,7 @@ export function responseXml(
 
 /** Base64 for a SAMLResponse form field. */
 export function encode(xml: string): string {
-  return btoa(String.fromCharCode(...new TextEncoder().encode(xml)));
+  return Buffer.from(xml).toString('base64');
 }
 
 /** Inflates a Redirect-binding SAMLRequest and returns its `ID`. */
@@ -237,12 +237,12 @@ export async function buildSamlApp(
     kind: 'saml',
     name: PROVIDER,
     entityId: SP_ENTITY,
-    idp: { entityId: IDP_ENTITY, ssoUrl: IDP_SSO, certs: [key.publicPem] },
+    idp: { entityId: IDP_ENTITY, ssoUrl: IDP_SSO, certs: [key.certPem] },
     acsUrl: ACS_URL,
     toPrincipal: (profile) => ({
       id: `corp:${profile.nameID}`,
       roles: ['user'],
-      claims: { email: profile.attributes.email },
+      claims: { email: profile.attributes.email?.[0] },
     }),
     ...options.provider,
   };

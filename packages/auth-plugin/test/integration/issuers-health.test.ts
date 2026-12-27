@@ -112,7 +112,7 @@ describe('outside issuers through a real app', () => {
     }
   });
 
-  it('refuses when the key set is unreachable and never reports down', async () => {
+  it('answers 503 when the key set is unreachable and never reports down', async () => {
     const { app, token } = await buildApp(() => false);
     try {
       const me = await app.inject({
@@ -120,7 +120,7 @@ describe('outside issuers through a real app', () => {
         url: '/me',
         headers: { authorization: `Bearer ${token}` },
       });
-      expect(me.statusCode).toBe(401);
+      expect(me.statusCode).toBe(503);
       const report = await health(app);
       expect(report.status).toBe(200);
       const checks = report.body.checks as Record<string, { status: string }>;
@@ -164,7 +164,7 @@ describe('outside issuers through a real app', () => {
           url: '/me',
           headers: { authorization: `Bearer ${token}` },
         });
-        expect(me.statusCode).toBe(401);
+        expect(me.statusCode).toBe(503);
       }
       const warns = logger.records.filter((record) => record.level === 'warn');
       expect(warns).toEqual([

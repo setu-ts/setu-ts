@@ -29,6 +29,14 @@ describe('pemToDer', () => {
     expect(pemToDer(pem, 'PRIVATE KEY')).toEqual(original);
   });
 
+  it('reads the two characters \\n as a line break', () => {
+    const original = new Uint8Array([1, 2, 3, 4]);
+    const base64 = btoa(String.fromCharCode(...original));
+    for (const eol of ['\\n', '\\r\\n']) {
+      expect(pemToDer(`${envelope(base64, eol)}${eol}`, 'PRIVATE KEY')).toEqual(original);
+    }
+  });
+
   it('joins a multi-line base64 body', () => {
     const original = new Uint8Array(Array.from({ length: 96 }, (_, i) => i));
     const base64 = btoa(String.fromCharCode(...original));

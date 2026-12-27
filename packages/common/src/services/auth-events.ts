@@ -65,8 +65,12 @@ export type AuthenticationEventMethod = 'password' | 'oauth' | 'saml' | 'passkey
  *   binding.
  * - `'exchange-failed'` — the authorization code could not be exchanged, or
  *   the ID token that came back could not be verified.
- * - `'profile-unavailable'` — the provider's userinfo endpoint did not
- *   answer (plain OAuth 2.0).
+ * - `'profile-unavailable'` — the provider's userinfo endpoint refused, or
+ *   answered with something that is not a profile (plain OAuth 2.0).
+ * - `'provider-unavailable'` — the sign-in could not be decided: the provider
+ *   or the SAML request store did not answer, or the application's `toPrincipal`,
+ *   `passkeys.resolvePrincipal`, `sessionStamp` or `mfa.required` failed. It says nothing about the person signing in.
+ *   @since 0.15.0
  * - `'assertion-invalid'` — the SAML response did not verify: signature,
  *   issuer, audience, recipient, time window, or a replayed assertion.
  *
@@ -115,6 +119,7 @@ export type AuthenticationEventReason =
   | 'state-invalid'
   | 'exchange-failed'
   | 'profile-unavailable'
+  | 'provider-unavailable'
   | 'assertion-invalid'
   | 'principal-refused'
   | 'invalid-credentials'

@@ -32,7 +32,7 @@ describe('SAML real import', () => {
         kind: 'saml',
         name: PROVIDER,
         entityId: SP_ENTITY,
-        idp: { entityId: IDP_ENTITY, ssoUrl: IDP_SSO, certs: [key.publicPem] },
+        idp: { entityId: IDP_ENTITY, ssoUrl: IDP_SSO, certs: [key.certPem] },
         acsUrl: ACS_URL,
         toPrincipal: () => null,
       },

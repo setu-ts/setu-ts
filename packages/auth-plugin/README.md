@@ -51,6 +51,10 @@ for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short
 `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure `jwt`
 explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
 
+RS256 keys are read, compared and tried while the application starts. A key that cannot be read, one
+under 2048 bits, or a public key that does not belong to the private one stops the start with
+`AuthPluginConfigurationError`, naming the option.
+
 Sign-in and MFA promotion regenerate the session and clear its form-CSRF token. Fetch a fresh token
 after either transition before posting another form.
 
@@ -69,8 +73,8 @@ app.register(
   AuthPlugin({
     jwt: {
       secret: config.get('JWT_SECRET'), // HS256; use privateKey/publicKey PEMs for RS256
-      audience: 'my-app-users', // expected `aud`, enforced on verify
-      issuer: 'my-app', // expected `iss`, enforced on verify
+      audience: 'my-app-users', // written as `aud`, and enforced on verify
+      issuer: 'my-app', // written as `iss`, and enforced on verify
     },
     apiKey: {
       header: 'X-API-Key',
@@ -118,11 +122,23 @@ app.router.post('/auth/login', async (ctx) => {
 
   const accessToken = await jwt.sign(
     { sub: principal.id, roles: principal.roles },
-    { expiresIn: '1h', audience: 'my-app-users', issuer: 'my-app' },
+    { expiresIn: '1h' }, // `jwt.audience` and `jwt.issuer` are written too
   );
   return ctx.response.json({ accessToken });
 });
 ```
+
+- **Lifetime.** Without `expiresIn`, and without an `exp` in the payload, a token ends after 15
+  minutes. `expiresIn` is a duration of at least one second, such as `'15m'` or `'7d'`, or `'never'`
+  (since 0.15.0) for a token that does not end; then only a new key ends it. Anything else throws
+  `TypeError`, and so does `expiresIn` beside an `exp` in the payload.
+- **Claims.** `sign` throws `TypeError` when `sub`, `iss`, `jti` or `aud` is present but is not
+  non-empty text (`aud` may also be a list of it), or when `exp`, `nbf` or `iat` is not a finite
+  number. `iat` is always the time of signing.
+- **Audience and issuer.** `audience` and `issuer` in the options replace the plugin's own for one
+  token. `verify` checks the plugin's own.
+- **Verifying.** `verify` refuses a token with a `crit` header, a payload that is not an object, or
+  a time claim that is not a number. It accepts a token without `exp`.
 
 ## JWT time boundaries
 
@@ -177,8 +193,8 @@ stop.
 - **ApiKeyStrategy** — passive API-key authentication. Reads the key from a configurable header
   (default `X-API-Key`) and calls the app-supplied `apiKey.validate(key, request)` callback.
   `cookie` in any case is refused with `AuthPluginConfigurationError` at registration: cookies are
-  ambient credentials. Since 0.13.0, a thrown validator failure becomes
-  `AuthenticationUnavailableError`, retaining the cause with the fixed detail
+  ambient credentials. Since 0.13.0, a thrown validator failure, and since 0.15.0 no answer within
+  five seconds, becomes `AuthenticationUnavailableError`, retaining the cause with the fixed detail
   `Authentication is temporarily unavailable.` Register `errorHandler()` to answer 503; its log
   names only the validator failure's class, and the original cause stays on `error.cause`. The
   response contains only the fixed detail. This applies to public routes too, only when the API-key
@@ -193,10 +209,11 @@ stop.
 - **SessionStrategy** — passive cookie-session authentication. Reads the session cookie through
   `ISessionService.fromHeaders` and maps the opened `SessionView` to an `IPrincipal` through the
   required `session.toPrincipal` callback; it returns `null` when no session opened or the session
-  carries no identity, so the chain continues. Configured by the `session` option and never
-  barrel-exported, like the other two; it requires `SessionPlugin` to be registered, or `register()`
-  throws naming both plugins. `toPrincipal` is synchronous and reads only the session, so this
-  strategy cannot re-check the account on each request; for a deactivation or a "sign out
+  carries no identity, so the chain continues. A `toPrincipal` that throws has decided nothing (see
+  [When a check cannot answer](#when-a-check-cannot-answer)). Configured by the `session` option and
+  never barrel-exported, like the other two; it requires `SessionPlugin` to be registered, or
+  `register()` throws naming both plugins. `toPrincipal` is synchronous and reads only the session,
+  so this strategy cannot re-check the account on each request; for a deactivation or a "sign out
   everywhere" to take effect before the session ends, use `signIn: { providers: [] }` with
   `refreshPrincipal` and `sessionStamp` instead (see
   [Ending every session of a user](https://setu-ts.dev/docs/auth-sign-in/#ending-every-session-of-a-user)).
@@ -213,20 +230,79 @@ identity.
 
 Every strategy resolves to an `IPrincipal`:
 
-| Field         | Type                                | Meaning                                 |
-| ------------- | ----------------------------------- | --------------------------------------- |
-| `id`          | `string`                            | Stable subject identifier (required).   |
-| `roles`       | `readonly string[]`                 | Role names held by the principal.       |
-| `permissions` | `readonly string[]`                 | Permission names held by the principal. |
-| `claims`      | `Readonly<Record<string, unknown>>` | Additional claims from the credential.  |
+| Field         | Type                                | Meaning                                               |
+| ------------- | ----------------------------------- | ----------------------------------------------------- |
+| `id`          | `string`                            | Stable subject identifier (required); non-empty text. |
+| `roles`       | `readonly string[]`                 | Role names held by the principal.                     |
+| `permissions` | `readonly string[]`                 | Permission names held by the principal.               |
+| `claims`      | `Readonly<Record<string, unknown>>` | Additional claims from the credential.                |
+
+A callback that answers with anything else throws the exported `InvalidPrincipalError`: an `id` that
+is missing, empty or not text, or `roles`, `permissions` or `scopes` that are not lists of text.
+Turn a numeric key into text with `String(user.id)`, and answer `null` for "no user". While a
+request is authenticated the error is logged with the callback and the field, never the value, the
+request has no user, and a route that needs one answers `500`. `signIn()`, `verifyCredentials()` and
+`RefreshTokenService` throw it to the caller.
+
+### When a check cannot answer
+
+<!-- version:history -->
+
+A check that fails says nothing about the caller. Since 0.15.0 such a request has no user, and:
+
+- a public route answers as usual;
+- a route that needs a user answers `503` with the detail
+  `Authentication is temporarily unavailable.`, never `401` and never a redirect to the sign-in
+  page, so a client keeps its credential;
+- the session keeps its record, and another valid credential on the same request still counts;
+- the log gets one `warn` a minute for each source, with the class of the error only. An issuer's
+  keys are logged once for each change of reason, with a reason code.
+
+This covers the access-token revocation store, an issuer's keys and `toPrincipal`,
+`session.toPrincipal`, `signIn.refreshPrincipal`, the session stamp and the session store. Each
+callback and store read has five seconds; keys have their own `keySet.fetchTimeoutMs`. So let a
+database error leave these callbacks, and answer `null` only for "no user". An API-key validator
+that throws or takes longer than five seconds answers `503` on public routes too, as described
+above.
+
+`SessionPlugin` reads the session store before authentication runs. While that store is down, a
+request with a stored session therefore fails on every route, public ones included, with the store's
+own error.
+
+A strategy of your own that throws ends the chain, is logged, and leaves a guarded route at `401`.
+To report an outage it throws `AuthenticationUnavailableError`, which answers `503` on public routes
+too, like a failed API-key validator. WebSocket guards and GraphQL resolvers see a request without a
+user and refuse it in their own way.
+
+The five seconds do not cover a strategy of your own or `local.verify`. Give a slow lookup there its
+own limit.
+
+Middleware that writes its own `401` asks `authenticationFailureInit` first:
+
+```typescript
+import { authenticationFailureInit, respondWithError, usablePrincipal } from '@setu-ts/common';
+import type { MiddlewareFunction } from '@setu-ts/common';
+
+export const membersOnly: MiddlewareFunction = async (ctx, next) => {
+  if (usablePrincipal(ctx.request.user) === undefined) {
+    // 503 or 500 when nobody could tell who the caller is.
+    const failure = authenticationFailureInit(ctx);
+    respondWithError(ctx, failure ?? { status: 401, title: 'Unauthorized' });
+    return;
+  }
+  await next();
+};
+```
 
 ## RBAC
 
 `IAuthorizationService` (the `'authorization'` service) resolves a transitive role hierarchy before
 checking. A principal with `admin` satisfies `requireRole('user')` when `admin` inherits `user`
 (directly or transitively). Hierarchy resolution is cycle-safe (a self/cyclic `inherits` is
-ignored). The wildcard permission `'*'` — held directly by the principal or granted by any of its
-(direct or inherited) roles — satisfies every `hasPermission`/`hasAllPermissions` check.
+ignored). A role that inherits one that is not configured stops the start with
+`AuthPluginConfigurationError`, naming both. The wildcard permission `'*'` — held directly by the
+principal or granted by any of its (direct or inherited) roles — satisfies every
+`hasPermission`/`hasAllPermissions` check.
 
 ```typescript
 import type { IAuthorizationService } from '@setu-ts/common';
@@ -311,9 +387,10 @@ per request.
 
 Inside a handler, `can(principal, policy, ability, target)` resolves a boolean and `authorize(...)`
 rejects a denial with `AuthorizationDeniedError`, which `errorHandler` answers with the guard's own
-`401`/`403` body. An unknown policy or ability rejects both with `UnknownPolicyError`. Class-form
-policies and the `@RequirePolicy` decorator live in `@setu-ts/decorator-plugin`. The full guide is
-[Authorization](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md).
+`401`/`403` body, or with `503` when nobody could tell who the caller is and the target carries the
+request as `context`. An unknown policy or ability rejects both with `UnknownPolicyError`.
+Class-form policies and the `@RequirePolicy` decorator live in `@setu-ts/decorator-plugin`. The full
+guide is [Authorization](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md).
 
 ## Scoped Roles
 
@@ -407,8 +484,11 @@ that wants `403` on a source outage is to catch in its grant source and return `
 Guards are free `MiddlewareFunction` factories (imported from the plugin, not methods on
 `IAuthService`). The authorization guards resolve `IAuthorizationService` from `'authorization'`,
 return **401** when no principal is attached and **403** when the check fails, and short-circuit
-(they do **not** call `next()`). `authMiddleware` calls `next()` unless an API-key validator is
-unavailable, so an unauthenticated request still reaches the guard.
+(they do **not** call `next()`). `authMiddleware` calls `next()` unless a strategy throws
+`AuthenticationUnavailableError`, as the API-key strategy does when its validator fails, so an
+unauthenticated request still reaches the guard. When the request has no user because a check
+failed, the guard answers `503` or `500` instead of `401` (see
+[When a check cannot answer](#when-a-check-cannot-answer)).
 
 ```typescript
 import {
@@ -440,6 +520,14 @@ app.router.get('/health', { middleware: [publicRoute()], handler });
 ```
 
 > `publicRoute` is used instead of `public` because `public` is a reserved word.
+
+**Names are checked early.** Building a guard throws `AuthPluginConfigurationError` for a blank
+name, an empty list, a text where a list is expected (`requireAnyRole('admin')`) and an option
+`requireAuth` does not have. While the application starts, a name in `requireAuth({ strategies })`
+that no strategy has stops the start, and one `warn` lists the role and permission names that guards
+check but `rbac` does not define. Role and permission names are only warned about, because a token
+or a session may carry names that `rbac` does not list. Both checks at the start read the routes'
+own middleware, not a guard added with `app.middleware.add`.
 
 ### Sending a browser to the sign-in page
 
@@ -537,6 +625,14 @@ via `runtime.subtle` / `runtime.randomBytes`, comparing with a fixed-time check.
 hash, so a hash made at another count keeps verifying, and `needsRehash(stored)` reports a hash made
 with fewer iterations than configured, so it can be replaced the next time its password is known.
 
+Passwords are normalized to Unicode NFC, so the same password typed on two devices gives one hash.
+`hash` throws `TypeError` for an empty password, and `verify` answers `false` for one.
+`verify(null, password)` does the full work and answers `false`, so pass `user?.passwordHash`
+without checking for the user first: a login for an unknown user then takes as long as one with a
+wrong password. That needs every stored hash at the configured count, so replace older ones on
+login. A stored value that is not a whole hash, one cut short by a narrow column included, throws
+`MalformedPasswordHashError`.
+
 ```typescript
 import { PasswordHasher } from '@setu-ts/auth-plugin';
 
@@ -564,11 +660,11 @@ Workers application passes `new PasswordHasher(runtime, { iterations: 100_000 })
 | -------------------------------- | --------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `jwt`                            | `JwtOptions`                                                    | -                   | Optional JWT service and passive bearer strategy.                                                                                                                                                                                               |
 | `jwt.secret`                     | `string \| Uint8Array`                                          | -                   | At least 32 UTF-8 or raw bytes; omitted resolves JWT_SECRET from secrets, config, then environment.                                                                                                                                             |
-| `jwt.privateKey`                 | `string` (PEM)                                                  | -                   | RS256 private key. Required for RS256.                                                                                                                                                                                                          |
-| `jwt.publicKey`                  | `string` (PEM)                                                  | -                   | RS256 public key. Required for RS256.                                                                                                                                                                                                           |
+| `jwt.privateKey`                 | `string` (PEM)                                                  | -                   | RS256 private key, at least 2048 bits; line breaks may be typed as `\n`. Required for RS256.                                                                                                                                                    |
+| `jwt.publicKey`                  | `string` (PEM)                                                  | -                   | RS256 public key that belongs to `privateKey`. Required for RS256.                                                                                                                                                                              |
 | `jwt.algorithm`                  | `'HS256' \| 'RS256'`                                            | inferred            | Inferred from which key material is provided.                                                                                                                                                                                                   |
-| `jwt.audience`                   | `string`                                                        | -                   | Expected `aud`; enforced on verify.                                                                                                                                                                                                             |
-| `jwt.issuer`                     | `string`                                                        | -                   | Expected `iss`; enforced on verify.                                                                                                                                                                                                             |
+| `jwt.audience`                   | `string`                                                        | -                   | Written as `aud` by `sign` and enforced on verify. A blank value is refused; leave it out for no audience.                                                                                                                                      |
+| `jwt.issuer`                     | `string`                                                        | -                   | Written as `iss` by `sign` and enforced on verify. A blank value is refused; leave it out for no issuer.                                                                                                                                        |
 | `jwt.header`                     | `string`                                                        | `'authorization'`   | Header name for bearer extraction.                                                                                                                                                                                                              |
 | `jwt.scheme`                     | `string`                                                        | `'bearer'`          | Token scheme prefix.                                                                                                                                                                                                                            |
 | `jwt.accessTokenRevocationStore` | `IAccessTokenRevocationStore`                                   | -                   | Shared store that rejects revoked typed access tokens.                                                                                                                                                                                          |
@@ -577,7 +673,7 @@ Workers application passes `new PasswordHasher(runtime, { iterations: 100_000 })
 | `apiKey.header`                  | `string`                                                        | `'X-API-Key'`       | Header holding the API key; Cookie in any case is refused with AuthPluginConfigurationError.                                                                                                                                                    |
 | `apiKey.validate`                | `(key, request?) => Promise<IPrincipal \| null>`                | -                   | App-supplied API-key lookup. `request` (0.13.0) lets a multi-tenant application bind the key to `request.tenant`.                                                                                                                               |
 | `local.verify`                   | `(identifier, secret, request?) => Promise<IPrincipal \| null>` | -                   | App-supplied credential check. `request` is the one passed to `verifyCredentials`; scope the user lookup by `request?.tenant?.id` under multi-tenancy.                                                                                          |
-| `rbac.roles`                     | `Record<string, RoleDefinition>`                                | -                   | Role → permissions + `inherits` hierarchy.                                                                                                                                                                                                      |
+| `rbac.roles`                     | `Record<string, RoleDefinition>`                                | -                   | Role → permissions + `inherits` hierarchy. Every inherited role must be configured.                                                                                                                                                             |
 | `policies`                       | `readonly PolicyDefinition[]`                                   | `[]`                | Authorization policies from `definePolicy`, checked when `AuthPlugin(...)` is called (malformed or duplicate names refuse). The policy service is registered whether or not this is set. See [Authorization Policies](#authorization-policies). |
 | `scopedRbac`                     | `ScopedRbacOptions`                                             | -                   | Scoped RBAC: grant sources, scope inheritance, custom roles, timing and bounds. Requires `rbac`.                                                                                                                                                |
 | `session.toPrincipal`            | `(view: SessionView) => IPrincipal \| null`                     | -                   | Maps the opened session to its principal; `null` continues the chain. Requires `SessionPlugin`.                                                                                                                                                 |
@@ -653,6 +749,7 @@ MIT
 | `AuthorizationDeniedError`          | class     |
 | `AuthPluginConfigurationError`      | class     |
 | `GrantResolutionError`              | class     |
+| `InvalidPrincipalError`             | class     |
 | `MalformedPasswordHashError`        | class     |
 | `MemoryAccessTokenRevocationStore`  | class     |
 | `MemoryPasskeyStore`                | class     |

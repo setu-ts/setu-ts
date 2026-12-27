@@ -7,7 +7,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { httpStatusHintOf } from '@setu-ts/common';
+import { AUTHENTICATION_FAILURE_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
 import type { ILogger, IPrincipal, PolicyDefinition } from '@setu-ts/common';
 
 import { PolicyService } from '../../../src/policies/policy-service.ts';
@@ -330,6 +330,22 @@ describe('PolicyService — authorize', () => {
 
   it('rejects an anonymous denial as authentication-required with a 401 hint', async () => {
     const { service } = serviceWith(() => true);
+    // Nobody could tell who the caller is: the target's request says so.
+    for (const [failure, status] of [
+      ['unavailable', 503],
+      ['misconfigured', 500],
+      ['other', 401],
+    ] as const) {
+      const state = new Map([[AUTHENTICATION_FAILURE_STATE_KEY, failure]]);
+      const unknown = await service
+        .authorize(null, 'doc', 'edit', { context: { state } })
+        .catch((e) => e);
+      expect(httpStatusHintOf(unknown)?.status).toBe(status);
+    }
+    for (const target of [{ context: null }, { context: {} }, 'x']) {
+      const denied = await service.authorize(null, 'doc', 'edit', target).catch((e) => e);
+      expect(httpStatusHintOf(denied)?.status).toBe(401);
+    }
     const rejection = await service.authorize(null, 'doc', 'edit').catch((e) => e);
     expect((rejection as AuthorizationDeniedError).failure).toBe('authentication-required');
     expect(httpStatusHintOf(rejection)?.status).toBe(401);

@@ -27,6 +27,7 @@
  * | uploads                   | `storage-plugin`       | `storage-plugin:uploads`                   |
  * | tenant cache prefix       | `multi-tenancy-plugin` | `multi-tenancy-plugin:cache-prefix`        |
  * | credential source         | `auth-plugin`          | `auth-plugin:credential-source`            |
+ * | authentication failure    | `auth-plugin`          | `auth-plugin:authentication-failure`       |
  * | CSRF token access         | `session-plugin`       | `session-plugin:csrf-token-access`         |
  * | per-visitor response      | `session-plugin`       | `session-plugin:per-visitor-response`      |
  * | cookie-dependent response | `session-plugin`       | `session-plugin:cookie-dependent-response` |
@@ -116,6 +117,29 @@ export const SESSION_TENANT_BINDING_STATE_KEY = 'session-plugin:tenant-binding';
  * @since 0.10.0
  */
 export const CREDENTIAL_SOURCE_STATE_KEY = 'auth-plugin:credential-source';
+
+/**
+ * The `ctx.state` key under which `auth-plugin` records that a request has no user because the
+ * check itself failed, as an {@linkcode AuthenticationFailure}. Unset when the check gave an answer.
+ *
+ * `respondWithAuthorizationFailure` reads it: a route that needs a user then answers `503` or `500`
+ * instead of `401`, so a client keeps a credential nobody could check. Public routes ignore it.
+ * Middleware that writes its own `401` reads it too.
+ *
+ * @since 0.15.0
+ */
+export const AUTHENTICATION_FAILURE_STATE_KEY = 'auth-plugin:authentication-failure';
+
+/**
+ * Why a request could not be authenticated, stored under
+ * {@linkcode AUTHENTICATION_FAILURE_STATE_KEY}.
+ *
+ * - `'unavailable'`: a store or provider the check needs did not answer.
+ * - `'misconfigured'`: an application callback answered with a user that cannot be used.
+ *
+ * @since 0.15.0
+ */
+export type AuthenticationFailure = 'unavailable' | 'misconfigured';
 
 /**
  * Required OAuth scopes recorded by auth-plugin's requireScopes and mcp-plugin's

@@ -4,16 +4,23 @@ import { sweepExpired } from '../stores/sweep-expired.ts';
 import type { IQuotaStore } from './quota.ts';
 import { quotaStoreKey } from './store-key.ts';
 
+/** How long an applied adjustment id is remembered, so a repeated settlement changes nothing. */
+const ADJUSTMENT_MEMORY_MS = 3_600_000;
+
 /**
  * In-process quota storage with a synchronous atomic critical section.
  * An expired window reads as empty; amortised sweeps reclaim expired windows,
  * keeping memory proportional to live windows plus the sweep slack (minimum 1,024).
+ * The id of each settlement is kept for an hour and swept the same way.
  * @since 0.12.0
  */
 export class MemoryQuotaStore implements IQuotaStore {
   readonly #runtime: IRuntimeServices;
   readonly #windows = new Map<string, { used: number; expireAt: number }>();
   #sweepAt = 1_024;
+  /** Adjustment ids applied in the last hour, keyed by the window and the id. */
+  readonly #adjustments = new Map<string, { expireAt: number }>();
+  #adjustmentsSweepAt = 1_024;
 
   /** @param runtime - Clock used to expire windows */
   constructor(runtime: IRuntimeServices) {
@@ -50,8 +57,26 @@ export class MemoryQuotaStore implements IQuotaStore {
   }
 
   /** @inheritdoc */
-  adjust(key: string, windowId: string, delta: number, expireAt: number): Promise<void> {
+  adjust(
+    key: string,
+    windowId: string,
+    delta: number,
+    expireAt: number,
+    adjustmentId: string,
+  ): Promise<void> {
+    const now = this.#runtime.now();
+    // The ids have their own threshold: a burst of settlements must not make the windows sweep.
+    this.#adjustmentsSweepAt = sweepExpired(
+      this.#adjustments,
+      this.#adjustmentsSweepAt,
+      (entry) => entry.expireAt <= now,
+    );
     const storeKey = quotaStoreKey(key, windowId);
+    const marker = `${storeKey}:adj:${adjustmentId}`;
+    const remembered = this.#adjustments.get(marker);
+    // An entry the clock has passed is forgotten, whether or not a sweep removed it yet.
+    if (remembered !== undefined && remembered.expireAt > now) return Promise.resolve();
+    this.#adjustments.set(marker, { expireAt: now + ADJUSTMENT_MEMORY_MS });
     const used = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, this.#used(storeKey) + delta));
     this.#windows.set(storeKey, { used, expireAt });
     return Promise.resolve();

@@ -14,22 +14,23 @@ import { familyOfTokenId } from './refresh-family.ts';
 import type { RefreshTokenRecord, RefreshTokenStore } from '../stores/refresh-token-store.ts';
 import type { IAccessTokenRevocationStore } from '../stores/access-token-revocation-store.ts';
 import { isScopeToken } from '../resource-server/claims.ts';
+import { InvalidPrincipalError } from '../errors.ts';
+import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
+import { optionalText } from '../utils/options.ts';
+import { storeAnswer } from '../utils/store-answer.ts';
+import { DEFAULT_TOKEN_LIFETIME } from './jwt-service.ts';
 
 /**
  * The `scope` claim a minted access token carries for a principal's OAuth
  * scopes. Only valid RFC 6749 scope tokens are written: a value with a space
  * would split into several scopes when parsed back, granting more than the
- * principal held, so it is dropped (failing closed). A non-array or empty
- * `scopes` writes no claim.
+ * principal held, so it is dropped (failing closed). Only a principal without
+ * `scopes` writes no claim: an empty list writes `scope: ''`, which reads back
+ * as confined with nothing granted.
  */
 function scopeClaimOf(principal: IPrincipal): { readonly scope?: string } {
-  if (!Array.isArray(principal.scopes)) {
-    return {};
-  }
-  const scopes = principal.scopes.filter(
-    (scope): scope is string => typeof scope === 'string' && isScopeToken(scope),
-  );
-  return scopes.length === 0 ? {} : { scope: scopes.join(' ') };
+  const { scopes } = principal;
+  return scopes === undefined ? {} : { scope: scopes.filter(isScopeToken).join(' ') };
 }
 
 /**
@@ -70,7 +71,13 @@ export interface RefreshTokenOptions {
   readonly store: RefreshTokenStore;
   /** Runtime services for random bytes and clock. */
   readonly runtime: IRuntimeServices;
-  /** Optional access token options (passed through to jwt.sign). */
+  /**
+   * Optional access token options (passed through to jwt.sign).
+   *
+   * `audience` and `issuer` name the parties of the access token alone. The
+   * refresh token comes back to this service, so it always carries the
+   * `jwt.audience` and `jwt.issuer` this service verifies.
+   */
   readonly accessToken?: {
     /**
      * Access token lifetime (default: '15m'), at least one second. Read at
@@ -83,7 +90,7 @@ export interface RefreshTokenOptions {
   };
   /**
    * Refresh token lifetime (default: '7d'). Each rotation starts a new one,
-   * capped by {@linkcode refreshTokenFamilyMaxAge}.
+   * capped by {@linkcode refreshTokenFamilyMaxAge}. At least one second.
    */
   readonly refreshTokenExpiresIn?: string;
   /**
@@ -180,10 +187,10 @@ export class RefreshTokenService {
   /**
    * @param options - Service options; `resolvePrincipal` is required
    * @throws {TypeError} When `resolvePrincipal` or `sessionStamp` is not a function,
-   *   or `accessToken.expiresIn` or `refreshTokenFamilyMaxAge` parses to less
-   *   than one second
-   * @throws {Error} When `accessToken.expiresIn`, `refreshTokenFamilyMaxAge` or
-   *   `refreshTokenExpiresIn` is not a duration `parseDuration` reads
+   *   or `accessToken.expiresIn`, `refreshTokenExpiresIn` or
+   *   `refreshTokenFamilyMaxAge` is not a duration of at least one second
+   * @throws {AuthPluginConfigurationError} When `accessToken.audience` or
+   *   `accessToken.issuer` is present but blank or not text
    */
   constructor(options: RefreshTokenOptions) {
     if (typeof options.resolvePrincipal !== 'function') {
@@ -202,31 +209,48 @@ export class RefreshTokenService {
     this.store = options.store;
     this.runtime = options.runtime;
     // Always set and always parsed: a token without `exp` would never end.
+    const audience = optionalText(options.accessToken?.audience, 'accessToken.audience');
+    const issuer = optionalText(options.accessToken?.issuer, 'accessToken.issuer');
+    // Only a value that is left out gets the default; `null` is refused like any other.
+    const { expiresIn = DEFAULT_TOKEN_LIFETIME } = options.accessToken ?? {};
+    const { refreshTokenExpiresIn = '7d', refreshTokenFamilyMaxAge = '30d' } = options;
     this.accessTokenOptions = {
-      ...options.accessToken,
-      expiresIn: options.accessToken?.expiresIn ?? '15m',
+      expiresIn,
+      ...(audience === undefined ? {} : { audience }),
+      ...(issuer === undefined ? {} : { issuer }),
     };
-    this.accessTokenExpiresInMs = parseDuration(this.accessTokenOptions.expiresIn);
-    if (!(this.accessTokenExpiresInMs >= 1000 && this.accessTokenExpiresInMs < Infinity)) {
-      throw new TypeError('RefreshTokenService: accessToken.expiresIn must be at least 1s');
-    }
-    this.refreshTokenExpiresIn = options.refreshTokenExpiresIn ?? '7d';
-    this.refreshTokenExpiresInMs = parseDuration(this.refreshTokenExpiresIn);
-    this.refreshTokenFamilyMaxAgeMs = parseDuration(options.refreshTokenFamilyMaxAge ?? '30d');
-    if (!(this.refreshTokenFamilyMaxAgeMs >= MIN_REMAINING_MS)) {
-      throw new TypeError('RefreshTokenService: refreshTokenFamilyMaxAge must be at least 1s');
-    }
+    this.accessTokenExpiresInMs = lifetimeOf(
+      this.accessTokenOptions.expiresIn,
+      'accessToken.expiresIn',
+    );
+    this.refreshTokenExpiresIn = refreshTokenExpiresIn;
+    this.refreshTokenExpiresInMs = lifetimeOf(this.refreshTokenExpiresIn, 'refreshTokenExpiresIn');
+    this.refreshTokenFamilyMaxAgeMs = lifetimeOf(
+      refreshTokenFamilyMaxAge,
+      'refreshTokenFamilyMaxAge',
+    );
     this.accessTokenRevocationStore = options.accessTokenRevocationStore;
   }
 
   /**
    * Issue a new access + refresh token pair for the given principal.
+   *
+   * @param given - The signed-in user; a plain copy of its `IPrincipal` members is stored
+   * @returns The new pair
+   * @throws {InvalidPrincipalError} For an unusable user; nothing is stored
    */
-  async issue(principal: IPrincipal): Promise<TokenPair> {
+  async issue(given: IPrincipal): Promise<TokenPair> {
+    const principal = checkedSnapshot(given, 'RefreshTokenService.issue()');
+    if (principal === null) {
+      throw new InvalidPrincipalError(
+        'RefreshTokenService.issue()',
+        'there is no user; issue tokens only for a known one',
+      );
+    }
     const familyId = this.runtime.uuid();
     // The stamp is read first, and the family starts at the clock after it: a
     // slow reader cannot eat into the family's lifetime before its first pair.
-    const stamp = await this.readStamp(principal);
+    const stamp = await this.readStamp(given);
     const issuedAt = this.runtime.now();
     const familyExpiresAt = issuedAt + this.refreshTokenFamilyMaxAgeMs;
     const issued = await this.createPair(principal, familyId, familyExpiresAt, issuedAt, stamp);
@@ -282,27 +306,18 @@ export class RefreshTokenService {
       this.accessTokenOptions,
     );
 
-    // Mint refresh token (type:'refresh' + jti) with the REFRESH lifetime,
-    // carrying the configured audience/issuer so jwt.verify enforces them.
+    // Mint refresh token (type:'refresh' + jti) with the REFRESH lifetime. No
+    // audience or issuer option: `jwt.sign` writes the service's own, which are
+    // what `refresh()` verifies, whoever the access token is for.
     // The JWT never outlives the family: when the family ends first, the token
     // lifetime is the whole seconds left (JwtService floors `exp`), so its `exp`
     // is at or before `familyExpiresAt`.
-    const refreshOptions: {
-      expiresIn: string;
-      audience?: string;
-      issuer?: string;
-    } = {
+    const refreshOptions = {
       expiresIn:
         expiresAt < now + this.refreshTokenExpiresInMs
           ? `${Math.floor((expiresAt - now) / 1000)}s`
           : this.refreshTokenExpiresIn,
     };
-    if (this.accessTokenOptions.audience !== undefined) {
-      refreshOptions.audience = this.accessTokenOptions.audience;
-    }
-    if (this.accessTokenOptions.issuer !== undefined) {
-      refreshOptions.issuer = this.accessTokenOptions.issuer;
-    }
     const refreshToken = await this.jwt.sign(
       { sub: principal.id, type: 'refresh', jti: refreshTokenJti },
       refreshOptions,
@@ -333,12 +348,22 @@ export class RefreshTokenService {
    * principal the resolver returned, with the stored `scopes` and `actor`
    * (rotation).
    *
+   * The paired access token is revoked first. When that store fails nothing has
+   * been rotated, so the same refresh token works again.
+   *
    * @param refreshToken - The presented refresh token
    * @returns The new pair, or null if the token is invalid, expired, tampered
    *   with, not a refresh token, already revoked (replay), past its family's
    *   absolute lifetime, or refused by `resolvePrincipal` (the last two also
    *   revoke the family)
-   * @throws Whatever `resolvePrincipal` throws, with nothing revoked
+   * @throws {InvalidPrincipalError} When `resolvePrincipal` answers with an unusable user,
+   *   with nothing revoked
+   * @throws {TypeError} With an access-token revocation store, when the refresh-token store
+   *   answers with an unusable `accessTokenJti` or `accessTokenExpiresAt`; nothing is
+   *   rotated. Also when `rotate()` answers with a `rotated` that is not a boolean: the
+   *   old access token is then revoked, and the refresh token is spent if the store
+   *   rotated it
+   * @throws Whatever `resolvePrincipal` or a store throws; the presented token stays usable
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
     // Verify the refresh token JWT; verify() throws on an invalid, expired,
@@ -373,11 +398,25 @@ export class RefreshTokenService {
       return null;
     }
 
-    const resolved = await this.resolvePrincipal(record.principal);
+    // A stored principal that breaks the rules (written before them, or
+    // corrupted) cannot be minted again; the sign-in it came from ends.
+    const stored: unknown = record.principal;
+    if (typeof stored !== 'object' || stored === null || principalProblem(stored) !== null) {
+      await this.revokeFamilyAccessTokens(payload.jti);
+      return null;
+    }
+
+    const answered = await this.resolvePrincipal(record.principal);
+    // Thrown for an unusable user, before anything is revoked.
+    const resolved = checkedSnapshot(answered, 'RefreshTokenService resolvePrincipal');
     // The resolver may be slow: the family end is checked again against the
     // clock it returned at, so a family that ran out meanwhile mints nothing.
     const resolvedAt = this.runtime.now();
-    if (!isSamePrincipal(resolved, record) || familyExpiresAt - resolvedAt < MIN_REMAINING_MS) {
+    if (
+      answered === null ||
+      !isSamePrincipal(resolved, record) ||
+      familyExpiresAt - resolvedAt < MIN_REMAINING_MS
+    ) {
       await this.revokeFamilyAccessTokens(payload.jti);
       return null;
     }
@@ -385,7 +424,7 @@ export class RefreshTokenService {
     // The reader gets the resolver's own object, as the sign-in re-read does, so it may recognise
     // the principal `resolvePrincipal` loaded; `minted` still decides what the tokens carry. A
     // reader fault propagates before anything is revoked, as a resolver throw does.
-    const stamp = await this.readStamp(resolved);
+    const stamp = await this.readStamp(answered);
     // The reader may be slow too: the family end is checked once more against
     // the clock after it, and the pair is issued at that clock.
     const stampedAt = this.runtime.now();
@@ -404,14 +443,16 @@ export class RefreshTokenService {
       stampedAt,
       stamp,
     );
+    // Before the rotation: were it after, a failure here would leave the client
+    // without the new pair and the old refresh token already spent.
+    await this.revokeAccessToken(record);
     const rotation = await this.store.rotate(payload.jti, issued.record);
-    if (!rotation.rotated) {
+    if (!storeAnswer(rotation.rotated, 'RefreshTokenStore.rotate().rotated')) {
       if (rotation.record !== null) {
         await this.revokeFamilyAccessTokens(payload.jti);
       }
       return null;
     }
-    await this.revokeAccessToken(rotation.record);
 
     return issued.pair;
   }
@@ -420,6 +461,16 @@ export class RefreshTokenService {
    * Revoke a refresh token (logout). Returns true if a live record was found
    * and revoked; false when the token does not verify or no live record
    * exists (missing, expired, or already revoked).
+   *
+   * The refresh tokens of the family are revoked first, so they stay revoked when
+   * an access token of the family cannot be.
+   *
+   * @param refreshToken - The presented refresh token
+   * @returns Whether a live record was revoked
+   * @throws {TypeError} With an access-token revocation store, when the refresh-token store
+   *   answers with an unusable `accessTokenExpiresAt`, or with an unusable
+   *   `accessTokenJti` for an access token that has not expired
+   * @throws Whatever a store throws
    */
   async revoke(refreshToken: string): Promise<boolean> {
     let payload: { type?: string; jti?: string };
@@ -443,31 +494,76 @@ export class RefreshTokenService {
     return wasLive;
   }
 
-  /** Revoke one access credential when ordinary refresh rotation replaces it. */
+  /**
+   * Revoke one access credential, on rotation or with its family.
+   * An id that is present must be non-empty text, and an expiry a finite
+   * number; anything else rejects.
+   */
   private revokeAccessToken(record: {
     readonly accessTokenJti?: string;
     readonly accessTokenExpiresAt?: number;
   }): Promise<void> {
+    const { accessTokenJti, accessTokenExpiresAt } = record;
+    if (this.accessTokenRevocationStore === undefined) return Promise.resolve();
     if (
-      this.accessTokenRevocationStore === undefined ||
-      record.accessTokenJti === undefined ||
-      record.accessTokenExpiresAt === undefined
+      accessTokenJti !== undefined &&
+      (typeof accessTokenJti !== 'string' || accessTokenJti === '')
     ) {
+      return Promise.reject(
+        new TypeError('RefreshTokenService: a stored accessTokenJti must be a non-empty string'),
+      );
+    }
+    if (accessTokenExpiresAt !== undefined && !Number.isFinite(accessTokenExpiresAt)) {
+      return Promise.reject(
+        new TypeError('RefreshTokenService: a stored accessTokenExpiresAt must be a finite number'),
+      );
+    }
+    if (accessTokenJti === undefined || accessTokenExpiresAt === undefined) {
       return Promise.resolve();
     }
-    return this.accessTokenRevocationStore.revoke(
-      record.accessTokenJti,
-      record.accessTokenExpiresAt,
-    );
+    return this.accessTokenRevocationStore.revoke(accessTokenJti, accessTokenExpiresAt);
   }
 
-  /** Revoke every paired access credential after logout or refresh-token replay. */
+  /**
+   * Revoke every paired access credential after logout or refresh-token replay.
+   * One failure does not spare the others: all are tried, then the first is thrown.
+   * An access token past its end is refused anyway, so a long family costs a few writes.
+   */
   private async revokeFamilyAccessTokens(jti: string): Promise<void> {
     const records = await this.store.revokeFamily(jti);
-    for (const record of records) {
-      await this.revokeAccessToken(record);
-    }
+    const now = this.runtime.now();
+    const outcomes = await Promise.allSettled(
+      records
+        .filter(
+          ({ accessTokenExpiresAt }) =>
+            // Skips only a finite number in the past; anything else must reach the check.
+            !(Number.isFinite(accessTokenExpiresAt) && accessTokenExpiresAt! <= now),
+        )
+        .map(async (record) => await this.revokeAccessToken(record)),
+    );
+    const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (failed !== undefined) throw failed.reason;
   }
+}
+
+/**
+ * Reads one of the service's lifetimes.
+ *
+ * @throws {TypeError} Naming the option, when it is not a duration of at least one second
+ */
+function lifetimeOf(value: string, name: string): number {
+  let ms: number;
+  try {
+    ms = parseDuration(value);
+  } catch (error) {
+    throw new TypeError(`RefreshTokenService: ${name} is not a duration like '15m' or '7d'`, {
+      cause: error,
+    });
+  }
+  if (ms < MIN_REMAINING_MS) {
+    throw new TypeError(`RefreshTokenService: ${name} must be at least 1s`);
+  }
+  return ms;
 }
 
 /**
@@ -477,16 +573,14 @@ export class RefreshTokenService {
 const MIN_REMAINING_MS = 1_000;
 
 /**
- * Whether the resolver kept the refresh with the same user: a principal object
- * whose `id` is the stored one. `null`, a malformed value or another user's
- * principal refuses.
+ * Whether the resolver kept the refresh with the same user: a principal whose
+ * `id` is the stored one. `null` or another user's principal refuses.
  */
 function isSamePrincipal(
   principal: IPrincipal | null,
   record: RefreshTokenRecord,
 ): principal is IPrincipal {
   return (
-    typeof principal === 'object' &&
     principal !== null &&
     principal.id === record.principal.id &&
     principal.id === record.principalId

@@ -10,9 +10,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { AUTHENTICATION_FAILURE_STATE_KEY } from '../../src/state-keys.ts';
 import type { HandlerResult, IResponse } from '../../src/http.ts';
 import {
   type AuthorizationFailure,
+  authenticationFailureInit,
   authorizationFailureInit,
   respondWithAuthorizationFailure,
 } from '../../src/errors/authorization-responder.ts';
@@ -121,5 +123,32 @@ describe('respondWithAuthorizationFailure', () => {
     const { target } = recordingTarget(state);
     respondWithAuthorizationFailure(target, 'authentication-required');
     expect(received).toEqual([authorizationFailureInit('authentication-required')]);
+  });
+});
+
+describe('a request whose user could not be determined', () => {
+  it.each([
+    ['unavailable', 503, 'Service Unavailable', 'Authentication is temporarily unavailable.'],
+    ['misconfigured', 500, 'Internal Server Error', 'Authentication could not be completed.'],
+  ] as const)('answers %s with %i instead of 401', (failure, status, title, detail) => {
+    const state = new Map<string, unknown>([[AUTHENTICATION_FAILURE_STATE_KEY, failure]]);
+    const { target, recorded } = recordingTarget(state);
+    expect(authenticationFailureInit(target)).toEqual({ status, title, detail });
+    respondWithAuthorizationFailure(target, 'authentication-required');
+    expect(recorded.status).toBe(status);
+    expect(JSON.stringify(recorded.body)).toContain(detail);
+  });
+
+  it('changes no other refusal, and needs a known mark', () => {
+    const state = new Map<string, unknown>([[AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable']]);
+    const refused = recordingTarget(state);
+    respondWithAuthorizationFailure(refused.target, 'insufficient-privileges');
+    expect(refused.recorded.status).toBe(403);
+    for (const mark of [undefined, true, 'other', 'constructor']) {
+      const plain = recordingTarget(new Map([[AUTHENTICATION_FAILURE_STATE_KEY, mark]]));
+      expect(authenticationFailureInit(plain.target)).toBeUndefined();
+      respondWithAuthorizationFailure(plain.target, 'authentication-required');
+      expect(plain.recorded.status).toBe(401);
+    }
   });
 });

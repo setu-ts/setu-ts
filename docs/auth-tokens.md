@@ -43,7 +43,8 @@ AuthPlugin({
   subdomain, because the server fetches them and its resolver may not map such a name to loopback)
   and written in printable ASCII — punycode an IDN host, percent-encode a non-ASCII path. Keys are
   filtered by `kty`, `crv`, `use`, `alg`, `key_ops` and `kid`, so an encryption key in the same set
-  is never used to verify a signature.
+  is never used to verify a signature. RSA keys under 2048 bits are left out, with one `warn` that
+  gives their number, so a token signed with one is refused.
 - **Algorithms.** RS256, PS256, ES256, ES384 and EdDSA (also spelled `Ed25519`), narrowed per issuer
   with `algorithms`. `none` and every `HS*` algorithm are refused before any key is looked up, so a
   token signed with HMAC using the provider's public key as the secret cannot pass.
@@ -64,15 +65,22 @@ AuthPlugin({
   concurrent refetches share one request, so forged `kid`s cannot turn requests into outbound
   fetches. If fetching fails the last good set stays usable for `keySet.maxStaleMs` (default 24 h)
   after it was last confirmed, then is dropped — a key the provider removed cannot authenticate
-  indefinitely while its endpoint is unreachable. Each fetch is bounded by `keySet.fetchTimeoutMs`
-  (default 5 s), 64 KiB and 64 keys, and does not follow redirects. `ttlMs` may not exceed
-  `maxStaleMs`. Fetches in flight are aborted when the application begins stopping.
+  indefinitely while its endpoint is unreachable. While no usable set is held, a failed fetch is
+  tried again after 1 s, then 2 s, 4 s and so on, up to `keySet.minRefreshIntervalMs`. Each fetch is
+  bounded by `keySet.fetchTimeoutMs` (default 5 s), 64 KiB and 64 keys, and does not follow
+  redirects. `ttlMs` may not exceed `maxStaleMs`. Fetches in flight are aborted when the application
+  begins stopping.
 - **Health.** The `auth` indicator stays `up`; `data.current` is true only when every issuer's key
   set is current. `data.issuers` carries `stale`, `expired` and `unfetched` states. Shared issuer
   faults do not withdraw this replica from `/ready`. It reads cached state and performs no I/O, so
   it reports `unfetched` until the first token from that issuer arrives.
-- **Failures** return no principal and are logged at `debug` with a fixed reason code, never the
-  token. A key-set refresh failure — a provider the operator cannot reach — is the exception: it
+- **An issuer that cannot be asked.** While its keys are unavailable, or when `toPrincipal` throws
+  or takes longer than five seconds, the request has no user: a public route answers normally, and a
+  route that needs a user answers `503`, not `401` (see
+  [When a check cannot answer](../packages/auth-plugin/README.md#when-a-check-cannot-answer)).
+  `toPrincipal` returning `null` stays a refusal.
+- **Refused tokens** return no principal and are logged at `debug` with a fixed reason code, never
+  the token. A key-set refresh failure — a provider the operator cannot reach — is the exception: it
   logs `auth-plugin: issuer '<name>' key-set refresh failed (<reason>)` at `warn` once per change of
   reason per issuer, and repeats at `debug`; a successful refresh resets it. Both lines carry the
   fixed reason code, never the token.
@@ -161,7 +169,9 @@ strategy's `name`); unset means any, as today, an empty list is refused when the
 a principal authenticated by a strategy that is not listed is treated as unauthenticated (`401`
 `authentication-required`, beside the `credentials` check).
 
-A strategy name with a typo refuses every request on that route with `401`, which is loud. The
+Since 0.15.0, a name that no configured strategy has stops the start with
+`AuthPluginConfigurationError`, naming the route. The check needs the plugin's own authentication
+service, so with a replaced `IAuthService` such a route refuses every request with `401`. The
 recorded strategy applies only while `ctx.request.user` is the principal the plugin recorded:
 application middleware that replaces the principal (an impersonation middleware, a test double)
 leaves the stale name behind, and the swapped principal is refused with `401` — the strategy is
@@ -300,7 +310,9 @@ The tenant must be resolved before authentication (priority 300): the multi-tena
 built-in resolvers run at 40, but a resolver that derives the tenant from the signed-in principal
 runs after authentication and cannot be combined with `tenantClaim`. With `tenantClaim` set and a
 tenant resolved for the request (`request.tenant`), the token is refused unless that claim, read
-from the verified token, is a string equal to the tenant's id.
+from the verified token, equals the tenant's id. The claim is non-empty text, or a whole number from
+zero up, which is compared as its decimal text: `42` is the tenant `'42'`. Any other value refuses
+the token on a tenant's request.
 
 On a request with no tenant, a token without the claim is accepted and a token carrying it is
 refused, so a tenant's token never acts on a platform route. An issuer token refused this way is
@@ -442,19 +454,19 @@ await refresh.revoke(next!.refreshToken); // logout
 
 <!-- version:history -->
 
-| Option                       | Type                          | Default | Description                                                                                                                                                |
-| ---------------------------- | ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jwt`                        | `IJwtService`                 | -       | Signs/verifies both tokens.                                                                                                                                |
-| `store`                      | `RefreshTokenStore`           | -       | Rotation/revocation backend.                                                                                                                               |
-| `runtime`                    | `IRuntimeServices`            | -       | `randomBytes` (jti) + `now()` (expiry).                                                                                                                    |
-| `accessToken.expiresIn`      | `string`                      | `'15m'` | Access-token lifetime, at least one second. Before 0.15.0 there was no default, and a token without one never expired.                                     |
-| `accessToken.audience`       | `string`                      | -       | `aud` on both tokens; enforced on verify.                                                                                                                  |
-| `accessToken.issuer`         | `string`                      | -       | `iss` on both tokens; enforced on verify.                                                                                                                  |
-| `refreshTokenExpiresIn`      | `string`                      | `'7d'`  | Refresh-token lifetime (JWT `exp` AND record).                                                                                                             |
-| `resolvePrincipal`           | `RefreshPrincipal`            | -       | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint.                                                            |
-| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'` | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                                                                                       |
-| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -       | Shared access-token invalidation store.                                                                                                                    |
-| `sessionStamp`               | `SessionStamp`                | -       | Since 0.14.0. Records the stamp's digest at `issue()`; a refresh after it changed revokes the family. A custom store must keep `RefreshTokenRecord.stamp`. |
+| Option                       | Type                          | Default        | Description                                                                                                                                                |
+| ---------------------------- | ----------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jwt`                        | `IJwtService`                 | -              | Signs/verifies both tokens.                                                                                                                                |
+| `store`                      | `RefreshTokenStore`           | -              | Rotation/revocation backend.                                                                                                                               |
+| `runtime`                    | `IRuntimeServices`            | -              | `randomBytes` (jti) + `now()` (expiry).                                                                                                                    |
+| `accessToken.expiresIn`      | `string`                      | `'15m'`        | Access-token lifetime, at least one second. Before 0.15.0 there was no default, and a token without one never expired.                                     |
+| `accessToken.audience`       | `string`                      | `jwt.audience` | `aud` of the access token. The refresh token always carries `jwt.audience`. Blank values are refused.                                                      |
+| `accessToken.issuer`         | `string`                      | `jwt.issuer`   | `iss` of the access token. The refresh token always carries `jwt.issuer`. Blank values are refused.                                                        |
+| `refreshTokenExpiresIn`      | `string`                      | `'7d'`         | Refresh-token lifetime (JWT `exp` AND record).                                                                                                             |
+| `resolvePrincipal`           | `RefreshPrincipal`            | -              | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint.                                                            |
+| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'`        | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                                                                                       |
+| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -              | Shared access-token invalidation store.                                                                                                                    |
+| `sessionStamp`               | `SessionStamp`                | -              | Since 0.14.0. Records the stamp's digest at `issue()`; a refresh after it changed revokes the family. A custom store must keep `RefreshTokenRecord.stamp`. |
 
 Every `refresh()` re-reads the user through `resolvePrincipal` with the principal the presented
 token was minted for, and mints its roles, permissions and claims — so the new access token carries
@@ -467,7 +479,13 @@ behind `requireMfa()` refuses the token after the first refresh. A returned prin
 differs from the stored one, or `null` (a disabled or deleted user, a changed session stamp),
 refuses the refresh: `refresh()` returns `null` and the whole token family is revoked, together with
 its paired access tokens when `accessTokenRevocationStore` is set. A resolver that throws makes
-`refresh()` reject with that error and revokes nothing.
+`refresh()` reject with that error and revokes nothing. So does one that answers with a user that
+cannot be used, such as one with an empty `id`: the error is `InvalidPrincipalError`.
+
+With `accessTokenRevocationStore`, a refresh revokes the paired access token first and rotates
+second. When that revocation fails, `refresh()` rejects and the refresh token is still good, so the
+client can try again. Revoking a family tries every one of its access tokens and then throws the
+first failure, if there was one.
 
 The family end is `refreshTokenFamilyMaxAge` (`'30d'`) fixed at `issue()` — rotation never extends
 it, and each successor's store record and JWT expire at the earlier of `refreshTokenExpiresIn` from
@@ -478,10 +496,15 @@ issue-time snapshot behaviour.
 <!-- version:history -->
 
 A custom store must persist `familyExpiresAt` — a record without a finite value refuses to refresh,
-so a refresh token stored before 0.14.0 is refused once and its user signs in again. A resolver that
-rebuilds the principal decides the roles, permissions and claims that are minted; the token's OAuth
-`scopes` and delegation `actor` always come from the stored principal, so a resolver cannot widen a
-scope-confined token or turn a delegated one into the user.
+so a refresh token stored before 0.14.0 is refused once and its user signs in again. It must return
+`accessTokenJti` as the text and `accessTokenExpiresAt` as the number it was given: with an
+access-token revocation store, any other value makes `refresh()` reject, and `revoke()` too, except
+for a wrong id of an access token that has expired. A record without one of the two leaves that
+access token valid until it expires. `rotate()` answers with a `rotated` of `true` or `false`;
+anything else makes `refresh()` reject. A resolver that rebuilds the principal decides the roles,
+permissions and claims that are minted; the token's OAuth `scopes` and delegation `actor` always
+come from the stored principal, so a resolver cannot widen a scope-confined token or turn a
+delegated one into the user.
 
 ## Signed values and signed links
 

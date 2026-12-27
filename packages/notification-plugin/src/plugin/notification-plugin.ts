@@ -405,13 +405,16 @@ export function createProvider(config: ChannelConfig, ctx?: IPluginContext): Not
             'Notification "push" channel requires the runtime capability (CAPABILITIES.RUNTIME) to sign FCM service-account tokens; register RuntimePlugin, or supply an explicit "tokenSource"',
           );
         }
-        return new FcmProvider(
+        const provider = new FcmProvider(
           {
             ...config.options,
             runtime: ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
           },
           timing,
         );
+        // An unusable key stops the start, not the first notification.
+        ctx.lifecycle.onInit(() => provider.checkKey());
+        return provider;
       }
       return new FcmProvider(config.options, timing);
     }

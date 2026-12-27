@@ -124,10 +124,17 @@ export class PasswordHasher {
   /**
    * Hash a secret (password) with a random salt.
    *
-   * @param secret - The password to hash
+   * The secret is normalized to Unicode NFC first, as {@linkcode verify} does, so
+   * the same password typed on two systems gives the same hash.
+   *
+   * @param secret - The password to hash; an account without a password stores no hash
    * @returns Stored string in format `pbkdf2$<iterations>$<salt>$<hash>`
+   * @throws {TypeError} If `secret` is not a non-empty string, as with a form field left empty
    */
   async hash(secret: string): Promise<string> {
+    if (typeof secret !== 'string' || secret === '') {
+      throw new TypeError('PasswordHasher.hash needs a non-empty string.');
+    }
     const salt = this.runtime.randomBytes(SALT_LENGTH);
     const hash = await this.deriveHash(secret, salt, this.iterations);
 
@@ -146,17 +153,35 @@ export class PasswordHasher {
    * that shape of failure is a programming error (most often reversed
    * arguments) rather than a failed login.
    *
-   * @param stored - The stored hash string in `pbkdf2$<iterations>$<salt>$<hash>` format
+   * With no stored hash the answer is `false` after the same work as a real
+   * check at the configured count, so `verify(user?.passwordHash, password)` does
+   * not show by its speed that an account does not exist. Hashes made with
+   * another count take their own time; rehash them on login
+   * ({@linkcode needsRehash}). An empty or non-text secret is `false` too, after
+   * the same work.
+   *
+   * @param stored - The stored hash string in `pbkdf2$<iterations>$<salt>$<hash>` format, or
+   *   `null` / `undefined` for an account that does not exist or has no password
    * @param secret - The password to verify
    * @returns `true` if the secret matches, `false` otherwise
-   * @throws {MalformedPasswordHashError} If `stored` is not a well-formed `pbkdf2$…` string
+   * @throws {MalformedPasswordHashError} If `stored` is anything else than a well-formed
+   *   `pbkdf2$…` string, `null` or `undefined`
    */
-  async verify(stored: string, secret: string): Promise<boolean> {
-    const parsed = this.parseStoredHash(stored);
-    const actualHash = await this.deriveHash(secret, parsed.salt, parsed.iterations);
+  async verify(stored: string | null | undefined, secret: string): Promise<boolean> {
+    const parsed =
+      stored === null || stored === undefined
+        ? {
+            iterations: this.iterations,
+            salt: new Uint8Array(SALT_LENGTH),
+            hash: new Uint8Array(HASH_LENGTH),
+          }
+        : this.parseStoredHash(stored);
+    const usable = typeof secret === 'string' && secret !== '';
+    const actualHash = await this.deriveHash(usable ? secret : '', parsed.salt, parsed.iterations);
 
     // Constant-time comparison
-    return this.constantTimeCompare(actualHash, parsed.hash);
+    const matches = this.constantTimeCompare(actualHash, parsed.hash);
+    return matches && usable && stored !== null && stored !== undefined;
   }
 
   /**
@@ -182,8 +207,8 @@ export class PasswordHasher {
    * `verify` and `needsRehash` share, so the two cannot disagree about which
    * inputs are well-formed.
    */
-  private parseStoredHash(stored: string): StoredHash {
-    const parts = stored.split('$');
+  private parseStoredHash(stored: unknown): StoredHash {
+    const parts = typeof stored === 'string' ? stored.split('$') : [];
     if (parts.length !== 4 || parts[0] !== 'pbkdf2') {
       throw new MalformedPasswordHashError(
         'the stored credential is not a pbkdf2$<iterations>$<salt>$<hash> string — ' +
@@ -217,17 +242,25 @@ export class PasswordHasher {
       );
     }
 
+    let salt: Uint8Array;
+    let hash: Uint8Array;
     try {
-      return {
-        iterations,
-        salt: this.base64UrlDecode(parts[2]),
-        hash: this.base64UrlDecode(parts[3]),
-      };
+      salt = this.base64UrlDecode(parts[2]);
+      hash = this.base64UrlDecode(parts[3]);
     } catch {
       throw new MalformedPasswordHashError(
         "the stored credential's salt/hash parts are not valid base64url",
       );
     }
+    // Cut short, by a database column for example: a shorter hash would never
+    // match, and a shorter salt is not one this class wrote.
+    if (salt.length < SALT_LENGTH || hash.length !== HASH_LENGTH) {
+      throw new MalformedPasswordHashError(
+        `the stored credential is incomplete: its salt needs ${SALT_LENGTH} bytes or more and its ` +
+          `hash ${HASH_LENGTH} bytes`,
+      );
+    }
+    return { iterations, salt, hash };
   }
 
   /**
@@ -240,7 +273,8 @@ export class PasswordHasher {
   ): Promise<Uint8Array> {
     const keyMaterial = await this.runtime.subtle.importKey(
       'raw',
-      toBuffer(new TextEncoder().encode(secret)),
+      // NFC, so 'é' as one character and as two are the same password.
+      toBuffer(new TextEncoder().encode(secret.normalize('NFC'))),
       { name: 'PBKDF2' },
       false,
       ['deriveBits'],

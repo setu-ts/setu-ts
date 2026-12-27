@@ -48,6 +48,9 @@ export interface SamlPendingRequest {
  * because a login started on one replica is answered on whichever receives
  * the IdP's `POST`.
  *
+ * An answer declared `boolean` must be `true` or `false`; the caller throws a
+ * `TypeError` naming the method for anything else.
+ *
  * @since 0.8.0
  */
 export interface ISamlRequestStore {

@@ -4,7 +4,9 @@
  * Every timing is on the MONOTONIC clock (`runtime.hrtime()`). An unknown `kid`
  * triggers at most one refetch per `minRefreshIntervalMs`, and concurrent
  * refreshes share one in-flight fetch, so a stream of forged `kid`s cannot turn
- * requests into outbound fetches. On failure the last good set stays usable for
+ * requests into outbound fetches. While nothing usable is held the wait after a
+ * failure starts at one second and doubles up to that interval, so one failed
+ * first contact does not lock everybody out for a minute. On failure the last good set stays usable for
  * `maxStaleMs` after it was last confirmed; beyond that it is dropped, so a key
  * the provider removed cannot keep authenticating while its endpoint is
  * unreachable.
@@ -17,6 +19,7 @@ import type { IAuthHttp } from '../interfaces/index.ts';
 import type { Jwk } from './key-selection.ts';
 import type { CompiledIssuer } from './trusted-issuer.ts';
 import { isAcceptableFetchUrl } from './trusted-issuer.ts';
+import { isWeakRsaJwk } from '../utils/rsa-size.ts';
 
 /** Largest key-set or discovery response accepted, in bytes. */
 export const MAX_RESPONSE_BYTES: number = 64 * 1024;
@@ -44,9 +47,23 @@ export interface RefreshFailureReporter {
    * @param issuer - The issuer whose cache recovered
    */
   recovered(issuer: string): void;
+  /**
+   * Reports keys left out of a fetched set because they are RSA keys under 2048
+   * bits, or RSA keys that cannot be read.
+   *
+   * @param issuer - The issuer that published them
+   * @param count - How many were left out
+   */
+  weakKeys(issuer: string, count: number): void;
 }
 
 class RefreshError extends Error {}
+
+/** The wait after the first failure while nothing usable is held. */
+const FIRST_RETRY_MS = 1000;
+
+/** The refusal of a discovery read inside its wait; no request was made. */
+const DISCOVERY_COOLDOWN = 'discovery-cooldown';
 
 /**
  * Key-set cache for one issuer.
@@ -60,10 +77,14 @@ export class IssuerKeySet {
   #confirmedAt = 0;
   #everFetched = false;
   #lastAttemptAt: number | null = null;
+  /** Failed key-set reads since the last good one. */
+  #failures = 0;
   #inflight: Promise<void> | null = null;
   #discovery: Readonly<Record<string, unknown>> | null = null;
   #discoveryAt = 0;
   #discoveryAttemptAt: number | null = null;
+  /** Failed discovery reads since the last good one. */
+  #discoveryFailures = 0;
   // The last discovery failure code, kept across a cooldown call so a sign-in
   // route can report the original cause rather than "cooldown".
   #discoveryFailure: string | null = null;
@@ -174,11 +195,21 @@ export class IssuerKeySet {
   #cooldownElapsed(): boolean {
     return (
       this.#lastAttemptAt === null ||
-      this.#runtime.hrtime() - this.#lastAttemptAt >= this.#issuer.timings.minRefreshIntervalMs
+      this.#runtime.hrtime() - this.#lastAttemptAt >=
+        this.#waitMs(this.#failures, this.#usable() !== null)
     );
   }
 
+  /** How long to leave the provider alone after the last attempt. */
+  #waitMs(failures: number, usable: boolean): number {
+    const interval = this.#issuer.timings.minRefreshIntervalMs;
+    return usable || failures === 0
+      ? interval
+      : Math.min(interval, FIRST_RETRY_MS * 2 ** (failures - 1));
+  }
+
   async #refresh(): Promise<void> {
+    const previousAttemptAt = this.#lastAttemptAt;
     this.#lastAttemptAt = this.#runtime.hrtime();
     try {
       const jwksUri = this.#issuer.jwksUri ?? (await this.#discover());
@@ -190,17 +221,29 @@ export class IssuerKeySet {
       if (keys.length > MAX_KEYS) {
         throw new RefreshError('key-set-too-many-keys');
       }
-      this.#keys = keys.filter(
+      const readable = keys.filter(
         (key): key is Jwk => typeof key === 'object' && key !== null && !Array.isArray(key),
       );
+      this.#keys = readable.filter((key) => !isWeakRsaJwk(key));
       this.#confirmedAt = this.#runtime.hrtime();
       this.#everFetched = true;
+      this.#failures = 0;
       this.#report.recovered(this.#issuer.name);
+      const weak = readable.length - this.#keys.length;
+      if (weak > 0) this.#report.weakKeys(this.#issuer.name, weak);
     } catch (error) {
-      this.#report.failed(
-        this.#issuer.name,
-        error instanceof RefreshError ? error.message : 'key-set-fetch-failed',
-      );
+      const reason = error instanceof RefreshError ? error.message : 'key-set-fetch-failed';
+      // A refusal inside the discovery wait asked nobody, so it is not an attempt.
+      // Its cause was reported when the read failed.
+      if (reason === DISCOVERY_COOLDOWN) {
+        this.#lastAttemptAt = previousAttemptAt;
+        return;
+      }
+      this.#failures++;
+      // The wait follows the failure: a provider that hangs until the timeout
+      // would otherwise be asked again at once.
+      this.#lastAttemptAt = this.#runtime.hrtime();
+      this.#report.failed(this.#issuer.name, reason);
     }
   }
 
@@ -229,12 +272,12 @@ export class IssuerKeySet {
       this.#report.recovered(this.#issuer.name);
     } catch (error) {
       const reason = error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
-      // A cooldown is not a new cause: keep the failure that armed it, so the
-      // sign-in route reports the original code rather than 'discovery-cooldown'.
-      if (reason !== 'discovery-cooldown') {
+      // A cooldown is not a new cause and asked nobody: keep the failure that
+      // armed it, so the sign-in route reports the original code, and report nothing.
+      if (reason !== DISCOVERY_COOLDOWN) {
         this.#discoveryFailure = reason;
+        this.#report.failed(this.#issuer.name, reason);
       }
-      this.#report.failed(this.#issuer.name, reason);
     }
     // A failed or cooled-down refresh keeps serving the last issuer-checked
     // document for as long as the keys it produced would stay usable.
@@ -265,10 +308,14 @@ export class IssuerKeySet {
     // during an outage a stream of logins cannot become a stream of fetches.
     if (
       this.#discoveryAttemptAt !== null &&
-      now - this.#discoveryAttemptAt < this.#issuer.timings.minRefreshIntervalMs
+      now - this.#discoveryAttemptAt <
+        this.#waitMs(
+          this.#discoveryFailures,
+          this.#discovery !== null && now - this.#discoveryAt <= this.#issuer.timings.maxStaleMs,
+        )
     ) {
       if (this.#discovery === null) {
-        throw new RefreshError('discovery-cooldown');
+        throw new RefreshError(DISCOVERY_COOLDOWN);
       }
       return;
     }
@@ -283,9 +330,14 @@ export class IssuerKeySet {
       this.#discovery = document;
       this.#discoveryAt = this.#runtime.hrtime();
       this.#discoveryFailure = null;
+      this.#discoveryFailures = 0;
     })();
     try {
       await this.#discoveryInflight;
+    } catch (error) {
+      this.#discoveryFailures++;
+      this.#discoveryAttemptAt = this.#runtime.hrtime();
+      throw error;
     } finally {
       this.#discoveryInflight = null;
     }

@@ -7,7 +7,7 @@
 import { withHttpStatusHint } from '@setu-ts/common';
 
 /** The fixed public detail of {@linkcode AuthenticationUnavailableError}. */
-const UNAVAILABLE_DETAIL = 'Authentication is temporarily unavailable.';
+export const UNAVAILABLE_DETAIL = 'Authentication is temporarily unavailable.';
 
 /** A class name safe to log: an identifier, bounded, never request-derived text. */
 const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
@@ -26,7 +26,7 @@ const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
  * @param cause - The validator failure
  * @returns The class name to log
  */
-function causeClass(cause: unknown): string {
+export function causeClass(cause: unknown): string {
   try {
     if (!(cause instanceof Error)) return typeof cause;
     // The class whose prototype the error was built from, never an own or planted `constructor`
@@ -69,6 +69,54 @@ export class AuthenticationUnavailableError extends Error {
       title: 'Service Unavailable',
       detail: UNAVAILABLE_DETAIL,
     });
+  }
+}
+
+/**
+ * Whether a thrown value is an {@linkcode AuthenticationUnavailableError}, read by
+ * name so one from another realm or package copy counts. Internal.
+ *
+ * @param error - The thrown value
+ * @returns Whether it reports an outage
+ */
+export function isUnavailable(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'AuthenticationUnavailableError'
+  );
+}
+
+/**
+ * Thrown when application code hands the plugin a user it cannot use: no
+ * non-empty string `id`, or `roles`, `permissions` or `scopes` that is not a
+ * list of strings.
+ *
+ * The message names the callback, the member and what to write instead, and
+ * never the value. A callback that means "nobody" answers `null`.
+ *
+ * At sign-in and when tokens are issued it is thrown to the caller. While a
+ * request is being authenticated it is logged instead and the request has no
+ * user: public routes go on, and a route that needs a user answers `500`.
+ *
+ * @example
+ * ```typescript
+ * // Wrong: { id: 42, roles: 'admin' }
+ * const principal = { id: String(user.id), roles: [user.role] };
+ * ```
+ * @since 0.15.0
+ */
+export class InvalidPrincipalError extends Error {
+  /** Stable discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'InvalidPrincipalError';
+
+  /**
+   * @param source - The callback or method that supplied the user
+   * @param problem - What is wrong with it, without the value
+   */
+  constructor(source: string, problem: string) {
+    super(`auth-plugin: ${source} supplied a user that cannot be used: ${problem}.`);
   }
 }
 

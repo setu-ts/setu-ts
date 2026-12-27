@@ -79,7 +79,7 @@ async function buildApp(csrf?: CsrfComposition): Promise<IKernelApplication> {
               acsUrl: `http://localhost/auth/${NAME}/acs`,
               toPrincipal: (profile) => ({
                 id: `keycloak-saml:${profile.nameID}`,
-                claims: { email: profile.attributes.email },
+                claims: { email: profile.attributes.email?.[0] },
               }),
             },
           ],

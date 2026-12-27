@@ -82,6 +82,19 @@ export class FcmProvider implements PushTransport {
   }
 
   /**
+   * Reads the service-account key without sending anything. `NotificationPlugin`
+   * calls it while the application starts. Does nothing with a `tokenSource`.
+   *
+   * @throws {Error} When the key cannot be read, or is an RSA key under 2048 bits
+   * @since 0.15.0
+   */
+  async checkKey(): Promise<void> {
+    if (this.#tokenSource instanceof ServiceAccountTokenSource) {
+      await this.#tokenSource.checkKey();
+    }
+  }
+
+  /**
    * Sends a push notification via the FCM HTTP v1 endpoint.
    *
    * @param message - The push notification message

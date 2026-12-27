@@ -22,6 +22,21 @@ describe('parseAuthenticatorData', () => {
     expect(parsed?.backedUp).toBe(true);
   });
 
+  it.each([
+    ['cannot be backed up', 0x01, false],
+    ['can be backed up, but is not', 0x09, false],
+    ['is backed up', 0x19, true],
+  ])('reads a key that %s', async (_label, flags, backedUp) => {
+    const parsed = parseAuthenticatorData(await buildAuthData({ rpId: 'localhost', flags }));
+    expect(parsed?.backedUp).toBe(backedUp);
+  });
+
+  it('refuses a key that is backed up but says it cannot be', async () => {
+    expect(
+      parseAuthenticatorData(await buildAuthData({ rpId: 'localhost', flags: 0x11 })),
+    ).toBeNull();
+  });
+
   it('carries the raw RP ID hash for the caller to compare', async () => {
     const parsed = parseAuthenticatorData(await buildAuthData({ rpId: 'localhost' }));
     expect(parsed?.rpIdHash).toBeInstanceOf(Uint8Array);

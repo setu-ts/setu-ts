@@ -246,6 +246,11 @@ The three fields come from the service-account JSON you download from the Fireba
 wall clock, a `push` channel configured this way requires `RuntimePlugin` and throws during
 `register` without it.
 
+`privateKey` is read while the application starts: a value that is not a PKCS#8 RSA key of at least
+2048 bits stops the start. Line breaks may be typed as `\n`, as in the JSON file. An application
+that builds `FcmProvider` itself calls `await provider.checkKey()` (since 0.15.0) for the same
+check; it sends nothing.
+
 To source tokens elsewhere — a GCP metadata server, or a broker that holds the key outside the
 application — supply a `tokenSource` implementing `FcmTokenSource`; the credential fields are then
 unused and the runtime requirement does not apply.
