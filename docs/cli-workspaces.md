@@ -231,7 +231,7 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   be integers from 1 through 65535; set a lower `devBasePort` if the default range would exceed
   that.
 - A member's `start:debug` binds its inspector at `127.0.0.1:<inspectPort>`. Full-stack `dev.ts`
-  imports `SERVICE_PORT` and `VITE_PORT` from discovery.
+  imports `SERVICE_PORT` and `VITE_PORT` from discovery, and listens on `DEV_HOST` or `127.0.0.1`.
 - `ports --reallocate` discards old development ports before assigning new ones, and updates a debug
   script only when its old inspector token occurs exactly once; otherwise it prints the token to
   set.

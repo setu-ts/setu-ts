@@ -12,8 +12,8 @@ All notable changes to this project are documented here. The format follows
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
-- **BREAKING — react-router-plugin** (#PENDING) — The plugin refuses to start on a production build
-  made with React Router's `prerender` option, given to the default loader or returned as
+- **BREAKING — react-router-plugin** (#PENDING) — The plugin refuses to start on a build made with
+  React Router's `prerender` option, given to the default loader or, in production, returned as
   `pageRoutes` ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
 
 ### Added

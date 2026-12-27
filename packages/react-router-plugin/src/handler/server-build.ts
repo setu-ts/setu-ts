@@ -167,13 +167,17 @@ export function assertServerBuild(build: unknown, source: string): object {
  * @since 0.15.0
  */
 export function refusePrerenderedBuild(build: unknown): void {
-  const paths = (build as { readonly prerender?: unknown } | null | undefined)?.prerender;
+  const { prerender: paths, ssr } = (build ?? {}) as {
+    readonly prerender?: unknown;
+    readonly ssr?: unknown;
+  };
   if (!Array.isArray(paths) || paths.length === 0) return;
   const named = paths.slice(0, 5).map((path) => JSON.stringify(path));
   if (paths.length > named.length) named.push(`and ${paths.length - named.length} more`);
   throw new UnsupportedServerBuildError(
     `The React Router build uses 'prerender' (${named.join(', ')}), which ReactRouterPlugin does ` +
-      `not support. Remove 'prerender' from react-router.config.ts and build again: every page ` +
+      `not support. Remove 'prerender' ${ssr === false ? "and 'ssr: false' " : ''}from ` +
+      `react-router.config.ts and build again: every page ` +
       `is then rendered per request.`,
   );
 }
@@ -196,7 +200,8 @@ export function refusePrerenderedBuild(build: unknown): void {
  * @returns A promise resolving to the handler, context factory, and page route source
  * @throws {Error} When either import fails, or the module lacks `createRequestHandler`,
  *   `matchRoutes`, or `RouterContextProvider`, naming the missing specifier or export, or when
- *   the build was made with React Router's `prerender` option
+ *   the build was made with React Router's `prerender` option (a build given as a function is
+ *   checked when it is called)
  * @since 0.1.0
  */
 export async function loadRequestHandler(

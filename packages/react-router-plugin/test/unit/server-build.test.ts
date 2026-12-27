@@ -130,6 +130,10 @@ describe('server-build', () => {
   it('refusePrerenderedBuild names five paths and counts the rest', () => {
     const prerender = Array.from({ length: 7 }, (_, index) => `/p${index}`);
     expect(() => refusePrerenderedBuild({ prerender })).toThrow('"/p4", and 2 more)');
+    expect(() => refusePrerenderedBuild({ prerender })).toThrow("Remove 'prerender' from");
+    expect(() => refusePrerenderedBuild({ prerender, ssr: false })).toThrow(
+      "Remove 'prerender' and 'ssr: false' from react-router.config.ts",
+    );
   });
 
   it('names a missing matchRoutes export', async () => {

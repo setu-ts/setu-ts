@@ -15,6 +15,10 @@ proxy route forwards client URLs under `/__vite/`. Route edits reach the next re
 restarting the application; the browser gets Hot Module Replacement and React Fast Refresh. No
 production build runs in this loop.
 
+Both ports answer only on this machine. `DEV_HOST=0.0.0.0` opens the application port to your
+network. A host name other than `localhost` or an IP address needs `server.allowedHosts` in
+`vite.config.ts`.
+
 For production, Node runs `npm run build` then `npm start`; Bun runs `bun run build` then
 `bun run start`. Deno runs `deno task build` then `deno task start`. These entries use the compiled
 frontend; Node also builds the service entry.
@@ -249,6 +253,9 @@ app.router.get(`${BASE}*`, async (ctx) => {
 await app.start({ port: 5299, hostname: '127.0.0.1' });
 ```
 
+In a container, or to open the application from another device, listen on `'0.0.0.0'` instead, and
+list any host name you use in `server.allowedHosts`.
+
 `/__vite/*` carries one static segment while the plugin's `/*` catch-all carries none, so it
 outranks it under the precedence rules in PUBLIC_API.md — registering it _after_ `ReactRouterPlugin`
 works, which is how the verification above was run.
@@ -266,8 +273,10 @@ being explicit about:
 
 - No `IHttpAdapter.setUpgradeRouter` involvement, so **no conflict with `WebSocketPlugin`** — the
   adapter exposes a single upgrade-router slot, and the WebSocket plugin claims it.
-- If the browser cannot reach Vite's port directly (containers, remote dev), set `server.hmr.port` /
-  `server.hmr.clientPort` in the Vite config rather than trying to route the socket through the app.
+- A browser on another device or outside the container cannot reach Vite's port, which listens on
+  this machine only: reload the page there after an edit. To get hot updates, change `server.host`
+  and `server.hmr` where `createServer` is called. In a scaffolded project that is `dev.ts`, whose
+  values win over `vite.config.ts`.
 
 <!-- version:history -->
 

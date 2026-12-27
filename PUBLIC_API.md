@@ -6907,10 +6907,12 @@ app.router.get('/api/health', (ctx) => {
   instance is always an instance of the class the handler's `instanceof` check tests. The optional
   `options` parameter accepts `{ rrImportHook?: () => Promise<Record<string, unknown>> }` — a
   test-seam that replaces the `react-router` import. The default loader refuses a build with no
-  `routes`, `entry.module` or `assets` at start, naming the server file to use (a build supplied as
-  a function is checked at a production start, and otherwise when it is called), instead of failing
-  every request. Throws when the resolved module exposes no `RouterContextProvider` export; the
-  supported range is `^8`.
+  `routes`, `entry.module` or `assets` at start, naming the server file to use, and one made with
+  React Router's `prerender` option, instead of failing every request. A build supplied as a
+  function is checked at a production start, and otherwise when it is called. If that function
+  throws at start, the plugin logs a warning and starts, unless `pagePolicies` need the build.
+  Throws when the resolved module exposes no `RouterContextProvider` export; the supported range is
+  `^8`.
 - `createLoadContextFactory(rr): () => RouterLoadContext` — pure seam building the per-request
   context factory from a loaded `react-router` module namespace. **@throws** when the module has no
   `RouterContextProvider` export.

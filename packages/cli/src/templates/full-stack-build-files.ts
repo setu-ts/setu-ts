@@ -619,8 +619,8 @@ const hostname = ${runtimeEnvRead('DEV_HOST', '127.0.0.1')};
 `;
 
 /** The function of `dev.ts` that applies Vite's `server.allowedHosts` to a host name. */
-const HOST_RULE = `// As Vite does on its own port, allows localhost, an IP address in any spelling, or a
-// name in server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.
+const HOST_RULE = `// Allows what Vite allows on its own port: localhost, an IP address, or a name in
+// server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.
 function isAllowedHost(host: string): boolean {
   const allowed = viteServer.config.server.allowedHosts ?? [];
   if (allowed === true || host === 'localhost' || host.endsWith('.localhost')) return true;

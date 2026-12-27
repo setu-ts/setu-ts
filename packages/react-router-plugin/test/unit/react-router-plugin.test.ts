@@ -331,6 +331,41 @@ describe('react-router-plugin', () => {
     expect(fakeCtx.services.get(CAPABILITIES.SSR)).toBeDefined();
   });
 
+  it.each(['production', 'development'] as const)(
+    'loads a build given as a function once at a %s start with page policies',
+    async (mode) => {
+      let calls = 0;
+      const build = {
+        routes: { root: { id: 'root', path: '' } },
+        entry: { module: {} },
+        assets: {},
+      };
+      const serverBuild = {
+        default: () => {
+          calls += 1;
+          return Promise.resolve(build);
+        },
+      };
+      const pagePolicies = {
+        root: { middleware: [(_: unknown, next: () => Promise<void>) => next()] },
+      };
+      await ReactRouterPlugin({ serverBuild, mode, pagePolicies }).register(buildFakeCtx());
+      expect(calls).toBe(1);
+    },
+  );
+
+  it('reports a build that page policies need once, by refusing the start', async () => {
+    const fakeCtx = buildFakeCtx();
+    const warnings: unknown[][] = [];
+    fakeCtx.logger = { warn: (...line: unknown[]) => warnings.push(line) };
+    const plugin = ReactRouterPlugin({
+      serverBuild: { default: () => Promise.reject(new Error('Transform failed')) },
+      pagePolicies: { root: { middleware: [(_: unknown, next: () => Promise<void>) => next()] } },
+    });
+    await expect(plugin.register(fakeCtx)).rejects.toThrow('Transform failed');
+    expect(warnings).toEqual([]);
+  });
+
   it('register() does not register the SSR capability when the seam shape is wrong', async () => {
     const plugin = ReactRouterPlugin({
       serverBuildPath: './build/server',

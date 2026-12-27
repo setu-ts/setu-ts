@@ -13,12 +13,14 @@ class PagePolicyConfigurationError extends Error {
 /**
  * Validates once and compiles the declared groups and per-request selection.
  * An `on: 'all'` policy carrying an `intent` list, or an empty `intent` list,
- * refuses registration. Internal only.
+ * refuses registration. A build the caller already loaded is not loaded again.
+ * Internal only.
  */
 export async function createPagePolicies(
   policies: Readonly<Record<string, PagePolicy>> | undefined,
   runtime: SsrRuntime,
   logger?: ILogger,
+  loadedBuild?: unknown,
 ): Promise<RouteMiddlewareGroups | undefined> {
   const entries = Object.entries(policies ?? {});
   if (entries.length === 0) return undefined;
@@ -29,7 +31,7 @@ export async function createPagePolicies(
   if (source === undefined) {
     problems.push('loadRequestHandler must supply pageRoutes; see docs/react-router-dev.md');
   } else {
-    initialBuild = await source.build();
+    initialBuild = loadedBuild ?? (await source.build());
     const build = pageBuildOf(initialBuild);
     if (build.future?.unstable_routePatternMatching) {
       problems.push('page policies do not support future.unstable_routePatternMatching');

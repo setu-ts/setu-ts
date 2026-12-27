@@ -117,7 +117,10 @@ export type PagePolicy = {
  * @since 0.13.0
  */
 export type PageRouteSource = {
-  /** Returns the current unwrapped server build, including development rebuilds. */
+  /**
+   * Returns the current unwrapped server build, including development rebuilds. Called once at a
+   * production start, and in development too with `pagePolicies`; then per matched request.
+   */
   readonly build: () => unknown | Promise<unknown>;
   /**
    * React Router's public matcher from the handler's module. Method syntax uses

@@ -150,23 +150,26 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       );
       // A custom loader, or a build given as a function, is checked here. A
       // development build writes no pages.
+      const hasPolicies = Object.keys(options.pagePolicies ?? {}).length > 0;
+      let startBuild: unknown;
       if (mode === 'production') {
-        // A build that cannot load yet fails the requests that need it, not the
-        // start. `pagePolicies` do need it here: their route ids are checked below.
         const load = async (): Promise<unknown> => await ssrRuntime.pageRoutes?.build();
-        const build = await load().catch((error: unknown) => {
-          if (error instanceof UnsupportedServerBuildError) throw error;
+        startBuild = await load().catch((error: unknown) => {
+          // A build that cannot load yet fails the requests that need it, not the
+          // start, unless `pagePolicies` need it now to check their route ids.
+          if (hasPolicies || error instanceof UnsupportedServerBuildError) throw error;
           ctx.logger?.warn('react-router: the server build could not be loaded at start', {
             error: describeError(error),
           });
         });
-        refusePrerenderedBuild(build);
+        refusePrerenderedBuild(startBuild);
       }
       const { handler, createLoadContext } = ssrRuntime;
       const middlewareGroups = await createPagePolicies(
         options.pagePolicies,
         ssrRuntime,
         ctx.logger,
+        startBuild,
       );
 
       // Build and register the SSR service.
