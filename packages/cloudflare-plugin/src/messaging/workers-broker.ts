@@ -58,7 +58,7 @@ import type {
 } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from '../queues/bounded-map.ts';
-import { chunkBatch, optionChecks } from '@setu-ts/common';
+import { chunkBatch, describeValueKind, optionChecks } from '@setu-ts/common';
 import type { PublishEnvelope, QueueEnvelope, RequestEnvelope } from './message-envelope.ts';
 import {
   encodePublishEnvelope,
@@ -991,10 +991,14 @@ function checkSubscription(topic: string, handler: unknown, options?: SubscribeO
   );
   const queue = given?.queue;
   if (queue !== undefined && (typeof queue !== 'string' || queue.trim() === '')) {
-    throw new TypeError("cloudflare-plugin: 'options.queue' must be a non-blank string.");
+    throw new TypeError(
+      `cloudflare-plugin: 'options.queue' must be a non-blank string; received ${describeValueKind(queue)}.`,
+    );
   }
   if (given?.fanOut !== undefined && given.fanOut !== true) {
-    throw new TypeError("cloudflare-plugin: 'options.fanOut' must be true, or left out.");
+    throw new TypeError(
+      `cloudflare-plugin: 'options.fanOut' must be true, or left out; received ${describeValueKind(given.fanOut)}.`,
+    );
   }
   checkMessageTopic(topic);
   checkMessageHandler(handler);

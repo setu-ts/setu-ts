@@ -116,6 +116,10 @@ describe('serializeCookie', () => {
     for (const bad of ['', 'has space', 'semi;colon', 'paren()', 'comma,name', 'eq=name']) {
       expect(() => serializeCookie(bad, 'x')).toThrow(TypeError);
     }
+    // A value that is no text at all is named by its kind.
+    expect(() => serializeCookie(Promise.resolve('sid') as never, 'x')).toThrow(
+      /Invalid cookie name 'a promise'/,
+    );
   });
 
   it('accepts the full RFC 6265 token charset', () => {

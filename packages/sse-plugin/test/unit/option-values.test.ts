@@ -17,7 +17,7 @@ import type { SsePluginOptions } from '../../src/interfaces/index.ts';
 import { SsePlugin } from '../../src/plugin/sse-plugin.ts';
 import { resolveOptions, SseService } from '../../src/services/sse-service.ts';
 import { SseConnection } from '../../src/connection/sse-connection.ts';
-import { CHANNEL_NAME_REQUIRED } from '../../src/channels/channel-registry.ts';
+import { channelNameRefusal } from '../../src/channels/channel-registry.ts';
 import { createFakeContext } from '../fixtures/fake-context.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import type { OddValue } from '../../../common/test/fixtures/odd-values.ts';
@@ -135,8 +135,10 @@ describe('channel names', () => {
   it('refuses a channel name that is blank or not a string, before a channel is created', () => {
     const service = new SseService({}, runtime);
     for (const name of ['', ' \t', ' \n', null, undefined, 7, {}]) {
-      expect(() => service.channel(name as string)).toThrow(new TypeError(CHANNEL_NAME_REQUIRED));
-      expect(() => service.peek(name as string)).toThrow(new TypeError(CHANNEL_NAME_REQUIRED));
+      expect(() => service.channel(name as string)).toThrow(
+        new TypeError(channelNameRefusal(name)),
+      );
+      expect(() => service.peek(name as string)).toThrow(new TypeError(channelNameRefusal(name)));
     }
     // Control: a name creates the channel, and peek then finds it.
     expect(service.channel('deploys')).toHaveProperty('name', 'deploys');
@@ -147,17 +149,16 @@ describe('channel names', () => {
     expect(service.channelCount).toBe(1);
   });
 
-  it('answers every bad name with the same message', () => {
+  it('answers every bad name with the refusal naming its kind', () => {
     const service = new SseService({}, runtime);
-    const messages = new Set<string>();
     for (const name of ['', ' \t', ' \n', null, undefined, 7, {}]) {
       try {
         service.channel(name as string);
+        expect.unreachable();
       } catch (error) {
-        messages.add((error as Error).message);
+        expect((error as Error).message).toBe(channelNameRefusal(name));
       }
     }
-    expect([...messages]).toEqual([CHANNEL_NAME_REQUIRED]);
   });
 
   it('keeps a name with inner or edge white space that is not blank', () => {

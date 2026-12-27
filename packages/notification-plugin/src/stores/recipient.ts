@@ -5,6 +5,8 @@
  * @module
  */
 
+import { describeValueKind } from '@setu-ts/common';
+
 /**
  * The refusal for a `recipient` that is not a non-empty string, checked
  * before the recipient reaches a store query: an object parsed from request input (`{ "$ne": null }`) would
@@ -19,7 +21,9 @@
  */
 export function recipientRefusal(recipient: unknown, method: string): TypeError | undefined {
   if (typeof recipient === 'string' && recipient !== '') return undefined;
-  return new TypeError(`${method}: recipient must be a non-empty string`);
+  return new TypeError(
+    `${method}: recipient must be a non-empty string; received ${describeValueKind(recipient)}`,
+  );
 }
 
 /**
@@ -37,5 +41,12 @@ export function idsRefusal(ids: unknown, method: string): TypeError | undefined 
   if (Array.isArray(ids) && Array.from<unknown>(ids).every((id) => typeof id === 'string')) {
     return undefined;
   }
-  return new TypeError(`${method}: ids must be a list of strings`);
+  // One entry is named; the promises among all of them are observed.
+  if (Array.isArray(ids)) ids.forEach(describeValueKind);
+  const atFault = Array.isArray(ids)
+    ? Array.from<unknown>(ids).find((id) => typeof id !== 'string')
+    : ids;
+  return new TypeError(
+    `${method}: ids must be a list of strings; received ${describeValueKind(atFault)}`,
+  );
 }

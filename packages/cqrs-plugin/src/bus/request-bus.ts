@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { composeBehaviorChain } from '@setu-ts/common';
+import { composeBehaviorChain, describeValueKind } from '@setu-ts/common';
 import type { CqrsRequest, IPipelineBehavior } from '@setu-ts/common';
 import { HandlerNotFoundError } from '../errors/handler-not-found.ts';
 
@@ -75,7 +75,9 @@ export class RequestBus {
   // `KafkaBroker.request`/`respond`.
   async execute<TResult>(request: CqrsRequest): Promise<TResult> {
     if (typeof request.type !== 'string') {
-      throw new TypeError('CQRS request must have a string `type`.');
+      throw new TypeError(
+        `CQRS request must have a string \`type\`; received ${describeValueKind(request.type)}.`,
+      );
     }
 
     const handler = this.handlers.get(request.type);

@@ -5,7 +5,7 @@
  * @since 0.2.0
  */
 
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 
 import type { IDurableObjectNamespace } from '../bindings/facades.ts';
@@ -128,7 +128,9 @@ export class DurableObjectLock {
     if (!isValidLockTtl(ttlMs)) {
       throw new RangeError(
         `DurableObjectLock: ttlMs must be a whole number of milliseconds from 1 to ` +
-          `${MAX_LOCK_TTL_MS}, got ${String(ttlMs)}`,
+          `${MAX_LOCK_TTL_MS}, got ${
+            typeof ttlMs === 'number' ? String(ttlMs) : describeValueKind(ttlMs)
+          }`,
       );
     }
     const token = this.#runtime.uuid();

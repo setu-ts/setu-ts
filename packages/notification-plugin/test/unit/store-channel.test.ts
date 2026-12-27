@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind } from '@setu-ts/common';
 import type {
   INotificationInbox,
   INotificationStore,
@@ -178,7 +178,11 @@ describe('StoreChannel', () => {
     const to = { user } as unknown as { user: string };
     await expect(
       new StoreChannel('inbox', store).send({ channels: ['inbox'], to, body: 'b' }),
-    ).rejects.toThrow(new TypeError('StoreChannel.send: recipient must be a non-empty string'));
+    ).rejects.toThrow(
+      new TypeError(
+        `StoreChannel.send: recipient must be a non-empty string; received ${describeValueKind(user)}`,
+      ),
+    );
     expect(store.inserted).toEqual([]);
   });
 

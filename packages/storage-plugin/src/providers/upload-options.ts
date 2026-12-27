@@ -1,5 +1,5 @@
 /** Validation shared by the cloud upload signers. @module */
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { PutObjectOptions, SignedUploadUrlOptions, SignedUrlOptions } from '@setu-ts/common';
 
 /** The longest validity a SigV4 or GCS V4 signature may have: seven days. */
@@ -61,10 +61,10 @@ export function assertUploadSigningOptions(
 ): void {
   const { expiresIn, contentType } = options;
   if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > maxExpiry) {
-    throw new RangeError(expiryRule(maxExpiry));
+    throw new RangeError(`${expiryRule(maxExpiry)}; received ${describeValueKind(expiresIn)}`);
   }
   if (contentType !== undefined && typeof contentType !== 'string') {
-    throw new TypeError('contentType must be a string');
+    throw new TypeError(`contentType must be a string; received ${describeValueKind(contentType)}`);
   }
 }
 

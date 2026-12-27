@@ -1,0 +1,676 @@
+/**
+ * Every place that refuses a value names the kind it refused, and a refused
+ * promise's later failure is read there, so it is never reported as unhandled.
+ *
+ * Each row drives the place through its package's public surface with a
+ * promise that fails 5 ms later in the one wrong option. Two places are
+ * reached only inside their own package's unit tests instead, because no
+ * public call reaches them with an unvalidated value: the principal member
+ * kind in `auth-plugin` (`test/unit/principal-values.test.ts`) and the Qdrant
+ * filter operator in `vector-store-plugin`
+ * (`test/unit/qdrant-store.test.ts`). The `sdk` rows keep their texts exactly
+ * as they are (a request error never says what was received); the value is
+ * only read for its kind.
+ *
+ * @module
+ */
+import { expect, it, vi } from 'vitest';
+import {
+  checkMessageHandler,
+  checkMessageTopic,
+  checkSerializedMessage,
+  chunkBatch,
+  createCapabilityToken,
+  parseBatchSubscribeOptions,
+  parsePublishOptions,
+  sendStaticFile,
+  serializeCookie,
+  type IFileSystem,
+  type IRequestContext,
+  type IRuntimeServices,
+  type StatResult,
+} from '@setu-ts/common';
+import { AuthPlugin, PasswordHasher, requireScopes } from '@setu-ts/auth-plugin';
+import { DurableObjectLock, WorkersBroker } from '@setu-ts/cloudflare-plugin';
+import { CommandBus } from '@setu-ts/cqrs-plugin';
+import {
+  BaseRepository,
+  deleteVersioned,
+  MemoryAdapter,
+  type DataSource,
+} from '@setu-ts/database-plugin';
+import { ConfigProvider } from '@setu-ts/feature-flags-plugin';
+import {
+  csrfMiddleware,
+  ipSecurityMiddleware,
+  requestSizeMiddleware,
+} from '@setu-ts/http-security-plugin';
+import { idempotent, idempotentIngress, IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
+import { MailService, TemplateEngine } from '@setu-ts/mail-plugin';
+import { McpPlugin, type McpPluginOptions, type McpToolDeclaration } from '@setu-ts/mcp-plugin';
+import { defineIntegrationEvent, publishIntegrationEvent } from '@setu-ts/messaging-plugin';
+import { MetricsPlugin, MetricsService } from '@setu-ts/metrics-plugin';
+import { MemoryNotificationStore, NotificationInboxService } from '@setu-ts/notification-plugin';
+import { swaggerUiHtml } from '@setu-ts/openapi-plugin';
+import { createClient } from '@setu-ts/sdk';
+import { GcsProvider, S3Provider } from '@setu-ts/storage-plugin';
+import { SseService } from '@setu-ts/sse-plugin';
+import { RoomRegistry } from '@setu-ts/websocket-plugin';
+import { WorkerPoolPlugin } from '@setu-ts/worker-pool-plugin';
+
+/** One refused place: `run` puts the value in that one option. */
+interface Row {
+  /** The package and the option the place refuses. */
+  readonly place: string;
+  /** Calls the public surface with otherwise correct arguments. */
+  readonly run: (value: unknown) => unknown;
+  /** Set when the text stays value-free and names no kind. */
+  readonly constantText?: true;
+}
+
+/** A repository over an empty in-memory table, reached through the barrel. */
+class Rows extends BaseRepository<Record<string, unknown>> {
+  constructor(dataSource: DataSource) {
+    super(dataSource);
+  }
+}
+
+const repository = (): Rows => new Rows(new MemoryAdapter().createDataSource('items'));
+
+const TOOL: McpToolDeclaration = {
+  name: 'find',
+  description: 'Find things',
+  route: { method: 'POST', path: '/find' },
+};
+
+const EVENT = (): ReturnType<typeof defineIntegrationEvent<{ id: string }>> =>
+  defineIntegrationEvent<{ id: string }>({
+    type: 'orders.placed',
+    version: 1,
+    topic: 'orders.placed.v1',
+    parse: (payload) => payload as { id: string },
+  });
+
+const inbox = (): NotificationInboxService =>
+  new NotificationInboxService(new MemoryNotificationStore({ now: () => 0 }));
+
+const mailer = (): MailService =>
+  new MailService({} as ConstructorParameters<typeof MailService>[0], new TemplateEngine(), {
+    defaultFrom: 'noreply@example.com',
+  });
+
+const signedUpload = (value: unknown, options?: Record<string, unknown>): Promise<unknown> =>
+  new GcsProvider({ bucket: 'b' }).getSignedUploadUrl('/a.txt', {
+    expiresIn: 3600,
+    ...(options === undefined ? { maxBytes: value } : options),
+  } as never) as Promise<unknown>;
+
+const rows: readonly Row[] = [
+  // common
+  {
+    place: 'common: serializeCookie name',
+    run: (value) => serializeCookie(value as string, 'x'),
+  },
+  {
+    place: 'common: serializeCookie maxAge',
+    run: (value) => serializeCookie('sid', 'x', { maxAge: value as number }),
+  },
+  { place: 'common: message topic', run: (value) => checkMessageTopic(value) },
+  { place: 'common: message handler', run: (value) => checkMessageHandler(value) },
+  { place: 'common: serialized message', run: (value) => checkSerializedMessage(value) },
+  {
+    place: 'common: publish options orderingKey',
+    run: (value) => parsePublishOptions({ orderingKey: value }),
+  },
+  {
+    place: 'common: publish options delayMs',
+    run: (value) => parsePublishOptions({ delayMs: value }),
+  },
+  {
+    place: 'common: publish options headers',
+    run: (value) => parsePublishOptions({ headers: value }),
+  },
+  {
+    place: 'common: publish options header value',
+    run: (value) => parsePublishOptions({ headers: { 'x-a': value } }),
+  },
+  { place: 'common: publish options object', run: (value) => parsePublishOptions(value) },
+  {
+    place: 'common: batch subscribe maxSize',
+    run: (value) => parseBatchSubscribeOptions({ maxSize: value } as never),
+  },
+  {
+    place: 'common: batch subscribe maxWaitMs',
+    run: (value) => parseBatchSubscribeOptions({ maxWaitMs: value } as never),
+  },
+  { place: 'common: chunkBatch maxSize', run: (value) => chunkBatch([], value as number) },
+  { place: 'common: chunkBatch items', run: (value) => chunkBatch(value as never, 3) },
+  {
+    place: 'common: sendStaticFile maxBufferBytes',
+    run: (value) =>
+      sendStaticFile({} as IRequestContext, {
+        fs: {} as IFileSystem,
+        path: '/site/a.txt',
+        stat: {} as StatResult,
+        requestPath: '/a.txt',
+        maxBufferBytes: value as number,
+      }),
+  },
+  {
+    place: 'common: createCapabilityToken name',
+    run: (value) => createCapabilityToken(value as string),
+  },
+  // auth-plugin
+  {
+    place: 'auth-plugin: stored password hash',
+    run: (value) => new PasswordHasher({} as IRuntimeServices).needsRehash(value as string),
+  },
+  { place: 'auth-plugin: requireScopes scope', run: (value) => requireScopes(value as string) },
+  {
+    place: 'auth-plugin: signIn.providers',
+    run: (value) => AuthPlugin({ signIn: { providers: value } } as never),
+  },
+  // cloudflare-plugin
+  {
+    place: 'cloudflare-plugin: DurableObjectLock ttlMs',
+    run: (value) =>
+      new DurableObjectLock(
+        {} as ConstructorParameters<typeof DurableObjectLock>[0],
+        { runtime: {} } as never,
+      ).acquire('k', value as number),
+  },
+  {
+    place: 'cloudflare-plugin: WorkersBroker queue',
+    run: (value) =>
+      new WorkersBroker(
+        {} as ConstructorParameters<typeof WorkersBroker>[0],
+        { setTimeout: () => 0, clearTimeout: () => undefined } as never,
+      ).subscribe('t', () => undefined, { queue: value } as never),
+  },
+  {
+    place: 'cloudflare-plugin: WorkersBroker fanOut',
+    run: (value) =>
+      new WorkersBroker(
+        {} as ConstructorParameters<typeof WorkersBroker>[0],
+        { setTimeout: () => 0, clearTimeout: () => undefined } as never,
+      ).subscribe('t', () => undefined, { fanOut: value } as never),
+  },
+  // cqrs-plugin
+  {
+    place: 'cqrs-plugin: request type',
+    run: (value) => new CommandBus().execute({ type: value } as never),
+  },
+  // database-plugin
+  {
+    place: 'database-plugin: findAll where record',
+    run: (value) => repository().findAll({ where: value as never }),
+  },
+  {
+    place: 'database-plugin: filter group filters',
+    run: (value) => repository().findAll({ filter: { type: 'and', filters: value } as never }),
+  },
+  {
+    place: 'database-plugin: filter node',
+    run: (value) => repository().findAll({ filter: value } as never),
+  },
+  {
+    place: 'database-plugin: filter operator',
+    run: (value) =>
+      repository().findAll({
+        filter: { type: 'comparison', field: 'a', operator: value, value: 1 } as never,
+      }),
+  },
+  {
+    place: 'database-plugin: filter field',
+    run: (value) =>
+      repository().findAll({
+        filter: { type: 'comparison', field: value, operator: 'eq', value: 1 } as never,
+      }),
+  },
+  {
+    place: 'database-plugin: in filter value',
+    run: (value) =>
+      repository().findAll({
+        filter: { type: 'comparison', field: 'a', operator: 'in', value } as never,
+      }),
+  },
+  {
+    place: 'database-plugin: filter value',
+    run: (value) =>
+      repository().findAll({
+        filter: { type: 'comparison', field: 'a', operator: 'eq', value } as never,
+      }),
+  },
+  {
+    place: 'database-plugin: select',
+    run: (value) => repository().findAll({ select: value as never }),
+  },
+  {
+    place: 'database-plugin: limit',
+    run: (value) => repository().findAll({ limit: value as number }),
+  },
+  {
+    place: 'database-plugin: record key value',
+    run: (value) => repository().findById(value as never),
+  },
+  {
+    place: 'database-plugin: versioned write field',
+    run: (value) =>
+      deleteVersioned({ deleteWhere: () => Promise.resolve(true) } as never, 'k', 1, {
+        field: value,
+      } as never),
+  },
+  // feature-flags-plugin
+  {
+    place: 'feature-flags-plugin: flags users list entry',
+    run: (value) => new ConfigProvider({ flag: { enabled: true, users: [value] } } as never),
+  },
+  // http-security-plugin
+  {
+    place: 'http-security-plugin: csrf acceptNullOriginSameOrigin',
+    run: (value) => csrfMiddleware({ enabled: true, acceptNullOriginSameOrigin: value } as never),
+  },
+  {
+    place: 'http-security-plugin: requestSize maxBodySize',
+    run: (value) => requestSizeMiddleware({ maxBodySize: value } as never),
+  },
+  {
+    place: 'http-security-plugin: ipSecurity forwardedHeader',
+    run: (value) => ipSecurityMiddleware({ forwardedHeader: value } as never),
+  },
+  {
+    place: 'http-security-plugin: ipSecurity trustForwardedHost',
+    run: (value) => ipSecurityMiddleware({ trustForwardedHost: value } as never),
+  },
+  {
+    place: 'http-security-plugin: ipSecurity proxyHops',
+    run: (value) => ipSecurityMiddleware({ proxyHops: value } as never),
+  },
+  // idempotency-plugin
+  {
+    place: 'idempotency-plugin: key.header',
+    run: (value) => idempotent({ key: { header: value } } as never),
+  },
+  {
+    place: 'idempotency-plugin: key.bodyField',
+    run: (value) => idempotent({ key: { bodyField: value } } as never),
+  },
+  {
+    place: 'idempotency-plugin: namespace',
+    run: (value) => idempotent({ namespace: value } as never),
+  },
+  {
+    place: 'idempotency-plugin: fingerprint',
+    run: (value) => idempotent({ fingerprint: value } as never),
+  },
+  {
+    place: 'idempotency-plugin: replayHeaders',
+    run: (value) => idempotent({ replayHeaders: value } as never),
+  },
+  {
+    place: 'idempotency-plugin: replayHeaders entry',
+    run: (value) => idempotent({ replayHeaders: ['x-ok', value] } as never),
+  },
+  {
+    place: 'idempotency-plugin: topics',
+    run: (value) => idempotentIngress({ topics: value } as never),
+  },
+  {
+    place: 'idempotency-plugin: topics entry',
+    run: (value) => idempotentIngress({ topics: ['orders', value] } as never),
+  },
+  {
+    place: 'idempotency-plugin: store.namespace',
+    run: (value) => IdempotencyPlugin({ store: { type: 'redis', namespace: value } } as never),
+  },
+  {
+    place: 'idempotency-plugin: store.keyPrefix',
+    run: (value) =>
+      IdempotencyPlugin({ store: { type: 'redis', namespace: 'idem', keyPrefix: value } } as never),
+  },
+  {
+    place: 'idempotency-plugin: store.store',
+    run: (value) => IdempotencyPlugin({ store: { type: 'custom', store: value } } as never),
+  },
+  {
+    place: 'idempotency-plugin: transactional.store',
+    run: (value) => IdempotencyPlugin({ transactional: { store: value } } as never),
+  },
+  {
+    place: 'idempotency-plugin: store.client',
+    run: (value) =>
+      IdempotencyPlugin({ store: { type: 'redis', namespace: 'idem', client: value } } as never),
+  },
+  // mail-plugin
+  {
+    place: 'mail-plugin: from',
+    run: (value) => mailer().send({ to: 'to@example.com', from: value } as never),
+  },
+  {
+    place: 'mail-plugin: subject',
+    run: (value) => mailer().send({ to: 'to@example.com', subject: value } as never),
+  },
+  {
+    place: 'mail-plugin: to',
+    run: (value) => mailer().send({ to: value } as never),
+  },
+  {
+    place: 'mail-plugin: cc',
+    run: (value) => mailer().send({ to: 'to@example.com', cc: value } as never),
+  },
+  {
+    place: 'mail-plugin: cc entry',
+    run: (value) => mailer().send({ to: 'to@example.com', cc: ['a@example.com', value] } as never),
+  },
+  // mcp-plugin
+  // (`McpPlugin(<promise>)` is accepted today — `isRecord` reads a thenable as
+  // an options object — so the refusal of the options object itself has no
+  // promise row; the values it does refuse are all covered below.)
+  { place: 'mcp-plugin: path', run: (value) => McpPlugin({ path: value } as McpPluginOptions) },
+  { place: 'mcp-plugin: tools', run: (value) => McpPlugin({ tools: value } as McpPluginOptions) },
+  {
+    place: 'mcp-plugin: tool name',
+    run: (value) => McpPlugin({ tools: [{ ...TOOL, name: value }] } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: tool description',
+    run: (value) => McpPlugin({ tools: [{ ...TOOL, description: value }] } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: tool title',
+    run: (value) => McpPlugin({ tools: [{ ...TOOL, title: value }] } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: tool route',
+    run: (value) => McpPlugin({ tools: [{ ...TOOL, route: value }] } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: tool repeatable',
+    run: (value) => McpPlugin({ tools: [{ ...TOOL, repeatable: value }] } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: serverInfo',
+    run: (value) => McpPlugin({ serverInfo: value } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: instructions',
+    run: (value) => McpPlugin({ instructions: value } as McpPluginOptions),
+  },
+  { place: 'mcp-plugin: legacy', run: (value) => McpPlugin({ legacy: value } as McpPluginOptions) },
+  {
+    place: 'mcp-plugin: maxResultBytes',
+    run: (value) => McpPlugin({ maxResultBytes: value } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: timeoutMs',
+    run: (value) => McpPlugin({ timeoutMs: value } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: allowedOrigins',
+    run: (value) => McpPlugin({ allowedOrigins: value } as McpPluginOptions),
+  },
+  {
+    place: 'mcp-plugin: origin',
+    run: (value) => McpPlugin({ allowedOrigins: [value] } as McpPluginOptions),
+  },
+  // messaging-plugin
+  {
+    place: 'messaging-plugin: event type',
+    run: (value) =>
+      defineIntegrationEvent({
+        type: value as string,
+        version: 1,
+        topic: 'orders.placed.v1',
+        parse: (p) => p,
+      }),
+  },
+  {
+    place: 'messaging-plugin: event topic',
+    run: (value) =>
+      defineIntegrationEvent({
+        type: 'orders.placed',
+        version: 1,
+        topic: value as string,
+        parse: (p) => p,
+      }),
+  },
+  {
+    place: 'messaging-plugin: event version',
+    run: (value) =>
+      defineIntegrationEvent({
+        type: 'orders.placed',
+        version: value as number,
+        topic: 'orders.placed.v1',
+        parse: (p) => p,
+      }),
+  },
+  {
+    place: 'messaging-plugin: event parse',
+    run: (value) =>
+      defineIntegrationEvent({
+        type: 'orders.placed',
+        version: 1,
+        topic: 'orders.placed.v1',
+        parse: value as (payload: unknown) => unknown,
+      }),
+  },
+  {
+    place: 'messaging-plugin: event orderingKey',
+    run: (value) =>
+      defineIntegrationEvent({
+        type: 'orders.placed',
+        version: 1,
+        topic: 'orders.placed.v1',
+        parse: (p) => p,
+        orderingKey: value as () => string,
+      }),
+  },
+  {
+    place: 'messaging-plugin: envelope metadata text',
+    run: (value) =>
+      publishIntegrationEvent(
+        {} as IRuntimeServices,
+        { publish: () => Promise.resolve() } as never,
+        EVENT(),
+        { id: '1' },
+        { causationId: value as string },
+      ),
+  },
+  {
+    place: 'messaging-plugin: envelope aggregateVersion',
+    run: (value) =>
+      publishIntegrationEvent(
+        {} as IRuntimeServices,
+        { publish: () => Promise.resolve() } as never,
+        EVENT(),
+        { id: '1' },
+        { aggregateVersion: value as number },
+      ),
+  },
+  // metrics-plugin
+  {
+    place: 'metrics-plugin: metric type',
+    run: (value) => new MetricsService().register('m', { type: value, help: 'h' } as never),
+  },
+  {
+    place: 'metrics-plugin: export.otlp.intervalMs',
+    run: (value) =>
+      MetricsPlugin({
+        export: { otlp: { endpoint: 'https://collector.example', intervalMs: value } },
+      } as never),
+  },
+  // notification-plugin
+  {
+    place: 'notification-plugin: list limit',
+    run: (value) => inbox().list('recipient', { limit: value as number }),
+  },
+  {
+    place: 'notification-plugin: recipient',
+    run: (value) => inbox().countUnread(value as string),
+  },
+  {
+    place: 'notification-plugin: ids entry',
+    run: (value) => inbox().markRead('recipient', ['a', value] as never),
+  },
+  // openapi-plugin
+  {
+    place: 'openapi-plugin: swagger.assets',
+    run: (value) =>
+      swaggerUiHtml({ specUrl: '/docs/openapi.json', title: 'API', assets: value } as never),
+  },
+  // sdk (texts stay value-free; the value is only read)
+  {
+    place: 'sdk: headers record value',
+    constantText: true,
+    run: (value) =>
+      createClient({ baseUrl: 'https://shop.example/', headers: { 'x-a': value } } as never),
+  },
+  {
+    place: 'sdk: headers list entry',
+    constantText: true,
+    run: (value) => createClient({ baseUrl: 'https://shop.example/', headers: [value] } as never),
+  },
+  // sse-plugin
+  {
+    place: 'sse-plugin: channel name',
+    run: (value) => new SseService(undefined, {} as IRuntimeServices).channel(value as string),
+  },
+  // websocket-plugin
+  { place: 'websocket-plugin: room name', run: (value) => new RoomRegistry().get(value as string) },
+  // storage-plugin
+  {
+    place: 'storage-plugin: gcs maxBytes',
+    run: (value) => signedUpload(value),
+  },
+  {
+    place: 'storage-plugin: s3 maxBytes',
+    run: (value) =>
+      new S3Provider({ bucket: 'b' }).getSignedUploadUrl('/a.txt', {
+        expiresIn: 3600,
+        maxBytes: value as number,
+      }) as Promise<unknown>,
+  },
+  {
+    place: 'storage-plugin: expiresIn',
+    run: (value) => signedUpload(100, { expiresIn: value }),
+  },
+  {
+    place: 'storage-plugin: contentType',
+    run: (value) => signedUpload(100, { contentType: value }),
+  },
+  // worker-pool-plugin
+  {
+    place: 'worker-pool-plugin: taskTimeoutMs',
+    run: (value) => WorkerPoolPlugin({ taskTimeoutMs: value } as never),
+  },
+];
+
+/** Every place that takes a list or a record of values; `run` puts the whole one there. */
+const listRows: readonly { readonly place: string; readonly run: (list: unknown[]) => unknown }[] =
+  [
+    {
+      place: 'common: publish options header values',
+      run: ([a, b]) => parsePublishOptions({ headers: { a, b } }),
+    },
+    {
+      place: 'auth-plugin: strategies',
+      run: (list) => AuthPlugin({ strategies: list } as never),
+    },
+    {
+      place: 'database-plugin: select',
+      run: (list) => repository().findAll({ select: list } as never),
+    },
+    {
+      place: "database-plugin: 'in' filter",
+      run: (list) =>
+        repository().findAll({
+          filter: { type: 'comparison', field: 'id', operator: 'in', value: list },
+        } as never),
+    },
+    {
+      place: 'database-plugin: filter path',
+      run: (list) =>
+        repository().findAll({
+          filter: { type: 'comparison', field: list, operator: 'eq', value: 1 },
+        } as never),
+    },
+    {
+      place: 'feature-flags-plugin: flags users',
+      run: (list) => new ConfigProvider({ flag: { enabled: true, users: list } } as never),
+    },
+    {
+      place: 'idempotency-plugin: replayHeaders',
+      run: (list) => idempotent({ replayHeaders: list } as never),
+    },
+    {
+      place: 'idempotency-plugin: topics',
+      run: (list) => idempotentIngress({ topics: list } as never),
+    },
+    {
+      place: 'mail-plugin: to',
+      run: (list) => mailer().send({ to: list, subject: 's', text: 't' } as never),
+    },
+    { place: 'mcp-plugin: tools', run: (list) => McpPlugin({ tools: list } as never) },
+    {
+      place: 'mcp-plugin: allowedOrigins',
+      run: (list) => McpPlugin({ allowedOrigins: list } as never),
+    },
+    {
+      place: 'notification-plugin: ids',
+      run: (list) => inbox().markRead('user-1', list as string[]),
+    },
+    {
+      place: 'sdk: headers list',
+      run: (list) => createClient({ baseUrl: 'https://shop.example/', headers: list } as never),
+    },
+    {
+      place: 'sdk: headers record',
+      run: ([a, b]) =>
+        createClient({ baseUrl: 'https://shop.example/', headers: { a, b } } as never),
+    },
+  ];
+
+/** Runs a refusal with `count` promises that fail 5 ms later, and reports what happened. */
+async function refuse(count: number, run: (late: unknown[]) => unknown) {
+  const unhandled = vi.fn();
+  process.on('unhandledRejection', unhandled);
+  const late = Array.from(
+    { length: count },
+    () =>
+      new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error('late')), 5);
+      }),
+  );
+  try {
+    // A synchronous throw and a rejection both arrive here.
+    const refusal = await Promise.resolve()
+      .then(() => run(late))
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    // Nothing here handles the promises: only the refused place may. A failure
+    // nobody observed is reported as unhandled within this wait.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    return { refusal, unhandled };
+  } finally {
+    process.off('unhandledRejection', unhandled);
+  }
+}
+
+it.each(rows)('names a refused promise at $place and reads its failure', async (row) => {
+  const { refusal, unhandled } = await refuse(1, ([late]) => row.run(late));
+  expect(refusal).toBeInstanceOf(Error);
+  if (row.constantText !== true) expect((refusal as Error).message).toContain('a promise');
+  expect(unhandled).not.toHaveBeenCalled();
+});
+
+it.each(listRows)('reads the failure of every promise in a refused list at $place', async (row) => {
+  const { refusal, unhandled } = await refuse(2, row.run);
+  expect(refusal).toBeInstanceOf(Error);
+  // The `sdk` texts stay value-free and name no kind.
+  if (!row.place.startsWith('sdk')) expect((refusal as Error).message).toContain('a promise');
+  expect(unhandled).not.toHaveBeenCalled();
+});

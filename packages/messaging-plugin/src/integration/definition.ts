@@ -12,6 +12,7 @@
  * @module
  */
 
+import { describeValueKind } from '@setu-ts/common';
 import type { IntegrationEventEnvelope } from './envelope.ts';
 
 /**
@@ -89,28 +90,35 @@ export function defineIntegrationEvent<T>(options: {
   orderingKey?: (envelope: IntegrationEventEnvelope<T>) => string | undefined;
 }): IntegrationEventDefinition<T> {
   const { type, version, topic, parse, orderingKey } = options;
+  // Refused text and numbers show as themselves; every other value shows its kind.
+  const shown = (value: unknown): string =>
+    typeof value === 'string' || typeof value === 'number'
+      ? String(value)
+      : describeValueKind(value);
   if (typeof type !== 'string' || type.length === 0) {
     throw new TypeError(
-      `defineIntegrationEvent: "type" must be a non-empty string; received ${String(type)}`,
+      `defineIntegrationEvent: "type" must be a non-empty string; received ${shown(type)}`,
     );
   }
   if (typeof topic !== 'string' || topic.length === 0) {
     throw new TypeError(
-      `defineIntegrationEvent: "topic" must be a non-empty string; received ${String(topic)}`,
+      `defineIntegrationEvent: "topic" must be a non-empty string; received ${shown(topic)}`,
     );
   }
   if (!Number.isSafeInteger(version) || version < 1) {
     throw new TypeError(
-      `defineIntegrationEvent: "version" must be a positive safe integer; received ${String(
-        version,
-      )}`,
+      `defineIntegrationEvent: "version" must be a positive safe integer; received ${shown(version)}`,
     );
   }
   if (typeof parse !== 'function') {
-    throw new TypeError('defineIntegrationEvent: "parse" must be a function');
+    throw new TypeError(
+      `defineIntegrationEvent: "parse" must be a function; received ${describeValueKind(parse)}`,
+    );
   }
   if (orderingKey !== undefined && typeof orderingKey !== 'function') {
-    throw new TypeError('defineIntegrationEvent: "orderingKey" must be a function when supplied');
+    throw new TypeError(
+      `defineIntegrationEvent: "orderingKey" must be a function when supplied; received ${describeValueKind(orderingKey)}`,
+    );
   }
   const suffix = `.v${version}`;
   if (!topic.endsWith(suffix)) {

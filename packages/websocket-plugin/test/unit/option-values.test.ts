@@ -20,11 +20,7 @@ import type {
 import { WebSocketPlugin } from '../../src/plugin/websocket-plugin.ts';
 import { HeartbeatSweeper } from '../../src/heartbeat/heartbeat.ts';
 import type { HeartbeatOptions } from '../../src/heartbeat/heartbeat.ts';
-import {
-  ROOM_NAME_REQUIRED,
-  RoomRegistry,
-  requireRoomName,
-} from '../../src/rooms/room-registry.ts';
+import { RoomRegistry, requireRoomName, roomNameRefusal } from '../../src/rooms/room-registry.ts';
 import { resolveRoute, WsRouteTable } from '../../src/routing/ws-route-table.ts';
 import { WebSocketRoomsUnavailableError } from '../../src/errors/websocket-errors.ts';
 import { resolveOptions, WebSocketService } from '../../src/services/websocket-service.ts';
@@ -230,8 +226,8 @@ describe('room names', () => {
   it('refuses a room name that is blank or not a string before a room is created', () => {
     const ws = service();
     for (const name of ['', ' \t', ' \n', null, undefined, 7, {}]) {
-      expect(() => ws.room(name as string)).toThrow(new TypeError(ROOM_NAME_REQUIRED));
-      expect(() => ws.peek(name as string)).toThrow(new TypeError(ROOM_NAME_REQUIRED));
+      expect(() => ws.room(name as string)).toThrow(new TypeError(roomNameRefusal(name)));
+      expect(() => ws.peek(name as string)).toThrow(new TypeError(roomNameRefusal(name)));
     }
     expect(ws.roomCount).toBe(0);
     // Control: a name creates the room, and peek then finds it.
@@ -246,7 +242,7 @@ describe('room names', () => {
     workers.platform = () => 'cloudflare-workers';
     const ws = new WebSocketService(workers, resolveOptions(), true);
     try {
-      expect(() => ws.room('')).toThrow(new TypeError(ROOM_NAME_REQUIRED));
+      expect(() => ws.room('')).toThrow(new TypeError(roomNameRefusal('')));
       // Control: a real name is refused there for the room's own reason.
       expect(() => ws.room('lobby')).toThrow(WebSocketRoomsUnavailableError);
     } finally {

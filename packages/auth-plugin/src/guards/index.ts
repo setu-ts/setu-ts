@@ -20,6 +20,7 @@ import type { RequireAuthOptions } from '../interfaces/index.ts';
 import { RETURN_TO_QUERY_PARAM, safeReturnTo } from '../sign-in/return-to.ts';
 import { isScopeToken } from '../resource-server/claims.ts';
 import { REQUIRED_SCOPES_STATE_KEY } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 
 /**
  * Brand for a guard that requires an authenticated principal. Shared and
@@ -461,7 +462,11 @@ export function requireScopes(first: string, ...rest: string[]): MiddlewareFunct
   for (const scope of [first, ...rest]) {
     if (typeof scope !== 'string' || !isScopeToken(scope)) {
       throw new AuthPluginConfigurationError(
-        `auth-plugin: requireScopes scope '${String(scope)}' is not an RFC 6749 scope token`,
+        `auth-plugin: requireScopes scope '${
+          typeof scope === 'string' || typeof scope === 'number'
+            ? String(scope)
+            : describeValueKind(scope)
+        }' is not an RFC 6749 scope token`,
       );
     }
     if (seen.has(scope)) {

@@ -20,6 +20,7 @@ import { setImmediate as realSetImmediate } from 'node:timers/promises';
 
 import {
   CAPABILITIES,
+  describeValueKind,
   type ILogger,
   type IMailEventSource,
   type IMailer,
@@ -550,7 +551,7 @@ describe('MailEvent envelope — malformed address fields never replace the send
     });
 
     await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).rejects.toThrow(
-      new TypeError('Mail to must be a string or a list'),
+      new TypeError('Mail to must be a string or a list; received undefined'),
     );
     expect(send).not.toHaveBeenCalled();
     expect(events.map((event) => event.type)).toEqual(['failed']);
@@ -1293,9 +1294,24 @@ describe('MailService — a recipient field of the wrong shape is refused before
     { label: 'a number', value: () => 42 },
   ];
   const cases = wrongShapes.flatMap(({ label, value }) => [
-    { field: 'to', label, value, expected: 'Mail to must be a string or a list' },
-    { field: 'cc', label, value, expected: 'Mail cc must be a list' },
-    { field: 'bcc', label, value, expected: 'Mail bcc must be a list' },
+    {
+      field: 'to',
+      label,
+      value,
+      expected: `Mail to must be a string or a list; received ${describeValueKind(value())}`,
+    },
+    {
+      field: 'cc',
+      label,
+      value,
+      expected: `Mail cc must be a list; received ${describeValueKind(value())}`,
+    },
+    {
+      field: 'bcc',
+      label,
+      value,
+      expected: `Mail bcc must be a list; received ${describeValueKind(value())}`,
+    },
   ]);
 
   it.each(cases)('$label as $field is refused', async ({ field, value, expected }) => {
@@ -1381,7 +1397,9 @@ describe('MailService — a recipient entry, sender or subject that is not a str
 
     expect(error).toBeInstanceOf(TypeError);
     // The field is named, never the value.
-    expect((error as TypeError).message).toBe(`Mail ${field} entries must be strings`);
+    expect((error as TypeError).message).toBe(
+      `Mail ${field} entries must be strings; received ${describeValueKind(value())}`,
+    );
     expect(send).not.toHaveBeenCalled();
     expect(events.map((event) => event.type)).toEqual(['failed']);
   });
@@ -1423,7 +1441,9 @@ describe('MailService — a recipient entry, sender or subject that is not a str
 
       const error = await refusal(svc, { to: 'to@example.com', subject: 's', from: value() });
 
-      expect(error).toEqual(new TypeError('Mail from must be a string'));
+      expect(error).toEqual(
+        new TypeError(`Mail from must be a string; received ${describeValueKind(value())}`),
+      );
       expect(send).not.toHaveBeenCalled();
       expect(events.map((event) => event.type)).toEqual(['failed']);
       // The refused sender is left out, never reported as the default.
@@ -1476,7 +1496,7 @@ describe('MailService — a recipient entry, sender or subject that is not a str
     const message = { to: new Set(['a@example.com']), subject: 's', from: 7 };
 
     await expect(refusal(svc, message)).resolves.toEqual(
-      new TypeError('Mail from must be a string'),
+      new TypeError('Mail from must be a string; received a number'),
     );
   });
 
@@ -1490,7 +1510,9 @@ describe('MailService — a recipient entry, sender or subject that is not a str
 
     const error = await refusal(svc, { to: 'to@example.com', subject: value() });
 
-    expect(error).toEqual(new TypeError('Mail subject must be a string'));
+    expect(error).toEqual(
+      new TypeError(`Mail subject must be a string; received ${describeValueKind(value())}`),
+    );
     expect(send).not.toHaveBeenCalled();
     expect(events.map((event) => event.type)).toEqual(['failed']);
   });

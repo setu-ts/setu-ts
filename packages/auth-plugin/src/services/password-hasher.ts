@@ -5,6 +5,7 @@
  */
 
 import type { IRuntimeServices } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { toBuffer } from '../utils/buffer.ts';
 
 /**
@@ -212,7 +213,8 @@ export class PasswordHasher {
     if (parts.length !== 4 || parts[0] !== 'pbkdf2') {
       throw new MalformedPasswordHashError(
         'the stored credential is not a pbkdf2$<iterations>$<salt>$<hash> string — ' +
-          'check that the STORED HASH is passed first and the SECRET second to PasswordHasher.verify',
+          'check that the STORED HASH is passed first and the SECRET second to PasswordHasher.verify; ' +
+          `received ${describeValueKind(stored)}`,
       );
     }
 

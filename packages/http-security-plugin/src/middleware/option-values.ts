@@ -27,6 +27,13 @@ import type {
 /** Every refusal names the package directory. */
 const checks = optionChecks('http-security-plugin');
 
+/** Shows a refused number as itself, and every other value as its kind. */
+function shown(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value)
+    : describeValueKind(value);
+}
+
 /** The values `X-Frame-Options` takes, in either case. @since 0.15.0 */
 export const X_FRAME_OPTIONS: readonly string[] = ['DENY', 'SAMEORIGIN'];
 
@@ -265,7 +272,9 @@ export function readCsrfOptions(options: CsrfOptions): CsrfSettings | { readonly
   // read as truthy and silently keep the acceptance the caller tried to turn off.
   const acceptNullSameOrigin = options.acceptNullOriginSameOrigin;
   if (acceptNullSameOrigin !== undefined && typeof acceptNullSameOrigin !== 'boolean') {
-    throw new TypeError('csrfMiddleware: acceptNullOriginSameOrigin must be a boolean.');
+    throw new TypeError(
+      `csrfMiddleware: acceptNullOriginSameOrigin must be a boolean; received ${describeValueKind(acceptNullSameOrigin)}.`,
+    );
   }
   const customHeader = readHeaderName('csrf.customHeader', options.customHeader);
 
@@ -313,7 +322,7 @@ export function readRequestSizeOptions(
   if (!Number.isSafeInteger(maxBodySize) || maxBodySize < 0) {
     throw new RangeError(
       `requestSizeMiddleware: maxBodySize must be a non-negative integer, received ` +
-        `${String(maxBodySize)}.`,
+        `${shown(maxBodySize)}.`,
     );
   }
   return { enabled: true, maxBodySize };
@@ -351,7 +360,7 @@ export function readIpSecurityOptions(
     options.forwardedHeader === undefined ? 'x-forwarded' : options.forwardedHeader;
   if (forwardedHeader !== 'x-forwarded' && forwardedHeader !== 'forwarded') {
     throw new TypeError(
-      "ipSecurityMiddleware: forwardedHeader must be 'x-forwarded' or 'forwarded'.",
+      `ipSecurityMiddleware: forwardedHeader must be 'x-forwarded' or 'forwarded'; received ${describeValueKind(forwardedHeader)}.`,
     );
   }
   if (forwardedHeader === 'forwarded' && options.ipHeader !== undefined) {
@@ -365,7 +374,7 @@ export function readIpSecurityOptions(
   if (typeof trustForwardedHost !== 'boolean') {
     throw new TypeError(
       `ipSecurityMiddleware: trustForwardedHost must be a boolean, received ` +
-        `${typeof trustForwardedHost}.`,
+        `${describeValueKind(trustForwardedHost)}.`,
     );
   }
   if (trustForwardedHost) {
@@ -425,7 +434,7 @@ export function readIpSecurityOptions(
   if (proxyHops !== undefined && (!Number.isSafeInteger(proxyHops) || proxyHops < 0)) {
     throw new Error(
       `ipSecurityMiddleware: proxyHops must be a non-negative integer, ` +
-        `received ${String(proxyHops)}. 0 selects the rightmost entry.`,
+        `received ${shown(proxyHops)}. 0 selects the rightmost entry.`,
     );
   }
 

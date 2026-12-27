@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 
 import { checks, checkObjects, checkString, requireString } from '../generators/read-options.ts';
 import { createIdempotencyKeyPlugin } from './swagger-idempotency-key.ts';
@@ -95,7 +95,8 @@ export function resolveSwaggerAssets(
     }
   }
   throw new TypeError(
-    'OpenApiPlugin swagger.assets must be self, cdn, or { baseUrl } with an absolute HTTP(S) URL or / path, without credentials, query or fragment.',
+    'OpenApiPlugin swagger.assets must be self, cdn, or { baseUrl } with an absolute HTTP(S) URL ' +
+      `or / path, without credentials, query or fragment; received ${describeValueKind(assets)}.`,
   );
 }
 

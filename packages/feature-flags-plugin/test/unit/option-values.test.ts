@@ -352,6 +352,19 @@ function recordingLogger(): ILogger & { readonly warn: ReturnType<typeof vi.fn> 
 }
 
 describe('stored definitions', () => {
+  it('names the first unwanted entry of a list, and reads a refused promise', () => {
+    const late = Promise.resolve('user-2');
+    expect(
+      () =>
+        new ConfigProvider({
+          flag: { enabled: true, users: ['user-1', late] },
+        } as never),
+    ).toThrow(
+      `feature-flags-plugin: 'options.flags["flag"].users' must be a list of strings; ` +
+        'received a list holding another value; the first one is a promise.',
+    );
+  });
+
   it('leave a malformed row off for everyone, with one warning per row and load', async () => {
     const logger = recordingLogger();
     const runtime = new FakeRuntimeServices();

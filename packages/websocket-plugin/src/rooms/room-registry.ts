@@ -7,9 +7,12 @@
  */
 
 import type { IWebSocketConnection, RoomBroadcastOptions, WebSocketRoom } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 
-/** Refusal for a room name that is not a non-blank string. It never repeats the name. */
-export const ROOM_NAME_REQUIRED = 'websocket-plugin: a room name must be a non-blank string.';
+/** The refusal for a room name that is not a non-blank string. It never repeats the name. */
+export function roomNameRefusal(name: unknown): string {
+  return `websocket-plugin: a room name must be a non-blank string; received ${describeValueKind(name)}.`;
+}
 
 /**
  * Requires a room name that is a non-blank string.
@@ -20,7 +23,7 @@ export const ROOM_NAME_REQUIRED = 'websocket-plugin: a room name must be a non-b
  */
 export function requireRoomName(name: string): string {
   if (typeof name !== 'string' || name.trim() === '') {
-    throw new TypeError(ROOM_NAME_REQUIRED);
+    throw new TypeError(roomNameRefusal(name));
   }
   return name;
 }

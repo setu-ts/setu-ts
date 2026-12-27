@@ -6,6 +6,7 @@
  * @module
  */
 import type { VectorFilter } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 
 /** A Qdrant field condition or nested filter, as the REST API takes it. */
 export type QdrantCondition = Readonly<Record<string, unknown>>;
@@ -79,9 +80,17 @@ export function translate(filter: VectorFilter): QdrantCondition {
     case 'lt':
     case 'lte':
       return { key, range: { [filter.op]: filter.value } };
-    default:
-      throw new TypeError(
-        `qdrant: unsupported filter operator '${String((filter as { op: unknown }).op)}'`,
-      );
+    default: {
+      // The operator shows as itself when it is text; another kind names the
+      // operator, or the whole filter when the filter itself is no object.
+      const op: unknown = (filter as { op?: unknown }).op;
+      const shown =
+        filter !== null && typeof filter === 'object'
+          ? typeof op === 'string' || typeof op === 'number'
+            ? String(op)
+            : describeValueKind(op)
+          : describeValueKind(filter);
+      throw new TypeError(`qdrant: unsupported filter operator '${shown}'`);
+    }
   }
 }

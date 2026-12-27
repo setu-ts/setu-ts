@@ -23,6 +23,10 @@ describe('createCapabilityToken', () => {
     expect(() => createCapabilityToken('-leading')).toThrow(TypeError);
     expect(() => createCapabilityToken('trailing-')).toThrow(TypeError);
     expect(() => createCapabilityToken('double--dash')).toThrow(TypeError);
+    // A name that is no text is named by its kind in the name's place.
+    expect(() => createCapabilityToken(Promise.resolve('x') as never)).toThrow(
+      'Invalid capability token "a promise"',
+    );
     expect(() => createCapabilityToken('under_score')).toThrow(TypeError);
     expect(() => createCapabilityToken('has space')).toThrow(TypeError);
     expect(() => createCapabilityToken('.leading-dot')).toThrow(TypeError);

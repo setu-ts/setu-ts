@@ -21,10 +21,16 @@ function readIds(location: string, value: unknown): readonly string[] | undefine
   if (Array.isArray(value)) {
     const ids: readonly unknown[] = Array.from(value as readonly unknown[]);
     if (ids.every((id): id is string => typeof id === 'string')) return Object.freeze(ids);
+    // One entry is named; the promises among all of them are observed.
+    ids.forEach(describeValueKind);
+    const atFault = ids.find((id) => typeof id !== 'string');
+    throw new TypeError(
+      `feature-flags-plugin: '${location}' must be a list of strings; received a list holding ` +
+        `another value; the first one is ${describeValueKind(atFault)}.`,
+    );
   }
   throw new TypeError(
-    `feature-flags-plugin: '${location}' must be a list of strings; received ` +
-      `${Array.isArray(value) ? 'a list holding another value' : describeValueKind(value)}.`,
+    `feature-flags-plugin: '${location}' must be a list of strings; received ${describeValueKind(value)}.`,
   );
 }
 

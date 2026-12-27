@@ -16,6 +16,13 @@ import { describeValueKind, optionChecks } from './checks.ts';
 
 const checks = optionChecks('common');
 
+/** Shows refused text and numbers as themselves, and every other value as its kind. */
+function shown(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value)
+    : describeValueKind(value);
+}
+
 /**
  * Attributes controlling how a browser stores and returns a cookie.
  *
@@ -106,7 +113,7 @@ export function parseCookie(header: string | null | undefined): Record<string, s
 export function serializeCookie(name: string, value: string, attrs: CookieAttributes = {}): string {
   if (!COOKIE_NAME.test(name)) {
     throw new TypeError(
-      `Invalid cookie name '${name}': must be a non-empty RFC 6265 token ` +
+      `Invalid cookie name '${shown(name)}': must be a non-empty RFC 6265 token ` +
         '(no whitespace, control characters, or any of ()<>@,;:\\"/[]?={})',
     );
   }
@@ -133,7 +140,7 @@ export function serializeCookie(name: string, value: string, attrs: CookieAttrib
 
   if (maxAge !== undefined) {
     if (!Number.isInteger(maxAge)) {
-      throw new TypeError(`Invalid cookie maxAge '${maxAge}': must be an integer`);
+      throw new TypeError(`Invalid cookie maxAge '${shown(maxAge)}': must be an integer`);
     }
     parts.push(`Max-Age=${maxAge}`);
   }

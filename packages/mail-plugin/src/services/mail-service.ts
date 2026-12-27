@@ -8,6 +8,7 @@
 import {
   createCachedProbe,
   describeError,
+  describeValueKind,
   type ILogger,
   type IMailer,
   type MailEnvelope,
@@ -366,26 +367,28 @@ export class MailService implements IMailer {
     }
     // A `String` object, a number or an address object would reach the
     // provider as given while the envelope could only report the default.
-    if (typeof from !== 'string') throw new TypeError('Mail from must be a string');
+    if (typeof from !== 'string') {
+      throw new TypeError(`Mail from must be a string; received ${describeValueKind(from)}`);
+    }
     if (from.trim() === '') throw new TypeError('Mail from must not be blank');
     const { attachments, ...envelope } = message;
     // An absent subject stays allowed (the provider decides); a present one
     // must be the text every provider and envelope show.
     const subject: unknown = envelope.subject;
     if (subject !== undefined && typeof subject !== 'string') {
-      throw new TypeError('Mail subject must be a string');
+      throw new TypeError(`Mail subject must be a string; received ${describeValueKind(subject)}`);
     }
     // Only a string or an array can be copied into a snapshot; anything else
     // (a `String` or `Set` object, a plain object) would reach the provider
     // uncopied while every envelope reported it as empty.
     const to: unknown = envelope.to;
     if (typeof to !== 'string' && !Array.isArray(to)) {
-      throw new TypeError('Mail to must be a string or a list');
+      throw new TypeError(`Mail to must be a string or a list; received ${describeValueKind(to)}`);
     }
     for (const field of ['cc', 'bcc'] as const) {
       const value: unknown = envelope[field];
       if (value !== undefined && !Array.isArray(value)) {
-        throw new TypeError(`Mail ${field} must be a list`);
+        throw new TypeError(`Mail ${field} must be a list; received ${describeValueKind(value)}`);
       }
     }
     // The snapshots keep the field types: a dense copy of a list is the same
@@ -406,7 +409,12 @@ export class MailService implements IMailer {
     for (const field of ['to', 'cc', 'bcc'] as const) {
       const list: unknown = lists[field];
       if (Array.isArray(list) && list.some((entry: unknown) => typeof entry !== 'string')) {
-        throw new TypeError(`Mail ${field} entries must be strings`);
+        // One entry is named; the promises among all of them are observed.
+        list.forEach(describeValueKind);
+        const atFault = list.find((entry: unknown) => typeof entry !== 'string');
+        throw new TypeError(
+          `Mail ${field} entries must be strings; received ${describeValueKind(atFault)}`,
+        );
       }
     }
     const toList: unknown = lists.to;

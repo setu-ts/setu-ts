@@ -10,7 +10,7 @@
  * @module
  */
 
-import { callbackAnswers, optionChecks } from '../checks.ts';
+import { callbackAnswers, describeValueKind, optionChecks } from '../checks.ts';
 import type { HandlerResult, IRequestContext } from '../http.ts';
 import type { IFileSystem, StatResult } from '../runtime.ts';
 import { resolveCacheControl } from './cache-control.ts';
@@ -125,7 +125,9 @@ export function sendFile(
   ) {
     // NaN or Infinity would make every file buffer whole instead of streaming.
     return Promise.reject(
-      new RangeError('sendStaticFile maxBufferBytes must be a finite, non-negative number'),
+      new RangeError(
+        `sendStaticFile maxBufferBytes must be a finite, non-negative number; received ${describeValueKind(rest.maxBufferBytes)}`,
+      ),
     );
   }
   return serveFile(ctx, fs, path, stat, { ...rest, cacheControl, contains }, route);

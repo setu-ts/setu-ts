@@ -17,6 +17,7 @@ describe('worker sizing', () => {
       ['4', '"4"'], // strings are quoted, so control characters are escaped
       [4n, '4'],
       [null, 'null'],
+      [(): string => 'a', 'a function'], // objects and functions are named by their kind
     ] as const) {
       const options = { maxWorkers: value } as unknown as WorkerPoolPluginOptions;
       expect(() => validateSizingOptions(options)).toThrow(RangeError);
@@ -121,7 +122,7 @@ describe('worker sizing', () => {
     };
     expect(() =>
       validateSizingOptions({ maxWorkers: hostile } as unknown as WorkerPoolPluginOptions),
-    ).toThrow('received [unprintable object]');
+    ).toThrow('received an object');
   });
 
   it('reads each option once, so an accessor cannot change the validated value', () => {

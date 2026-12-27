@@ -23,6 +23,7 @@ import type { StorageDeadline, StorageOperation } from './fault.ts';
 import { answeredBelow500, resolveRequestTimeout, runBounded, toStorageError } from './fault.ts';
 import {
   BackendUnavailableError,
+  describeValueKind,
   OptionalDependencyUnavailableError,
   optionChecks,
   storageKeyRefusal,
@@ -830,7 +831,9 @@ export class GcsProvider implements StorageProvider {
       options.maxBytes !== undefined &&
       (!Number.isInteger(options.maxBytes) || options.maxBytes < 1)
     ) {
-      throw new RangeError('maxBytes must be a whole number of at least 1');
+      throw new RangeError(
+        `maxBytes must be a whole number of at least 1; received ${describeValueKind(options.maxBytes)}`,
+      );
     }
     this.#assertConnected();
     const now = this.#now;

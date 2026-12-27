@@ -23,6 +23,7 @@ import {
 import { createBoundedNodeStream, looksLikeNodeReadable } from './provider-stream.ts';
 import { hasMethods } from './shape.ts';
 import {
+  describeValueKind,
   OptionalDependencyUnavailableError,
   optionChecks,
   storageKeyRefusal,
@@ -683,7 +684,9 @@ export class S3Provider implements StorageProvider {
       options.maxBytes !== undefined &&
       (!Number.isInteger(options.maxBytes) || options.maxBytes < 1)
     ) {
-      throw new RangeError('maxBytes must be a whole number of at least 1');
+      throw new RangeError(
+        `maxBytes must be a whole number of at least 1; received ${describeValueKind(options.maxBytes)}`,
+      );
     }
     this.#assertConnected();
     const injected = this.#options.client;

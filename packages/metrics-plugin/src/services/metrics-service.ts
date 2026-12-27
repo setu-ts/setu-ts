@@ -13,6 +13,7 @@ import type {
   MetricConfig,
   MetricOptions,
 } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { Counter } from '../metrics/counter.ts';
 import { Gauge } from '../metrics/gauge.ts';
 import { Histogram } from '../metrics/histogram.ts';
@@ -274,8 +275,15 @@ export class MetricsService implements IMetricsService {
         // takes the service-configured defaultQuantiles (matching summary()).
         metric = this.#attach(new Summary(name, config, this.#defaultQuantiles, undefined));
         break;
-      default:
-        throw new Error(`Unknown metric type: ${config.type}`);
+      default: {
+        // A wrong type shows its kind rather than its contents; a string or a
+        // number still shows as itself.
+        const shownType =
+          typeof config.type === 'string' || typeof config.type === 'number'
+            ? String(config.type)
+            : describeValueKind(config.type);
+        throw new Error(`Unknown metric type: ${shownType}`);
+      }
     }
 
     this.#registry.insert(name, config, metric);

@@ -51,6 +51,21 @@ function buildClient(overrides: Partial<ClientOptions> = {}): {
 }
 
 describe('HttpClient', () => {
+  it('reads the kind of a refused header name or value, and says nothing about it', () => {
+    const late = Promise.resolve('token');
+    // A record value that is no text, and a list entry that is no name/value pair.
+    expect(() =>
+      createClient({ baseUrl: 'https://api.example.com', headers: { 'x-a': late } } as never),
+    ).toThrow("sdk: 'headers' must contain string names and values.");
+    expect(() =>
+      createClient({ baseUrl: 'https://api.example.com', headers: [late] } as never),
+    ).toThrow("sdk: 'headers' must contain name and value pairs.");
+    // A list entry whose name is no text goes through the same read.
+    expect(() =>
+      createClient({ baseUrl: 'https://api.example.com', headers: [[late, 'v']] } as never),
+    ).toThrow("sdk: 'headers' must contain string names and values.");
+  });
+
   it('rejects non-finite and negative Retry-After caps at construction', () => {
     for (const maxRetryAfterMs of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
       expect(() =>

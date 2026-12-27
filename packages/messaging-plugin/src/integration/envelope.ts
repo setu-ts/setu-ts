@@ -10,6 +10,7 @@
  *
  * @module
  */
+import { describeValueKind } from '@setu-ts/common';
 import { callbackAnswers } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 
@@ -124,7 +125,7 @@ export function createEnvelope<T>(
     const value = caused?.[field];
     if (value !== undefined && typeof value !== 'string') {
       throw new TypeError(
-        `publishIntegrationEvent: "${field}" must be a string when supplied; the consumer refuses any other value`,
+        `publishIntegrationEvent: "${field}" must be a string when supplied; the consumer refuses any other value; received ${describeValueKind(value)}`,
       );
     }
   }
@@ -144,9 +145,11 @@ export function createEnvelope<T>(
   // aggregate version it cannot use while the producer believes it sent one.
   if (metadata?.aggregateVersion !== undefined && !Number.isFinite(metadata.aggregateVersion)) {
     throw new TypeError(
-      `publishIntegrationEvent: "aggregateVersion" must be a finite number; received ${String(
-        metadata.aggregateVersion,
-      )}`,
+      `publishIntegrationEvent: "aggregateVersion" must be a finite number; received ${
+        typeof metadata.aggregateVersion === 'number'
+          ? String(metadata.aggregateVersion)
+          : describeValueKind(metadata.aggregateVersion)
+      }`,
     );
   }
   return {

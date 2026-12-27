@@ -5,7 +5,7 @@
  * `must` condition on every read and delete, point ids are scope-derived UUIDs,
  * and numbers compare through `range`.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BackendUnavailableError,
   VectorCollectionMismatchError,
@@ -514,6 +514,23 @@ describe('qdrant filter translation', () => {
     expect(() => translate({ field: 'tag', op: 'contains', value: 'x' } as never)).toThrow(
       "unsupported filter operator 'contains'",
     );
+  });
+
+  it('names the kind of a refused operator, and reads a refused promise', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const late = new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error('late')), 5);
+      });
+      expect(() => translate({ field: 'tag', op: late, value: 'x' } as never)).toThrow(
+        "qdrant: unsupported filter operator 'a promise'",
+      );
+      await late.catch(() => undefined);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 });
 

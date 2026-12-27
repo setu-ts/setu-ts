@@ -1,4 +1,4 @@
-import { optionChecks } from '@setu-ts/common/checks';
+import { describeValueKind, optionChecks } from '@setu-ts/common/checks';
 
 /** Configuration checks for SDK clients.
  * @since 0.15.0
@@ -85,8 +85,13 @@ export function readHeaders(value: HeadersInit | undefined, replace = false): He
   if (value === undefined) return undefined;
   if (value instanceof Headers) return new Headers(value);
   const result = new Headers();
+  // Observes the promises among the refused headers; the text says nothing about them.
+  const observeAll = (): void => {
+    Object.values(value).flat().forEach(describeValueKind);
+  };
   const add = (key: unknown, entry: unknown): void => {
     if (typeof key !== 'string' || typeof entry !== 'string') {
+      observeAll();
       throw new TypeError("sdk: 'headers' must contain string names and values.");
     }
     try {
@@ -99,6 +104,7 @@ export function readHeaders(value: HeadersInit | undefined, replace = false): He
   if (Array.isArray(value)) {
     for (const entry of value) {
       if (!Array.isArray(entry) || entry.length !== 2) {
+        observeAll();
         throw new TypeError("sdk: 'headers' must contain name and value pairs.");
       }
       add(entry[0], entry[1]);

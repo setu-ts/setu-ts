@@ -8,6 +8,8 @@
  * @module
  */
 
+import { describeValueKind } from '../checks.ts';
+
 /**
  * Refuses a topic that is not text, or is blank.
  *
@@ -18,7 +20,9 @@
  */
 export function checkMessageTopic(topic: unknown): asserts topic is string {
   if (typeof topic !== 'string' || topic.trim() === '') {
-    throw new TypeError('A message topic must be non-blank text');
+    throw new TypeError(
+      `A message topic must be non-blank text; received ${describeValueKind(topic)}`,
+    );
   }
 }
 
@@ -32,7 +36,9 @@ export function checkMessageTopic(topic: unknown): asserts topic is string {
  */
 export function checkMessageHandler(handler: unknown): void {
   if (typeof handler !== 'function') {
-    throw new TypeError('A message handler must be a function');
+    throw new TypeError(
+      `A message handler must be a function; received ${describeValueKind(handler)}`,
+    );
   }
 }
 
@@ -55,7 +61,7 @@ export function checkMessageHandler(handler: unknown): void {
 export function checkSerializedMessage(text: unknown): string {
   if (typeof text !== 'string') {
     throw new TypeError(
-      'A message must serialize to text; undefined, functions and symbols do not',
+      `A message must serialize to text; undefined, functions and symbols do not; received ${describeValueKind(text)}`,
     );
   }
   return text;

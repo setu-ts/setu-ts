@@ -8,7 +8,11 @@
  * @module
  */
 import type { ConnectionErrorReporter } from '@setu-ts/common';
-import { attachConnectionErrorReporter, OptionalDependencyUnavailableError } from '@setu-ts/common';
+import {
+  attachConnectionErrorReporter,
+  describeValueKind,
+  OptionalDependencyUnavailableError,
+} from '@setu-ts/common';
 import { IdempotencyConfigurationError } from '../errors.ts';
 import type { IBuiltRedisIdempotencyClient, IRedisIdempotencyClient } from '../interfaces/index.ts';
 
@@ -91,7 +95,7 @@ export function validateInjectedClient(client: unknown): asserts client is IRedi
   if (!ok) {
     throw new IdempotencyConfigurationError(
       'store.client',
-      'idempotency: store.client must be a client with eval, ping, quit and call',
+      `idempotency: store.client must be a client with eval, ping, quit and call; received ${describeValueKind(client)}`,
     );
   }
 }

@@ -1,6 +1,6 @@
 /** Internal worker-budget option validation and resolution. @module */
 import type { NumberRange } from '@setu-ts/common';
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { TaskPoolOptions, WorkerPoolPluginOptions } from '../interfaces/index.ts';
 import { assertTaskLabel } from '../metrics/task-label.ts';
 
@@ -231,17 +231,16 @@ function budgetSize(size: number | undefined): number {
 const MAX_DESCRIBED_LENGTH = 64;
 
 /**
- * Renders a refused value for an error message: never throws (a template
- * literal throws for a Symbol, and a hostile `toString` can throw too), quotes
- * and escapes strings so control characters cannot forge log lines, and
- * truncates so a caller-supplied value cannot inflate the message.
+ * Renders a refused value for an error message: objects and functions are
+ * named by their kind (`describeValueKind`, which also reads a refused
+ * promise's later failure), strings are quoted and escaped so control
+ * characters cannot forge log lines, and long text is truncated so a
+ * caller-supplied value cannot inflate the message.
  */
 function describe(value: unknown): string {
-  let text: string;
-  try {
-    text = typeof value === 'string' ? JSON.stringify(value) : String(value);
-  } catch {
-    text = `[unprintable ${typeof value}]`;
+  if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+    return describeValueKind(value);
   }
+  const text = typeof value === 'string' ? JSON.stringify(value) : String(value);
   return text.length > MAX_DESCRIBED_LENGTH ? `${text.slice(0, MAX_DESCRIBED_LENGTH)}…` : text;
 }

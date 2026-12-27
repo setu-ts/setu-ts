@@ -1,6 +1,7 @@
 /** Wrong arguments are refused before the queue binding or the tables are touched. */
 import { describe, expect, it } from 'vitest';
 
+import { describeValueKind } from '@setu-ts/common';
 import { WorkersBroker } from '../../../src/messaging/workers-broker.ts';
 import { FakeQueueProducer } from '../../fakes.ts';
 import { FakeBrokerRuntime } from '../../messaging-fakes.ts';
@@ -20,7 +21,9 @@ describe('WorkersBroker arguments', () => {
         () => broker.respond(topic, handler),
       ]) {
         await expect(call()).rejects.toThrow(
-          new TypeError('A message topic must be non-blank text'),
+          new TypeError(
+            `A message topic must be non-blank text; received ${describeValueKind(topic)}`,
+          ),
         );
       }
     }
@@ -30,7 +33,11 @@ describe('WorkersBroker arguments', () => {
         () => broker.subscribeBatch('t', wrong),
         () => broker.respond('t', wrong),
       ]) {
-        await expect(call()).rejects.toThrow(new TypeError('A message handler must be a function'));
+        await expect(call()).rejects.toThrow(
+          new TypeError(
+            `A message handler must be a function; received ${describeValueKind(wrong)}`,
+          ),
+        );
       }
     }
     for (const topic of ['orders.*', '>', 'a.#']) {

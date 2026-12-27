@@ -9,6 +9,7 @@
  */
 
 import type { AuthPluginOptions } from '../interfaces/index.ts';
+import { describeValueKind } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 
 /** RFC 9110 §5.6.2 `token`: what a header name and an authentication scheme are. */
@@ -26,7 +27,7 @@ export function optionalText(value: unknown, name: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim() === '') {
     throw new AuthPluginConfigurationError(
-      `auth-plugin: ${name} must be a non-empty string, or left out`,
+      `auth-plugin: ${name} must be a non-empty string, or left out; received ${describeValueKind(value)}`,
     );
   }
   return value;
@@ -46,7 +47,9 @@ export function optionalHttpToken(value: unknown, name: string): string | undefi
 /** Refuses a missing callback at construction rather than at the first request. */
 function requireFunction(value: unknown, name: string): void {
   if (typeof value !== 'function') {
-    throw new AuthPluginConfigurationError(`auth-plugin: ${name} must be a function`);
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: ${name} must be a function; received ${describeValueKind(value)}`,
+    );
   }
 }
 
@@ -67,7 +70,7 @@ export function checkStrategyOptions(options: AuthPluginOptions): void {
     const algorithm: unknown = jwt.algorithm;
     if (algorithm !== undefined && algorithm !== 'HS256' && algorithm !== 'RS256') {
       throw new AuthPluginConfigurationError(
-        "auth-plugin: jwt.algorithm must be 'HS256' or 'RS256', or left out",
+        `auth-plugin: jwt.algorithm must be 'HS256' or 'RS256', or left out; received ${describeValueKind(algorithm)}`,
       );
     }
   }
@@ -79,13 +82,20 @@ export function checkStrategyOptions(options: AuthPluginOptions): void {
   if (local !== undefined) requireFunction(local.verify, 'local.verify');
   if (strategies === undefined) return;
   if (!Array.isArray(strategies)) {
-    throw new AuthPluginConfigurationError('auth-plugin: strategies must be a list');
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: strategies must be a list; received ${describeValueKind(strategies)}`,
+    );
   }
   strategies.forEach((strategy: unknown, index) => {
     const { name, authenticate } = (strategy ?? {}) as { name?: unknown; authenticate?: unknown };
     if (typeof name !== 'string' || name.trim() === '' || typeof authenticate !== 'function') {
+      // One entry is named; the promises among all of them are observed.
+      strategies.forEach(describeValueKind);
+      const entry = describeValueKind(strategy);
+      const atFault = typeof name !== 'string' || name.trim() === '' ? name : authenticate;
+      const received = entry === 'an object' ? describeValueKind(atFault) : entry;
       throw new AuthPluginConfigurationError(
-        `auth-plugin: strategies[${index}] needs a non-empty name and an authenticate method`,
+        `auth-plugin: strategies[${index}] needs a non-empty name and an authenticate method; received ${received}`,
       );
     }
   });

@@ -9,10 +9,13 @@
  */
 
 import type { ISseConnection, SseChannel, SseMessage } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { encodeSseMessage } from '../utils/sse-frame.ts';
 
-/** Refusal for a channel name that is not a non-blank string. It never repeats the name. */
-export const CHANNEL_NAME_REQUIRED = 'sse-plugin: a channel name must be a non-blank string.';
+/** The refusal for a channel name that is not a non-blank string. It never repeats the name. */
+export function channelNameRefusal(name: unknown): string {
+  return `sse-plugin: a channel name must be a non-blank string; received ${describeValueKind(name)}.`;
+}
 
 /**
  * Requires a channel name that is a non-blank string.
@@ -23,7 +26,7 @@ export const CHANNEL_NAME_REQUIRED = 'sse-plugin: a channel name must be a non-b
  */
 export function requireChannelName(name: string): string {
   if (typeof name !== 'string' || name.trim() === '') {
-    throw new TypeError(CHANNEL_NAME_REQUIRED);
+    throw new TypeError(channelNameRefusal(name));
   }
   return name;
 }

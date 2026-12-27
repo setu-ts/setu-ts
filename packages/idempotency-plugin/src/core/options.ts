@@ -17,7 +17,7 @@ import type {
   RedactionPolicy,
   RouteIdempotencyMetadata,
 } from '@setu-ts/common';
-import { createRedactionService } from '@setu-ts/common';
+import { createRedactionService, describeValueKind } from '@setu-ts/common';
 import {
   DEFAULT_HTTP_LEASE_MS,
   DEFAULT_INGRESS_LEASE_MS,
@@ -143,7 +143,7 @@ function validateRouteKeySource(key: IdempotencyKeySource): IdempotencyKeySource
     if (typeof header !== 'string' || !isValidHeaderName(header)) {
       throw new IdempotencyConfigurationError(
         'key.header',
-        'idempotency: key.header is not a valid header name',
+        `idempotency: key.header is not a valid header name; received ${describeValueKind(header)}`,
       );
     }
     return { header };
@@ -156,7 +156,7 @@ function validateRouteKeySource(key: IdempotencyKeySource): IdempotencyKeySource
     ) {
       throw new IdempotencyConfigurationError(
         'key.bodyField',
-        'idempotency: key.bodyField must be 1 to 256 characters',
+        `idempotency: key.bodyField must be 1 to 256 characters; received ${describeValueKind(bodyField)}`,
       );
     }
     return { bodyField };
@@ -193,7 +193,7 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
     ) {
       throw new IdempotencyConfigurationError(
         'namespace',
-        'idempotency: namespace must be 1 to 256 characters with no control characters',
+        `idempotency: namespace must be 1 to 256 characters with no control characters; received ${describeValueKind(namespace)}`,
       );
     }
   }
@@ -205,7 +205,7 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
     } else if (fingerprintSource !== 'request') {
       throw new IdempotencyConfigurationError(
         'fingerprint',
-        "idempotency: fingerprint must be 'request' or a function",
+        `idempotency: fingerprint must be 'request' or a function; received ${describeValueKind(fingerprintSource)}`,
       );
     } else {
       fingerprint = 'request';
@@ -233,15 +233,17 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
     if (!Array.isArray(listed)) {
       throw new IdempotencyConfigurationError(
         'replayHeaders',
-        'idempotency: replayHeaders must be an array',
+        `idempotency: replayHeaders must be an array; received ${describeValueKind(listed)}`,
       );
     }
     replayHeaders = Object.freeze(Array.from(listed));
     for (const name of replayHeaders) {
       if (typeof name !== 'string' || !isValidHeaderName(name)) {
+        // One entry is named; the promises among all of them are observed.
+        replayHeaders.forEach(describeValueKind);
         throw new IdempotencyConfigurationError(
           'replayHeaders',
-          'idempotency: a replayHeaders entry is not a valid header name',
+          `idempotency: a replayHeaders entry is not a valid header name; received ${describeValueKind(name)}`,
         );
       }
       if (REPLAY_HEADER_DENY_SET.has(name.toLowerCase())) {
@@ -298,7 +300,7 @@ function validateIngressTargets(
     if (list.length === 0) {
       throw new IdempotencyConfigurationError(
         field,
-        `idempotency: ${field} must be a non-empty array`,
+        `idempotency: ${field} must be a non-empty array; received ${describeValueKind(given)}`,
       );
     }
     if (list.length > MAX_INGRESS_TARGETS) {
@@ -306,7 +308,12 @@ function validateIngressTargets(
     }
     for (const entry of list) {
       if (typeof entry !== 'string' || !isTextWithoutControls(entry, 1, MAX_INGRESS_TARGET_CHARS)) {
-        throw new IdempotencyConfigurationError(field, `idempotency: a ${field} entry is invalid`);
+        // One entry is named; the promises among all of them are observed.
+        list.forEach(describeValueKind);
+        throw new IdempotencyConfigurationError(
+          field,
+          `idempotency: a ${field} entry is invalid; received ${describeValueKind(entry)}`,
+        );
       }
     }
     targets[field] = Object.freeze(list) as readonly string[];
@@ -407,7 +414,7 @@ function validateRedisCommon(
   if (typeof namespace !== 'string' || !STORE_NAMESPACE_PATTERN.test(namespace)) {
     throw new IdempotencyConfigurationError(
       'store.namespace',
-      'idempotency: store.namespace must match ^[a-z0-9][a-z0-9._-]{0,63}$',
+      `idempotency: store.namespace must match ^[a-z0-9][a-z0-9._-]{0,63}$; received ${describeValueKind(namespace)}`,
     );
   }
   if (
@@ -416,7 +423,7 @@ function validateRedisCommon(
   ) {
     throw new IdempotencyConfigurationError(
       'store.keyPrefix',
-      'idempotency: store.keyPrefix is invalid',
+      `idempotency: store.keyPrefix is invalid; received ${describeValueKind(keyPrefix)}`,
     );
   }
   return { namespace, ...(keyPrefix === undefined ? {} : { keyPrefix }) };
@@ -442,7 +449,7 @@ function validateStoreConfig(config: IdempotencyStoreConfig): IdempotencyStoreCo
     if (typeof store !== 'object' || store === null) {
       throw new IdempotencyConfigurationError(
         'store.store',
-        'idempotency: store.store must be an IIdempotencyStore',
+        `idempotency: store.store must be an IIdempotencyStore; received ${describeValueKind(store)}`,
       );
     }
     const candidate = store as Partial<
@@ -457,7 +464,7 @@ function validateStoreConfig(config: IdempotencyStoreConfig): IdempotencyStoreCo
     ) {
       throw new IdempotencyConfigurationError(
         'store.store',
-        'idempotency: store.store must be an IIdempotencyStore',
+        `idempotency: store.store must be an IIdempotencyStore; received ${describeValueKind(store)}`,
       );
     }
     return { type: 'custom', store };
@@ -500,7 +507,7 @@ function validateTransactionalShape(
   ) {
     throw new IdempotencyConfigurationError(
       'transactional.store',
-      'idempotency: transactional.store must be an ITransactionalIdempotencyStore or a factory',
+      `idempotency: transactional.store must be an ITransactionalIdempotencyStore or a factory; received ${describeValueKind(entry)}`,
     );
   }
   if (typeof entry === 'object') {
@@ -513,7 +520,7 @@ function validateTransactionalShape(
     ) {
       throw new IdempotencyConfigurationError(
         'transactional.store',
-        'idempotency: transactional.store must be an ITransactionalIdempotencyStore',
+        `idempotency: transactional.store must be an ITransactionalIdempotencyStore; received ${describeValueKind(entry)}`,
       );
     }
   }

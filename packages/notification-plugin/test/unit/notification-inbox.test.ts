@@ -63,7 +63,7 @@ describe('NotificationInboxService', () => {
     const limit = 'private-input' as unknown as number;
     await expect(inbox.list('recipient', { limit })).rejects.toMatchObject({
       name: 'RangeError',
-      message: 'Notification list limit must be a whole number from 1 to 100',
+      message: 'Notification list limit must be a whole number from 1 to 100; received a string',
     });
   });
 

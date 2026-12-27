@@ -109,6 +109,7 @@ export const REFUSED_FILTERS: readonly (readonly [string, unknown])[] = [
   ['text', 'a'],
   ['an unknown node type', { type: 'nope', filters: [] }],
   ['no node type', { field: 'name', operator: 'eq', value: 'x' }],
+  ['a promise as the node', Promise.resolve('a')],
   ['a group without a list', { type: 'and' }],
   ['a refused node inside groups', { type: 'or', filters: [{ type: 'and', filters: [null] }] }],
   ['an unknown operator', comparison({ operator: 'nope' })],

@@ -100,7 +100,7 @@ function readExport(value: MetricsPluginOptions['export']): OtlpEndpointOptions 
     (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647)
   ) {
     throw new RangeError(
-      "MetricsPlugin: 'export.otlp.intervalMs' must be an integer from 1 to 2147483647 milliseconds",
+      `MetricsPlugin: 'export.otlp.intervalMs' must be an integer from 1 to 2147483647 milliseconds; received ${describeValueKind(intervalMs)}`,
     );
   }
   return {

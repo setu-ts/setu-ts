@@ -32,6 +32,7 @@ import type {
   TokenEndpointAuth,
 } from '../interfaces/index.ts';
 import type { IPrincipal } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { DEFAULT_AUTH_EVENT_OPTIONS } from '../events/auth-events.ts';
 import { safeReturnTo } from './return-to.ts';
 import { compileSamlProvider } from '../saml/config.ts';
@@ -375,7 +376,7 @@ export function compileSignIn(config: SignInConfig): CompiledSignIn {
   // the per-request refreshPrincipal and sessionStamp checks (M124 §3.1).
   if (!Array.isArray(config.providers)) {
     throw new AuthPluginConfigurationError(
-      'auth-plugin: signIn.providers must be an array; pass [] for a password-only sign-in',
+      `auth-plugin: signIn.providers must be an array; pass [] for a password-only sign-in; received ${describeValueKind(config.providers)}`,
     );
   }
 
