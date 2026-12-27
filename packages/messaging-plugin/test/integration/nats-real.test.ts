@@ -192,6 +192,41 @@ describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () 
     }
   }, 40000);
 
+  it('a group receives again after its consumer was deleted, each message once', async () => {
+    const f = await fixture();
+    const topic = `${f.scope}.orders`;
+    const received: number[] = [];
+    try {
+      const receivers = [await f.boot(), await f.boot()];
+      for (const { broker } of receivers) {
+        await broker.subscribe<{ n: number }>(topic, ({ n }) => void received.push(n), {
+          queue: 'workers',
+        });
+      }
+      const { broker } = await f.boot();
+      await broker.publish(topic, { n: 0 });
+      await waitFor(() => received.length === 1, 'the first message');
+      const [consumer] = await f.jsm.consumers.list(f.streamName).next();
+      await f.jsm.consumers.delete(f.streamName, consumer!.name);
+      // What is published before the consumer exists again may be missed.
+      let next = 1;
+      const end = Date.now() + 10_000;
+      while (received.length < 2 && Date.now() < end) {
+        await broker.publish(topic, { n: next++ });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const from = next;
+      for (; next < from + 20; next++) await broker.publish(topic, { n: next });
+      await waitFor(() => received.includes(next - 1), 'the last message');
+      expect(received.filter((n) => n >= from).toSorted((a, b) => a - b)).toEqual(
+        Array.from({ length: 20 }, (_, index) => from + index),
+      );
+      expect(new Set(received).size).toBe(received.length);
+    } finally {
+      await f.close();
+    }
+  });
+
   it('adds an inactive threshold to a pre-created leaked durable', async () => {
     const f = await fixture();
     const name = `messaging-${crypto.randomUUID()}`;

@@ -120,8 +120,9 @@ process; elsewhere they wait at the broker.
 ### Stopping
 
 When the application stops, running handlers finish first. On an external broker, a `subscribe` that
-is not done when its step below begins is rejected. `drainTimeoutMs` on `MessagingPlugin` (default
-5000, `0` does not wait) bounds the wait:
+is not done when its step below begins is rejected. Once the broker begins to stop, new `subscribe`,
+`subscribeBatch` and `respond` calls reject; a running handler's request still gets its reply.
+`drainTimeoutMs` on `MessagingPlugin` (default 5000, `0` does not wait) bounds the wait:
 
 1. While the application still serves requests, subscriptions without `fanOut` stop taking messages.
    Another process can take their messages over.
@@ -134,9 +135,8 @@ except on the memory broker, to `fanOut` subscriptions, and on RabbitMQ to subsc
 `queue`. A batch that is not full yet is handled on the memory broker and given back on the others,
 and so are messages that wait for a retry. A Redis client of your own without `call()` cannot give
 them back: they are claimed again later, and that attempt counts, so one on its last attempt is
-dead-lettered. `fanOut` subscriptions, and
-RabbitMQ ones without a `queue`, have a private destination, which may be removed with the messages
-given back to it.
+dead-lettered. `fanOut` subscriptions, and RabbitMQ ones without a `queue`, have a private
+destination, which may be removed with the messages given back to it.
 
 `unsubscribe()` waits up to 5 seconds for the running handlers of its subscription on Redis Streams,
 Kafka, Pub/Sub and Service Bus, and for a batch subscription on RabbitMQ. A handler that awaits its
@@ -165,14 +165,14 @@ and closes it, the subscriptions go on, and the next publish opens another. Retr
 copies use the channel the message arrived on.
 
 The broker declares the exchange when it connects, not with every message, and opens its own
-connection with `noDelay: true`. On a connection you inject, set the same amqplib socket option, or
-TCP packet batching can hold back each small publish. If the exchange is deleted while the
-application runs, the next publish or subscribe fails. The broker then declares the exchange and
-opens its subscriptions again; until that is done it reports unreachable, publishes and requests
-fail with a `503`, and new subscriptions may. Restart every other process that subscribes: once the
-exchange is back, they cannot tell that their bindings are gone. On an injected connection without
-confirm channels those lost publishes report no error. The broker does not reopen a connection you
-inject: when it is lost, restart the application.
+connection with `noDelay: true`. A connection attempt that is not complete after 10 seconds fails.
+On a connection you inject, set the same amqplib socket option, or TCP packet batching can hold back
+each small publish. If the exchange is deleted while the application runs, the next publish or
+subscribe fails. The broker then declares the exchange and opens its subscriptions again; until that
+is done it reports unreachable, publishes and requests fail with a `503`, and new subscriptions may.
+Restart every other process that subscribes: once the exchange is back, they cannot tell that their
+bindings are gone. On an injected connection without confirm channels those lost publishes report no
+error. The broker does not reopen a connection you inject: when it is lost, restart the application.
 
 Give each plugin its own RabbitMQ connection; with `url`, each opens one. Two plugins that share one
 through `client` can both lose it when RabbitMQ refuses a message that is too large.
@@ -478,6 +478,9 @@ waits for them.
 - Up to `concurrency` handlers run at once (default 32). Messages above that wait in this process,
   which keeps telling NATS that it is working on them. A message waiting for a retry counts toward
   the consumer's `max_ack_pending`.
+- When a group's consumer is deleted while it is subscribed, the broker creates it again and logs a
+  warning. The new one starts at new messages, so you can miss what is published in between. On a
+  stream with work-queue retention nothing is missed, but a running message can be delivered again.
 - Topics that start with `_setu_sched.` or `_setu_dead.` are refused with a `TypeError`.
 - On a stream with work-queue retention, a topic that begins with a wildcard is refused with a
   `TypeError`.
@@ -909,7 +912,8 @@ returns before kafkajs's pending JoinGroup is answered — so the release return
 disconnected the moment its join settles or fails. Until then the process stays alive, and a record
 delivered in that window is left uncommitted for the group to redeliver. On a broker with Kafka's
 default `group.initial.rebalance.delay.ms` (3 s), stopping an application moments after it started
-takes a few seconds.
+takes a few seconds. Against a server that accepts the connection and never answers, a stop takes
+about 10 seconds, and the process ends about a minute later.
 
 ## Fan-out subscriptions
 

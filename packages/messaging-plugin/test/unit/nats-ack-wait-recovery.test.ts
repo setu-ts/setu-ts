@@ -2,7 +2,7 @@
  * After a lost consumer is created again, the subscription keeps the messages
  * it holds from being delivered again at the acknowledgement wait of the
  * consumer that exists NOW, not of the one it started with — on both recovery
- * paths, the per-message one of a `fanOut` subscription and the fetch loop's.
+ * paths, the per-message one and the fetch loop's.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
@@ -107,8 +107,7 @@ describe('a lost consumer created again with a shorter acknowledgement wait', ()
     const jsm = await client.jetstreamManager();
     const js = client.jetstream();
     const handler = vi.fn(() => new Promise<void>(() => {}));
-    // A fan-out consumer is transient, so its loss is watched for.
-    await broker.subscribe('orders.created', handler, { fanOut: true });
+    await broker.subscribe('orders.created', handler, { queue: 'workers' });
     const working = vi.spyOn(js.deliveredMessages[0]!, 'working');
     // The consumer that exists after the recovery has the shorter wait.
     vi.spyOn(jsm.consumers, 'add').mockResolvedValue({

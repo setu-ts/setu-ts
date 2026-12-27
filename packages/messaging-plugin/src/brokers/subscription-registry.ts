@@ -42,6 +42,18 @@ interface QueueOwner {
 }
 
 /**
+ * Builds the error a broker refuses a new subscription with once the
+ * application has started stopping.
+ *
+ * @returns The refusal
+ */
+export function stoppingSubscriptionError(): Error {
+  return new Error(
+    'messaging: the application is stopping, so no new subscription is opened; subscribe while it starts',
+  );
+}
+
+/**
  * Records the active subscriptions of one broker object. A claim is taken
  * before any I/O, so two concurrent calls cannot both pass.
  * @internal
@@ -49,12 +61,24 @@ interface QueueOwner {
 export class SubscriptionRegistry {
   readonly #queues = new Map<string, QueueOwner>();
   readonly #defaults = new Map<string, symbol>();
+  #stopped = false;
+
+  /** Refuses new claims until {@linkcode reopen}; existing claims stay valid. */
+  stop(): void {
+    this.#stopped = true;
+  }
+
+  /** Accepts new claims again. A `connect()` calls it first, so a stop that begins meanwhile holds. */
+  reopen(): void {
+    this.#stopped = false;
+  }
 
   /**
    * Takes the claim for one subscription.
    *
    * @param claim - The topic, kind and options
    * @returns Gives the claim back; calling it again does nothing
+   * @throws {Error} When the application is stopping
    * @throws {TypeError} When `queue` is given and is not a non-empty string of
    *   well-formed Unicode
    * @throws {QueueTopicConflictError} When the queue already serves another topic
@@ -62,6 +86,7 @@ export class SubscriptionRegistry {
    *   without `queue` and `fanOut`
    */
   claim(claim: SubscriptionClaim): () => void {
+    if (this.#stopped) throw stoppingSubscriptionError();
     const holder = Symbol('subscription');
     const { topic, options } = claim;
     const queue = options?.queue;
@@ -102,6 +127,7 @@ export class SubscriptionRegistry {
    * @param claim - The topic, kind and options
    * @param open - Subscribes on the transport
    * @returns The subscription; its other members are kept
+   * @throws {Error} When the application is stopping
    * @throws {TypeError} As {@linkcode claim}
    * @throws {QueueTopicConflictError} As {@linkcode claim}
    * @throws {SharedDefaultQueueError} As {@linkcode claim}

@@ -1,6 +1,7 @@
 /** A subscription or a connection that is still opening when the broker stops. */
 import { describe, expect, it, vi } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
 import type { IMessageBroker, IRuntimeServices } from '@setu-ts/common';
 import type { DrainPhase } from '../../src/brokers/handler-drain.ts';
 import type { MessageBrokerAdapter } from '../../src/brokers/message-broker.ts';
@@ -245,7 +246,7 @@ describe('an application stopped while its broker connects', () => {
       respond: () => Promise.resolve(subscription),
     } satisfies IMessageBroker;
     const application = createApplication({
-      plugins: [MessagingPlugin({ broker: 'custom', instance })],
+      plugins: [RuntimePlugin(), MessagingPlugin({ broker: 'custom', instance })],
     });
     return { application, disconnect, instance };
   }

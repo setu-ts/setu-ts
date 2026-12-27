@@ -497,17 +497,22 @@ function isCloseableChannel(value: unknown): value is { close(): Promise<void> }
   );
 }
 
+/** Bound on one whole RabbitMQ connection attempt, TCP and AMQP handshake together, in ms. */
+const CONNECT_TIMEOUT_MS = 10_000;
+
 /**
  * Resolve the AMQP connection: prefer injected client, then lazy-load amqplib.
  *
  * @param url - RabbitMQ connection URL
  * @param injectedClient - Optionally injected AMQP connection
+ * @param runtime - Timer source for the connection bound and a late connection's close
  * @returns The resolved connection
  * @throws {Error} If no client injected and amqplib cannot be loaded
  */
 async function resolveClient(
   url: string,
-  injectedClient?: IAmqpConnection,
+  injectedClient: IAmqpConnection | undefined,
+  runtime: IRuntimeServices,
 ): Promise<IAmqpConnection> {
   if (injectedClient !== undefined) {
     if (!validateClient(injectedClient)) {
@@ -519,10 +524,40 @@ async function resolveClient(
     return injectedClient;
   }
   const amqplib = await loadAmqplib();
-  // Without `noDelay` the socket holds a small frame back until the previous one
-  // is acknowledged, up to 40 ms, and a publish is several small frames.
-  const connection = await amqplib.connect(url, { noDelay: true });
-  return connection as unknown as IAmqpConnection;
+  // amqplib's socket `timeout` is an IDLE timeout, armed until the AMQP open
+  // handshake ends: it fails a silent peer but not one trickling bytes. The
+  // deadline bounds the whole attempt; a connection that opens after it is
+  // closed at once, since the broker has moved on. Without `noDelay` the socket
+  // holds a small frame back until the previous one is acknowledged, up to
+  // 40 ms, and a publish is several small frames.
+  const attempt = amqplib.connect(url, {
+    timeout: CONNECT_TIMEOUT_MS,
+    noDelay: true,
+  }) as unknown as Promise<IAmqpConnection>;
+  let expired = false;
+  try {
+    return await withDeadline(() => attempt, {
+      timeoutMs: CONNECT_TIMEOUT_MS,
+      onTimeout: () => {
+        expired = true;
+        return new Error(
+          `RabbitMQ did not complete the connection within ${CONNECT_TIMEOUT_MS} ms`,
+        );
+      },
+      timing: {
+        setTimer: (fn, ms) => runtime.setTimeout(fn, ms),
+        clearTimer: (handle) => runtime.clearTimeout(handle),
+      },
+    });
+  } catch (error) {
+    if (expired) {
+      attempt.then(
+        (late) => closeLateConnection(runtime, late),
+        () => undefined,
+      );
+    }
+    throw error;
+  }
 }
 
 /** How long a stop waits for the server to answer a cancel or a close. */
@@ -548,6 +583,33 @@ function endSocket(connection: object): void {
   } catch {
     // Best effort; the heartbeat ends it later.
   }
+}
+
+/**
+ * Closes a connection that completed after its attempt had already failed.
+ * Never rejects: no caller is left to handle the outcome.
+ */
+async function closeLateConnection(
+  runtime: IRuntimeServices,
+  connection: IAmqpConnection,
+): Promise<void> {
+  const listenAgain = ignoreErrors(connection);
+  let expired = false;
+  try {
+    await withDeadline(() => connection.close(), {
+      timeoutMs: CLOSE_TIMEOUT_MS,
+      onTimeout: () => {
+        expired = true;
+        return new Error(`RabbitMQ did not answer the close within ${CLOSE_TIMEOUT_MS} ms`);
+      },
+      timing: resolveProbeTiming(runtime),
+    });
+  } catch {
+    // Closed already, or not answered: there is nothing else to wait for.
+  }
+  // An unanswered connection keeps its listener: its error can still come.
+  if (expired) endSocket(connection);
+  else listenAgain();
 }
 
 /** What an open consumer holds on the server. */
@@ -825,6 +887,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     if (this.#ready) {
       return;
     }
+    this.#registry.reopen();
     const stops = this.#stops;
     // Another server may have another limit.
     this.#maxMessageSize = Number.POSITIVE_INFINITY;
@@ -978,7 +1041,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @throws {Error} When the broker was disconnected since; the connection is closed again
    */
   async #openConnection(stops: number): Promise<void> {
-    const connection = await resolveClient(this.#url, this.#injectedClient);
+    const connection = await resolveClient(this.#url, this.#injectedClient, this.#runtime);
     if (this.#injectedClient === undefined) ignoreErrors(connection);
     if (stops !== this.#stops) await this.#closeOwnConnection(connection);
     this.#refuseStopped(stops);
@@ -1066,6 +1129,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     // Each of these is refused once it is open.
     for (const consumer of this.#opening) {
       if (consumer.phase === phase) consumer.stopped = true;
@@ -1449,6 +1513,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    *   without `queue` and `fanOut`
    * @throws {BackendUnavailableError} When the channel had closed, or the exchange was deleted:
    *   subscribe again once the broker is reachable
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -1636,6 +1701,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @throws {QueueTopicConflictError} As {@linkcode subscribe}
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @throws {BackendUnavailableError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1685,6 +1751,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param handler - Invoked per request; its result is returned to the caller
    * @param options - Consumer group behavior
    * @returns The active subscription
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(

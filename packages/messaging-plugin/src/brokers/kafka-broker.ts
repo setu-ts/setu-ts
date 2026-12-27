@@ -660,6 +660,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
     if (this.#ready) {
       return;
     }
+    this.#registry.reopen();
     // `disconnect()` closes what it finds; what opens after it is closed here.
     const generation = this.#generation;
     const refuseStopped = async (...opened: Array<{ disconnect(): Promise<void> }>) => {
@@ -882,6 +883,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     this.#running.stopOpening(phase);
     const consumers = [...this.#activeConsumers.values()].filter((entry) => entry.phase === phase);
     for (const entry of consumers) {
@@ -1082,6 +1084,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @throws {DeadLetterTopicNameError} When the dead-letter topic's name is too long
    * @throws {KafkaTopicUnavailableError} When the topic is unknown after the
    *   retry budget
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -1121,6 +1124,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @throws {DeadLetterTopicNameError} As {@linkcode subscribe}
    * @throws {KafkaTopicUnavailableError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1872,6 +1876,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @returns The active subscription
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(

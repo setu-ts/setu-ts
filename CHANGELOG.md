@@ -147,6 +147,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — messaging-plugin** (PR pending) — A `queue`, or the `defaultQueue` of an external
   broker, that is not well-formed Unicode text is refused
   ([upgrade step](docs/upgrading.md#use-well-formed-text-for-queue-and-defaultqueue)).
+- **BREAKING — messaging-plugin** (PR pending) — Once the broker begins to stop, `subscribe`,
+  `subscribeBatch` and `respond` reject on every broker
+  ([upgrade step](docs/upgrading.md#subscribe-while-the-application-starts)).
 
 ### Added
 
@@ -471,9 +474,14 @@ All notable changes to this project are documented here. The format follows
   and a `subscribe` that is still opening when its kind of subscription stops is rejected.
 - **messaging-plugin** (PR pending) — A NATS handler that waits for a reply while the broker
   disconnects still receives it.
-- **messaging-plugin** (PR pending) — After a NATS consumer was created again with another
-  `ack_wait`, long `subscribeBatch` handlers confirm their messages in time for it. Kafka compresses a dead-letter
-  copy first when its key or headers are large.
+- **messaging-plugin** (PR pending) — A RabbitMQ connection attempt that is not complete after 10
+  seconds fails, and a connection that opens after the limit is closed at once.
+- **messaging-plugin** (PR pending) — On Redis Streams, NATS, Pub/Sub and Service Bus, a `connect()`
+  that a `disconnect()` overtakes closes what it opened and rejects. On Redis Streams, a handler's
+  first request during a `disconnect()` still gets its reply.
+- **messaging-plugin** (PR pending) — A NATS `subscribe` or `respond` whose consumer is deleted
+  creates it again. Long handlers then follow the `ack_wait` of the consumer that exists. Kafka
+  compresses a dead-letter copy first when its key or headers are large.
 - **messaging-plugin** (PR pending) — A custom broker whose `drain()` fails is logged also with
   `drainTimeoutMs: 0`.
 - **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a

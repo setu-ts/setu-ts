@@ -35,6 +35,7 @@ import {
   routedPublishAvailable,
   validatePublishOptions,
 } from './publish-options.ts';
+import { stoppingSubscriptionError } from './subscription-registry.ts';
 
 /** The longest wait for the `disconnect()` of a custom broker that is not connected. */
 const UNCONNECTED_CLOSE_MS = 5_000;
@@ -62,6 +63,7 @@ export function asBrokerAdapter(
     drainHandlers?: unknown;
   };
   let connected = false;
+  let stopping = false;
   let warned = false;
   let drained = false;
   const report = (message: string): void => {
@@ -103,6 +105,7 @@ export function asBrokerAdapter(
   const subscribeBatch = instance.subscribeBatch;
   const adapter: MessageBrokerAdapter = {
     connect: async () => {
+      stopping = false;
       await instance.connect();
       connected = true;
     },
@@ -143,6 +146,7 @@ export function asBrokerAdapter(
     subscribe: async (topic, handler, options) => {
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      if (stopping) throw stoppingSubscriptionError();
       return await instance.subscribe(topic, handler, options);
     },
     subscribeWithHeaders: (topic, handler, options) => adapter.subscribe(topic, handler, options),
@@ -157,6 +161,7 @@ export function asBrokerAdapter(
     respond: async (topic, handler, options) => {
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      if (stopping) throw stoppingSubscriptionError();
       return await instance.respond(topic, handler, options);
     },
     // A built-in broker passed as `instance` waits in both phases. An
@@ -164,6 +169,7 @@ export function asBrokerAdapter(
     // reports no count, so a wait that fails or passes the bound is reported
     // here and never holds up the stop.
     drainHandlers: async (phase, timeoutMs) => {
+      stopping = true;
       if (typeof candidate.drainHandlers === 'function') {
         return await (candidate.drainHandlers as MessageBrokerAdapter['drainHandlers']).call(
           instance,
@@ -230,6 +236,7 @@ export function asBrokerAdapter(
         maxSize: bounds.maxSize,
         maxWaitMs: bounds.maxWaitMs,
       });
+      if (stopping) throw stoppingSubscriptionError();
       const forward = subscribeBatch<T>;
       return await forward.call(instance, topic, handler, validated);
     };

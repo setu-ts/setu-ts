@@ -477,7 +477,15 @@ export class NatsBroker implements MessageBrokerAdapter {
     if (this.#ready) {
       return;
     }
+    this.#registry.reopen();
+    const generation = this.#generation;
+    const refuseStopped = (): void => {
+      if (generation !== this.#generation)
+        throw new Error('NatsBroker was disconnected while it was connecting');
+    };
     const resolved = await resolveClient(this.#url, this.#reconnect, this.#injectedClient);
+    if (generation !== this.#generation) this.#closeQuietly(resolved.connection);
+    refuseStopped();
     this.#connection = resolved.connection;
     // An explicitly supplied factory wins; the module's own is the fallback.
     this.#headersFactory ??= resolved.headersFactory;
@@ -487,9 +495,12 @@ export class NatsBroker implements MessageBrokerAdapter {
     // absent-stream arm makes that reachable on ordinary misconfiguration, so
     // the socket is released before the startup error is rethrown unchanged.
     try {
-      await this.#establishJetStream();
+      await this.#establishJetStream(resolved.connection, refuseStopped);
+      refuseStopped();
     } catch (err) {
       this.#closeQuietly(resolved.connection);
+      // A connection the disconnect closed fails its check in its own way.
+      refuseStopped();
       throw err;
     }
     this.#ready = true;
@@ -505,21 +516,24 @@ export class NatsBroker implements MessageBrokerAdapter {
    * connection for every failure path rather than each throw site repeating
    * the cleanup — a new prerequisite added later cannot forget it.
    *
+   * @param connection - The connection of this attempt
+   * @param refuseStopped - Throws when the broker was disconnected since
    * @throws {JetStreamUnavailableError} When the server has no JetStream
    * @throws {JetStreamStreamError} When the stream is absent without
    *   {@linkcode NatsOptions.streamSubjects}, or the platform refuses it
    */
-  async #establishJetStream(): Promise<void> {
+  async #establishJetStream(connection: INatsConnection, refuseStopped: () => void): Promise<void> {
     // X28-3: the JetStream probe is INSIDE the try so a server without
     // JetStream rejects as a named `JetStreamUnavailableError` rather than a
     // bare `NatsError: 503` (`NO_RESPONDERS` for the `$JS.API` subjects).
-    const realConn = this.#connection as unknown as { jetstreamManager(): Promise<unknown> };
+    const realConn = connection as unknown as { jetstreamManager(): Promise<unknown> };
     let jsm: unknown;
     try {
       jsm = await realConn.jetstreamManager();
     } catch (err) {
       throw new JetStreamUnavailableError(err);
     }
+    refuseStopped();
 
     const jsmTyped = jsm as unknown as {
       streams: {
@@ -549,6 +563,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         throw new JetStreamStreamError(this.#streamName, err);
       }
     }
+    refuseStopped();
     if (!streamExists) {
       // X28-2: NATS refuses a stream capturing every subject unless it is
       // created with `no_ack: true` — and `no_ack` makes `js.publish()`
@@ -587,6 +602,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         (added as { config?: unknown } | null)?.config === undefined
           ? await jsmTyped.streams.info(this.#streamName)
           : added;
+      refuseStopped();
       this.#scheduleSupport = streamScheduleSupport(created, this.#streamName);
       this.#deadLetters = readDeadLetterSupport(created, this.#streamName);
     } else {
@@ -600,7 +616,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     }
 
     // Get JetStream instance unconditionally
-    const realConn2 = this.#connection as unknown as { jetstream(): unknown };
+    const realConn2 = connection as unknown as { jetstream(): unknown };
     this.#js = realConn2.jetstream();
     const sweep = { active: true };
     this.#sweepActive = sweep;
@@ -622,8 +638,11 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param connection - The connection {@linkcode NatsBroker.connect} opened
    */
   #closeQuietly(connection: unknown): void {
-    this.#connection = null;
-    this.#js = null;
+    // A later attempt may have put its own connection here.
+    if (this.#connection === connection) {
+      this.#connection = null;
+      this.#js = null;
+    }
     const conn = connection as { close(): unknown };
     try {
       const closed = conn.close();
@@ -712,6 +731,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     this.#running.stopOpening(phase);
     await Promise.all(
       [...this.#activeConsumers]
@@ -1011,6 +1031,10 @@ export class NatsBroker implements MessageBrokerAdapter {
    * skipped. An attempt is a delivery, so one that ended with its process
    * counts too.
    *
+   * A consumer that is deleted while the subscription is open is created again.
+   * Like any new group it starts at new messages, so what is published in
+   * between is not received, except on a stream with work-queue retention.
+   *
    * @typeParam T - The message payload type
    * @param topic - The subject to subscribe to; it may hold wildcards
    * @param handler - The handler to invoke for each message;
@@ -1027,6 +1051,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    *   without `queue` and `fanOut`
    * @throws {NatsConsumerNameCollisionError} When the queue's consumer name
    *   already belongs to a different queue or topic on the server
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -1313,8 +1338,8 @@ export class NatsBroker implements MessageBrokerAdapter {
           void watch(replacement);
           return;
         } catch (error) {
-          this.#reportLifecycleError('consumer recovery', error);
           if (!receiving) return;
+          this.#reportLifecycleError('consumer recovery', error);
           await this.#pause((cancel) => {
             cancelPause = cancel;
           });
@@ -1328,7 +1353,14 @@ export class NatsBroker implements MessageBrokerAdapter {
         // nats 2.29 resolves the status iterator asynchronously, just like consume().
         for await (const event of await status.call(handle)) {
           if (!receiving || messages !== handle) return;
+          // Missed heartbeats need nothing here: the client then asks for the consumer
+          // itself, and reports it here when the server no longer has it.
           if (event.type === 'consumer_not_found' || event.type === 'consumer_deleted') {
+            if (!consumer.transient) {
+              this.#logger?.warn(
+                `The NATS consumer of ${JSON.stringify(topic)} no longer exists; it is created again`,
+              );
+            }
             await recover();
             return;
           }
@@ -1349,7 +1381,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     };
     const active = this.#subscription(phase, consumer, deliveries, stopReceiving);
     await this.#activate(active, isStopped);
-    if (consumer.transient) void watch(messages);
+    void watch(messages);
     return markFanOut({ unsubscribe: active.close }, wantsFanOut(options));
   }
 
@@ -1468,6 +1500,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @throws {QueueTopicConflictError} As {@linkcode subscribe}
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @throws {NatsConsumerNameCollisionError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1661,6 +1694,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param handler - Invoked per request; its result is returned to the caller
    * @param options - Consumer group behavior
    * @returns The active subscription
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(

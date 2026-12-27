@@ -1,0 +1,132 @@
+/** A Redis Streams reply inbox that opens while its broker disconnects, and one that begins too late. */
+import { describe, expect, it, vi } from 'vitest';
+import { RedisStreamsBroker } from '../../src/brokers/redis-streams-broker.ts';
+import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { clockRuntime } from '../fixtures/clock-runtime.ts';
+import { flushCloud } from '../fixtures/cloud-transports.ts';
+import { FakeRedisStreamsClient, ownedByReceiver } from '../fixtures/fake-ioredis-client.ts';
+
+/** Two brokers over one stream client, with a responder on `price`. */
+async function pair(clock: ReturnType<typeof clockRuntime>): Promise<{
+  client: FakeRedisStreamsClient;
+  broker: RedisStreamsBroker;
+  other: RedisStreamsBroker;
+}> {
+  const client = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
+  const start = async (): Promise<RedisStreamsBroker> => {
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+      client,
+      pollIntervalMs: 5,
+    });
+    await broker.connect();
+    return broker;
+  };
+  const [broker, other] = [await start(), await start()];
+  await other.respond('price', () => 7);
+  return { client, broker, other };
+}
+
+/** A client whose `QUIT` the test holds back, so a stop stays between its steps. */
+class HeldQuit extends FakeRedisStreamsClient {
+  readonly gate: Promise<void>;
+  constructor(gate: Promise<void>, now: () => number) {
+    super({ now });
+    this.gate = gate;
+  }
+  override async quit(): Promise<void> {
+    await this.gate;
+    await super.quit();
+  }
+}
+
+describe('a Redis Streams handler that waits for a reply while the broker disconnects', () => {
+  it.each(['before', 'after'] as const)(
+    'receives it when the reply inbox opened %s the disconnect began',
+    async (opened) => {
+      const clock = clockRuntime();
+      const { client, broker, other } = await pair(clock);
+      if (opened === 'before') {
+        await expect(clock.finish(broker.request('price', {}))).resolves.toBe(7);
+      }
+      const gate = Promise.withResolvers<void>();
+      const outcomes: unknown[] = [];
+      await broker.subscribe(
+        'orders',
+        async () => {
+          await gate.promise;
+          outcomes.push(await broker.request('price', {}).catch((error: Error) => error.message));
+        },
+        { queue: 'workers' },
+      );
+      await client.xadd('orders', '*', 'payload', '{}');
+      await clock.advance(5);
+
+      const disconnected = broker.disconnect();
+      gate.resolve();
+      await clock.finish(disconnected);
+
+      expect(outcomes).toEqual([7]);
+      // The inbox stream went with the broker.
+      expect(
+        client.calls.filter(
+          ({ method, args }) =>
+            method === 'call' && args[0] === 'DEL' && String(args[1]).startsWith('rr.inbox.'),
+        ).length,
+      ).toBeGreaterThan(0);
+      await clock.finish(other.disconnect());
+      expect(clock.timerCount()).toBe(0);
+    },
+  );
+
+  it('refuses a request that begins after the inbox closed, and opens nothing for it', async () => {
+    const clock = clockRuntime();
+    const gate = Promise.withResolvers<void>();
+    const client = ownedByReceiver(new HeldQuit(gate.promise, clock.runtime.hrtime));
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+      client,
+      pollIntervalMs: 5,
+    });
+    await broker.connect();
+    const before = client.calls.length;
+    const stopped = broker.disconnect();
+    await flushCloud(); // the stop waits behind the client's QUIT
+    await expect(broker.request('price', {})).rejects.toThrow(
+      'RedisStreamsBroker disconnected while subscribing',
+    );
+    expect(client.calls.length).toBe(before); // nothing was opened for the request
+    gate.resolve();
+    await clock.finish(stopped);
+    expect(clock.timerCount()).toBe(0);
+  });
+
+  it.each(['xinfo', 'xgroup', 'call'] as const)(
+    'refuses an inbox whose opening crosses the close at %s, and opens no reader',
+    async (step) => {
+      const clock = clockRuntime();
+      const client = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
+      const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+        client,
+        pollIntervalMs: 5,
+      });
+      await broker.connect();
+      const gate = Promise.withResolvers<void>();
+      const methods = client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      // The step exists on the fake; the broker reaches it through the instance.
+      const original = methods[step]!.bind(client);
+      vi.spyOn(methods, step).mockImplementationOnce(async (...args: unknown[]) => {
+        await gate.promise;
+        return await original(...args);
+      });
+      const refused = broker.request('price', {});
+      await flushCloud(); // the opening is held at its step
+      const stopped = broker.disconnect(); // waits behind the held open
+      gate.resolve();
+      await expect(refused).rejects.toThrow('RedisStreamsBroker disconnected while subscribing');
+      await clock.finish(stopped);
+      expect(clock.timerCount()).toBe(0);
+      expect(
+        client.calls.filter(({ method }) => method === 'xreadgroup' || method === 'xread'),
+      ).toEqual([]);
+    },
+  );
+});

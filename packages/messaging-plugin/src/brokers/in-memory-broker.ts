@@ -137,6 +137,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    */
   // eslint-disable-next-line require-await
   async connect(): Promise<void> {
+    this.#registry.reopen();
     this.#disconnected = false;
     this.#ready = true;
   }
@@ -184,6 +185,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @returns How many handlers still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     if (phase === 'shared') return 0;
     const started = this.#runtime.hrtime();
     if (timeoutMs > 0) this.#flushBatches();
@@ -524,6 +526,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
    *   without `queue` and `fanOut`
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -601,6 +604,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} As {@linkcode subscribe}
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -727,6 +731,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @returns The active subscription
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(
