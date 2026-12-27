@@ -441,8 +441,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     );
     this.#ended++;
     this.#inboxClosed = true;
-    // Bounded, as Redis may no longer answer an inbox that is opening. An open one ends its
-    // blocking read first.
+    // Bounded, as Redis may no longer answer an inbox that is opening. Closing an
+    // open one waits up to 5 s for its blocking read.
     const readMs = Math.min(this.#blockSizeMs || SHUTDOWN_DRAIN_MS, SHUTDOWN_DRAIN_MS);
     await this.#rr.close({ retireBoundMs: readMs + CLEANUP_MS }).catch(note);
     if (this.#pollTimer !== undefined) this.#runtime.clearInterval(this.#pollTimer);

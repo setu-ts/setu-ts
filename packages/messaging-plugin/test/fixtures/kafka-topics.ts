@@ -35,7 +35,8 @@ export async function createServedTopics(
  *
  * @param admin - The connected admin (only `fetchTopicOffsets` is used)
  * @param topic - The topic whose offsets must be served
- * @param timeoutMs - How long the topic has to start serving
+ * @param timeoutMs - How long the topic has to start serving; shorter than a test may
+ *   take, so that this error is the one reported
  * @returns The served offsets
  * @throws When a non-serving error reaches the poll, that error, unchanged
  * @throws When the topic never serves, an {@linkcode Error} carrying the last
@@ -44,7 +45,7 @@ export async function createServedTopics(
 export async function fetchTopicOffsets(
   admin: Pick<Admin, 'fetchTopicOffsets'>,
   topic: string,
-  timeoutMs = 30_000,
+  timeoutMs = 20_000,
 ): ReturnType<Admin['fetchTopicOffsets']> {
   const deadline = performance.now() + timeoutMs;
   // Every failing pass either rethrows a non-serving error, throws at the

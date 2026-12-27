@@ -1,7 +1,7 @@
 /** A Redis Streams reply inbox that opens while its broker disconnects, and one that begins too late. */
 import { describe, expect, it, vi } from 'vitest';
+import type { IRuntimeServices } from '@setu-ts/common';
 import { RedisStreamsBroker } from '../../src/brokers/redis-streams-broker.ts';
-import { RequestReplyCore } from '../../src/brokers/request-reply-core.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { flushCloud } from '../fixtures/cloud-transports.ts';
@@ -37,6 +37,27 @@ class HeldQuit extends FakeRedisStreamsClient {
   override async quit(): Promise<void> {
     await this.gate;
     await super.quit();
+  }
+}
+
+/** A client whose group reads wait for their `BLOCK` time when there is nothing to read. */
+class BlockingReads extends FakeRedisStreamsClient {
+  waiting = 0;
+  readonly runtime: IRuntimeServices;
+  constructor(runtime: IRuntimeServices) {
+    super({ now: runtime.hrtime });
+    this.runtime = runtime;
+  }
+  override async xreadgroup(...args: string[]): Promise<unknown[][] | null> {
+    const found = await super.xreadgroup(...args);
+    const at = args.indexOf('BLOCK');
+    if (found !== null || at < 0) return found;
+    this.waiting++;
+    await new Promise<void>((resolve) => {
+      this.runtime.setTimeout(resolve, Number(args[at + 1]));
+    });
+    this.waiting--;
+    return null;
   }
 }
 
@@ -156,23 +177,30 @@ describe('a Redis Streams handler that waits for a reply while the broker discon
     await refused;
   });
 
-  it.each([
-    [2_000, 3_000],
-    [0, 6_000],
-  ])(
-    'waits for the blocking read of an open inbox (blockSizeMs %i)',
-    async (blockSizeMs, bound) => {
+  it.each([2_000, 0])(
+    'removes an open inbox after its blocking read ends (blockSizeMs %i)',
+    async (blockSizeMs) => {
       const clock = clockRuntime();
+      const client = new BlockingReads(clock.runtime);
+      const error = vi.fn();
       const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
-        client: new FakeRedisStreamsClient({ now: clock.runtime.hrtime }),
+        client,
         pollIntervalMs: 5,
         blockSizeMs,
+        logger: { error, warn: vi.fn() },
       });
       await broker.connect();
-      const close = vi.spyOn(RequestReplyCore.prototype, 'close');
+      const refused = broker.request('price', {}).catch((reason: Error) => reason.message);
+      await clock.advance(50);
+      expect(client.waiting).toBe(1);
       await clock.finish(broker.disconnect());
-      expect(close).toHaveBeenCalledWith({ retireBoundMs: bound });
-      close.mockRestore();
+      await refused;
+      expect(client.waiting).toBe(0);
+      const removed = client.calls.filter(
+        ({ method, args }) => method === 'call' && args[0] === 'DEL',
+      );
+      expect(removed.map(({ args }) => args[1])).toEqual([expect.stringMatching(/^rr\.inbox\./u)]);
+      expect(error).not.toHaveBeenCalled();
     },
   );
 

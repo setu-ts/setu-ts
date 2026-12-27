@@ -219,7 +219,9 @@ describe('Kafka, disconnected while it connects', () => {
       const refused = expect(broker.connect()).rejects.toThrow(
         'disconnected while it was connecting',
       );
-      await flushCloud();
+      await vi.waitFor(() =>
+        expect(late === 'producer' ? producer.connect : admin.connect).toHaveBeenCalled(),
+      );
       await clock.finish(broker.disconnect());
       gate.resolve();
       await refused;
@@ -253,7 +255,7 @@ describe('Kafka through a client without an admin, disconnected while it connect
     const refused = expect(broker.connect()).rejects.toThrow(
       'disconnected while it was connecting',
     );
-    await flushCloud();
+    await vi.waitFor(() => expect(producer.connect).toHaveBeenCalled());
     await clock.finish(broker.disconnect());
     gate.resolve();
     await refused;
