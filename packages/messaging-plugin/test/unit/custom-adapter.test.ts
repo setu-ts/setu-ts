@@ -373,4 +373,20 @@ describe('asBrokerAdapter', () => {
     await vi.waitFor(() => expect(warnings).toHaveLength(1));
     expect(warnings[0]).toMatch(/^Custom message broker did not drain: .*busy/);
   });
+
+  it('drains a custom broker again when it is connected a second time', async () => {
+    const drain = vi.fn((): Promise<void> => Promise.resolve());
+    const adapter = asBrokerAdapter(createMinimalBroker({ drain }));
+    const stop = async (): Promise<void> => {
+      await adapter.drainHandlers!('shared', 50);
+      await adapter.drainHandlers!('rest', 50);
+      await adapter.disconnect();
+    };
+    await adapter.connect();
+    await stop();
+    expect(drain).toHaveBeenCalledTimes(1);
+    await adapter.connect();
+    await stop();
+    expect(drain).toHaveBeenCalledTimes(2);
+  });
 });

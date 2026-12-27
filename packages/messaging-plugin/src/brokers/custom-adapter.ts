@@ -106,6 +106,7 @@ export function asBrokerAdapter(
   const adapter: MessageBrokerAdapter = {
     connect: async () => {
       stopping = false;
+      drained = false;
       await instance.connect();
       connected = true;
     },

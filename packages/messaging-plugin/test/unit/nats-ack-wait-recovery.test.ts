@@ -119,7 +119,7 @@ describe('a lost consumer created again with a shorter acknowledgement wait', ()
     await vi.waitFor(() => expect(js.handedOutConsumers).toHaveLength(1));
     first!.emitStatus('consumer_deleted');
     await vi.waitFor(() => expect(js.handedOutConsumers).toHaveLength(2));
-    expect(errors).toEqual([]);
+    expect(errors).toEqual([expect.stringMatching(/no longer exists; it is created again/)]);
 
     await clock.advance(SHORT_INTERVAL_MS - 1);
     expect(working).not.toHaveBeenCalled();

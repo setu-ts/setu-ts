@@ -484,6 +484,8 @@ All notable changes to this project are documented here. The format follows
   compresses a dead-letter copy first when its key or headers are large.
 - **messaging-plugin** (PR pending) — A custom broker whose `drain()` fails is logged also with
   `drainTimeoutMs: 0`.
+- **messaging-plugin** (PR pending) — A custom broker that is connected again is drained at each
+  stop.
 - **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a
   command that node-redis drops in `destroy()`.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,

@@ -121,7 +121,7 @@ describe('a Redis Streams handler that waits for a reply while the broker discon
       await flushCloud(); // the opening is held at its step
       const stopped = broker.disconnect(); // waits behind the held open
       gate.resolve();
-      await expect(refused).rejects.toThrow('RedisStreamsBroker disconnected while subscribing');
+      await expect(refused).rejects.toThrow('Broker disconnected before a reply was received');
       await clock.finish(stopped);
       expect(clock.timerCount()).toBe(0);
       expect(

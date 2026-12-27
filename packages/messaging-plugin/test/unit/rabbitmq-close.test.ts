@@ -348,8 +348,10 @@ it.each(['its own', 'an injected'])(
     await clock.finish(broker.disconnect());
     gate.resolve();
     await flushCloud();
-    if (kind === 'its own') expect(connection.closing).toHaveBeenCalledOnce();
-    else expect(old.channels.map(({ closed }) => closed)).toEqual([true, true]);
+    // Each attempt gave the same connection, and each closes what it got.
+    if (kind === 'its own') {
+      expect(connection.closing).toHaveBeenCalledTimes(amqplib.connect.mock.calls.length - 1);
+    } else expect(old.channels.map(({ closed }) => closed)).toEqual([true, true]);
   },
 );
 

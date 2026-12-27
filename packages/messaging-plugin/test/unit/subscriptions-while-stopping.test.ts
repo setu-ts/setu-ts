@@ -148,7 +148,7 @@ describe('a stopping application takes no new subscription', () => {
       // Before the stop the three calls open their subscriptions.
       await broker.subscribe('work', handler, { queue: 'wq' });
       // Every arm in this table offers batch subscriptions.
-      await broker.subscribeBatch!('batch', handler, { queue: 'bq', maxSize: 2, maxWaitMs: 10 });
+      await broker.subscribeBatch!('batch', handler, { queue: 'bq', maxSize: 2, maxWaitMs: 1000 });
       await broker.respond('rpc', () => 'reply');
 
       await clock.finish(broker.drainHandlers('shared', 0));
@@ -157,7 +157,7 @@ describe('a stopping application takes no new subscription', () => {
 
       await expect(broker.subscribe('late', handler, { queue: 'lq' })).rejects.toThrow(STOPS);
       await expect(
-        broker.subscribeBatch!('late', handler, { queue: 'lq', maxSize: 2, maxWaitMs: 10 }),
+        broker.subscribeBatch!('late', handler, { queue: 'lq', maxSize: 2, maxWaitMs: 1000 }),
       ).rejects.toThrow(STOPS);
       await expect(broker.respond('late-rpc', () => 'reply')).rejects.toThrow(STOPS);
       await expect(broker.subscribeWithHeaders('late', handler, { queue: 'lq' })).rejects.toThrow(
@@ -173,8 +173,9 @@ describe('a stopping application takes no new subscription', () => {
       // Connected again, subscriptions open again.
       await clock.finish(broker.disconnect());
       await broker.connect();
+      const again = opened();
       await broker.subscribe('work', handler, { queue: 'wq2' });
-      if (counts) expect(opened()).toBeGreaterThan(openedAtStop);
+      if (counts) expect(opened()).toBe(again + 1);
       await clock.finish(broker.disconnect());
     },
   );

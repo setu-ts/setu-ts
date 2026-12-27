@@ -19,6 +19,7 @@ async function setup(method: 'subscribe' | 'respond' = 'subscribe') {
       ? await broker.subscribe('orders', () => {}, options)
       : await broker.respond('orders', () => 1, options);
   const jsm = await client.jetstreamManager();
+  const js = client.jetstream();
   const added = (): unknown[] =>
     jsm.calls.filter((call) => call.method === 'consumers.add').map((call) => call.args[1]);
   return {
@@ -28,7 +29,7 @@ async function setup(method: 'subscribe' | 'respond' = 'subscribe') {
     logger,
     subscription,
     added,
-    readers: () => client.jetstream().handedOutConsumers,
+    readers: () => js.handedOutConsumers,
   };
 }
 

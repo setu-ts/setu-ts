@@ -47,7 +47,7 @@ vi.doMock('ioredis', async () => {
 });
 vi.doMock('@google-cloud/pubsub', async () => {
   await state.pubsubGate;
-  return { PubSub: pubsubStub };
+  return { PubSub: pubsubStub, Duration: undefined };
 });
 vi.doMock('nats', () => ({
   connect: () => state.connectNats(),
@@ -237,9 +237,15 @@ describe('NatsBroker, disconnected while it connects', () => {
       const base = server.client;
       const gate = Promise.withResolvers<void>();
       const closes = vi.fn(() => base.close());
+      let held = true;
       const client: INatsConnection = {
         ...base,
-        jetstreamManager: () => gate.promise.then(() => base.jetstreamManager()),
+        // Only the first attempt is held.
+        jetstreamManager: () => {
+          const first = held;
+          held = false;
+          return first ? gate.promise.then(() => base.jetstreamManager()) : base.jetstreamManager();
+        },
         close: () => closes(),
       };
       const broker = new NatsBroker(clock.runtime, new JsonSerializer(), {
