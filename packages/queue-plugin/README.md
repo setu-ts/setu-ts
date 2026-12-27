@@ -749,9 +749,11 @@ Dead letters:
 - A stored job that cannot be read is moved to the dead set, and the other jobs run.
 - Read jobs with `getJob` and schedules with `listRecurring`, not from the keys.
 
-Without `eval`, recurring schedules keep the separate commands: several replicas can add one due
-time twice, and a recurring operation is refused when the client has neither `eval` nor raw commands
-(`call`).
+Without `eval`, recurring schedules keep the separate commands:
+
+- Several replicas can add one due time twice. So can one replica that stores its schedule again
+  after the Redis clock went back.
+- A recurring operation is refused when the client has neither `eval` nor raw commands (`call`).
 
 ### Claims and dead workers
 
