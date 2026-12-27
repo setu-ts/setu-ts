@@ -36,7 +36,7 @@ export async function createServedTopics(
  * @param admin - The connected admin (only `fetchTopicOffsets` is used)
  * @param topic - The topic whose offsets must be served
  * @param timeoutMs - How long to keep asking. A request that is under way is not cut
- *   short, and kafkajs retries inside it for about 10 s, so a test allows more than both
+ *   short, and kafkajs retries inside it for about 10 s
  * @returns The served offsets
  * @throws When a non-serving error reaches the poll, that error, unchanged
  * @throws When the topic never serves, an {@linkcode Error} carrying the last

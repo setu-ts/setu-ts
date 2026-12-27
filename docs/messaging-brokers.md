@@ -915,7 +915,7 @@ disconnected the moment its join settles or fails. Until then the process stays 
 delivered in that window is left uncommitted for the group to redeliver. On a broker with Kafka's
 default `group.initial.rebalance.delay.ms` (3 s), stopping an application moments after it started
 takes a few seconds. Against a server that accepts the connection and never answers, a stop takes
-about 10 seconds, and the process ends about a minute later.
+about 10 seconds, and with the default `retry` the process ends about a minute later.
 
 ## Fan-out subscriptions
 

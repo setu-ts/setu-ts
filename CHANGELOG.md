@@ -480,8 +480,8 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (PR pending) — A Redis consumer group that is created again reads from its
   old place, also when the first try fails, and no longer counts as unreachable when only the expiry
   of a reply inbox could not be set.
-- **messaging-plugin** (PR pending) — A stop while the broker still connects closes the connection,
-  and a `subscribe` that is still opening when its kind of subscription stops is rejected.
+- **messaging-plugin** (PR pending) — A connection that opens after the broker was stopped is
+  closed, and a `subscribe` that is still opening when its kind of subscription stops is rejected.
 - **messaging-plugin** (PR pending) — A NATS handler that waits for a reply while the broker
   disconnects still receives it.
 - **messaging-plugin** (PR pending) — A RabbitMQ connection attempt that is not complete after 10
