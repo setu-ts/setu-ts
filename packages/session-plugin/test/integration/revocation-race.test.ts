@@ -668,7 +668,7 @@ describe('two regenerations of one id, the later one replacing the link of the e
     expect(await firstCommit).toBe('written');
     const out = makeContext({ headers: { cookie: cookieOf(second!.response.setCookies()) } });
     const session = await service.load(out.ctx);
-    expect(session.get('user')).toBe('u1');
+    expect(session.get('userId')).toBe('u1');
     session.destroy();
     await service.commit(out.ctx, session);
     expect(await userOf(service, cookieOf(first!.response.setCookies()))).toBeUndefined();
