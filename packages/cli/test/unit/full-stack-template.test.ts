@@ -846,7 +846,7 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
       const dev = files.find((file) => file.path === 'dev.ts')!.contents;
       for (const [from, to] of [
         ['// This machine only.', '// A file module'],
-        ['// As Vite does on its own port', '// Re-read on every request'],
+        ['// Allows what Vite allows on its own port', '// Re-read on every request'],
         ['app.middleware.add(', 'app.router.get('],
       ] as const) {
         expect(part(dev, from, to), runtime).toBe(part(example, from, to));

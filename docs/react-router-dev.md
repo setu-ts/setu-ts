@@ -16,8 +16,8 @@ restarting the application; the browser gets Hot Module Replacement and React Fa
 production build runs in this loop.
 
 Both ports answer only on this machine. `DEV_HOST=0.0.0.0` opens the application port to your
-network. A host name other than `localhost` or an IP address needs `server.allowedHosts` in
-`vite.config.ts`.
+network, project source included, so use it on a network you trust. A host name other than
+`localhost` or an IP address needs `server.allowedHosts` in `vite.config.ts`.
 
 For production, Node runs `npm run build` then `npm start`; Bun runs `bun run build` then
 `bun run start`. Deno runs `deno task build` then `deno task start`. These entries use the compiled
@@ -253,8 +253,8 @@ app.router.get(`${BASE}*`, async (ctx) => {
 await app.start({ port: 5299, hostname: '127.0.0.1' });
 ```
 
-In a container, or to open the application from another device, listen on `'0.0.0.0'` instead, and
-list any host name you use in `server.allowedHosts`.
+In a container, or to open the application from another device, listen on `'0.0.0.0'` instead, on a
+network you trust, and list any host name you use in `server.allowedHosts`.
 
 `/__vite/*` carries one static segment while the plugin's `/*` catch-all carries none, so it
 outranks it under the precedence rules in PUBLIC_API.md — registering it _after_ `ReactRouterPlugin`

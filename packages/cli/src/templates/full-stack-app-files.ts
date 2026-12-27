@@ -1001,7 +1001,8 @@ Both ports answer only on this machine. To open the application from a phone or 
 \`DEV_HOST=0.0.0.0\`, on a network you trust. Reload the page there after an edit: the HMR socket
 stays on this machine. Sign-in and other forms fail there over plain HTTP, because the browser drops
 the \`Secure\` session cookie: add \`cookie: { secure: 'auto' }\` to \`session\` in
-\`setu.config.ts\` to use them.
+\`setu.config.ts\` to use them. Production reads that file too: behind an HTTPS proxy, set
+\`TRUSTED_PROXIES\` there, or the cookie loses \`Secure\`.
 
 A request for another host name than \`localhost\` or an IP address, such as
 a tunnel's or a Compose service's, is answered with 403 until \`server.allowedHosts\` in
