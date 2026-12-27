@@ -416,14 +416,23 @@ export function loader({ context }: { context: { get<V>(key: RouterContextKey<V>
 
 A generated module's `/api` routes guard on `src/shared/require-signed-in.ts`. Test
 `ctx.request.user` — the principal the auth middleware set — and keep the 401 answer exactly as
-rendered:
+rendered. `authenticationFailureInit` gives the `503` for a request whose sign-in could not be
+checked:
 
 ```typescript
+import { authenticationFailureInit, respondWithError } from '@setu-ts/common';
 import type { MiddlewareFunction } from '@setu-ts/common';
 import { unauthorized } from '@setu-ts/exceptions';
 
 export const requireSignedIn: MiddlewareFunction = async (ctx, next) => {
-  if (ctx.request.user === undefined) throw unauthorized('Sign in first.');
+  if (ctx.request.user === undefined) {
+    const failure = authenticationFailureInit(ctx);
+    if (failure !== undefined) {
+      respondWithError(ctx, failure);
+      return;
+    }
+    throw unauthorized('Sign in first.');
+  }
   await next();
 };
 ```
