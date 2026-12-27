@@ -12,7 +12,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
-### Close the Redis clients you pass in
+### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's
 `distributedLock`, `RealtimeBackplanePlugin`, `CachePlugin` or the Redis Streams broker.
@@ -21,14 +21,14 @@ These plugins no longer close it when the application stops, so close it yoursel
 `app.stop()`; an open client can keep the process running. Clients a plugin builds from a `url`, or
 from `fromNodeRedis(() => ...)`, are still closed for you.
 
-### Expect JSON copies from the memory queue
+### Expect JSON copies from the `memory` queue
 
 **Who:** applications and tests that use the `memory` queue adapter.
 
 A processor now receives a copy of the payload as JSON gives it: a `Date` arrives as a string, and a
 `bigint` rejects `add()`. In tests, compare payloads by value (`toEqual`), not by reference.
 
-### Leave out event metadata you do not have
+### Leave out metadata you do not have in `publishIntegrationEvent`
 
 **Who:** producers that pass `null` for `correlationId`, `causationId` or `aggregateId`.
 
@@ -42,14 +42,14 @@ pass `undefined`.
 Such a write never joined your transaction, and is now a compile error and a `TypeError`. Pass the
 unit of work the `db.transaction(async (uow) => ...)` callback receives.
 
-### Update a hand-written Redis lock client
+### Update a hand-written `IRedisLockClient`
 
 **Who:** applications whose `distributedLock.client` is neither ioredis nor `fromNodeRedis`.
 
 The lock now calls `set(key, value, 'PX', ttl, 'NX')`; the flags were in the order
 `'NX', 'PX', ttl`.
 
-### Raise `amqplib` to `^2.4.5`
+### Raise `amqplib` to 2.4.5 or later
 
 **Who:** applications that use RabbitMQ with `@setu-ts/messaging-plugin` or `@setu-ts/queue-plugin`.
 
@@ -59,7 +59,7 @@ another version, install it under another name and pass its connection as `clien
 its types under that name (`@types/<name>@npm:@types/amqplib@0.10`). The plugins do not reopen a
 connection you pass in: when it is lost, restart the application.
 
-### Give every subscription its own queue
+### Give every subscription its own `queue`
 
 **Who:** applications that subscribe two topics with one `queue`, subscribe one topic twice without
 `queue` and `fanOut`, or pass an empty `queue`.
@@ -68,7 +68,7 @@ These are now refused, with `QueueTopicConflictError`, `SharedDefaultQueueError`
 Use one queue per topic, and leave `queue` out for the default. For two subscribers of one topic,
 give each its own `queue`, or pass `fanOut: true` to give each every message.
 
-### Subscribe before you publish to a new group
+### Subscribe with `messaging-plugin` before you publish to a new group
 
 **Who:** applications on Redis Streams or NATS whose new subscribers expect old messages.
 
@@ -76,7 +76,7 @@ A group that is new on the server now starts at the messages published after it,
 stream with work-queue retention. Groups that exist go on where they stopped. In tests, subscribe
 first.
 
-### Create the dead-letter topics of Kafka and NATS
+### Create the Kafka and NATS dead-letter topics of `consumerRetry`
 
 **Who:** applications on Kafka without `auto.create.topics.enable`, or on a NATS stream they created
 themselves.
@@ -87,21 +87,21 @@ Create the topic `<topic>.dead.<group>` for each Kafka subscription, or add the 
 message whose attempts are used up holds its Kafka partition, or is retried on NATS.
 `consumerRetry: false` keeps no copy.
 
-### Set `concurrency: 1` for handlers that need order
+### Set `concurrency` to 1 for handlers that need order
 
 **Who:** applications on NATS or Pub/Sub whose handlers rely on running one at a time.
 
 Up to 32 handlers of one subscription now run at once. Set `concurrency: 1`, or on Pub/Sub publish
 with an `orderingKey`.
 
-### Keep handled Redis stream messages if you read them
+### Set `trimHandled: false` to keep handled Redis stream messages
 
 **Who:** applications on Redis Streams that read a stream again later, or outside the framework.
 
 Messages every group has handled are now removed after an hour. Set `trimHandled: false` to keep
 them. A group nobody uses any more holds messages back: delete it with `XGROUP DESTROY`.
 
-### Give the process more time to stop
+### Give the process more time to stop (`drainTimeoutMs`)
 
 **Who:** applications deployed with manifests generated before this release.
 
@@ -109,7 +109,7 @@ A stop now also waits up to 5 seconds each for message handlers and scheduled jo
 `terminationGracePeriodSeconds` and `stop_grace_period` to 45 seconds, or lower the waits
 ([shutdown times](./deployment.md#how-the-pieces-line-up)).
 
-### Expect new cache keys in Redis
+### Expect new `cache:` keys in Redis
 
 **Who:** applications with `CachePlugin({ store: 'redis' })`.
 
@@ -117,7 +117,7 @@ Without a `prefix`, keys now start with `cache:default:` or `cache:<name>:`. The
 once, and sessions stored in it are signed out. Old entries stay until their TTL ends, and without a
 TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then rejects.
 
-### Check the routes behind a response cache
+### Check the routes behind `cacheMiddleware` and `cacheApiMiddleware`
 
 **Who:** applications that use `cacheMiddleware` or `cacheApiMiddleware`.
 

@@ -10,14 +10,14 @@ All notable changes to this project are documented here. The format follows
 
 - **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (PR pending) — A Redis
   client you pass in stays open when the application stops; the plugins close only the clients they
-  create ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-in)).
+  create ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).
 - **BREAKING — queue-plugin** (PR pending) — The memory queue stores payloads as JSON and gives each
   attempt its own copy, as Redis does
   ([upgrade step](docs/upgrading.md#expect-json-copies-from-the-memory-queue)).
 - **BREAKING — messaging-plugin** (PR pending) — `publishIntegrationEvent` and `outbox.write` refuse
   `null` or other non-string causal fields, and payloads whose `toJSON` returns nothing; every
   consumer refused them already
-  ([upgrade step](docs/upgrading.md#leave-out-event-metadata-you-do-not-have)).
+  ([upgrade step](docs/upgrading.md#leave-out-metadata-you-do-not-have-in-publishintegrationevent)).
 - **BREAKING — messaging, audit, common** (PR pending) — An outbox write and a scoped audit write
   refuse the database service; pass the unit of work of your transaction
   ([upgrade step](docs/upgrading.md#pass-the-unit-of-work-to-outboxwrite-and-auditlog)).
@@ -27,37 +27,37 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#give-every-subscription-its-own-queue)).
 - **BREAKING — messaging-plugin** (PR pending) — A new consumer group starts at the messages
   published after it, on Redis Streams and NATS (except a work-queue stream) as on Kafka
-  ([upgrade step](docs/upgrading.md#subscribe-before-you-publish-to-a-new-group)).
+  ([upgrade step](docs/upgrading.md#subscribe-with-messaging-plugin-before-you-publish-to-a-new-group)).
 - **BREAKING — messaging-plugin** (PR pending) — Kafka and NATS try a failing message five times and
   then keep a copy in a dead-letter topic or subject; `consumerRetry` changes this
-  ([upgrade step](docs/upgrading.md#create-the-dead-letter-topics-of-kafka-and-nats)).
+  ([upgrade step](docs/upgrading.md#create-the-kafka-and-nats-dead-letter-topics-of-consumerretry)).
 - **BREAKING — messaging-plugin** (PR pending) — NATS and Pub/Sub run up to 32 handlers of one
   subscription at once; `concurrency` changes it
-  ([upgrade step](docs/upgrading.md#set-concurrency-1-for-handlers-that-need-order)).
+  ([upgrade step](docs/upgrading.md#set-concurrency-to-1-for-handlers-that-need-order)).
 - **BREAKING — messaging-plugin** (PR pending) — Redis Streams removes messages an hour after every
   group has handled them; `trimHandled: false` keeps them, `maxStreamLength` caps a stream
-  ([upgrade step](docs/upgrading.md#keep-handled-redis-stream-messages-if-you-read-them)).
+  ([upgrade step](docs/upgrading.md#set-trimhandled-false-to-keep-handled-redis-stream-messages)).
 - **BREAKING — queue, scheduler** (PR pending) — `IRedisQueueClient` and `IRedisLockClient` accept
   an ioredis client without a cast. The lock now passes `PX`, the time and then `NX` to `set`, which
   a hand-written client must accept
-  ([upgrade step](docs/upgrading.md#update-a-hand-written-redis-lock-client)).
+  ([upgrade step](docs/upgrading.md#update-a-hand-written-iredislockclient)).
 - **BREAKING — messaging, queue** (PR pending) — RabbitMQ needs `amqplib` 2.4.5 or later, which
   takes in that library's published security fixes; 0.10 is no longer accepted
-  ([upgrade step](docs/upgrading.md#raise-amqplib-to-245)).
+  ([upgrade step](docs/upgrading.md#raise-amqplib-to-245-or-later)).
 - **BREAKING — messaging, scheduler** (PR pending) — A stop waits up to 5 seconds each for running
   message handlers and scheduled jobs. Manifests generated earlier may end the process before that
-  ([upgrade step](docs/upgrading.md#give-the-process-more-time-to-stop)).
+  ([upgrade step](docs/upgrading.md#give-the-process-more-time-to-stop-draintimeoutms)).
 - **BREAKING — cache-plugin** (PR pending) — The Redis store puts `cache:<name>:` before its keys by
   default, and `clear()` rejects with an empty `prefix`
   ([upgrade step](docs/upgrading.md#expect-new-cache-keys-in-redis)).
 - **BREAKING — cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and
   `cacheApiMiddleware` follow one set of rules for what is stored and who is answered from it, and
   both store under new keys
-  ([upgrade step](docs/upgrading.md#check-the-routes-behind-a-response-cache)).
+  ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
 - **BREAKING — cache-plugin** (PR pending) — `CachedResponsePayload` keeps its headers as a list of
   `StoredHeader` and requires `vary`, `cacheControl`, `storedAt`, `expiresAt` and `age`; read stored
   responses through `cacheMiddleware`
-  ([upgrade step](docs/upgrading.md#check-the-routes-behind-a-response-cache)).
+  ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
 - **BREAKING — cache-plugin** (PR pending) — `getOrSet` passes a failed load on to every caller that
   waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
   TTL, and `set` inside a database transaction writes after the commit

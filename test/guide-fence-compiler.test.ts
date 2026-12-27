@@ -318,12 +318,12 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 8,
   },
   'docs/messaging-brokers.md': {
-    total: 6,
+    total: 7,
     ts: 6,
     compile: 6,
     external: 0,
     pseudocode: 0,
-    skipped: 0,
+    skipped: 1,
   },
   'docs/messaging-reliability.md': {
     total: 16,
@@ -445,12 +445,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
-  total: 493,
+  // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
+  total: 494,
   ts: 358,
   compile: 325,
   external: 33,
   pseudocode: 0,
-  skipped: 135,
+  skipped: 136,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
