@@ -104,7 +104,7 @@ it('M131b 3.13 reader faults suspend one request without deleting or rotating it
     const service = app.services.get<ISessionService>(CAPABILITIES.SESSION);
     const before = await service.fromHeaders(new Headers({ cookie }));
     unavailable = true;
-    expect((await jar.fetch(app, '/me')).status).toBe(401);
+    expect((await jar.fetch(app, '/me')).status).toBe(503);
     const after = await service.fromHeaders(new Headers({ cookie }));
     expect(after).toEqual(before);
     expect(after?.data[AUTH_SESSION_KEY]).toBeDefined();

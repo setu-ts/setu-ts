@@ -13,9 +13,9 @@
 /**
  * Converts a PEM-encoded key to DER bytes.
  *
- * Tolerates CRLF line endings and surrounding blank lines, both of which appear
- * in service-account keys that have been round-tripped through JSON or an
- * environment variable.
+ * Tolerates CRLF line endings, surrounding blank lines and the two characters
+ * `\n` in place of a line break, all of which appear in service-account keys
+ * that have been round-tripped through JSON or an environment variable.
  *
  * @param pem - PEM-encoded key string
  * @param label - Expected PEM label
@@ -30,7 +30,7 @@
  */
 export function pemToDer(pem: string, label: 'PRIVATE KEY'): Uint8Array {
   const lines = pem
-    .replace(/\r\n/g, '\n')
+    .replace(/\\r\\n|\\n|\r\n/g, '\n')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0);

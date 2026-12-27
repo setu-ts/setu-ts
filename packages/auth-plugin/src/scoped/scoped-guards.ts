@@ -15,6 +15,7 @@ import {
   respondWithError,
   markAccessDecided,
   respondWithAuthorizationFailure,
+  usablePrincipal,
   SCOPED_RBAC_POLICY,
   scopedPermissionAbility,
   scopedRoleAbility,
@@ -120,7 +121,7 @@ function scopedGuard(
       respondWithAuthorizationFailure(ctx, 'not-configured');
       return;
     }
-    const user = ctx.request.user ?? null;
+    const user = usablePrincipal(ctx.request.user) ?? null;
     const service = ctx.services.get<IAuthorizationPolicyService>(
       CAPABILITIES.AUTHORIZATION_POLICIES,
     );

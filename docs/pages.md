@@ -8,7 +8,8 @@ middleware. An anonymous GET, or an unsafe request from a session that has not s
 its CSRF token), answers a Problem Details 401; an unsafe request without the token answers 403 from
 the CSRF check first; a signed-in session passes. The routes serve a caller outside the app —
 another service, a mobile client or a script — which signs in the way a browser does; a bearer-token
-client needs a bearer check added to `requireSignedIn`.
+client needs a bearer check added to `requireSignedIn`, as the guard in
+[the full-stack template](auth-sign-in.md#in-the-full-stack-template) does.
 
 The `full-stack` template and the [full-stack example](../apps/full-stack/README.md) follow this
 guide. `setu generate module <name> --page` writes a page with a loader, an action and a CSRF form;

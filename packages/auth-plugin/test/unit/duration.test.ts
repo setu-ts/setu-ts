@@ -77,6 +77,20 @@ describe('parseDuration', () => {
       expect(() => parseDuration('')).toThrow('Duration cannot be empty');
     });
 
+    it.each(['0', '0s', '0.0h', 0, -5, Number.NaN, Infinity, `${'9'.repeat(400)}d`])(
+      'refuses %s: not a finite time above zero',
+      (value) => {
+        expect(() => parseDuration(value)).toThrow('finite time above zero');
+      },
+    );
+
+    it.each([undefined, null, {}, ['1h'], '-5', '1h30m'])(
+      'refuses %j with a TypeError',
+      (value) => {
+        expect(() => parseDuration(value as string)).toThrow(TypeError);
+      },
+    );
+
     it('throws on invalid format', () => {
       expect(() => parseDuration('abc')).toThrow('Invalid duration format');
     });

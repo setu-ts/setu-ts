@@ -6,7 +6,12 @@ import {
   registrationOptionsOf,
   RP_ID,
 } from '../fixtures/passkey-ceremonies.ts';
-import { fromBase64Url, VirtualAuthenticator } from '../fixtures/virtual-authenticator.ts';
+import {
+  buildAuthData,
+  fromBase64Url,
+  VirtualAuthenticator,
+} from '../fixtures/virtual-authenticator.ts';
+import { parseAuthenticatorData } from '../../src/passkeys/authenticator-data.ts';
 
 /**
  * The differential test against the reference implementation (plan §6).
@@ -80,6 +85,33 @@ async function oracleAuthentication(
 }
 
 describe('webauthn differential', () => {
+  it(
+    'reads every combination of the user and backup flags as the reference implementation does',
+    { skip: oracle === null },
+    async () => {
+      const { parseAuthenticatorData: reference } = await import('@simplewebauthn/server/helpers');
+      const refused: number[] = [];
+      // Bits 6 and 7 announce data that these byte strings do not carry.
+      for (let flags = 0; flags < 64; flags++) {
+        const bytes = await buildAuthData({ rpId: RP_ID, flags });
+        const { up, uv, be, bs } = reference(new Uint8Array(bytes)).flags;
+        const ours = parseAuthenticatorData(bytes);
+        if (ours === null) {
+          refused.push(flags);
+          // The reference refuses these too, one step later (`parseBackupFlags`).
+          expect({ be, bs }, `flags ${flags}`).toEqual({ be: false, bs: true });
+        } else {
+          expect([ours.userPresent, ours.userVerified, ours.backedUp], `flags ${flags}`).toEqual([
+            up,
+            uv,
+            bs,
+          ]);
+        }
+      }
+      expect(refused).toHaveLength(16);
+    },
+  );
+
   it(
     'agrees with the reference implementation on a valid registration',
     { skip: oracle === null },

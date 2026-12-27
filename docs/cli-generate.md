@@ -151,7 +151,8 @@ function controller. After moving files, run `setu sync` to rewrite the barrels 
 - The page at `app/routes/_app/<name>._index.tsx` is guarded by `requireUser`. Its action calls the
   service's `parse` and `create`, redirects on success and shows a validation message otherwise.
 - Every `/api/<name>` route is behind sign-in through `src/shared/require-signed-in.ts`. A
-  bearer-token client needs a bearer check added to `requireSignedIn`.
+  bearer-token client needs a bearer check added to `requireSignedIn`, as the guard in
+  [the full-stack template](auth-sign-in.md#in-the-full-stack-template) does.
 - A page may import kernel code only as `import type`, from a `*.token.ts` module through
   `~kernel/*`, or from a data module under `src/shared/`. `setu check` refuses other value imports
   (`setu.E017`).

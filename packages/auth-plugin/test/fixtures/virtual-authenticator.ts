@@ -21,6 +21,7 @@ const FLAG_UP = 0x01;
 const FLAG_AT = 0x40;
 const FLAG_UV = 0x04;
 const FLAG_BE = 0x08;
+const FLAG_BS = 0x10;
 
 /** COSE key-type and curve labels. */
 export const KTY_EC2 = 2;
@@ -209,6 +210,8 @@ export interface AuthDataOptions {
   readonly up?: boolean;
   readonly uv?: boolean;
   readonly backedUp?: boolean;
+  /** Replaces the whole flags byte. */
+  readonly flags?: number;
   /** The credential id, when attested credential data is included. */
   readonly credentialId?: Uint8Array;
   /** The COSE key bytes, when attested credential data is included. */
@@ -228,7 +231,7 @@ export async function buildAuthData(options: AuthDataOptions): Promise<Uint8Arra
     flags |= FLAG_UV;
   }
   if (options.backedUp === true) {
-    flags |= FLAG_BE;
+    flags |= FLAG_BE | FLAG_BS;
   }
   const counter = options.counter ?? 0;
   const counterBytes = new Uint8Array([
@@ -240,7 +243,7 @@ export async function buildAuthData(options: AuthDataOptions): Promise<Uint8Arra
   if (options.credentialId !== undefined && options.coseKey !== undefined) {
     flags |= FLAG_AT;
   }
-  const fixed = concat(rpIdHash, new Uint8Array([flags]), counterBytes);
+  const fixed = concat(rpIdHash, new Uint8Array([options.flags ?? flags]), counterBytes);
   if (options.credentialId === undefined || options.coseKey === undefined) {
     return fixed;
   }

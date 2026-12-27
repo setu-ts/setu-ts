@@ -157,6 +157,8 @@ const savingAuthorize = async (cache: SamlCacheProvider): Promise<string> => {
   return 'https://idp.test/sso?SAMLRequest=x';
 };
 
+const BEARER = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
+
 function assertion(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     $: { ID: '_a1' },
@@ -167,9 +169,14 @@ function assertion(overrides: Record<string, unknown> = {}): Record<string, unkn
         NameID: [{ _: 'alice' }],
         SubjectConfirmation: [
           {
+            $: { Method: BEARER },
             SubjectConfirmationData: [
               {
-                $: { Recipient: ACS_URL, InResponseTo: '_req1', NotOnOrAfter: 'not-a-date' },
+                $: {
+                  Recipient: ACS_URL,
+                  InResponseTo: '_req1',
+                  NotOnOrAfter: '2999-01-01T00:00:00Z',
+                },
               },
             ],
           },
@@ -339,7 +346,10 @@ describe('SAML routes (injected library)', () => {
       {
         validate: () =>
           Promise.resolve({
-            profile: profile({}, assertion({ Subject: [{ SubjectConfirmation: [{}] }] })),
+            profile: profile(
+              {},
+              assertion({ Subject: [{ SubjectConfirmation: [{ $: { Method: BEARER } }] }] }),
+            ),
             loggedOut: false,
           }),
       },
@@ -361,7 +371,13 @@ describe('SAML routes (injected library)', () => {
             profile: profile(
               {},
               assertion({
-                Subject: [{ SubjectConfirmation: [{ SubjectConfirmationData: ['x'] }] }],
+                Subject: [
+                  {
+                    SubjectConfirmation: [
+                      { $: { Method: BEARER }, SubjectConfirmationData: ['x'] },
+                    ],
+                  },
+                ],
               }),
             ),
             loggedOut: false,

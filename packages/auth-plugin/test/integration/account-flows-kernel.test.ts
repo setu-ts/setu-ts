@@ -263,6 +263,89 @@ describe('password reset', () => {
     );
   });
 
+  it.each([[undefined], [null], [1], [0], ['true'], [{ count: 1 }]])(
+    'throws, naming the callback, when a write answers %j instead of true or false',
+    async (answer) => {
+      built = await buildAccountApp();
+      const flows = flowsOf(built);
+      const reset = await resetToken(built);
+      vi.spyOn(built.directory, 'setPasswordHash').mockResolvedValue(answer as never);
+      const failure = await flows.resetPassword(reset, 'n3w password').catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(AccountFlowConfigurationError);
+      expect((failure as Error).message).toContain('setPasswordHash must answer true');
+      expect((failure as Error).message).toContain('may have happened');
+      await flows.sendEmailVerification('alice');
+      await vi.waitFor(() => expect(built!.mailer.sent).toHaveLength(2));
+      const verify = tokenOf(linkOf(built.mailer.sent[1]!));
+      vi.spyOn(built.directory, 'markEmailVerified').mockResolvedValue(answer as never);
+      await expect(flows.verifyEmail(verify)).rejects.toThrow('markEmailVerified must answer true');
+    },
+  );
+
+  it.each([[undefined], [null], [1], [0], ['f'], [new Date(0)]])(
+    'throws, naming emailVerified, when the directory answers it as %j',
+    async (answer) => {
+      built = await buildAccountApp();
+      const flows = flowsOf(built);
+      await flows.sendEmailVerification('alice');
+      await vi.waitFor(() => expect(built!.mailer.sent).toHaveLength(1));
+      const token = tokenOf(linkOf(built.mailer.sent[0]!));
+      const record = await built.directory.findById('alice');
+      vi.spyOn(built.directory, 'findById').mockResolvedValue({
+        ...record!,
+        emailVerified: answer as never,
+      });
+      const write = vi.spyOn(built.directory, 'markEmailVerified');
+      await expect(flows.verifyEmail(token)).rejects.toThrow('emailVerified as true or false');
+      await expect(flows.sendEmailVerification('alice')).rejects.toThrow(
+        AccountFlowConfigurationError,
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(built.mailer.sent).toHaveLength(1);
+    },
+  );
+
+  it('reads an undefined record as no account', async () => {
+    const logger = recordingLogger();
+    built = await buildAccountApp({ logger });
+    const token = await resetToken(built);
+    const findByEmail = vi.fn(() => Promise.resolve(undefined as never));
+    built.directory.findByEmail = findByEmail;
+    built.directory.findById = () => Promise.resolve(undefined as never);
+    await flowsOf(built).requestPasswordReset('alice@example.com');
+    // The lookup runs after the call answered; give what follows it a turn too.
+    await vi.waitFor(() => expect(findByEmail).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await flowsOf(built).resetPassword(token, 'n3w password')).toEqual({
+      status: 'invalid',
+    });
+    expect(built.mailer.sent).toHaveLength(1);
+    expect(logger.lines).toEqual([]);
+  });
+
+  it.each([[42], [''], [null], [undefined]])(
+    'mails and writes nothing for a record whose id is %j, and says so in the log',
+    async (id) => {
+      const logger = recordingLogger();
+      built = await buildAccountApp({ logger });
+      const token = await resetToken(built);
+      const record = { id, email: 'alice@example.com', emailVerified: false, passwordHash: null };
+      built.directory.findByEmail = () => Promise.resolve(record as never);
+      built.directory.findById = () => Promise.resolve(record as never);
+      const write = vi.spyOn(built.directory, 'setPasswordHash');
+      await flowsOf(built).requestPasswordReset('alice@example.com');
+      await vi.waitFor(() => expect(logger.lines).toHaveLength(1));
+      expect(await flowsOf(built).resetPassword(token, 'n3w password')).toEqual({
+        status: 'invalid',
+      });
+      expect(built.mailer.sent).toHaveLength(1);
+      expect(write).not.toHaveBeenCalled();
+      expect(logger.lines[0]).toContain('id is not a non-empty string');
+      expect(logger.lines[0]).toContain('String(row.id)');
+      expect(logger.lines.join('\n')).not.toContain('alice');
+    },
+  );
+
   it('throws when the session stamp did not change with the password', async () => {
     built = await buildAccountApp();
     built.directory.bumpOnPassword = false;

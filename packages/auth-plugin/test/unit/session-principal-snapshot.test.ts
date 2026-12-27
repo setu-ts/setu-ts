@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { IPrincipal } from '@setu-ts/common';
+import { AuthCheckError } from '../../src/utils/auth-check.ts';
 import { verifyAuthSessionRecord } from '../../src/sign-in/auth-session-service.ts';
 import type { AuthSessionRecord } from '../../src/sign-in/auth-session-service.ts';
 
@@ -44,7 +45,7 @@ describe('session refreshPrincipal snapshot', () => {
     expect(Object.hasOwn(principal as object, 'hidden')).toBe(false);
   });
 
-  it('resolves null, never rejects, when a re-read getter throws', async () => {
+  it('cannot decide, and ends no session, when a re-read getter throws', async () => {
     class UnloadedId {
       get id(): string {
         throw new Error('relation not loaded');
@@ -61,11 +62,11 @@ describe('session refreshPrincipal snapshot', () => {
         verifyAuthSessionRecord(record, {
           refreshPrincipal: () => new Unloaded() as unknown as IPrincipal,
         }),
-      ).resolves.toBeNull();
+      ).rejects.toThrow(AuthCheckError);
     }
   });
 
-  it('resolves null, never rejects, when a getter inside claims throws', async () => {
+  it('cannot decide, and ends no session, when a getter inside claims throws', async () => {
     await expect(
       verifyAuthSessionRecord(record, {
         refreshPrincipal: () => ({
@@ -77,7 +78,7 @@ describe('session refreshPrincipal snapshot', () => {
           },
         }),
       }),
-    ).resolves.toBeNull();
+    ).rejects.toThrow(AuthCheckError);
   });
 
   it('keeps the extras of a null-prototype plain object', async () => {

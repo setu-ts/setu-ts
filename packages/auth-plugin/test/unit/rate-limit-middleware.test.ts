@@ -6,7 +6,7 @@
  * paths, custom message, injected store, and the default-memory-store path.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   defaultRateLimitKey,
   rateLimitMiddleware,
@@ -112,6 +112,37 @@ describe('rateLimitMiddleware', () => {
     // The configured `message` is served as the responder seam's `detail`.
     expect(captured.body).toEqual({ error: 'Too Many Requests', detail: 'Slow down' });
   });
+
+  it.each(['', undefined, 42])(
+    'refuses a keyGenerator answering %j with a TypeError that names the generator, not the value',
+    async (answer) => {
+      const runtime = createFakeRuntime();
+      const increment = vi.fn<RateLimitStore['increment']>().mockResolvedValue({
+        count: 1,
+        resetTime: runtime.now() + 1000,
+      });
+      const middleware = rateLimitMiddleware({
+        windowMs: 60_000,
+        max: 1,
+        store: { increment, reset: () => Promise.resolve() },
+        // Deliberately breaks the option's type, as configuration written without types does.
+        keyGenerator: () => answer as string,
+      });
+      const { ctx } = createContext(runtime, { ip: '1.2.3.4' });
+      let nextCalled = false;
+      const rejection = middleware(ctx, () => {
+        nextCalled = true;
+        return Promise.resolve();
+      });
+      await expect(rejection).rejects.toThrow(
+        new TypeError('rateLimitMiddleware: keyGenerator must answer a non-empty string'),
+      );
+      expect(increment).not.toHaveBeenCalled();
+      expect(nextCalled).toBe(false);
+      // Nothing was written to the response either.
+      expect(ctx.response.snapshot().status).toBe(200);
+    },
+  );
 
   it('custom keyGenerator isolates callers into separate counters', async () => {
     const runtime = createFakeRuntime();
@@ -361,6 +392,50 @@ describe('rateLimitMiddleware', () => {
         );
       }
     });
+
+    it('refuses an ipv6Prefix outside 32 to 128, or not a whole number', () => {
+      const message = new RangeError(
+        'rateLimitMiddleware: ipv6Prefix must be an integer from 32 to 128',
+      );
+      const refused: readonly unknown[] = [31, 129, 64.5, Number.NaN, Infinity, -64, 0, 1e20];
+      for (const ipv6Prefix of refused) {
+        expect(
+          () => rateLimitMiddleware({ windowMs: 60000, max: 1, ipv6Prefix: ipv6Prefix as number }),
+          String(ipv6Prefix),
+        ).toThrow(message);
+      }
+      // The same values as untyped configuration hands them over.
+      for (const ipv6Prefix of ['64', null, '32']) {
+        expect(
+          () =>
+            rateLimitMiddleware({
+              windowMs: 60000,
+              max: 1,
+              ipv6Prefix: ipv6Prefix as unknown as number,
+            }),
+          String(ipv6Prefix),
+        ).toThrow(message);
+      }
+      for (const ipv6Prefix of [32, 56, 64, 128]) {
+        expect(() => rateLimitMiddleware({ windowMs: 60000, max: 1, ipv6Prefix })).not.toThrow();
+      }
+    });
+
+    it('refuses ipv6Prefix beside keyGenerator, naming where the length goes', () => {
+      const message =
+        'rateLimitMiddleware: ipv6Prefix is not read beside keyGenerator; pass it to ' +
+        'defaultRateLimitKey(ctx, ipv6Prefix) inside the generator instead';
+      for (const ipv6Prefix of [32, 64, 128]) {
+        expect(() =>
+          rateLimitMiddleware({ windowMs: 60000, max: 1, ipv6Prefix, keyGenerator: () => 'k' }),
+        ).toThrow(new TypeError(message));
+      }
+      // Neither option alone is refused.
+      expect(() => rateLimitMiddleware({ windowMs: 60000, max: 1, ipv6Prefix: 48 })).not.toThrow();
+      expect(() =>
+        rateLimitMiddleware({ windowMs: 60000, max: 1, keyGenerator: (ctx) => ctx.id }),
+      ).not.toThrow();
+    });
   });
 
   it('default key falls back to anonymous when the request has no IP', async () => {
@@ -489,6 +564,48 @@ describe('rateLimitMiddleware', () => {
     it("returns 'anonymous' only when nothing identifies the caller", () => {
       const { ctx } = createContext(createFakeRuntime(0));
       expect(defaultRateLimitKey(ctx)).toBe('anonymous');
+    });
+
+    it('counts an IPv6 client by its network and an IPv4 client by its address', () => {
+      const key = (ip: string, ipv6Prefix?: number): string => {
+        const { ctx } = createContext(createFakeRuntime(0), { ip });
+        return defaultRateLimitKey(ctx, ipv6Prefix);
+      };
+      // Two addresses of one /64 share a key; the next /64 has its own.
+      expect(key('2001:DB8:1:2::1')).toBe('ip:2001:db8:1:2::/64');
+      expect(key('2001:db8:1:2:ffff::abcd')).toBe('ip:2001:db8:1:2::/64');
+      expect(key('2001:db8:1:3::1')).toBe('ip:2001:db8:1:3::/64');
+      expect(key('fe80::1%eth0')).toBe('ip:fe80::/64');
+      // The published client IP is read the same way as the socket peer.
+      const { ctx } = createContext(createFakeRuntime(0));
+      ctx.state.set(CLIENT_IP_STATE_KEY, '2001:db8:1:2::1');
+      expect(defaultRateLimitKey(ctx, 48)).toBe('ip:2001:db8:1::/48');
+      expect(defaultRateLimitKey(ctx, 128)).toBe('ip:2001:db8:1:2::1/128');
+      expect(defaultRateLimitKey(ctx, 32)).toBe('ip:2001:db8::/32');
+      // An IPv4 address, mapped or not, is counted by the address.
+      expect(key('1.2.3.4', 48)).toBe('ip:1.2.3.4');
+      expect(key('::ffff:192.0.2.1', 48)).toBe('ip:192.0.2.1');
+    });
+
+    it('refuses a network length outside 32 to 128, whatever the caller', () => {
+      const message = new RangeError(
+        'defaultRateLimitKey: ipv6Prefix must be an integer from 32 to 128',
+      );
+      for (const ipv6Prefix of [31, 129, 64.5, Number.NaN, Infinity, 0]) {
+        // Even for a request keyed by its user, which never reads the length.
+        const byUser = createContext(createFakeRuntime(0), { user: { id: 'u-42' } });
+        expect(() => defaultRateLimitKey(byUser.ctx, ipv6Prefix), String(ipv6Prefix)).toThrow(
+          message,
+        );
+        for (const ip of ['2001:db8::1', '1.2.3.4']) {
+          const { ctx } = createContext(createFakeRuntime(0), { ip });
+          expect(() => defaultRateLimitKey(ctx, ipv6Prefix), String(ipv6Prefix)).toThrow(message);
+        }
+      }
+      for (const ipv6Prefix of [32, 64, 128]) {
+        const { ctx } = createContext(createFakeRuntime(0), { ip: '2001:db8::1' });
+        expect(() => defaultRateLimitKey(ctx, ipv6Prefix)).not.toThrow();
+      }
     });
 
     it('counts two different users separately by default', async () => {

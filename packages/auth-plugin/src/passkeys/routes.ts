@@ -20,8 +20,19 @@
  * @module
  */
 
-import type { IRequestContext, IRouterApi, RouteDefinition } from '@setu-ts/common';
-import { respondWithError } from '@setu-ts/common';
+import type {
+  AuthenticationFailure,
+  IRequestContext,
+  IRouterApi,
+  RouteDefinition,
+} from '@setu-ts/common';
+import {
+  AUTHENTICATION_FAILURE_STATE_KEY,
+  respondWithAuthorizationFailure,
+  respondWithError,
+} from '@setu-ts/common';
+import { AuthCheckError } from '../utils/auth-check.ts';
+import { reportAuthFailure } from '../utils/failure-log.ts';
 import type { PasskeyCeremonies, PasskeyRefusal } from './ceremonies.ts';
 
 /** The route prefix under the sign-in base path. */
@@ -83,7 +94,8 @@ export interface PasskeyRouteDeps {
  * Wraps a ceremony as a route: the ceremony runs in middleware and stores its
  * success body in {@linkcode RESULT_STATE_KEY}; a refusal is written through
  * the error responder and short-circuits without `next()`, so the handler —
- * and everything downstream of it — never runs for a failed ceremony.
+ * and everything downstream of it — never runs for a failed ceremony. A callback
+ * or store that could not say who the user is answers `503`.
  */
 function ceremonyRoute(
   run: (ctx: IRequestContext) => Promise<PasskeyRefusal | null>,
@@ -91,7 +103,19 @@ function ceremonyRoute(
   return {
     middleware: [
       async (ctx, next) => {
-        const refusal = await run(ctx);
+        let refusal: PasskeyRefusal | null;
+        try {
+          refusal = await run(ctx);
+        } catch (error) {
+          if (!(error instanceof AuthCheckError)) throw error;
+          reportAuthFailure(ctx.services, error.source, error.cause);
+          ctx.state.set(
+            AUTHENTICATION_FAILURE_STATE_KEY,
+            'unavailable' satisfies AuthenticationFailure,
+          );
+          respondWithAuthorizationFailure(ctx, 'authentication-required');
+          return;
+        }
         if (refusal !== null) {
           const status = REFUSAL_STATUS[refusal];
           respondWithError(ctx, { status, title: statusTitle(status), detail: refusal });

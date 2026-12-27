@@ -45,14 +45,25 @@ const UNSCOPED_RECORD =
   'the account directory returned a record whose tenant does not fit the call: return `tenant` on ' +
   'every record when the call names a tenant, and name the tenant of an account that has one';
 
+/** What a record without a usable id logs: fixed, for the same reason. */
+const UNUSABLE_RECORD_ID =
+  'the account directory returned a record whose id is not a non-empty string: return `id` as ' +
+  'text, for example String(row.id)';
+
 /**
- * A directory record whose `tenant` cannot be judged against the call: missing
- * while the call named a tenant, or present while it named none. Internal, so
- * the redemption paths can tell it from an error the application threw.
+ * A directory record that cannot be used: its `tenant` does not fit the call
+ * (missing while the call named one, or present while it named none), or it has
+ * no usable `id`. Internal, so the redemption paths can tell it from an error
+ * the application threw.
  */
-class UnscopedAccountError extends AccountFlowConfigurationError {
-  constructor() {
-    super(`account flows: ${UNSCOPED_RECORD}.`);
+class UnusableAccountError extends AccountFlowConfigurationError {
+  /** The fixed text the detached and redemption paths log. */
+  readonly reason: string;
+
+  /** @param reason - The text for {@linkcode reason} */
+  constructor(reason: string) {
+    super(`account flows: ${reason}.`);
+    this.reason = reason;
   }
 }
 
@@ -146,8 +157,8 @@ export class AccountFlowsService implements IAccountFlows {
       .then(
         () => undefined,
         (error: unknown) =>
-          error instanceof UnscopedAccountError
-            ? this.#warn(UNSCOPED_RECORD, { stage: 'configuration' })
+          error instanceof UnusableAccountError
+            ? this.#warn(error.reason, { stage: 'configuration' })
             : // A refused link is the application's configuration, not a delivery
               // fault. Fixed text: an error thrown from the app's own callback could
               // carry the token.
@@ -204,7 +215,7 @@ export class AccountFlowsService implements IAccountFlows {
       { expectedHash: record.passwordHash, expectedEmail: record.email },
       scope,
     );
-    if (written !== true) return { status: 'invalid' };
+    if (!wasWritten(written, 'setPasswordHash')) return { status: 'invalid' };
     // Read again, because the claims the stamp is derived from may have changed
     // with the password. An account gone by now has no session left to end.
     const current = this.#accountOf(await this.#deps.directory.findById(record.id, scope), scope);
@@ -232,7 +243,7 @@ export class AccountFlowsService implements IAccountFlows {
         ? this.#accountOf(await this.#deps.directory.findById(userId, scope), scope)
         : null;
     if (record === null) return 'unknown-account';
-    if (record.emailVerified) return 'already-verified';
+    if (isVerified(record)) return 'already-verified';
     await this.#send(flow, 'email-verification', record, scope, EMAIL_VERIFICATION_PURPOSE);
     return 'sent';
   }
@@ -253,11 +264,11 @@ export class AccountFlowsService implements IAccountFlows {
       { bind: verificationBinding(record, scope) },
     );
     if (!result.ok || subjectOf(result.value) !== record.id) return refusal(result);
-    if (record.emailVerified) return { status: 'already-verified' };
+    if (isVerified(record)) return { status: 'already-verified' };
     // Conditional on the address the token was verified against (M147 D26): an
     // email change between the lookup and this write refuses it.
     const written = await this.#deps.directory.markEmailVerified(record.id, record.email, scope);
-    if (written !== true) return { status: 'invalid' };
+    if (!wasWritten(written, 'markEmailVerified')) return { status: 'invalid' };
     return { status: 'verified', userId: record.id };
   }
 
@@ -318,7 +329,7 @@ export class AccountFlowsService implements IAccountFlows {
 
   /**
    * The account a presented token names, loaded before its signature is checked.
-   * A record that does not fit the call is logged and answered as no account: the
+   * A record that cannot be used is logged and answered as no account: the
    * id is the caller's own text, so an error here would say that it exists.
    */
   async #redeeming(token: string, scope: AccountScope): Promise<AccountRecord | null> {
@@ -328,8 +339,8 @@ export class AccountFlowsService implements IAccountFlows {
     try {
       return this.#accountOf(found, scope);
     } catch (error) {
-      if (!(error instanceof UnscopedAccountError)) throw error;
-      this.#warn(UNSCOPED_RECORD, { stage: 'configuration' });
+      if (!(error instanceof UnusableAccountError)) throw error;
+      this.#warn(error.reason, { stage: 'configuration' });
       return null;
     }
   }
@@ -337,16 +348,22 @@ export class AccountFlowsService implements IAccountFlows {
   /**
    * A private copy of the directory's record when it belongs to the call's tenant.
    *
-   * @throws {UnscopedAccountError} When the record cannot be judged against the call
+   * @throws {UnusableAccountError} When the record cannot be judged against the call, or has no id
    */
   #accountOf(found: AccountRecord | null, scope: AccountScope): AccountRecord | null {
     const record = snapshotOf(found);
     if (record === null) return null;
+    // Before any mail is sent or anything written: a token for such a record
+    // could never be redeemed.
+    const id: unknown = record.id;
+    if (typeof id !== 'string' || id === '') throw new UnusableAccountError(UNUSABLE_RECORD_ID);
     if (scope.tenant === null) {
-      if (record.tenant !== undefined && record.tenant !== null) throw new UnscopedAccountError();
+      if (record.tenant !== undefined && record.tenant !== null) {
+        throw new UnusableAccountError(UNSCOPED_RECORD);
+      }
       return record;
     }
-    if (record.tenant === undefined) throw new UnscopedAccountError();
+    if (record.tenant === undefined) throw new UnusableAccountError(UNSCOPED_RECORD);
     return record.tenant === scope.tenant ? record : null;
   }
 
@@ -425,6 +442,40 @@ export class AccountFlowsService implements IAccountFlows {
 }
 
 /**
+ * Reads the answer of a conditional write.
+ *
+ * @param written - What the directory answered
+ * @param method - The directory method, for the error
+ * @returns Whether the row was written
+ * @throws {AccountFlowConfigurationError} When the answer is not a boolean: the
+ *   write may have happened, so answering `invalid` could be false
+ */
+function wasWritten(written: unknown, method: 'setPasswordHash' | 'markEmailVerified'): boolean {
+  if (typeof written === 'boolean') return written;
+  throw new AccountFlowConfigurationError(
+    `account flows: accounts.directory.${method} must answer true (written) or false (the ` +
+      'conditions did not match), so the write may have happened. A database returns a row count: ' +
+      'answer count === 1.',
+  );
+}
+
+/**
+ * Reads whether the account's address is verified.
+ *
+ * @param record - The account
+ * @returns Whether the address is verified
+ * @throws {AccountFlowConfigurationError} When the directory's answer is not a boolean
+ */
+function isVerified(record: AccountRecord): boolean {
+  const verified: unknown = record.emailVerified;
+  if (typeof verified === 'boolean') return verified;
+  throw new AccountFlowConfigurationError(
+    'account flows: accounts.directory must return emailVerified as true or false, not a ' +
+      'number, text or a date.',
+  );
+}
+
+/**
  * A copy of the directory's record, taken once: a directory may hand back a
  * live view, and the token's binding, the conditional write and the mail's
  * recipient must all use the state that was read.
@@ -432,8 +483,8 @@ export class AccountFlowsService implements IAccountFlows {
  * @param record - What the directory answered
  * @returns A frozen copy, or `null`
  */
-function snapshotOf(record: AccountRecord | null): AccountRecord | null {
-  if (record === null) return null;
+function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | null {
+  if (record === null || record === undefined) return null;
   return Object.freeze({
     id: record.id,
     email: record.email,

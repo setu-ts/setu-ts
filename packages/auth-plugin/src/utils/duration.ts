@@ -10,8 +10,8 @@
  * Supports formats like "30s", "5m", "1h", "7d", or bare integer seconds.
  *
  * @param value - Duration string or seconds number
- * @returns Duration in milliseconds
- * @throws {Error} If the value cannot be parsed
+ * @returns Duration in milliseconds, finite and above zero
+ * @throws {TypeError} If the value cannot be parsed, or is not a finite time above zero
  *
  * @example
  * ```typescript
@@ -23,14 +23,22 @@
  * ```
  */
 export function parseDuration(value: string | number): number {
-  if (typeof value === 'number') {
-    // Bare integer is treated as seconds
-    return value * 1000;
+  // Bare integer is treated as seconds
+  const ms = typeof value === 'number' ? value * 1000 : parseText(value);
+  if (!(ms > 0 && ms < Infinity)) {
+    throw new TypeError('A duration must be a finite time above zero.');
   }
+  return ms;
+}
 
+/** {@linkcode parseDuration} for text, before the range check. */
+function parseText(value: string): number {
+  if (typeof value !== 'string') {
+    throw new TypeError('A duration must be text such as "30s", "5m", "1h" or "7d".');
+  }
   const trimmed = value.trim().toLowerCase();
   if (!trimmed) {
-    throw new Error('Duration cannot be empty');
+    throw new TypeError('Duration cannot be empty');
   }
 
   // Try to parse as bare integer (seconds)
@@ -42,7 +50,7 @@ export function parseDuration(value: string | number): number {
   // Parse with unit suffix
   const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*([smhd])$/);
   if (!match) {
-    throw new Error(
+    throw new TypeError(
       `Invalid duration format: "${value}". Use formats like "30s", "5m", "1h", "7d", or bare seconds.`,
     );
   }

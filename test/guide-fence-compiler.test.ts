@@ -336,18 +336,18 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 23,
-    ts: 21,
-    compile: 21,
+    total: 24,
+    ts: 22,
+    compile: 22,
     external: 0,
     pseudocode: 0,
     skipped: 2,
   },
   'docs/auth-tokens.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
   'docs/auth-limits-events.md': {
-    total: 7,
-    ts: 5,
-    compile: 5,
+    total: 8,
+    ts: 6,
+    compile: 6,
     external: 0,
     pseudocode: 0,
     skipped: 2,
@@ -448,11 +448,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // The savepoint example after a failed statement (+1 compiling) in docs/database-transactions.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
+  // The password check in docs/auth-sign-in.md and the sign-in limits in
+  // docs/auth-limits-events.md (+2 compiling).
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
-  total: 535,
-  ts: 371,
-  compile: 329,
+  total: 537,
+  ts: 373,
+  compile: 331,
   external: 33,
   pseudocode: 0,
   skipped: 164,

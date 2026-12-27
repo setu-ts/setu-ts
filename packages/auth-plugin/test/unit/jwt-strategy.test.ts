@@ -7,6 +7,7 @@ import { JwtStrategy } from '../../src/strategies/jwt-strategy.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { MemoryAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { hs256Token } from '../fixtures/hs256-token.ts';
 import type { IRequest } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
 
@@ -231,8 +232,9 @@ describe('JwtStrategy', () => {
 });
 
 describe('M139a JWT boundaries', () => {
+  const secret = 'test-secret-key-at-least-32-characters';
   const jwt = new JwtService(createFakeRuntime(1000000), {
-    secret: 'test-secret-key-at-least-32-characters',
+    secret,
     algorithm: 'HS256',
   });
   const request = (token: string, tenant?: string): IRequest =>
@@ -241,14 +243,19 @@ describe('M139a JWT boundaries', () => {
       ...(tenant === undefined ? {} : { tenant: { id: tenant } }),
     }) as IRequest;
   it.each([undefined, 42, '', null, ['a']])('refuses unusable sub %j', async (sub) => {
-    const token = await jwt.sign(sub === undefined ? {} : { sub });
-    expect(await new JwtStrategy({ jwtService: jwt }).authenticate(request(token))).toBeNull();
+    const strategy = new JwtStrategy({ jwtService: jwt });
+    const token = await hs256Token(secret, JSON.stringify({ sub }));
+    expect(await strategy.authenticate(request(token))).toBeNull();
+    // The control: a token made the same way with a usable `sub` signs its user in.
+    const usable = await hs256Token(secret, JSON.stringify({ sub: 'u1' }));
+    expect(await strategy.authenticate(request(usable))).toMatchObject({ id: 'u1' });
   });
   it.each([
     ['acme', 'acme', true],
     ['globex', 'acme', false],
     [undefined, 'acme', false],
     [42, 'acme', false],
+    [42, '42', true],
     [null, 'acme', false],
     ['', 'acme', false],
     [undefined, undefined, true],

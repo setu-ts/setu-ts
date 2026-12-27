@@ -11,17 +11,17 @@
  *
  * @module
  */
-import { CLIENT_IP_STATE_KEY, REQUEST_ORIGIN_STATE_KEY, requestOriginOf } from '@setu-ts/common';
+import {
+  CLIENT_IP_STATE_KEY,
+  REQUEST_ORIGIN_STATE_KEY,
+  ipv6ToBigInt,
+  normalizeIp,
+  requestOriginOf,
+} from '@setu-ts/common';
 import type { RequestOrigin } from '@setu-ts/common';
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import { MALFORMED, parseForwarded } from './forwarded-header.ts';
-import {
-  ipv4ToNumber,
-  ipv6ToBigInt,
-  normalizeIp,
-  parseClientAddress,
-  parseIpLiteral,
-} from './normalize-ip.ts';
+import { ipv4ToNumber, parseClientAddress, parseIpLiteral } from './normalize-ip.ts';
 
 /** Options for IP security middleware. */
 export interface IpSecurityOptions {

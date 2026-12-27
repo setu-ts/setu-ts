@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AuthMethod, IAuthSessionService, IPrincipal } from '@setu-ts/common';
+import { httpStatusHintOf } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -88,15 +89,17 @@ describe('AuthSessionService', () => {
     expect(session.mutations.at(-1)).toBe('destroy');
   });
 
-  it('drops an authentication method outside the RFC 8176 set', async () => {
+  it.each([
+    ['a method outside the RFC 8176 set', ['pwd', 'something-weird']],
+    ['text instead of a list', 'pwd'],
+    ['a list holding something else', [7]],
+  ])('refuses %s and stores nothing', async (_label, methods) => {
     const { impl, session } = service();
-    // A bogus `amr` must not reach an authorization decision that checks for,
-    // say, 'pwd': only known values are stored.
-    await impl.signIn(CTX, PRINCIPAL, {
-      methods: ['pwd', 'something-weird'] as unknown as readonly AuthMethod[],
-    });
-    const stored = session.get<{ methods: readonly string[] }>(AUTH_SESSION_KEY);
-    expect(stored?.methods).toEqual(['pwd']);
+    await expect(
+      impl.signIn(CTX, PRINCIPAL, { methods: methods as unknown as readonly AuthMethod[] }),
+    ).rejects.toThrow(TypeError);
+    expect(session.get(AUTH_SESSION_KEY)).toBeUndefined();
+    expect(session.mutations).toEqual([]);
   });
 
   it('refuses to read a corrupted record as an identity', () => {
@@ -170,6 +173,25 @@ describe('AuthSessionService', () => {
     expect(session.get(AUTH_SESSION_KEY)).toBeDefined();
     expect(session.get(PENDING_MFA_SESSION_KEY)).toBeUndefined();
   });
+
+  it.each([undefined, null, 0, 1, '', 'no', {}])(
+    'records nothing when mfa.required answers %j instead of true or false',
+    async (answer) => {
+      const session = createFakeSession();
+      const impl = new AuthSessionService({
+        sessionService: createFakeSessionService(session),
+        now: () => NOW,
+        mfa: { required: () => answer as unknown as boolean, pendingTtlMs: 300_000 },
+      });
+      const error = await impl
+        .signIn(CTX, PRINCIPAL, { methods: ['pwd'] })
+        .catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({ source: 'signIn.mfa.required' });
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+      expect(session.get(AUTH_SESSION_KEY)).toBeUndefined();
+      expect(session.get(PENDING_MFA_SESSION_KEY)).toBeUndefined();
+    },
+  );
 
   it('MFA with otp in methods: skips the MFA check entirely', async () => {
     const session = createFakeSession();
@@ -499,16 +521,19 @@ describe('AuthSessionService — session stamp (M124 §3.3)', () => {
   });
 
   it('reads the stamp before any write: a throwing or malformed reader records nothing', async () => {
-    for (const read of [
-      () => {
-        throw new Error('user store down');
-      },
-      () => 7 as unknown as string,
-    ]) {
+    const down = () => {
+      throw new Error('user store down');
+    };
+    for (const [read, status, message] of [
+      [down, 503, 'the session stamp could not be checked (Error)'],
+      [() => 7 as unknown as string, undefined, 'must return a string or null, got number'],
+    ] as const) {
       const { impl, session } = build(read);
-      await expect(impl.signIn(CTX, PRINCIPAL, { methods: ['pwd'] })).rejects.toThrow(
-        /user store down|must return a string or null, got number/,
-      );
+      const error = await impl
+        .signIn(CTX, PRINCIPAL, { methods: ['pwd'] })
+        .catch((thrown: unknown) => thrown);
+      expect((error as Error).message).toContain(message);
+      expect(httpStatusHintOf(error)?.status).toBe(status);
       expect(session.mutations).toEqual([]);
       expect(session.id).toBe('session-1');
     }
@@ -673,7 +698,9 @@ it('M131b 3.13 verifiedCurrent revokes mismatch but retains a reader-fault recor
   const stored = session.get(AUTH_SESSION_KEY);
   const id = session.id;
   mode = 'reader-fault';
-  expect(await service.verifiedCurrent(CTX)).toBeNull();
+  await expect(service.verifiedCurrent(CTX)).rejects.toMatchObject({
+    source: 'the session stamp',
+  });
   expect(session.get(AUTH_SESSION_KEY)).toEqual(stored);
   expect(session.id).toBe(id);
   mode = 'mismatch';

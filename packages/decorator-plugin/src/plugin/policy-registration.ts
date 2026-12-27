@@ -16,6 +16,7 @@ import {
   CAPABILITIES,
   markAccessDecided,
   respondWithAuthorizationFailure,
+  usablePrincipal,
   SCOPED_RBAC_POLICY,
   scopedPermissionAbility,
   scopedRoleAbility,
@@ -200,7 +201,7 @@ export function createPolicyMiddleware(
       respondWithAuthorizationFailure(ctx, 'not-configured');
       return;
     }
-    const user = ctx.request.user ?? null;
+    const user = usablePrincipal(ctx.request.user) ?? null;
     // Refuse an anonymous request to an ability that needs a principal BEFORE
     // the extractor runs (audit F1) — the same order AuthPlugin's
     // `requirePolicy` uses, so the two cannot disagree.
@@ -317,7 +318,7 @@ export function createScopedRbacMiddleware(
       respondWithAuthorizationFailure(ctx, 'not-configured');
       return;
     }
-    const user = ctx.request.user ?? null;
+    const user = usablePrincipal(ctx.request.user) ?? null;
     const service = ctx.services.get<IAuthorizationPolicyService>(
       CAPABILITIES.AUTHORIZATION_POLICIES,
     );

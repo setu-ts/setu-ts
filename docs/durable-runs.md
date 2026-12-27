@@ -64,14 +64,15 @@ The run service installs no routes; your middleware decides who may start runs. 
 and cancelling a run is limited to the principal that started it, or to anyone in the tenant for a
 run started without a principal. A definition's `canAccess(principal, run)` replaces that rule, for
 example to let a support role read every run in the tenant. Every refusal, like another tenant's
-run, is the same 404 as a missing id. `get` supplies status, rebuilt messages and pending approvals
-for a page reload. Input messages may be `user` or `assistant`; the system prompt belongs to the
-definition's `system`, and a `system` message is refused at `start`. Their parts pass through except
-tool parts (`tool-call`, `tool-result`, `tool-approval-*`), and `role: 'tool'` messages are dropped.
-`image` and `file` parts survive a JSON round trip, so an image part's `image` field and a file
-part's `data` field must already be JSON values: a base64 string or a URL. A `Uint8Array` becomes an
-index-keyed object, not bytes. The whole encoded input counts against `maxInputBytes` (default
-262144; over it, `start` is refused with 413). A tool's result reaches the model as
+run, is the same 404 as a missing id; while authentication itself is failing, both are 503 (or 500
+when a callback answered with an unusable user). `get` supplies status, rebuilt messages and pending
+approvals for a page reload. Input messages may be `user` or `assistant`; the system prompt belongs
+to the definition's `system`, and a `system` message is refused at `start`. Their parts pass through
+except tool parts (`tool-call`, `tool-result`, `tool-approval-*`), and `role: 'tool'` messages are
+dropped. `image` and `file` parts survive a JSON round trip, so an image part's `image` field and a
+file part's `data` field must already be JSON values: a base64 string or a URL. A `Uint8Array`
+becomes an index-keyed object, not bytes. The whole encoded input counts against `maxInputBytes`
+(default 262144; over it, `start` is refused with 413). A tool's result reaches the model as
 `{ type: 'json' }` or `{ type: 'error-text' }`, so a tool cannot return an image to the model as an
 image.
 

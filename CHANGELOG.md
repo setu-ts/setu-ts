@@ -184,6 +184,10 @@ All notable changes to this project are documented here. The format follows
 - **common** (PR pending) — `closesGivenRedisClient` and `openGivenRedisClient` tell a plugin
   whether to close, and when to open, a Redis client it was given; `closeOwnedRedisClient` closes
   one of its own.
+- **auth-plugin, common** (#662) — `auth-plugin`: `InvalidPrincipalError`. `common`:
+  `usablePrincipal`, `authenticationFailureInit`, `AuthenticationFailure` and
+  `AUTHENTICATION_FAILURE_STATE_KEY`, for middleware that answers `401` itself, and the address
+  helpers `normalizeIp` and `ipv6ToBigInt`.
 - **database-plugin** (#661) — `InvalidQueryError` (400) answers a query option no adapter accepts,
   on every adapter, and rejects the promise the method returns.
 - **database-plugin** (#661) — A condition with too many values is refused with `InvalidQueryError`
@@ -351,6 +355,8 @@ All notable changes to this project are documented here. The format follows
   still runs when the cache store cannot save it.
 - **idempotency-plugin** (PR pending) — The Redis store closes a client made by
   `fromNodeRedis(() => ...)` when the application stops; it kept the process running.
+- **auth-plugin** (#662) — Stricter validation of identity values, options, keys, and provider and
+  store answers; `503` while a sign-in store is down.
 - **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
   answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).

@@ -24,12 +24,24 @@ export const MAX_TOKEN_RESPONSE_BYTES: number = MAX_RESPONSE_BYTES;
 
 /** Why an exchange or profile read did not produce usable data. */
 export type TokenExchangeFailure =
-  /** The provider answered a non-success status. */
+  /** The provider refused: any other non-success status. */
   | 'provider-error'
+  /** The provider could not answer: a status of 500 or above, `408` or `429`. */
+  | 'provider-unavailable'
   /** The body was not JSON, or was missing `access_token`. */
   | 'invalid-response'
   /** The userinfo response was not a JSON object. */
   | 'invalid-profile';
+
+/** Whether a status says that the provider gave no answer, rather than "no". */
+function isOutage(status: number): boolean {
+  return status > 499 || status === 408 || status === 429;
+}
+
+/** What a non-success status means. */
+function failureOf(status: number): TokenExchangeFailure {
+  return isOutage(status) ? 'provider-unavailable' : 'provider-error';
+}
 
 /** The outcome of an authorization-code exchange. */
 export type TokenExchangeOutcome =
@@ -109,19 +121,21 @@ function sanitizeErrorCode(value: unknown): string | undefined {
  * @returns The tokens, or the reason the response is unusable
  */
 export function parseTokenResponse(status: number, body: string): TokenExchangeOutcome {
+  // A server that is down often answers with HTML.
+  const unreadable = isOutage(status) ? 'provider-unavailable' : 'invalid-response';
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return { ok: false, reason: 'invalid-response' };
+    return { ok: false, reason: unreadable };
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, reason: 'invalid-response' };
+    return { ok: false, reason: unreadable };
   }
   const record = parsed as Record<string, unknown>;
   const errorCode = sanitizeErrorCode(record.error);
   if (status < 200 || status > 299) {
-    return { ok: false, reason: 'provider-error', ...(errorCode ? { errorCode } : {}) };
+    return { ok: false, reason: failureOf(status), ...(errorCode ? { errorCode } : {}) };
   }
   const accessToken = record.access_token;
   if (typeof accessToken !== 'string' || accessToken.length === 0) {
@@ -228,7 +242,7 @@ export async function fetchUserInfo(
     headers: { authorization: `Bearer ${options.accessToken}` },
   });
   if (response.status < 200 || response.status > 299) {
-    return { ok: false, reason: 'provider-error' };
+    return { ok: false, reason: failureOf(response.status) };
   }
   let parsed: unknown;
   try {

@@ -88,8 +88,11 @@ The middleware runs these steps in this order:
    function.
 3. **Missing key with `required: false`** passes through, before any principal check.
 4. **Principal** — `principal: 'required'` (the default) answers `401` when no principal is present.
-   With `principal: 'optional'`, every anonymous request shares one scope, so an anonymous caller
-   who sends another anonymous caller's key is served that caller's stored response. Pair it with
+   When nobody could tell who the caller is, because authentication itself failed, both modes answer
+   `503` (or `500` when a callback answered with an unusable user) and no key is claimed. A
+   `ctx.request.user` whose `id` is not non-empty text throws `TypeError`. With
+   `principal: 'optional'`, every anonymous request shares one scope, so an anonymous caller who
+   sends another anonymous caller's key is served that caller's stored response. Pair it with
    `response: 'status'` unless the response is safe to show any anonymous caller.
 5. **Missing key with `required: true`** answers `400`; an invalid key answers `400`.
 6. **Fingerprint** — by default a SHA-256 over the method, path, raw query, content-type and body
@@ -97,23 +100,24 @@ The middleware runs these steps in this order:
 7. **Scope and key derivation**, then **claim**.
 8. **Outcome** — replay, or an error status.
 
-| Condition                      | Status |
-| ------------------------------ | ------ |
-| no principal (`required`)      | `401`  |
-| key missing (`required: true`) | `400`  |
-| key invalid                    | `400`  |
-| fingerprint mismatch           | `422`  |
-| claim in progress              | `409`  |
-| capacity exceeded              | `429`  |
-| claim failed / bad record      | `503`  |
+| Condition                      | Status       |
+| ------------------------------ | ------------ |
+| no principal (`required`)      | `401`        |
+| authentication itself failed   | `503`, `500` |
+| key missing (`required: true`) | `400`        |
+| key invalid                    | `400`        |
+| fingerprint mismatch           | `422`        |
+| claim in progress              | `409`        |
+| capacity exceeded              | `429`        |
+| claim failed / bad record      | `503`        |
 
 <!-- version:history -->
 
 `@setu-ts/openapi-plugin` documents this table for every non-GET/HEAD/OPTIONS route that carries the
 middleware (`deriveErrorResponses`, on by default): `400`, `409`, `422`, `429`, and `401` unless the
 route sets `principal: 'optional'`, plus `Idempotent-Replayed` on its success responses. The brand
-records the principal rule as `principalRequired` (since 0.13.0). `503` is a store fault and is not
-documented.
+records the principal rule as `principalRequired` (since 0.13.0). `503` (a store fault, or
+authentication that failed) is not documented.
 
 ## Failure classification
 
