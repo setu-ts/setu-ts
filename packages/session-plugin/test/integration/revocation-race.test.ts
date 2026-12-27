@@ -643,6 +643,37 @@ describe('two regenerations of one id, the later one replacing the link of the e
     },
   );
 
+  it('finds the other by its link when neither saw the marker of the other', async () => {
+    const store = new GatedStore();
+    const service = await createService(store);
+    const cookie = await signedIn(service);
+    const [first, second] = await Promise.all(
+      [0, 1].map(async () => {
+        const { ctx, response } = makeContext({ headers: { cookie } });
+        const session = await service.load(ctx);
+        session.regenerate();
+        return { ctx, response, session };
+      }),
+    );
+    // The second reads no link; the first then writes its link and reads no marker.
+    const secondRead = store.hold('read', link);
+    const secondCommit = service.commit(second!.ctx, second!.session);
+    await secondRead.landed;
+    const firstRead = store.hold('read', marker);
+    const firstCommit = service.commit(first!.ctx, first!.session);
+    await firstRead.landed;
+    secondRead.release();
+    expect(await secondCommit).toBe('written');
+    firstRead.release();
+    expect(await firstCommit).toBe('written');
+    const out = makeContext({ headers: { cookie: cookieOf(second!.response.setCookies()) } });
+    const session = await service.load(out.ctx);
+    expect(session.get('user')).toBe('u1');
+    session.destroy();
+    await service.commit(out.ctx, session);
+    expect(await userOf(service, cookieOf(first!.response.setCookies()))).toBeUndefined();
+  });
+
   it('a late one that fails leaves the first within reach of the old cookie', async () => {
     const store = new GatedStore();
     const service = await createService(store);
