@@ -102,7 +102,7 @@ export function isFunctionNode(node: AstNode): boolean {
 }
 
 /** Wrappers that leave a value as it is: `x as T`, `x satisfies T`, `x!`, `(x)`, `<T>x`. */
-const VALUE_WRAPPERS: ReadonlySet<string> = new Set([
+export const VALUE_WRAPPERS: ReadonlySet<string> = new Set([
   'TSAsExpression',
   'TSSatisfiesExpression',
   'TSNonNullExpression',

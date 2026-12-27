@@ -64,7 +64,7 @@ import {
 } from '../devtool/sources.ts';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import type { NodeDevtoolEnvFileFlag } from '../devtool/npm-manifest.ts';
-import { envFileDeclaration } from '../templates/env-file.ts';
+import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { reportAgentsHint, withRefreshedBriefs } from '../agents/refresh.ts';
 import { dirArgument } from '../utils/dir-argument.ts';
 import { devEntryPort, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
@@ -184,8 +184,8 @@ async function planNodeManifestWrite(
       configSource = '';
     }
   }
-  const declaration = envFileDeclaration(configSource);
-  // A declaration that is not literal paths does not end the command here: the
+  const declaration = await envFileDeclaration(configSource);
+  // A declaration the reader cannot follow does not end the command here: the
   // planner keeps an existing script of the CLI's shape with its preload and
   // valid env-file paths (never recomputed from a guess), and every other case
   // is refused with the line to write.

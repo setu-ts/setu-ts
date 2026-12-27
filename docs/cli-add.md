@@ -144,9 +144,11 @@ The tests get a database of their own, so they never write to the one you develo
 puts its address in `.env.test` (`app_test` on the same PostgreSQL server, `<member>_test` for a
 workspace member, or the file `./test.db`) and adds `db:migrate:test`, which applies your migrations
 to it. Run that before the first test run and after each new migration; it creates a missing
-PostgreSQL database. It reads the address from `.env.test` alone. A test that boots the application
-stops with an error when `DATABASE_URL` in the environment differs from the address in `.env.test`,
-or when it is set and `.env.test` names none. To test against another database, such as one your CI
+PostgreSQL database. It reads the address from `.env.test` alone. A test that starts the application
+through `test/support/server.ts` or `test/support/app.ts` stops with an error when `DATABASE_URL` in
+the environment differs from the address in `.env.test`, when `.env.test` names none, or when that
+address refers to another variable, as `${DB_NAME}` does: write it in full. `add` leaves an edited
+file alone and prints what to add to it. To test against another database, such as one your CI
 starts, put its address in `.env.test`.
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
@@ -325,12 +327,19 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   lists none or the CLI cannot read it. Commands that never connect run without it (`generate`,
   `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job that only
   generates need not set it.
-- A SQLite database file is added to `.gitignore` and `.dockerignore`, and so is one your own
-  `.env.test` names by a relative path inside the project; for a name with other characters than
-  ASCII letters, digits and `_./-`, the run asks you to add it. Drizzle's `drizzle/` output is added
-  to `.prettierignore`. On Deno the config's `out` folder, or `drizzle/` when it names none, is
-  added to `fmt.exclude` in `deno.json` instead. That needs an `out` that `setu` can read: a
-  relative path inside the project, of ASCII letters, digits and `_./-`.
+- A SQLite database file is added to `.gitignore` and `.dockerignore`. So is one that `.env.test` or
+  a dotenv file in `envFilePath` names in `DATABASE_URL` by a relative `file:` path inside the
+  project. When the CLI cannot read `envFilePath`, add that file yourself. With Prisma, add every
+  SQLite file yourself.
+- The run asks you to add the file when its name has other characters than ASCII letters, digits and
+  `_./-`, or when it cannot tell which file the address names, such as one with `${…}`.
+- In a workspace member, those files are recorded under the member's `deploy.dockerignore` in
+  `setu.workspace.json` and written to the root `.dockerignore`, the one its image build reads. Run
+  `setu sync` at the workspace root after you add one there yourself.
+- Drizzle's `drizzle/` output is added to `.prettierignore`. On Deno the config's `out` folder, or
+  `drizzle/` when it names none, is added to `fmt.exclude` in `deno.json` instead. That needs an
+  `out` that `setu` can read: a relative path inside the project, of ASCII letters, digits and
+  `_./-`.
 - With several dotenv files, `drizzle-kit` reads `.env` first by itself, so a `DATABASE_URL` there
   wins over one in the other files.
 - Without `--type`, a project that already has Drizzle or Prisma keeps it.

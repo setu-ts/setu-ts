@@ -128,13 +128,21 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common** (#661) — `CursorValue` also covers `null`, an exact time and a missing
   field; `keysetPredicate` refuses those with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
-- **BREAKING — common** (PR pending) — `CursorValue` also covers `boolean`, for sort fields only;
+- **BREAKING — common** (#667) — `CursorValue` also covers `boolean`, for sort fields only;
   `keysetPredicate` refuses it with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
+- **BREAKING — cli** (#666) — Plugin commands, `setu commands` and `setu client` load no dotenv file
+  when `setu.config.ts` takes part of the application or its options from another file, or builds
+  them in a way the CLI cannot read; they say so on stderr
+  ([upgrade step](docs/upgrading.md#when-plugin-commands-and-setu-commands-load-no-dotenv-file)).
+- **BREAKING — runtime** (#666) — On Deno 2.9 or newer (older with `--allow-run`), an application
+  that stops on `SIGHUP` ends with that signal, so its exit status is 129 whatever code it passes to
+  `runtime.exit()`, and `deno run --watch` no longer keeps running after its terminal closes
+  ([upgrade step](docs/upgrading.md#a-deno-application-ends-with-sighup-after-its-terminal-closes)).
 - **BREAKING — react-router-plugin** (#664) — The plugin refuses to start on a build made with React
   Router's `prerender` option in `react-router.config.ts`, given to the default loader or, in
   production, returned as `pageRoutes`
@@ -325,9 +333,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **database-plugin** (PR pending) — On Drizzle, and in `findAll` and `findOne` on the memory
-  adapter, a `select` or `orderBy` field the entity does not have answers `UnknownPayloadFieldError`
-  (400), not a 500.
+- **database-plugin** (#667) — On Drizzle, and in `findAll` and `findOne` on the memory adapter, a
+  `select` or `orderBy` field the entity does not have answers `UnknownPayloadFieldError` (400), not
+  a 500.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.
@@ -458,12 +466,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **common, database-plugin, cloudflare-plugin** (PR pending) — `findPage` pages through a sort by a
+- **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
-- **database-plugin** (PR pending) — The memory adapter sorts class instances without text after
-  text, and a transaction treats list keys as it treats plain-object keys.
-- **database-plugin** (PR pending) — The Prisma adapter takes an object as a decimal only when it
-  has the shape Prisma 7 checks for.
+- **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
+  a transaction treats list keys as it treats plain-object keys.
+- **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
+  shape Prisma 7 checks for.
+- **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
+  in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A file that
+  a loaded dotenv file names is listed too, in a member and in a single project
+  ([upgrade step](docs/upgrading.md#keep-a-members-sqlite-files-out-of-its-image-with-deploydockerignore)).
+- **cli** (#666) — Commands that write keys and secrets read `envFilePath` from the parsed
+  configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
+  `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
+  the variable for you to set.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
@@ -489,6 +505,12 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
 - **cli** (#660) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
+- **cli** (#666) — `test` and `test:e2e` of a full-stack Workers project run one test file at a
+  time, so one file's build no longer deletes what another reads. Not breaking: an existing project
+  keeps its scripts
+  ([upgrade step](docs/upgrading.md#full-stack-workers-test-and-teste2e-run-one-file-at-a-time)).
+- **cli** (#666) — Generated tests stop when `DATABASE_URL` in `.env.test` refers to another
+  variable, such as `${DB_NAME}`, because the application could then open a different database.
 - **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
   options into a plugin call that holds a comment.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the

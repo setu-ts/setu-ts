@@ -265,7 +265,9 @@ describe('setu credentials init', () => {
     expect(assigned(workers.fs, `${PROJECT}/.dev.vars`, 'SETU_CREDENTIALS_KEY')).toMatch(KEY_LINE);
     const declared = harness({
       '/app/package.json': '{}',
-      '/app/setu.config.ts': "export const config = { envFilePath: 'config/secrets.env' };\n",
+      '/app/setu.config.ts':
+        "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+        "export const config = ConfigPlugin({ envFilePath: 'config/secrets.env' });\n",
     });
     expect(await declared.run(['init'])).toBe(0);
     expect(declared.out[0]).toBe(
@@ -519,7 +521,9 @@ describe('setu credentials init', () => {
   it('refuses the dry run a dotenv path through a symbolic link, as the real run does', async () => {
     const files = {
       '/app/package.json': '{}',
-      '/app/setu.config.ts': "export const config = { envFilePath: 'config/secrets.env' };\n",
+      '/app/setu.config.ts':
+        "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+        "export const config = ConfigPlugin({ envFilePath: 'config/secrets.env' });\n",
     };
     for (const argv of [['init', '--dry-run'], ['init']]) {
       const h = harness(files);

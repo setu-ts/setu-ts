@@ -6,8 +6,9 @@ import { parseEnv } from 'node:util';
 import { createApp } from '../../setu.config.ts';
 
 /**
- * Stops the tests when DATABASE_URL is not the test database `.env.test` names.
- * A variable exported in the shell wins over the file, and these tests write records.
+ * Stops the tests when DATABASE_URL is not the test database `.env.test` names, or when
+ * `setu add database` gave them one and the file names none. A variable exported in the
+ * shell wins over the file, and these tests write records.
  */
 function assertTestDatabase(): void {
   let text = '';
@@ -18,15 +19,24 @@ function assertTestDatabase(): void {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
   const expected = parseEnv(text).DATABASE_URL;
-  if ((process.env.DATABASE_URL || undefined) === (expected || undefined)) return;
   if (!expected) {
     // `setu add database` writes this script when it gives the tests a database.
     if (!existsSync(fileURLToPath(new URL('./migrate.ts', import.meta.url).href))) return;
+    // An unset DATABASE_URL is no protection: the application may have a default of its own.
     throw new Error(
-      'DATABASE_URL is set, but .env.test names no test database, and these tests write records. ' +
+      '.env.test names no test database, and these tests write records. ' +
         'Set DATABASE_URL in .env.test to a database they may change.',
     );
   }
+  if (expected.includes('${')) {
+    // ConfigPlugin fills references in from the environment, so the application can open
+    // another database than the one this file seems to name.
+    throw new Error(
+      'DATABASE_URL in .env.test refers to another variable. ' +
+        'Write the address in full, with %24 for a literal $.',
+    );
+  }
+  if (process.env.DATABASE_URL === expected) return;
   const literal = expected.includes('$')
     ? ' Write each $ in the address as %24: some runtimes expand $NAME.'
     : '';
