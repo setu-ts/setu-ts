@@ -5,7 +5,7 @@ A React Router 8 framework-mode application served by a Setu-TS application, com
 `setu new --template full-stack`.
 
 ```bash
-pnpm --dir apps/full-stack run start:dev  # Vite in middleware mode, served on http://localhost:3000
+pnpm --dir apps/full-stack run start:dev  # Vite on its own port, the app on http://localhost:3000
 pnpm --dir apps/full-stack run smoke      # what CI runs
 pnpm --dir apps/full-stack run test       # the removal claim and the app test, asserted
 pnpm --dir apps/full-stack run build      # frontend, type-check, setu check, then dist/main.js
