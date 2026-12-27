@@ -459,8 +459,14 @@ export class RedisSchedules {
     if (onlyAbsent) {
       if (prior === null) {
         const created = await this.#command(client, 'HSETNX', jobs, id, raw);
-        // Finished also after a stop, but not after a removal in between.
-        if (Number(created) === 1 && this.#remembered.has(id)) {
+        // Finished also after a stop. A removal in between undoes the body, so
+        // that one which failed does not leave a schedule without a due time.
+        if (Number(created) === 1) {
+          if (!this.#remembered.has(id)) {
+            await this.#command(client, 'HDEL', jobs, id);
+            // Not written, also when the removal failed meanwhile: the next check restores it.
+            return null;
+          }
           await this.#command(client, 'ZADD', due, next, id);
         }
       }

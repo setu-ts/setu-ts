@@ -191,8 +191,12 @@ describe('RabbitMQ enqueue faults', () => {
           if (['nack', 'closed-callback', 'throw'].includes(failure))
             expect((error as Error).cause).toMatchObject({ cause: original });
         }
+        const outcomeUnknown = ['close', 'closed-callback', 'timeout'].includes(failure);
         expect(client.consumer.calls.filter((call) => call.method === 'ack')).toHaveLength(
-          operation === 'requeue' || operation === 'dead-letter' ? 1 : 0,
+          operation === 'requeue' && !outcomeUnknown ? 1 : 0,
+        );
+        expect(client.consumer.calls.filter((call) => call.method === 'nack')).toHaveLength(
+          operation === 'requeue' && outcomeUnknown ? 1 : 0,
         );
         await queue.disconnect();
       }

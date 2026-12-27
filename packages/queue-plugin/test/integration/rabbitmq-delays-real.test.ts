@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { connect } from 'amqplib';
-import type { Channel } from 'amqplib';
+import type { Channel, ConfirmChannel } from 'amqplib';
 import { describe, expect, it, vi } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import type { IAmqpQueueConnection } from '../../src/interfaces/index.ts';
@@ -912,6 +912,302 @@ describe.skipIf(url === undefined)('RabbitMQ lost deliveries and publisher fault
           expect(next.map(({ attempts }) => attempts)).toEqual([0, 0, 0, 0, 0]);
         });
       }
+    },
+  );
+});
+
+async function withSettlementWorker(
+  prefix: string,
+  wrap: (publisher: ConfirmChannel) => void,
+  run: (
+    worker: RabbitMqQueue,
+    consumer: () => Channel,
+    warn: ReturnType<typeof vi.fn>,
+  ) => Promise<void>,
+  publishTimeoutMs = 5000,
+): Promise<void> {
+  const connection = await connect(url!, { noDelay: true });
+  let consumer: Channel | undefined;
+  const client = {
+    createChannel: async () => {
+      const channel = await connection.createChannel();
+      consumer ??= channel;
+      return channel;
+    },
+    createConfirmChannel: async () => {
+      const channel = await connection.createConfirmChannel();
+      wrap(channel);
+      return channel;
+    },
+    close: () => connection.close(),
+  } as unknown as IAmqpQueueConnection;
+  const warn = vi.fn();
+  const worker = new RabbitMqQueue(createNodeRuntimeServices(), {
+    prefix,
+    client,
+    reportWarning: warn,
+    publishTimeoutMs,
+  });
+  try {
+    await run(worker, () => consumer!, warn);
+  } finally {
+    await worker.disconnect();
+    await connection.close();
+  }
+}
+
+function nackPublish(confirm: Parameters<ConfirmChannel['publish']>[4]): boolean {
+  queueMicrotask(() => confirm?.(new Error('message nacked'), {}));
+  return true;
+}
+
+describe.skipIf(url === undefined)('RabbitMQ settlement recovery with a worker', () => {
+  it('refuses worker preparation when the broker rejects an existing delay level', async () => {
+    await usingBroker(async (queue, observer, prefix) => {
+      await queue.enqueue(job('producer', 'job'));
+      const level = `${prefix}.delay.0`;
+      await observer.assertQueue(level, {
+        durable: true,
+        arguments: { 'x-queue-type': 'classic' },
+      });
+      const service = new QueueService(queue, createNodeRuntimeServices());
+      await expect(service.prepare('worker')).rejects.toMatchObject({
+        name: 'RabbitMqQueueRefusedError',
+        queue: level,
+        code: 406,
+      });
+    });
+  });
+
+  it.each(['retry', 'retry and copy', 'first two publishes'] as const)(
+    'ends within the attempt budget when the broker refuses %s',
+    { timeout: 15000 },
+    async (refusals) => {
+      await usingBroker(async (producer, observer, prefix) => {
+        const name = 'settlement';
+        await producer.enqueue(job(name, 'job'));
+        await producer.prepareConsumer(name);
+        if (refusals === 'first two publishes') {
+          const lost = await observer.get(`${prefix}.${name}.ready`);
+          if (lost === false) throw new Error('Job was not ready');
+          observer.nack(lost, false, true);
+        }
+        let publishes = 0;
+        await withSettlementWorker(
+          prefix,
+          (channel) => {
+            const publish = channel.publish.bind(channel);
+            channel.publish = (exchange, key, body, options, confirm) => {
+              publishes++;
+              const reject =
+                !key.endsWith('.dead') &&
+                ((refusals === 'first two publishes' && publishes <= 2) ||
+                  (refusals === 'retry' && exchange !== '') ||
+                  refusals === 'retry and copy');
+              return reject ? nackPublish(confirm) : publish(exchange, key, body, options, confirm);
+            };
+          },
+          async (worker) => {
+            const service = new QueueService(worker, createNodeRuntimeServices(), {
+              pollIntervalMs: 20,
+              retryDelayMs: 100,
+            });
+            const attempts: number[] = [];
+            const failed = vi.fn();
+            service.process(
+              name,
+              (delivery) => {
+                attempts.push(delivery.attempts);
+                if (!(refusals === 'first two publishes' && delivery.attempts === 3))
+                  throw new Error('processor failed');
+              },
+              { onFailed: failed },
+            );
+            try {
+              await service.connect();
+              if (refusals === 'first two publishes') {
+                await vi.waitFor(() => expect(attempts).toEqual([2, 3]), { timeout: 5000 });
+                await service.drain();
+                expect(failed).not.toHaveBeenCalled();
+                expect(publishes).toBe(3);
+              } else {
+                await vi.waitFor(
+                  async () => {
+                    expect((await observer.checkQueue(`${prefix}.${name}.dead`)).messageCount).toBe(
+                      1,
+                    );
+                  },
+                  { timeout: 5000 },
+                );
+                expect(failed).toHaveBeenCalledExactlyOnceWith(
+                  expect.objectContaining({ attempts: 3 }),
+                  expect.any(Error),
+                );
+              }
+              expect(attempts).toEqual(refusals === 'first two publishes' ? [2, 3] : [1, 2, 3]);
+            } finally {
+              await service.disconnect();
+            }
+          },
+        );
+      });
+    },
+  );
+
+  it.each([1, 2])(
+    'holds a refused dead letter at attempt %i and dead-letters the redelivery without another run',
+    { timeout: 15000 },
+    async (lastAttempt) => {
+      await usingBroker(async (producer, observer, prefix) => {
+        const name = 'terminal';
+        const ready = `${prefix}.${name}.ready`;
+        const dead = `${prefix}.${name}.dead`;
+        await producer.enqueue({
+          ...job(name, 'terminal'),
+          attempts: lastAttempt - 1,
+          maxAttempts: lastAttempt,
+        });
+        await producer.prepareConsumer(name);
+        if (lastAttempt === 2) {
+          const lost = await observer.get(ready);
+          if (lost === false) throw new Error('Job was not ready');
+          observer.nack(lost, false, true);
+        }
+        let refuse = true;
+        await withSettlementWorker(
+          prefix,
+          (channel) => {
+            const publish = channel.publish.bind(channel);
+            channel.publish = (exchange, key, body, options, confirm) =>
+              refuse ? nackPublish(confirm) : publish(exchange, key, body, options, confirm);
+          },
+          async (worker, consumer, warn) => {
+            const service = new QueueService(worker, createNodeRuntimeServices(), {
+              pollIntervalMs: 20,
+            });
+            const attempts: number[] = [];
+            const failed = vi.fn();
+            service.process(
+              name,
+              (delivery) => {
+                attempts.push(delivery.attempts);
+                throw new Error('processor failed');
+              },
+              { onFailed: failed },
+            );
+            try {
+              await service.connect();
+              await vi.waitFor(
+                () =>
+                  expect(warn).toHaveBeenCalledWith(
+                    expect.stringContaining('stays unacknowledged'),
+                  ),
+                { timeout: 5000 },
+              );
+              expect(attempts).toEqual([lastAttempt]);
+              expect(failed).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ attempts: lastAttempt }),
+                expect.any(Error),
+              );
+              expect((await observer.checkQueue(ready)).messageCount).toBe(0);
+              refuse = false;
+              await consumer().close();
+              await vi.waitFor(
+                async () => {
+                  expect((await observer.checkQueue(dead)).messageCount).toBe(1);
+                },
+                { timeout: 5000 },
+              );
+              expect(attempts).toEqual([lastAttempt]);
+              const retained = await observer.get(dead);
+              if (retained === false) throw new Error('Dead letter was not stored');
+              expect(JSON.parse(retained.content.toString())).toMatchObject({
+                attempts: lastAttempt + 1,
+              });
+              observer.ack(retained);
+            } finally {
+              await service.disconnect();
+            }
+          },
+        );
+      });
+    },
+  );
+
+  it.each(['retry', 'copy'] as const)(
+    'does not send another %s when the broker withholds the confirm',
+    { timeout: 20000 },
+    async (operation) => {
+      await usingBroker(async (producer, observer, prefix) => {
+        const name = 'unknown';
+        const ready = `${prefix}.${name}.ready`;
+        await producer.enqueue(job(name, 'unknown'));
+        await producer.prepareConsumer(name);
+        if (operation === 'copy') {
+          const lost = await observer.get(ready);
+          if (lost === false) throw new Error('Job was not ready');
+          observer.nack(lost, false, true);
+        }
+        let publishes = 0;
+        await withSettlementWorker(
+          prefix,
+          (channel) => {
+            const publish = channel.publish.bind(channel);
+            channel.publish = (exchange, key, body, options) => {
+              publishes++;
+              return publish(exchange, key, body, options, () => {});
+            };
+          },
+          async (worker) => {
+            let settlementFailed = false;
+            const service = new QueueService(worker, createNodeRuntimeServices(), {
+              pollIntervalMs: 20,
+              retryDelayMs: 26_214_400,
+              logger: {
+                error: (message) => {
+                  if (message === 'queue job settlement failed') {
+                    void service.drain();
+                    settlementFailed = true;
+                  }
+                },
+              },
+            });
+            const poll = vi.spyOn(worker, 'reserve');
+            const runs: number[] = [];
+            service.process(name, (delivery) => {
+              runs.push(delivery.attempts);
+              if (operation === 'retry') throw new Error('processor failed');
+            });
+            try {
+              await service.connect();
+              await vi.waitFor(
+                () => {
+                  if (operation === 'copy')
+                    expect(poll.mock.calls.length).toBeGreaterThanOrEqual(5);
+                  else expect(settlementFailed).toBe(true);
+                },
+                { timeout: 8000 },
+              );
+              await service.drain();
+              const level = `${prefix}.delay.${operation === 'retry' ? 18 : 0}`;
+              await vi.waitFor(
+                async () => {
+                  const live =
+                    (await observer.checkQueue(ready)).messageCount +
+                    (await observer.checkQueue(level)).messageCount;
+                  expect(live).toBe(operation === 'retry' ? 2 : 0);
+                },
+                { timeout: 2000 },
+              );
+              expect(publishes).toBe(1);
+              expect(runs).toEqual(operation === 'retry' ? [1] : [2, 2]);
+            } finally {
+              await service.disconnect();
+            }
+          },
+          1500,
+        );
+      });
     },
   );
 });

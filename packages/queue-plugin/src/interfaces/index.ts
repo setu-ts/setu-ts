@@ -369,6 +369,9 @@ export interface QueuePluginOptions {
    * Bound on one job publish, in milliseconds — adapter `'rabbitmq'` only.
    * Default `15000`; `0` waits without a bound.
    *
+   * A consumer's queue declarations before its first poll have the same bound;
+   * those of the shared delay queues may take several, while they make progress.
+   *
    * It covers every broker round trip the publish makes — the job's queue
    * declarations and, on a confirm channel (a real amqplib connection always
    * opens one), the wait for RabbitMQ to accept the job. `add()` resolves once

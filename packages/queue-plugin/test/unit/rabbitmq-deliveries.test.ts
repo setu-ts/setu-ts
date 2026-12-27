@@ -586,3 +586,245 @@ describe('RabbitMQ channel refused before its frames are sent', () => {
     }
   });
 });
+
+describe('RabbitMQ settlement refusals', () => {
+  it.each(['nack', 'return'] as const)(
+    'uses the requested attempt after a %s and spends the last allowed attempt',
+    async (kind) => {
+      const { client, queue } = await setup();
+      try {
+        await queue.enqueue({ ...job, attempts: 1, maxAttempts: 2 });
+        const [first] = await queue.reserve(name, 1, 0);
+        vi.spyOn(client.publisher, 'publish').mockImplementationOnce(
+          (_e, _k, _b, options, confirm) => {
+            if (kind === 'return') client.publisher.emit('return', { properties: options });
+            confirm?.(kind === 'nack' ? new Error('message nacked') : null);
+            return true;
+          },
+        );
+        await expect(
+          queue.requeue(name, job.id, 100, 2, first.claimToken, 100),
+        ).rejects.toMatchObject({
+          name: 'BackendUnavailableError',
+        });
+        const [last] = await queue.reserve(name, 1, 0);
+        expect(last.attempts).toBe(2);
+        await queue.deadLetter(name, job.id, 0, last.claimToken);
+        expect(
+          JSON.parse(client.consumer.getReadyBuffer(dead)[0]!.content.toString()),
+        ).toMatchObject({ attempts: 2 });
+      } finally {
+        await queue.disconnect();
+      }
+    },
+  );
+
+  it('publishes a refused dead letter again after a minute, without running the job', async () => {
+    const { client, queue, runtime, reportWarning } = await setup();
+    try {
+      await queue.enqueue({ ...job, maxAttempts: 1 });
+      const [first] = await queue.reserve(name, 1, 0);
+      let refuse = true;
+      const send = client.publisher.publish.bind(client.publisher);
+      const publish = vi.spyOn(client.publisher, 'publish').mockImplementation((...args) => {
+        if (!refuse) return send(...args);
+        args[4]?.(new Error('message nacked'));
+        return true;
+      });
+      await expect(queue.deadLetter(name, first.id, 7, first.claimToken)).rejects.toThrow();
+      await runtime.advanceMs(59_900);
+      expect(await queue.reserve(name, 1, 0)).toEqual([]);
+      expect(publish).toHaveBeenCalledTimes(1);
+      await runtime.advanceMs(100);
+      expect(await queue.reserve(name, 1, 0)).toEqual([]);
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+      refuse = false;
+      await vi.waitFor(async () => {
+        await runtime.advanceMs(60_000);
+        expect(await queue.reserve(name, 1, 0)).toEqual([]);
+        expect(client.consumer.getReadyBuffer(dead)).toHaveLength(1);
+      });
+      expect(client.consumer.getReadyBuffer(dead)[0]!.options).toMatchObject({ timestamp: 7 });
+      expect(client.consumer.calls.filter(({ method }) => method === 'ack')).toHaveLength(1);
+      expect(reportWarning).toHaveBeenCalledTimes(1);
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('retries ten refused dead letters in one reserve', async () => {
+    const { client, queue, runtime } = await setup();
+    try {
+      for (let i = 0; i < 12; i++) await queue.enqueue({ ...job, id: `job-${i}`, maxAttempts: 1 });
+      const jobs = await queue.reserve(name, 12, 0);
+      const send = client.publisher.publish.bind(client.publisher);
+      const publish = vi.spyOn(client.publisher, 'publish').mockImplementation((...args) => {
+        args[4]?.(new Error('message nacked'));
+        return true;
+      });
+      for (const { id, claimToken } of jobs) {
+        await expect(queue.deadLetter(name, id, 0, claimToken)).rejects.toThrow();
+      }
+      publish.mockImplementation(send);
+      await runtime.advanceMs(60_000);
+      await queue.reserve(name, 1, 0);
+      await vi.waitFor(() => expect(client.consumer.getReadyBuffer(dead)).toHaveLength(10));
+      await queue.reserve(name, 1, 0);
+      await vi.waitFor(() => expect(client.consumer.getReadyBuffer(dead)).toHaveLength(12));
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('does not run a redelivered job whose channel closed during its copy', async () => {
+    const { client, queue } = await setup();
+    try {
+      await queue.enqueue(job);
+      client.consumer.nack(await client.consumer.get(ready));
+      vi.spyOn(client.publisher, 'publish').mockImplementation(() => {
+        client.consumer.emitClose();
+        client.publisher.emitClose();
+        return true;
+      });
+      expect(await queue.reserve(name, 1, 0)).toEqual([]);
+      expect(client.consumer.getReadyBuffer(ready)).toHaveLength(1);
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('hands over no earlier job of a reserve whose channel closed', async () => {
+    const { client, queue } = await setup();
+    try {
+      await queue.enqueue({ ...job, id: 'lost' });
+      client.consumer.nack(await client.consumer.get(ready));
+      await queue.enqueue({ ...job, id: 'fresh', priority: 9 });
+      vi.spyOn(client.publisher, 'publish').mockImplementation(() => {
+        client.consumer.emitClose();
+        client.publisher.emitClose();
+        return true;
+      });
+      expect(await queue.reserve(name, 2, 0)).toEqual([]);
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('does not run a redelivered job whose refused copy closed the only channel', async () => {
+    const { client, queue } = await setup();
+    try {
+      await queue.enqueue(job);
+      client.consumer.nack(await client.consumer.get(ready));
+      vi.spyOn(client.publisher, 'publish').mockImplementation((...args) => {
+        client.consumer.emitClose();
+        args[4]?.(new Error('message nacked'));
+        return true;
+      });
+      expect(await queue.reserve(name, 1, 0)).toEqual([]);
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('says so when a dead letter tried again gets no answer', async () => {
+    const { client, queue, runtime, reportWarning } = await setup();
+    try {
+      await queue.enqueue({ ...job, maxAttempts: 1 });
+      const [first] = await queue.reserve(name, 1, 0);
+      const publish = vi
+        .spyOn(client.publisher, 'publish')
+        .mockImplementationOnce((...args) => {
+          args[4]?.(new Error('message nacked'));
+          return true;
+        })
+        .mockImplementation(() => true);
+      await expect(queue.deadLetter(name, first.id, 0, first.claimToken)).rejects.toThrow();
+      await runtime.advanceMs(60_000);
+      await queue.reserve(name, 1, 0);
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+      await runtime.advanceMs(15_000);
+      await vi.waitFor(() =>
+        expect(reportWarning).toHaveBeenLastCalledWith(
+          expect.stringContaining('stays unacknowledged until the channel closes'),
+        ),
+      );
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('hands over an unconfirmed redelivery without waiting for the next one', async () => {
+    const { client, queue, runtime } = await setup();
+    try {
+      for (const id of ['a', 'b']) await queue.enqueue({ ...job, id });
+      const held = [await client.consumer.get(ready), await client.consumer.get(ready)];
+      for (const message of held) client.consumer.nack(message);
+      const publish = vi.spyOn(client.publisher, 'publish').mockImplementation(() => true);
+      const reserving = queue.reserve(name, 2, 0);
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+      await runtime.advanceMs(15_000);
+      expect(await reserving).toHaveLength(1);
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(client.consumer.getReadyBuffer(ready)).toHaveLength(1);
+      // The give-back at the stop is answered again.
+      publish.mockRestore();
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('lets an accepted give-back finish during a refused retry at stop', async () => {
+    const { client, queue } = await setup();
+    await queue.enqueue({ ...job, attempts: 1 });
+    const [first] = await queue.reserve(name, 1, 0);
+    const publish = client.publisher.publish.bind(client.publisher);
+    const refused = Promise.withResolvers<void>();
+    const send = vi
+      .spyOn(client.publisher, 'publish')
+      .mockImplementationOnce((_e, _k, _b, _o, confirm) => {
+        void refused.promise.then(() => confirm?.(new Error('message nacked')));
+        return true;
+      });
+    const retry = expect(
+      queue.requeue(name, job.id, 100, 2, first.claimToken, 100),
+    ).rejects.toThrow();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    const stop = queue.disconnect();
+    refused.resolve();
+    await retry;
+    await stop;
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(client.consumer.getReadyBuffer(ready)[0]!.content.toString())).toMatchObject({
+      attempts: 2,
+    });
+    expect(client.consumer.calls.filter(({ method }) => method === 'ack')).toHaveLength(1);
+    client.publisher.publish = publish;
+  });
+
+  it('leaves a failed dead letter held and only acknowledges the other delivery', async () => {
+    const { client, queue, reportWarning } = await setup();
+    try {
+      await queue.enqueue({ ...job, maxAttempts: 1 });
+      await queue.enqueue({ ...job, id: 'other' });
+      const [first, other] = await queue.reserve(name, 2, 0);
+      const publish = vi
+        .spyOn(client.publisher, 'publish')
+        .mockImplementationOnce((_e, _k, _b, _o, confirm) => {
+          confirm?.(new Error('message nacked'));
+          return true;
+        });
+      await expect(queue.deadLetter(name, first.id, 0, first.claimToken)).rejects.toThrow();
+      expect(await queue.reserve(name, 1, 0)).toEqual([]);
+      expect(reportWarning).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('stays unacknowledged and is tried again every minute'),
+      );
+      await queue.ack(name, other.id, other.claimToken);
+      await queue.disconnect();
+      expect(publish).toHaveBeenCalledOnce();
+      expect(client.consumer.calls.filter(({ method }) => method === 'nack')).toHaveLength(0);
+      expect(client.consumer.getReadyBuffer(ready)).toHaveLength(1);
+    } finally {
+      await queue.disconnect();
+    }
+  });
+});

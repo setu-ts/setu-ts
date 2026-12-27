@@ -310,6 +310,50 @@ describe('a removal and a due check at the same time', () => {
   });
 });
 
+describe('a removal that fails during a restore without eval', () => {
+  it.each([
+    ['after the undo', false],
+    ['before the undo', true],
+  ])('leaves nothing half stored when it fails %s', async (_title, early) => {
+    const fake = new FakeRedisClient();
+    await fake.connect();
+    const store = new RedisSchedules('q:', () => {});
+    await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+    fake.clearData();
+    const created = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const removal = Promise.withResolvers<unknown>();
+    const client = {
+      zcard: (key: string) => fake.zcard(key),
+      call: async (command: string, ...args: (string | number)[]) => {
+        const answer = await fake.call(command, ...args);
+        if (command === 'HSETNX') {
+          created.resolve();
+          await go.promise;
+        }
+        if (command === 'HDEL' && early) {
+          removal.reject(new Error('READONLY'));
+          await removing;
+        }
+        return answer;
+      },
+    } as unknown as IRedisQueueClient;
+    const checking = store.due(client, () => 'e2', active);
+    await created.promise;
+    const failing = {
+      zcard: (key: string) => fake.zcard(key),
+      call: () => removal.promise,
+    } as unknown as IRedisQueueClient;
+    const removing = expect(store.remove(failing, 'a', active)).rejects.toThrow('READONLY');
+    go.resolve();
+    await checking;
+    removal.reject(new Error('READONLY'));
+    await removing;
+    await store.due(client, () => 'e3', active);
+    await expect(fake.call('ZRANGE', KEYS[1], 0, -1)).resolves.toContain('a');
+  });
+});
+
 describe('separate commands on a connection that ends', () => {
   type Operation = (store: RedisSchedules, client: IRedisQueueClient, on: () => boolean) => unknown;
   const occurrence: IRecurringOccurrence = row('a', 'beat', {}, everyMinute, 0);

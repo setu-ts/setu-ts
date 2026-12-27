@@ -209,7 +209,7 @@ describe('RabbitMqQueue durability', () => {
     });
     expect(acks(consumer)).toBe(1);
     const [again] = await queue.reserve('emails', 1, runtime.now());
-    expect(again).toMatchObject({ id: first!.id, attempts: first!.attempts });
+    expect(again).toMatchObject({ id: first!.id, attempts: 1 });
     await queue.ack('emails', again!.id, again!.claimToken);
     await queue.ack('emails', second!.id, second!.claimToken);
     expect(acks(consumer)).toBe(3);
@@ -280,7 +280,7 @@ describe('RabbitMqQueue durability', () => {
     await queue.disconnect();
   });
 
-  it('a publisher close rejects a retry and returns its delivery on a fresh publisher', async () => {
+  it('a publisher close rejects a retry and requeues its original without publishing again', async () => {
     const { queue, channel, consumer, connection, runtime } = await connected(
       { withholdConfirms: true },
       { publishTimeoutMs: 0 },
@@ -300,11 +300,11 @@ describe('RabbitMqQueue durability', () => {
     await settle();
     const rejected = expect(retrying).rejects.toMatchObject({ name: 'BackendOutcomeUnknownError' });
     channel.emitClose();
-    await vi.waitFor(() => expect(connection.channels.at(-1)?.calls[0]?.method).toBe('publish'));
-    connection.channels.at(-1)!.releaseConfirms();
     await rejected;
     await expect(retrying).rejects.toMatchObject({ name: 'BackendOutcomeUnknownError' });
-    expect(acks(consumer)).toBe(1);
+    expect(acks(consumer)).toBe(0);
+    expect(consumer.calls.filter(({ method }) => method === 'nack')).toHaveLength(1);
+    expect(connection.calls.filter(({ method }) => method === 'publish')).toHaveLength(2);
     channel.releaseConfirms();
     await queue.disconnect();
   });

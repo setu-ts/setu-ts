@@ -139,14 +139,18 @@ export async function declareDelivery(channel: IAmqpQueueChannel, prefix: string
  * Declares the delay levels shared by all job names of a prefix.
  * @param channel - A channel dedicated to the declaration
  * @param prefix - The queue prefix
+ * @param from - The first level to declare
+ * @param declared - Told how many levels exist after each one
  * @since 0.15.0
  */
 export async function declareDelayLevels(
   channel: IAmqpQueueChannel,
   prefix: string,
+  from = 0,
+  declared?: (levels: number) => void,
 ): Promise<void> {
-  let next = deliveryExchange(prefix);
-  for (let level = 0; level < LEVELS; level++) {
+  let next = from === 0 ? deliveryExchange(prefix) : `${prefix}.delay.${from - 1}`;
+  for (let level = from; level < LEVELS; level++) {
     const exchange = `${prefix}.delay.${level}`;
     const lower = next;
     const head = WILDCARD.repeat(LEVELS - 1 - level);
@@ -172,5 +176,6 @@ export async function declareDelayLevels(
       channel.bindExchange(lower, exchange, head + '0.#'),
     );
     next = exchange;
+    declared?.(level + 1);
   }
 }

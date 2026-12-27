@@ -168,16 +168,17 @@ async function closeWithin(
   runtime: IRuntimeServices,
   channel: IAmqpQueueChannel | null,
   connection: IAmqpQueueConnection | null,
+  timeoutMs: number = CLOSE_TIMEOUT_MS,
 ): Promise<void> {
   const listenAgain = [ignoreErrors(channel), ignoreErrors(connection)] as const;
   const answers = async (target: { close(): Promise<void> }): Promise<boolean> => {
     let expired = false;
     try {
       await withDeadline(() => target.close(), {
-        timeoutMs: CLOSE_TIMEOUT_MS,
+        timeoutMs,
         onTimeout: () => {
           expired = true;
-          return new Error(`RabbitMQ did not answer the close within ${CLOSE_TIMEOUT_MS} ms`);
+          return new Error(`RabbitMQ did not answer the close within ${timeoutMs} ms`);
         },
         timing: resolveProbeTiming(runtime),
       });
@@ -475,6 +476,12 @@ function fitsAmqpShortString(value: string): boolean {
 /** The highest job priority the queue declares and forwards. */
 export const RABBITMQ_MAX_PRIORITY = 9;
 
+/** How long a dead letter that RabbitMQ refused waits before it is published again. */
+const DEAD_LETTER_RETRY_MS = 60_000;
+
+/** The most refused dead letters one reserve call publishes again. */
+const MAX_DEAD_LETTER_RETRIES = 10;
+
 /** A reserved message not settled yet, and the job read from it. */
 interface HeldMessage {
   readonly message: IAmqpQueueMessage;
@@ -482,6 +489,8 @@ interface HeldMessage {
   readonly attempts: number;
   readonly attemptKey: string;
   settling?: Promise<void>;
+  /** Set while RabbitMQ refuses the dead letter: when it died, and when to publish it again. */
+  deadLetter?: { readonly nowMs: number; readonly retryAt: number };
 }
 
 /**
@@ -609,8 +618,8 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   /**
-   * Declares a consumed name's queues before the first poll, so a queue RabbitMQ
-   * refuses stops the start instead of failing every poll.
+   * Declares a consumed name's queues and shared delay levels before the first
+   * poll, so a refusal stops preparation before the worker can take a job.
    *
    * @param name - The job name
    * @throws {RabbitMqQueueRefusedError} When RabbitMQ refuses one
@@ -620,14 +629,12 @@ export class RabbitMqQueue implements QueueAdapter {
   async prepareConsumer(name: string): Promise<void> {
     const source = 'queue-plugin: rabbitmq declare';
     try {
-      await withDeadline(() => this.#assertQueues(name), {
-        timeoutMs: this.#publishTimeoutMs,
-        onTimeout: () =>
-          new Error(
-            `RabbitMQ did not answer within ${this.#publishTimeoutMs} ms (publishTimeoutMs)`,
-          ),
-        timing: resolveProbeTiming(this.#runtime),
-      });
+      const connection = this.#connection;
+      await withDeadline(() => this.#assertQueues(name), this.#operationDeadline());
+      if (connection === null || this.#connection !== connection) {
+        throw new Error('RabbitMQ connection was replaced during preparation');
+      }
+      await this.#assertTopology(connection, 'levels');
     } catch (error) {
       if (error instanceof RabbitMqQueueRefusedError || error instanceof RangeError) throw error;
       throw new BackendUnavailableError(source, { cause: error });
@@ -677,15 +684,41 @@ export class RabbitMqQueue implements QueueAdapter {
     const topology = this.#topology;
     const existing = topology.get(part);
     if (existing !== undefined) return existing;
-    const declare = part === 'delivery' ? declareDelivery : declareDelayLevels;
-    const pending = this.#withTemporaryChannel(connection, (channel) =>
-      declare(channel, this.#prefix),
-    ).catch((error: unknown) => {
+    const declaring =
+      part === 'delivery'
+        ? this.#withTemporaryChannel(connection, (channel) =>
+            declareDelivery(channel, this.#prefix),
+          )
+        : this.#declareLevels(connection);
+    const pending = declaring.catch((error: unknown) => {
       topology.delete(part);
       throw error;
     });
     topology.set(part, pending);
     return pending;
+  }
+
+  /**
+   * Declares the delay levels. They take over a hundred broker calls, so on a
+   * slow link one bound may not be enough: each try goes on from the level the
+   * last one reached, and only a try that reaches no further level fails.
+   */
+  async #declareLevels(connection: IAmqpQueueConnection): Promise<void> {
+    let levels = 0;
+    for (;;) {
+      const from = levels;
+      try {
+        return await this.#withTemporaryChannel(connection, (channel, signal) =>
+          declareDelayLevels(channel, this.#prefix, from, (count) => {
+            levels = Math.max(levels, count);
+            // The next try goes on from here, so this one must not.
+            signal.throwIfAborted();
+          }),
+        );
+      } catch (error) {
+        if (levels === from || error instanceof RabbitMqQueueRefusedError) throw error;
+      }
+    }
   }
 
   /** Declares and binds the ready queue on a channel that a refusal can close. */
@@ -717,7 +750,7 @@ export class RabbitMqQueue implements QueueAdapter {
 
   async #withTemporaryChannel<T>(
     connection: IAmqpQueueConnection,
-    run: (channel: IAmqpQueueChannel) => Promise<T>,
+    run: (channel: IAmqpQueueChannel, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     let channel: IAmqpQueueChannel | undefined;
     // A broker refusal is reported by the declaration or check itself.
@@ -733,7 +766,7 @@ export class RabbitMqQueue implements QueueAdapter {
         }
         channel = opened;
         channel.on('error', refused);
-        return run(channel);
+        return run(channel, signal);
       }, this.#operationDeadline());
     } finally {
       if (channel !== undefined) {
@@ -1268,6 +1301,7 @@ export class RabbitMqQueue implements QueueAdapter {
     const canSettle = this.#ready && !this.#supervisor.faulted;
     this.#ready = false;
     this.#supervisor.stop();
+    const startedAt = this.#runtime.hrtime();
     if (
       canSettle &&
       this.#channel !== null &&
@@ -1306,12 +1340,14 @@ export class RabbitMqQueue implements QueueAdapter {
     this.#rememberedAttempts.clear();
     delete this.isHealthy;
     const owned = this.#injectedClient === undefined;
-    await this.#closeChannels(owned);
+    // The give-backs above and the channel close share one bound.
+    const spentMs = this.#runtime.hrtime() - startedAt;
+    await this.#closeChannels(owned, Math.max(1, Math.ceil(CLOSE_TIMEOUT_MS - spentMs)));
     this.#connection = null;
     if (owned) this.#maxMessageSize = Infinity;
   }
 
-  async #closeChannels(owned: boolean): Promise<void> {
+  async #closeChannels(owned: boolean, timeoutMs?: number): Promise<void> {
     const channel = this.#channel;
     const publisher = this.#publishChannel;
     const connection = owned ? this.#connection : null;
@@ -1322,8 +1358,10 @@ export class RabbitMqQueue implements QueueAdapter {
     this.#publishChannel = null;
     this.#channel = null;
     await Promise.all([
-      closeWithin(this.#runtime, channel, null),
-      publisher === channel ? Promise.resolve() : closeWithin(this.#runtime, publisher, null),
+      closeWithin(this.#runtime, channel, null, timeoutMs),
+      publisher === channel
+        ? Promise.resolve()
+        : closeWithin(this.#runtime, publisher, null, timeoutMs),
     ]);
     const closing = closeWithin(this.#runtime, null, connection);
     unguard();
@@ -1410,6 +1448,7 @@ export class RabbitMqQueue implements QueueAdapter {
     await this.#assertQueues(name);
     const ready = this.#readyQueue(name);
     const processing = this.#getOrCreateProcessing(name);
+    this.#retryDeadLetters(channel, name, processing);
     const result: StoredJob<T>[] = [];
 
     let skipped = 0;
@@ -1424,6 +1463,7 @@ export class RabbitMqQueue implements QueueAdapter {
         continue;
       }
       const attemptKey = wireMessageId(msg) ?? job.id;
+      let last = false;
       if ((msg.fields as { redelivered?: unknown } | null)?.redelivered === true) {
         job.attempts = Math.max(job.attempts, this.#rememberedAttempts.get(attemptKey) ?? 1, 1) + 1;
         if (job.attempts <= job.maxAttempts) {
@@ -1434,15 +1474,19 @@ export class RabbitMqQueue implements QueueAdapter {
             skipped++;
             continue;
           }
+          last = copied === 'last';
         }
       }
       const token = this.#runtime.uuid();
       job.claimToken = token;
       processing.set(token, { message: msg, id: job.id, attempts: job.attempts, attemptKey });
       result.push(job);
+      // RabbitMQ did not answer: hand over what there is instead of waiting again.
+      if (last) break;
     }
 
-    return result;
+    // RabbitMQ takes back what a closed channel delivered, so none of it may run here.
+    return this.#canSettle(channel) ? result : [];
   }
 
   #readMessage(message: IAmqpQueueMessage, name: string): StoredJob | null {
@@ -1467,7 +1511,7 @@ export class RabbitMqQueue implements QueueAdapter {
     channel: IAmqpQueueChannel,
     job: StoredJob,
     msg: IAmqpQueueMessage,
-  ): Promise<'copied' | 'stop' | 'dispatch'> {
+  ): Promise<'copied' | 'stop' | 'dispatch' | 'last'> {
     try {
       await this.#publishJob(channel, job, this.#storeCopy(job), 0, 'copy');
     } catch (error) {
@@ -1477,12 +1521,15 @@ export class RabbitMqQueue implements QueueAdapter {
           `RabbitMQ could not copy redelivered job ${JSON.stringify(job.id)}: ${describeError(this.#diagnostic(error))}`,
         );
       }
+      // On a closed channel the delivery is no longer ours, so it must not run here.
+      if (!this.#canSettle(channel)) return 'stop';
       if (
         error instanceof RabbitMqMessageTooLargeError ||
         error instanceof RabbitMqPublishNackedError
       ) {
         return 'dispatch';
       }
+      if (error instanceof BackendOutcomeUnknownError) return 'last';
       this.#nack(channel, msg);
       return 'stop';
     }
@@ -1574,11 +1621,28 @@ export class RabbitMqQueue implements QueueAdapter {
     if (channel === null) throw new Error('RabbitMqQueue is not connected');
     const held = this.#heldMessage(name, id, claimToken);
     const wait = Math.min(this.#jobWait(availableAtMs, waitMs), MAX_RABBITMQ_DELAY_MS);
-    await this.#settle(channel, name, held, 'requeue', async () => {
-      const updated = { ...this.#readHeld(name, held.entry), availableAtMs, attempts };
-      const content = this.#storeCopy(updated);
-      await this.#publishJob(channel, updated, content, wait, 'requeue');
-    });
+    await this.#settle(
+      channel,
+      held,
+      async () => {
+        const updated = { ...this.#readHeld(name, held.entry), availableAtMs, attempts };
+        await this.#publishJob(channel, updated, this.#storeCopy(updated), wait, 'requeue');
+      },
+      async (error) => {
+        try {
+          if (
+            error instanceof RabbitMqMessageTooLargeError ||
+            error instanceof BackendOutcomeUnknownError
+          ) {
+            this.#returnRetry(channel, held.entry);
+          } else {
+            await this.#giveBack(channel, name, held.entry, undefined, attempts);
+          }
+        } finally {
+          held.release();
+        }
+      },
+    );
   }
 
   async deadLetter(
@@ -1592,17 +1656,89 @@ export class RabbitMqQueue implements QueueAdapter {
     const channel = this.#channel;
     if (channel === null) throw new Error('RabbitMqQueue is not connected');
     const held = this.#heldMessage(name, id, claimToken);
+    await this.#settle(
+      channel,
+      held,
+      () => this.#publishDead(channel, name, held.entry, nowMs),
+      (error) => {
+        // The broker keeps the unacknowledged delivery: it neither runs again nor is lost.
+        this.#rememberAttempt(held.entry);
+        const again = this.#planDeadLetterRetry(held.entry, nowMs, error);
+        if (this.#canSettle(channel)) {
+          this.#warn(
+            `RabbitMQ could not dead-letter job ${JSON.stringify(id)}; it stays unacknowledged ` +
+              `${again ? 'and is tried again every minute' : 'until the channel closes'}: ` +
+              describeError(this.#diagnostic(error)),
+          );
+        }
+      },
+    );
+  }
+
+  async #publishDead(
+    channel: IAmqpQueueChannel,
+    name: string,
+    entry: HeldMessage,
+    nowMs: number,
+  ): Promise<void> {
     const dead = this.#deadQueue(name);
     const source = this.#publishSource('dead-letter');
-    await this.#settle(channel, name, held, 'dead-letter', async () => {
-      const content = this.#storeCopy(this.#readHeld(name, held.entry));
-      await this.#bounded(dead, source, async (signal) => {
-        await this.#assertQueues(name, 'dead-letter');
-        await this.#publish(channel, name, { exchange: '', key: dead }, content, source, signal, {
-          timestamp: nowMs,
-        });
+    const content = this.#storeCopy(this.#readHeld(name, entry));
+    await this.#bounded(dead, source, async (signal) => {
+      await this.#assertQueues(name, 'dead-letter');
+      await this.#publish(channel, name, { exchange: '', key: dead }, content, source, signal, {
+        timestamp: nowMs,
       });
     });
+  }
+
+  /**
+   * A dead letter that RabbitMQ refused can be accepted later. One that is too
+   * large cannot, and one without an answer may be stored already.
+   */
+  #planDeadLetterRetry(entry: HeldMessage, nowMs: number, error: unknown): boolean {
+    if (
+      error instanceof RabbitMqMessageTooLargeError ||
+      error instanceof BackendOutcomeUnknownError
+    ) {
+      return false;
+    }
+    entry.deadLetter = { nowMs, retryAt: this.#runtime.hrtime() + DEAD_LETTER_RETRY_MS };
+    return true;
+  }
+
+  /** Publishes refused dead letters again, beside the reserve that calls it. */
+  #retryDeadLetters(
+    channel: IAmqpQueueChannel,
+    name: string,
+    processing: Map<string, HeldMessage>,
+  ): void {
+    if (!this.#canSettle(channel)) return;
+    let started = 0;
+    for (const [token, entry] of processing) {
+      const plan = entry.deadLetter;
+      if (plan === undefined || this.#runtime.hrtime() < plan.retryAt) continue;
+      if (++started > MAX_DEAD_LETTER_RETRIES) return;
+      delete entry.deadLetter;
+      entry.settling = this.#publishDead(channel, name, entry, plan.nowMs).then(
+        () => {
+          processing.delete(token);
+          channel.ack(entry.message);
+          this.#rememberedAttempts.delete(entry.attemptKey);
+        },
+        (error: unknown) => {
+          if (this.#planDeadLetterRetry(entry, plan.nowMs, error) || !this.#canSettle(channel)) {
+            return;
+          }
+          this.#warn(
+            `RabbitMQ could not dead-letter job ${JSON.stringify(entry.id)}; it stays ` +
+              `unacknowledged until the channel closes: ${describeError(this.#diagnostic(error))}`,
+          );
+        },
+      );
+      // An ack on a channel that has just closed: RabbitMQ delivers the job again.
+      entry.settling.catch(() => {});
+    }
   }
 
   #readHeld(name: string, entry: HeldMessage): StoredJob {
@@ -1622,31 +1758,16 @@ export class RabbitMqQueue implements QueueAdapter {
 
   async #settle(
     channel: IAmqpQueueChannel,
-    name: string,
     held: { entry: HeldMessage; release: () => void },
-    operation: 'requeue' | 'dead-letter',
     publish: () => Promise<void>,
+    onFailure: (error: unknown) => void | Promise<void>,
   ): Promise<void> {
     const { entry, release } = held;
     const pending = async (): Promise<void> => {
       try {
         await publish();
       } catch (error) {
-        if (error instanceof RabbitMqMessageTooLargeError) {
-          if (operation === 'requeue') {
-            this.#rememberAttempt(entry);
-            this.#nack(channel, entry.message);
-            release();
-          } else {
-            // Keep the delivery held until the connection closes.
-            this.#warn(
-              `RabbitMQ could not dead-letter job ${JSON.stringify(entry.id)}; it stays unacknowledged until the channel closes: ${error.message}`,
-            );
-          }
-        } else {
-          await this.#giveBack(channel, name, entry);
-          release();
-        }
+        await onFailure(error);
         throw error;
       }
       // Ack only after the replacement is accepted, on the original channel.
@@ -1662,27 +1783,39 @@ export class RabbitMqQueue implements QueueAdapter {
     await entry.settling;
   }
 
+  #canSettle(channel: IAmqpQueueChannel): boolean {
+    return this.#channel === channel && !this.#supervisor.faulted;
+  }
+
+  #returnRetry(channel: IAmqpQueueChannel, entry: HeldMessage): void {
+    this.#rememberAttempt(entry);
+    if (this.#canSettle(channel)) this.#nack(channel, entry.message);
+  }
+
   async #giveBack(
     channel: IAmqpQueueChannel,
     name: string,
     entry: HeldMessage,
     shutdown?: AbortSignal,
+    retryAttempts?: number,
   ): Promise<void> {
-    if (this.#channel !== channel || this.#supervisor.faulted) return;
+    const attempts = retryAttempts ?? entry.attempts;
     try {
-      // An exhausted count above the stored ceiling can only be recovered
-      // from a redelivery. A fresh body would be read back at the ceiling.
-      if (entry.attempts > MAX_JOB_ATTEMPTS) {
-        this.#nack(channel, entry.message);
+      // A fresh body would be read back at the stored attempt ceiling.
+      // A count above that ceiling can only be recovered from a redelivery.
+      if (this.#canSettle(channel) && attempts <= MAX_JOB_ATTEMPTS) {
+        const job = this.#readHeld(name, entry);
+        job.attempts = attempts;
+        await this.#publishJob(channel, job, this.#storeCopy(job), 0, 'copy', shutdown);
+        channel.ack(entry.message);
+        this.#rememberedAttempts.delete(entry.attemptKey);
         return;
       }
-      const job = this.#readHeld(name, entry);
-      await this.#publishJob(channel, job, this.#storeCopy(job), 0, 'copy', shutdown);
-      channel.ack(entry.message);
-      this.#rememberedAttempts.delete(entry.attemptKey);
     } catch {
-      this.#nack(channel, entry.message);
+      // A refused or unconfirmed copy cannot settle the original.
     }
+    if (retryAttempts !== undefined) this.#returnRetry(channel, entry);
+    else if (this.#canSettle(channel)) this.#nack(channel, entry.message);
   }
 
   /**

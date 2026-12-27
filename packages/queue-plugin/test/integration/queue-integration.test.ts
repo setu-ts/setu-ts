@@ -255,9 +255,11 @@ describe('QueuePlugin integration', () => {
     });
 
     const jobId = await queue.add('test-job', { message: 'hello rabbitmq' });
-    await runtime.advanceMs(POLL_MS * 2);
-
-    expect(delivered.length).toBe(1);
+    await vi.waitFor(async () => {
+      // Declaring the shared delay levels takes more than one poll.
+      await runtime.advanceMs(POLL_MS);
+      expect(delivered.length).toBe(1);
+    });
     expect(delivered[0]?.id).toBe(jobId);
     expect(delivered[0]?.data.message).toBe('hello rabbitmq');
     expect(delivered[0]?.attempts).toBe(1);
@@ -290,8 +292,11 @@ describe('QueuePlugin integration', () => {
     await queue.add('retry-job', { shouldFail: true }, { maxAttempts: 3 });
 
     // First delivery fails at attempt 1
-    await runtime.advanceMs(POLL_MS * 2);
-    expect(attempts).toEqual([1]);
+    await vi.waitFor(async () => {
+      // Declaring the shared delay levels takes more than one poll.
+      await runtime.advanceMs(POLL_MS);
+      expect(attempts).toEqual([1]);
+    });
 
     // Trigger the TTL expiry to simulate delay queue expiry
     // The job should have been requeued to the delay queue with backoff
@@ -347,8 +352,11 @@ describe('QueuePlugin integration', () => {
     await queue.add('dlq-job', {}, { maxAttempts: 2 });
 
     // First delivery fails at attempt 1
-    await runtime.advanceMs(POLL_MS * 2);
-    expect(attempts).toEqual([1]);
+    await vi.waitFor(async () => {
+      // Declaring the shared delay levels takes more than one poll.
+      await runtime.advanceMs(POLL_MS);
+      expect(attempts).toEqual([1]);
+    });
 
     // Trigger TTL expiry for second attempt
     const channel = await fakeConn.createChannel();
