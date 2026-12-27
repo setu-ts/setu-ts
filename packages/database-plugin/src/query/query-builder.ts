@@ -7,6 +7,7 @@
 import type { FilterExpression, NormalizedQuery, OrderDirection } from '@setu-ts/common';
 import type { CountOptions, FindOptions, PageOptions } from './find-options.ts';
 import { renderDiagnosticName } from '../errors/diagnostic-name.ts';
+import { checkFilter, checkLimit, checkOrderBy, checkSelect, checkWhere } from './query-input.ts';
 
 /**
  * Normalized query representation that adapters can evaluate.
@@ -29,17 +30,14 @@ const UNLIMITED = -1;
  * all optionals resolved to concrete defaults.
  *
  * @param options - Optional find options
- * @returns Fully populated normalized query
+ * @returns Fully populated normalized query, holding private copies
+ * @throws {InvalidQueryError} When an option has a value no adapter accepts
  * @since 0.1.0
  */
 export function normalizeQuery(options?: FindOptions): NormalizedQuery {
   return {
-    where: options?.where ?? {},
-    ...(options?.filter === undefined ? {} : { filter: options.filter }),
-    orderBy: options?.orderBy ?? {},
-    limit: options?.limit ?? UNLIMITED,
+    ...checkedOptions(options, 0),
     offset: options?.offset ?? 0,
-    select: options?.select ?? [],
   };
 }
 
@@ -80,7 +78,8 @@ export class PageNormalizationError extends Error {
  *
  * @param options - Optional page find options
  * @returns The normalized query, or a {@linkcode PageNormalizationError} when
- * the query is invalid
+ * the query carries both an offset and a cursor
+ * @throws {InvalidQueryError} When an option has a value no adapter accepts
  * @since 0.2.0
  */
 export function normalizePageQuery(
@@ -94,31 +93,46 @@ export function normalizePageQuery(
     );
   }
   return {
-    where: options?.where ?? {},
-    ...(options?.filter === undefined ? {} : { filter: options.filter }),
-    orderBy: options?.orderBy ?? {},
-    limit: options?.limit ?? UNLIMITED,
+    ...checkedOptions(options, 1),
     offset,
-    select: options?.select ?? [],
     ...(hasCursor ? { cursor: options.cursor } : {}),
   };
 }
 
+/** Checks and copies the options a list and a page share. */
+function checkedOptions(
+  options: FindOptions | undefined,
+  smallestLimit: 0 | 1,
+): Omit<NormalizedQuery, 'offset' | 'cursor'> {
+  return {
+    ...normalizeCountOptions(options),
+    orderBy: checkOrderBy(options?.orderBy ?? {}),
+    limit: checkLimit(options?.limit === undefined ? UNLIMITED : options.limit, smallestLimit),
+    select: checkSelect(options?.select ?? []),
+  };
+}
+
 /**
- * Normalize {@linkcode CountOptions} into a filter map.
+ * Normalize {@linkcode CountOptions} into the conditions a count applies.
  *
  * @param options - Optional count options
- * @returns Filter conditions (empty when no where clause)
+ * @returns The equality conditions (empty when none) and the filter, when there is one
+ * @throws {InvalidQueryError} When an option has a value no adapter accepts
  * @since 0.1.0
  */
-export function normalizeCountOptions(options?: CountOptions): Record<string, unknown> {
-  return options?.where ?? {};
+export function normalizeCountOptions(
+  options?: CountOptions,
+): Pick<NormalizedQuery, 'where' | 'filter'> {
+  return {
+    where: options?.where === undefined ? {} : checkWhere(options.where),
+    ...(options?.filter === undefined ? {} : { filter: checkFilter(options.filter) }),
+  };
 }
 
 /**
  * Evaluate a single {@linkcode NormalizedQuery.where} condition against an
  * entity. Every key in the filter must match the corresponding property on
- * the entity (strict equality).
+ * the entity: strict equality, and the same instant for two `Date` values.
  *
  * @param entity - The entity to test
  * @param where - Normalized filter conditions
@@ -130,7 +144,7 @@ export function matchesWhere<Entity extends Record<string, unknown>>(
   where: Record<string, unknown>,
 ): boolean {
   for (const [key, expected] of Object.entries(where)) {
-    if (entity[key] !== expected) {
+    if (!comparableEquals(entity[key], expected)) {
       return false;
     }
   }
@@ -167,7 +181,7 @@ export function matchesFilter<Entity extends Record<string, unknown>>(
   const actual = resolveEntityPath(entity, filter.field);
   switch (filter.operator) {
     case 'eq':
-      return actual === filter.value;
+      return comparableEquals(actual, filter.value);
     case 'contains':
       return (
         typeof actual === 'string' &&
@@ -183,17 +197,35 @@ export function matchesFilter<Entity extends Record<string, unknown>>(
     case 'lte':
       return comparableEquals(actual, filter.value) || comparableGreaterThan(filter.value, actual);
     case 'in':
-      return filter.value.some((candidate) => actual === candidate);
+      return isListed(actual, filter.value);
   }
 }
 
-/**
- * Equality for the inclusive comparisons, where `===` is wrong for a `Date`.
- *
- * Two `Date` instances for the same instant are never `===`, so `gte`/`lte`
- * dropped the boundary row of every date range — the inclusive half of the
- * `Date` widening was inoperative while the strict half worked.
- */
+/** The values of one `in` list; a `Date` is kept by its instant. */
+interface IListed {
+  readonly values: ReadonlySet<unknown>;
+  readonly instants: ReadonlySet<number>;
+}
+
+/** The lists met so far, so a row costs one lookup however long its list is. */
+const LISTED = new WeakMap<readonly unknown[], IListed>();
+
+/** Whether `list` holds a value that {@linkcode comparableEquals} calls equal to `actual`. */
+function isListed(actual: unknown, list: readonly unknown[]): boolean {
+  let known = LISTED.get(list);
+  if (known === undefined) {
+    const dates = list.filter((value) => value instanceof Date);
+    known = { values: new Set(list), instants: new Set(dates.map((date) => date.getTime())) };
+    LISTED.set(list, known);
+  }
+  // `Set` finds NaN, which equals nothing.
+  if (actual instanceof Date) {
+    return known.instants.has(actual.getTime()) && !Number.isNaN(actual.getTime());
+  }
+  return known.values.has(actual) && !Number.isNaN(actual);
+}
+
+/** Equality of two stored values. Two `Date` instances are equal at the same instant. */
 function comparableEquals(left: unknown, right: unknown): boolean {
   if (left instanceof Date && right instanceof Date) {
     return left.getTime() === right.getTime();
@@ -228,26 +260,31 @@ export function applyOrderBy<Entity extends Record<string, unknown>>(
     return entities;
   }
 
-  const sorted = [...entities];
-  sorted.sort((a, b) => {
-    for (const [field, direction] of Object.entries(orderBy)) {
-      const av = a[field];
-      const bv = b[field];
-      if (av === bv) continue;
-      if (av === undefined || bv === undefined) {
-        // Push undefined values to the end regardless of direction.
-        return av === undefined ? 1 : -1;
-      }
-      if (av === null || bv === null) {
-        return av === null ? 1 : -1;
-      }
-      const cmp = av < bv ? -1 : av > bv ? 1 : 0;
-      if (direction === 'desc') return -cmp;
-      return cmp;
-    }
-    return 0;
-  });
-  return sorted;
+  const fields = Object.entries(orderBy);
+  return [...entities].sort((a, b) => compareOrderedRows(a, b, fields));
+}
+
+/**
+ * Compare rows in memory sort order, with null and missing after scalar values.
+ * @example
+ * compareOrderedRows({ rank: 1 }, { rank: null }, [['rank', 'desc']]); // -1
+ * @since 0.15.0
+ */
+export function compareOrderedRows(
+  a: Readonly<Record<string, unknown>>,
+  b: Readonly<Record<string, unknown>>,
+  fields: readonly (readonly [string, OrderDirection])[],
+): number {
+  for (const [field, direction] of fields) {
+    const av = a[field];
+    const bv = b[field];
+    if (av === bv) continue;
+    if (av === undefined || bv === undefined) return av === undefined ? 1 : -1;
+    if (av === null || bv === null) return av === null ? 1 : -1;
+    const comparison = av < bv ? -1 : av > bv ? 1 : 0;
+    if (comparison !== 0) return direction === 'desc' ? -comparison : comparison;
+  }
+  return 0;
 }
 
 /**
@@ -255,14 +292,14 @@ export function applyOrderBy<Entity extends Record<string, unknown>>(
  *
  * @param entities - Full result set
  * @param offset - Items to skip
- * @param limit - Maximum items (`-1` means unlimited)
+ * @param limit - Maximum items (`0` means none, `-1` means unlimited)
  * @returns Paginated slice
  * @since 0.1.0
  */
 export function applyPagination<T>(entities: T[], offset: number, limit: number): T[] {
   const start = offset > 0 ? offset : 0;
   const sliced = entities.slice(start);
-  if (limit > 0) {
+  if (limit >= 0) {
     return sliced.slice(0, limit);
   }
   return sliced;

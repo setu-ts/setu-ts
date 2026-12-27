@@ -27,17 +27,17 @@ function interceptCreate(
 ): IDatabaseService {
   return {
     ...inner,
-    getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-      const repo = inner.getRepository<E, Id>(entity) as IRepository<E, Id>;
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+      const repo = inner.getRepository<E, Id, Create>(entity) as IRepository<E, Id, Create>;
       return {
         ...repo,
         findById: (id: Id) => repo.findById(id),
         update: (id: Id, data: Partial<E>) => repo.update(id, data),
-        create: async (data: Partial<E>) => {
+        create: async (data: Create) => {
           await before(data as Record<string, unknown>);
           return repo.create(data);
         },
-      } as IRepository<E, Id>;
+      } as IRepository<E, Id, Create>;
     },
   };
 }
@@ -202,8 +202,8 @@ describe('DatabaseInboxStore operations', () => {
     await store.park(marker('a', { status: 'parked' }));
     const service: IDatabaseService = {
       ...inner,
-      getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-        const repo = inner.getRepository<E, Id>(entity);
+      getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+        const repo = inner.getRepository<E, Id, Create>(entity);
         return {
           ...repo,
           findById: (id: Id) => repo.findById(id),

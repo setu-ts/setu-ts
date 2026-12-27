@@ -1,0 +1,182 @@
+import { describe, expect, it } from 'vitest';
+import {
+  encodeCursor,
+  httpStatusHintOf,
+  InvalidCursorError,
+  sortFingerprint,
+} from '@setu-ts/common';
+import type { CursorValue, NormalizedQuery } from '@setu-ts/common';
+import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
+import { applyOrderBy } from '../../src/query/query-builder.ts';
+import { sources } from '../fixtures/conditional-sources.ts';
+import { pagingCases, walkPagingCase } from '../fixtures/paging-cases.ts';
+
+for (const fixture of sources) {
+  const order =
+    fixture.name === 'memory' ? 'last' : fixture.name === 'prisma' ? 'highest' : 'lowest';
+  const missing =
+    fixture.name === 'memory' || fixture.name === 'cosmos'
+      ? 'distinct'
+      : fixture.name === 'mongodb'
+        ? 'equal'
+        : 'none';
+  const keyOnly = !['memory', 'd1', 'mongodb', 'drizzle', 'drizzle-mysql'].includes(fixture.name);
+  describe(`${fixture.name} paging boundaries`, () => {
+    const scenarios =
+      fixture.name === 'cosmos'
+        ? []
+        : pagingCases(order, missing).filter((item) => !keyOnly || item.keyOnly);
+    for (const scenario of scenarios)
+      it(scenario.name, async () => {
+        const actual =
+          fixture.name === 'dynamodb'
+            ? {
+                ...scenario,
+                orderBy: {},
+                rows: [...scenario.rows].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+              }
+            : scenario;
+        expect((await walkPagingCase(fixture.make(), actual)).ids).toEqual(scenario.expected);
+      });
+
+    const orderBy = fixture.name === 'dynamodb' ? {} : { id: 'asc' as const };
+    const entity = fixture.name.startsWith('drizzle')
+      ? 'user'
+      : fixture.name === 'd1'
+        ? 'users'
+        : 'User';
+    const badKeys: CursorValue[] = [null, { t: 'U' }, { t: 'X', v: '2026-12-26 10:00:00.000001' }];
+    it.each(badKeys.map((value) => ({ value })))(
+      'refuses a forged key $value',
+      async ({ value }) => {
+        const source = fixture.make();
+        const cursor = encodeCursor({
+          orderedValues: Object.keys(orderBy).map(() => value),
+          keyValues: [value],
+          sortFingerprint: sortFingerprint(orderBy, { entity, keyColumns: ['id'] }),
+        });
+        const query: NormalizedQuery = {
+          orderBy,
+          where: {},
+          offset: 0,
+          limit: 1,
+          select: [],
+          cursor,
+        };
+        const error = await source.findPage!(query).catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(InvalidCursorError);
+        expect(httpStatusHintOf(error)?.status).toBe(400);
+      },
+    );
+  });
+}
+
+it('compares the next sort field when distinct Date objects hold the same instant', async () => {
+  const source = new MemoryAdapter().createDataSource('Event');
+  const rows = [
+    { id: 'a', instant: new Date(0), rank: 2 },
+    { id: 'z', instant: new Date(0), rank: 1 },
+  ];
+  const orderBy = { instant: 'desc', rank: 'asc' } as const;
+  expect(applyOrderBy(rows, orderBy).map((entry) => entry.id)).toEqual(['z', 'a']);
+  expect(
+    (await walkPagingCase(source, { name: 'equal dates', orderBy, rows, expected: ['z', 'a'] }))
+      .ids,
+  ).toEqual(['z', 'a']);
+});
+
+it('matches a Date by its instant in where, eq, in and count', async () => {
+  const source = new MemoryAdapter().createDataSource('Event');
+  await source.create({ id: 'a', at: new Date(1000) });
+  await source.create({ id: 'b', at: new Date(2000) });
+  const base = { orderBy: {}, where: {}, offset: 0, limit: -1, select: ['id'] };
+  const at = (): Date => new Date(1000);
+  const reads = [
+    { ...base, where: { at: at() } },
+    { ...base, filter: { type: 'comparison', field: 'at', operator: 'eq', value: at() } },
+    { ...base, filter: { type: 'comparison', field: 'at', operator: 'in', value: [at()] } },
+  ] as const;
+  for (const read of reads) expect(await source.findAll(read)).toEqual([{ id: 'a' }]);
+  expect(await source.count({ at: at() })).toBe(1);
+});
+
+it('breaks equal values with both columns of a composite key', async () => {
+  const adapter = new MemoryAdapter();
+  const source = adapter.createDataSource('Event', ['group', 'id']);
+  const rows = [
+    { id: 'b', group: 'b', rank: 1 },
+    { id: 'a', group: 'b', rank: 1 },
+    { id: 'z', group: 'a', rank: 1 },
+  ];
+  expect(
+    (
+      await walkPagingCase(source, {
+        name: 'composite key',
+        orderBy: { rank: 'asc' },
+        rows,
+        expected: ['z', 'a', 'b'],
+      })
+    ).ids,
+  ).toEqual(['z', 'a', 'b']);
+});
+
+it('makes one Prisma delegate read for a key-only page', async () => {
+  const calls: string[] = [];
+  const source = sources.find((fixture) => fixture.name === 'prisma')!.make(calls);
+  await source.create({ id: 'a', name: 'first' });
+  await source.create({ id: 'b', name: 'second' });
+  calls.length = 0;
+  const query: NormalizedQuery = {
+    orderBy: { id: 'asc' },
+    where: {},
+    offset: 0,
+    limit: 1,
+    select: ['id'],
+  };
+  const first = await source.findPage!(query);
+  expect(first.nextCursor).not.toBeNull();
+  expect(calls).toEqual(['findMany']);
+  calls.length = 0;
+  expect((await source.findPage!({ ...query, cursor: first.nextCursor! })).rows).toEqual([
+    { id: 'b' },
+  ]);
+  expect(calls).toEqual(['findMany']);
+});
+
+it('reports unsupported stored cursor values as plain errors', async () => {
+  const source = new MemoryAdapter().createDataSource('Event');
+  await source.create({ id: 'a', rank: true });
+  await source.create({ id: 'b', rank: false });
+  const error = await source.findPage!({
+    orderBy: { rank: 'desc' },
+    where: {},
+    offset: 0,
+    limit: 1,
+    select: [],
+  }).catch((error: unknown) => error);
+  expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
+  expect(error).toHaveProperty(
+    'message',
+    expect.stringContaining("field 'rank', which holds boolean"),
+  );
+  expect(httpStatusHintOf(error)).toBeUndefined();
+});
+
+it('reports a dotted MongoDB sort field without an own value as unmintable', async () => {
+  const source = sources.find((fixture) => fixture.name === 'mongodb')!.make();
+  await source.create({ id: 'a', profile: { age: 20 } });
+  await source.create({ id: 'b', profile: { age: 21 } });
+  const error = await source.findPage!({
+    orderBy: { 'profile.age': 'asc' },
+    where: {},
+    offset: 0,
+    limit: 1,
+    select: [],
+  }).catch((error: unknown) => error);
+  expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
+  expect(error).toHaveProperty(
+    'message',
+    expect.stringContaining("field 'profile.age', which holds undefined"),
+  );
+  expect(httpStatusHintOf(error)).toBeUndefined();
+});

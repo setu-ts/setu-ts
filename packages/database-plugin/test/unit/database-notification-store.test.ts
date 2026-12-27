@@ -65,7 +65,9 @@ function storeOver(
 function noCallService(inner: IDatabaseService): IDatabaseService {
   return {
     ...inner,
-    getRepository: <E, Id extends EntityKey = string>(_entity: string): IRepository<E, Id> => {
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(
+      _entity: string,
+    ): IRepository<E, Id, Create> => {
       throw new Error('no database call expected');
     },
   };
@@ -147,8 +149,9 @@ function serviceOver(
 ): IDatabaseService {
   return {
     ...inner,
-    getRepository: <E, Id extends EntityKey = string>(_entity: string): IRepository<E, Id> =>
-      view as unknown as IRepository<E, Id>,
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(
+      _entity: string,
+    ): IRepository<E, Id, Create> => view as unknown as IRepository<E, Id, Create>,
   };
 }
 

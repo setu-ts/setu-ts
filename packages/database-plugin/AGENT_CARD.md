@@ -25,11 +25,9 @@ export function registerUserRoutes(router: IRouterApi): void {
 
 ## Transactions
 
-```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IDatabaseService } from '@setu-ts/database-plugin';
+`db` is the `IDatabaseService` resolved above.
 
-const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+```ts
 await db.transaction((uow) =>
   uow.getRepository<{ id: string; active: boolean }>('User').update('user-1', { active: false }),
 );
@@ -37,27 +35,24 @@ await db.transaction((uow) =>
 
 ## Behaviour
 
-- `findById`/`findOne` return `null` if absent.
-- Only unit-of-work repositories join the transaction. Nested `db.transaction` joins it too; an
-  inner throw marks it rollback-only. Watched outer writes open a transaction or throw
-  `OuterWriteInTransactionError` inside one. Ended units and unsupported isolation reject.
-- Subscribe to watched writes through `CAPABILITIES.DATA_CHANGES` (`IDataChangeSource` from
-  @setu-ts/common). Listener failure rolls back. `CAPABILITIES.TRANSACTION_SCOPE` exposes
-  settlement.
+- `findById`/`findOne` return `null` if absent. Type `getRepository` to check field names.
+- `where` takes `null`, text, finite numbers, bigints, booleans and instances such as `Date`;
+  `undefined`, arrays, objects, Maps, Sets and promises reject with `InvalidQueryError` (400).
+- Only unit-of-work repositories join the transaction; nested `db.transaction` joins it too. An
+  inner throw, a failed PostgreSQL or CockroachDB statement, or a MySQL deadlock or full lock table
+  (`1206`) that the work catches ends it with `TransactionRollbackOnlyError`; an uncaught error is
+  rethrown. A watched outer write inside one throws `OuterWriteInTransactionError`.
+- Watched writes: `CAPABILITIES.DATA_CHANGES` (`IDataChangeSource`, @setu-ts/common); a listener
+  error rolls back. `CAPABILITIES.TRANSACTION_SCOPE` exposes settlement.
 - `query` rejects on memory; `migrate` everywhere.
-- `updateVersioned` and `deleteVersioned` reject a stale version with `VersionConflictError`.
-  Conditional writes in a transaction can reject, also at the commit, with
-  `SerializationConflictError`.
+- `updateVersioned`/`deleteVersioned` reject a stale version with `VersionConflictError`; a
+  conditional write in a transaction can reject, also at commit, with `SerializationConflictError`.
 
 ## Other options
 
-- `createDatabaseNotificationStore` backs a durable notification inbox.
-- Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
-- Named instances suffix their capability tokens.
-- `createDatabaseTenantRegistry` feeds multi-tenancy.
-- `findPage` cursor-pages. Without `orderBy` it follows keys: order by a field you set, such as
-  `createdAt` (DynamoDB: sort key; Bigtable: row key).
-- `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
-  `'[encrypted]'`.
-- `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity; create overwrites
-  and update strips creation stamps.
+- `createDatabaseNotificationStore` backs a notification inbox; `createDatabaseTenantRegistry` feeds
+  multi-tenancy. Named instances suffix their capability tokens.
+- Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom. `stamps` sets
+  `createdAt`/`updatedAt`; `encryption` encrypts fields; only `blindIndex` finds them.
+- `findPage` cursor-pages, nulls included. Without `orderBy` it follows keys, so order by a field
+  you set (DynamoDB: sort key; Bigtable: row key).

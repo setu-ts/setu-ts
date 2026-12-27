@@ -51,6 +51,7 @@ function createNotFoundError(model: string, id: unknown): Error {
  */
 const OPERATOR_KEYS: ReadonlySet<string> = new Set([
   'equals',
+  'not',
   'gt',
   'gte',
   'lt',
@@ -119,6 +120,10 @@ function matchesPrismaWhere(row: Record<string, unknown>, where: Record<string, 
       if (clausesOf(val).some((clause) => matchesPrismaWhere(row, clause))) return false;
       continue;
     }
+    if (val instanceof Date) {
+      if (!(row[key] instanceof Date) || row[key].getTime() !== val.getTime()) return false;
+      continue;
+    }
     if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
       const cond = val as Record<string, unknown>;
       const keys = Object.keys(cond);
@@ -130,7 +135,7 @@ function matchesPrismaWhere(row: Record<string, unknown>, where: Record<string, 
       if (!keys.every((col) => row[col] === cond[col])) return false;
       continue;
     }
-    if (row[key] !== val) return false;
+    if ((row[key] ?? null) !== val) return false;
   }
   return true;
 }
@@ -172,6 +177,7 @@ function matchesFieldCondition(
  * @returns A negative number, zero, or a positive number
  */
 function compareScalar(a: unknown, b: unknown): number {
+  if (a instanceof Date && b instanceof Date) return a.getTime() - b.getTime();
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   const as = String(a ?? '');
   const bs = String(b ?? '');
@@ -187,7 +193,10 @@ function compareScalar(a: unknown, b: unknown): number {
  * @returns `true` when the operator matches
  */
 function compareOperator(actual: unknown, op: string, expected: unknown): boolean {
+  if (actual == null && ['gt', 'gte', 'lt', 'lte'].includes(op)) return false;
   switch (op) {
+    case 'not':
+      return (actual ?? null) !== expected;
     case 'equals':
       return actual === expected;
     case 'gt':
@@ -219,11 +228,16 @@ function createDelegate(
   modelName: string,
   store: Store,
   recordedCalls: RecordedCall[],
+  nullableFields: readonly string[],
 ): {
+  findFirst(args: {
+    where: Record<string, unknown>;
+    select?: Record<string, unknown>;
+  }): Promise<Record<string, unknown> | null>;
   findUnique(args: { where: Record<string, unknown> }): Promise<Record<string, unknown> | null>;
   findMany(args?: {
     where?: Record<string, unknown>;
-    orderBy?: Record<string, unknown>;
+    orderBy?: Record<string, unknown> | readonly Record<string, unknown>[];
     take?: number;
     skip?: number;
     select?: Record<string, unknown>;
@@ -259,8 +273,30 @@ function createDelegate(
       return record ?? null;
     },
 
+    async findFirst(args) {
+      recordedCalls.push({ model: modelName, action: 'findFirst', args });
+      const row = [...store.records.values()].find((candidate) =>
+        matchesPrismaWhere(candidate, args.where),
+      );
+      return row === undefined || args.select === undefined
+        ? (row ?? null)
+        : Object.fromEntries(Object.keys(args.select).map((field) => [field, row[field]]));
+    },
+
     async findMany(args) {
       recordedCalls.push({ model: modelName, action: 'findMany', args: args ?? {} });
+      if (args?.take === 0) {
+        if (
+          Object.entries(args.where ?? {}).some(
+            ([field, value]) => value === null && !nullableFields.includes(field),
+          )
+        ) {
+          throw Object.assign(new Error('The field is required.'), {
+            name: 'PrismaClientValidationError',
+          });
+        }
+        return [];
+      }
       let rows = Array.from(store.records.values());
 
       // Where: evaluate the operator grammar a real driver would (AND/OR,
@@ -276,7 +312,11 @@ function createDelegate(
       // declared key is primary, matching Prisma's lexicographic orderBy
       // semantics (the stable sort keeps the earlier key's order inside ties).
       if (args?.orderBy) {
-        const entries = Object.entries(args.orderBy).reverse();
+        const entries = (
+          Array.isArray(args.orderBy)
+            ? args.orderBy.flatMap((field) => Object.entries(field))
+            : Object.entries(args.orderBy)
+        ).reverse();
         for (const [key, dir] of entries) {
           const ascending = dir === 'asc' || dir === 'Asc';
           rows.sort((a, b) => {
@@ -408,7 +448,11 @@ function createDelegate(
 type FakePrismaClient = ReturnType<typeof createFakePrismaClient>;
 
 export function createFakePrismaClient(
-  options: { activeProvider?: string; inlineSchema?: string | null } = {},
+  options: {
+    activeProvider?: string;
+    inlineSchema?: string | null;
+    nullableFields?: readonly string[];
+  } = {},
 ): {
   $connect: () => Promise<void>;
   $disconnect: () => Promise<void>;
@@ -430,8 +474,9 @@ export function createFakePrismaClient(
   _activeProvider: string;
   // The generated client's schema text, which the adapter reads its relationMode from. Defaults
   // to a datasource block naming only the provider (Prisma's default relationMode, foreignKeys);
-  // `inlineSchema: null` omits the field, modelling a client whose mode cannot be read.
-  _engineConfig?: { inlineSchema: string };
+  // `inlineSchema: null` omits the field, modelling a client whose mode cannot be read. The query
+  // plan cache has the advised size, so connecting logs no warning about it.
+  _engineConfig?: { inlineSchema: string; queryPlanCacheMaxSize: number };
   // Recorded calls for test assertions
   recordedCalls: RecordedCall[];
   // Model delegates — accessed by lowercase name (e.g. `client.user`)
@@ -463,7 +508,9 @@ export function createFakePrismaClient(
       : options.inlineSchema;
   const client = {
     _activeProvider: activeProvider,
-    ...(inlineSchema === null ? {} : { _engineConfig: { inlineSchema } }),
+    ...(inlineSchema === null
+      ? {}
+      : { _engineConfig: { inlineSchema, queryPlanCacheMaxSize: 100 } }),
     get connected() {
       return connected;
     },
@@ -559,9 +606,9 @@ export function createFakePrismaClient(
       });
       return [] as T[];
     },
-    user: createDelegate('User', stores.user, recordedCalls),
-    post: createDelegate('Post', stores.post, recordedCalls),
-    comment: createDelegate('Comment', stores.comment, recordedCalls),
+    user: createDelegate('User', stores.user, recordedCalls, options.nullableFields ?? []),
+    post: createDelegate('Post', stores.post, recordedCalls, options.nullableFields ?? []),
+    comment: createDelegate('Comment', stores.comment, recordedCalls, options.nullableFields ?? []),
   };
 
   return client;

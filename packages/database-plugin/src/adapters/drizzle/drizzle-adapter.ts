@@ -8,11 +8,13 @@
  * @module
  */
 
+import { checkedSource, checkValueCount } from '../../query/query-input.ts';
 import { declareExactText, unwrapExactText } from '../../tenancy/exact-text.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
+  InvalidFieldValueError,
   EntityNotFoundError,
 } from '@setu-ts/common';
 import type { SQL } from 'drizzle-orm';
@@ -26,9 +28,16 @@ import {
   postgresPathArray,
   type SqlJsonDialect,
 } from '../../query/json-path.ts';
+import { mysqlOperators } from './mysql-values.ts';
+import {
+  CALL_CONTEXT,
+  type CallContextConsumer,
+  transactionOutcome,
+} from '../../query/transaction-outcome.ts';
 import { bindRawStatement, type RawStatementTag } from '../../query/raw-statement.ts';
 import type {
   CursorPayload,
+  KeysetClause,
   FilterExpression,
   IAdapterTransaction,
   IDatabaseAdapter,
@@ -39,7 +48,8 @@ import type {
 import {
   checkWritePrecondition,
   decodeCursor,
-  keysetPredicate,
+  assertCursorKinds,
+  keysetAfter,
   mintNextCursor,
   resolveKeysetSort,
   sortFingerprint,
@@ -58,6 +68,7 @@ import {
   isStatementRefusal,
   isUnansweredConnect,
   isValueTypeRefusal,
+  endsMysqlTransaction,
 } from '../../errors/classify.ts';
 import { scrubDriverError } from '../../errors/scrub.ts';
 import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
@@ -229,6 +240,7 @@ export type DrizzleOperators = {
   lte?: (col: unknown, val: unknown) => unknown;
   inArray?: (col: unknown, values: readonly unknown[]) => unknown;
   isNull?: (col: unknown) => unknown;
+  isNotNull?: (col: unknown) => unknown;
   /**
    * Drizzle's `sql` template tag. `contains` needs it because a bare
    * `like(col, pattern)` cannot carry an `ESCAPE` clause, without which the
@@ -424,6 +436,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         lte: ns.lte as (col: unknown, val: unknown) => unknown,
         inArray: ns.inArray as (col: unknown, values: readonly unknown[]) => unknown,
         isNull: ns.isNull as (col: unknown) => unknown,
+        isNotNull: ns.isNotNull as (col: unknown) => unknown,
         sql: ns.sql as NonNullable<DrizzleOperators['sql']>,
         sqlClass: ns.SQL as NonNullable<DrizzleOperators['sqlClass']>,
         asc: ns.asc as (col: unknown) => unknown,
@@ -441,6 +454,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         typeof operators.lte !== 'function' ||
         typeof operators.inArray !== 'function' ||
         typeof operators.isNull !== 'function' ||
+        typeof operators.isNotNull !== 'function' ||
         typeof operators.sql !== 'function' ||
         typeof operators.sql.raw !== 'function' ||
         typeof operators.sql.param !== 'function' ||
@@ -660,55 +674,76 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     }
 
     const rollbackSentinel = { code: 'ROLLBACK_SENTINEL' };
-
-    const handle: IAdapterTransaction & DrizzleQueryHandleProvider = {
-      [DRIZZLE_QUERY_HANDLE]: (): NativeDrizzleQueryHandle => {
-        this.#assertSqlModeAccepted();
-        this.#nativeHandleIssued = true;
-        return { database: configuredDatabase, query: tx, scope: 'transaction' };
-      },
-
-      createDataSource: (entity: string): DataSource =>
-        this.#countingCompletions(
-          createDrizzleDataSourceInner(tx, entity, tables, operators, entities, 'transaction'),
-        ),
-
-      async commit(): Promise<void> {
+    // Every Drizzle PostgreSQL transaction has `execute`; SQLite's has none.
+    const statement =
+      typeof tx.execute !== 'function'
+        ? undefined
+        : async (text: string): Promise<void> => {
+            const { sql: tag, sqlClass } = operators as Required<
+              Pick<DrizzleOperators, 'sql' | 'sqlClass'>
+            >;
+            await tx.execute!(new sqlClass(bindRawStatement(text, [], tag)));
+          };
+    const outcome = transactionOutcome(
+      statement === undefined ||
+        operators.jsonDialect === 'mysql' ||
+        operators.jsonDialect === 'sqlite'
+        ? undefined
+        : () => statement('select 1'),
+      async () => {
         hold.resolve();
         await outer;
       },
-
-      async rollback(): Promise<void> {
+      async () => {
         hold.reject(rollbackSentinel);
         try {
           await outer;
         } catch (err) {
-          if (err !== rollbackSentinel) {
-            throw err;
-          }
+          if (err !== rollbackSentinel) throw err;
         }
       },
+      operators.jsonDialect === undefined || operators.jsonDialect === 'mysql'
+        ? endsMysqlTransaction
+        : undefined,
+      statement === undefined
+        ? undefined
+        : async () => {
+            // Without it a transaction the server still holds would be committed.
+            await statement('rollback');
+            await statement('start transaction');
+          },
+    );
+
+    const handle: IAdapterTransaction & DrizzleQueryHandleProvider & CallContextConsumer = {
+      [DRIZZLE_QUERY_HANDLE]: (): NativeDrizzleQueryHandle => {
+        this.#assertSqlModeAccepted();
+        this.#nativeHandleIssued = true;
+        outcome.mark();
+        return { database: configuredDatabase, query: tx, scope: 'transaction' };
+      },
+
+      createDataSource: (entity: string): DataSource =>
+        outcome.observe(
+          this.#countingCompletions(
+            createDrizzleDataSourceInner(tx, entity, tables, operators, entities, 'transaction'),
+          ),
+        ),
+
+      commit: outcome.commit,
+      rollback: outcome.rollback,
+      [CALL_CONTEXT]: outcome[CALL_CONTEXT],
     };
-    // The transaction-scoped statement seam (the tenant schema isolation
-    // runs `SET LOCAL search_path` through it) is attached the same structural
-    // way the query handle above is — a computed-key class member cannot be
-    // emitted under `isolatedDeclarations`, so the key is assigned through the
-    // structural provider cast and read back structurally by
-    // `runTransactionStatement`. It exists only when the resolved dialect is
-    // PostgreSQL AND the transaction can execute: the statement runs on `tx`,
-    // never on the pool, built exactly the way `rawQuery` builds one. Other
-    // dialects get no member, and schema isolation then refuses by name at the
-    // first statement.
-    if (operators.jsonDialect === 'postgresql' && typeof tx.execute === 'function') {
-      const execute = tx.execute;
-      const { sql: tag, sqlClass } = operators as Required<
-        Pick<DrizzleOperators, 'sql' | 'sqlClass'>
-      >;
-      (handle as unknown as TransactionStatementProvider)[TRANSACTION_STATEMENT] = async (
-        sql: string,
-      ): Promise<void> => {
-        const statement = new sqlClass(bindRawStatement(sql, [], tag));
-        await execute.call(tx, statement);
+
+    // Tenant schema isolation runs `SET LOCAL search_path` through this member.
+    // Other dialects get none, so that isolation refuses there by name.
+    if (operators.jsonDialect === 'postgresql' && statement !== undefined) {
+      (handle as unknown as TransactionStatementProvider)[TRANSACTION_STATEMENT] = async (sql) => {
+        try {
+          await statement(sql);
+        } catch (error) {
+          outcome.mark();
+          throw error;
+        }
       };
     }
     return handle;
@@ -962,6 +997,9 @@ function createDrizzleDataSourceInner(
     );
   }
   const drizzleTable = table as DrizzleTable;
+  // Column comparisons below go through these, keys and cursors included;
+  // `contains` and JSON paths do not.
+  operators = mysqlOperators(operators, entity);
   const primaryKeyOverride = entities?.[entity]?.primaryKey;
   const keyColumns = resolveKeyColumns(primaryKeyOverride ?? 'id');
   for (const column of keyColumns) {
@@ -1018,7 +1056,7 @@ function createDrizzleDataSourceInner(
     return operation === 'delete' ? await run(instance) : await pair(run);
   };
 
-  return {
+  return checkedSource({
     [KEY_COLUMNS]: keyColumns,
     [FIELD_FOR_COLUMN]: (name: string) => fieldForColumn(drizzleTable, name),
     async findById(id) {
@@ -1204,55 +1242,126 @@ function createDrizzleDataSourceInner(
       const rows = await builder;
       return Number(rows[0]?.[COUNT_ALIAS] ?? 0);
     },
-  };
+  });
 }
 
-/** Conjoin the caller's filter with the keyset predicate, preferring either single term. */
-function conjoinFilters(
-  base: FilterExpression | undefined,
-  extra: FilterExpression | undefined,
-): FilterExpression | undefined {
-  if (base === undefined) return extra;
-  if (extra === undefined) return base;
-  return { type: 'and', filters: [base, extra] };
+type DrizzleCursorTime = 'timestamptz' | 'timestamp' | 'date' | 'mysql-date' | 'datetime' | 'epoch';
+
+function cursorColumn(column: unknown): {
+  columnType?: string;
+  dataType?: string;
+  notNull?: boolean;
+  withTimezone?: boolean;
+} {
+  return typeof column === 'object' && column !== null ? column : {};
+}
+
+function drizzleCursorTime(column: ReturnType<typeof cursorColumn>): DrizzleCursorTime | undefined {
+  if (column.dataType !== 'date') return undefined;
+  switch (column.columnType) {
+    case 'PgTimestamp':
+      return column.withTimezone ? 'timestamptz' : 'timestamp';
+    case 'PgDate':
+      return 'date';
+    case 'MySqlDate':
+      return 'mysql-date';
+    case 'MySqlDateTime':
+      return 'datetime';
+    case 'MySqlTimestamp':
+      return 'epoch';
+    default:
+      return undefined;
+  }
+}
+
+// Widen the indexed local-time range to cover a daylight-saving fold.
+const MYSQL_TIMESTAMP_RANGE_PADDING_SECONDS = 10_800;
+const MYSQL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MYSQL_DATETIME = /^(\d{4})-(\d{2})-(\d{2}) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?$/;
+const PG_DATE = /^\d{4,7}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?: BC)?$/;
+const PG_TIMESTAMP =
+  /^\d{4,6}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?: BC)?$/;
+const PG_TIMESTAMP_TZ =
+  /^\d{4,6}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?[+-](?:0\d|1[0-5])(?::[0-5]\d(?::[0-5]\d)?)?(?: BC)?$/;
+
+function isDrizzleCursorTime(kind: DrizzleCursorTime, text: string): boolean {
+  if (text.trim() !== text) return false;
+  switch (kind) {
+    case 'date':
+      return text === 'infinity' || text === '-infinity' || PG_DATE.test(text);
+    case 'timestamp':
+      return text === 'infinity' || text === '-infinity' || PG_TIMESTAMP.test(text);
+    case 'timestamptz':
+      return text === 'infinity' || text === '-infinity' || PG_TIMESTAMP_TZ.test(text);
+    case 'epoch':
+      // MySQL's TIMESTAMP starts one second after the epoch; 0 is its zero date.
+      return /^\d{1,10}(?:\.\d{1,6})?$/.test(text) && Number(text) >= 1;
+    default: {
+      const parts = (kind === 'mysql-date' ? MYSQL_DATE : MYSQL_DATETIME).exec(text);
+      if (parts === null) return false;
+      const [, year, month, day] = parts.map(Number);
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      return month >= 1 && month <= 12 && day >= 1 && day <= lastDay;
+    }
+  }
+}
+
+function drizzleKeyset(
+  legs: readonly (readonly KeysetClause[])[],
+  table: DrizzleTable,
+  entity: string,
+  operators: DrizzleOperators,
+  times: ReadonlyMap<string, DrizzleCursorTime>,
+): unknown {
+  const { eq, and, or, gt, lt, isNull, isNotNull, sql } = operators;
+  const readsNotNull = legs.some((leg) => leg.some((clause) => clause.op === 'not-null'));
+  if (!or || !gt || !lt || !isNull || (readsNotNull && !isNotNull)) {
+    throw new Error('Drizzle filter operators are unavailable');
+  }
+  const wrap = (terms: unknown[], connect: (...items: unknown[]) => unknown): unknown =>
+    terms.length === 1 ? terms[0] : connect(...terms);
+  return wrap(
+    legs.map((leg) =>
+      wrap(
+        leg.map((clause) => {
+          const column = columnFor(table, entity, clause.field);
+          if (clause.op === 'is-null') return isNull(column);
+          if (clause.op === 'not-null') return isNotNull!(column);
+          if (!('value' in clause)) throw new InvalidCursorError('SQL columns cannot be missing.');
+          const compare = clause.op === 'eq' ? eq : clause.op === 'gt' ? gt : lt;
+          const value = clause.value;
+          if (typeof value !== 'object' || value instanceof Date) return compare(column, value);
+          const time = times.get(clause.field);
+          if (time === 'epoch') {
+            const epoch = Number(value.v);
+            const exact = compare(
+              sql!`UNIX_TIMESTAMP(${column})`,
+              sql!`CAST(${value.v} AS DECIMAL(16,6))`,
+            );
+            const lower = Math.max(0, epoch - MYSQL_TIMESTAMP_RANGE_PADDING_SECONDS);
+            const upper = epoch + MYSQL_TIMESTAMP_RANGE_PADDING_SECONDS;
+            const from = sql!`${column} >= FROM_UNIXTIME(${lower})`;
+            const to = sql!`${column} <= FROM_UNIXTIME(${upper})`;
+            if (clause.op === 'gt') return and(from, exact);
+            if (clause.op === 'lt') return and(to, exact);
+            return and(from, to, exact);
+          }
+          if (time === 'datetime' || time === 'mysql-date') {
+            return compare(column, sql!`CAST(${value.v} AS DATETIME(6))`);
+          }
+          return compare(column, sql!`CAST(${value.v} AS ${sql!.raw(time!)})`);
+        }),
+        and,
+      ),
+    ),
+    or,
+  );
 }
 
 /**
- * Core `findPage` for the Drizzle data source — the §3.8 keyset pipeline,
- * shared with the transaction data source (both are built by
- * {@linkcode createDrizzleDataSourceInner}).
- *
- * Pipeline:
- * 1. `normalizePageQuery` — a non-zero `offset` beside a `cursor` is refused
- *    by name before any backend call (§3.10).
- * 2. Decode the incoming cursor. Malformed is refused by name; absent starts
- *    the walk at page one.
- * 3. Verify the sort fingerprint, so a cursor minted under one sort and
- *    presented under another is refused rather than served a silently wrong
- *    page.
- * 4. Build the portable keyset predicate with {@linkcode keysetPredicate} and
- *    conjoin it with the caller's `where` and `filter` — the predicate is a
- *    `FilterExpression`, so it translates through the existing `predicateFor`
- *    operator-tree path with no new translation code.
- * 5. `select` with `where` conjoined, ordered as the caller asked, with
- *    `limit + 1` (the one-extra-row probe): more than `limit` rows means a
- *    next page exists and the LAST returned row mints the next cursor;
- *    otherwise the page is terminal and `nextCursor` is `null`.
- * 6. When a projection is present, the key columns (and the ordered fields the
- *    cursor minting reads) join the internal select so they participate in the
- *    probe and cursor minting, and are stripped from the returned rows so the
- *    caller's projection is what comes back — plan §8 risk.
- *
- * @param instance - The Drizzle instance (or transaction instance)
- * @param table - The Drizzle table for the entity
- * @param entity - Entity name, quoted in every refusal
- * @param query - The normalized page query, carrying an optional `cursor`
- * @param operators - Drizzle operators loaded at connect
- * @param keyColumns - The resolved primary-key columns
- * @returns A {@linkcode PageResult} carrying `rows` and the `nextCursor`
- * @throws {UnsupportedQueryFeatureError} When the token is malformed or the
- *   fingerprint does not match the current sort (rejected, never a synchronous
- *   throw)
+ * Walk the resolved sort using a one-row probe and the database's null order.
+ * Read exact time values alongside the requested fields so cursor comparisons
+ * preserve fractional seconds through both the ordinary and transaction paths.
  */
 async function findDrizzlePage(
   instance: DrizzleInstance,
@@ -1262,14 +1371,11 @@ async function findDrizzlePage(
   operators: DrizzleOperators,
   keyColumns: readonly string[],
 ): Promise<PageResult> {
-  // 1. §3.10 — offset and cursor are contradictory; refuse before any call.
   const normalized = normalizePageQuery(query);
   if (normalized instanceof PageNormalizationError) {
     return Promise.reject(normalized);
   }
 
-  // 2. Decode cursor. A missing cursor means start of the walk; a malformed
-  //    token is refused by name.
   let decoded: CursorPayload | null = null;
   if (normalized.cursor !== undefined) {
     decoded = decodeCursor(normalized.cursor);
@@ -1278,8 +1384,6 @@ async function findDrizzlePage(
     }
   }
 
-  // 3. Sort-fingerprint guard — a cross-sort cursor would return a silently
-  //    wrong page.
   const fingerprint = sortFingerprint(normalized.orderBy, { entity, keyColumns });
   if (decoded !== null && decoded.sortFingerprint !== fingerprint) {
     return Promise.reject(
@@ -1294,37 +1398,102 @@ async function findDrizzlePage(
     return Promise.reject(new InvalidCursorError(`Entity '${entity}': cursor key shape mismatch.`));
   }
 
-  // 4. Keyset predicate through the shared builder; it is a FilterExpression,
-  //    so it reaches the delegate through the existing predicateFor path.
-  // ORDER BY must use the RESOLVED sort, not the caller's `orderBy`: the
-  // keyset comparison is expanded over `orderBy` + the key columns, so
-  // sorting by `orderBy` alone leaves tied rows in an order the backend
-  // picks freely and the predicate skips or repeats them.
   const keysetSort = resolveKeysetSort(normalized.orderBy, keyColumns);
-  const keyset =
-    decoded === null
-      ? undefined
-      : keysetPredicate(decoded.orderedValues, decoded.keyValues, normalized.orderBy, keyColumns);
-
-  // 5. One-extra-row probe. A non-zero skip is never applied: the keyset
-  //    position replaces offset (and §3.10 refused the two together).
+  const columns = Object.keys(keysetSort).map(
+    (field) => [field, cursorColumn(columnFor(table, entity, field))] as const,
+  );
+  const dialect =
+    operators.jsonDialect ??
+    columns
+      .map(([, column]) => column.columnType)
+      .find(
+        (type) => type?.startsWith('Pg') || type?.startsWith('MySql') || type?.startsWith('SQLite'),
+      );
+  const nulls = dialect === 'postgresql' || dialect?.startsWith('Pg') ? 'highest' : 'lowest';
+  const nullable = (field: string): boolean =>
+    dialect !== undefined && cursorColumn(table[field]).notNull === false;
+  const times = new Map(
+    columns.flatMap(([field, column]) => {
+      const kind = drizzleCursorTime(column);
+      return kind === undefined ? [] : [[field, kind] as const];
+    }),
+  );
+  const writesNulls = (field: string): boolean => nulls === 'highest' && nullable(field);
+  if (!operators.sql && (times.size > 0 || Object.keys(keysetSort).some(writesNulls))) {
+    throw new Error('Drizzle filter operators are unavailable');
+  }
   const probeLimit = normalized.limit > 0 ? normalized.limit + 1 : normalized.limit;
   const internalSelect =
     normalized.select.length > 0
-      ? [...new Set([...normalized.select, ...keyColumns, ...Object.keys(normalized.orderBy)])]
+      ? [...new Set([...normalized.select, ...Object.keys(keysetSort)])]
       : [];
-  const where = predicateFor(
-    table,
-    entity,
-    normalized.where,
-    operators,
-    conjoinFilters(normalized.filter, keyset),
-  );
-  let builder = instance.select(selectedColumns(table, entity, internalSelect)).from(table);
+  let where = predicateFor(table, entity, normalized.where, operators, normalized.filter);
+  if (decoded !== null) {
+    assertCursorKinds(decoded, normalized.orderBy, keyColumns, {
+      nullable,
+      exactTime: (field, value) => {
+        const kind = times.get(field);
+        return kind !== undefined && isDrizzleCursorTime(kind, value);
+      },
+      scalar: (field, value) => {
+        if (dialect === undefined) return true;
+        const type = cursorColumn(table[field]).dataType;
+        if (type === 'date') return value instanceof Date;
+        if (type === 'string') return typeof value === 'string';
+        if (type === 'number') return typeof value === 'number';
+        if (type === 'boolean' || type === 'bigint' || type === 'array') return false;
+        return true;
+      },
+    });
+    const legs = keysetAfter(decoded, normalized.orderBy, keyColumns, { nulls, nullable });
+    let continuation: unknown;
+    try {
+      continuation = drizzleKeyset(legs, table, entity, operators, times);
+    } catch (error) {
+      if (!(error instanceof InvalidFieldValueError)) throw error;
+      throw new InvalidCursorError(`Entity '${entity}': cursor value of the wrong type.`, {
+        cause: error,
+      });
+    }
+    where = where === undefined ? continuation : operators.and(where, continuation);
+  }
+
+  const { sql } = operators;
+  const tableColumns = (table as Record<symbol, Record<string, unknown>>)[
+    Symbol.for('drizzle:Columns')
+  ];
+  let selection = selectedColumns(table, entity, internalSelect);
+  const aliases = new Map<string, string>();
+  if (times.size > 0) {
+    selection = { ...(selection ?? tableColumns) };
+    for (const [field, kind] of times) {
+      let alias = `__setu_cursor_${aliases.size}`;
+      while (Object.hasOwn(tableColumns, alias) || Object.hasOwn(selection, alias)) alias += '_';
+      const column = table[field];
+      const text =
+        kind === 'epoch'
+          ? sql!`CAST(UNIX_TIMESTAMP(${column}) AS CHAR)`
+          : kind === 'datetime' || kind === 'mysql-date'
+            ? sql!`CAST(${column} AS CHAR)`
+            : sql!`${column}::text`;
+      selection[alias] = (text as SQL).as(alias);
+      aliases.set(field, alias);
+    }
+  }
+
+  let builder = instance.select(selection).from(table);
   if (where !== undefined) {
     builder = builder.where(where);
   }
-  const order = orderFor(table, entity, keysetSort, operators);
+  // Written out so that a database speaking this dialect with another default
+  // null order, such as CockroachDB, sorts the way the cursor compares.
+  const order = Object.entries(keysetSort).flatMap(([field, direction]) => {
+    const sorted = orderFor(table, entity, { [field]: direction }, operators);
+    if (!writesNulls(field)) return sorted;
+    return sorted.map((term) =>
+      direction === 'asc' ? sql!`${term} nulls last` : sql!`${term} nulls first`,
+    );
+  });
   if (order.length > 0) {
     builder = builder.orderBy(...order);
   }
@@ -1335,13 +1504,8 @@ async function findDrizzlePage(
   try {
     found = await builder;
   } catch (error) {
-    // A well-formed cursor can still carry a value of the wrong type for its
-    // sort column — the cursor records no column types to check. PostgreSQL
-    // refuses it with a class 22 data exception; that is the client's cursor,
-    // so it answers 400 rather than a masked 500 (M113g, plan §3.5a). A page
-    // without a cursor keeps the driver error unchanged.
-    // drops-cause: the raw driver error quotes the forged value, so the cause
-    // forwarded is its value-free scrubbed copy rather than the caught value.
+    // PostgreSQL can reject a bound time whose calendar value is invalid.
+    // drops-cause: the driver error can quote the cursor's values, so its scrubbed copy is kept.
     if (decoded !== null && isValueTypeRefusal(error)) {
       throw new InvalidCursorError(`Entity '${entity}': cursor value rejected by the database.`, {
         cause: scrubDriverError(error),
@@ -1350,19 +1514,47 @@ async function findDrizzlePage(
     throw error;
   }
 
-  // 6. Probe outcome: more than `limit` rows means a next page exists and the
-  //    LAST returned row mints the cursor; otherwise the page is terminal.
   const hasMore = normalized.limit > 0 && found.length > normalized.limit;
   const pageRows = hasMore ? found.slice(0, normalized.limit) : found;
-  const nextCursor = mintNextCursor(pageRows, normalized.orderBy, keyColumns, fingerprint, hasMore);
+  const nextCursor = mintNextCursor(
+    pageRows,
+    normalized.orderBy,
+    keyColumns,
+    fingerprint,
+    hasMore,
+    (row, field) => {
+      const alias = aliases.get(field);
+      if (alias === undefined) {
+        const value = row[field];
+        if (value === null && !nullable(field)) {
+          throw new Error(
+            `cursor-pagination: cannot mint a cursor from field '${field}', which holds null. ` +
+              'Order and key columns must be non-null string, finite number or valid Date values.',
+          );
+        }
+        return value;
+      }
+      const text = row[alias];
+      if (typeof text !== 'string') return text;
+      if (!isDrizzleCursorTime(times.get(field)!, text)) {
+        throw new Error(
+          `cursor-pagination: cannot mint a cursor from field '${field}', whose stored time is not ` +
+            'a valid ISO date or time. A MySQL zero date and a PostgreSQL DateStyle other than ' +
+            'ISO cannot be paged by.',
+        );
+      }
+      return { t: 'X', v: text };
+    },
+  );
 
-  // 7. The caller's projection is what comes back — the key columns and the
-  //    ordered fields joined the internal select only for the probe and the
-  //    cursor minting, and are stripped here.
-  const rows =
-    internalSelect.length > 0
-      ? pageRows.map((row) => projectFields(row, normalized.select) as Record<string, unknown>)
-      : pageRows;
+  const rows = pageRows.map((row) => {
+    if (internalSelect.length > 0)
+      return projectFields(row, normalized.select) as Record<string, unknown>;
+    if (aliases.size === 0) return row;
+    const result = { ...row };
+    for (const alias of aliases.values()) delete result[alias];
+    return result;
+  });
   return { rows, nextCursor };
 }
 
@@ -1477,9 +1669,21 @@ function predicateFor(
   operators: DrizzleOperators,
   filter?: FilterExpression,
 ): unknown | undefined {
-  const predicates = Object.entries(where).map(([field, value]) =>
-    operators.eq(columnFor(table, entity, field), value),
-  );
+  if (operators.jsonDialect === 'postgresql' || operators.jsonDialect === 'mysql') {
+    checkValueCount(where, filter);
+  }
+  const predicates = Object.entries(where).map(([field, value]) => {
+    const column = columnFor(table, entity, field);
+    if (value !== null) return operators.eq(column, value);
+    if (operators.isNull === undefined) {
+      throw new UnsupportedQueryFeatureError(
+        'where',
+        'drizzle',
+        'The Drizzle IS NULL operator is unavailable.',
+      );
+    }
+    return operators.isNull(column);
+  });
   if (filter !== undefined) {
     const filterPredicate = filterPredicateFor(table, entity, filter, operators);
     if (filterPredicate !== undefined) {
@@ -1671,8 +1875,7 @@ function jsonPathPredicate(
       if (values.length === 0) {
         return nullLeg ?? ops.sql`1 = 0`;
       }
-      const legs = values.map((value) => ops.sql`${text()} = ${String(value)}`);
-      const anyMatch = legs.length === 1 ? legs[0] : ops.or(...legs);
+      const anyMatch = ops.inArray(text(), values.map(String));
       return nullLeg === undefined ? anyMatch : ops.or(nullLeg, anyMatch);
     }
   }

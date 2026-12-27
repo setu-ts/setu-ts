@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { rewriteHref } from '../src/lib/docs-links.ts';
 import { EXAMPLE_FILES } from '../src/lib/repository.ts';
+import { API_SEARCH_WEIGHT, API_SECTION, SECTION_FILTER_KEY } from '../src/lib/search-sections.ts';
 
 const websiteRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repoRoot = path.dirname(websiteRoot);
@@ -88,7 +89,7 @@ async function integrateApiHtml(directory) {
     }
     const withContentBoundary = withBrandHeader.replace(
       '<div class="col-content">',
-      '<div class="col-content" data-pagefind-body>',
+      `<div class="col-content" data-pagefind-body data-pagefind-filter="${SECTION_FILTER_KEY}:${API_SECTION}" data-pagefind-weight="${API_SEARCH_WEIGHT}">`,
     );
 
     if (withContentBoundary === withBrandHeader) {

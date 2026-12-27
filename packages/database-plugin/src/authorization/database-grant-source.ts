@@ -146,8 +146,34 @@ function eq(fieldName: string, value: string | null): FilterExpression {
   return { type: 'comparison', field: fieldName, operator: 'eq', value };
 }
 
-function scopeClause(types: string, ids: string, scope: ScopeRef): FilterExpression {
-  return { type: 'and', filters: [eq(types, scope.type), eq(ids, scope.id)] };
+/**
+ * One clause for each scope type, with every id of that type in one list, so
+ * the number of conditions does not grow with the number of scopes. A store's
+ * own bound on one list still applies: DynamoDB takes 100 values.
+ */
+function scopeClauses(
+  types: string,
+  ids: string,
+  scopes: readonly ScopeRef[],
+): readonly FilterExpression[] {
+  const byType = new Map<string, string[]>();
+  for (const { type, id } of scopes) {
+    // Each value passes the text check of an equality.
+    eq(types, type);
+    eq(ids, id);
+    const known = byType.get(type);
+    if (known === undefined) byType.set(type, [id]);
+    else known.push(id);
+  }
+  return [...byType].map(([type, values]) => ({
+    type: 'and',
+    filters: [
+      eq(types, type),
+      values.length === 1
+        ? eq(ids, values[0])
+        : { type: 'comparison', field: ids, operator: 'in', value: values },
+    ],
+  }));
 }
 
 /** Refuses to start a query whose deadline has already passed. */
@@ -240,10 +266,7 @@ export function createDatabaseGrantSource(
                   bySubject,
                   {
                     type: 'or',
-                    filters: [
-                      globalClause,
-                      ...query.scopes.map((scope) => scopeClause(scopeType, scopeId, scope)),
-                    ],
+                    filters: [globalClause, ...scopeClauses(scopeType, scopeId, query.scopes)],
                   },
                 ],
               };
@@ -311,7 +334,7 @@ export function createDatabaseRoleSource(
           service.getRepository<Record<string, unknown>>(entity).findAll({
             filter: {
               type: 'or',
-              filters: scopes.map((scope) => scopeClause(scopeType, scopeId, scope)),
+              filters: scopeClauses(scopeType, scopeId, scopes),
             },
             limit: limit + 1,
           }),

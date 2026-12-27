@@ -13,6 +13,7 @@ import {
   normalizeQuery,
   PageNormalizationError,
 } from '../query/query-builder.ts';
+import { checkEntityKey } from '../query/query-input.ts';
 import type { IRepository } from '../interfaces/index.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
 import { UnsupportedQueryFeatureError } from '../errors.ts';
@@ -46,12 +47,14 @@ export type DataSource = IDataSource;
  *
  * @typeParam Entity - Entity shape
  * @typeParam Id - Primary key type, constrained to {@linkcode EntityKey}
+ * @typeParam Create - The data {@linkcode BaseRepository.create} takes. Defaults to `Partial<Entity>`
  * @since 0.1.0
  */
-export abstract class BaseRepository<Entity, Id extends EntityKey = string> implements IRepository<
+export abstract class BaseRepository<
   Entity,
-  Id
-> {
+  Id extends EntityKey = string,
+  Create = Partial<Entity>,
+> implements IRepository<Entity, Id, Create> {
   /**
    * Creates a new repository instance.
    *
@@ -65,12 +68,12 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
   ) {}
 
   async findById(id: Id): Promise<Entity | null> {
-    const entity = await this._dataSource.findById(this.coerceId(id));
+    const entity = await this._dataSource.findById(this.keyOf(id));
     if (!entity) return null;
     return this.toEntity(entity);
   }
 
-  async findAll(options?: FindOptions): Promise<Entity[]> {
+  async findAll(options?: FindOptions<Entity>): Promise<Entity[]> {
     // The DataSource owns query evaluation — every adapter applies `where`,
     // `orderBy`, `offset`/`limit` and `select` itself (Prisma and Drizzle push
     // down or evaluate; the memory adapter uses the shared helpers). Re-applying
@@ -82,31 +85,32 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
     //   adapters. `where` was re-checked with strict equality too, which drops
     //   rows a database matched on a non-primitive value (a `Date`, a Decimal).
     const query = normalizeQuery(options);
+    if (query.limit === 0) return [];
     const results = await this._dataSource.findAll(query);
     return results.map((row) => this.toEntity(row));
   }
 
   /** Find the first entity that matches the supplied query options. */
-  async findOne(options?: FindOptions): Promise<Entity | null> {
+  async findOne(options?: FindOptions<Entity>): Promise<Entity | null> {
     const results = await this.findAll({ ...options, limit: 1 });
     return results[0] ?? null;
   }
 
-  async create(data: Partial<Entity>): Promise<Entity> {
+  async create(data: Create): Promise<Entity> {
     const created = await this._dataSource.create(data as Partial<Record<string, unknown>>);
     return this.toEntity(created);
   }
 
   async update(id: Id, data: Partial<Entity>): Promise<Entity> {
     const updated = await this._dataSource.update(
-      this.coerceId(id),
+      this.keyOf(id),
       data as Partial<Record<string, unknown>>,
     );
     return this.toEntity(updated);
   }
 
   async delete(id: Id): Promise<boolean> {
-    return await this._dataSource.delete(this.coerceId(id));
+    return await this._dataSource.delete(this.keyOf(id));
   }
 
   /**
@@ -117,6 +121,7 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
    * @param data - Non-empty update payload
    * @returns The updated entity, or `null` when not matched
    * @throws {UnsupportedQueryFeatureError} For invalid input or an unsupported source, before I/O
+   * @throws {InvalidQueryError} When `data` names more than 10,000 fields
    * @since 0.9.0
    */
   async updateWhere(
@@ -141,7 +146,7 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
         'The bound data source lacks updateWhere.',
       );
     }
-    const row = await this._dataSource.updateWhere(this.coerceId(id), where, checked.data);
+    const row = await this._dataSource.updateWhere(this.keyOf(id), where, checked.data);
     return row === null ? null : this.toEntity(row);
   }
 
@@ -172,7 +177,7 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
         'The bound data source lacks deleteWhere.',
       );
     }
-    return await this._dataSource.deleteWhere(this.coerceId(id), where);
+    return await this._dataSource.deleteWhere(this.keyOf(id), where);
   }
 
   async exists(id: Id): Promise<boolean> {
@@ -180,9 +185,9 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
     return entity !== null;
   }
 
-  async count(options?: CountOptions): Promise<number> {
-    const where = normalizeCountOptions(options);
-    return await this._dataSource.count(where, options?.filter);
+  async count(options?: CountOptions<Entity>): Promise<number> {
+    const { where, filter } = normalizeCountOptions(options);
+    return await this._dataSource.count(where, filter);
   }
 
   /**
@@ -199,7 +204,7 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
    * @throws {PageNormalizationError} When the query carries both a non-zero
    *   offset and a cursor (§3.10 — rejected, never a synchronous throw)
    */
-  async findPage(options: PageOptions): Promise<Page<Entity>> {
+  async findPage(options: PageOptions<Entity>): Promise<Page<Entity>> {
     // normalizePageQuery — NOT normalizeQuery, which has no cursor member and
     // silently DROPS one — carries the cursor into the query and owns the §3.10
     // refusal of a non-zero offset beside a cursor. The old call meant every
@@ -229,6 +234,15 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
       rows: result.rows.map((row) => this.toEntity(row)),
       nextCursor: result.nextCursor,
     };
+  }
+
+  /**
+   * The key to send: {@linkcode coerceId}'s answer, with a record key copied and checked.
+   *
+   * @throws {InvalidQueryError} When the key, or a member of a record key, is refused
+   */
+  private keyOf(id: Id): EntityKey {
+    return checkEntityKey(this.coerceId(id));
   }
 
   /** Cast the entity id to the type the adapter expects. */

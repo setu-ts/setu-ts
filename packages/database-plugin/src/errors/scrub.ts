@@ -47,7 +47,51 @@ const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
   ['1690', 'ER_DATA_OUT_OF_RANGE'],
   ['3854', 'ER_CANNOT_CONVERT_STRING'],
   ['1062', 'ER_DUP_ENTRY'],
+  ['3819', 'ER_CHECK_CONSTRAINT_VIOLATED'],
+  ['3024', 'ER_QUERY_TIMEOUT'],
 ]);
+
+/** MariaDB's number for a refused CHECK, which MySQL gives another meaning. */
+const MARIADB_CHECK_CODE = '4025';
+
+/** The mysql2 name of a Prisma adapter's MySQL code, or the code itself. */
+function prismaDriverCode(code: string, message: unknown): string {
+  if (code === MARIADB_CHECK_CODE && typeof message === 'string') {
+    return /^CONSTRAINT .+ failed for /s.test(message) ? 'ER_CONSTRAINT_FAILED' : code;
+  }
+  return PRISMA_MYSQL_DRIVER_CODES.get(code) ?? code;
+}
+
+/** How each driver's message names the CHECK constraint, limited to identifier characters. */
+const CHECK_CONSTRAINT_NAMES: readonly RegExp[] = [
+  /violates check constraint "([\w$.-]{1,128})"$/,
+  /^Check constraint '([\w$.-]{1,128})' is violated/,
+  /^CONSTRAINT `?([\w$.-]{1,128})`? failed for /,
+  /^(?:D1_ERROR: )?CHECK constraint failed: ([\w$.-]{1,128})(?:$|: SQLITE_CONSTRAINT)/,
+];
+
+/** The value-free summary of a CHECK refusal: a trigger can put any text in the rest. */
+function checkSummary(message: unknown): string {
+  const name =
+    typeof message === 'string'
+      ? CHECK_CONSTRAINT_NAMES.map((pattern) => pattern.exec(message)?.[1]).find(Boolean)
+      : undefined;
+  return `CHECK constraint failed${name === undefined ? '' : `: ${name}`}`;
+}
+
+/** A safe diagnostic for failures whose driver message can carry rejected data. */
+function constraintOrTimeoutSummary(code: unknown, message: unknown): string | undefined {
+  if (
+    code === '23514' ||
+    code === 'ER_CHECK_CONSTRAINT_VIOLATED' ||
+    code === 'ER_CONSTRAINT_FAILED' ||
+    (typeof message === 'string' && /^(?:D1_ERROR: )?CHECK constraint failed/.test(message))
+  )
+    return checkSummary(message);
+  if (code === '57014' || code === 'ER_QUERY_TIMEOUT')
+    return 'The database cancelled the statement.';
+  return undefined;
+}
 
 /**
  * The key name MySQL writes at the END of a duplicate-entry message. Anchored
@@ -225,7 +269,12 @@ function rebuildOf(node: Error): Error | undefined {
     if (
       adapterCause !== undefined &&
       typeof driverCode === 'string' &&
-      (SQLSTATE_DATA_EXCEPTION.test(driverCode) || PRISMA_MYSQL_DRIVER_CODES.has(driverCode))
+      (SQLSTATE_DATA_EXCEPTION.test(driverCode) ||
+        PRISMA_MYSQL_DRIVER_CODES.has(driverCode) ||
+        constraintOrTimeoutSummary(
+          prismaDriverCode(driverCode, adapterCause.message),
+          adapterCause.message,
+        ) !== undefined)
     ) {
       return scrubbedPrismaDriverError(node, code, driverCode, adapterCause);
     }
@@ -236,6 +285,16 @@ function rebuildOf(node: Error): Error | undefined {
     message.includes(MONGO_DUPLICATE_KEY_TEXT)
   ) {
     return scrubbedMongoDuplicate(node, message);
+  }
+  const summary = constraintOrTimeoutSummary(code, message);
+  if (summary !== undefined) {
+    const clean = new Error(summary);
+    clean.name = nameOf(node);
+    clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), message);
+    if (typeof code === 'string' || typeof code === 'number') {
+      Object.defineProperty(clean, 'code', { value: code, enumerable: true });
+    }
+    return clean;
   }
   if (typeof code !== 'string') return undefined;
   if (SQLSTATE_DATA_EXCEPTION.test(code)) return scrubbedDataException(node, code);
@@ -457,6 +516,8 @@ function nameOf(node: object): string {
  * read only for the duplicate key's name.
  */
 function refusalSummary(code: string, original: unknown): string {
+  const summary = constraintOrTimeoutSummary(code, original);
+  if (summary !== undefined) return summary;
   if (!MYSQL_VALUE_QUOTING_CODES.has(code)) return `Data exception (SQLSTATE ${code})`;
   if (code === 'ER_DUP_ENTRY') {
     const key =
@@ -534,7 +595,7 @@ function scrubbedPrismaDriverError(
   adapterCause: NonNullable<ReturnType<typeof prismaAdapterCause>>,
 ): Error {
   const summary = refusalSummary(
-    PRISMA_MYSQL_DRIVER_CODES.get(driverCode) ?? driverCode,
+    prismaDriverCode(driverCode, adapterCause.message),
     adapterCause.message,
   );
   const clean = new Error(
@@ -548,6 +609,7 @@ function scrubbedPrismaDriverError(
       driverAdapterError: {
         cause: {
           originalCode: driverCode,
+          ...(driverCode === MARIADB_CHECK_CODE ? { originalMessage: summary } : {}),
           ...(typeof adapterCause.kind === 'string' ? { kind: adapterCause.kind } : {}),
         },
       },

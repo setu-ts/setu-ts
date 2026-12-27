@@ -61,12 +61,19 @@ describe('normalizeQuery', () => {
 });
 
 describe('normalizeCountOptions', () => {
-  it('returns empty object when no options', () => {
-    expect(normalizeCountOptions()).toEqual({});
+  it('returns empty conditions when no options', () => {
+    expect(normalizeCountOptions()).toEqual({ where: {} });
   });
 
   it('returns where clause when provided', () => {
-    expect(normalizeCountOptions({ where: { active: true } })).toEqual({ active: true });
+    expect(normalizeCountOptions({ where: { active: true } })).toEqual({
+      where: { active: true },
+    });
+  });
+
+  it('returns the filter when provided', () => {
+    const filter = { type: 'comparison', field: 'active', operator: 'eq', value: true } as const;
+    expect(normalizeCountOptions({ filter })).toEqual({ where: {}, filter });
   });
 });
 
@@ -122,6 +129,38 @@ describe('matchesFilter', () => {
     expect(
       matchesFilter(entity, { type: 'comparison', field: 'id', operator: 'in', value: ['0', '1'] }),
     ).toBe(true);
+  });
+
+  it.each([
+    ['a date at the same instant', new Date(5), [new Date(4), new Date(5)], true],
+    ['a date at another instant', new Date(6), [new Date(5)], false],
+    ['a number against a date', 5, [new Date(5)], false],
+    ['a date against a number', new Date(5), [5], false],
+    ['an invalid date', new Date(Number.NaN), [new Date(Number.NaN)], false],
+    ['NaN', Number.NaN, [Number.NaN], false],
+    ['text against a number', '1', [1], false],
+    ['negative zero', -0, [0], true],
+    ['null', null, [1, null], true],
+  ])('decides membership for %s', (_name, actual, value, expected) => {
+    expect(
+      matchesFilter({ f: actual }, { type: 'comparison', field: 'f', operator: 'in', value }),
+    ).toBe(expected);
+  });
+
+  it('reads a membership list once for all rows', () => {
+    let reads = 0;
+    const value = new Proxy([1, 2, 3], {
+      get(list, key) {
+        if (key === '0') reads += 1;
+        return Reflect.get(list, key) as unknown;
+      },
+    });
+    const filter = { type: 'comparison', field: 'f', operator: 'in', value } as const;
+    expect(matchesFilter({ f: 3 }, filter)).toBe(true);
+    const first = reads;
+    expect(matchesFilter({ f: 4 }, filter)).toBe(false);
+    expect(first).toBeGreaterThan(0);
+    expect(reads).toBe(first);
   });
 
   it('returns false for incompatible values and an empty membership list', () => {

@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  assertCursorKinds,
+  keysetAfter,
   decodeCursor,
   encodeCursor,
   keysetPredicate,
@@ -13,6 +15,7 @@ import {
   sortFingerprint,
 } from '../../src/services/cursor.ts';
 import type { CursorPayload } from '../../src/services/cursor.ts';
+import { InvalidCursorError } from '../../src/errors/invalid-cursor.ts';
 import type { FilterExpression } from '../../src/services/database.ts';
 
 /**
@@ -302,11 +305,11 @@ describe('encodeCursor / decodeCursor round-trip', () => {
     ).toBeNull();
   });
 
-  it('returns null for an object that is not the reserved Date tag', () => {
+  it('returns null for an object with an unknown tag', () => {
     expect(
       decodeCursor(
         malformedToken({
-          orderedValues: [{ t: 'X', v: '2026-01-01T00:00:00.000Z' }],
+          orderedValues: [{ t: 'Z', v: '2026-01-01T00:00:00.000Z' }],
           keyValues: [1],
           sortFingerprint: 'x:asc',
         }),
@@ -619,13 +622,10 @@ describe('mintNextCursor refuses a value that cannot survive the wire', () => {
     expect(mint({ id: 'u1', score: new Date('2026-08-31T00:00:00.000Z') })).not.toBeNull();
   });
 
-  it('refuses null and undefined, naming the field', () => {
-    // A token carrying `null` survives `JSON.stringify` and then fails
-    // `decodeCursor` on the NEXT request, so the walk cannot be continued and
-    // the refusal names a malformed token rather than the nullable column.
-    expect(() => mint({ id: 'u1', score: null })).toThrow(/field 'score'.*holds null/);
-    expect(() => mint({ id: 'u1' })).toThrow(/field 'score'/);
-    expect(() => mint({ score: 10 })).toThrow(/field 'id'/);
+  it('accepts a null sort field and refuses a null key or undefined field', () => {
+    expect(decodeCursor(mint({ id: 'u1', score: null })!)?.orderedValues).toEqual([null]);
+    expect(() => mint({ id: null, score: 3 })).toThrow(/field 'id'.*holds null/);
+    expect(() => mint({ id: 'u1' })).toThrow(/field 'score'.*holds undefined/);
   });
 
   it('refuses NaN and the infinities, though typeof says number', () => {
@@ -792,5 +792,149 @@ describe('M119e scoped fingerprints', () => {
       { entity: 'User', keyColumns: ['other'] },
     ];
     expect(new Set(scopes.map((scope) => sortFingerprint(sort, scope))).size).toBe(scopes.length);
+  });
+});
+
+describe('presence and exact time cursors', () => {
+  const time = { t: 'X', v: '2026-12-26 10:00:00.000123' } as const;
+  const missing = { t: 'U' } as const;
+  const base = { keyValues: ['a'], sortFingerprint: '' };
+  it('preserves the legacy wire and assigns independent tags to null, time and missing', () => {
+    const date = new Date(0);
+    const payload = { ...base, orderedValues: ['s', 2, date, null, time, missing] };
+    const token = malformedToken({
+      orderedValues: ['s', 2, { t: 'D', v: date.toISOString() }, { t: 'N' }, time, missing],
+      ...base,
+    });
+    expect(encodeCursor(payload)).toBe(token);
+    expect(decodeCursor(token)).toEqual(payload);
+  });
+
+  it.each([{ t: 'N', v: 'x' }, { t: 'U', v: 'x' }, { t: 'X' }, { t: 'X', v: 3 }])(
+    'refuses malformed reserved value %j without throwing',
+    (value) => expect(decodeCursor(malformedToken({ ...base, orderedValues: [value] }))).toBeNull(),
+  );
+
+  it.each([null, time, missing])('keeps %j out of the legacy keyset predicate', (value) => {
+    expect(() => keysetPredicate([value], ['a'], { rank: 'asc' }, ['id'])).toThrow(
+      expect.objectContaining({ name: 'InvalidCursorError' }),
+    );
+  });
+
+  it('validates exact time, null and missing independently of scalar values', () => {
+    const payload = { ...base, orderedValues: [time, null, missing] };
+    const sort = { at: 'asc', rank: 'asc', optional: 'desc' } as const;
+    const options = {
+      nullable: (field: string) => field === 'rank',
+      missing: true,
+      exactTime: (field: string, value: string) => field === 'at' && value === time.v,
+    };
+    expect(() => assertCursorKinds(payload, sort, ['id'], options)).not.toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], { ...options, missing: false }),
+    ).toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], { ...options, nullable: () => false }),
+    ).toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], { ...options, exactTime: () => false }),
+    ).toThrow();
+    expect(() =>
+      assertCursorKinds({ ...payload, keyValues: [null] }, sort, ['id'], options),
+    ).toThrow();
+  });
+
+  it('validates dates and scalars through the adapter options', () => {
+    const at = new Date(0);
+    const payload = { ...base, orderedValues: [at, 's'] };
+    const check = (options: Partial<Parameters<typeof assertCursorKinds>[3]>) => () =>
+      assertCursorKinds(payload, { at: 'asc', name: 'asc' }, ['id'], {
+        nullable: () => false,
+        ...options,
+      });
+    expect(check({})).not.toThrow();
+    expect(check({ date: false })).toThrow(InvalidCursorError);
+    expect(check({ scalar: (_field, value) => typeof value === 'string' })).toThrow(
+      InvalidCursorError,
+    );
+    expect(check({ scalar: (_field, value) => value instanceof Date })).toThrow(InvalidCursorError);
+  });
+
+  it('mints exact times and missing fields only from an adapter reading', () => {
+    const mint = (
+      row: Record<string, unknown>,
+      read?: (row: Readonly<Record<string, unknown>>, field: string) => unknown,
+    ) => mintNextCursor([row], { at: 'asc' }, ['id'], 'f', true, read);
+    const own = (row: Readonly<Record<string, unknown>>, field: string) => row[field];
+    for (const at of [time, missing, null]) {
+      expect(decodeCursor(mint({ id: 'a', at }, own)!)?.orderedValues).toEqual([at]);
+    }
+    for (const at of [time, missing]) {
+      expect(() => mint({ id: 'a', at })).toThrow("field 'at', which holds object");
+    }
+    expect(() => mint({ id: missing, at: 1 }, own)).toThrow("field 'id', which holds object");
+    expect(() => mint({ id: 'a', at: { t: 'X', v: 1 } }, own)).toThrow("field 'at'");
+  });
+
+  it('refuses a missing value where the sort does not tell missing from null', () => {
+    expect(() =>
+      keysetAfter({ ...base, orderedValues: [missing] }, { rank: 'asc' }, ['id'], {
+        nulls: 'lowest',
+        nullable: () => true,
+      }),
+    ).toThrow(InvalidCursorError);
+  });
+
+  it.each([
+    ['lowest', 'asc', 1, ['gt']],
+    ['lowest', 'desc', 1, ['lt', 'is-null', 'is-missing']],
+    ['lowest', 'asc', null, ['not-null']],
+    ['lowest', 'desc', null, ['is-missing']],
+    ['lowest', 'asc', missing, ['is-null', 'not-null']],
+    ['lowest', 'desc', missing, []],
+    ['highest', 'asc', 1, ['gt', 'is-null']],
+    ['highest', 'desc', 1, ['lt']],
+    ['highest', 'asc', null, []],
+    ['highest', 'desc', null, ['not-null']],
+  ] as const)('expands %s/nulls %s after %j', (nulls, direction, value, ops) => {
+    const legs = keysetAfter({ ...base, orderedValues: [value] }, { rank: direction }, ['id'], {
+      nulls,
+      nullable: () => true,
+      distinguishesMissing: nulls === 'lowest',
+    });
+    expect(legs.filter((leg) => leg.length === 1).map(([clause]) => clause.op)).toEqual(ops);
+    expect(legs.at(-1)).toEqual([
+      value === null
+        ? { field: 'rank', op: 'is-null' }
+        : value === missing
+          ? { field: 'rank', op: 'is-missing' }
+          : { field: 'rank', op: 'eq', value },
+      { field: 'id', op: 'gt', value: 'a' },
+    ]);
+  });
+});
+
+it('keeps the legacy predicate for a Date, a string and a numeric key', () => {
+  const date = new Date('2026-12-26T10:00:00.000Z');
+  expect(keysetPredicate([date, 'a'], [1], { at: 'desc', name: 'asc' }, ['id'])).toEqual({
+    type: 'or',
+    filters: [
+      { type: 'comparison', field: 'at', operator: 'lt', value: date },
+      {
+        type: 'and',
+        filters: [
+          { type: 'comparison', field: 'at', operator: 'eq', value: date },
+          { type: 'comparison', field: 'name', operator: 'gt', value: 'a' },
+        ],
+      },
+      {
+        type: 'and',
+        filters: [
+          { type: 'comparison', field: 'at', operator: 'eq', value: date },
+          { type: 'comparison', field: 'name', operator: 'eq', value: 'a' },
+          { type: 'comparison', field: 'id', operator: 'gt', value: 1 },
+        ],
+      },
+    ],
   });
 });

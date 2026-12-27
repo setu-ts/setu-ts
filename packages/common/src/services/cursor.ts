@@ -1,26 +1,27 @@
 /**
- * Portable keyset-cursor codec and predicate, shared by every database backend.
+ * Portable keyset cursor encoding and comparison building.
  *
- * The lexicographic "row after this one" comparison that keyset paging needs is
- * expressible with the portable {@linkcode FilterExpression} the contract
- * already ships, so once every adapter translates a `FilterExpression` it gets
- * keyset paging with no new translation code — and the five adapters cannot
- * drift about what "the next page" means.
- *
- * The three functions here are pure: no driver, no runtime service, no I/O.
- * They live in `@setu-ts/common` because `cloudflare-plugin` needs the
- * identical encoding and AI_GUIDELINES §2.2 forbids a plugin importing another
- * plugin (the M47 frame-codec precedent) — this is the same shape, one copy.
+ * Adapters share the cursor and the lexicographic comparison. Each translates
+ * presence checks and ordered comparisons into its backend's query language.
  *
  * @module
  */
+import { InvalidCursorError } from '../errors/invalid-cursor.ts';
 import type { FilterComparison, FilterExpression, OrderDirection } from './database.ts';
 
 /**
- * A scalar value retained by a portable keyset cursor.
+ * A value a keyset cursor carries for one sort or key field.
  *
- * Dates remain `Date` instances after decoding so adapters can preserve their
- * comparison semantics instead of treating them as ordinary ISO strings.
+ * Accepted:
+ *
+ * - `string`, `number` or `Date`. Dates remain `Date` instances after decoding
+ *   so adapters can preserve their comparison semantics instead of treating
+ *   them as ordinary ISO strings.
+ * - `null`: the field is null in the cursor row. A key column never carries it.
+ * - {@linkcode CursorExactTime} (since 0.15.0): a time with every stored
+ *   fractional second, as the database renders it.
+ * - {@linkcode CursorMissing} (since 0.15.0): the field is absent from the
+ *   cursor row.
  *
  * @see {@linkcode CursorPayload}
  * @example
@@ -29,14 +30,39 @@ import type { FilterComparison, FilterExpression, OrderDirection } from './datab
  * ```
  * @since 0.2.0
  */
-export type CursorValue = string | number | Date;
+export type CursorValue = string | number | Date | null | CursorExactTime | CursorMissing;
+
+/**
+ * A time value in the database's lossless comparison format.
+ * @example
+ * const value: CursorExactTime = { t: 'X', v: '2026-12-26 10:00:00.000123' };
+ * @since 0.15.0
+ */
+export type CursorExactTime = {
+  /** Marks the value as a time read exactly as the database stores it. */
+  readonly t: 'X';
+  /** The time as the database renders it, keeping every stored fractional second. */
+  readonly v: string;
+};
+
+/**
+ * An absent field in a row whose store distinguishes absence from null.
+ * @example
+ * const value: CursorMissing = { t: 'U' };
+ * @since 0.15.0
+ */
+export type CursorMissing = {
+  /** Marks the field as absent from the row. */
+  readonly t: 'U';
+};
 
 interface EncodedDate {
   readonly t: 'D';
   readonly v: string;
 }
 
-type EncodedCursorValue = string | number | EncodedDate;
+type EncodedCursorValue =
+  string | number | EncodedDate | CursorExactTime | CursorMissing | { readonly t: 'N' };
 
 interface EncodedCursorPayload {
   readonly orderedValues: ReadonlyArray<EncodedCursorValue>;
@@ -76,6 +102,8 @@ export interface CursorPayload {
    * The primary-key column values (in key-column order), from the row the
    * cursor was minted against. Used by {@linkcode keysetPredicate} as the
    * tiebreaker fallback when a key column is absent from `orderBy`.
+   * A backend may append another row's key for a continuation check and
+   * validate that layout against the cursor fingerprint.
    */
   readonly keyValues: ReadonlyArray<CursorValue>;
   /**
@@ -208,6 +236,7 @@ export function resolveKeysetSort(
  * @param keyColumns - The primary-key columns, appended as ascending
  *   tiebreakers when `orderBy` does not already carry them
  * @returns The keyset comparison, conjoinable with the caller's own filter
+ * @throws {InvalidCursorError} When a cursor value needs a store-specific comparison
  * @since 0.2.0
  */
 export function keysetPredicate(
@@ -216,6 +245,13 @@ export function keysetPredicate(
   orderBy: Readonly<Record<string, OrderDirection>>,
   keyColumns: ReadonlyArray<string>,
 ): FilterExpression {
+  const isPortable = (value: CursorValue): value is string | number | Date =>
+    typeof value === 'string' || typeof value === 'number' || value instanceof Date;
+  if (!orderedValues.every(isPortable) || !keyValues.every(isPortable)) {
+    throw new InvalidCursorError(
+      'The portable keyset predicate requires string, number or Date cursor values.',
+    );
+  }
   const entries = Object.entries(orderBy);
   // The resolved sort comes from `resolveKeysetSort`, which every adapter also
   // uses for its ORDER BY — one definition, so the comparison and the sort
@@ -228,7 +264,7 @@ export function keysetPredicate(
   // a pure-tiebreaker key column's value sits at its own key-column position
   // in `keyValues` — never `orderedValues[0]`, which may belong to a non-key
   // field.
-  const valueOf = (field: string): CursorValue => {
+  const valueOf = (field: string): string | number | Date => {
     const orderByIndex = entries.findIndex(([name]) => name === field);
     if (orderByIndex !== -1) return orderedValues[orderByIndex];
     return keyValues[keyColumns.indexOf(field)];
@@ -257,6 +293,120 @@ export function keysetPredicate(
     return terms.length === 1 ? terms[0] : { type: 'and', filters: terms };
   });
   return { type: 'or', filters: legs };
+}
+
+/**
+ * One comparison or presence check in a keyset leg.
+ * @example
+ * const clause: KeysetClause = { field: 'rank', op: 'is-null' };
+ * @since 0.15.0
+ */
+export type KeysetClause =
+  | {
+      readonly field: string;
+      readonly op: 'eq' | 'gt' | 'lt';
+      readonly value: Exclude<CursorValue, null | CursorMissing>;
+    }
+  | { readonly field: string; readonly op: 'is-null' | 'not-null' | 'is-missing' };
+
+/**
+ * Build the disjunction of conjunctions that follows an anchor in a store's sort order.
+ * @example
+ * keysetAfter({ orderedValues: [null], keyValues: [1], sortFingerprint: '' },
+ *   { rank: 'asc' }, ['id'], { nulls: 'lowest', nullable: (field) => field === 'rank' });
+ * @since 0.15.0
+ */
+export function keysetAfter(
+  payload: CursorPayload,
+  orderBy: Readonly<Record<string, OrderDirection>>,
+  keyColumns: readonly string[],
+  options: {
+    readonly nulls: 'lowest' | 'highest';
+    readonly nullable: (field: string) => boolean;
+    readonly distinguishesMissing?: boolean;
+  },
+): readonly (readonly KeysetClause[])[] {
+  const ordered = Object.keys(orderBy);
+  const pins: KeysetClause[] = [];
+  const legs: KeysetClause[][] = [];
+  for (const [field, direction] of Object.entries(resolveKeysetSort(orderBy, keyColumns))) {
+    const index = ordered.indexOf(field);
+    const value =
+      index < 0 ? payload.keyValues[keyColumns.indexOf(field)] : payload.orderedValues[index];
+    const nullable = !keyColumns.includes(field) && options.nullable(field);
+    const missing = nullable && options.distinguishesMissing === true;
+    const nullsLater = (options.nulls === 'highest') === (direction === 'asc');
+    const add = (clause: KeysetClause): void => {
+      legs.push([...pins, clause]);
+    };
+    if (value === null) {
+      if (!nullsLater) add({ field, op: 'not-null' });
+      if (nullsLater && missing) add({ field, op: 'is-missing' });
+      pins.push({ field, op: 'is-null' });
+    } else if (typeof value === 'object' && !(value instanceof Date) && value.t === 'U') {
+      if (!missing)
+        throw new InvalidCursorError('The keyset sort does not distinguish missing values.');
+      if (!nullsLater) {
+        add({ field, op: 'is-null' });
+        add({ field, op: 'not-null' });
+      }
+      pins.push({ field, op: 'is-missing' });
+    } else {
+      add({ field, op: direction === 'asc' ? 'gt' : 'lt', value });
+      if (nullsLater && nullable) add({ field, op: 'is-null' });
+      if (nullsLater && missing) add({ field, op: 'is-missing' });
+      pins.push({ field, op: 'eq', value });
+    }
+  }
+  return legs;
+}
+
+/**
+ * Validate cursor field kinds before building a store-specific comparison.
+ * The caller checks payload lengths for its token's layout first.
+ * @example
+ * assertCursorKinds(
+ *   { orderedValues: [null], keyValues: [1], sortFingerprint: '' },
+ *   { rank: 'asc' },
+ *   ['id'],
+ *   { nullable: (field) => field === 'rank' },
+ * );
+ * @throws {InvalidCursorError} When the store cannot compare a value at its field
+ * @since 0.15.0
+ */
+export function assertCursorKinds(
+  payload: CursorPayload,
+  orderBy: Readonly<Record<string, OrderDirection>>,
+  keyColumns: readonly string[],
+  options: {
+    readonly nullable: (field: string) => boolean;
+    readonly missing?: boolean;
+    readonly date?: boolean;
+    readonly scalar?: (field: string, value: string | number | Date) => boolean;
+    readonly exactTime?: (field: string, text: string) => boolean;
+  },
+): void {
+  const check = (field: string, value: CursorValue): void => {
+    const key = keyColumns.includes(field);
+    const nullable = !key && options.nullable(field);
+    if (value === null) {
+      if (nullable) return;
+    } else if (value instanceof Date) {
+      if (options.date !== false && options.scalar?.(field, value) !== false) return;
+    } else if (typeof value === 'object') {
+      if (
+        value.t === 'U'
+          ? !key && options.missing === true
+          : options.exactTime?.(field, value.v) === true
+      )
+        return;
+    } else if (options.scalar?.(field, value) !== false) {
+      return;
+    }
+    throw new InvalidCursorError('Cursor value kind is incompatible with its sort or key field.');
+  };
+  Object.keys(orderBy).forEach((field, index) => check(field, payload.orderedValues[index]));
+  payload.keyValues.forEach((value, index) => check(keyColumns[index % keyColumns.length], value));
 }
 
 /**
@@ -317,6 +467,8 @@ function describeUnmintable(value: unknown): string {
  * @param keyColumns - The primary-key columns for cursor minting
  * @param fingerprint - The sort fingerprint to embed in the cursor
  * @param hasMore - Whether a further page exists
+ * @param cursorValue - Optional adapter-specific reading of a row field
+ * @throws {Error} When a field cannot be represented or a key is null or missing
  * @returns The encoded cursor, or `null` when the page is terminal
  * @since 0.2.0
  */
@@ -326,33 +478,32 @@ export function mintNextCursor(
   keyColumns: readonly string[],
   fingerprint: string,
   hasMore: boolean,
+  cursorValue?: (row: Readonly<Record<string, unknown>>, field: string) => unknown,
 ): string | null {
   if (!hasMore || pageRows.length === 0) return null;
   const lastRow = pageRows[pageRows.length - 1];
-  // A cursor can only carry a `CursorValue`. Casting an arbitrary column value
-  // minted a token whose `null` survived `JSON.stringify` and then failed
-  // `decodeCursor` on the NEXT request — so a walk that started successfully
-  // could not be continued, and the refusal named a malformed token rather
-  // than the nullable column that caused it. `undefined` takes the same path,
-  // because `JSON.stringify` writes an `undefined` array element as `null`.
-  // A bare `typeof`/`instanceof` test is not enough, and both gaps have the
-  // same shape as the `null` one — the failure surfaces on the NEXT request, or
-  // one frame away from its cause (probed, not assumed):
-  //
-  // - `typeof NaN === 'number'` and so is `Infinity`, but `JSON.stringify`
-  //   writes BOTH as `null`, so they mint a token that cannot be decoded.
-  // - `new Date('nope') instanceof Date` is true, and `toISOString()` on it
-  //   throws `RangeError: Invalid time value` — during minting, so a request
-  //   that would otherwise have SUCCEEDED fails instead.
   const read = (field: string): CursorValue => {
-    const value = lastRow[field];
+    const value = cursorValue === undefined ? lastRow[field] : cursorValue(lastRow, field);
+    const isKey = keyColumns.includes(field);
     if (typeof value === 'string') return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (value instanceof Date && Number.isFinite(value.getTime())) return value;
+    if (value === null && !isKey) return value;
+    if (
+      cursorValue !== undefined &&
+      isRecord(value) &&
+      value.t === 'X' &&
+      typeof value.v === 'string'
+    )
+      return { t: 'X', v: value.v };
+    if (cursorValue !== undefined && isRecord(value) && value.t === 'U' && !isKey)
+      return { t: 'U' };
     throw new Error(
       `cursor-pagination: cannot mint a cursor from field '${field}', which holds ` +
-        `${describeUnmintable(value)}. Order and key columns must be non-null ` +
-        'string, finite number or valid Date values.',
+        `${describeUnmintable(value)}. Order and key columns must be ` +
+        (isKey
+          ? 'non-null string, finite number or valid Date values.'
+          : 'string, finite number, valid Date or null values.'),
     );
   };
   const orderedValues = Object.keys(orderBy).map(read);
@@ -385,6 +536,7 @@ function encodeCursorValue(value: CursorValue): EncodedCursorValue {
   if (value instanceof Date && !Number.isFinite(value.getTime())) {
     throw new Error('cursor-pagination: cannot encode an invalid Date into a cursor.');
   }
+  if (value === null) return { t: 'N' };
   return value instanceof Date ? { t: 'D', v: value.toISOString() } : value;
 }
 
@@ -393,24 +545,25 @@ function decodeCursorValues(values: ReadonlyArray<unknown>): CursorValue[] | nul
   const decoded: CursorValue[] = [];
   for (const value of values) {
     const cursorValue = decodeCursorValue(value);
-    if (cursorValue === null) return null;
+    if (cursorValue === undefined) return null;
     decoded.push(cursorValue);
   }
   return decoded;
 }
 
 /** Decode one cursor wire value, including the reserved Date tag. */
-function decodeCursorValue(value: unknown): CursorValue | null {
-  if (typeof value === 'string' || typeof value === 'number') return value;
-  if (!isEncodedDate(value)) return null;
+function decodeCursorValue(value: unknown): CursorValue | undefined {
+  if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))
+    return value;
+  if (!isRecord(value)) return undefined;
+  const size = Object.keys(value).length;
+  if (size === 1 && value.t === 'N') return null;
+  if (size === 1 && value.t === 'U') return { t: 'U' };
+  if (size !== 2 || typeof value.v !== 'string') return undefined;
+  if (value.t === 'X') return { t: 'X', v: value.v };
+  if (value.t !== 'D') return undefined;
   const date = new Date(value.v);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-/** Type guard for the exact reserved Date wire representation. */
-function isEncodedDate(value: unknown): value is EncodedDate {
-  if (!isRecord(value) || value.t !== 'D' || typeof value.v !== 'string') return false;
-  return Object.keys(value).length === 2;
+  return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 /** Type guard for a decoded cursor token's outer JSON payload shape. */

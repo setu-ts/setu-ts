@@ -16,8 +16,9 @@ Entity names are matched through the adapter's key (`IDatabaseAdapter.entityKey`
 key equals the entry's is covered by the entry, and two entries with one key refuse start with
 `FieldEncryptionConfigError` before the adapter connects. Drizzle keys a table object by its
 declared schema and name, so two objects for one SQLite or MySQL table that differ only in letter
-case get two keys and only the listed one is encrypted: declare each table once. A keyring and one
-encrypted entity:
+case get two keys and only the listed one is encrypted: declare each table once. On an adapter with
+`fieldKey`, such as D1, a name that reaches an encrypted, blind-index or tenant column in another
+spelling is refused with `UnknownPayloadFieldError` (400). A keyring and one encrypted entity:
 
 ```typescript
 import { createFieldKeyring } from '@setu-ts/common';
@@ -163,6 +164,13 @@ key go through the repository's own `findById`, so an entity whose primary key i
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back.
 
+On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
+`UnknownPayloadFieldError` (400) in every arm. In this arm the tenant column in other capitals on D1
+is refused the same way. Write each related record through the store, in one transaction with
+`withUnitOfWork`; the database arm refuses a unit of work, so use the tenant's own database service
+there. A foreign key is an ordinary value to the store: check that the row it names is the tenant's
+before you write it.
+
 `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
 `deleteWhere`, which every built-in data source offers, inside a unit of work too. The write
 compares the stored tenant exactly, also on a column whose collation ignores case or trailing
@@ -213,11 +221,11 @@ the
 
 The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
 so a tenant repository supports conditional writes and `updateVersioned`. Your `where` and the
-tenant column become one precondition; a `where` naming the tenant column is refused; and there is
-no ownership-read fallback — a data source without conditional writes answers `conditional-write`
-instead. `DatabaseTenantDataStore` is also exported for an application that holds its own
-`IDatabaseService` and constructs the store directly; its optional second constructor argument names
-the column for a store used outside the multi-tenancy plugin.
+tenant column become one precondition; a `where` naming the tenant column, in its configured
+spelling, is refused; and there is no ownership-read fallback — a data source without conditional
+writes answers `conditional-write` instead. `DatabaseTenantDataStore` is also exported for an
+application that holds its own `IDatabaseService` and constructs the store directly; its optional
+second constructor argument names the column for a store used outside the multi-tenancy plugin.
 
 ## Tenant registry
 

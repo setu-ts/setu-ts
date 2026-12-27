@@ -1,7 +1,9 @@
 /** DynamoDB implementation of the per-entity IDataSource port. @module */
 
+import { checkedSource } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
+  InvalidFieldValueError,
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
   EntityNotFoundError,
@@ -156,7 +158,13 @@ export function createDynamoDataSource(
           `DynamoDB entity '${entity}' ${operation} requires non-empty key '${column}'.`,
         );
       }
-      result[column] = marshalDynamoValue(value, target.dateAttributes[column]);
+      const sent = marshalDynamoValue(value, target.dateAttributes[column]);
+      if (!('S' in sent || 'N' in sent || 'B' in sent)) {
+        throw new InvalidFieldValueError(entity, {
+          cause: new Error(`DynamoDB key '${column}' must be text, a number or bytes.`),
+        });
+      }
+      result[column] = sent;
     }
     return result;
   };
@@ -170,7 +178,9 @@ export function createDynamoDataSource(
     lastAccessPath = path.logPath;
     const input = {
       ...path.command,
-      ...(limit === undefined ? {} : { Limit: limit }),
+      // `Limit` is a 32-bit number; the caller reads on until it has enough rows
+      // or reaches its bound on fetches.
+      ...(limit === undefined ? {} : { Limit: Math.min(limit, 2_147_483_647) }),
       ...(start === undefined ? {} : { ExclusiveStartKey: start }),
       ...(countOnly ? { Select: 'COUNT' as const } : {}),
     };
@@ -198,7 +208,7 @@ export function createDynamoDataSource(
     }
     throw error;
   };
-  return {
+  return checkedSource({
     [KEY_COLUMNS]: target.keyColumns,
     getLastAccessPath: (): string | undefined => lastAccessPath,
     async findAll(query): Promise<Record<string, unknown>[]> {
@@ -568,5 +578,5 @@ export function createDynamoDataSource(
         nextCursor,
       };
     },
-  };
+  });
 }

@@ -67,7 +67,20 @@ export function dynamoFixture() {
       return stored === undefined ? {} : { Attributes: stored };
     },
     query: () => Promise.resolve({ Items: [...rows.values()] }),
-    scan: () => Promise.resolve({ Items: [...rows.values()] }),
+    scan: (input) => {
+      const items = [...rows.values()];
+      const startKey = input.ExclusiveStartKey;
+      const start =
+        startKey === undefined ? 0 : items.findIndex((item) => key(item) === key(startKey)) + 1;
+      const end = input.Limit === undefined ? items.length : start + input.Limit;
+      const last = items[end - 1];
+      return Promise.resolve({
+        Items: items.slice(start, end),
+        ...(input.Limit === undefined || last === undefined
+          ? {}
+          : { LastEvaluatedKey: { id: last.id! } }),
+      });
+    },
     transactWriteItems: async ({ TransactItems }) => {
       checkFailure();
       const reasons = TransactItems.map((write) => {

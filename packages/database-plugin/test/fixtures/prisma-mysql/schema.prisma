@@ -174,3 +174,36 @@ model BusinessMember {
   business Business? @relation(fields: [businessId], references: [id])
   @@map("business_members")
 }
+
+model CursorPagingRow {
+  id        String    @id @db.VarChar(191)
+  name      String    @db.VarChar(191)
+  createdAt DateTime  @db.DateTime(6)
+  seen      DateTime? @db.DateTime(6)
+
+  @@map("cursor_paging_rows")
+}
+
+model CursorPagingFineKey {
+  at DateTime @id @db.DateTime(6)
+  id String @unique @db.VarChar(191)
+  name String @db.VarChar(191)
+
+  @@map("cursor_paging_fine_keys")
+}
+
+model CursorPagingMillisecondKey {
+  at DateTime @id @db.DateTime(3)
+  id String @unique @db.VarChar(191)
+  name String @db.VarChar(191)
+
+  @@map("cursor_paging_millisecond_keys")
+}
+
+model OutcomeProbe {
+  id String @id
+  rank Int
+  seen DateTime? @db.DateTime(3)
+
+  @@map("outcome_probe")
+}
