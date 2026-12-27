@@ -7,10 +7,10 @@ const WILDCARD = '*.';
 const SLOT_PATTERN = WILDCARD.repeat(LEVELS);
 
 /** Longest wait the delay exchanges can represent. @since 0.15.0 */
-export const MAX_RABBITMQ_DELAY_MS = (2 ** LEVELS - 1) * UNIT_MS;
+export const MAX_RABBITMQ_DELAY_MS: number = (2 ** LEVELS - 1) * UNIT_MS;
 
 /** Most UTF-8 bytes an encoded name can occupy in a delay routing key. @since 0.15.0 */
-export const MAX_ENCODED_JOB_NAME_BYTES = 255 - SLOT_PATTERN.length;
+export const MAX_ENCODED_JOB_NAME_BYTES: number = 255 - SLOT_PATTERN.length;
 
 const ESCAPES: Readonly<Record<string, string>> = {
   '%': '%25',
