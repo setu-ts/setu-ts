@@ -1041,6 +1041,14 @@ describe('the walk ends on hostile shapes', () => {
     expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
   });
 
+  it.each([
+    ['an alias', 'const build = z;'],
+    ['a function that returns itself or', 'var build = () => build, build = z;'],
+  ])('sees %s an import that createApp hides under a name of its own', async (_what, top) => {
+    const source = `import { z } from './real.ts';\n${top}\nexport function createApp() { const z = 1; return build(); }`;
+    expect(await envFileDeclaration(source)).toEqual(UNREADABLE);
+  });
+
   // Each takes far longer than a test may when the value is read again for every use.
   it.each([
     [
@@ -1052,13 +1060,13 @@ describe('the walk ends on hostile shapes', () => {
     [
       'many names from one long specifier',
       () =>
-        `import { ${Array.from({ length: 60_000 }, (_, index) => `n${index}`).join()} } from 'npm:@${'a'.repeat(400_000)}';`,
+        `import { ${Array.from({ length: 90_000 }, (_, index) => `n${index}`).join()} } from 'npm:@${'a'.repeat(900_000)}';`,
       'absent',
     ],
     [
       'the development sources read from a large object',
       () =>
-        `${CONFIG_ONLY_IMPORT}\nconst sources = c ? { ${'x,'.repeat(400_000)} } : DEVTOOL_SOURCES;\n` +
+        `${CONFIG_ONLY_IMPORT}\nconst sources = c ? { ${'x,'.repeat(700_000)} } : DEVTOOL_SOURCES;\n` +
         `ConfigPlugin({ ${'...sources.config,'.repeat(4_900)} });`,
       'unreadable',
     ],

@@ -159,7 +159,11 @@ function originOf(
     const specifier = local.has(name) ? undefined : scope.imported.get(name);
     if (specifier !== undefined) return { name, specifier, node, called: true };
     // A method of a value built here says nothing about where the value came from.
-    return direct ? given(local.get(name) ?? scope.values.get(name), local) : undefined;
+    if (!direct) return undefined;
+    // A top-level value sees the top level's names, not this function's.
+    return local.has(name)
+      ? given(local.get(name), local)
+      : given(scope.values.get(name), new Map());
   }
   const name = identifierName(node);
   if (name === undefined) return undefined;

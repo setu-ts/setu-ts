@@ -135,6 +135,13 @@ describe('setu add database and the test database', () => {
     }
   });
 
+  it('looks for the check once in a file of blank lines', async () => {
+    const p = await project();
+    await p.write(APP_SUPPORT_PATH, '\n'.repeat(400_000));
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out.join('\n')).toContain(`${APP_SUPPORT_PATH} was edited`);
+  });
+
   it('promises no stop when no support file checks the address', async () => {
     const p = await project();
     await p.write('.env.test', 'OTHER=1\n');

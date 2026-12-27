@@ -6366,7 +6366,7 @@ async function addOne(
         const current = await readExistingText(deps.fs, path);
         if (current === undefined) continue;
         // A call, not a mention: the message below promises that these files stop.
-        if (/^\s*assertTestDatabase\(\)/m.test(current)) {
+        if (/^[ \t]*assertTestDatabase\(\)/m.test(current)) {
           checking.push(file);
           continue;
         }
