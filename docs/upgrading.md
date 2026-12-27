@@ -152,10 +152,11 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 **Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'`, or call
 `regenerate()` or `setPersistence()`, directly or through `@setu-ts/auth-plugin` sign-in.
 
-A request no longer writes back a session whose row is gone, unless another `regenerate()` has
-already moved it to a new id; the visitor is signed out. Also when another request called
-`regenerate()` and then failed, a second `regenerate()` is refused, and the visitor signs in again.
-Use Redis with `noeviction`, or a dedicated instance, so that no row disappears early.
+A request no longer writes back a session whose row is gone; the visitor is signed out. The
+exception is a request that calls `regenerate()` or `setPersistence()` itself after another one has
+already moved the session to a new id. Also when another request called `regenerate()` and then
+failed, a second `regenerate()` is refused, and the visitor signs in again. Use Redis with
+`noeviction`, or a dedicated instance, so that no row disappears early.
 
 ### `where` values are plain values
 
