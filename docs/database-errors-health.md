@@ -246,6 +246,9 @@ a `Date`, or text when it is declared with `mode: 'string'`. Without that mode, 
 other value with a `TypeError`, a masked 500. A page cursor that holds a value of the wrong type for
 its column is refused with `InvalidCursorError` (400).
 
+On Drizzle, `select` and `orderBy` take the columns of the table; another name is refused with
+`UnknownPayloadFieldError` (400).
+
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
 field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
 `fields`. With such a client, check the names in `select` yourself.

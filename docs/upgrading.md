@@ -442,7 +442,7 @@ getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
 **Who:** code that reads a `CursorValue` from `decodeCursor` and handles only `string`, `number` and
 `Date`.
 
-`CursorValue` also covers `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
+`CursorValue` also covers `boolean`, `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
 (`{ t: 'U' }`). Handle them with `keysetAfter`, or refuse them by name: `keysetPredicate` refuses
 them with `InvalidCursorError`.
 
@@ -459,7 +459,7 @@ function render(value: CursorValue): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return String(value);
   if (value instanceof Date) return value.toISOString();
-  if (value === null) return 'null';
+  if (value === null || typeof value === 'boolean') return String(value);
   return value.t === 'X' ? value.v : '';
 }
 ```

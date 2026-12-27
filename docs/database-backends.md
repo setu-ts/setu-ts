@@ -518,8 +518,9 @@ When the connector cannot be determined the same error is thrown naming the `pro
 ## Cursor paging
 
 `findPage` walks a sort with a cursor. The sort is the `orderBy` fields followed by the key columns,
-and a walk passes through null sort values and through times finer than a millisecond. Each database
-places nulls in its own order, and a walk follows that order:
+and a walk passes through null sort values and through times finer than a millisecond. A sort field
+holds text, numbers, times or true/false values; a key column holds no true/false value. Each
+database places nulls in its own order, and a walk follows that order:
 
 | Database                    | Ascending                         | Descending                       |
 | --------------------------- | --------------------------------- | -------------------------------- |
@@ -538,6 +539,9 @@ keep the order of the next sort field or of the store.
 On PostgreSQL and CockroachDB the Drizzle adapter writes the null order into the statement. Through
 Prisma, CockroachDB uses its own default: leave its `null_ordered_last` setting off to page by a
 nullable field.
+
+A cursor holds the last row's sort values, so a very long text makes it too long for a URL. Limit
+the length of fields people can sort by, or send the cursor in a request body.
 
 DynamoDB and Bigtable page in key order only. DynamoDB serves `orderBy` only when it names the
 access path's sort key, and Bigtable only when it names the mapped key fields, all ascending. Any
@@ -596,11 +600,12 @@ The first two rows are things this adapter can decide, and it does. The primary 
 constraint it knows, and every lookup by id addresses the first match, so a `create` whose
 caller-supplied key is already stored is refused instead of leaving a second, unaddressable row.
 
-For `select`/`orderBy`: a `select` or `orderBy` field that **no stored row carries** is refused with
-the entity, the clause and the observed column list, matching what Drizzle answers for the same
-call. Two consequences of measuring rather than declaring are worth knowing: a field carried by at
-least one row counts as known (so a sparse optional column works), and an entity holding no rows at
-all accepts anything, because there is nothing to observe and nothing to return.
+For `select`/`orderBy`: in `findAll`, a `select` or `orderBy` field that **no stored row carries**
+is refused with `UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column. The
+message names the field and the error's `cause` lists the observed columns; the response shows
+neither. Two consequences of measuring rather than declaring are worth knowing: a field carried by
+at least one row counts as known (so a sparse optional column works), and an entity holding no rows
+at all accepts anything, because there is nothing to observe and nothing to return.
 
 The field names of `where` and `filter` are deliberately **not** checked. Without a schema this
 adapter cannot tell an unknown column from one that is absent on every row, and returning no rows is

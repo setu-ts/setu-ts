@@ -128,6 +128,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common** (#661) — `CursorValue` also covers `null`, an exact time and a missing
   field; `keysetPredicate` refuses those with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — common** (PR pending) — `CursorValue` also covers `boolean`, for sort fields only;
+  `keysetPredicate` refuses it with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
@@ -322,6 +325,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin** (PR pending) — On Drizzle, and in `findAll` on the memory adapter, a `select`
+  or `orderBy` field the entity does not have answers `UnknownPayloadFieldError` (400), not a 500.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.
@@ -450,6 +455,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, database-plugin, cloudflare-plugin** (PR pending) — `findPage` pages through a sort by a
+  true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
+- **database-plugin** (PR pending) — The memory adapter handles object keys, and class instances
+  without text, the same way everywhere.
+- **database-plugin** (PR pending) — Decimals for Prisma are recognised by Prisma 7's own rule.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
