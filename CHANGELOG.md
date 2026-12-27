@@ -79,8 +79,8 @@ All notable changes to this project are documented here. The format follows
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **BREAKING — cli** (#PENDING) — On Node and Bun, plugin commands, `setu commands` and
-  `setu client` load no `.env` when `createApp`, its options or its plugin list come from another
-  file and `setu.config.ts` names no `envFilePath`; they say so on stderr
+  `setu client` load no `.env` when `setu.config.ts` names no `envFilePath` and takes part of the
+  application from another file or builds it in a way the CLI cannot read; they say so on stderr
   ([upgrade step](docs/upgrading.md#plugin-commands-load-a-dotenv-file-only-when-the-cli-can-tell-which)).
 - **BREAKING — runtime** (#PENDING) — On Deno 2.9 or newer (older with `--allow-run`), an
   application that stops on `SIGHUP` ends with that signal, so its exit status is 129 whatever code

@@ -444,8 +444,13 @@ Tests that relied on development records now start with an empty database.
 
 ### Plugin commands load a dotenv file only when the CLI can tell which
 
-**Who:** projects on Node or Bun whose `setu.config.ts` takes `createApp`, its options or its plugin
-list from another file, or names `envFilePath` in a form the CLI cannot read.
+**Who:** projects on Node or Bun whose `setu.config.ts` names no `envFilePath` and does one of
+these:
+
+- takes `createApp`, its options, a plugin list, or `ConfigPlugin`'s options or `instance` from
+  another file;
+- builds a plugin list with a function or `push`;
+- loads one of the project's modules with `import()`.
 
 Plugin commands, `setu commands` and `setu client` print `Cannot read the envFilePath declaration`
 and no longer load `.env` for them. Build the application in `setu.config.ts` and write
