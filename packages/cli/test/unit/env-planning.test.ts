@@ -136,7 +136,7 @@ describe('planMemberDatabaseIgnores', () => {
     // The Compose file the same render produces is already current.
     expect(p.edits.some((edit) => edit.path === `${ROOT}/docker/compose.yaml`)).toBe(false);
     expect(p.logged.join('\n')).toContain(
-      'Added local.db, local.db-* to deploy.dockerignore in setu.workspace.json: it is the local SQLite database.',
+      'Added local.db, local.db-*, test.db, test.db-* to deploy.dockerignore in setu.workspace.json: it is the local SQLite database.',
     );
   });
 

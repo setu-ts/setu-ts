@@ -22,6 +22,7 @@
 
 import { describe, expect, it } from 'vitest';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
 import { createDenoRuntimeServices } from '../../src/adapters/deno/deno-runtime.ts';
 import { buildNodeHost } from '../../src/adapters/node/node-runtime.ts';
@@ -86,11 +87,13 @@ console.log('up');
 `,
       );
       const child = new Deno.Command('deno', {
-        args: ['run', '-A', '--no-lock', `--config=${config.pathname}`, '--watch', file],
+        args: ['run', '-A', '--no-lock', `--config=${fileURLToPath(config)}`, '--watch', file],
         env: { DENO_NO_PACKAGE_JSON: '1', NO_COLOR: '1' },
         stdout: 'piped',
         stderr: 'null',
       }).spawn();
+      // Ends a program that hangs before the test's own limit, so the cleanup below runs.
+      const limit = setTimeout(() => child.kill('SIGKILL'), 25_000);
       const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
       let output = '';
       const prints = async (text: string): Promise<void> => {
@@ -108,6 +111,7 @@ console.log('up');
       try {
         await run({ child, file, prints });
       } finally {
+        clearTimeout(limit);
         await reader.cancel();
         try {
           child.kill('SIGKILL');
