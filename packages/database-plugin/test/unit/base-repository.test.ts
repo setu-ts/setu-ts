@@ -14,7 +14,6 @@ import {
   projectFields,
 } from '../../src/query/query-builder.ts';
 import { UnsupportedQueryFeatureError } from '../../src/errors.ts';
-import type { FindOptions } from '../../src/query/find-options.ts';
 
 interface TestEntity {
   id: string;
@@ -251,12 +250,8 @@ describe('BaseRepository', () => {
         }
       }
       const repoWithoutFindPage = new StubRepo();
-      await expect(repoWithoutFindPage.findPage({} as FindOptions)).rejects.toThrow(
-        UnsupportedQueryFeatureError,
-      );
-      await expect(repoWithoutFindPage.findPage({} as FindOptions)).rejects.toThrow(
-        'cursor pagination',
-      );
+      await expect(repoWithoutFindPage.findPage({})).rejects.toThrow(UnsupportedQueryFeatureError);
+      await expect(repoWithoutFindPage.findPage({})).rejects.toThrow('cursor pagination');
     });
 
     it('still passes scalar round trips through findById/update/delete', async () => {

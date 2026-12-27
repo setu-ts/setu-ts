@@ -506,8 +506,20 @@ export type {
 // Portable keyset-cursor codec + predicate (§3.8). Pure and zero-dependency, so
 // it lives in `common` and is reached by every adapter — including
 // `cloudflare-plugin`, which cannot import `database-plugin` (AI_GUIDELINES §2.2).
-export { decodeCursor, encodeCursor, keysetPredicate } from './services/cursor.ts';
-export type { CursorPayload, CursorValue } from './services/cursor.ts';
+export {
+  assertCursorKinds,
+  decodeCursor,
+  encodeCursor,
+  keysetAfter,
+  keysetPredicate,
+} from './services/cursor.ts';
+export type {
+  CursorExactTime,
+  CursorMissing,
+  CursorPayload,
+  CursorValue,
+  KeysetClause,
+} from './services/cursor.ts';
 export { mintNextCursor, resolveKeysetSort, sortFingerprint } from './services/cursor.ts';
 export type { ICacheStore } from './services/cache.ts';
 // Cache service contract — `getOrSet` beside the store methods, so

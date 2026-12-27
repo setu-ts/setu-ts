@@ -37,8 +37,8 @@ export function instrumented(
   hooks: TransactionHooks,
 ): IDatabaseService {
   const scoped = (scope: IUnitOfWork): IUnitOfWork => ({
-    getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-      const repository = scope.getRepository<E, Id>(entity);
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+      const repository = scope.getRepository<E, Id, Create>(entity);
       const changes: Partial<typeof repository> = {};
       if (entity === VERIFICATIONS_ENTITY && hooks.afterRead !== undefined) {
         const afterRead = hooks.afterRead;

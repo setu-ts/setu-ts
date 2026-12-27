@@ -352,6 +352,19 @@ function formatStamp(form: WriteStampValueForm, ms: number): Date | string | num
 }
 
 /**
+ * The stamp fields that are on for `entity`.
+ *
+ * @param stamps - The compiled layer, or `undefined` when stamping is off
+ * @param entity - The entity name the writes target
+ * @returns The field names; none when the entity is not stamped
+ */
+export function stampedNames(stamps: WriteStamps | undefined, entity: string): string[] {
+  if (stamps === undefined || !stamps.entities.has(stamps.entityKey(entity))) return [];
+  const { createdAt, updatedAt, createdBy, updatedBy } = stamps;
+  return [createdAt, updatedAt, createdBy, updatedBy].filter((name) => name !== false);
+}
+
+/**
  * Stamps one write's data, or returns it unchanged when the layer is absent
  * or the entity is not in the stamp set — the same object, so an unstamped
  * write pays no copy and reads no clock.

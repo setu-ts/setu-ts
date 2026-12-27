@@ -392,8 +392,8 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
       const ops: DrizzleOperators = {
         eq: () => ({}),
         and: () => ({}),
-        asc: () => ({}),
-        desc: () => ({}),
+        asc: (col: unknown) => ({ op: 'asc', col }),
+        desc: (col: unknown) => ({ op: 'desc', col }),
         count: () => ({ op: 'count' }),
       };
       const ds = createDrizzleDataSource(fakeDb, 'user', tables, ops);
@@ -401,7 +401,8 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
       await ds.create({ id: 'o2', name: 'B' });
       const q = normalizeQuery({ orderBy: { name: 'desc' } });
       const rows = await ds.findAll(q);
-      expect(rows.length).toBeGreaterThanOrEqual(2);
+      const ours = rows.map((row) => row.id).filter((id) => id === 'o1' || id === 'o2');
+      expect(ours).toEqual(['o2', 'o1']);
     });
   });
 

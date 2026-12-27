@@ -24,9 +24,10 @@ interface Store {
 
 /** A contract-faithful table with concrete column objects for adapter tests. */
 export function createFakeDrizzleTable(name: string): Record<string, unknown> {
-  const column = (columnName: string): Record<string, string> => ({
+  const column = (columnName: string): Record<string, unknown> => ({
     name: columnName,
     table: name,
+    notNull: columnName === 'id',
   });
   return {
     __setuTable: name,
@@ -202,6 +203,29 @@ export function createFakeDrizzleInstance(): {
     return [];
   }
 
+  function matches(row: Record<string, unknown>, expression: unknown): boolean {
+    if (typeof expression !== 'object' || expression === null) return true;
+    const expr = expression as {
+      op?: string;
+      exprs?: unknown[];
+      col?: { name: string };
+      val?: unknown;
+    };
+    if (expr.op === 'or') return expr.exprs!.some((part) => matches(row, part));
+    if (expr.op === 'and') return expr.exprs!.every((part) => matches(row, part));
+    if (expr.col === undefined)
+      return conditionsFor(expression).every(([field, value]) => row[field] === value);
+    const value = row[expr.col.name];
+    if (expr.op === 'is-null') return value == null;
+    if (expr.op === 'not-null') return value != null;
+    if (value == null || expr.val == null) return false;
+    const left = value instanceof Date ? value.getTime() : value;
+    const right = expr.val instanceof Date ? expr.val.getTime() : expr.val;
+    if (expr.op === 'gt') return left > right;
+    if (expr.op === 'lt') return left < right;
+    return left === right;
+  }
+
   /**
    * Identify an aggregate selection the way a real driver does.
    *
@@ -257,26 +281,26 @@ export function createFakeDrizzleInstance(): {
           ((value: Record<string, unknown>[]) => TResult1 | PromiseLike<TResult1>) | null,
         onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
       ): PromiseLike<TResult1 | TResult2> {
-        let rows = Array.from(getStore(extractTableName(table)).records.values());
-        const conditions = conditionsFor(predicate);
-        for (const [field, value] of conditions) {
-          rows = rows.filter((row) => row[field] === value);
-        }
+        let rows = Array.from(getStore(extractTableName(table)).records.values()).filter((row) =>
+          matches(row, predicate),
+        );
         const alias = aggregateAlias(fields);
         if (alias !== null) {
           // WHERE has been applied; the aggregate collapses the match set to
           // one row. Ordering and pagination do not apply to a bare count.
           return Promise.resolve([{ [alias]: rows.length }]).then(onfulfilled, onrejected);
         }
-        const firstOrder = order[0] as Record<string, unknown> | undefined;
-        const field =
-          firstOrder?.col !== undefined
-            ? String((firstOrder.col as Record<string, unknown>).name)
-            : undefined;
-        if (field !== undefined) {
-          rows.sort((left, right) => String(left[field]).localeCompare(String(right[field])));
-          if (firstOrder?.op === 'desc') rows.reverse();
-        }
+        rows.sort((left, right) => {
+          for (const expression of order) {
+            const { col, op } = expression as { col: { name: string }; op: string };
+            const a = left[col.name];
+            const b = right[col.name];
+            const comparison =
+              a == null ? (b == null ? 0 : -1) : b == null ? 1 : a < b ? -1 : a > b ? 1 : 0;
+            if (comparison !== 0) return op === 'desc' ? -comparison : comparison;
+          }
+          return 0;
+        });
         rows = rows.slice(offset ?? 0, limit === undefined ? undefined : (offset ?? 0) + limit);
         if (fields !== undefined) {
           rows = rows.map((row) =>

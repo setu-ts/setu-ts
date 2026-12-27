@@ -72,7 +72,9 @@ export function recordingService(inner: IDatabaseService): {
   calls: RecordedCall[];
 } {
   const calls: RecordedCall[] = [];
-  const wrap = <E, Id extends EntityKey>(repo: IRepository<E, Id>): IRepository<E, Id> =>
+  const wrap = <E, Id extends EntityKey, Create = Partial<E>>(
+    repo: IRepository<E, Id, Create>,
+  ): IRepository<E, Id, Create> =>
     new Proxy(repo, {
       get(target, property, receiver) {
         const value = Reflect.get(target, property, receiver);
@@ -84,14 +86,14 @@ export function recordingService(inner: IDatabaseService): {
       },
     });
   const service: IDatabaseService = {
-    getRepository: <E, Id extends EntityKey = string>(entity: string) =>
-      wrap(inner.getRepository<E, Id>(entity)),
+    getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) =>
+      wrap(inner.getRepository<E, Id, Create>(entity)),
     transaction: <T>(work: (uow: IUnitOfWork) => Promise<T>) => {
       calls.push({ method: 'transaction', args: [] });
       return inner.transaction((uow) =>
         work({
-          getRepository: <E, Id extends EntityKey = string>(e: string) =>
-            wrap(uow.getRepository<E, Id>(e)),
+          getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(e: string) =>
+            wrap(uow.getRepository<E, Id, Create>(e)),
         }),
       );
     },

@@ -20,6 +20,24 @@ function preconditionRefusal(message: string): TypeError {
     detail: 'The write precondition or its payload is invalid.',
   });
 }
+
+/** Whether `data` is an object of fields, not text, a list, a buffer or no object. */
+function isWriteData(data: unknown): boolean {
+  if (typeof data !== 'object' || data === null) return false;
+  return !(Array.isArray(data) || ArrayBuffer.isView(data) || data instanceof ArrayBuffer);
+}
+
+/** The refusal of data that is not an object of fields. */
+function writeDataRefusal(): Promise<never> {
+  return Promise.reject(
+    withHttpStatusHint(new TypeError('The data of a write must be an object of fields.'), {
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write is not an object of fields.',
+    }),
+  );
+}
+
 import type { ITenantDataStore, ITenantIsolationStrategy } from '../interfaces/index.ts';
 import type { MemoryTenantDataStoreOptions } from '../interfaces/index.ts';
 
@@ -142,6 +160,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
   }
 
   create<E>(tenantId: string, entity: string, data: Readonly<Record<string, unknown>>): Promise<E> {
+    if (!isWriteData(data)) return writeDataRefusal();
     const scope = this.deriveScope(tenantId);
     const entityMap = this.getEntityMap(scope, entity);
 
@@ -170,6 +189,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
     id: Id,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    if (!isWriteData(data)) return writeDataRefusal();
     const scope = this.deriveScope(tenantId);
     const existing = this.peekEntityMap(scope, entity)?.get(String(id));
     if (!existing) return Promise.resolve(null);
@@ -207,6 +227,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
     where: WritePrecondition,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    if (!isWriteData(data)) return await writeDataRefusal();
     const checked = this.checkedPrecondition(where, data);
     if (!this.matches(tenantId, entity, id, checked.where)) return null;
     const column = this.tenantColumn();

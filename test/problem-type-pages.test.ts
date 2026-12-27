@@ -39,7 +39,12 @@ describe('the website error pages', () => {
     const written = await writtenTypes();
     // Proof that the scan sees each of the ways a source spells a type.
     expect([...written.keys()]).toEqual(
-      expect.arrayContaining(['validation', 'not-acceptable', 'version-conflict']),
+      expect.arrayContaining([
+        'validation',
+        'not-acceptable',
+        'version-conflict',
+        'check-violation',
+      ]),
     );
     expect(NAMED_PROBLEM_TYPES.map(({ slug }) => slug).sort()).toEqual([...written.keys()].sort());
   });

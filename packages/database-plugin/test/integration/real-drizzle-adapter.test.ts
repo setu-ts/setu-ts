@@ -756,6 +756,23 @@ describe('DrizzleAdapter with the real Drizzle SQL generator', () => {
       'JSON_UNQUOTE(JSON_EXTRACT(`json_rows`.`profile`, ?)) = ?',
     );
     expect(mysqlCalls[1]?.sql).toContain('AS DECIMAL(65,30)) > ?');
+
+    // A list is one `IN`, whatever its length.
+    const list = query({
+      filter: {
+        type: 'comparison',
+        field: ['profile', 'age'],
+        operator: 'in',
+        value: [9, 'x', null],
+      },
+    });
+    await pgSource.findAll(list);
+    await mysqlSource.findAll(list);
+    expect(pgCalls[2]?.sql).toContain('("json_rows"."profile" #>> $2) in ($3, $4)');
+    expect(pgCalls[2]?.params).toEqual(['{age}', '{age}', '9', 'x']);
+    expect(mysqlCalls[2]?.sql).toContain(
+      'JSON_UNQUOTE(JSON_EXTRACT(`json_rows`.`profile`, ?)) in (?, ?)',
+    );
   });
 
   it('refuses a nested path it cannot translate, by name', async () => {

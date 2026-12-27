@@ -29,6 +29,11 @@ export const DATABASE_PROBLEM_TYPES: {
     readonly type: `${typeof ERROR_TYPE_BASE}/not-null-violation`;
     readonly title: 'Not Null Violation';
   };
+  /** @since 0.15.0 */
+  readonly 'check-violation': {
+    readonly type: `${typeof ERROR_TYPE_BASE}/check-violation`;
+    readonly title: 'Check Violation';
+  };
   readonly 'invalid-field-value': {
     readonly type: `${typeof ERROR_TYPE_BASE}/invalid-field-value`;
     readonly title: 'Invalid Field Value';
@@ -75,6 +80,10 @@ export const DATABASE_PROBLEM_TYPES: {
   'not-null-violation': Object.freeze({
     type: `${ERROR_TYPE_BASE}/not-null-violation`,
     title: 'Not Null Violation',
+  }),
+  'check-violation': Object.freeze({
+    type: `${ERROR_TYPE_BASE}/check-violation`,
+    title: 'Check Violation',
   }),
   'invalid-field-value': Object.freeze({
     type: `${ERROR_TYPE_BASE}/invalid-field-value`,

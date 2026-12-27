@@ -537,11 +537,13 @@ const APP_DECLARATIONS: Readonly<Record<string, string>> = {
   api: 'declare const api: Record<string, (...args: readonly unknown[]) => Promise<unknown>>',
   isGetUserByIdError:
     'declare function isGetUserByIdError(e: unknown): e is { status: number; body: { code: string } }',
-  // `email`/`active` are optional so the database README's
-  // `create({ email })` / `update(id, { active })` type-check against
-  // `Partial<User>`; they are absent in every other README's use of `User`,
-  // so the widening is backward-compatible.
-  User: 'declare type User = { readonly id: string; readonly name: string; email?: string; active?: boolean }',
+  // `email`, `active`, `age` and `createdAt` are optional so the database
+  // README's `create({ email })` / `update(id, { active })` type-check against
+  // `Partial<User>`, and so its query examples and the backends guide's can
+  // filter by `active` and sort by `age` or `createdAt`: the query options name
+  // only fields of the entity type. They are absent in every other README's
+  // use of `User`, so the widening is backward-compatible.
+  User: 'declare type User = { readonly id: string; readonly name: string; email?: string; active?: boolean; age?: number; createdAt?: Date }',
   CreateUserCommand:
     'declare class CreateUserCommand { constructor(name: string); readonly name: string }',
   mockMyService: 'declare const mockMyService: { findAll(): Promise<unknown[]> }',

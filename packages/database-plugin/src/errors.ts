@@ -17,8 +17,8 @@
  * Details type from `DATABASE_PROBLEM_TYPES` (see `docs/problem-types.md`):
  * {@linkcode SerializationConflictError} (`409`), {@linkcode DatabaseUnavailableError}
  * (`503`) and {@linkcode DatabaseTimeoutError} (`504`), which are transient,
- * and {@linkcode ForeignKeyViolationError} (`409`) and
- * {@linkcode NotNullViolationError} (`400`), which the caller fixes by changing
+ * and {@linkcode ForeignKeyViolationError} (`409`), {@linkcode CheckConstraintViolationError}
+ * and {@linkcode NotNullViolationError} (both `400`), which the caller fixes by changing
  * the input. They wrap the original driver error as `cause`, produced by
  * `classifyDriverError` (`errors/classify.ts`) at `DatabaseService`'s
  * interception sites. {@linkcode VersionConflictError} (`409`) comes from a
@@ -73,26 +73,43 @@ export class UnsupportedIsolationLevelError extends Error {
 }
 
 /**
- * Thrown by {@linkcode IDatabaseService.transaction} when the outer call's
- * work catches a failed nested `transaction()` call and returns from it
- * anyway: the outer transaction is rolled back — a nested failure marks the
- * whole unit of work — and the caller learns why by name rather than through
- * a committed half-written transaction.
+ * A transaction could only roll back after its work returned. What its
+ * repository calls wrote is rolled back; the transactions guide names what a
+ * rollback on MySQL does not cover.
  *
- * A programmer error like {@linkcode NestedTransactionOptionsError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
- * never a caller-facing status.
+ * `reason` names which failure ended it:
  *
+ * - `'nested-failure'`: a nested `transaction()` call failed, and the outer
+ *   work caught the error and returned.
+ * - `'failed-statement'` (since 0.15.0): a failed statement on PostgreSQL or
+ *   CockroachDB, or a deadlock or full lock table on MySQL, ended the transaction, also when the
+ *   work caught the error. Later repository calls in a MySQL transaction throw
+ *   this too.
+ *
+ * The error stays a masked server failure. Let the database error leave the
+ * callback. On PostgreSQL and CockroachDB you can also run a savepoint through
+ * the native handle; a check before the write avoids most failures, but not one
+ * another transaction causes in between.
+ * @example
+ * if (error instanceof TransactionRollbackOnlyError && error.reason === 'failed-statement') {
+ *   reportAbortedTransaction();
+ * }
  * @since 0.14.1
  */
 export class TransactionRollbackOnlyError extends Error {
-  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  /** Stable error discriminant. */
   override readonly name = 'TransactionRollbackOnlyError';
 
-  /** Creates the error with its fixed diagnostic. */
-  constructor() {
+  /**
+   * @param reason - `'nested-failure'` for a failed nested call the outer work
+   *   caught; `'failed-statement'` for a statement that left the transaction
+   *   aborted (since 0.15.0)
+   */
+  constructor(readonly reason: 'nested-failure' | 'failed-statement' = 'nested-failure') {
     super(
-      'The transaction was rolled back because a nested transaction() call failed; the outer work caught the error and returned.',
+      reason === 'failed-statement'
+        ? 'The transaction was rolled back because a database statement failed and left it aborted.'
+        : 'The transaction was rolled back because a nested transaction() call failed; the outer work caught the error and returned.',
     );
   }
 }
@@ -545,6 +562,58 @@ export class UnsupportedQueryFeatureError extends Error {
 }
 
 /**
+ * A query option that no adapter accepts: a `where` value that is not plain, an
+ * unknown filter operator, a sort direction other than `'asc'` or `'desc'`, a
+ * limit that is not a whole number, a field name that is empty, begins with
+ * `$` or is a reserved name such as `__proto__`, over 1,000 fields in a
+ * `where`, a sort or a projection, a filter over 50 levels, 1,000 conditions or
+ * 10,000 path names, a record key that is not text, a finite number or a
+ * record, or that has a member `where` would refuse, except `undefined`, or
+ * data of a `create`, an `update`, an `updateVersioned` or `updateWhere` of
+ * `DatabaseTenantDataStore` that is not an object of fields or names more than
+ * 10,000.
+ *
+ * It is raised before any query runs and answers `400 Bad Request` with a fixed
+ * detail, one for query options and keys and two for the data of a write (no
+ * object, or too many fields), because the value usually comes from the request.
+ * The message names the option and the rule, never the field or the value.
+ * Drizzle on PostgreSQL, CockroachDB and MySQL, and Prisma, also raise it for a
+ * condition with too many values; on Prisma for SQLite and SQL Server, earlier
+ * reads of the same call may have run.
+ *
+ * @example
+ * ```typescript
+ * import { InvalidQueryError } from '@setu-ts/database-plugin';
+ * try {
+ *   await repo.findAll({ limit: Number(ctx.query.limit) });
+ * } catch (error) {
+ *   if (error instanceof InvalidQueryError) {
+ *     // the limit was not a whole number
+ *   }
+ * }
+ * ```
+ * @since 0.15.0
+ */
+export class InvalidQueryError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'InvalidQueryError';
+
+  /**
+   * Creates the error.
+   *
+   * @param message - The option and the rule it broke, safe to log
+   */
+  constructor(message: string) {
+    super(message);
+    withHttpStatusHint(this, {
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The query options are not valid.',
+    });
+  }
+}
+
+/**
  * Thrown by {@linkcode MongoAdapter.beginTransaction} when the driver's
  * `startTransaction()` itself throws.
  *
@@ -924,6 +993,36 @@ export class NotNullViolationError extends Error {
       title: 'Bad Request',
       detail: 'A required field has no value.',
       problem: DATABASE_PROBLEM_TYPES['not-null-violation'],
+    });
+  }
+}
+
+/**
+ * The database refused a write that violated a CHECK constraint. Change the
+ * input before retrying.
+ *
+ * The served `detail` names no constraint. The logged `cause` keeps the
+ * constraint's name and no row data.
+ * @example
+ * if (error instanceof CheckConstraintViolationError) requestCorrectedInput();
+ * @since 0.15.0
+ */
+export class CheckConstraintViolationError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'CheckConstraintViolationError';
+  /** The addressed entity, when known. */
+  readonly entity: string | undefined;
+
+  /** @param message - Diagnostic, never served
+   * @param options - Addressed entity and scrubbed driver cause */
+  constructor(message: string, options?: { entity?: string; cause?: unknown }) {
+    super(message, options);
+    this.entity = options?.entity;
+    withHttpStatusHint(this, {
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write did not satisfy a database check constraint.',
+      problem: DATABASE_PROBLEM_TYPES['check-violation'],
     });
   }
 }

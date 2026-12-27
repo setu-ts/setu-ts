@@ -14,7 +14,11 @@ import {
   updateVersioned,
   type VersionedWritable,
 } from '../../src/repositories/versioned-write.ts';
-import { UnsupportedQueryFeatureError, VersionConflictError } from '../../src/errors.ts';
+import {
+  InvalidQueryError,
+  UnsupportedQueryFeatureError,
+  VersionConflictError,
+} from '../../src/errors.ts';
 import type { IRepository, IUnitOfWork } from '../../src/interfaces/index.ts';
 
 interface Article {
@@ -67,6 +71,19 @@ describe('updateVersioned', () => {
     expect(repo.calls).toEqual([
       ['updateWhere', 'a', { version: 3 }, { title: 'new', version: 4 }],
     ]);
+  });
+
+  it('counts the version field with the fields of the data', async () => {
+    const repo = recordingRepo({ id: 'a', title: 'old', version: 3 });
+    const named = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, index]));
+    await expect(updateVersioned(repo, 'a', 3, named(10_000))).rejects.toBeInstanceOf(
+      InvalidQueryError,
+    );
+    expect(repo.calls).toEqual([]);
+    await expect(updateVersioned(repo, 'a', 3, named(9_999))).resolves.toMatchObject({
+      version: 4,
+    });
   });
 
   it('reports a conflict when the row exists at another version, carrying only the entity', async () => {

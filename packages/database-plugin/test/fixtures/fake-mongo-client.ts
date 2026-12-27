@@ -87,18 +87,30 @@ function matchCondition(actual: unknown, cond: unknown): boolean {
         case '$eq':
           if (!sameMongoValue(actual, expected)) return false;
           break;
+        case '$ne':
+          if (sameMongoValue(actual, expected)) return false;
+          break;
         case '$gt':
-          if (Number(actual) <= Number(expected)) return false;
-          break;
         case '$gte':
-          if (Number(actual) < Number(expected)) return false;
-          break;
         case '$lt':
-          if (Number(actual) >= Number(expected)) return false;
+        case '$lte': {
+          if (
+            actual == null ||
+            expected == null ||
+            typeof actual !== typeof expected ||
+            actual instanceof Date !== expected instanceof Date
+          )
+            return false;
+          const comparison = compareForSort(actual, expected);
+          if (
+            (op === '$gt' && comparison <= 0) ||
+            (op === '$gte' && comparison < 0) ||
+            (op === '$lt' && comparison >= 0) ||
+            (op === '$lte' && comparison > 0)
+          )
+            return false;
           break;
-        case '$lte':
-          if (Number(actual) > Number(expected)) return false;
-          break;
+        }
         case '$in': {
           const arr = expected as unknown[];
           if (!arr.some((v) => sameMongoValue(v, actual))) return false;
@@ -121,7 +133,7 @@ function matchCondition(actual: unknown, cond: unknown): boolean {
 
 /** Compares scalar values with the driver's ObjectId value semantics. */
 function sameMongoValue(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
+  if (left === right || (left == null && right == null)) return true;
   if (left !== null && right !== null && typeof left === 'object' && typeof right === 'object') {
     return String(left) === String(right);
   }
@@ -143,9 +155,21 @@ function matchFilter(doc: Record<string, unknown>, filter: Record<string, unknow
       }
       continue;
     }
-    if (!matchCondition(doc[key], cond)) return false;
+    if (!matchCondition(fieldValue(doc, key), cond)) return false;
   }
   return true;
+}
+
+function fieldValue(document: Record<string, unknown>, path: string): unknown {
+  return path
+    .split('.')
+    .reduce<unknown>(
+      (value, field) =>
+        typeof value === 'object' && value !== null
+          ? (value as Record<string, unknown>)[field]
+          : undefined,
+      document,
+    );
 }
 
 function project(
@@ -228,7 +252,7 @@ export class FakeMongoCollection implements IMongoCollection {
       rows = [...rows].sort((a, b) => {
         for (const [field, dir] of keys) {
           const descending = dir === 'desc' || dir === 'descending' || dir === -1;
-          const cmp = compareForSort(a[field], b[field]);
+          const cmp = compareForSort(fieldValue(a, field), fieldValue(b, field));
           if (cmp !== 0) return descending ? -cmp : cmp;
         }
         return 0;

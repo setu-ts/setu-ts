@@ -65,6 +65,7 @@ model AuditEvent {
 model PortableValue {
   id String @id @db.Uuid
   age Int
+  amount Decimal?
 }
 
 // Server constraint signals, in an isolated per-test schema.
@@ -74,4 +75,50 @@ model ConditionRecord {
   label String @db.VarChar(8)
 
   @@map("condition_rows")
+}
+
+model CursorPagingRow {
+  id        String    @id
+  name      String
+  createdAt DateTime  @db.Timestamptz(6)
+  seen      DateTime? @db.Timestamptz(6)
+
+  @@map("cursor_paging_rows")
+}
+
+model CursorPagingFineKey {
+  at DateTime @id @db.Timestamptz(6)
+  id String @unique
+  name String
+
+  @@map("cursor_paging_fine_keys")
+}
+
+model CursorPagingMillisecondKey {
+  at DateTime @id @db.Timestamptz(3)
+  id String @unique
+  name String
+
+  @@map("cursor_paging_millisecond_keys")
+}
+
+// Lists in the data of a write, read back as the server stores them.
+model ScalarListRow {
+  id       Int        @id
+  bytes    Bytes[]
+  times    DateTime[] @db.Time(3)
+  stamps   DateTime[] @db.Timestamptz(3)
+  decimals Decimal[]
+  wholes   BigInt[]
+  amount   Decimal?
+
+  @@map("scalar_list_rows")
+}
+
+model OutcomeProbe {
+  id String @id
+  rank Int
+  seen DateTime? @db.Timestamptz(3)
+
+  @@map("outcome_probe")
 }

@@ -222,6 +222,75 @@ adapter provides the member — a Worker whose compatibility date is before 2026
 After the outer transaction ends — commit, rollback or throw — work it scheduled and run later opens
 its OWN transaction: the ambient context no longer carries the finished one.
 
+<!-- version:history -->
+
+### A failed statement ends the transaction (since 0.15.0)
+
+On PostgreSQL and CockroachDB a failed statement leaves the transaction aborted, and on MySQL a
+deadlock or a full lock table (`1206`) ends it. When the work catches the error and returns,
+`transaction()` rolls back and rejects with `TransactionRollbackOnlyError`,
+`reason: 'failed-statement'`, and what its repository calls wrote is rolled back. The other reason,
+`'nested-failure'`, names a nested call the outer work caught. Neither carries a status hint: each
+stays a masked `500`. Setu makes this check on those three databases, and when the database cannot
+be read from the Prisma client or the Drizzle instance; elsewhere the database decides at the
+commit. Await every call: one that is still running at the commit is counted as a possible failure.
+
+On MySQL, repository calls of one transaction run one at a time, and the commit waits for them. Each
+call after a deadlock or a full lock table is refused with `TransactionRollbackOnlyError`, and
+nothing is sent. On Drizzle, the plugin then opens a new transaction on the connection before the
+failed call rejects, so the rollback also covers what the work sends later through the native
+handle, but not a statement already sent beside the failed call. Run the whole `transaction()` again
+to retry. A lock wait timeout undoes only its own statement, so the transaction goes on; on a server
+started with `innodb_rollback_on_timeout` it ends the whole transaction, which its error does not
+tell, so let that error leave the callback there. Setu does not see a deadlock in a statement sent
+through the native Drizzle handle, or one that a Prisma client extension catches: MySQL then stores
+what the work or the extension sends next. The same holds after the extension catches the deadlock
+of a repository call it made. Rethrow the error in the extension, and let it leave the callback. A
+call whose async context was lost waits without end when a running call awaits it: a Prisma
+extension that hands a lookup to a loop or queue started earlier in the same process has to wrap it
+with `AsyncResource.bind` from `node:async_hooks`, or run it itself. On a runtime whose services
+have no `createAsyncContext`, no wrapping helps: there a running call must not await another call of
+its transaction. Every runtime `RuntimePlugin` supports has it.
+
+To keep writing after a statement that may fail on PostgreSQL or CockroachDB, do one of these:
+
+- Let the error leave the callback. The transaction rolls back and rejects with that error.
+- Check before the write, for example with a `findOne`, so the statement usually does not fail.
+  Another transaction can still write the same key between the check and the write, so keep one of
+  the other two for that case.
+- Run the statement inside a savepoint through the native Drizzle handle. After the savepoint rolls
+  back, the transaction is usable again and commits:
+
+```typescript
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { pgTable, text } from 'drizzle-orm/pg-core';
+import { createDrizzleDatabase, getDrizzleTransaction } from '@setu-ts/database-plugin';
+
+const users = pgTable('users', { id: text('id').primaryKey(), name: text('name').notNull() });
+declare const databaseUrl: string; // from your configuration
+const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 });
+const drizzleDatabase = createDrizzleDatabase(drizzle(pool), (database, work) =>
+  database.transaction(work),
+);
+
+// `db` is the service of `DatabasePlugin({ type: 'drizzle', options: { drizzleInstance:
+// drizzleDatabase, … } })`: pass the same object here and there.
+await db.transaction(async (uow) => {
+  const tx = getDrizzleTransaction(uow, drizzleDatabase);
+  // A unique-key refusal inside the savepoint leaves the transaction usable.
+  await tx
+    .transaction((savepoint) => savepoint.insert(users).values({ id: 'u1', name: 'Ada' }))
+    .catch(() => {});
+  await tx.insert(users).values({ id: 'u2', name: 'Grace' });
+});
+```
+
+On PostgreSQL and CockroachDB, before it commits a transaction in which a repository call failed or
+is still running, or whose native Drizzle handle was taken, the plugin sends a `select 1` to ask
+whether the transaction is still usable, and repeats it while a call is still running. A transaction
+with none of these sends nothing extra.
+
 ### Deferring work until the caller's transaction settles
 
 `DatabasePlugin` registers an `ITransactionScope` — a `@setu-ts/common` contract — beside the
@@ -249,16 +318,22 @@ transaction a `getOrSet` miss runs its loader joined (it sees the caller's own w
 the cache only after the transaction commits, and a stale hit starts its refresh after the
 transaction ends.
 
-### Only the unit of work writes inside it
+### Only the unit of work reads and writes inside it
 
 `db.getRepository()` returns the outer-scope repository even inside a transaction, and a write
 through it never runs inside the caller's transaction. Only `uow.getRepository()` — or a nested
-`transaction()`, which joins — writes inside the transaction. A watched entity's write through
-`db.getRepository()` runs in a transaction of its OWN, so the write and its data-change listeners
-commit or roll back together — but only when no transaction is open on that service. Inside an open
-one it throws `OuterWriteInTransactionError` before any transaction opens: the second transaction
-could wait on the first forever, nothing is written, and catching the refusal does not make the
-caller's transaction rollback-only.
+`transaction()`, which joins — writes inside the transaction. Read through it too. A read through
+`db.getRepository()` takes a second connection: the transaction holds one, and the read waits for
+another from the pool. With as many transactions open as the pool has connections, each waiting for
+such a read, every one waits for a connection that none gives back, until the pool's own bound ends
+the wait with `503` (`connectionTimeoutMillis` on node-postgres, `acquireTimeout` on Prisma for
+MySQL); without a bound it never ends.
+
+A watched entity's write through `db.getRepository()` runs in a transaction of its OWN, so the write
+and its data-change listeners commit or roll back together — but only when no transaction is open on
+that service. Inside an open one it throws `OuterWriteInTransactionError` before any transaction
+opens: the second transaction could wait on the first forever, nothing is written, and catching the
+refusal does not make the caller's transaction rollback-only.
 
 The refusal reads the service's ambient context, so on a runtime without `createAsyncContext`
 nothing is refused and the second transaction can still wait on the first. Deliberate writes that
@@ -379,7 +454,8 @@ whose key equals a listed name's key is stamped — Prisma's `'Post'` and `'post
 name, a case-folded name on D1 — and any other name is untouched. A custom adapter without
 `entityKey` is matched by exact name, so one that sends several names to one table must implement
 it. Two Drizzle table objects for one SQLite or MySQL table that differ only in letter case get two
-keys, so declare each table once.
+keys, so declare each table once. On an adapter with `fieldKey`, such as D1, a write that names a
+stamped field in another spelling is refused with `UnknownPayloadFieldError` (400).
 
 `createdAt` and `updatedAt` are on by default; `createdBy` and `updatedBy` are on only when `actor`
 is set, because the framework never guesses the current user — naming one without an `actor` is

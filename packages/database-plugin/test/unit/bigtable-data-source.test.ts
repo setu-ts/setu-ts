@@ -4,7 +4,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { DuplicateKeyError } from '@setu-ts/common';
+import { DuplicateKeyError, UnknownPayloadFieldError } from '@setu-ts/common';
 import type { IDataSource, NormalizedQuery } from '@setu-ts/common';
 import { resolveBigtableTarget } from '../../src/adapters/bigtable/bigtable-mapping.ts';
 import { createBigtableDataSource } from '../../src/adapters/bigtable/bigtable-data-source.ts';
@@ -84,6 +84,38 @@ describe('create', () => {
     expect(cells?.cf.missing).toBeUndefined();
     expect(cells?.cf.blank).toBe('z:');
     expect((await source.findById('u1'))?.blank).toBe(null);
+  });
+
+  it.each(Object.getOwnPropertyNames(Object.prototype))(
+    'refuses a column named %s, which the client library cannot read back',
+    async (name) => {
+      const { store, source, table } = setup();
+      await source.create({ id: 'u1', name: 'ada' });
+      const data = Object.fromEntries([[name, 'x']]);
+      for (const run of [
+        () => source.create({ id: 'u2', ...Object.fromEntries([[name, 'x']]) }),
+        () => source.update('u1', data),
+        () => source.updateWhere!('u1', { name: 'ada' }, data),
+      ]) {
+        const error = await run().catch((reason: unknown) => reason);
+        // A reserved name in a conditional write is refused before that.
+        if (name !== '__proto__') expect(error).toBeInstanceOf(UnknownPayloadFieldError);
+        expect(error).toBeInstanceOf(Error);
+      }
+      expect(store.snapshot(table, 'u2')).toBeUndefined();
+      expect(await source.findById('u1')).toEqual({ id: 'u1', name: 'ada' });
+    },
+  );
+
+  it('takes a field with such a name that is mapped to another column', async () => {
+    const { source } = setup('User', { User: { columns: { toString: 'cf:text' } } } as never);
+    await source.create(
+      Object.fromEntries([
+        ['id', 'u1'],
+        ['toString', 'x'],
+      ]),
+    );
+    expect(Object.entries((await source.findById('u1'))!)).toContainEqual(['toString', 'x']);
   });
 
   it("refuses an UNMAPPED field that lands on a declared field's address", async () => {

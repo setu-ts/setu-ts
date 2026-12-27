@@ -11,24 +11,26 @@ invalid text, out of range, bad date, bad enum) is rebuilt from its code, becaus
 message quotes the rejected input. MySQL's wrong-type (1366), truncated-value (1292), wrong-value
 (1525, and 1411 for a function), no-partition (1526), out-of-range expression (1690), character-set
 conversion (3854) and duplicate-entry (1062) errors are rebuilt the same way, without mysql2's
-`sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. MongoDB's duplicate key
-(11000) is rebuilt too and keeps the index name. An input Prisma refuses itself gets a fixed message
-on a repository call; a native Prisma call inside `db.transaction` keeps Prisma's own message, which
-prints the call's arguments, so that value reaches the log. Any other driver error keeps the
-driver's message, on every database, and that message can itself quote a value: a trigger that puts
-one in its own error text is an example. Drizzle's wrapper around such an error still loses its
-bound values. An error that is not rebuilt keeps the driver's own fields on the `cause` (mysql2's
-`sql` and `sqlMessage`, PostgreSQL's `detail`, the text in the `meta` of Prisma's `P2002`); the
-framework's logger does not write them, so do not log the raw `cause`. On Prisma, a `P2010` (raw
-statement) or `P2039` (model query) error, whose message embeds the driver's, is rebuilt when the
-driver error is one of the listed codes. The scrub does not change how an error is classified. Two
-limits: an error from a query built through `getDrizzleDatabase(...)`, or a raw driver call, never
-passes through the service and is logged as the driver wrote it; and the scrub follows causes and
-grouped `errors` (`Promise.any`) at most five levels deep, so a value deeper than that survives. Of
-the groups in one error it covers every member the framework's logger prints and up to 4,096 more;
-members past that stay as they are, except that a group holding a cleaned error can lose members
-when the error groups more than 100,000. It is not a general log-redaction policy, and request paths
-logged by the request logger are outside it.
+`sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A refused CHECK
+constraint is rebuilt as `CHECK constraint failed` and the constraint's name, and a statement the
+database cancelled (PostgreSQL `57014`, MySQL `ER_QUERY_TIMEOUT`) as
+`The database cancelled the statement.` MongoDB's duplicate key (11000) is rebuilt too and keeps the
+index name. An input Prisma refuses itself gets a fixed message on a repository call; a native
+Prisma call inside `db.transaction` keeps Prisma's own message, which prints the call's arguments,
+so that value reaches the log. Any other driver error keeps the driver's message, on every database,
+and that message can itself quote a value: a trigger that puts one in its own error text is an
+example. Drizzle's wrapper around such an error still loses its bound values. An error that is not
+rebuilt keeps the driver's own fields on the `cause` (mysql2's `sql` and `sqlMessage`, PostgreSQL's
+`detail`, the text in the `meta` of Prisma's `P2002`); the framework's logger does not write them,
+so do not log the raw `cause`. On Prisma, a `P2010` (raw statement) or `P2039` (model query) error,
+whose message embeds the driver's, is rebuilt when the driver error is one of the listed codes. The
+scrub does not change how an error is classified. Two limits: an error from a query built through
+`getDrizzleDatabase(...)`, or a raw driver call, never passes through the service and is logged as
+the driver wrote it; and the scrub follows causes and grouped `errors` (`Promise.any`) at most five
+levels deep, so a value deeper than that survives. Of the groups in one error it covers every member
+the framework's logger prints and up to 4,096 more; members past that stay as they are, except that
+a group holding a cleaned error can lose members when the error groups more than 100,000. It is not
+a general log-redaction policy, and request paths logged by the request logger are outside it.
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
 `mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an
@@ -63,6 +65,7 @@ import { PrismaClient } from './generated/prisma/client.ts';
 
 const prismaClient = new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env['DATABASE_URL']! }),
+  queryPlanCacheMaxSize: 100,
 });
 
 const app = createApplication({
@@ -97,16 +100,17 @@ transaction instead of opening its own — see
 
 ### Portable data guarantees (M119e, 0.11.0)
 
-| Operation / condition                                                                    | Guarantee                                                                                                                                                       |
-| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unknown payload field on Drizzle, Prisma or D1 `create` / `update` / `updateWhere`       | `UnknownPayloadFieldError` (400); no field or value in the HTTP detail                                                                                          |
-| Unknown payload field on Memory, MongoDB, DynamoDB, Cosmos DB or Bigtable                | Stored and returned; restrict fields with the route's body schema                                                                                               |
-| SQL field type, length or range refusal through repositories                             | `InvalidFieldValueError` (400), including malformed UUID keys; fixed detail, scrubbed cause                                                                     |
-| Prisma validation other than unknown arguments, or known-request `P2000`/`P2007`/`P2020` | `InvalidFieldValueError` (400), including malformed UUID keys and conditional writes                                                                            |
-| D1 STRICT-table field type refusal                                                       | `InvalidFieldValueError` (400)                                                                                                                                  |
-| Tenant column on Drizzle                                                                 | Resolve the property first, otherwise a unique SQL column name; unresolved or ambiguous mappings throw `TenantColumnUnresolvedError` (500) before statement I/O |
-| Explicit Drizzle `entities.<Entity>.primaryKey` missing from a registered table          | `MissingKeyColumnError` at connect; an id-less query-only table without an override remains valid until repository creation                                     |
-| Scoped keyset cursors (all eight adapters)                                               | Bound to entity, key columns and sort; a fingerprint is a correctness check, and tenant predicates still authorize access                                       |
+| Operation / condition                                                                                                                                                   | Guarantee                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unknown payload field on Drizzle, Prisma or D1 `create` / `update` / `updateWhere`, or, on Prisma, a `select` name that is no column of a model that shows its `fields` | `UnknownPayloadFieldError` (400); no field or value in the HTTP detail                                                                                                                      |
+| Unknown payload field on Memory, MongoDB, DynamoDB, Cosmos DB or Bigtable                                                                                               | Stored and returned; restrict fields with the route's body schema. Bigtable refuses a column named like a member of every object, such as `toString`, with `UnknownPayloadFieldError` (400) |
+| SQL field type, length or range refusal through repositories                                                                                                            | `InvalidFieldValueError` (400), including malformed UUID keys; fixed detail, scrubbed cause                                                                                                 |
+| Prisma validation other than unknown arguments, or known-request `P2000`/`P2007`/`P2020`                                                                                | `InvalidFieldValueError` (400), including malformed UUID keys and conditional writes                                                                                                        |
+| D1 STRICT-table field type refusal                                                                                                                                      | `InvalidFieldValueError` (400)                                                                                                                                                              |
+| DynamoDB, Cosmos DB or Bigtable key of the wrong type                                                                                                                   | `InvalidFieldValueError` (400)                                                                                                                                                              |
+| Tenant column on Drizzle                                                                                                                                                | Resolve the property first, otherwise a unique SQL column name; unresolved or ambiguous mappings throw `TenantColumnUnresolvedError` (500) before statement I/O                             |
+| Explicit Drizzle `entities.<Entity>.primaryKey` missing from a registered table                                                                                         | `MissingKeyColumnError` at connect; an id-less query-only table without an override remains valid until repository creation                                                                 |
+| Scoped keyset cursors (all eight adapters)                                                                                                                              | Bound to entity, key columns and sort; a fingerprint is a correctness check, and tenant predicates still authorize access                                                                   |
 
 `UnknownPayloadFieldError` is defined in `@setu-ts/common` and re-exported by this package as the
 same class. Prisma conditional-write validation uses the same 400 split as ordinary writes,
@@ -127,7 +131,11 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { describeError } from '@setu-ts/common';
 import { createDrizzleDatabase } from '@setu-ts/database-plugin';
 
-export const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
+// A full pool answers 503 after this wait, instead of waiting for a connection forever.
+export const pool = new Pool({
+  connectionString: process.env['DATABASE_URL']!,
+  connectionTimeoutMillis: 5000,
+});
 pool.on('error', (error: Error) => console.warn('Database pool error', describeError(error)));
 const database = drizzle(pool);
 export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
@@ -151,24 +159,34 @@ When the pool has no `'error'` listener, the framework attaches one after connec
 the optional logger's `warn`. Without a logger it still attaches the listener. Existing app
 listeners are preserved. The listener remains for the pool's lifetime; the app closes its pool.
 
-`IDatabaseService.getRepository<Entity, Id>(name)` returns `IRepository<Entity, Id>`. This table
-describes the port and `BaseRepository`; see the backend restrictions in
-[Database: backends](https://setu-ts.dev/docs/database-backends/) rather than assuming every backend
-supports every query.
+Set `connectionTimeoutMillis` on every pool. A caller that waits for a connection of a full pool
+otherwise waits forever; with the bound, the wait ends with `503` (`DatabaseUnavailableError`,
+`reason: 'pool-saturated'`). A read through `db.getRepository()` inside `transaction()` needs such a
+second connection, so read through the unit of work; see
+[Only the unit of work reads and writes inside it](https://setu-ts.dev/docs/database-transactions/#only-the-unit-of-work-reads-and-writes-inside-it).
+
+`IDatabaseService.getRepository<Entity, Id, Create>(name)` returns
+`IRepository<Entity, Id, Create>`. `Id` defaults to `string` and `Create`, the data `create` takes,
+to `Partial<Entity>`. This table describes the port and `BaseRepository`; see the backend
+restrictions in [Database: backends](https://setu-ts.dev/docs/database-backends/) rather than
+assuming every backend supports every query.
 
 | Method                                                                  | Promise result / missing record / refusal                                                                                                                                     |
 | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `findById(id: Id)`                                                      | `Entity \| null`                                                                                                                                                              |
-| `findAll(options?: FindOptions)`                                        | `Entity[]`; no matches gives `[]`                                                                                                                                             |
-| `findOne(options?: FindOptions)`                                        | `Entity \| null`; applies a limit of one                                                                                                                                      |
-| `create(data: Partial<Entity>)`                                         | Persisted `Entity`, including generated fields                                                                                                                                |
+| `findAll(options?: FindOptions<Entity>)`                                | `Entity[]`; no matches gives `[]`; `limit: 0` gives `[]` without a query                                                                                                      |
+| `findOne(options?: FindOptions<Entity>)`                                | `Entity \| null`; applies a limit of one and ignores a given `limit`                                                                                                          |
+| `create(data: Create)`                                                  | Persisted `Entity`, including generated fields                                                                                                                                |
 | `update(id: Id, data: Partial<Entity>)`                                 | The row the adapter's update returned (see [Transactions](https://setu-ts.dev/docs/database-transactions/#transaction-isolation) for Prisma on MySQL); missing record rejects |
 | `delete(id: Id)`                                                        | `boolean`; `false` when missing                                                                                                                                               |
 | `updateWhere?(id: Id, where: WritePrecondition, data: Partial<Entity>)` | `Entity \| null`; `null` when missing or predicate mismatches                                                                                                                 |
 | `deleteWhere?(id: Id, where: WritePrecondition)`                        | `boolean`; `false` when missing or predicate mismatches                                                                                                                       |
 | `exists(id: Id)`                                                        | `boolean`; `false` when missing                                                                                                                                               |
-| `count(options?: CountOptions)`                                         | `number`; zero when no matches                                                                                                                                                |
-| `findPage(options: PageOptions)`                                        | `Page<Entity>`; `UnsupportedQueryFeatureError` for a custom source without `findPage` (every shipped adapter has it)                                                          |
+| `count(options?: CountOptions<Entity>)`                                 | `number`; zero when no matches                                                                                                                                                |
+| `findPage(options: PageOptions<Entity>)`                                | `Page<Entity>`; `UnsupportedQueryFeatureError` for a custom source without `findPage` (every shipped adapter has it)                                                          |
+
+A refused option rejects the promise the method returns, on every adapter. Catch it with `await` or
+`.catch()`.
 
 The interface's `@since` annotations record introduction history:
 
@@ -189,28 +207,86 @@ map conjoined with the primary key. See the backend limits for
 Precondition field names must be non-empty and may not start with `$`, contain a dot, or equal
 `__proto__`; values must be strings or finite numbers.
 
-`FindOptions` fields:
+`FindOptions<Entity>` fields:
 
-| Field     | Type                             | Meaning                                                                                                                                                                       |
-| --------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `where`   | `Record<string, unknown>`        | Equality conditions                                                                                                                                                           |
-| `filter`  | `FilterExpression`               | Portable expression conjoined with `where`                                                                                                                                    |
-| `orderBy` | `Record<string, OrderDirection>` | Field directions (`'asc'` / `'desc'`); without it, `findAll` has no guaranteed order (`findPage` sorts by the key columns ascending; Bigtable and DynamoDB differ, see below) |
-| `limit`   | `number`                         | Maximum results                                                                                                                                                               |
-| `offset`  | `number`                         | Results to skip                                                                                                                                                               |
-| `select`  | `readonly string[]`              | Projected fields                                                                                                                                                              |
-| `cursor`  | `string`                         | Continuation position for `findPage`                                                                                                                                          |
+| Field     | Type                                                   | Meaning                                                                                                                                                                       |
+| --------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `where`   | `WhereOf<Entity>`                                      | Equality conditions on the entity's fields                                                                                                                                    |
+| `filter`  | `FilterExpression`                                     | Portable expression conjoined with `where`                                                                                                                                    |
+| `orderBy` | `{ readonly [K in FieldOf<Entity>]?: OrderDirection }` | Field directions (`'asc'` / `'desc'`); without it, `findAll` has no guaranteed order (`findPage` sorts by the key columns ascending; Bigtable and DynamoDB differ, see below) |
+| `limit`   | `number`                                               | Maximum results                                                                                                                                                               |
+| `offset`  | `number`                                               | Results to skip                                                                                                                                                               |
+| `select`  | `readonly FieldOf<Entity>[]`                           | Projected fields                                                                                                                                                              |
+| `cursor`  | `string`                                               | Continuation position for `findPage`                                                                                                                                          |
 
-`PageOptions` is an alias of `FindOptions`. `findPage` refuses a cursor with a non-zero offset with
-`PageNormalizationError`; `findAll` is the offset/limit path and does not consume a cursor. See the
+`where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances such
+as `Date`. On D1, which has no date type, pass a time as the text or number it is stored as. Write a
+comparison as a `filter`. `undefined`, an array, a plain object, a `Map`, a `Set`, a promise, `NaN`,
+an infinite number and an invalid `Date` are refused with `InvalidQueryError` (400) before any query
+runs. There is no portable equality on a whole array or JSON object: filter on a field inside it, or
+use a native query. A record-key member that is one of these, but `undefined`, is refused the same
+way. The key itself is text, a finite number or a record of key columns; a boolean, a bigint,
+`null`, `undefined`, an array, a `Date`, bytes, a `Map`, a `Set` and a promise are refused. To find
+a `NaN` or an infinite number a PostgreSQL column stores, write the value in a native query, as in
+`score = 'NaN'`; Prisma finds no row when it is a number parameter. `null` matches the rows whose
+field is null on every backend, but a Prisma field that is required, or of type `Json?`, refuses it
+with `InvalidFieldValueError` (400); Drizzle emits `IS NULL`. An instance with a field that begins
+with `$` is refused too, and Prisma takes only a `Date`, bytes, a decimal and an instance whose
+`toJSON()` returns text, a finite number or a boolean, and refuses text that is not well-formed
+Unicode. In a `filter`, Prisma also takes a `prisma.<model>.fields` reference with `gt`, `gte`, `lt`
+and `lte`, and `Prisma.DbNull`, `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and `in` on a path
+inside a JSON field. DynamoDB takes as instances only a `Date` with a declared encoding and a
+`Uint8Array`. DynamoDB, D1, Cosmos DB and Bigtable take no bigint. A Prisma `Int` field refuses a
+number that is not whole with `InvalidFieldValueError` (400), but drops the fraction in the data of
+a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the point, and no `_`
+after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the data of one Prisma
+write hold at most 10,000 members together, not counting what is inside a JSON value; the data names
+the columns of the model, and a relation is refused with `UnknownPayloadFieldError` (400); a time
+that would not be read back is refused, see
+[What a refused query returns to the client](https://setu-ts.dev/docs/database-errors-health/#what-a-refused-query-returns-to-the-client).
+A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
+with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
+may begin with `$`. Drizzle on PostgreSQL, CockroachDB and MySQL, Prisma and D1 also refuse a
+condition with too many values; see
+[What a refused query returns to the client](https://setu-ts.dev/docs/database-errors-health/#what-a-refused-query-returns-to-the-client).
+
+`where`, `orderBy`, `select` and a write condition name at most 1,000 fields each. `filter` accepts
+the operators `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, grouped with `and` and `or`,
+nests up to 50 levels, the comparison included, and holds up to 1,000 comparisons and groups inside
+the outermost one (on Prisma each value of an `in` on a path inside a JSON field counts as one more,
+and so does each whole number below -2,147,483,648 or above 2,147,483,647 in an `in` on an `Int` or
+`Float` field), and its paths hold at most 10,000 names together below their fields; `contains`
+takes text and `in` an array of plain values. `orderBy` takes `'asc'` or `'desc'`, and `select`
+takes field names; on Prisma they are the columns of the model, and another name, such as a relation
+or a computed field, is refused with `UnknownPayloadFieldError` (400), unless the client's models
+show no `fields`. With such a client, check the names in `select` yourself. Any other operator,
+group, value or direction is refused with `InvalidQueryError`. The compiler checks the field names
+of `where`, `orderBy` and `select` against the entity type; it does not check the names inside a
+`filter`. A field whose type is an object, an array or includes `undefined` compiles in `where` and
+is refused at run time.
+
+`limit` is a whole number. `0` returns no rows, and `findPage` needs `1` or more. `-1` means no
+limit. Anything else is refused with `InvalidQueryError`. `findOne` ignores it.
+
+Pass the entity type: `getRepository<User>('User')` returns
+`IRepository<User, string, Partial<User>>`, and a misspelled field in `where`, `orderBy` or `select`
+does not compile. With no type argument, and for `Record<string, unknown>` or `unknown`, every field
+name compiles. Give a third type argument for the data `create` takes:
+`getRepository<User, string, UserDraft>('User')` makes `create` take a `UserDraft`, and `update`
+keeps `Partial<User>`. `WhereOf<Entity>` and `FieldOf<Entity>` are the types `where`, `orderBy` and
+`select` accept.
+
+`PageOptions<Entity>` is an alias of `FindOptions<Entity>`. `findPage` refuses a cursor with a
+non-zero offset with `PageNormalizationError`; `findAll` is the offset/limit path and does not
+consume a cursor. See the
 [Cosmos](https://setu-ts.dev/docs/database-backends/#what-this-adapter-deliberately-cannot-do) and
 [Bigtable](https://setu-ts.dev/docs/database-backends/#what-this-adapter-deliberately-cannot-do-1)
 backend tables for query refusals.
 
-| Other shape    | Fields                                                                   |
-| -------------- | ------------------------------------------------------------------------ |
-| `CountOptions` | Optional `where: Record<string, unknown>` and `filter: FilterExpression` |
-| `Page<Entity>` | `rows: Entity[]`, `nextCursor: string \| null` (`null` ends traversal)   |
+| Other shape            | Fields                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------- |
+| `CountOptions<Entity>` | Optional `where: WhereOf<Entity>` and `filter: FilterExpression`, under the same rules |
+| `Page<Entity>`         | `rows: Entity[]`, `nextCursor: string \| null` (`null` ends traversal)                 |
 
 Use the same query on each page:
 
@@ -238,7 +314,9 @@ Without `orderBy` the resolved sort is the entity's key columns, ascending — o
 the framework fills a missing key with `crypto.randomUUID()`, which is not creation order; to walk
 in creation order, order by a field you set at creation, as in `orderBy: { createdAt: 'asc' }`.
 Bigtable instead reads row-key order, and DynamoDB a `Query`'s sort-key order (a `Scan` has no
-order).
+order). A walk also passes through null sort values and through times finer than a millisecond;
+[Cursor paging](https://setu-ts.dev/docs/database-backends/#cursor-paging) lists where each database
+places nulls and the cursors Prisma refuses.
 
 Check for the optional conditional method, then distinguish a mismatch from a successful write:
 
@@ -319,6 +397,17 @@ prerequisites are easy to miss, and none of them is this package's to supply:
    `new PrismaPg({ connectionString }, { schema })`. Without it every query resolves against
    `public` and fails with `The table 'public.<Model>' does not exist`.
 
+Create the client with `queryPlanCacheMaxSize: 100`. The option exists from Prisma 7.8; versions 7.4
+to 7.7 always keep up to 1,000 query plans in memory for single queries and as many for joined ones,
+which is also the default. Prisma keeps one plan for each form of a query. Some values are part of
+that form, such as `limit`, `offset`, an enum value, a value compared inside a JSON field (except
+with `contains`), the names in a JSON path and a whole number below -2,147,483,648 or above
+2,147,483,647 on an `Int` or `Float` field. In the data of a write, so is text, a number or a
+boolean that is the whole value of a JSON field. The option limits how many plans of each kind are
+kept. The plugin logs one warning for each Prisma connection at start when the client is created
+without the option or with more than 100; `0` turns the cache off. An application with more than 100
+different queries in regular use pays a little time to compile them again.
+
 For Drizzle, wrap a configured Promise-aware driver and explicit transaction bridge with
 `createDrizzleDatabase()` and pass that opaque configuration beside a table registry. Every field
 supplied to repository `where`, `orderBy`, or `select` must be a real column on that table. Its
@@ -386,6 +475,12 @@ start fails with `UnsupportedSqlModeError`, whose `cause.cause.code` is mysql2's
 usual choice in production), `serverPublicKey` with the key you trust, or
 `allowPublicKeyRetrieval: true` on a network you trust, since anyone on the path could substitute
 their own key and recover the password.
+
+A value is compared in the type of its column: a number, bigint or boolean is sent as text to a text
+column, and a number column refuses a `Date` and text that is not a number (a whole number for an
+integer column) with `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a
+`Date`, or text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any
+other value with a `TypeError`, a masked 500.
 
 MySQL has no `RETURNING`, so a write builder without `returning()` takes the affected-row path:
 
@@ -487,10 +582,9 @@ DatabasePlugin({
 });
 ```
 
-Two behaviours are worth knowing: `in` expands to an `OR` of equality legs, because no dialect
-offers a path membership operator; and extraction normalises to text, casting back to numeric for an
-ordered comparison against a number, so `age > 9` matches `30` rather than comparing `'30' > '9'` as
-text.
+Two behaviours are worth knowing: `in` compares the extracted text with one `IN`; and extraction
+normalises to text, casting back to numeric for an ordered comparison against a number, so `age > 9`
+matches `30` rather than comparing `'30' > '9'` as text.
 
 The registry accepts **any** table, including one with a composite primary key. The `id` column is a
 repository precondition rather than a registry one — `IRepository.findById`/`update`/`delete` are
@@ -690,6 +784,7 @@ The topics below each have a page of their own on the website.
 | `BaseRepository`                          | class     |
 | `BigtableAdapter`                         | class     |
 | `BigtableTransactionScopeError`           | class     |
+| `CheckConstraintViolationError`           | class     |
 | `CosmosAdapter`                           | class     |
 | `CosmosConcurrentModificationError`       | class     |
 | `CosmosTransactionScopeError`             | class     |
@@ -706,6 +801,7 @@ The topics below each have a page of their own on the website.
 | `FieldEncryptionConfigError`              | class     |
 | `ForeignKeyViolationError`                | class     |
 | `InboxStoreUnavailableError`              | class     |
+| `InvalidQueryError`                       | class     |
 | `MemoryAdapter`                           | class     |
 | `MigrationLedgerError`                    | class     |
 | `MissingKeyColumnError`                   | class     |
@@ -886,6 +982,7 @@ The topics below each have a page of their own on the website.
 | `EncryptedFieldOperation`                 | type      |
 | `EntityKey`                               | type      |
 | `FieldDecryptionFailure`                  | type      |
+| `FieldOf`                                 | type      |
 | `FilterComparison`                        | type      |
 | `FilterExpression`                        | type      |
 | `FilterOperator`                          | type      |
@@ -896,6 +993,7 @@ The topics below each have a page of their own on the website.
 | `PrismaSqlProvider`                       | type      |
 | `SqlJsonDialect`                          | type      |
 | `TransactionIsolationLevel`               | type      |
+| `WhereOf`                                 | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

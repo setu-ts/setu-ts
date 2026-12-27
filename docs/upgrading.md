@@ -146,6 +146,342 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
   a response of `cacheMiddleware`, only after the commit.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
 
+### `where` values are plain values
+
+**Who:** applications that put an array, a plain object, a `Map`, a `Set`, a promise or un-awaited
+Drizzle query, `undefined`, `NaN`, an infinite number or an invalid `Date` in `where`, a `filter` or
+(`undefined` excepted) a record key; that use an undocumented `filter` operator or `orderBy`
+direction; or that nest a `filter` over 50 levels.
+
+`where` takes `null`, text, finite numbers, bigints, booleans and class instances such as `Date`,
+but none with a field beginning with `$`; Prisma takes only instances it sends as one value. Any
+other value gets `InvalidQueryError` (400). On D1, pass a time as its stored text or number. Write
+comparisons as a `filter` and leave out `undefined` fields. Wrap a Drizzle subquery as
+``sql`(${subquery})` ``.
+
+```typescript
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+
+interface Article {
+  id: string;
+  status: string;
+  author: { id: string };
+}
+declare const db: IDatabaseService;
+const repo = db.getRepository<Article>('Article');
+
+// Refused
+repo.findAll({ where: { status: undefined, author: { id: 'u1' } } });
+
+// Write
+repo.findAll({
+  filter: { type: 'comparison', field: ['author', 'id'], operator: 'eq', value: 'u1' },
+});
+```
+
+### D1's data source checks `filter` and `orderBy`
+
+**Who:** applications that call D1's data source directly.
+
+Pass only the documented `filter` operators and node types, `'asc'` or `'desc'` in `orderBy`, and a
+`limit` of `-1` or a whole number, `1` or more for `findPage`. Anything else is refused with
+`CloudflareUnsupportedError` (400).
+
+### `limit` is a whole number
+
+**Who:** applications that pass a fractional `limit`, a negative one other than `-1`, a limit read
+from a request without checking it, or `0`.
+
+`limit` is `-1` or a whole number. `0` returns no rows, and `findPage` needs `1` or more. Anything
+else is refused with `InvalidQueryError` (400). Pass `-1` for no limit. Bound a limit read from a
+request yourself, because `-1` there asks for every row. `findOne` ignores `limit`.
+
+```typescript
+// No limit, and a limit from a request
+repo.findAll({ limit: -1 });
+repo.findAll({ limit: Math.min(Math.max(Number(ctx.query.limit ?? 20), 1), 100) });
+```
+
+### Handle `TransactionRollbackOnlyError` at the commit
+
+**Who:** applications that catch a failed statement on PostgreSQL or CockroachDB, or a deadlock or a
+full lock table (`1206`) on MySQL, inside `transaction()` and keep going.
+
+The database has then ended the transaction. When the callback catches the error and returns,
+`transaction()` rejects with `TransactionRollbackOnlyError`, `reason: 'failed-statement'`, a
+masked 500. Let the error leave the callback. On PostgreSQL and CockroachDB you can also run a
+savepoint through the native Drizzle handle, as the
+[transactions guide](./database-transactions.md#a-failed-statement-ends-the-transaction-since-0150)
+shows; a check before the write misses what another transaction writes in between. The other reason,
+`'nested-failure'`, is unchanged.
+
+```typescript
+// Refused at the commit
+await db.transaction(async (uow) => {
+  await uow.getRepository('User').create({ id: 'a', rank: 1 });
+  await uow.getRepository('User').create({ id: 'b', rank: -1 }).catch(() => {});
+});
+
+// Write: the error leaves the callback, and the caller sees it.
+await db.transaction(async (uow) => {
+  await uow.getRepository('User').create({ id: 'a', rank: 1 });
+  await uow.getRepository('User').create({ id: 'b', rank: -1 });
+});
+```
+
+### Handle `InvalidFieldValueError` from MySQL comparisons
+
+**Who:** applications on Drizzle and MySQL that compare a column with a value of another type, in
+`where`, a `filter`, a key or a write condition.
+
+A number, bigint or boolean is sent as text to a text column: `42` finds `'42'`, and `true` finds
+`'1'`, the text MySQL stores for it. A number column takes numbers, bigints, booleans and text that
+is a number (a whole number for an integer column). Any other text, and a `Date`, is refused with
+`InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or text when it
+is declared with `mode: 'string'`. Pass the value in the type of its column.
+
+```typescript
+const accounts = db.getRepository<{ id: string; active: boolean }>('Account');
+
+// Refused: 'true' is not a number, and MySQL stores a boolean as a number.
+accounts.findAll({ filter: { type: 'comparison', field: 'active', operator: 'eq', value: 'true' } });
+
+// Write
+accounts.findAll({ where: { active: true } });
+```
+
+### Pass whole numbers to Prisma `Int` fields
+
+**Who:** applications on Prisma that compare an `Int` field with a number from a request.
+
+A number that is not whole is refused with `InvalidFieldValueError` (400) in `where`, a `filter`, a
+key and a write condition. Validate or round the number first. In the data of a write, Prisma still
+drops the fraction.
+
+### Keep Prisma `Decimal` values within 1,000 digits
+
+**Who:** applications on Prisma that store a number with more than 1,000 digits before or after the
+point, in a PostgreSQL `numeric` column without a declared precision or with a negative scale.
+
+Such a value is refused with `InvalidFieldValueError` (400) in a condition, a key and the data of a
+write. A repository still reads such a row. To compare with the value or to write it, use your own
+Prisma client.
+
+### Keep a Prisma `where` and the lists of a write within 10,000 values
+
+**Who:** applications on Prisma that query with more than 10,000 values, write more than 10,000 list
+members at once, or use a `Date` outside the years 0000 to 9999.
+
+`where` and `filter` hold at most 10,000 values together; more answers `InvalidQueryError` (400).
+The lists in the data of one write hold at most 10,000 members together, and a `Date` has a year
+from 0000 to 9999; anything else answers `InvalidFieldValueError` (400). What is inside JSON is not
+counted, except each member of a `Json[]` list. A `Date` in it is not checked: pass it as text.
+Split longer lists, or use your own Prisma client. Keep other times in a text or `BigInt` column.
+
+### Write related `Prisma` records through their own repositories
+
+**Who:** applications on Prisma that write a relation, such as `lines: { create: … }`, through a
+repository or tenant store, or use a hand-made client.
+
+`create`, `update` and `updateWhere` take the model's own columns; a relation answers
+`UnknownPayloadFieldError` (400). Write each record through its own repository; for a tenant, pass
+`uow` to `store.withUnitOfWork` or `tenancy.getRepository` (not in the database arm), and check that
+a foreign key names the tenant's row:
+
+```typescript
+await db.transaction(async (uow) => {
+  const order = await uow.getRepository<Order>('Order').create({ customerId });
+  await uow.getRepository('OrderLine').create({ orderId: order.id, sku });
+});
+```
+
+A many-to-many relation without a model has no repository: link with your own client after the
+transaction, write everything in its `$transaction`, or give the join table a model.
+
+A client whose models show no `fields` takes no object value, such as JSON: add `fields`, with a
+`typeName` each.
+
+### Write times that a Prisma `DateTime` column can give back
+
+**Who:** applications on Prisma that write times at the edges of the calendar.
+
+On MySQL, a `DateTime` column starts at the year 0100, except `@db.Date` and `@db.Time`. A column
+with fewer than three decimals, such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would
+round to the year 10000, and `@db.Time(0)` one that would round to midnight: send whole seconds. A
+refused write answers `InvalidFieldValueError` (400).
+
+### Spell field names on D1 as they are configured, and implement `fieldKey` in a custom adapter
+
+**Who:** applications on D1 that write a column in other capitals than the key, tenant, stamp or
+encryption settings, and authors of adapters that send field names as column names to a database
+that ignores their case.
+
+A write that names such a column in another spelling, or one column twice, answers
+`UnknownPayloadFieldError` (400). A query does so for the encrypted, blind-index and tenant columns
+of field encryption. Use the configured spelling. In a custom adapter, return equal keys from
+`fieldKey(field)` for names that reach one column.
+
+### Pass `create` and `update` an object of fields
+
+**Who:** applications that pass a request body to a repository or a tenant store without validating
+it.
+
+`create` and `update`, and `updateWhere` of a tenant store, answer 400 for text, a list, bytes,
+`null` or `undefined`. Validate the body with a schema first.
+
+### Name at most 10,000 fields in one `create` or `update`
+
+**Who:** applications that store thousands of columns in one record, and applications on Cloud
+Bigtable with a column named like a member of every object, such as `toString`.
+
+More fields answer `InvalidQueryError` (400). Keep them in one object field, or split the update. On
+Cloud Bigtable, a column with such a name answers `UnknownPayloadFieldError` (400): give the field
+another name, or map it to another column with `columns`.
+
+### Create the Prisma client with `queryPlanCacheMaxSize: 100`
+
+**Who:** every application on Prisma.
+
+The plugin logs one warning for each Prisma connection at start when the client is created without
+the option or with more than 100. The option exists from Prisma 7.8, and an earlier 7 refuses it, so
+update Prisma first:
+
+```typescript
+const prismaClient = new PrismaClient({ adapter, queryPlanCacheMaxSize: 100 });
+```
+
+A client extension now sees a number or text for a `Decimal` field as a `Decimal`, and text for a
+`DateTime`, `BigInt` or `Bytes` field as a `Date`, a `bigint` or bytes, when Prisma can read the
+text. It sees a list in the data of a write as `{ set: [...] }`, except on a `Json[]`, `Bytes[]` or
+`DateTime[]` field. A `model` extension that replaces a method calculates with
+`new Prisma.Decimal(String(value))`.
+
+### Keep a `filter` within 1,000 conditions
+
+**Who:** applications that build a `filter` with one condition for each value of a long list, or
+that pass Prisma a long `in` list on a path inside a JSON field, or one of whole numbers below
+-2,147,483,648 or above 2,147,483,647 on an `Int` or `Float` field.
+
+More than 1,000 comparisons and groups are refused with `InvalidQueryError` (400). Write one `in`
+condition on a column instead, or a native query. `where`, `orderBy`, `select` and a write condition
+name at most 1,000 fields each, and the paths of one `filter` hold at most 10,000 names together
+below their fields. Leave `select` out to read every column.
+
+### Handle `InvalidFieldValueError` for a key of the wrong type
+
+**Who:** applications that pass another record key than text, a number or a record, or that treat
+every masked 500 from DynamoDB, Cosmos DB or Bigtable alike.
+
+Another key than text, a number or a record is refused with `InvalidQueryError` (400). A key whose
+type DynamoDB, Cosmos DB or Bigtable refuses, such as a number for a text key, answers
+`InvalidFieldValueError` (400). Pass the key in the type of its column.
+
+### Name only columns in a Prisma `select`
+
+**Who:** applications on Prisma whose `select` names a relation or a computed field.
+
+On Prisma, `select` takes the columns of the model. Another name, such as a relation or a computed
+field of a client extension, is refused with `UnknownPayloadFieldError` (400), unless the client's
+models show no `fields`. Read related rows through their own repository, or with your Prisma client.
+Leave `select` out to get the computed fields.
+
+### Query options of `IRepository` are checked against the entity type
+
+**Who:** applications that call `getRepository` with an entity type and query by a field that type
+does not have.
+
+`FindOptions<Entity>`, `PageOptions<Entity>` and `CountOptions<Entity>` check the field names of
+`where`, `orderBy` and `select` against the entity, and the type of each `where` value: a misspelled
+field no longer compiles. `null` is accepted for every field. Make the entity type name the stored
+fields, or query through a repository without a type (`getRepository('User')`) or typed
+`Record<string, unknown>`, where every field name compiles. The field names inside a `filter` are
+not checked. A third type argument types what `create` takes:
+`getRepository<User, string, UserDraft>('User')`.
+
+```typescript
+interface User {
+  id: string;
+  name: string;
+}
+const users = db.getRepository<User>('User');
+
+// Before: compiled.
+users.findAll({ where: { nme: 'Ada' } });
+
+// After
+users.findAll({ where: { name: 'Ada' } });
+```
+
+### Classes that implement `IRepository`, `IUnitOfWork` or `IDatabaseService`
+
+**Who:** applications with a class that implements one of these interfaces, or extends
+`BaseRepository`, `UnitOfWork`, `DatabaseService`, `DrizzleRepository` or `PrismaRepository`.
+
+Name the entity type on each read, and declare the third type parameter, `Create`, with the same
+default:
+
+```typescript
+// Before
+findAll(options?: FindOptions): Promise<UserRow[]>
+findPage(options: PageOptions): Promise<Page<UserRow>>
+count(options?: CountOptions): Promise<number>
+getRepository<Entity, Id extends EntityKey = string>(entity: string): IRepository<Entity, Id>
+
+// After
+findAll(options?: FindOptions<UserRow>): Promise<UserRow[]>
+findPage(options: PageOptions<UserRow>): Promise<Page<UserRow>>
+count(options?: CountOptions<UserRow>): Promise<number>
+getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
+  entity: string,
+): IRepository<Entity, Id, Create>
+```
+
+### Read the new members of `CursorValue`
+
+**Who:** code that reads a `CursorValue` from `decodeCursor` and handles only `string`, `number` and
+`Date`.
+
+`CursorValue` also covers `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
+(`{ t: 'U' }`). Handle them with `keysetAfter`, or refuse them by name: `keysetPredicate` refuses
+them with `InvalidCursorError`.
+
+```typescript
+// Before
+function render(value: CursorValue): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  return value.toISOString();
+}
+
+// After
+function render(value: CursorValue): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  if (value instanceof Date) return value.toISOString();
+  if (value === null) return 'null';
+  return value.t === 'X' ? value.v : '';
+}
+```
+
+### Handle a 400 or a 504 `database-timeout` where a 500 was served
+
+**Who:** applications whose error handling treats every masked 500 alike.
+
+Two answers are no longer a masked 500. A refused CHECK constraint is
+`CheckConstraintViolationError` (400, type `check-violation`). A statement the database cancelled
+(PostgreSQL `statement_timeout`, MySQL `max_execution_time`) is `DatabaseTimeoutError` with reason
+`bound` (504, type `database-timeout`). A 504 leaves the outcome of a write unknown: retry it only
+when it is idempotent.
+
+### Restart an old Prisma cursor on `InvalidCursorError`
+
+**Who:** clients that keep a `nextCursor` from Prisma across the upgrade.
+
+A Prisma cursor minted before this release is refused once with `InvalidCursorError` (400). When a
+sort time is finer than a millisecond and other rows share its millisecond, the same error answers a
+cursor whose row, or the row after it, moved in the sort, stopped matching or was deleted. Restart
+the walk from the first page on that error.
+
 ### `start:dev` restarts on server edits
 
 **Who:** full-stack projects on Node or Bun that run `start:dev`, and on Deno that run `dev`.
