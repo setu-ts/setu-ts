@@ -501,11 +501,18 @@ describe('development source policies', () => {
       createFakeFs({ '/shop/config/local.env.example': 'CUSTOM_KEY=canary-env-value\n' }),
       '/shop',
       packages,
-      "envFilePath: 'config/local.env'",
+      "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+        "ConfigPlugin({ envFilePath: 'config/local.env' });",
     );
     expect(custom.envKeys).toEqual(['CUSTOM_KEY']);
     expect(renderDevtoolSources(packages, custom).contents).not.toContain('canary-env-value');
-    const escaped = await readDevtoolSourceNames(fs, '/shop', packages, "envFilePath: '../other'");
+    const escaped = await readDevtoolSourceNames(
+      fs,
+      '/shop',
+      packages,
+      "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+        "ConfigPlugin({ envFilePath: '../other' });",
+    );
     expect(escaped.envKeys).toEqual(['PORT', 'SECRET']);
     const customTransport = await readDevtoolSourceNames(
       fs,

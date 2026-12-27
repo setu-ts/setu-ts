@@ -130,13 +130,21 @@ describe('devtool enable refuses by name and writes nothing', () => {
       {
         name: 'starter factory',
         file: 'setu.config.ts',
-        source: 'export async function createApp(',
+        source:
+          'export async function createApp(\n' +
+          '  env?: Readonly<Record<string, unknown>>,\n' +
+          '): Promise<IApplication> {\n' +
+          '  return null as unknown as IApplication;\n' +
+          '}\n',
         expected: 'async',
       },
       {
         name: 'legacy factory',
         file: 'setu.config.ts',
-        source: 'export function createApp(): IApplication {',
+        source:
+          'export function createApp(): IApplication {\n' +
+          '  return null as unknown as IApplication;\n' +
+          '}\n',
         expected: 'SECOND parameter',
       },
       {
@@ -320,10 +328,12 @@ describe('devtool enable refuses by name and writes nothing', () => {
   }
 
   it('writes every literal envFilePath flag in reverse order', async () => {
-    const config = CURRENT_CONFIG.replace(
-      '  return createApplication(',
-      "  const env = { envFilePath: ['.env.local', '.env'] };\n  return createApplication(",
-    );
+    const config =
+      "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+      CURRENT_CONFIG.replace(
+        '  return createApplication(',
+        "  const env = ConfigPlugin({ envFilePath: ['.env.local', '.env'] });\n  return createApplication(",
+      );
     const h = workspaceHarness({
       '/ws/package.json': JSON.stringify({ devDependencies: { tsx: '^4.20.0' } }),
       '/ws/setu.config.ts': config,

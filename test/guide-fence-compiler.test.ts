@@ -92,7 +92,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 16,
   },
-  'docs/tutorial.md': { total: 37, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 28 },
+  'docs/tutorial.md': { total: 38, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 29 },
   'docs/programmatic-api.md': {
     total: 41,
     ts: 41,
@@ -451,13 +451,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The password check in docs/auth-sign-in.md and the sign-in limits in
   // docs/auth-limits-events.md (+2 compiling).
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
+  // The sign-in exclusion in docs/tutorial.md (+1 skipped).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
-  total: 537,
+  total: 538,
   ts: 373,
   compile: 331,
   external: 33,
   pseudocode: 0,
-  skipped: 164,
+  skipped: 165,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

@@ -43,7 +43,7 @@ export function nodeDevtoolEnvFileFlag(envFiles: readonly string[] = ['.env']): 
  *
  * Two uses. When the env-file list is known, the exact line decides acceptance
  * and this shape only chooses which refusal a mismatch gets. When `envFilePath`
- * is not literal paths it does decide acceptance together with the preload and
+ * cannot be read it does decide acceptance together with the preload and
  * the flag values: a script of this shape that carries this CLI's preload and
  * env-file paths the path rule accepts is kept as written.
  */
@@ -61,8 +61,8 @@ export type NodeDevtoolPlan =
  * What the Node `dev` script's dotenv flags are.
  *
  * A string is the exact flag text, each flag followed by a space. An object
- * means the configuration's `envFilePath` could not be read as literal paths
- * (it names its files through a variable or a call), so no flag text can be
+ * means the CLI could not read the configuration's `envFilePath`
+ * (a computed or an imported value, for example), so no flag text can be
  * computed; it carries the configuration path the no-script refusal names.
  */
 export type NodeDevtoolEnvFileFlag = string | { readonly unreadableConfigPath: string };
@@ -74,7 +74,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The line to write and the precedence rule, shared by the refusals for a
- * configuration whose `envFilePath` is not literal paths.
+ * configuration whose `envFilePath` cannot be read.
  *
  * The placeholder `{file}` is deliberate: {@linkcode readEnvFilePath} refuses
  * it, so a line pasted unchanged is refused on the next run, and a shell reads
@@ -93,7 +93,7 @@ function devScriptGuide(): string {
 }
 
 /**
- * The refusal when `envFilePath` is not literal paths and there is no usable
+ * The refusal when `envFilePath` cannot be read and there is no usable
  * `dev` script: it names the manifest and configuration by path and prints the
  * line to write and the order rule.
  *
@@ -104,7 +104,7 @@ function devScriptGuide(): string {
  */
 function unreadableEnvRefusal(path: string, configPath: string, reason?: string): string {
   return (
-    `Cannot read the envFilePath declaration in ${escapeName(configPath)} as literal paths, ` +
+    `Cannot tell which dotenv files ${escapeName(configPath)} loads, ` +
     `and ${escapeName(path)} has no usable "dev" script.\n` +
     (reason === undefined ? '' : `${reason}\n`) +
     `${devScriptGuide()}\nThen run this again.`
@@ -142,7 +142,7 @@ function refusedEnvFileValue(
  * @param source - The member's own package.json, optionally prefixed by a BOM
  * @param path - Its display path, used in terminal-safe refusals
  * @param envFileFlag - The project's validated dotenv flag, including its trailing space, or
- *   `unreadableConfigPath` when the configuration's `envFilePath` is not literal paths: then an
+ *   `unreadableConfigPath` when the configuration's `envFilePath` cannot be read: then an
  *   existing script of the CLI's shape with its preload, whose every env-file value passes
  *   `readEnvFilePath`, is kept as written, and any other existing
  *   script is refused; a missing one is refused with the line to write
@@ -205,7 +205,7 @@ export function planNodeDevtool(
     };
   }
   const existingDev = scripts['dev'];
-  // When envFilePath is not literal paths, the flags cannot be recomputed: a
+  // When envFilePath cannot be read, the flags cannot be recomputed: a
   // script of the CLI's shape that carries its preload and passes the same
   // env-file-path rule as a literal declaration is kept exactly as written.
   let devScript: string;

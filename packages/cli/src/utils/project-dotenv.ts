@@ -14,9 +14,9 @@
  * apply the `.env.local`/`.env.<NODE_ENV>` loading or `${VAR}` expansion that
  * Bun's own start does.
  *
- * Which files are read is the configuration's own declaration, read with the
- * parser the scaffolding already uses (`envFileDeclaration`) — never a second
- * parser:
+ * Which files are read is the configuration's own declaration, read from the
+ * parsed syntax tree by `envFileDeclaration` — the same reader the scaffolding
+ * uses, never a second parser:
  *
  * - a Cloudflare Workers project reads none: Wrangler owns `.dev.vars`, and
  *   the generated Workers start script carries no dotenv flag;
@@ -24,10 +24,10 @@
  * - no declaration — or no configuration text at all — reads `.env` on Node
  *   and Bun and nothing on Deno, matching `resolveEnvFile`;
  * - a configuration the CLI's bounded reader cannot read as text (a symbolic
- *   link, a file over 1 MiB, bytes that are not UTF-8), or a declaration it
- *   cannot read as literal paths, reads nothing and says so once on stderr,
- *   naming the configuration's `envFilePath` — never a refusal of the
- *   command, which imports the configuration as before.
+ *   link, a file over 1 MiB, bytes that are not UTF-8), or a declaration the
+ *   reader cannot prove names literal paths (`unreadable`), reads nothing and
+ *   says so once on stderr, naming the configuration's `envFilePath` — never a
+ *   refusal of the command, which imports the configuration as before.
  *
  * The precedence rule is decided HERE, one rule on every runtime: each file is
  * parsed with `util.parseEnv` and a key is assigned only when the environment
@@ -59,7 +59,7 @@ import { parseEnv } from 'node:util';
 import type { IFileSystem } from '@setu-ts/common';
 
 import { configModulePath } from '../app-loader.ts';
-import { envFileDeclaration } from '../templates/env-file.ts';
+import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { isFileSystemFailure } from './filesystem-errors.ts';
 import { escapeName } from './names.ts';
 import {
@@ -166,7 +166,7 @@ export async function loadProjectDotenv(
     deps.error(cannotReadDeclaration(configPath));
     return;
   }
-  const declared = configText === undefined ? undefined : envFileDeclaration(configText);
+  const declared = configText === undefined ? undefined : await envFileDeclaration(configText);
   if (declared?.kind === 'unreadable') {
     deps.error(cannotReadDeclaration(configPath));
     return;

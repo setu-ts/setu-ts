@@ -207,7 +207,8 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 | `healthcheck.retries`                                                      | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`                |
 
 - `dockerignore` is a list of extra rules for the root `.dockerignore`, relative to the member's
-  folder. `setu adopt` fills it from the project's own file.
+  folder. `setu adopt` fills it from the project's own file, and `setu add database` adds SQLite
+  files.
 - `libsDockerignore` is the same kind of list for the root `libs/` folder, which every member's
   image copies. It sits at the top level of `setu.workspace.json`, beside `members`. Run `setu sync`
   after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..`, `.` and a
@@ -328,6 +329,10 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   that line when you commit the file on purpose. Any other is left in place and the step to move it
   by hand is printed. So is one in a `.git`, `.setu-ts` or `node_modules` folder, or with such a
   name, and the run says so.
+- When `envFilePath` lists several files, or the CLI cannot read it, only `.env.test` and files
+  inside a folder that moves go with the project. The step for the rest is printed.
+- With a plugin imported ready-made from another file, the CLI finds no `envFilePath`: the dotenv
+  file stays at the root, and no step is printed.
 - Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
   planned write that would overwrite a file the conversion is about to move. It lists every
   collision first, exits 1, writing nothing, names the project's source file and its destination and

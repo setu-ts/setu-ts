@@ -290,7 +290,9 @@ describe('the credentials file', () => {
     'keeps an envFilePath of %s ignored, which moves with its folder, and gives no step',
     async (path) => {
       const { fs, out } = await adopt({
-        [CONFIG]: `export const config = { envFilePath: '${path}' };\n`,
+        [CONFIG]:
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: '${path}' });\n`,
         [`/work/shop/${path}`]: 'A=1\n',
       });
       expect(fs.read(`/work/shop/apps/shop/${path}`)).toBe('A=1\n');
@@ -313,7 +315,9 @@ describe('the credentials file', () => {
     'leaves an envFilePath of %s in place',
     async (name) => {
       const { fs, out } = await adopt({
-        [CONFIG]: `export const config = { envFilePath: '${name}' };\n`,
+        [CONFIG]:
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: '${name}' });\n`,
         [`/work/shop/${name}`]: 'gitdir: /elsewhere\n',
       });
       expect(fs.read(`/work/shop/${name}`)).toBe('gitdir: /elsewhere\n');
@@ -424,7 +428,9 @@ describe('the project’s .dockerignore', () => {
 
   it('leaves a dotenv file the manifest already records to that record', async () => {
     const { fs } = await adopt({
-      [CONFIG]: "ConfigPlugin({ envFilePath: 'local.vars' });\n",
+      [CONFIG]:
+        "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+        "ConfigPlugin({ envFilePath: 'local.vars' });\n",
       '/work/shop/local.vars': 'A=1\n',
       ...ignore('local.vars\nother.vars\n'),
     });
