@@ -5,7 +5,7 @@
  * @module
  */
 import { Redis } from 'ioredis';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fromNodeRedis } from '@setu-ts/common';
 
 import { nodeRedisFake } from '../../../common/test/fixtures/node-redis-fake.ts';
@@ -42,6 +42,29 @@ describe('a Redis client given to the cache', () => {
     await openAndClose(fromNodeRedis(() => own));
     const closed = (fake: object): boolean => (fake as { isOpen?: boolean }).isOpen === false;
     expect([closed(shared), closed(own)]).toEqual([false, true]);
+  });
+
+  it('is ended after 5 seconds when it does not answer QUIT', async () => {
+    const disconnect = vi.fn();
+    const own = Object.assign(
+      fromNodeRedis(() => nodeRedisFake()),
+      {
+        status: 'ready',
+        quit: () => new Promise<never>(() => {}),
+        disconnect,
+      },
+    );
+    const store = new RedisStore('p:', { client: own });
+    await store.connect();
+    vi.useFakeTimers();
+    try {
+      const outcome = expect(store.disconnect()).rejects.toThrow('did not answer QUIT');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await outcome;
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('may be a client of the installed ioredis, without a cast', () => {

@@ -60,7 +60,7 @@ export interface Placement {
   readonly headers: Headers;
   /** The rights to write; each must still be current. */
   readonly tickets: readonly WriteTicket[];
-  /** The transaction the handler began in; see {@linkcode ResponseStore.followTransaction}. */
+  /** The transaction the request came in; see {@linkcode ResponseStore.followTransaction}. */
   readonly transaction: FollowedTransaction | undefined;
 }
 
@@ -157,7 +157,7 @@ export class ResponseStore {
   /**
    * The key of the variant a request belongs to.
    *
-   * @returns The key, or `undefined` when a header value is too long to depend on
+   * @returns The key, or `undefined` when a name is not a valid header name or a value is too long
    */
   variantAt(key: string, variants: Variants, headers: Headers): Promise<string | undefined> {
     return variantKey(key, variants.generation, variants.names, headers, this.#runtime.subtle);
@@ -169,8 +169,8 @@ export class ResponseStore {
   }
 
   /**
-   * Follows the transaction a handler is about to run in, for {@linkcode Placement.transaction}: a
-   * handler may end after it.
+   * Follows the transaction the caller is in, for {@linkcode Placement.transaction}. Called before
+   * the lookup, because the transaction may end while the lookup or the handler runs.
    */
   followTransaction(): FollowedTransaction | undefined {
     return this.#followTransaction?.();

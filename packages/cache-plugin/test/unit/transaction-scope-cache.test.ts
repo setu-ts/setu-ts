@@ -612,6 +612,31 @@ describe('cache transaction-scope deferral', () => {
     await expect(cache.setNow(responseKey, 'value')).rejects.toBeInstanceOf(TypeError);
   });
 
+  it('a value set in a transaction is absent when the store keeps nothing by default', async () => {
+    const inner = new MemoryStore('', { clock: () => 0 });
+    const store = {
+      defaultTtlSeconds: 0,
+      get: <T>(key: string) => inner.get<T>(key),
+      set: <T>(key: string, value: T, ttl = 0) => inner.set(key, value, ttl),
+      delete: (key: string) => inner.delete(key),
+      has: (key: string) => inner.has(key),
+      clear: () => inner.clear(),
+    };
+    const stack = await buildStack({ cache: { store: 'custom', options: { store } } });
+    const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
+    const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
+    await cache.set('kept', 'old', 60);
+    const inside = await db.transaction(async () => {
+      await cache.set('kept', 'new');
+      await cache.set('named', 'value', 60);
+      return [await cache.get('kept'), await cache.has('kept'), await cache.get('named')];
+    });
+    expect(inside).toEqual([null, false, 'value']);
+    await settleQueue();
+    expect(await cache.get('kept')).toBeNull();
+    expect(await cache.get('named')).toBe('value');
+  });
+
   it('inside a transaction that rolls back, the cache stays empty', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
@@ -2028,6 +2053,54 @@ describe('cache transaction-scope deferral', () => {
     expect((await app.inject({ method: 'GET', url: '/page' })).body).toBe(shared);
     await app.stop();
     spy.mockRestore();
+  });
+
+  it.each([
+    ['rolls back', 'run 2'],
+    ['commits', 'run 1'],
+  ])('a response whose transaction %s during the lookup', async (end, next) => {
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DatabasePlugin(), CachePlugin()],
+    });
+    let runs = 0;
+    const looking = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    app.middleware.add(async (ctx, proceed) => {
+      if (ctx.request.headers.get('x-transaction') === null) return await proceed();
+      const db = ctx.services.get(CAPABILITIES.DATABASE) as IDatabaseService;
+      let rest: Promise<void> | undefined;
+      const work = db.transaction(async () => {
+        rest = Promise.resolve(proceed());
+        await looking.promise;
+        if (end === 'rolls back') throw new Error('undone');
+      });
+      await work.catch(() => {});
+      await settleQueue();
+      ended.resolve();
+      await rest;
+    });
+    app.router.get('/page', {
+      middleware: [cacheMiddleware({ key: () => 'page' })],
+      handler: (ctx) => ctx.response.text(`run ${++runs}`),
+    });
+    await app.start();
+    const lookUp = vi.spyOn(MemoryStore.prototype, 'get').mockImplementationOnce(async () => {
+      looking.resolve();
+      await ended.promise;
+      return null;
+    });
+    try {
+      const first = await app.inject({
+        method: 'GET',
+        url: '/page',
+        headers: { 'x-transaction': '1' },
+      });
+      expect(first.body).toBe('run 1');
+      expect((await app.inject({ method: 'GET', url: '/page' })).body).toBe(next);
+    } finally {
+      lookUp.mockRestore();
+      await app.stop();
+    }
   });
 
   it.each([

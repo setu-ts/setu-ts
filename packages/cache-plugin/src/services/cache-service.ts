@@ -290,7 +290,8 @@ export class CacheService implements ICacheService {
     const ttl = ttlSeconds === undefined ? this.#defaultTtl : ttlSeconds;
     const prefixed = `${this.#prefix}${key}`;
     if (this.#runtime?.isOpen?.() === true) {
-      if (classifyTtl(ttl).kind === 'expired') {
+      // Without a TTL here or in the service, a store applies its own default, which may be zero.
+      if (classifyTtl(ttl === undefined ? this.defaultTtlSeconds : ttl).kind === 'expired') {
         await this.delete(key);
         return;
       }

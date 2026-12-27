@@ -272,26 +272,83 @@ describe('the one-round-trip window', () => {
   });
 });
 
-describe('an evicted marker', () => {
-  it('reverts that revocation to an unfenced write, as the README documents', async () => {
-    const cache = new MemoryStore('');
-    await cache.connect();
-    const store = new CacheSessionStore(cache);
-    const service = await createService(store, { storeCommit: 'snapshot' });
-    const cookie = await signedIn(service);
-    const inflight = makeContext({ headers: { cookie } });
-    const inflightSession = await service.load(inflight.ctx);
-    const logout = makeContext({ headers: { cookie } });
-    const ls = await service.load(logout.ctx);
-    ls.destroy();
-    await service.commit(logout.ctx, ls);
-    // An evicting cache drops the marker, the coldest entry.
-    expect(await cache.delete(`session:revoked:${inflightSession.id}`)).toBe(true);
-    inflightSession.set('cart', 1);
-    expect(await service.commit(inflight.ctx, inflightSession)).toBe('written');
-    expect(await userOf(service, cookie)).toBe('u1');
-  });
-});
+describe.each(CASES)(
+  'a sign-out without its marker, %s, %s commits',
+  (_name, storeCommit, make) => {
+    /** Signs in, loads the session in a slow request, and signs out in another whose marker is lost. */
+    async function signedOutBehind() {
+      const store = await make();
+      const service = await createService(store, { storeCommit });
+      const cookie = await signedIn(service);
+      const slow = makeContext({ headers: { cookie } });
+      const session = await service.load(slow.ctx);
+      const id = session.id;
+      const logout = makeContext({ headers: { cookie } });
+      const leaving = await service.load(logout.ctx);
+      leaving.destroy();
+      await service.commit(logout.ctx, leaving);
+      expect(await store.destroy(`revoked:${id}`)).toBe(true);
+      return { store, service, cookie, slow, session, id };
+    }
+
+    it('is not undone by an in-flight write', async () => {
+      const { service, cookie, slow, session } = await signedOutBehind();
+      session.set('cart', 1);
+      expect(await service.commit(slow.ctx, session)).toBe('refused');
+      expect(slow.response.setCookies()).toEqual([]);
+      expect(await userOf(service, cookie)).toBeUndefined();
+    });
+
+    it('is not undone by an in-flight regenerate()', async () => {
+      const { store, service, slow, session } = await signedOutBehind();
+      session.regenerate();
+      expect(await service.commit(slow.ctx, session)).toBe('refused');
+      expect(slow.response.setCookies()).toEqual([]);
+      expect(await store.read(session.id)).toBeNull();
+    });
+
+    it('leaves no marker that would let a second in-flight regenerate() through', async () => {
+      const { store, service, slow, session, id } = await signedOutBehind();
+      session.regenerate();
+      await service.commit(slow.ctx, session);
+      expect(await store.read(`superseded:${id}`)).toBeNull();
+    });
+  },
+);
+
+describe.each(CASES)(
+  'two requests renewing one session, %s, %s commits',
+  (_name, storeCommit, make) => {
+    /** Loads one session in two requests, and commits a regeneration in the first. */
+    async function overtaken() {
+      const service = await createService(await make(), { storeCommit });
+      const cookie = await signedIn(service);
+      const late = makeContext({ headers: { cookie } });
+      const lateSession = await service.load(late.ctx);
+      const first = makeContext({ headers: { cookie } });
+      const firstSession = await service.load(first.ctx);
+      firstSession.regenerate();
+      expect(await service.commit(first.ctx, firstSession)).toBe('written');
+      const renewed = cookieOf(first.response.setCookies());
+      expect(await userOf(service, renewed)).toBe('u1');
+      return { service, late, lateSession, renewed };
+    }
+
+    it('commits both regenerations', async () => {
+      const { service, late, lateSession } = await overtaken();
+      lateSession.regenerate();
+      expect(await service.commit(late.ctx, lateSession)).toBe('written');
+      expect(await userOf(service, cookieOf(late.response.setCookies()))).toBe('u1');
+    });
+
+    it('a sign-out by clear() also ends the renewed session', async () => {
+      const { service, late, lateSession, renewed } = await overtaken();
+      lateSession.clear();
+      expect(await service.commit(late.ctx, lateSession)).toBe('refused');
+      expect(await userOf(service, renewed)).toBeUndefined();
+    });
+  },
+);
 
 /** A store that pauses after the `nth` read of one id, until released. */
 class ReadPausingStore implements ISessionStore {

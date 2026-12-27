@@ -279,8 +279,9 @@ export class SessionService implements ISessionService {
    * On the store strategy a commit to a restored session checks the revocation
    * markers after its write and deletes its own write when the session was
    * signed out or superseded while this request ran, so an in-flight request
-   * cannot undo a `destroy()` or `regenerate()`. A refused commit sends no
-   * cookie.
+   * cannot undo a `destroy()` or `regenerate()`. A commit whose row is gone is
+   * refused too, except a regeneration another regeneration overtook. A refused
+   * commit sends no cookie.
    *
    * @param ctx - The request context
    * @param session - The session returned by {@linkcode SessionService.load}
@@ -353,11 +354,22 @@ export class SessionService implements ISessionService {
       return this.#refused(ctx);
     }
 
-    // A regeneration whose source was signed out while this request ran must
-    // not carry that session's data to a fresh id.
-    if (store !== undefined && session.wasRegenerated && source !== null) {
-      if (await this.#hasMarker(source, ['revoked'])) {
-        return this.#refused(ctx);
+    if (store !== undefined && source !== null) {
+      if (session.wasRegenerated) {
+        // A regeneration whose source was signed out while this request ran must not carry that
+        // session's data to a fresh id. The row is read too, because a store can lose a marker.
+        const [revoked, row] = await Promise.all([
+          this.#hasMarker(source, ['revoked']),
+          store.read(source),
+        ]);
+        if (revoked) return this.#refused(ctx);
+        // Another regeneration may have replaced the row. It writes its marker before it deletes
+        // the row, so the marker is read after the row.
+        if (row === null && !(await this.#hasMarker(source, ['superseded']))) {
+          return await this.#refusedWithoutRow(ctx, session, source);
+        }
+      } else if (this.#config.storeCommit === 'snapshot' && (await store.read(source)) === null) {
+        return await this.#refusedWithoutRow(ctx, session, source);
       }
     }
 
@@ -381,7 +393,7 @@ export class SessionService implements ISessionService {
     if (mergesOntoRow) {
       const current = await store.read(source);
       if (current === null) {
-        return this.#refused(ctx);
+        return await this.#refusedWithoutRow(ctx, session, source);
       }
       data = session.applyChangesTo(current);
     }
@@ -668,6 +680,19 @@ export class SessionService implements ISessionService {
       await this.#revoke(source, 'revoked', undefined, undefined, false);
     }
     return marked || stale;
+  }
+
+  /**
+   * Refuses a commit whose row is gone. A request that cleared every application key is a sign-out
+   * even so, and also ends the session a regeneration moved the row to meanwhile.
+   */
+  async #refusedWithoutRow(
+    ctx: IRequestContext,
+    session: Session,
+    source: string,
+  ): Promise<SessionCommitOutcome> {
+    if (isCookieHeld(session.snapshot().data)) await this.#revoke(source, 'revoked');
+    return this.#refused(ctx);
   }
 
   /** A refused commit: no cookie, one `debug` line carrying no id. */

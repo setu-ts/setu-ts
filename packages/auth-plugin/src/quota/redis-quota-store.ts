@@ -1,4 +1,5 @@
 /** Atomic weighted quotas through injected Redis EVAL. @module */
+import { closeOwnedRedisClient } from '@setu-ts/common';
 import { QuotaStoreUnavailableError } from '../errors.ts';
 import type { IQuotaStore } from './quota.ts';
 import { quotaStoreKey } from './store-key.ts';
@@ -161,8 +162,13 @@ export class RedisQuotaStore implements IQuotaStore {
     }
   }
 
-  /** Closes the injected client. @returns Completion of QUIT */
+  /**
+   * Closes the injected client. It gets QUIT, and is ended with its `disconnect()`, if it has one,
+   * when it refuses that, does not answer within 5 seconds, or is not connected.
+   *
+   * @throws What QUIT rejected with, or an error naming the 5 seconds
+   */
   async close(): Promise<void> {
-    await this.#client.quit();
+    await closeOwnedRedisClient(this.#client);
   }
 }

@@ -450,6 +450,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **session-plugin** (PR pending) — A commit whose session row is gone is refused also with
+  `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` replaced the row.
+- **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
+  store no response to a request whose authentication failed.
+- **common, cache, queue, scheduler, idempotency, auth** (PR pending) — Closing a Redis client waits
+  at most 5 seconds for the answer to QUIT and then disconnects it, so a stop no longer hangs on a
+  server that does not answer.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in

@@ -9,6 +9,7 @@
 
 import {
   attachConnectionErrorReporter,
+  closeOwnedRedisClient,
   deadlineRangeError,
   isConnectionFault,
   OptionalDependencyUnavailableError,
@@ -263,7 +264,10 @@ export class RedisRateLimitStore implements RateLimitStore {
   }
 
   /**
-   * Close the Redis connection (calls QUIT).
+   * Closes the client this store has used, a given one too. It gets QUIT, and is ended with its
+   * `disconnect()` when it refuses that, does not answer within 5 seconds, or is not connected.
+   *
+   * @throws What QUIT rejected with, or an error naming the 5 seconds
    */
   async disconnect(): Promise<void> {
     // Detached only after QUIT, in a finally: an ioredis client with no
@@ -271,12 +275,11 @@ export class RedisRateLimitStore implements RateLimitStore {
     // console (M131a re-audit N-4), and a shared injected client must not report
     // into this stopped component afterwards.
     const watch = this.#watch;
+    const client = this.#client;
     this.#watch = undefined;
+    this.#client = null;
     try {
-      if (this.#client !== null) {
-        await this.#client.quit();
-        this.#client = null;
-      }
+      if (client !== null) await closeOwnedRedisClient(client);
     } finally {
       watch?.detach();
     }

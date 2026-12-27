@@ -15,6 +15,7 @@
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
   accessWasDecided,
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   ifNoneMatchMatches,
@@ -39,6 +40,7 @@ import {
   servableTo,
 } from '@setu-ts/common/response-cache';
 import type { CachedResponsePayload, CacheMiddlewareOptions } from '../interfaces/index.ts';
+import type { FollowedTransaction } from '../services/cache-service.ts';
 import type { WriteTicket } from '../services/load-registry.ts';
 import { warnSafely } from '../services/write-attempts.ts';
 import type { Placed, Variants } from '../services/response-store.ts';
@@ -79,6 +81,8 @@ interface Exchange {
   readonly next: () => Promise<void>;
   readonly settings: Settings;
   readonly responses: ResponseStore;
+  /** The transaction the request came in; it may end before the lookup or the handler does. */
+  readonly transaction: FollowedTransaction | undefined;
   readonly key: string;
   /** The response headers set before the cache. */
   readonly before: Headers;
@@ -123,11 +127,13 @@ export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFun
       await next();
       return;
     }
+    const responses = new ResponseStore(ctx, token);
     const exchange: Exchange = {
       ctx,
       next,
       settings,
-      responses: new ResponseStore(ctx, token),
+      responses,
+      transaction: responses.followTransaction(),
       key: requestCacheKey(ctx, keyOf, vary),
       before: new Headers(ctx.response.snapshot().headers),
       scope: scopeOf(ctx),
@@ -213,9 +219,8 @@ async function runHandler(
   known: Variants | undefined,
   shared?: WriteTicket,
 ): Promise<Shareable | undefined> {
-  const { ctx, next, settings, responses, key, before, scope } = exchange;
+  const { ctx, next, settings, responses, transaction, key, before, scope } = exchange;
   return await responses.withTicket(key, async (own) => {
-    const transaction = responses.followTransaction();
     await next();
     const snapshot = ctx.response.snapshot();
     // Judged as varying on `Cookie` when a component said so; the live response is not changed.
@@ -233,6 +238,7 @@ async function runHandler(
       headers: snapshot.headers,
       judgement,
       perVisitor: ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true,
+      authenticationFailed: ctx.state.has(AUTHENTICATION_FAILURE_STATE_KEY),
       freshSeconds,
       credential: credentialOf(ctx, settings),
       credentialHeaders: settings.credentialHeaders,

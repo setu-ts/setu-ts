@@ -1,10 +1,14 @@
 /** Who opens and closes a Redis client that was passed to a plugin. @module */
+import { withDeadline } from '../health/deadline.ts';
 
 /**
  * Marks an adapter whose client is created by a factory. Registered globally, so
  * the mark is read across two installed copies of this package.
  */
 const CREATED_BY_FACTORY = Symbol.for('@setu-ts/common.redis.created-by-factory');
+
+/** How long an open client may take to answer QUIT, in milliseconds. */
+const QUIT_TIMEOUT_MS = 5_000;
 
 /** The states of an ioredis client that is not ready for commands. */
 const NOT_OPEN: readonly unknown[] = ['wait', 'connecting', 'connect', 'reconnecting'];
@@ -68,18 +72,18 @@ export async function openGivenRedisClient(client: object): Promise<void> {
  * Closes a Redis client that belongs to the calling component.
  *
  * An open client gets QUIT, which lets the commands already sent finish. One
- * that rejects QUIT is ended with its `disconnect()`, or ioredis would go on
- * reconnecting. A client that is not ready for commands is ended with
- * `disconnect()` at once: its QUIT would wait for a connection that may never
- * come. ioredis leaves commands that wait for a connection without an answer when
- * it is closed while reconnecting. A client without `disconnect()` gets QUIT in
- * either case.
+ * that rejects QUIT, or does not answer it within 5 seconds, is ended with its
+ * `disconnect()`, or ioredis would go on reconnecting. A client that is not
+ * ready for commands is ended with `disconnect()` at once: its QUIT would wait
+ * for a connection that may never come. ioredis leaves commands that wait for a
+ * connection without an answer when it is closed while reconnecting. A client
+ * without `disconnect()` gets QUIT in either case.
  *
  * @param client - The client to close
  * @param opened - `false` for a client that was never opened. Its `status` tells
  *   too: `'wait'`, `'connecting'`, `'connect'` and `'reconnecting'` mean that it is
  *   not ready for commands
- * @throws What QUIT rejected with, after the client was ended
+ * @throws What QUIT rejected with, or an error naming the 5 seconds, after the client was ended
  * @since 0.15.0
  */
 export async function closeOwnedRedisClient(
@@ -97,7 +101,10 @@ export async function closeOwnedRedisClient(
     return;
   }
   try {
-    await client.quit();
+    await withDeadline(() => client.quit(), {
+      timeoutMs: QUIT_TIMEOUT_MS,
+      onTimeout: () => new Error(`Redis did not answer QUIT within ${QUIT_TIMEOUT_MS} ms`),
+    });
   } catch (error) {
     end?.();
     throw error;

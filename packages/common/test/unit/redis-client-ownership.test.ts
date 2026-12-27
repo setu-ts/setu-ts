@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   closeOwnedRedisClient,
   closesGivenRedisClient,
@@ -77,6 +77,35 @@ describe('closeOwnedRedisClient', () => {
     await closeOwnedRedisClient({ quit }, opened);
     expect(quit).toHaveBeenCalledOnce();
     await expect(closeOwnedRedisClient({ quit: refused }, opened)).rejects.toThrow('EPIPE');
+  });
+});
+
+describe('closeOwnedRedisClient on a server that does not answer', () => {
+  const silent = (): Promise<unknown> => new Promise(() => {});
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('ends the client after 5 seconds and rejects', async () => {
+    const client = { quit: vi.fn(silent), disconnect: vi.fn() };
+    const closing = closeOwnedRedisClient(client, true);
+    const outcome = expect(closing).rejects.toThrow('did not answer QUIT within 5000 ms');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(client.disconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await outcome;
+    expect(client.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('rejects after 5 seconds when there is no disconnect()', async () => {
+    const outcome = expect(closeOwnedRedisClient({ quit: silent })).rejects.toThrow('5000 ms');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await outcome;
+  });
+
+  it('leaves no timer behind once QUIT was answered', async () => {
+    await closeOwnedRedisClient({ quit: () => Promise.resolve('OK') });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

@@ -124,9 +124,11 @@ before it) and must not evict a live key:
 | Cloudflare `KvSessionStore` (Workers KV)            | No: KV is eventually consistent, so a marker may be invisible elsewhere for seconds                            |
 | Your own `ISessionStore`                            | When it is linearizable and does not evict                                                                     |
 
-An evicted or not-yet-visible marker reverts that one revocation to an unfenced delete. Your own
-store sees ids of the form `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside
-session ids, holding the payload `{ "__setu_marker": "revoked" }` (or `"superseded"`), or
+When a store loses a marker, a commit whose row is gone is still refused (since 0.15.0). Two cases
+stay open: a sign-out that lands, and loses its marker, between one commit's read of the row and its
+marker check; and on Workers KV, a location that still returns the deleted row. Your own store sees
+ids of the form `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids,
+holding the payload `{ "__setu_marker": "revoked" }` (or `"superseded"`), or
 `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. The cookie strategy has no row to
 revoke; `signIn.sessionStamp` (above) is its answer.
 
@@ -135,7 +137,8 @@ revoke; `signIn.sessionStamp` (above) is its answer.
 A store commit to a restored session writes this request's changes, not its whole payload
 (`storeCommit: 'changes'`, the default): it reads the current row, applies every key this request
 set or deleted (or its whole payload after `clear()`), and writes that. A key a concurrent request
-wrote survives, and a key it deleted stays deleted; a missing row refuses the commit. It is not a
+wrote survives, and a key it deleted stays deleted; a missing row refuses the commit (since 0.15.0
+also with `'snapshot'`, and for a `regenerate()` that no other `regenerate()` overtook). It is not a
 transaction: concurrent changes to one key keep the last writer's, and two commits that interleave
 between one's read and its write can still lose a key (one store round trip, where a whole-payload
 commit loses it for the whole request). A commit that moves the session to a new id (`regenerate()`,
