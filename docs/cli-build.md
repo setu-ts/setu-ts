@@ -23,10 +23,10 @@ can add commands of their own.
 `dist/main.js`, with source maps that carry no source text.
 
 - Run it through the generated `build` script, which type-checks first: `tsc --noEmit && setu build`
-  (full-stack prefixes `react-router build`).
+  (full-stack prefixes `react-router typegen && react-router build`).
 - `npm start` runs the bundle. It does not build: without `dist/main.js` it exits 1 with
   `dist/main.js is missing; run the build script first`.
-- `start:dev` runs `tsx watch main.ts` (full-stack: `tsx dev.ts`), and `start:debug` runs
+- `start:dev` runs `tsx watch main.ts` (full-stack: `tsx watch dev.ts`), and `start:debug` runs
   `node --inspect --import tsx main.ts`.
 - Bun and Deno run source directly, and Workers builds with Wrangler, so `setu build` is for Node.
 - Set `SETU_SOURCE_MAPS=off` to write no source maps.
@@ -74,8 +74,9 @@ setu credentials init --dir apps/api --dry-run
 - It creates the encrypted file `SecretsPlugin({ provider: 'credentials-file' })` reads, at `--file`
   (default `config/credentials.json`), and prints the `SecretsPlugin` registration line.
 - The key goes into the project's dotenv file and is not printed, except in a project that loads no
-  dotenv file (a Deno one with no `envFilePath`), where it is printed once; keep that output out of
-  shared logs. Set the key in your production secret store too.
+  dotenv file but `.env.test` (a Deno one with no `envFilePath`, for example) or names it in a form
+  the CLI cannot read, where it is printed once; keep that output out of shared logs. Set the key in
+  your production secret store too.
 - It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
   README.
 
@@ -198,19 +199,21 @@ setu db:migrate -- --verbose --dry
 - The file is one AES-256-GCM envelope over an empty object, inside the project `--dir` selects. The
   key is 32 random bytes, base64url, generated in this process.
 - The key is written to the dotenv file `setu add auth` writes `JWT_SECRET` into: `.dev.vars` on
-  Workers, the configuration's `envFilePath` when it declares one, `.env` otherwise. A new file is
-  created owner-only (0600); an existing one keeps its mode. An empty `<key-name>=` row goes into
-  the committed example beside it (`.env.example`, `.dev.vars.example`, or
-  `config/secrets.env.example` for `envFilePath: 'config/secrets.env'`), and the file is listed in
-  `.gitignore` and, when present, `.dockerignore`.
+  Workers, the configuration's `envFilePath` when it declares one, `.env` otherwise, and never
+  `.env.test`, which is committed. A new file is created owner-only (0600); an existing one keeps
+  its mode. An empty `<key-name>=` row goes into the committed example beside it (`.env.example`,
+  `.dev.vars.example`, or `config/secrets.env.example` for `envFilePath: 'config/secrets.env'`), and
+  the file is listed in `.gitignore` and, when present, `.dockerignore`.
 - In a workspace member whose configuration names a custom dotenv file, the path is recorded in
   `setu.workspace.json`, so the root `.dockerignore` lists `apps/<member>/<path>`. For a project at
   or under `apps/<name>`, an unreadable or invalid `setu.workspace.json` above it is refused.
 - The printed registration line names `keyName` only for a non-default variable; with `--dir` and a
   relative `--file`, a line says the path is relative to that directory, where the app must start.
-- A project that loads no dotenv file (a Deno one with no `envFilePath`) prints the key once, only
-  when it created the file, and names the variable to store it as — `SETU_CREDENTIALS_KEY` unless
-  `--key-name` says otherwise.
+- A project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, or an
+  `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI cannot read (a
+  variable, a call, a template literal, or a path that is not a plain relative one, such as `./.env`
+  or one outside the project), prints the key once, only when it created the file, and names the
+  variable to store it as — `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

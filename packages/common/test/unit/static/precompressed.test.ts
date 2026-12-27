@@ -233,7 +233,7 @@ describe('findPrecompressedSidecar', () => {
 describe('getOriginalContentType', () => {
   it('should return the content type for the original path', () => {
     const contentType = getOriginalContentType('/root/test.js');
-    expect(contentType).toBe('text/javascript');
+    expect(contentType).toBe('text/javascript; charset=utf-8');
   });
 
   it('should return application/octet-stream for unknown extensions', () => {

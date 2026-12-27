@@ -1,7 +1,8 @@
 # Getting Started with Setu-TS
 
 This guide takes you from an empty directory to a running, tested Setu-TS application, then shows
-how to add the plugins most applications need.
+how to add the plugins most applications need. For a walk-through that adds storage, sign-in, and
+tests to a scaffolded project, see [Build your first app](./tutorial.md).
 
 ## Prerequisites
 

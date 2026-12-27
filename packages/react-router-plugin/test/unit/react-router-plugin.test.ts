@@ -443,7 +443,7 @@ describe('react-router-plugin', () => {
     await headHandler(headCtx);
 
     expect(respState.status).toBe(200);
-    expect(respState.headers.get('Content-Type')).toBe('text/plain');
+    expect(respState.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
     expect(respState.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(respState.headers.get('ETag')).toBeDefined();
     expect(respState.headers.get('Last-Modified')).toBeDefined();
@@ -671,7 +671,7 @@ describe('the module arm (M113d §3.10)', () => {
     // The build arrives as a module — the form a bundled Cloudflare Worker
     // uses. The default loader must use it directly, never import a path.
     const plugin = ReactRouterPlugin({
-      serverBuild: { default: { routes: {} } },
+      serverBuild: { default: { routes: {}, entry: { module: {} }, assets: {} } },
     });
 
     const fakeCtx = moduleArmCtx();

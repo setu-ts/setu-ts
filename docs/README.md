@@ -5,6 +5,8 @@ building production-ready applications with our plugin-first, runtime-independen
 
 ## Quick Start
 
+- [Build your first app](./tutorial.md) with a shared bookmark list, SQLite, sign-in, and tests.
+
 - **Getting Started**: Learn how to set up your first Setu-TS application
   - [Installation & Setup](./getting-started.md)
   - [First Application](./getting-started.md#your-first-application)

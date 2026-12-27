@@ -1,5 +1,41 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { createApp } from '../../setu.config.ts';
+
+/**
+ * Stops the tests when DATABASE_URL is not the test database `.env.test` names.
+ * A variable exported in the shell wins over the file, and these tests write records.
+ */
+function assertTestDatabase(): void {
+  let text = '';
+  try {
+    const file = new URL('../../.env.test', import.meta.url);
+    text = readFileSync(fileURLToPath(file.href), 'utf8');
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+  const expected = parseEnv(text).DATABASE_URL;
+  if ((process.env.DATABASE_URL || undefined) === (expected || undefined)) return;
+  if (!expected) {
+    // `setu add database` writes this script when it gives the tests a database.
+    if (!existsSync(fileURLToPath(new URL('./migrate.ts', import.meta.url).href))) return;
+    throw new Error(
+      'DATABASE_URL is set, but .env.test names no test database, and these tests write records. ' +
+        'Set DATABASE_URL in .env.test to a database they may change.',
+    );
+  }
+  const literal = expected.includes('$')
+    ? ' Write each $ in the address as %24: some runtimes expand $NAME.'
+    : '';
+  throw new Error(
+    'DATABASE_URL is not the test database .env.test names. Unset it in this shell, ' +
+      'and run the tests through scripts that load .env.test after .env.' +
+      literal,
+  );
+}
 
 async function freePort(): Promise<number> {
   const server = createServer();
@@ -21,6 +57,7 @@ export async function startTestServer(): Promise<{
   readonly baseUrl: string;
   readonly stop: () => Promise<void>;
 }> {
+  assertTestDatabase();
   for (let attempt = 0; ; attempt++) {
     const port = await freePort();
     const app = await createApp();

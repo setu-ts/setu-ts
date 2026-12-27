@@ -34,6 +34,8 @@ import {
 import { routeRegistrarSymbol } from '../seams/http.ts';
 import {
   APP_SUPPORT_PATH,
+  MODULE_CONTEXT_PATH,
+  renderModuleContextSupport,
   renderEquals,
   renderTestAppSupport,
   renderTestServer,
@@ -481,21 +483,33 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
 `;
 }
 
+const INPUT_CLASS = 'h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs';
+
+/** A text input as both formatters lay it out: the class alone makes it too long for one line. */
+function styledInput(...attributes: readonly string[]): string {
+  const lines = [...attributes, `className='${INPUT_CLASS}'`];
+  return `<input\n${lines.map((line) => `              ${line}\n`).join('')}            />`;
+}
+const LABEL_CLASS = 'grid gap-2 text-sm font-medium';
+const CHECKBOX_LABEL_CLASS = 'flex items-center gap-2 text-sm font-medium';
+
 /** The form's inputs: one labelled input per field, the default name otherwise. */
 function formInputs(fields?: readonly Field[]): string {
   if (fields === undefined) {
-    return "          <label>\n            Name\n            <input name='name' />\n          </label>";
+    return `          <label className='${LABEL_CLASS}'>\n            Name\n            ${styledInput("name='name'")}\n          </label>`;
   }
   return fields
     .map((field) => {
       const label = field.name.charAt(0).toUpperCase() + field.name.slice(1);
+      if (field.type === 'boolean') {
+        return `          <label className='${CHECKBOX_LABEL_CLASS}'>\n            ${label}\n            <input type='checkbox' name='${field.name}' />\n          </label>`;
+      }
+      const required = field.optional ? [] : ['required'];
       const input =
         field.type === 'string'
-          ? `<input name='${field.name}'${field.optional ? '' : ' required'} />`
-          : field.type === 'number'
-            ? `<input type='number' name='${field.name}'${field.optional ? '' : ' required'} step='any' />`
-            : `<input type='checkbox' name='${field.name}' />`;
-      return `          <label>\n            ${label}\n            ${input}\n          </label>`;
+          ? styledInput(`name='${field.name}'`, ...required)
+          : styledInput("type='number'", `name='${field.name}'`, ...required, "step='any'");
+      return `          <label className='${LABEL_CLASS}'>\n            ${label}\n            ${input}\n          </label>`;
     })
     .join('\n');
 }
@@ -527,24 +541,38 @@ function listItem(fields?: readonly Field[]): string {
 
 function page(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
-  const own = templateIdentifiers([p, names.screaming]);
+  const own = templateIdentifiers([p, names.camel, names.screaming]);
   const Form = own.local('Form', 'RouterForm');
+  const Button = own.local('Button', 'UiButton');
   const Card = own.local('Card', 'UiCard');
   const CardContent = own.local('CardContent', 'UiCardContent');
   const AppLoadContext = own.local('AppLoadContext', 'RouteLoadContext');
   const Request = own.global('Request');
+  const navigation = own.local('navigation', 'routerNavigation');
   // `x` and `v2` spell their type and their token alike.
   const type = templateIdentifiers([names.screaming]);
   const record = type.local(p, `${p}Record`);
-  return `import { ${own.specifier('Form', 'RouterForm')}, redirect, useActionData, useLoaderData } from 'react-router';
+  return `import {
+  ${own.specifier('Form', 'RouterForm')},
+  redirect,
+  useActionData,
+  useFormAction,
+  useLoaderData,
+  useNavigation,
+} from 'react-router';
 import { getService } from '@setu-ts/react-router-plugin';
 
+import { ${own.specifier('Button', 'UiButton')} } from '~/components/ui/button.tsx';
 import { ${own.specifier('Card', 'UiCard')}, ${own.specifier('CardContent', 'UiCardContent')} } from '~/components/ui/card.tsx';
 import type { ${own.specifier('AppLoadContext', 'RouteLoadContext')} } from '~/lib/load-context.ts';
 import { requireUser } from '~/server/require-user.server.ts';
 import { getCsrfToken } from '~/server/session.server.ts';
 import type { ${type.specifier(p, `${p}Record`)} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
 import { ${names.screaming} } from '~kernel/modules/${names.kebab}/${names.kebab}.token.ts';
+
+export function meta() {
+  return [{ title: '${p}' }];
+}
 
 /** Only a signed-in user reaches this page. */
 export const middleware = [requireUser];
@@ -576,6 +604,10 @@ export async function action({ request, context }: { request: ${Request}; contex
 export default function ${p}Page() {
   const { items, csrfToken } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
+  const ${navigation} = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = ${navigation}.formAction === formAction;
   return (
     <${Card}>
       <${CardContent} className='grid gap-4'>
@@ -586,8 +618,10 @@ export default function ${p}Page() {
         <${Form} method='post'>
           <input type='hidden' name='_csrf' value={csrfToken} />
 ${formInputs(fields)}
-          <button type='submit'>Create</button>
-          {result?.error && <p role='alert'>{result.error}</p>}
+          <${Button} type='submit' disabled={submitting}>{submitting ? 'Creating…' : 'Create'}</${Button}>
+          {result?.error
+            ? <p role='alert' className='text-sm text-destructive'>{result.error}</p>
+            : null}
         </${Form}>
       </${CardContent}>
     </${Card}>
@@ -762,6 +796,165 @@ export function postForm(
   });
 }
 
+/** Decodes the entities React escapes in rendered HTML attribute values. */
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]+|#\\d+|amp|lt|gt|quot|apos);/g, (whole, entity: string) => {
+    if (entity === 'amp') return '&';
+    if (entity === 'lt') return '<';
+    if (entity === 'gt') return '>';
+    if (entity === 'quot') return '"';
+    if (entity === 'apos') return "'";
+    const code = entity.startsWith('#x')
+      ? Number.parseInt(entity.slice(2), 16)
+      : Number.parseInt(entity.slice(1), 10);
+    return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+      ? String.fromCodePoint(code)
+      : whole;
+  });
+}
+
+/** One tag's attributes, decoded; one written without a value holds ''. */
+type TagAttributes = Readonly<Record<string, string>>;
+
+function parseTagAttributes(tag: string): TagAttributes {
+  const values: Record<string, string> = {};
+  const rest = tag.replace(/^<[a-zA-Z][^\\s>]*\\s*/, '');
+  const pattern = /([^\\s"'=<>/]+)(?:\\s*=\\s*"([^"]*)")?/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(rest)) !== null) {
+    values[match[1]!.toLowerCase()] = decodeHtmlEntities(match[2] ?? '');
+  }
+  return values;
+}
+
+/** A form control as rendered: its name, type, value and whether it is disabled. */
+interface IFormControl {
+  readonly name: string;
+  readonly type: string;
+  readonly value: string;
+  readonly disabled: boolean;
+}
+
+function formControls(body: string): IFormControl[] {
+  const controls: IFormControl[] = [];
+  const pattern = /<(input|select|textarea)\\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(body)) !== null) {
+    const attrs = parseTagAttributes(match[0]);
+    const name = attrs['name'];
+    const tag = match[1]!.toLowerCase();
+    if (name === undefined) continue;
+    controls.push({
+      name,
+      type: tag === 'input' ? (attrs['type'] ?? 'text').toLowerCase() : tag,
+      value: attrs['value'] ?? '',
+      disabled: 'disabled' in attrs,
+    });
+  }
+  return controls;
+}
+
+function hasEnabledSubmit(body: string): boolean {
+  const pattern = /<(button|input)\\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(body)) !== null) {
+    const attrs = parseTagAttributes(match[0]);
+    const type = (
+      attrs['type'] ?? (match[1]!.toLowerCase() === 'button' ? 'submit' : 'text')
+    ).toLowerCase();
+    if (type !== 'submit' || 'disabled' in attrs) continue;
+    return true;
+  }
+  return false;
+}
+
+/** The POST form chosen for submission, with its controls parsed. */
+interface IChosenForm {
+  readonly opening: string;
+  readonly body: string;
+  readonly controls: readonly IFormControl[];
+}
+
+/**
+ * Submits the first POST form in the page's HTML that has a control for
+ * every value given, the way a browser submits it: the form's hidden
+ * inputs and the values given, a checkbox only when it is among the
+ * values, urlencoded and without following redirects. This parser is made
+ * for the HTML React renders: attributes in double quotes with entities
+ * escaped, which it decodes. Throws, naming the reason, when no such form
+ * exists, a key has no control, a named control is disabled, or the form
+ * has no enabled submit button.
+ */
+export function submitForm(
+  baseUrl: string,
+  path: string,
+  html: string,
+  values: Record<string, string>,
+  session: Pick<PageSession, 'cookie'>,
+): Promise<Response> {
+  const formPattern = /<form\\b[^>]*>([\\s\\S]*?)<\\/form\\s*>/gi;
+  const postForms: { readonly opening: string; readonly body: string }[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = formPattern.exec(html)) !== null) {
+    const opening = match[0].slice(0, match[0].indexOf('>') + 1);
+    const attrs = parseTagAttributes(opening);
+    if ((attrs['method'] ?? 'get').toLowerCase() !== 'post') continue;
+    postForms.push({ opening, body: match[1]! });
+  }
+  if (postForms.length === 0) {
+    throw new Error('submitForm: no POST form found in the page HTML.');
+  }
+  let chosen: IChosenForm | undefined;
+  let missingKey: string | undefined;
+  for (const form of postForms) {
+    const controls = formControls(form.body);
+    const missing = Object.keys(values).filter(
+      (key) => !controls.some((control) => control.name === key),
+    );
+    if (missing.length === 0) {
+      chosen = { opening: form.opening, body: form.body, controls };
+      break;
+    }
+    missingKey ??= missing[0];
+  }
+  if (chosen === undefined) {
+    throw new Error('submitForm: no POST form has a control named "' + missingKey + '".');
+  }
+  for (const key of Object.keys(values)) {
+    const named = chosen.controls.filter((control) => control.name === key);
+    const visible = named.filter((control) => control.type !== 'hidden');
+    if ((visible.length > 0 ? visible : named).every((control) => control.disabled)) {
+      throw new Error('submitForm: the control named "' + key + '" is disabled.');
+    }
+  }
+  if (!hasEnabledSubmit(chosen.body)) {
+    throw new Error('submitForm: the form has no enabled submit button.');
+  }
+  const params = new URLSearchParams();
+  const given = new Set<string>();
+  for (const { name, type, value, disabled } of chosen.controls) {
+    if (disabled) continue;
+    // A value given replaces a hidden input's own, unless a visible control has the name too.
+    const replaced =
+      name in values &&
+      !chosen.controls.some((other) => other.name === name && other.type !== 'hidden');
+    if (type === 'hidden' && !replaced) params.append(name, value);
+    else if (name in values && !given.has(name)) {
+      given.add(name);
+      params.append(name, values[name]!);
+    }
+  }
+  const action = parseTagAttributes(chosen.opening)['action'];
+  // An empty action is the page's own address.
+  const url = new URL(action ?? '', baseUrl + path).toString();
+  return fetch(url, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: session.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: params,
+  });
+}
+
 /**
  * Reads one route's loader data as the browser's router does: GET
  * \`<path>.data?_routes=<routeId>\`, decoded with React Router's own decoder.
@@ -799,11 +992,18 @@ function fsTestPieces(fields: readonly Field[]): {
   readonly payloadJson: string;
   readonly payloadForm: string;
   readonly first: Field;
+  /** The statement declaring the value only this run's record has; empty for a boolean. */
+  readonly uniqueLine: string;
+  /** The form values of the record looked for, and the expression its list item shows. */
+  readonly uniqueForm: string;
   readonly display: string;
+  /** The expression for that value as the end of a list item. */
+  readonly listed: string;
   readonly recordType: string;
   readonly assertActual: string;
   readonly assertExpected: string;
   readonly strictMessage: string | undefined;
+  readonly invalidForm: string;
 } {
   // The generated test asserts on the field it posts. The form posts the
   // REQUIRED fields (moduleExample picks the same way), so the asserted field is
@@ -812,13 +1012,24 @@ function fsTestPieces(fields: readonly Field[]): {
   const required = fields.filter((field) => !field.optional);
   const first = required[0] ?? fields[0];
   const posted = required.length > 0 ? required : [first];
+  const formValue = (field: Field): string =>
+    field.type === 'string' ? "'Example'" : field.type === 'number' ? "'1'" : "'on'";
   const payloadForm = `{ ${posted
-    .map(
-      (field) =>
-        `${field.name}: '${field.type === 'string' ? 'Example' : field.type === 'number' ? '1' : 'on'}'`,
-    )
+    .map((field) => `${field.name}: ${formValue(field)}`)
     .join(', ')} }`;
-  const display = first.type === 'string' ? 'Example' : first.type === 'number' ? '1' : 'true';
+  // A database keeps the records of earlier runs, so the test looks for a value of its own;
+  // a number stays inside a 32-bit integer column.
+  const unique = first.type !== 'boolean';
+  const uniqueForm = `{ ${posted
+    .map((field) => `${field.name}: ${unique && field === first ? 'unique' : formValue(field)}`)
+    .join(', ')} }`;
+  const uniqueLine = !unique
+    ? ''
+    : first.type === 'string'
+      ? "      const unique = 'Example ' + crypto.randomUUID();\n"
+      : '      const unique = String(1 + Math.floor(Math.random() * 2_000_000_000));\n';
+  const display = unique ? 'unique' : "'true'";
+  const listed = unique ? "'>' + unique + '</li>'" : "'>true</li>'";
   const strict = required.find((field) => field.type !== 'boolean');
   const strictMessage =
     strict === undefined
@@ -826,15 +1037,28 @@ function fsTestPieces(fields: readonly Field[]): {
       : strict.type === 'string'
         ? `A non-empty ${strict.name} is required.`
         : `A number is required for ${strict.name}.`;
+  const invalidForm =
+    strict === undefined
+      ? '{ }'
+      : `{ ${posted
+          .map(
+            (field) =>
+              `${field.name}: '${field === strict ? (strict.type === 'string' ? '' : 'abc') : field.type === 'string' ? 'Example' : field.type === 'number' ? '1' : 'on'}'`,
+          )
+          .join(', ')} }`;
   return {
     payloadJson: examplePayloadObject(fields),
     payloadForm,
     first,
+    uniqueLine,
+    uniqueForm,
     display,
+    listed,
     recordType: first.optional ? '{ id: string }' : `{ id: string; ${first.name}: ${first.type} }`,
     assertActual: first.optional ? 'typeof record.id' : `record.${first.name}`,
     assertExpected: first.optional ? "'string'" : fieldExampleValue(first),
     strictMessage,
+    invalidForm,
   };
 }
 
@@ -846,14 +1070,21 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
     const invalid =
       t.strictMessage === undefined
         ? ''
-        : `      const invalid = await fetch(${actionUrl}, {
-        method: 'POST',
-        headers,
-        body: new URLSearchParams({ _csrf: session.token }),
+        : `      const invalidPage = await fetch(${url}, {
+        headers: { cookie: session.cookie },
       });
+      ${eq('invalidPage.status', '200')}
+      const invalid = await submitForm(
+        server.baseUrl,
+        '/${names.kebab}?index',
+        await invalidPage.text(),
+        ${t.invalidForm},
+        session,
+      );
       ${eq('invalid.status', '200')}
       const invalidHtml = await invalid.text();
-      ${eq(`invalidHtml.includes('${t.strictMessage}')`, 'true')}
+      const alertText = /<[^>]*\\brole="alert"[^>]*>([^<]*)<\\/[^>]+>/.exec(invalidHtml)?.[1] ?? '';
+      ${eq('alertText', `'${t.strictMessage}'`)}
 `;
     return `  it('creates through the page action and checks validation, CSRF and sign-in', async () => {
     const server = await startTestServer();
@@ -863,10 +1094,15 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
-      const created = await postForm(
+${t.uniqueLine}      const page = await fetch(${url}, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('page.status', '200')}
+      const created = await submitForm(
         server.baseUrl,
         '/${names.kebab}?index',
-        ${t.payloadForm},
+        await page.text(),
+        ${t.uniqueForm},
         session,
       );
       ${eq('created.status', '303')}
@@ -878,7 +1114,8 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
       ${eq('read.status', '200')}
       const html = await read.text();
       // Read the module's own list, not the first <li> a layout may render.
-      ${eq(`/data-list="${names.kebab}"[^>]*>[\\s\\S]*?<li[^>]*>([^<]*)<\\/li>/.exec(html)?.[1] ?? ''`, `'${t.display}'`)}
+      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? '';
+      ${eq(`list.includes(${t.listed})`, 'true')}
       const loaded = await pageData<{ items: readonly { ${t.first.name}: ${t.first.type} }[] }>(
         server.baseUrl,
         '/${names.kebab}',
@@ -886,7 +1123,7 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
         session,
       );
       const loadedValues = loaded.items.map((item) => String(item.${t.first.name}));
-      ${eq(`loadedValues.includes('${t.display}')`, 'true')}
+      ${eq(`loadedValues.includes(${t.display})`, 'true')}
 ${invalid}      const refused = await fetch(${actionUrl}, {
         method: 'POST',
         headers,
@@ -926,10 +1163,17 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
-      const created = await postForm(
+      // A database keeps the records of earlier runs, so the test looks for one of its own.
+      const unique = 'Example ' + crypto.randomUUID();
+      const page = await fetch(${url}, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('page.status', '200')}
+      const created = await submitForm(
         server.baseUrl,
         '/${names.kebab}?index',
-        { name: 'Example' },
+        await page.text(),
+        { name: unique },
         session,
       );
       ${eq('created.status', '303')}
@@ -939,7 +1183,10 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         headers: { cookie: session.cookie },
       });
       ${eq('read.status', '200')}
-      ${eq("(await read.text()).includes('Example')", 'true')}
+      const html = await read.text();
+      // Read the module's own list, not the first <li> a layout may render.
+      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? '';
+      ${eq("list.includes('>' + unique + '</li>')", 'true')}
       // The loader data the page renders, read as the browser's router reads it.
       const loaded = await pageData<{ items: readonly { name: string }[] }>(
         server.baseUrl,
@@ -948,15 +1195,22 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         session,
       );
       const loadedNames = loaded.items.map((item) => item.name);
-      ${eq("loadedNames.includes('Example')", 'true')}
-      const invalid = await fetch(${actionUrl}, {
-        method: 'POST',
-        headers,
-        body: new URLSearchParams({ name: '', _csrf: session.token }),
+      ${eq('loadedNames.includes(unique)', 'true')}
+      const invalidPage = await fetch(${url}, {
+        headers: { cookie: session.cookie },
       });
+      ${eq('invalidPage.status', '200')}
+      const invalid = await submitForm(
+        server.baseUrl,
+        '/${names.kebab}?index',
+        await invalidPage.text(),
+        { name: '' },
+        session,
+      );
       ${eq('invalid.status', '200')}
       const invalidHtml = await invalid.text();
-      ${eq("invalidHtml.includes('A non-empty name is required.')", 'true')}
+      const alertText = /<[^>]*\\brole="alert"[^>]*>([^<]*)<\\/[^>]+>/.exec(invalidHtml)?.[1] ?? '';
+      ${eq('alertText', `'A non-empty name is required.'`)}
       const refused = await fetch(${actionUrl}, {
         method: 'POST',
         headers,
@@ -984,7 +1238,7 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         method: 'POST',
         redirect: 'manual',
         headers,
-        body: new URLSearchParams({ name: 'Data example', _csrf: session.token }),
+        body: new URLSearchParams({ name: unique + ' data', _csrf: session.token }),
       });
       ${eq('data.status < 400', 'true')}
       await data.text();
@@ -992,7 +1246,7 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         headers: { cookie: session.cookie },
       });
       ${eq('afterData.status', '200')}
-      ${eq("(await afterData.text()).includes('Data example')", 'true')}
+      ${eq("(await afterData.text()).includes(unique + ' data')", 'true')}
     } finally {
       await server.stop();
     }
@@ -1178,13 +1432,15 @@ function moduleTest(
       boolField === undefined
         ? ''
         : `  it('patches an explicit false without touching the other fields', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${t.payloadJson});
-    const parsed = service.parsePatch({ ${boolField.name}: false });
-    if (typeof parsed === 'string') throw new Error(parsed);
-    const patched = await service.update(record.id, parsed);
-    ${eq(`patched?.${boolField.name}`, 'false')}
-    ${eq(`patched?.${t.first.name}`, `record.${t.first.name}`)}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${t.payloadJson});
+      const parsed = service.parsePatch({ ${boolField.name}: false });
+      if (typeof parsed === 'string') throw new Error(parsed);
+      const patched = await service.update(record.id, parsed);
+      ${eq(`patched?.${boolField.name}`, 'false')}
+      ${eq(`patched?.${t.first.name}`, `record.${t.first.name}`)}
+    });
   });
 `;
     const clearable = clearedFieldExample(fields);
@@ -1192,71 +1448,82 @@ function moduleTest(
       clearable === undefined
         ? ''
         : `  it('clears an optional field with null and leaves an absent one alone', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${clearable.payload});
-    const absent = service.parsePatch({});
-    if (typeof absent === 'string') throw new Error(absent);
-    const kept = await service.update(record.id, absent);
-    ${eq(`kept?.${clearable.name}`, clearable.value)}
-    const parsed = service.parsePatch({ ${clearable.name}: null });
-    if (typeof parsed === 'string') throw new Error(parsed);
-    await service.update(record.id, parsed);
-    const read = await service.get(record.id);
-    ${eq('read?.id', 'record.id')}
-    ${eq(`read?.${clearable.name} ?? null`, 'null')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${clearable.payload});
+      const absent = service.parsePatch({});
+      if (typeof absent === 'string') throw new Error(absent);
+      const kept = await service.update(record.id, absent);
+      ${eq(`kept?.${clearable.name}`, clearable.value)}
+      const parsed = service.parsePatch({ ${clearable.name}: null });
+      if (typeof parsed === 'string') throw new Error(parsed);
+      await service.update(record.id, parsed);
+      const read = await service.get(record.id);
+      ${eq('read?.id', 'record.id')}
+      ${eq(`read?.${clearable.name} ?? null`, 'null')}
+    });
   });
 `;
     const invalid =
       t.strictMessage === undefined
         ? ''
-        : `    ${eq('service.parse({})', `'${t.strictMessage}'`)}\n`;
+        : `      ${eq('service.parse({})', `'${t.strictMessage}'`)}\n`;
     return `${testHarnessFor(runtime).imports}
-import { createTestContext } from '@setu-ts/testing';
+import { withModuleContext } from '../../../test/support/context.ts';
 import { ${names.camel}Service } from './${names.kebab}.service.ts';
 
 describe('${names.kebab} module', () => {
-  it('parses the fields or explains invalid input', () => {
-    const service = ${names.camel}Service(createTestContext());
-    ${eq(`service.parse(${t.payloadJson})`, t.payloadJson)}
-${invalid}  });
+  it('parses the fields or explains invalid input', async () => {
+    await withModuleContext((context) => {
+      const service = ${names.camel}Service(context);
+      ${eq(`service.parse(${t.payloadJson})`, t.payloadJson)}
+${invalid}    });
+  });
   it('creates a record and reads it back through the service', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${t.payloadJson});
-    ${eq(t.assertActual, t.assertExpected)}
-    ${eq('await service.get(record.id)', 'record')}
-    ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${t.payloadJson});
+      ${eq(t.assertActual, t.assertExpected)}
+      ${eq('await service.get(record.id)', 'record')}
+      ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    });
   });
   it('patches one field and leaves the others unchanged', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create(${t.payloadJson});
-    const parsed = service.parsePatch({ ${t.first.name}: ${patchValue} });
-    if (typeof parsed === 'string') throw new Error(parsed);
-    const patched = await service.update(record.id, parsed);
-    ${eq(`patched?.${t.first.name}`, patchExpected)}
-${others.map((field) => `    ${eq(`patched?.${field.name}`, `record.${field.name}`)}`).join('\n')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create(${t.payloadJson});
+      const parsed = service.parsePatch({ ${t.first.name}: ${patchValue} });
+      if (typeof parsed === 'string') throw new Error(parsed);
+      const patched = await service.update(record.id, parsed);
+      ${eq(`patched?.${t.first.name}`, patchExpected)}
+${others.map((field) => `      ${eq(`patched?.${field.name}`, `record.${field.name}`)}\n`).join('')}    });
   });
 ${explicitFalseTest}${clearTest}});
 `;
   }
   if (!e2e)
     return `${testHarnessFor(runtime).imports}
-import { createTestContext } from '@setu-ts/testing';
+import { withModuleContext } from '../../../test/support/context.ts';
 import { ${names.camel}Service } from './${names.kebab}.service.ts';
 
 describe('${names.kebab} module', () => {
-  it('parses and trims a name or explains invalid input', () => {
-    const service = ${names.camel}Service(createTestContext());
-    ${eq("service.parse({ name: '  Example  ' })", "{ name: 'Example' }")}
-    for (const value of [{}, { name: null }, { name: 1 }, { name: '' }, { name: '   ' }]) {
-      ${eq('service.parse(value)', "'A non-empty name is required.'")}
-    }
+  it('parses and trims a name or explains invalid input', async () => {
+    await withModuleContext((context) => {
+      const service = ${names.camel}Service(context);
+      ${eq("service.parse({ name: '  Example  ' })", "{ name: 'Example' }")}
+      for (const value of [{}, { name: null }, { name: 1 }, { name: '' }, { name: '   ' }]) {
+        ${eq('service.parse(value)', "'A non-empty name is required.'")}
+      }
+    });
   });
   it('creates a record and reads it back through the service', async () => {
-    const service = ${names.camel}Service(createTestContext());
-    const record = await service.create({ name: 'Example' });
-    ${eq('record.name', "'Example'")}
-    ${eq('await service.get(record.id)', 'record')}
-    ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    await withModuleContext(async (context) => {
+      const service = ${names.camel}Service(context);
+      const record = await service.create({ name: 'Example' });
+      ${eq('record.name', "'Example'")}
+      ${eq('await service.get(record.id)', 'record')}
+      ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+    });
   });
 });
 `;
@@ -1264,7 +1531,7 @@ describe('${names.kebab} module', () => {
   return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
 import { anonymousSession, signedInSession } from '../../../test/support/session.ts';
-${page ? "import { pageData, postForm } from '../../../test/support/pages.ts';\n" : ''}
+${page ? "import { pageData, submitForm } from '../../../test/support/pages.ts';\n" : ''}
 describe('${names.kebab} e2e', () => {
 ${[...(page ? [pageCase(names, eq, fields)] : []), ...(api ? [apiCase(base, eq, fields)] : [])].join('')}});
 `;
@@ -1281,6 +1548,8 @@ export interface FullStackModuleOptions {
   readonly api?: boolean;
   /** The `--fields` list; absent keeps the default `name` shape. */
   readonly fields?: readonly Field[];
+  /** Whether the project uses `@setu-ts/database-plugin`; its unit tests then get a database in memory. */
+  readonly database?: boolean;
 }
 
 /**
@@ -1329,6 +1598,11 @@ export function generateFullStackModule(
             path: `${dir}/${names.kebab}.test.ts`,
             contents: moduleTest(names, options.runtime, false, hasPage, hasApi, fields),
           },
+          {
+            path: MODULE_CONTEXT_PATH,
+            createOnly: true,
+            contents: renderModuleContextSupport(options.database === true),
+          },
         ]),
     {
       path: `${dir}/${names.kebab}.e2e.test.ts`,
@@ -1362,6 +1636,12 @@ export function generateFullStackModule(
     // place every generated test builds its application through (D3).
     ...(options.runtime === 'cloudflare-workers'
       ? []
-      : [{ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() }]),
+      : [
+          {
+            path: APP_SUPPORT_PATH,
+            createOnly: true,
+            contents: renderTestAppSupport(options.database === true),
+          },
+        ]),
   ];
 }

@@ -1376,7 +1376,7 @@ function denoTasks(
     // The development entry runs Vite in-process and needs it installed, but
     // not the production build: Vite serves the route modules itself.
     ...(manifest.npmBuild.devEntry !== undefined
-      ? { dev: `deno task install && deno run -A ${manifest.npmBuild.devEntry.path}` }
+      ? { dev: `deno task install && deno run -A --watch ${manifest.npmBuild.devEntry.path}` }
       : {}),
     check: `deno task build && deno check main.ts ${CONFIG_MODULE} && ${cliCheckCommand(runtime)}`,
     ...host.extraTasks,
@@ -1634,6 +1634,31 @@ function templateTypes(options?: Readonly<Record<string, unknown>>): readonly un
   return Array.isArray(types) ? types : [];
 }
 
+/**
+ * The `tsconfig.json` contents for this runtime and template.
+ *
+ * A frontend build also includes the generated route types, so the type
+ * checker sees them beside the project's own files. The broad first entry
+ * keeps every other file in scope; narrowing the list would drop `src/` and
+ * `main.ts` from the check.
+ *
+ * @param runtime - The selected runtime target
+ * @param manifest - The template's manifest contributions, when it declares them
+ * @returns The `tsconfig.json` contents
+ */
+function tsconfigContents(runtime: TargetRuntime, manifest?: TemplateManifest): string {
+  return `${JSON.stringify(
+    manifest?.npmBuild === undefined
+      ? { compilerOptions: tsconfigOptions(runtime, manifest) }
+      : {
+          compilerOptions: tsconfigOptions(runtime, manifest),
+          include: ['**/*', '.react-router/types/**/*'],
+        },
+    null,
+    2,
+  )}\n`;
+}
+
 /** The ambient type package a Workers project's `tsconfig.json` names. */
 const WORKERS_TYPES_PACKAGE = '@cloudflare/workers-types';
 
@@ -1799,12 +1824,17 @@ function npmScripts(
   // place before any driver loads. Bun gets none (see telemetry-preload.ts).
   const preload = bun ? '' : `${TELEMETRY_PRELOAD_FLAG} `;
   const nodeFlags = `${preload}${envFile}`;
+  // A frontend build writes the generated route types; regenerating them first
+  // keeps every type check reading fresh types, not a stale tree.
+  const typegen = frontend === undefined ? '' : 'react-router typegen && ';
   return {
     ...(bun
       ? frontend === undefined
         ? {}
-        : { build: frontend }
-      : { build: `${frontend === undefined ? '' : `${frontend} && `}tsc --noEmit && setu build` }),
+        : { build: `${typegen}${frontend}` }
+      : {
+          build: `${typegen}${frontend === undefined ? '' : `${frontend} && `}tsc --noEmit && setu build`,
+        }),
     start: bun
       ? `NODE_ENV=production bun ${envFile}run main.ts`
       : `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" ${nodeFlags}--enable-source-maps dist/main.js`,
@@ -1816,13 +1846,15 @@ function npmScripts(
             // `watch` makes tsx run a file named `watch`.
             `${NODE_RUNNER} watch ${nodeFlags}main.ts`
         : bun
-          ? `bun ${envFile}run ${entry}`
-          : `${NODE_RUNNER} ${nodeFlags}${entry}`,
+          ? `bun ${envFile}--watch run ${entry}`
+          : `${NODE_RUNNER} watch ${nodeFlags}${entry}`,
     'start:debug': bun
       ? `bun ${envFile}${port?.inspectPort === undefined ? '--inspect' : `--inspect=127.0.0.1:${port.inspectPort}`} ${entry}`
       : `node ${nodeFlags}${port?.inspectPort === undefined ? '--inspect' : `--inspect=127.0.0.1:${port.inspectPort}`} --import tsx ${entry}`,
     ...generatedTestScripts(runtime, manifest),
-    ...(frontend === undefined ? {} : { check: `${frontend} && tsc --noEmit && setu check` }),
+    ...(frontend === undefined
+      ? {}
+      : { check: `${typegen}${frontend} && tsc --noEmit && setu check` }),
   };
 }
 
@@ -1996,7 +2028,7 @@ function standaloneNpmFiles(
           // use. Every form then runs the CLI wiring check after TypeScript.
           ...(manifest?.npmBuild === undefined
             ? {}
-            : { check: 'npm run build && tsc --noEmit && setu check' }),
+            : { check: 'react-router typegen && npm run build && tsc --noEmit && setu check' }),
           dev: 'wrangler dev',
           deploy: 'wrangler deploy',
         }
@@ -2027,11 +2059,7 @@ function standaloneNpmFiles(
     },
     {
       path: 'tsconfig.json',
-      contents: `${JSON.stringify(
-        { compilerOptions: tsconfigOptions(runtime, manifest) },
-        null,
-        2,
-      )}\n`,
+      contents: tsconfigContents(runtime, manifest),
     },
     ...(onWorkers ? npmToolingFiles(generatedOutputDirs(manifest)) : []),
   ];
@@ -2581,11 +2609,7 @@ describe('application composition', () => {
     });
     files.push({
       path: 'tsconfig.json',
-      contents: `${JSON.stringify(
-        { compilerOptions: tsconfigOptions(runtime, manifest) },
-        null,
-        2,
-      )}\n`,
+      contents: tsconfigContents(runtime, manifest),
     });
     for (const file of npmToolingFiles(generatedOutputDirs(manifest))) files.push(file);
     if (runtime === 'node') {

@@ -105,6 +105,7 @@ describe('setu add database without --type', () => {
       expect(p.out.filter((line) => line.startsWith('db:'))).toEqual([
         `db:generate: ${base} --allow-write=drizzle npm:drizzle-kit@0.31 generate`,
         `db:migrate: ${base} ${needs} npm:drizzle-kit@0.31 migrate`,
+        'db:migrate:test: deno run -A test/support/migrate.ts',
       ]);
       // The tool is no dependency of a Deno project, so its config cannot import it.
       const config = p.fs.read('/work/svc/drizzle.config.ts');

@@ -26,7 +26,7 @@ describe('StaticPlugin integration', () => {
 
     const response = await app.fetch(new Request('http://localhost/test.txt'));
     expect(response.status).toBe(200);
-    expect(response.headers.get('Content-Type')).toBe('text/plain');
+    expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
 
     await app.stop();
   });
@@ -248,7 +248,7 @@ describe('StaticPlugin integration', () => {
 
     const response = await appWithIndex.fetch(new Request('http://localhost/'));
     expect(response.status).toBe(200);
-    expect(response.headers.get('Content-Type')).toBe('text/html');
+    expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
 
     await appWithIndex.stop();
   });

@@ -52,13 +52,13 @@ for (const host of [
         // load `.env` through the runtime (X88-2).
         const envFile = '--import ./instrumentation.mjs --env-file-if-exists=.env ';
         expect(scripts['build']).toBe(
-          `${full ? 'react-router build && ' : ''}tsc --noEmit && setu build`,
+          `${full ? 'react-router typegen && react-router build && ' : ''}tsc --noEmit && setu build`,
         );
         expect(scripts['start']).toBe(
           `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" ${envFile}--enable-source-maps dist/main.js`,
         );
         expect(scripts['start:dev']).toBe(
-          full ? `tsx ${envFile}dev.ts` : `tsx watch ${envFile}main.ts`,
+          full ? `tsx watch ${envFile}dev.ts` : `tsx watch ${envFile}main.ts`,
         );
         expect(scripts['start:debug']).toBe(
           `node ${envFile}--inspect --import tsx ${full ? 'dev.ts' : 'main.ts'}`,
@@ -66,9 +66,11 @@ for (const host of [
         expect(files.find((file) => file.path === '.gitignore')!.contents).toContain('dist/');
       } else if (runtime === 'bun') {
         expect(scripts['start']).toBe('NODE_ENV=production bun run main.ts');
-        expect(scripts['start:dev']).toBe(full ? 'bun run dev.ts' : 'bun --watch main.ts');
+        expect(scripts['start:dev']).toBe(full ? 'bun --watch run dev.ts' : 'bun --watch main.ts');
         expect(scripts['start:debug']).toBe(`bun --inspect ${full ? 'dev.ts' : 'main.ts'}`);
-        expect(scripts['build']).toBe(full ? 'react-router build' : undefined);
+        expect(scripts['build']).toBe(
+          full ? 'react-router typegen && react-router build' : undefined,
+        );
       } else {
         // M131a X88-2: full-stack writes a `.env`, so its Deno scripts load it.
         const envFile = full ? '--env-file=.env ' : '';
@@ -90,7 +92,9 @@ for (const host of [
         if (full) {
           expect(scripts['test']).toMatch(/^react-router build && /);
           expect(scripts['test']).not.toContain('setu build');
-          expect(scripts['check']).toBe('react-router build && tsc --noEmit && setu check');
+          expect(scripts['check']).toBe(
+            'react-router typegen && react-router build && tsc --noEmit && setu check',
+          );
         }
       }
       const docker = files.find((file) => file.path === 'Dockerfile')!.contents;

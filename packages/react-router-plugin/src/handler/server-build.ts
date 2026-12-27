@@ -125,6 +125,31 @@ export function assembleHandler(
 }
 
 /**
+ * Returns `build` when it has the parts React Router reads from a server build,
+ * so a wrong file stops the start instead of failing every request.
+ *
+ * @param build - The unwrapped React Router `ServerBuild`
+ * @param source - What supplied the build, for the message
+ * @throws {Error} Naming the parts that are missing
+ * @since 0.15.0
+ */
+export function assertServerBuild(build: unknown, source: string): object {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null;
+  const parts = isObject(build) ? build : {};
+  const missing = [
+    ...(isObject(parts.routes) ? [] : ['routes']),
+    ...(isObject(parts.entry) && isObject(parts.entry.module) ? [] : ['entry.module']),
+    ...(isObject(parts.assets) ? [] : ['assets']),
+  ];
+  if (missing.length === 0) return parts;
+  throw new Error(
+    `${source} is not a React Router server build: it has no ${missing.join(', ')}. ` +
+      `Use the server file of the build, such as 'build/server/index.js'.`,
+  );
+}
+
+/**
  * Default implementation of `loadRequestHandler`.
  *
  * Lazily imports the app-provided server build (`import(serverBuildPath)`) and
@@ -181,6 +206,14 @@ export async function loadRequestHandler(
 
   // Unwrap the default export (ESM `default` or CJS spread).
   const build = (buildMod as Record<string, unknown>)?.default ?? buildMod;
+  const source =
+    options?.serverBuild !== undefined ? `'serverBuild'` : `The module "${serverBuildPath}"`;
+  // React Router also takes a function that returns the build; its result is
+  // checked when it is called.
+  const checked =
+    typeof build === 'function'
+      ? async () => assertServerBuild(await build(), source)
+      : assertServerBuild(build, source);
 
   let rr: Record<string, unknown>;
   try {
@@ -210,10 +243,10 @@ export async function loadRequestHandler(
   }
 
   return {
-    handler: assembleHandler(build, createRequestHandler, mode),
+    handler: assembleHandler(checked, createRequestHandler, mode),
     createLoadContext: createLoadContextFactory(rr),
     pageRoutes: {
-      build: () => build,
+      build: () => (typeof checked === 'function' ? checked() : checked),
       matchRoutes: rr.matchRoutes as PageRouteSource['matchRoutes'],
     },
   };

@@ -89,6 +89,64 @@ export function findPluginIndicatorClaim(
   return undefined;
 }
 
+/**
+ * Bare package name → the first path segments a plugin serves at its default
+ * options, so a generated page at `/<name>` would never open.
+ *
+ * A page name is refused only when the owning package is installed or a
+ * starter in the project can register it; the table is kept honest by
+ * `test/plugin-claims-gate.test.ts`, which reads the default paths from the
+ * plugins' sources.
+ */
+export const PLUGIN_PAGE_SEGMENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['health-plugin', ['health', 'live', 'ready']],
+  ['metrics-plugin', ['metrics']],
+  ['openapi-plugin', ['docs', 'openapi.json']],
+  ['graphql-plugin', ['graphql']],
+  ['mcp-plugin', ['mcp']],
+  ['react-router-plugin', ['assets', '__manifest', '__vite', 'api']],
+]);
+
+/** Who already serves a first path segment a generated page would take. */
+interface PageNameClaim {
+  /** The claimant, as the refusal names it. */
+  readonly claimedBy: string;
+  /** The way out other than another name. */
+  readonly remedy: string;
+}
+
+/**
+ * Reports the package that already serves a page's first path segment.
+ *
+ * A package counts when it is installed or when a starter in the project can
+ * register it, as with {@linkcode findPluginNameClaim}: a starter arm set
+ * later would take the path from the page.
+ *
+ * @param name - The page name the developer asked to generate (kebab-case)
+ * @param packages - The `@setu-ts` packages detected in the target project
+ * @returns The claim, or `undefined` when no plugin serves the segment
+ */
+export function findPluginPageClaim(
+  name: string,
+  packages: ReadonlySet<string>,
+): PageNameClaim | undefined {
+  for (const [pkg, segments] of PLUGIN_PAGE_SEGMENTS) {
+    if (!segments.includes(name)) continue;
+    if (packages.has(pkg))
+      return {
+        claimedBy: `the installed plugin @setu-ts/${pkg}`,
+        remedy: 'generate the module without --page',
+      };
+    const starter = STARTER_ARMS.find((entry) => packages.has(entry.pkg) && entry.arms.has(pkg));
+    if (starter !== undefined)
+      return {
+        claimedBy: `@setu-ts/${pkg}, which ${starter.symbol} can register`,
+        remedy: 'generate the module without --page',
+      };
+  }
+  return undefined;
+}
+
 /** What one package puts into the kernel's plugin-name and capability indexes. */
 interface PluginClaims {
   /** Its plugin name and the capabilities it registers. */

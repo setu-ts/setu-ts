@@ -69,8 +69,11 @@ instead of application context keys.
 ## Layering
 
 Business logic lives under `src/modules/products/`; pages and page glue live under `app/`, matching
-the M130 full-stack template. The products service reads the DATABASE capability and logs through
-the LOGGER capability. Both the page and `GET /api/products` resolve that request-bound service in
+the M130 full-stack template. `app/routes/_app/` holds signed-in pages, wrapped by the app layout,
+and `app/routes/_auth/` holds unauthenticated pages, wrapped by the login layout; `app/routes.ts`
+reads only those two folders, so a route file placed directly in `app/routes/` never becomes a
+route. The products service reads the DATABASE capability and logs through the LOGGER capability.
+Both the page and `GET /api/products` resolve that request-bound service in
 process. Seeding runs in `main.ts` and `dev.ts` after startup, when the database has connected.
 
 - `src/modules/products/products.types.ts` — the plain `Product` interface.
@@ -108,8 +111,9 @@ repository root with `pnpm install --frozen-lockfile`. Frontend tooling stays in
 dependencies, outside the published framework dependency graph (AI_GUIDELINES §12.2).
 
 `build/`, `.react-router/` and `node_modules/` are generated and ignored by repository formatting
-and linting. The app's `check` script runs the React Router build and then uses its generated
-`tsconfig.json`, which includes the `app/` and `src/` TypeScript and TSX files.
+and linting. The app's `check` and `build` scripts run `react-router typegen` first, then the
+React Router build, and `check` then uses its generated `tsconfig.json`, which includes the `app/`
+and `src/` TypeScript and TSX files.
 `pnpm run check:apps` runs that check, then the smoke and test scripts. Vite's build strips types;
 the TypeScript check is separate.
 
