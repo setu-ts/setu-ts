@@ -206,3 +206,21 @@ it('sorts NaN before the numbers, and any other object after text', () => {
     {},
   ]);
 });
+
+it('sorts plain objects and lists last, by the key, whatever they hold', async () => {
+  const source = new MemoryAdapter().createDataSource('Tile');
+  const ranks: unknown[] = [
+    { toString: 1 },
+    [{ toString: 1 }],
+    5,
+    { toString: 1, valueOf: 1 },
+    [2],
+    'a',
+    [1],
+  ];
+  for (const [id, rank] of ranks.entries()) await source.create({ id: `${id}`, rank });
+  const query = { where: {}, orderBy: { rank: 'asc' }, offset: 0, limit: 10, select: [] } as const;
+  const { rows, nextCursor } = await source.findPage!(query);
+  expect(rows.map((row) => row['id'])).toEqual(['2', '5', '0', '1', '3', '4', '6']);
+  expect(nextCursor).toBeNull();
+});

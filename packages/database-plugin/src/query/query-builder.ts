@@ -7,7 +7,14 @@
 import type { FilterExpression, NormalizedQuery, OrderDirection } from '@setu-ts/common';
 import type { CountOptions, FindOptions, PageOptions } from './find-options.ts';
 import { renderDiagnosticName } from '../errors/diagnostic-name.ts';
-import { checkFilter, checkLimit, checkOrderBy, checkSelect, checkWhere } from './query-input.ts';
+import {
+  checkFilter,
+  checkLimit,
+  checkOrderBy,
+  checkSelect,
+  checkWhere,
+  isPlainObject,
+} from './query-input.ts';
 
 /**
  * Normalized query representation that adapters can evaluate.
@@ -264,13 +271,18 @@ export function applyOrderBy<Entity extends Record<string, unknown>>(
   return [...entities].sort((a, b) => compareOrderedRows(a, b, fields));
 }
 
+/** The kind of plain objects and lists: `<` reads neither as a value, and two of them tie. */
+const UNORDERED = 4;
+
 /**
  * The place of a value's kind in a sort: numbers, times and booleans, then text,
- * then any other object. `<` alone gives no order across kinds: `1` and `2` both
- * tie with `'a'`, and every number with `NaN`, which comes first here.
+ * then an instance of a class, then a plain object or a list. `<` alone gives no
+ * order across kinds: `1` and `2` both tie with `'a'`, and every number with
+ * `NaN`, which comes first here.
  */
 function sortKind(value: NonNullable<unknown>): number {
   if (typeof value === 'string') return 2;
+  if (Array.isArray(value) || isPlainObject(value)) return UNORDERED;
   if (typeof value === 'object' && !(value instanceof Date)) return 3;
   return Number.isNaN(Number(value)) ? 0 : 1;
 }
@@ -293,7 +305,10 @@ export function compareOrderedRows(
     if (av === bv) continue;
     if (av === undefined || bv === undefined) return av === undefined ? 1 : -1;
     if (av === null || bv === null) return av === null ? 1 : -1;
-    const comparison = sortKind(av) - sortKind(bv) || (av < bv ? -1 : av > bv ? 1 : 0);
+    const kind = sortKind(av);
+    let comparison = kind - sortKind(bv);
+    // Read only as values of one kind: `<` throws for `{ toString: 1 }`.
+    if (comparison === 0 && kind !== UNORDERED) comparison = av < bv ? -1 : av > bv ? 1 : 0;
     if (comparison !== 0) return direction === 'desc' ? -comparison : comparison;
   }
   return 0;
