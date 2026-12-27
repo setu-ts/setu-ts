@@ -53,11 +53,12 @@ class RecordingStore implements ISessionStore {
 async function harness(
   mode: SessionMode = 'encrypt',
   store: ISessionStore | null = new RecordingStore(),
+  storeCommit: 'changes' | 'snapshot' = 'changes',
 ) {
   const ring = await deriveKeyRing(crypto.subtle, [SECRET], mode);
   const clock = makeClock(NOW);
   const service = new SessionService(
-    resolveSessionConfig({ mode }),
+    resolveSessionConfig({ mode, storeCommit }),
     ring,
     {
       subtle: crypto.subtle,
@@ -209,7 +210,7 @@ describe('cookie-held sessions (store strategy)', () => {
     const { service, store } = await harness();
     const signedIn = await round(service, undefined, (s) => s.set('user', 'ann'));
     expect(store.entries.has(signedIn.session.id)).toBe(true);
-    const signedOut = await round(service, signedIn.cookie, (s) => s.delete('user'));
+    const signedOut = await round(service, signedIn.cookie, (s) => s.clear());
     expect(store.entries.has(signedIn.session.id)).toBe(false);
     expect(signedOut.session.wasStoreHeld).toBe(true);
 
@@ -219,6 +220,25 @@ describe('cookie-held sessions (store strategy)', () => {
     expect(replayed.isNew).toBe(true);
     expect(replayed.get('user')).toBeUndefined();
   });
+
+  it.each(['changes', 'snapshot'] as const)(
+    'keeps an empty row when the last key is deleted, %s commits',
+    async (storeCommit) => {
+      const { service, ring, store } = await harness('encrypt', undefined, storeCommit);
+      const first = await round(service, undefined, (s) => s.set('once', 1));
+      const used = await round(service, first.cookie, (s) => s.delete('once'));
+      expect([...store.entries]).toEqual([[first.session.id, {}]]);
+      expect((await payloadOf(ring, used.cookie as string)).held).toBeUndefined();
+
+      const again = await round(service, first.cookie, (s) => s.set('user', 'ann'));
+      expect(again.session.id).toBe(first.session.id);
+      expect([...store.entries]).toEqual([[first.session.id, { user: 'ann' }]]);
+
+      const ended = await round(service, again.cookie, (s) => s.clear());
+      expect(store.entries.has(first.session.id)).toBe(false);
+      expect((await payloadOf(ring, ended.cookie as string)).held).toBe('cookie');
+    },
+  );
 
   it('refuses a cookie-held marker over non-reserved data rather than trusting it', async () => {
     const { service, ring } = await harness();

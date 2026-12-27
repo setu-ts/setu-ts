@@ -363,10 +363,10 @@ export class SessionService implements ISessionService {
       now - (this.#loadedAt.get(session) ?? now) >= this.#config.longestLifetimeMs
     ) {
       // A regeneration is still a revocation of the old id (an auth-session stamp relies on it),
-      // and so is a sign-out that cleared every application key.
+      // and so is a sign-out by `clear()`.
       if (session.wasRegenerated) {
         await this.revokeSuperseded(session);
-      } else if (isCookieHeld(session.snapshot().data)) {
+      } else if (signsOutByClear(session)) {
         await this.#revoke(source, 'revoked');
       }
       return this.#refused(ctx);
@@ -418,7 +418,12 @@ export class SessionService implements ISessionService {
       data = session.applyChangesTo(current);
     }
 
-    const cookieHeld = store !== undefined && isCookieHeld(data);
+    // A stored session moves into the cookie, which ends it, only by `clear()` or a new id. One
+    // whose last key was deleted keeps an empty row: it may only have used up a one-time value.
+    const cookieHeld =
+      store !== undefined &&
+      isCookieHeld(data) &&
+      (source === null || session.wasCleared || session.wasRegenerated);
     if (store !== undefined && !cookieHeld && !session.wasStoreHeld && !session.isNew) {
       // A copied anonymous cookie must not know the promoted row's id. Avoid
       // regenerate(): this id has no row to revoke or regeneration to record.
@@ -466,6 +471,17 @@ export class SessionService implements ISessionService {
       throw new SessionTooLargeError(header.length, this.#config.maxCookieBytes);
     }
 
+    // The id an earlier regeneration of the same session moved it to. A sign-out there marks only
+    // the ids from there on. Read just before this commit's own link replaces that one.
+    let renewed: string | undefined;
+    if (session.wasRegenerated && source !== null && !cookieHeld) {
+      renewed = await this.#successorOf(source);
+      if (await this.#endedSince(renewed)) {
+        await this.revokeSuperseded(session);
+        return this.#refused(ctx);
+      }
+    }
+
     if (store !== undefined) {
       if (session.wasRegenerated && source !== null) {
         // The old id is superseded — or, when this commit moves the session into
@@ -477,15 +493,15 @@ export class SessionService implements ISessionService {
           await this.#revoke(source, 'superseded', snapshot.id);
         }
       } else if (cookieHeld && source !== null) {
-        // Moving a stored session into the cookie (a logout clearing every
-        // other key) revokes its row: otherwise a copy of the old id-only
-        // cookie would keep restoring the signed-in data until its TTL.
+        // Moving a stored session into the cookie (a logout by `clear()`)
+        // revokes its row: otherwise a copy of the old id-only cookie would
+        // keep restoring the signed-in data until its TTL.
         await this.#revoke(source, 'revoked');
       }
 
       if (!cookieHeld) {
         await store.write(snapshot.id, snapshot.data, ttlMs);
-        if (await this.#fenced(session, source, snapshot.id)) {
+        if (await this.#fenced(session, source, snapshot.id, renewed)) {
           return this.#refused(ctx);
         }
       }
@@ -672,6 +688,22 @@ export class SessionService implements ISessionService {
       : undefined;
   }
 
+  /** Whether the session was signed out under `id` or under an id a later regeneration gave it. */
+  async #endedSince(id: string | undefined): Promise<boolean> {
+    const visited = new Set<string>();
+    let current = id;
+    while (current !== undefined && !visited.has(current)) {
+      visited.add(current);
+      const [next, revoked] = await Promise.all([
+        this.#successorOf(current),
+        this.#hasMarker(current, ['revoked']),
+      ]);
+      if (revoked) return true;
+      current = next;
+    }
+    return false;
+  }
+
   /** Whether any of the given markers is present for `id`; a read fault propagates. */
   async #hasMarker(id: string, kinds: readonly MarkerKind[]): Promise<boolean> {
     const store = this.#store!;
@@ -682,10 +714,16 @@ export class SessionService implements ISessionService {
   /**
    * The write-then-verify fence, run after a commit's row write: a write to
    * the restored id checks both markers of that id, and a regenerating write
-   * checks that its source was not signed out meanwhile. When the check fails,
+   * checks that its source, and the session `renewed` names, were not signed
+   * out meanwhile. When the check fails,
    * or the check itself throws, the commit deletes its own write.
    */
-  async #fenced(session: Session, source: string | null, written: string): Promise<boolean> {
+  async #fenced(
+    session: Session,
+    source: string | null,
+    written: string,
+    renewed: string | undefined,
+  ): Promise<boolean> {
     if (source === null) {
       // A fresh id with no stored source: no other request can hold it.
       return false;
@@ -693,7 +731,7 @@ export class SessionService implements ISessionService {
     const kinds: readonly MarkerKind[] = session.wasRegenerated ? ['revoked'] : MARKER_KINDS;
     let marked: boolean;
     try {
-      marked = await this.#hasMarker(source, kinds);
+      marked = (await this.#hasMarker(source, kinds)) || (await this.#endedSince(renewed));
     } catch (error) {
       await this.#store!.destroy(written).catch(() => false);
       throw error;

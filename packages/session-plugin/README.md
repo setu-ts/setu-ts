@@ -71,31 +71,32 @@ regeneration writes `superseded:<old id>` (`revoked:<old id>` when it is a logou
 restored session writes its row and then reads the markers, and deletes its own write when one is
 present, so an in-flight request cannot put a signed-out session back. A refused commit sends no
 cookie. A regeneration whose source was signed out while it ran (a sign-in or step-up on another
-tab) is refused too, so it cannot carry the old session's data to a fresh id. A regeneration that
-stays in the store also writes a link, `successor:<old id>`, naming the new id, before its marker
-check (a regeneration refused there leaves a link to an id it deleted, which a sign-out revokes
-harmlessly), and a sign-out of the old id also revokes the id it names, along the whole chain: a
-sign-out that lands after a regeneration's marker check therefore still ends the regenerated
-session. So does a sign-out (`destroy()`, or a `clear()` that leaves no key of your own, with or
-without `regenerate()`) whose cookie names an id that was replaced before the request arrived, until
-that cookie's own expiry. Such a cookie restores no session, so it reads nothing, and the sign-out
-counts only when the request commits its session: one that form CSRF refuses with `403`, or that its
-bearer rule or `CSRF_EXEMPT_STATE_KEY` exempts, does not. Markers are written only for an id that
-had a row, so anonymous `POST /logout` traffic writes nothing; they expire one second after `maxAge`
-(for stores that round a TTL down), and a commit whose request loaded the session `maxAge` or more
-ago is refused, since no marker could still fence it (a regeneration or a `clear()` sign-out refused
-that way still revokes the old id). A commit that reaches its marker check that late, having passed
-the first check, cannot tell whether its session was signed out, so it ends the session (deleting
-its row under a `revoked` marker, which every commit and regeneration that checks its markers
-afterwards refuses (one that committed during the stall keeps its new id), without following its
-successor links; a stalled regeneration deletes only its new row). A failed regeneration's cleanup
-never touches the link. A link names one successor, which gives one limit: when two regenerations of
-one id both commit (a double-submitted sign-in, say), the later link replaces the earlier, and a
-sign-out with the old id ends only the session the surviving link names. The other regenerated
-session stays valid until its row expires (under `rolling`, its own commits keep extending it). Both
-regenerations answered the same browser, which keeps whichever cookie reached it last; the
-sign-out's cleared cookie wins only if its response arrives after both. An application that must end
-every session of a user for certain sets `signIn.sessionStamp` (below).
+tab) is refused too, so it cannot carry the old session's data to a fresh id. So is one whose
+session another regeneration had already renewed, when that renewed session was signed out. A
+regeneration that stays in the store also writes a link, `successor:<old id>`, naming the new id,
+before its marker check (a regeneration refused there leaves a link to an id it deleted, which a
+sign-out revokes harmlessly), and a sign-out of the old id also revokes the id it names, along the
+whole chain: a sign-out that lands after a regeneration's marker check therefore still ends the
+regenerated session. So does a sign-out (`destroy()`, or a `clear()` that leaves no key of your own,
+with or without `regenerate()`) whose cookie names an id that was replaced before the request
+arrived, until that cookie's own expiry. Such a cookie restores no session, so it reads nothing, and
+the sign-out counts only when the request commits its session: one that form CSRF refuses with
+`403`, or that its bearer rule or `CSRF_EXEMPT_STATE_KEY` exempts, does not. Markers are written
+only for an id that had a row, so anonymous `POST /logout` traffic writes nothing; they expire one
+second after `maxAge` (for stores that round a TTL down), and a commit whose request loaded the
+session `maxAge` or more ago is refused, since no marker could still fence it (a regeneration or a
+`clear()` sign-out refused that way still revokes the old id). A commit that reaches its marker
+check that late, having passed the first check, cannot tell whether its session was signed out, so
+it ends the session (deleting its row under a `revoked` marker, which every commit and regeneration
+that checks its markers afterwards refuses (one that committed during the stall keeps its new id),
+without following its successor links; a stalled regeneration deletes only its new row). A failed
+regeneration's cleanup never touches the link. A link names one successor, which gives one limit:
+when two regenerations of one id both commit (a double-submitted sign-in, say), the later link
+replaces the earlier, and a sign-out with the old id ends only the session the surviving link names.
+The other regenerated session stays valid until its row expires (under `rolling`, its own commits
+keep extending it). Both regenerations answered the same browser, which keeps whichever cookie
+reached it last; the sign-out's cleared cookie wins only if its response arrives after both. An
+application that must end every session of a user for certain sets `signIn.sessionStamp` (below).
 
 **Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
 Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
@@ -161,13 +162,14 @@ SessionPlugin({ secret, store: myOwnStore }); // any ISessionStore
 **Anonymous sessions stay in the cookie** (M113e). On the store strategy, a session holding only the
 reserved keys — the form-CSRF token and the tenant binding — is sealed into the cookie and writes no
 store row, so a public page rendering a form does not add a row per visitor. The first write of any
-other key (signing in) moves the session into the store, and clearing every other key (signing out)
-deletes the row again, so a copy of the signed-in cookie restores nothing. Promotion to the store
-rotates the session id, so a copied anonymous cookie can never read the signed-in row. The reserved
-keys need no revocation, and the cookie is sealed under the same keys as every other one; under
-`mode: 'sign'` the browser can read its own CSRF token, which the form already shows it. Pending
-sign-in state from `auth-plugin` (state, nonce, PKCE verifier) is not a reserved key and still goes
-to the store.
+other key (signing in) moves the session into the store, and signing out deletes the row again, so a
+copy of the signed-in cookie restores nothing. A sign-out is `destroy()`, `clear()`, or a
+`regenerate()` that leaves only reserved keys. Deleting the last key with `delete()` is not one: the
+session stays in the store, empty. Promotion to the store rotates the session id, so a copied
+anonymous cookie can never read the signed-in row. The reserved keys need no revocation, and the
+cookie is sealed under the same keys as every other one; under `mode: 'sign'` the browser can read
+its own CSRF token, which the form already shows it. Pending sign-in state from `auth-plugin`
+(state, nonce, PKCE verifier) is not a reserved key and still goes to the store.
 
 > **`store: 'cache'` shares a blast radius.** Sessions live in the same cache as your application
 > data, so a `cache.clear()` from anywhere logs everybody out. Keys are namespaced (`session:` by

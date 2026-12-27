@@ -452,6 +452,34 @@ describe.each(CASES)(
       expect(await userOf(service, renewed)).toBe('u1');
     });
 
+    it.each(['destroy', 'clear'] as const)(
+      'a late regeneration after %s() of the renewed session is refused',
+      async (how) => {
+        const { service, late, lateSession, renewed } = await overtaken();
+        const out = makeContext({ headers: { cookie: renewed } });
+        const leaving = await service.load(out.ctx);
+        leaving[how]();
+        await service.commit(out.ctx, leaving);
+        lateSession.regenerate();
+        expect(await service.commit(late.ctx, lateSession)).toBe('refused');
+        expect(late.response.setCookies()).toEqual([]);
+      },
+    );
+
+    it('a late regeneration after a sign-out two renewals on is refused', async () => {
+      const { service, late, lateSession, renewed } = await overtaken();
+      const second = makeContext({ headers: { cookie: renewed } });
+      const secondSession = await service.load(second.ctx);
+      secondSession.regenerate();
+      await service.commit(second.ctx, secondSession);
+      const out = makeContext({ headers: { cookie: cookieOf(second.response.setCookies()) } });
+      const leaving = await service.load(out.ctx);
+      leaving.destroy();
+      await service.commit(out.ctx, leaving);
+      lateSession.regenerate();
+      expect(await service.commit(late.ctx, lateSession)).toBe('refused');
+    });
+
     it('a sign-out by clear() also ends the renewed session', async () => {
       const { service, late, lateSession, renewed } = await overtaken();
       lateSession.clear();
@@ -460,6 +488,47 @@ describe.each(CASES)(
     });
   },
 );
+
+describe('a sign-out of the renewed session while a late regeneration writes', () => {
+  /** Renews a session, and holds a second regeneration of it at its row write. */
+  async function heldAtWrite() {
+    const store = new PausingStore(await STORES[0]![1]());
+    const service = await createService(store);
+    const cookie = await signedIn(service);
+    const late = makeContext({ headers: { cookie } });
+    const lateSession = await service.load(late.ctx);
+    const first = makeContext({ headers: { cookie } });
+    const firstSession = await service.load(first.ctx);
+    firstSession.regenerate();
+    await service.commit(first.ctx, firstSession);
+    lateSession.regenerate();
+    const { landed, release } = store.pauseNextWrite();
+    const committing = service.commit(late.ctx, lateSession);
+    await landed;
+    return { store, release, service, late, lateSession, committing, renewed: first };
+  }
+
+  it('is refused and leaves no row', async () => {
+    const { store, release, service, late, lateSession, committing, renewed } = await heldAtWrite();
+    const out = makeContext({ headers: { cookie: cookieOf(renewed.response.setCookies()) } });
+    const leaving = await service.load(out.ctx);
+    leaving.destroy();
+    await service.commit(out.ctx, leaving);
+    release();
+    expect(await committing).toBe('refused');
+    expect(late.response.setCookies()).toEqual([]);
+    expect(await store.read(lateSession.id)).toBeNull();
+  });
+
+  it('commits when nobody signed out', async () => {
+    const { release, service, late, committing, renewed } = await heldAtWrite();
+    release();
+    expect(await committing).toBe('written');
+    for (const { response } of [late, renewed]) {
+      expect(await userOf(service, cookieOf(response.setCookies()))).toBe('u1');
+    }
+  });
+});
 
 describe('a sign-out racing a regeneration past its fence', () => {
   it('also ends the session the regeneration moved to', async () => {

@@ -147,6 +147,14 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
   must pass on `setNow`.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
 
+### Sign out with destroy() or clear()
+
+**Who:** applications with `SessionPlugin({ store })` that sign out with `session.delete('user')`.
+
+Deleting the last key keeps the session in the store, empty. The session keeps its id, and a
+`regenerate()` running at the same time can keep the visitor signed in. Call `destroy()` or
+`clear()` to sign out. `@setu-ts/auth-plugin` already does.
+
 ### Keep sessions in a store that does not evict them
 
 **Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'`, or call

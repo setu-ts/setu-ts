@@ -140,6 +140,9 @@ All notable changes to this project are documented here. The format follows
   with `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` has already
   moved the session to a new id
   ([upgrade step](docs/upgrading.md#keep-sessions-in-a-store-that-does-not-evict-them)).
+- **BREAKING — session-plugin** (PR pending) — Deleting the last key of a stored session no longer
+  ends it; `destroy()`, `clear()` and a `regenerate()` that leaves no application key do
+  ([upgrade step](docs/upgrading.md#sign-out-with-destroy-or-clear)).
 
 ### Added
 
@@ -456,6 +459,8 @@ All notable changes to this project are documented here. The format follows
 
 - **session-plugin** (PR pending) — A sign-out whose cookie names an id already replaced also ends
   the session it was replaced with, when the request commits its session.
+- **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
+  another `regenerate()` had renewed it.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
   store no response to a request whose authentication could not be checked.
 - **common, cache, queue, scheduler, idempotency, auth** (PR pending) — Closing a Redis client waits
