@@ -5,6 +5,7 @@
  * (`fromNodeRedis(() => ...)`) and a client built from the URL are the lock's own
  * and are ended exactly once.
  */
+import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { fromNodeRedis } from '@setu-ts/common';
 import type { NodeRedisClientLike } from '@setu-ts/common';
@@ -150,7 +151,11 @@ describe('RedisLock client ownership', () => {
     async (status) => {
       const client = new FakeIoredis();
       client.status = status;
-      const lock = new RedisLock({ url: 'redis://localhost:6379', client });
+      const lock = new RedisLock({
+        runtime: new FakeRuntime(),
+        url: 'redis://localhost:6379',
+        client,
+      });
       await lock.connect();
       // The lock does not open a given client: the application connects it.
       expect(client.connectCount).toBe(0);
@@ -167,10 +172,18 @@ describe('RedisLock client ownership', () => {
   it('a second lock starts with the same given client', async () => {
     const client = new FakeIoredis();
     client.status = 'ready';
-    const first = new RedisLock({ url: 'redis://localhost:6379', client });
+    const first = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client,
+    });
     await first.connect();
     await first.disconnect();
-    const second = new RedisLock({ url: 'redis://localhost:6379', client });
+    const second = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client,
+    });
     await second.connect();
     await expect(second.acquire('key', 5000)).resolves.toBeTruthy();
     await second.disconnect();
@@ -180,7 +193,11 @@ describe('RedisLock client ownership', () => {
   it('ends a factory-built adapter exactly once', async () => {
     const raw = nodeFake();
     const adapter = fromNodeRedis(() => raw);
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: adapter });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: adapter,
+    });
     await lock.connect();
     await lock.acquire('key', 5000);
     await lock.disconnect();
@@ -190,10 +207,63 @@ describe('RedisLock client ownership', () => {
 
   it('ends a client built from the URL exactly once', async () => {
     builtInstances.length = 0;
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     await lock.connect();
     await lock.disconnect();
     expect(builtInstances).toHaveLength(1);
     expect(builtInstances[0]!.quitCount).toBe(1);
   });
 });
+
+it('forces an owned client closed when graceful shutdown rejects and warns once', async () => {
+  const raw = nodeFake();
+  const destroy = vi.spyOn(raw, 'destroy');
+  const reporter = vi.fn();
+  vi.spyOn(raw, 'close').mockRejectedValueOnce(new Error('Redis stopped'));
+  const lock = new RedisLock({
+    runtime: new FakeRuntime(),
+    url: 'redis://localhost:6379',
+    client: fromNodeRedis(() => raw),
+    reportWarning: reporter,
+  });
+  await lock.connect();
+  await lock.acquire('job', 5000);
+  await expect(lock.disconnect()).resolves.toBeUndefined();
+  await expect(lock.disconnect()).resolves.toBeUndefined();
+  expect(destroy).toHaveBeenCalled();
+  expect(raw.isOpen).toBe(false);
+  expect(reporter).toHaveBeenCalledExactlyOnceWith(
+    'scheduler-plugin: Redis lock client did not close gracefully',
+  );
+});
+
+it.each([0, 50])(
+  'forces an owned client closed at the configured shutdown bound %s',
+  async (commandTimeoutMs) => {
+    const runtime = new FakeRuntime();
+    const raw = nodeFake();
+    const reporter = vi.fn();
+    const hung = Promise.withResolvers<void>();
+    const close = vi.spyOn(raw, 'close').mockReturnValue(hung.promise);
+    const lock = new RedisLock({
+      runtime,
+      url: 'redis://localhost:6379',
+      commandTimeoutMs,
+      client: fromNodeRedis(() => raw, { commandTimeoutMs: 0 }),
+      reportWarning: reporter,
+    });
+    await lock.connect();
+    await lock.acquire('job', 5000);
+    const stopping = lock.disconnect();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    const start = runtime.now();
+    const bound = commandTimeoutMs || 5000;
+    await runtime.advanceTo(start + bound - 1);
+    expect(raw.isOpen).toBe(true);
+    await runtime.advanceTo(start + bound);
+    await stopping;
+    expect(raw.isOpen).toBe(false);
+    expect(reporter).toHaveBeenCalledTimes(1);
+    hung.resolve();
+  },
+);

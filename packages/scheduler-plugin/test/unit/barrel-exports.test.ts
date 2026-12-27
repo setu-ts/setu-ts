@@ -34,6 +34,7 @@ describe('barrel exports', () => {
     const lockOptions: DistributedLockOptions = {
       enabled: true,
       storage: 'redis',
+      keyPrefix: 'test:',
       url: 'redis://localhost:6379',
       ttlMs: 30000,
       client,
@@ -54,6 +55,7 @@ describe('barrel exports', () => {
       name: 'send-followup',
       data: { userId: '123' },
       attempts: 1,
+      signal: new AbortController().signal,
     };
     const handler: SchedulerJobHandler<{ userId: string }> = (j) => {
       expect(j.data.userId).toBe('123');

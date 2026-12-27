@@ -68,6 +68,7 @@ describe('resolveLock', () => {
         distributedLock: {
           lock: custom,
           storage: 'redis',
+          keyPrefix: 'test:',
           enabled: true,
           url: 'redis://localhost:6379',
         },
@@ -80,7 +81,7 @@ describe('resolveLock', () => {
   it('returns a RedisLock over the injected client when storage is redis', async () => {
     const client = new FakeRedisClient();
     const lock = await resolveLock(
-      { distributedLock: { enabled: true, storage: 'redis', client } },
+      { distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client } },
       new FakeRuntime(),
       { report: () => {}, recovered: () => {} },
     );
@@ -95,7 +96,7 @@ describe('resolveLock', () => {
 
   it('builds a RedisLock with the default url and no reporter when none is given', async () => {
     const lock = await resolveLock(
-      { distributedLock: { enabled: true, storage: 'redis' } },
+      { distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:' } },
       new FakeRuntime(),
     );
     expect(lock).toBeInstanceOf(RedisLock);

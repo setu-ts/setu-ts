@@ -61,6 +61,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
                   distributedLock: {
                     enabled: true,
                     storage: 'redis',
+                    keyPrefix: `scheduler-test:${crypto.randomUUID()}:`,
                     ...options,
                   },
                 }),
@@ -90,7 +91,12 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
             RuntimePlugin(),
             loggerPlugin(new RecordingLogger()),
             SchedulerPlugin({
-              distributedLock: { enabled: true, storage: 'redis', client: injected },
+              distributedLock: {
+                enabled: true,
+                storage: 'redis',
+                keyPrefix: `scheduler-test:${crypto.randomUUID()}:`,
+                client: injected,
+              },
             }),
           ],
         });

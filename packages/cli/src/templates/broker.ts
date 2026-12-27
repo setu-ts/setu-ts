@@ -85,12 +85,14 @@ function withTransportNote(host: ResolvedHost, spec: BrokerSpec): ResolvedHost {
  * @param builder - The arm's `messagingArgs` or `queueArgs`
  * @param spec - The selected transport, which declares a connection
  * @param override - The workspace's replacement fallback, when it set one
+ * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
  * @returns The option literal, indented for an eight-space property
  */
 export function starterOptionLiteral(
   builder: ArmArgsBuilder,
   spec: BrokerSpec,
   override?: string,
+  projectName?: string,
 ): string {
   const connection = spec.connection!;
   // The read's first column once shifted: the property sits at 10 and the one long
@@ -104,7 +106,9 @@ export function starterOptionLiteral(
       ? undefined
       : renderConfigConditionalSpread(adminEntry.variable, adminEntry.option);
   return reindentLiteral(
-    wrapPluginArgs(builder(renderConfigConnection(connection, override, column, 8), admin)),
+    wrapPluginArgs(
+      builder(renderConfigConnection(connection, override, column, 8), admin, projectName),
+    ),
     6,
     8,
   );

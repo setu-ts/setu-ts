@@ -1,6 +1,7 @@
 /**
  * Tests for RedisLock with fake ioredis client.
  */
+import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRedisLockClient,
@@ -15,7 +16,11 @@ import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 describe('RedisLock', () => {
   it('acquires lock via SET NX PX', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     const token = await lock.acquire('key1', 5000);
     expect(token).toBeTruthy();
@@ -25,7 +30,11 @@ describe('RedisLock', () => {
 
   it('returns null when key is held', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     const token = await lock.acquire('key1', 5000);
     expect(token).toBeTruthy();
@@ -37,7 +46,11 @@ describe('RedisLock', () => {
 
   it('releases with token-checked delete', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     const token = await lock.acquire('key1', 5000);
     await lock.release('key1', token!);
@@ -49,7 +62,11 @@ describe('RedisLock', () => {
 
   it('does not release with wrong token', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     await lock.acquire('key1', 5000);
     await lock.release('key1', 'wrong-token');
@@ -60,7 +77,7 @@ describe('RedisLock', () => {
   });
 
   it('throws when not connected', async () => {
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     try {
       await lock.acquire('key1', 5000);
       throw new Error('expected throw');
@@ -71,28 +88,36 @@ describe('RedisLock', () => {
 
   it('connect is idempotent (already connected)', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     await lock.connect(); // no error
     await lock.disconnect();
   });
 
   it('disconnect is safe when already disconnected', async () => {
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     // Not connected — disconnect should not throw
     await lock.disconnect();
   });
 
   it('disconnect leaves a client the application passed in open', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     await lock.disconnect();
     expect(fake.calls.some((c) => c.method === 'quit')).toBe(false);
   });
 
   it('release does nothing when not connected', async () => {
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     // Not connected — release should not throw
     await lock.release('key1', 'some-token');
   });
@@ -100,6 +125,7 @@ describe('RedisLock', () => {
   it('injected invalid client throws on connect', async () => {
     const badClient = { notAValidClient: true };
     const lock = new RedisLock({
+      runtime: new FakeRuntime(),
       url: 'redis://localhost:6379',
       client: badClient as unknown as IRedisLockClient,
     });
@@ -113,28 +139,32 @@ describe('RedisLock', () => {
 
   it('connect is idempotent when already connected', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     await lock.connect(); // Should not throw
     await lock.disconnect();
   });
 
   it('disconnect when already disconnected is safe', async () => {
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     await lock.disconnect(); // Should not throw when not connected
   });
 
   it('lazy-loads ioredis when no client injected', () => {
     // This test covers the lazy-load path where ioredis is imported at runtime
     // Note: This test may fail in environments without ioredis installed
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     // Don't actually connect - just verify the lock can be constructed
     expect(lock).toBeDefined();
   });
 
   it('connect without injected client attempts lazy load', async () => {
     // Create lock without injected client - connect() will try to lazy-load ioredis
-    const lock = new RedisLock({ url: 'redis://localhost:6379' });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
     // The lazy-load path is exercised here - it may fail if ioredis is not available
     // but the code path is covered
     try {
@@ -157,7 +187,11 @@ describe('RedisLock reachability (M113b)', () => {
         return Promise.resolve('PONG');
       },
     });
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client,
+    });
     expect(await lock.isHealthy()).toBe(false);
     expect(calls).toBe(0);
     await lock.connect();
@@ -172,7 +206,11 @@ describe('RedisLock reachability (M113b)', () => {
     const client = Object.assign(new FakeRedisClient(), {
       ping: () => Promise.reject(new Error('Command timed out')),
     });
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client,
+    });
     await lock.connect();
     try {
       expect(await lock.isHealthy()).toBe(false);
@@ -182,7 +220,11 @@ describe('RedisLock reachability (M113b)', () => {
   });
 
   it('accepts a client without PING and reports unknown', async () => {
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: new FakeRedisClient() });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: new FakeRedisClient(),
+    });
     await lock.connect();
     try {
       expect(await lock.isHealthy()).toBeUndefined();
@@ -234,7 +276,11 @@ describe('validateClient', () => {
 describe('RedisLock C2 - PX flag', () => {
   it('acquires lock via SET NX PX (C2)', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     const token = await lock.acquire('key1', 5000);
     expect(token).toBeTruthy();
@@ -253,7 +299,11 @@ describe('RedisLock C2 - PX flag', () => {
 describe('RedisLock - integer PX', () => {
   it('rounds a fractional TTL up to whole milliseconds', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     await lock.acquire('key1', 30_000.25);
     const setCall = fake.calls.find((c) => c.method === 'set');
@@ -267,7 +317,11 @@ describe('RedisLock - integer PX', () => {
 describe('RedisLock C5 - atomic release', () => {
   it('releases lock via atomic EVAL (C5)', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     const token = await lock.acquire('key1', 5000);
     expect(token).toBeTruthy();
@@ -286,7 +340,11 @@ describe('RedisLock C5 - atomic release', () => {
 
   it('atomic release does not delete if token mismatch (C5)', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
     const token1 = await lock.acquire('key1', 5000);
     expect(token1).toBeTruthy();
@@ -303,7 +361,11 @@ describe('RedisLock C5 - atomic release', () => {
 
   it('atomic release handles race where key expired and re-acquired (C5)', async () => {
     const fake = new FakeRedisClient();
-    const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://localhost:6379',
+      client: fake,
+    });
     await lock.connect();
 
     // First instance acquires lock
@@ -334,6 +396,7 @@ describe('RedisLock N2 - error message', () => {
   it('error message includes get and eval (N2)', async () => {
     const badClient = { notAValidClient: true };
     const lock = new RedisLock({
+      runtime: new FakeRuntime(),
       url: 'redis://localhost:6379',
       client: badClient as unknown as IRedisLockClient,
     });
@@ -378,18 +441,32 @@ describe('RedisLock command bound (M101a V8-24)', () => {
 
   it('defaults the bound to the M98l value', () => {
     expect(DEFAULT_REDIS_COMMAND_TIMEOUT_MS).toBe(15_000);
-    expect(() => new RedisLock({ url: 'redis://h:1' })).not.toThrow();
+    expect(() => new RedisLock({ runtime: new FakeRuntime(), url: 'redis://h:1' })).not.toThrow();
   });
 
   it('refuses an out-of-range commandTimeoutMs without echoing it', () => {
     for (const value of [Number.NaN, -1, 2 ** 31, Number.POSITIVE_INFINITY]) {
-      expect(() => new RedisLock({ url: 'redis://h:1', commandTimeoutMs: value })).toThrow(
+      expect(
+        () =>
+          new RedisLock({
+            runtime: new FakeRuntime(),
+            url: 'redis://h:1',
+            commandTimeoutMs: value,
+          }),
+      ).toThrow(
         'scheduler-plugin: commandTimeoutMs must be a number from 0 to 2147483647 ' +
           '(0 disables the bound)',
       );
     }
     for (const value of [0, 2_147_483_647]) {
-      expect(() => new RedisLock({ url: 'redis://h:1', commandTimeoutMs: value })).not.toThrow();
+      expect(
+        () =>
+          new RedisLock({
+            runtime: new FakeRuntime(),
+            url: 'redis://h:1',
+            commandTimeoutMs: value,
+          }),
+      ).not.toThrow();
     }
   });
 
@@ -409,7 +486,7 @@ describe('RedisLock command bound (M101a V8-24)', () => {
 
   it('a SET that applies and then rejects is released with its own key and token', async () => {
     const fake = new AppliedThenTimedOut();
-    const lock = new RedisLock({ url: 'redis://h:1', client: fake });
+    const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://h:1', client: fake });
     await lock.connect();
 
     await expect(lock.acquire('job', 30_000)).rejects.toThrow('Command timed out');
@@ -429,7 +506,11 @@ describe('RedisLock command bound (M101a V8-24)', () => {
         return Promise.reject(new Error('eval also failed'));
       }
     }
-    const lock = new RedisLock({ url: 'redis://h:1', client: new BothFail() });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://h:1',
+      client: new BothFail(),
+    });
     await lock.connect();
     await expect(lock.acquire('job', 30_000)).rejects.toThrow('Command timed out');
     await lock.disconnect();
@@ -443,7 +524,7 @@ describe('RedisLock — the guarded import (M113d §3.1)', () => {
       throw new Error('Cannot find package');
     });
     try {
-      const lock = new RedisLock({ url: 'redis://localhost:6379' });
+      const lock = new RedisLock({ runtime: new FakeRuntime(), url: 'redis://localhost:6379' });
       let caught: unknown;
       try {
         await lock.connect();
@@ -456,6 +537,116 @@ describe('RedisLock — the guarded import (M113d §3.1)', () => {
       expect(loadError.cause).toBeInstanceOf(Error);
     } finally {
       vi.doUnmock('ioredis');
+    }
+  });
+});
+
+describe('RedisLock uncertain claims', () => {
+  it('retries a lost claim release and clears the token before acquiring the key again', async () => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    const set = client.set.bind(client);
+    vi.spyOn(client, 'set').mockImplementationOnce(async (...args) => {
+      await set(...args);
+      throw new Error('The SET answer was lost');
+    });
+    const release = vi
+      .spyOn(client, 'eval')
+      .mockRejectedValueOnce(new Error('Redis did not answer'));
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+    await lock.connect();
+    try {
+      await expect(lock.acquire('key', 5000)).rejects.toThrow('The SET answer was lost');
+      expect(await client.get('key')).not.toBeNull();
+      await runtime.advanceTo(runtime.now() + 999);
+      expect(release).toHaveBeenCalledTimes(1);
+      await runtime.advanceTo(runtime.now() + 1);
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(await client.get('key')).toBeNull();
+
+      vi.spyOn(client, 'set').mockImplementationOnce(async (...args) => {
+        await set(...args);
+        throw new Error('The next SET answer was lost');
+      });
+      release.mockRejectedValueOnce(new Error('Redis did not answer'));
+      await expect(lock.acquire('key', 5000)).rejects.toThrow('The next SET answer was lost');
+      // Let the refused release settle without advancing the retry clock.
+      await runtime.advanceTo(runtime.now());
+      await expect(lock.acquire('key', 5000)).resolves.toBeTypeOf('string');
+      const lastRelease = release.mock.calls.at(-1)!;
+      const successfulSet = client.calls.filter((call) => call.method === 'set').at(-1)!;
+      expect(lastRelease[3]).not.toBe(successfulSet.args[1]);
+      expect(await client.get('key')).toBe(successfulSet.args[1]);
+    } finally {
+      await lock.disconnect();
+      client.reset();
+    }
+  });
+
+  it.each(['expiry', 'stop'] as const)('stops uncertain releases on %s', async (mode) => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    vi.spyOn(client, 'set').mockRejectedValue(new Error('SET did not answer'));
+    const release = vi.spyOn(client, 'eval').mockRejectedValue(new Error('EVAL did not answer'));
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+    await lock.connect();
+    try {
+      await expect(lock.acquire('key', 2500)).rejects.toThrow('SET did not answer');
+      if (mode === 'stop') await lock.disconnect();
+      await runtime.advanceTo(runtime.now() + 30_000);
+      expect(release).toHaveBeenCalledTimes(mode === 'stop' ? 1 : 2);
+      expect(runtime.getPendingTimerCount()).toBe(0);
+    } finally {
+      await lock.disconnect();
+      client.reset();
+    }
+  });
+
+  it('clears the deadline of an unanswered recovery command when stopped', async () => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    vi.spyOn(client, 'set').mockRejectedValueOnce(new Error('SET did not answer'));
+    const release = vi.spyOn(client, 'eval').mockImplementation(() => new Promise(() => {}));
+    const lock = new RedisLock({
+      runtime,
+      url: 'redis://localhost:6379',
+      client,
+      acquireTimeoutMs: 100,
+    });
+    await lock.connect();
+    await expect(lock.acquire('key', 5000)).rejects.toThrow('SET did not answer');
+    expect(release).toHaveBeenCalledTimes(1);
+    await lock.disconnect();
+    await runtime.advanceTo(runtime.now());
+    expect(runtime.getPendingTimerCount()).toBe(0);
+    await runtime.advanceTo(runtime.now() + 5000);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a fresh acquire while its old release is unanswered', async () => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    const set = vi.spyOn(client, 'set').mockRejectedValueOnce(new Error('SET did not answer'));
+    const release = vi.spyOn(client, 'eval').mockImplementation(() => new Promise(() => {}));
+    const lock = new RedisLock({
+      runtime,
+      url: 'redis://localhost:6379',
+      client,
+      acquireTimeoutMs: 100,
+    });
+    await lock.connect();
+    try {
+      await expect(lock.acquire('key', 5000)).rejects.toThrow('SET did not answer');
+      const acquiring = expect(lock.acquire('key', 5000)).rejects.toThrow(
+        'Redis lock release timed out',
+      );
+      await runtime.advanceTo(runtime.now() + 100);
+      await acquiring;
+      expect(set).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      await lock.disconnect();
+      client.reset();
     }
   });
 });

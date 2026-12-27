@@ -85,12 +85,14 @@ export function resolveLockTimeouts(options: DistributedLockOptions | undefined)
  * @param connectionErrorReporter - Receives the connection errors of the Redis
  *   lock's client, also of an injected one; unused for an injected lock and for
  *   `MemoryLock`
+ * @param reportWarning - Reports a failed graceful close. @since 0.15.0
  * @returns The resolved lock implementation
  */
 export async function resolveLock(
   options: SchedulerPluginOptions | undefined,
   runtime: IRuntimeServices,
   connectionErrorReporter?: ConnectionErrorReporter,
+  reportWarning?: (message: string) => void,
 ): Promise<IDistributedLock> {
   const distOpts = options?.distributedLock;
 
@@ -103,7 +105,9 @@ export async function resolveLock(
   if (distOpts?.enabled && distOpts.storage === 'redis') {
     return new RedisLock({
       url: distOpts.url ?? 'redis://localhost:6379',
-      commandTimeoutMs: resolveLockTimeouts(distOpts).commandTimeoutMs,
+      runtime,
+      ...resolveLockTimeouts(distOpts),
+      ...(reportWarning === undefined ? {} : { reportWarning }),
       ...(distOpts.client !== undefined
         ? { client: distOpts.client as import('../interfaces/index.ts').IRedisLockClient }
         : {}),

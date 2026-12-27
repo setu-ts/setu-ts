@@ -26,7 +26,7 @@ import type {
   SchedulerDiagnosticsRecord,
 } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
-import { RuntimePlugin } from '@setu-ts/runtime';
+import { createNodeRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { HealthPlugin } from '@setu-ts/health-plugin';
 
 import { SchedulerPlugin } from '../../src/index.ts';
@@ -87,6 +87,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
               distributedLock: {
                 enabled: true,
                 storage: 'redis',
+                keyPrefix: `scheduler-test:${crypto.randomUUID()}:`,
                 ...redisOptions(redisVariant, url, BOUND_MS),
               },
             }),
@@ -134,6 +135,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
               distributedLock: {
                 enabled: true,
                 storage: 'redis',
+                keyPrefix: `scheduler-test:${crypto.randomUUID()}:`,
                 ...redisOptions(redisVariant, url),
                 acquireTimeoutMs: BOUND_MS,
               },
@@ -204,7 +206,11 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
       it('a paused SET rejects inside the command bound and leaves no key held after unpause', async () => {
         const { url, port } = target();
         const containerId = await containerIdForPort(port);
-        const lock = new RedisLock({ url, ...redisOptions(redisVariant, url, BOUND_MS) });
+        const lock = new RedisLock({
+          runtime: createNodeRuntimeServices(),
+          url,
+          ...redisOptions(redisVariant, url, BOUND_MS),
+        });
         await lock.connect();
         const key = `m101a-lock-${crypto.randomUUID()}`;
 

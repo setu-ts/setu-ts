@@ -78,7 +78,7 @@ describe('SchedulerService drain', () => {
     await draining;
     expect(drained).toBe(true);
     // The overlap mutex was released: a second holder acquires it at once.
-    expect(await lock.acquire('scheduler:job:job', 1000)).not.toBeNull();
+    expect(await lock.acquire('scheduler:run:job', 1000)).not.toBeNull();
     expect(runtime.getPendingTimerCount()).toBe(0);
   });
 
@@ -114,12 +114,12 @@ describe('SchedulerService drain', () => {
       const handler = vi.fn();
       await service.every('job', 100, handler);
       const due = await service.getNextRun('job');
-      const slotKey = `scheduler:job:job:${String(due)}`;
+      const slotKey = `scheduler:slot:${String(due)}:job`;
       const gate = deferred();
       const acquire = lock.acquire.bind(lock);
       vi.spyOn(lock, 'acquire').mockImplementation(async (key, ttlMs) => {
         const token = await acquire(key, ttlMs);
-        if (key === (step === 'the slot' ? slotKey : 'scheduler:job:job')) await gate.promise;
+        if (key === (step === 'the slot' ? slotKey : 'scheduler:run:job')) await gate.promise;
         return token;
       });
       await runtime.advanceTo(due);
@@ -129,7 +129,7 @@ describe('SchedulerService drain', () => {
       expect(handler).not.toHaveBeenCalled();
       // Another replica can still claim this fire, and run it.
       expect(await acquire(slotKey, 1000)).not.toBeNull();
-      expect(await acquire('scheduler:job:job', 1000)).not.toBeNull();
+      expect(await acquire('scheduler:run:job', 1000)).not.toBeNull();
     },
   );
 
@@ -142,7 +142,7 @@ describe('SchedulerService drain', () => {
     const due = await service.getNextRun('job');
     await runtime.advanceTo(due);
     await service.drain();
-    expect(await lock.acquire(`scheduler:job:job:${String(due)}`, 1000)).toBeNull();
+    expect(await lock.acquire(`scheduler:slot:${String(due)}:job`, 1000)).toBeNull();
   });
 
   it('shares one promise across repeated calls', async () => {
@@ -238,7 +238,7 @@ describe('SchedulerService drain', () => {
     const gate = deferred();
     const acquire = lock.acquire.bind(lock);
     vi.spyOn(lock, 'acquire').mockImplementation(async (key, ttl) => {
-      if (key === 'scheduler:job:job') await gate.promise;
+      if (key === 'scheduler:run:job') await gate.promise;
       return acquire(key, ttl);
     });
     const handler = vi.fn();

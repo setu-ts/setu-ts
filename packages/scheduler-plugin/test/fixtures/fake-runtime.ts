@@ -18,7 +18,7 @@ export interface PendingTimer {
   fn: () => void | Promise<void>;
   /** Delay in ms. */
   delay: number;
-  /** Absolute epoch deadline, used only by advanceTo. */
+  /** Absolute monotonic deadline, used only by advanceTo. */
   dueAt: number;
   /** Whether this is an interval. */
   interval: boolean;
@@ -31,6 +31,7 @@ export interface PendingTimer {
 export class FakeRuntime implements IRuntimeServices {
   /** Controlled epoch time (ms). */
   #time = 1_700_000_000_000;
+  #monotonic = 0;
 
   /** Pending timers. */
   #timers: Map<number, PendingTimer> = new Map();
@@ -85,7 +86,7 @@ export class FakeRuntime implements IRuntimeServices {
   }
 
   hrtime(): number {
-    return this.#time;
+    return this.#monotonic;
   }
 
   /**
@@ -96,6 +97,7 @@ export class FakeRuntime implements IRuntimeServices {
    */
   async advance(ms: number): Promise<void> {
     this.#time += ms;
+    this.#monotonic += ms;
 
     // Fire timers whose delay has elapsed
     const fired: PendingTimer[] = [];
@@ -135,18 +137,21 @@ export class FakeRuntime implements IRuntimeServices {
    */
   async advanceTo(epochMs: number): Promise<void> {
     await setImmediate();
+    const target = this.#monotonic + (epochMs - this.#time);
     while (true) {
       if (this.#timerErrors.length > 0) {
         throw this.#timerErrors.shift();
       }
       let next: PendingTimer | undefined;
       for (const timer of this.#timers.values()) {
-        if (timer.dueAt <= epochMs && (next === undefined || timer.dueAt < next.dueAt)) {
+        if (timer.dueAt <= target && (next === undefined || timer.dueAt < next.dueAt)) {
           next = timer;
         }
       }
       if (next === undefined) break;
-      this.#time = next.dueAt;
+      const elapsed = Math.max(0, next.dueAt - this.#monotonic);
+      this.#time += elapsed;
+      this.#monotonic += elapsed;
       if (next.interval) {
         next.dueAt += next.delay;
       } else {
@@ -163,6 +168,7 @@ export class FakeRuntime implements IRuntimeServices {
     if (this.#timerErrors.length > 0) {
       throw this.#timerErrors.shift();
     }
+    this.#monotonic = target;
     this.#time = epochMs;
   }
 
@@ -196,7 +202,7 @@ export class FakeRuntime implements IRuntimeServices {
   setTimeout(fn: () => void, ms: number): TimerHandle {
     const id = this.#nextId++;
     const delay = ms > 2_147_483_647 || Number.isNaN(ms) ? 1 : ms;
-    this.#timers.set(id, { id, fn, delay, dueAt: this.#time + delay, interval: false });
+    this.#timers.set(id, { id, fn, delay, dueAt: this.#monotonic + delay, interval: false });
     return id;
   }
 
@@ -207,7 +213,7 @@ export class FakeRuntime implements IRuntimeServices {
   setInterval(fn: () => void, ms: number): TimerHandle {
     const id = this.#nextId++;
     const delay = ms > 2_147_483_647 || Number.isNaN(ms) ? 1 : ms;
-    this.#timers.set(id, { id, fn, delay, dueAt: this.#time + delay, interval: true });
+    this.#timers.set(id, { id, fn, delay, dueAt: this.#monotonic + delay, interval: true });
     return id;
   }
 

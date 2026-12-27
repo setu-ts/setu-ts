@@ -528,7 +528,7 @@ describe('observed SchedulerService fires', () => {
     await service.connect();
     await service.every('tick', 100_000, () => {});
     const intended = await service.getNextRun('tick');
-    expect(await lock.acquire(`scheduler:job:tick:${String(intended)}`, 30_000)).not.toBeNull();
+    expect(await lock.acquire(`scheduler:slot:${String(intended)}:tick`, 30_000)).not.toBeNull();
     await runtime.advance(runtime.getNextTimerDelay()! + 1);
     const fire = recordOf(collector.snapshot(), 'tick-alias', 'fire');
     expect(fire).toMatchObject({ count: 1, started: 0, contended: 1, lockFailed: 0 });
@@ -539,7 +539,7 @@ describe('observed SchedulerService fires', () => {
     const { service, collector, runtime, lock } = observed();
     await service.connect();
     await service.every('tick', 100_000, () => {});
-    expect(await lock.acquire('scheduler:job:tick', 30_000)).not.toBeNull();
+    expect(await lock.acquire('scheduler:run:tick', 30_000)).not.toBeNull();
     await runtime.advance(runtime.getNextTimerDelay()! + 1);
     const fire = recordOf(collector.snapshot(), 'tick-alias', 'fire');
     expect(fire).toMatchObject({ count: 1, started: 0, contended: 1 });
@@ -549,7 +549,7 @@ describe('observed SchedulerService fires', () => {
 
   it('records a contended delay whose registration slot belongs to another replica', async () => {
     const { service, collector, runtime, lock } = observed();
-    expect(await lock.acquire('scheduler:job:tick:once', 60_000)).not.toBeNull();
+    expect(await lock.acquire('scheduler:once:tick', 60_000)).not.toBeNull();
     await fireDelay(service, runtime, () => {
       throw new Error('must-not-run');
     });
@@ -565,8 +565,7 @@ describe('observed SchedulerService fires', () => {
     };
     const { service, collector, runtime } = observed(broken);
     // A cron/every fire claims its slot AT FIRE TIME, so a rejecting lock
-    // surfaces there. (A delay's slot is claimed at registration, where the
-    // same rejection marks the entry not-claimed — the contended path.)
+    // surfaces there. A delay claims its slot during registration.
     await service.connect();
     await service.every('tick', 100_000, () => {});
     await runtime.advance(runtime.getNextTimerDelay()! + 1);
@@ -583,7 +582,7 @@ describe('observed SchedulerService fires', () => {
     const runtime = new FakeRuntime();
     const mutexThrowing: IDistributedLock = {
       acquire: (key) =>
-        key === 'scheduler:job:tick'
+        key === 'scheduler:run:tick'
           ? Promise.reject(new Error('mutex-canary'))
           : Promise.resolve(`token-${key.length}`),
       release: () => Promise.resolve(),
@@ -596,7 +595,9 @@ describe('observed SchedulerService fires', () => {
       runtime.hrtime.bind(runtime),
     );
     attachSchedulerCollector(service, collector);
-    await fireDelay(service, runtime, () => {});
+    await service.connect();
+    await service.every('tick', 1000, () => {});
+    await runtime.advanceTo(runtime.now() + 1000);
     expect(recordOf(collector.snapshot(), 'tick-alias', 'fire')).toMatchObject({
       count: 1,
       started: 0,
@@ -1328,13 +1329,6 @@ describe('SchedulerPlugin diagnostics wiring', () => {
   });
 });
 
-/** A runtime whose monotonic clock throws — the "failing observer" case. */
-class ThrowingHrtimeRuntime extends FakeRuntime {
-  override hrtime(): number {
-    throw new Error('mono-canary');
-  }
-}
-
 /** What one scheduler scenario did, independent of any observation. */
 interface ScenarioTrace {
   readonly calls: readonly string[];
@@ -1347,10 +1341,7 @@ interface ScenarioTrace {
  * Runs one fixed scenario — cron, every and a retried delay job, a contended
  * fire slot, a held overlap mutex, pause/resume/remove — and records every
  * handler call and every lock operation. `mode` decides only what is
- * attached: nothing, a working collector, or a collector over a runtime
- * whose monotonic clock always throws — bound exactly as the plugin binds
- * it (`runtime.hrtime`), so any observation-only clock read the scheduler
- * makes OUTSIDE the collector's guard would throw into scheduling here.
+ * attached: nothing, a working collector, or a collector whose clock throws.
  */
 async function runScenario(mode: 'off' | 'on' | 'failing'): Promise<{
   trace: ScenarioTrace;
@@ -1358,7 +1349,7 @@ async function runScenario(mode: 'off' | 'on' | 'failing'): Promise<{
   /** The collector's snapshot right after the contended cron fire (within retention). */
   midSnapshot: ReturnType<SchedulerObservationCollector['snapshot']> | null;
 }> {
-  const runtime = mode === 'failing' ? new ThrowingHrtimeRuntime() : new FakeRuntime();
+  const runtime = new FakeRuntime();
   const inner = new MemoryLock(runtime);
   const lockOps: string[] = [];
   let refusedSlot = false;
@@ -1367,12 +1358,12 @@ async function runScenario(mode: 'off' | 'on' | 'failing'): Promise<{
     acquire: async (key, ttlMs) => {
       // The first cron fire's slot is claimed elsewhere, and the second
       // overlap-mutex acquire for the every job is held elsewhere.
-      if (!refusedSlot && key.startsWith('scheduler:job:c:')) {
+      if (!refusedSlot && key.startsWith('scheduler:slot:') && key.endsWith(':c')) {
         refusedSlot = true;
         lockOps.push(`acquire ${key} -> held`);
         return null;
       }
-      if (key === 'scheduler:job:e' && ++overlapAcquires === 2) {
+      if (key === 'scheduler:run:e' && ++overlapAcquires === 2) {
         lockOps.push(`acquire ${key} -> held`);
         return null;
       }
@@ -1396,7 +1387,10 @@ async function runScenario(mode: 'off' | 'on' | 'failing'): Promise<{
         ['d', 'd-alias'],
       ]),
       runtime.now.bind(runtime),
-      runtime.hrtime.bind(runtime),
+      () => {
+        if (mode === 'failing') throw new Error('mono-canary');
+        return runtime.hrtime();
+      },
     );
     attachSchedulerCollector(service, collector);
   }

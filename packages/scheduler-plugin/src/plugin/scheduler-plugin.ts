@@ -90,7 +90,7 @@ function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehav
  *
  * // Or with distributed locking via Redis
  * app.register(SchedulerPlugin({
- *   distributedLock: { enabled: true, storage: 'redis', url: 'redis://localhost:6379' },
+ *   distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'my-app:', url: 'redis://localhost:6379' },
  * }));
  * ```
  * @since 0.1.0
@@ -190,7 +190,8 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
   return {
     name: 'scheduler-plugin',
     version: VERSION,
-    provides: ['scheduler'],
+    provides: [CAPABILITIES.SCHEDULER],
+    optionalDependencies: [CAPABILITIES.LOGGER],
     priority: 100,
 
     async register(ctx) {
@@ -205,9 +206,6 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
         throw new SchedulerUnavailableError(ctx.runtime.platform());
       }
 
-      // Resolve distributed lock
-      // A built Redis lock client's reconnect failures go to the logger (read
-      // at call time) rather than being dropped.
       const lock = await resolveLock(
         options,
         ctx.runtime,
@@ -215,6 +213,7 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
           source: 'scheduler-plugin: redis lock',
           logger: () => ctx.logger,
         }),
+        (message) => ctx.logger?.warn(message),
       );
 
       // Before anything opens: when a later step of the start fails, a refused declared job
@@ -258,7 +257,8 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
       // imperative `cron()`/`every()`/`delay()` calls — through the ingress
       // behaviour chain.
       const serviceOptions = {
-        logger: ctx.logger,
+        getLogger: () => ctx.logger,
+        keyPrefix: lockOptions?.keyPrefix,
         ttlMs: lockOptions?.ttlMs,
         acquireTimeoutMs,
         defaultTimeZone,
@@ -552,6 +552,7 @@ async function scheduleDefinition(
   checks.required.object('job', definition);
   const options: ScheduleOptions = {
     ...(definition.data !== undefined ? { data: definition.data } : {}),
+    ...(definition.timeoutMs !== undefined ? { timeoutMs: definition.timeoutMs } : {}),
     ...(definition.retry !== undefined ? { retry: definition.retry } : {}),
   };
   switch (definition.trigger) {

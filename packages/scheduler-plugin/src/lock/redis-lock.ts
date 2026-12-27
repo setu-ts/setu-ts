@@ -11,11 +11,14 @@ import {
   attachConnectionErrorReporter,
   closeOwnedRedisClient,
   closesGivenRedisClient,
+  resolveProbeTiming,
+  withDeadline,
   watchConnection,
 } from '@setu-ts/common';
-import type { ConnectionWatch } from '@setu-ts/common';
+import type { ConnectionWatch, ProbeTiming } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ConnectionErrorReporter } from '@setu-ts/common';
+import { sleepUntil } from '../timers/bounded-timer.ts';
 import type { IDistributedLock, IRedisLockClient, RedisLockOptions } from '../interfaces/index.ts';
 
 /**
@@ -176,6 +179,13 @@ async function resolveClient(
   return client as unknown as IRedisLockClient;
 }
 
+interface IUncertainClaim {
+  token: string;
+  expiresAt: number;
+  stop: AbortController;
+  releasing?: Promise<void>;
+}
+
 /**
  * Redis-backed distributed lock.
  *
@@ -189,6 +199,9 @@ export class RedisLock implements IDistributedLock {
   #options: RedisLockOptions;
   #connected = false;
   #commandTimeoutMs: number;
+  #timing: ProbeTiming;
+  #uncertain = new Map<string, IUncertainClaim>();
+  #stopping = false;
 
   /**
    * @param options - Connection, client and command-bound options
@@ -197,6 +210,7 @@ export class RedisLock implements IDistributedLock {
    */
   constructor(options: RedisLockOptions) {
     this.#options = options;
+    this.#timing = resolveProbeTiming(options.runtime);
     this.#commandTimeoutMs = checkLockTimeout(
       'commandTimeoutMs',
       options.commandTimeoutMs ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS,
@@ -222,6 +236,7 @@ export class RedisLock implements IDistributedLock {
         this.#watch = watch;
       },
     );
+    this.#stopping = false;
     this.#connected = true;
   }
 
@@ -229,27 +244,40 @@ export class RedisLock implements IDistributedLock {
    * Disconnect from the Redis backend.
    */
   async disconnect(): Promise<void> {
-    // Detached only after QUIT, in a finally: an ioredis client with no
-    // 'error' listener prints QUIT's EPIPE on an unreachable server to the
-    // console (M131a re-audit N-4), and a shared injected client must not report
-    // into this stopped component afterwards.
+    this.#stopping = true;
+    for (const claim of this.#uncertain.values()) claim.stop.abort();
+    this.#uncertain.clear();
     const watch = this.#watch;
+    const client = this.#client;
     this.#watch = undefined;
+    this.#client = null;
+    this.#connected = false;
     try {
-      // A client this lock built from a URL, or one a factory created, is ours
-      // to close. A client the application passed in stays open for the
-      // application; only our listener comes off.
       if (
-        this.#client !== null &&
-        (this.#options.client === undefined || closesGivenRedisClient(this.#client))
+        client !== null &&
+        (this.#options.client === undefined || closesGivenRedisClient(client))
       ) {
-        await closeOwnedRedisClient(this.#client);
+        await this.#close(client);
       }
     } finally {
+      // Keep the listener during QUIT. The application may still use a given client afterwards.
       watch?.detach();
-      // N4 FIX: Always reset client and connected state, even if quit() rejects
-      this.#client = null;
-      this.#connected = false;
+    }
+  }
+
+  async #close(client: IRedisLockClient): Promise<void> {
+    try {
+      await withDeadline(() => closeOwnedRedisClient(client), {
+        timeoutMs: Math.min(this.#commandTimeoutMs || 5000, 5000),
+        timing: this.#timing,
+        onTimeout: () => {
+          const { disconnect } = client as { disconnect?: unknown };
+          if (typeof disconnect === 'function') (disconnect as () => void).call(client);
+          return new Error('The Redis lock client did not acknowledge shutdown');
+        },
+      });
+    } catch {
+      this.#options.reportWarning?.('scheduler-plugin: Redis lock client did not close gracefully');
     }
   }
 
@@ -279,48 +307,109 @@ export class RedisLock implements IDistributedLock {
    * Uses `SET key token PX ttl NX` — returns the token if acquired,
    * `null` if another instance holds the lock.
    *
-   * A `SET` whose command promise REJECTS — a client-side `commandTimeout`
-   * above all — may still have been written to the socket and applied on the
-   * server, holding a lock nobody knows the token of (M101a V8-24). The token
-   * is minted here, before the `SET`, so the rejection path issues the
-   * token-checked release for that exact key and token on the same
-   * connection: Redis applies it after the `SET` if the `SET` applied at all,
-   * and the token check never touches a lock another holder took in between.
-   * That release is best-effort; the original rejection is rethrown.
+   * A SET that fails may have applied. Its token is used to release the key
+   * before a later acquire of that key can interpret a null reply as contention.
    *
    * @param key - The lock key
    * @param ttlMs - Time-to-live in milliseconds
    * @returns A unique token if acquired, or `null` if held
-   * @throws The `SET`'s own rejection, after the best-effort release
+   * @throws The command error or an unusable reply
    */
   async acquire(key: string, ttlMs: number): Promise<string | null> {
-    if (this.#client === null) {
-      throw new Error('RedisLock is not connected');
-    }
     const client = this.#client;
+    if (client === null) throw new Error('RedisLock is not connected');
 
-    const token = crypto.randomUUID();
-    let result: string | null;
+    const uncertain = this.#uncertain.get(key);
+    if (uncertain !== undefined) await this.#releaseUncertain(client, key, uncertain);
+    if (client !== this.#client || this.#stopping) throw new Error('RedisLock is not connected');
+    const token = this.#options.runtime.uuid();
+    const ttl = Math.ceil(ttlMs);
+    const expiresAt = this.#options.runtime.hrtime() + ttl;
     try {
-      // The flags are spelled in the order ioredis types them (PX before NX),
-      // so a real ioredis client is assignable without a cast; Redis accepts
-      // them in any order. Redis refuses a non-integer PX, and a fractional
-      // delayMs makes the one-shot slot TTL fractional, so round up (never
-      // shorten the lease).
-      result = await client.set(key, token, 'PX', Math.ceil(ttlMs), 'NX');
+      // Redis requires integer milliseconds for PX.
+      const result = await withDeadline(() => client.set(key, token, 'PX', ttl, 'NX'), {
+        timeoutMs: this.#options.acquireTimeoutMs ?? 0,
+        timing: this.#timing,
+        onTimeout: () => new Error('Redis lock acquire timed out'),
+      });
+      if (result === 'OK') return token;
+      if (result === null) return null;
+      throw new Error('Redis lock acquire returned an unusable answer');
     } catch (error) {
-      try {
-        await client.eval(RELEASE_SCRIPT, 1, key, token);
-      } catch {
-        // Best-effort: a dead connection holds the key no longer than ttlMs.
+      if (!this.#stopping && client === this.#client) {
+        const claim = { token, expiresAt, stop: new AbortController() };
+        this.#uncertain.set(key, claim);
+        void this.#recover(client, key, claim);
       }
       throw error;
     }
+  }
 
-    if (result === 'OK') {
-      return token;
+  async #recover(client: IRedisLockClient, key: string, claim: IUncertainClaim): Promise<void> {
+    const runtime = this.#options.runtime;
+    let waitMs = 1000;
+    while (!claim.stop.signal.aborted) {
+      try {
+        await this.#releaseUncertain(client, key, claim);
+        return;
+      } catch {
+        await sleepUntil(
+          runtime,
+          Math.min(runtime.hrtime() + waitMs, claim.expiresAt),
+          claim.stop.signal,
+          () => runtime.hrtime(),
+        );
+        waitMs = Math.min(waitMs * 2, 30_000);
+      }
     }
-    return null;
+  }
+
+  #releaseUncertain(client: IRedisLockClient, key: string, claim: IUncertainClaim): Promise<void> {
+    if (claim.releasing !== undefined) return claim.releasing;
+    if (claim.expiresAt <= this.#options.runtime.hrtime()) {
+      this.#forgetUncertain(key, claim);
+      return Promise.resolve();
+    }
+
+    const timeoutMs = this.#options.acquireTimeoutMs || this.#commandTimeoutMs || 5000;
+    claim.releasing = withDeadline(
+      async (deadline) => {
+        const signal = AbortSignal.any([claim.stop.signal, deadline]);
+        if (signal.aborted) return;
+        const stopped = Promise.withResolvers<void>();
+        const onAbort = (): void => {
+          if (deadline.aborted) stopped.reject(deadline.reason);
+          else stopped.resolve();
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          const release = client.eval(RELEASE_SCRIPT, 1, key, claim.token).then((answer) => {
+            if (answer !== 0 && answer !== 1)
+              throw new Error('Redis lock release returned an unusable answer');
+            this.#forgetUncertain(key, claim);
+          });
+          await Promise.race([release, stopped.promise]);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
+      },
+      {
+        timeoutMs: Math.min(
+          timeoutMs,
+          Math.max(1, Math.ceil(claim.expiresAt - this.#options.runtime.hrtime())),
+        ),
+        timing: this.#timing,
+        onTimeout: () => new Error('Redis lock release timed out'),
+      },
+    ).finally(() => {
+      delete claim.releasing;
+    });
+    return claim.releasing;
+  }
+
+  #forgetUncertain(key: string, claim: IUncertainClaim): void {
+    claim.stop.abort();
+    if (this.#uncertain.get(key) === claim) this.#uncertain.delete(key);
   }
 
   /**

@@ -4,6 +4,7 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ILogger, IPlugin, IScheduler, RetryOptions } from '@setu-ts/common';
 import { refusedValues } from '../../../common/test/fixtures/odd-values.ts';
+import { SchedulerLockUnavailableError } from '../../src/errors.ts';
 import { SchedulerPlugin } from '../../src/index.ts';
 import type {
   DistributedLockOptions,
@@ -87,6 +88,7 @@ cases<DistributedLockOptions>(
   'distributedLock options',
   {
     enabled: { kind: 'boolean', accept: ['undefined'], control: false },
+    keyPrefix: { kind: 'text', accept: ['undefined'], control: 'test:' },
     storage: { kind: 'oneOf', accept: ['undefined'], control: 'redis' },
     url: { kind: 'text', accept: ['undefined'], control: 'redis://127.0.0.1:6379' },
     client: { kind: 'object', accept: ['undefined'], control: client },
@@ -97,7 +99,11 @@ cases<DistributedLockOptions>(
   },
   (key, value) =>
     SchedulerPlugin({
-      distributedLock: { enabled: false, [key]: value } as DistributedLockOptions,
+      distributedLock: {
+        enabled: false,
+        ...(key === 'storage' ? { keyPrefix: 'test:' } : {}),
+        [key]: value,
+      } as DistributedLockOptions,
     }),
 );
 
@@ -140,6 +146,7 @@ describe('the client of the shared lock', () => {
     const distributedLock: DistributedLockOptions = {
       enabled: true,
       storage: 'redis',
+      keyPrefix: 'test:',
       client: { ...client, [method]: 1 } as never,
     };
     expect(() => SchedulerPlugin({ distributedLock })).toThrow(
@@ -148,7 +155,12 @@ describe('the client of the shared lock', () => {
   });
 
   it.each([null, 'abc'])('is an object, not %j', (value) => {
-    const distributedLock = { enabled: true, storage: 'redis', client: value as never } as const;
+    const distributedLock = {
+      enabled: true,
+      storage: 'redis',
+      keyPrefix: 'test:',
+      client: value as never,
+    } as const;
     expect(() => SchedulerPlugin({ distributedLock })).toThrow(TypeError);
     expect(() => SchedulerPlugin({ distributedLock })).toThrow("'distributedLock.client'");
   });
@@ -157,10 +169,10 @@ describe('the client of the shared lock', () => {
 describe('which lock the options choose', () => {
   it.each<[string, DistributedLockOptions]>([
     ['enabled alone', { enabled: true }],
-    ['storage alone', { storage: 'redis' }],
+    ['storage alone', { storage: 'redis', keyPrefix: 'test:' }],
     ['a url alone', { url: 'redis://127.0.0.1:6379' }],
     ['a client alone', { client }],
-    ['a lock with an unused storage', { lock, storage: 'redis' }],
+    ['a lock with an unused storage', { lock, storage: 'redis', keyPrefix: 'test:' }],
   ])('refuses %s', (_name, distributedLock) => {
     expect(() => SchedulerPlugin({ distributedLock })).toThrow(TypeError);
     expect(() => SchedulerPlugin({ distributedLock })).toThrow('distributedLock.enabled');
@@ -171,8 +183,11 @@ describe('which lock the options choose', () => {
     ['a lock alone', { lock }],
     ['a bound alone', { acquireTimeoutMs: 100 }],
     ['an enabled lock', { enabled: true, lock }],
-    ['an enabled Redis lock', { enabled: true, storage: 'redis' }],
-    ['a disabled Redis lock', { enabled: false, storage: 'redis', url: 'redis://127.0.0.1:6379' }],
+    ['an enabled Redis lock', { enabled: true, storage: 'redis', keyPrefix: 'test:' }],
+    [
+      'a disabled Redis lock',
+      { enabled: false, storage: 'redis', keyPrefix: 'test:', url: 'redis://127.0.0.1:6379' },
+    ],
   ])('accepts %s', (_name, distributedLock) => {
     expect(() => SchedulerPlugin({ distributedLock })).not.toThrow();
   });
@@ -335,10 +350,7 @@ describe('what a custom lock answers', () => {
     return { logger: made as unknown as ILogger, lines };
   }
 
-  async function run(
-    answer: unknown,
-    options: { acquireTimeoutMs?: number; fires?: number; kind?: 'every' | 'delay' } = {},
-  ) {
+  async function run(answer: unknown, options: { acquireTimeoutMs?: number; fires?: number } = {}) {
     const runtime = new FakeRuntime();
     const { logger: log, lines } = logger();
     const released: unknown[] = [];
@@ -363,8 +375,7 @@ describe('what a custom lock answers', () => {
     attachSchedulerCollector(service, collector);
     await service.connect();
     const handler = vi.fn();
-    if (options.kind === 'delay') await service.delay('job', 100, handler);
-    else await service.every('job', 100, handler);
+    await service.every('job', 100, handler);
     for (let i = 0; i < (options.fires ?? 1); i++) await runtime.advance(100);
     const health = service.createHealthIndicator();
     return {
@@ -401,11 +412,18 @@ describe('what a custom lock answers', () => {
     }
   });
 
-  it('skips a one-shot job whose slot it could not claim', async () => {
-    const seen = await run(true, { kind: 'delay' });
-    expect(seen.handler).not.toHaveBeenCalled();
-    expect(seen.lines.filter((line) => line.startsWith('warn'))).toHaveLength(1);
-    await seen.close();
+  it('rejects a one-shot registration when the lock returns an unusable answer', async () => {
+    const runtime = new FakeRuntime();
+    const custom = { ...lock, acquire: () => Promise.resolve(true as never) };
+    const service = new SchedulerService(runtime, custom);
+    await service.connect();
+    const handler = vi.fn();
+    await expect(service.delay('job', 100, handler)).rejects.toBeInstanceOf(
+      SchedulerLockUnavailableError,
+    );
+    expect(handler).not.toHaveBeenCalled();
+    expect(runtime.getPendingTimerCount()).toBe(0);
+    await service.disconnect();
   });
 
   it('runs the job for a token, and not while another instance holds it', async () => {

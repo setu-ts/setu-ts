@@ -4,7 +4,7 @@
  * @module
  */
 import { optionChecks } from '@setu-ts/common';
-import type { RetryOptions } from '@setu-ts/common';
+import type { ScheduleOptions } from '@setu-ts/common';
 import type { DistributedLockOptions } from './interfaces/index.ts';
 import { LOCK_CLIENT_REFUSAL, validateClient } from './lock/redis-lock.ts';
 
@@ -40,7 +40,7 @@ export function isJobName(name: unknown): name is string {
 export function checkJob(
   name: unknown,
   handler: unknown,
-  options: { readonly retry?: RetryOptions } | undefined,
+  options: ScheduleOptions | undefined,
 ): void {
   if (!isJobName(name)) {
     throw new TypeError(
@@ -51,7 +51,9 @@ export function checkJob(
     throw new TypeError(`Job '${name}': the handler must be a function`);
   }
   const jobChecks = optionChecks(`Job '${name}'`);
-  const given = jobChecks.object('retry', jobChecks.object('options', options)?.retry);
+  const checked = jobChecks.object('options', options);
+  jobChecks.timerMs('timeoutMs', checked?.timeoutMs);
+  const given = jobChecks.object('retry', checked?.retry);
   if (given === undefined) return;
   if (!Number.isFinite(given.delay) || given.delay < 0) {
     throw new RangeError(`Job '${name}': retry.delay must be a finite number >= 0`);
@@ -90,6 +92,10 @@ export function checkLockOptions(
     checks.required.func('distributedLock.lock.acquire', lock.acquire);
     checks.required.func('distributedLock.lock.release', lock.release);
     checks.func('distributedLock.lock.isHealthy', lock.isHealthy);
+  }
+  const keyPrefix = checks.text('distributedLock.keyPrefix', given.keyPrefix);
+  if (storage === 'redis' && lock === undefined && keyPrefix === undefined) {
+    throw new TypeError("scheduler-plugin: set distributedLock: { keyPrefix: 'my-app:', ... }");
   }
   if (enabled === true && storage === undefined && lock === undefined) {
     throw new TypeError(

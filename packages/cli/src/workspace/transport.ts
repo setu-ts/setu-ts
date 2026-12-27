@@ -181,9 +181,10 @@ export interface ComposeBacking {
  *
  * @param connection - Source for the connection value
  * @param admin - The conditional spread, when the arm has an option-carrying emulator entry
+ * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
  * @returns The argument list, without the enclosing parentheses
  */
-export type ArmArgsBuilder = (connection: string, admin?: string) => string;
+export type ArmArgsBuilder = (connection: string, admin?: string, projectName?: string) => string;
 
 /**
  * What a broker contributes to every member of the workspace.
@@ -220,6 +221,7 @@ export interface BrokerSpec {
    *
    * @param connection - Source for the connection value
    * @param admin - The conditional spread for the option-carrying emulator entry, when the arm has one
+   * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
    * @returns The argument list, without the enclosing parentheses
    */
   readonly messagingArgs?: ArmArgsBuilder;
@@ -239,6 +241,7 @@ export interface BrokerSpec {
    * was explicitly pointed at. Everything needed was already known to the CLI.
    *
    * @param connection - Source for the connection value
+   * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
    * @returns The argument list, without the enclosing parentheses
    */
   readonly queueArgs?: ArmArgsBuilder;
@@ -348,6 +351,14 @@ const SERVICE_BUS_ADMIN: TransportEmulatorVariable = {
   option: 'adminConnectionString',
 };
 
+const quote = (value: string): string =>
+  `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r')}'`;
+
+function schedulerPrefix(projectName: string | undefined): string {
+  if (projectName === undefined) throw new TypeError('The scheduler arm needs a project name');
+  return quote(`${projectName}:`);
+}
+
 const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
   ['memory']: {
     name: 'memory',
@@ -364,8 +375,8 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     cacheArgs: (connection) => `{ store: 'redis', options: { url: ${connection} } }`,
     idempotencyArgs: (connection) =>
       `{ store: { type: 'redis', namespace: 'setu', url: ${connection} } }`,
-    schedulerArgs: (connection) =>
-      `{ distributedLock: { enabled: true, storage: 'redis', url: ${connection} } }`,
+    schedulerArgs: (connection, _admin, projectName) =>
+      `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: ${schedulerPrefix(projectName)}, url: ${connection} } }`,
     backplaneArgs: (connection) => `{ transport: 'redis', url: ${connection} }`,
     connection: {
       variable: 'REDIS_URL',
@@ -730,8 +741,6 @@ export function renderConfigConnection(
   column = 15,
   depth = 10,
 ): string {
-  const quote = (value: string): string =>
-    `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r')}'`;
   const read = `config.get<string>(${quote(connection.variable)})`;
   const fallback = quote(override ?? connection.localDefault);
   const single = `${read} || ${fallback}`;
@@ -850,8 +859,8 @@ export function brokerSpec(name: BrokerName, redisClient: RedisClient = 'ioredis
     cacheArgs: (connection) => `{ store: 'redis', options: { client: ${client(connection)} } }`,
     idempotencyArgs: (connection) =>
       `{ store: { type: 'redis', namespace: 'setu', client: ${client(connection)} } }`,
-    schedulerArgs: (connection) =>
-      `{ distributedLock: { enabled: true, storage: 'redis', client: ${client(connection)} } }`,
+    schedulerArgs: (connection, _admin, projectName) =>
+      `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: ${schedulerPrefix(projectName)}, client: ${client(connection)} } }`,
     backplaneArgs: (connection) =>
       `{ transport: 'redis', client: ${client(connection)}, subscriber: ${client(connection)} }`,
   };

@@ -16,6 +16,7 @@ describe('SchedulerPlugin', () => {
     expect(plugin.name).toBe('scheduler-plugin');
     expect(plugin.version).toBe(manifest.version);
     expect(plugin.provides).toEqual(['scheduler']);
+    expect(plugin.optionalDependencies).toEqual(['logger']);
     expect(plugin.priority).toBe(100);
   });
 
@@ -146,7 +147,7 @@ describe('SchedulerPlugin', () => {
     const fake = new FakeRedisClient();
     const disconnect = vi.spyOn(RedisLock.prototype, 'disconnect');
     const plugin = SchedulerPlugin({
-      distributedLock: { enabled: true, storage: 'redis', client: fake },
+      distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client: fake },
     });
 
     const runtime = new FakeRuntime();

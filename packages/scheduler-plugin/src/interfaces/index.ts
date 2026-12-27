@@ -30,8 +30,8 @@ export interface IDistributedLock {
    *
    * @param key - The lock key
    * @param ttlMs - Time-to-live in milliseconds
-   * @returns A unique non-empty token if acquired, or `null` if held by another instance. Any
-   *   other answer skips the fire
+   * @returns A unique non-empty token if acquired, or `null` if held by another instance.
+   *   Any other answer is a failed acquire.
    */
   acquire(key: string, ttlMs: number): Promise<string | null>;
 
@@ -241,6 +241,8 @@ export type SchedulerJobDefinition =
       readonly data?: unknown;
       /** Optional retry configuration, exactly as the imperative `cron()` accepts. */
       readonly retry?: RetryOptions;
+      /** Maximum duration of one attempt, in milliseconds. @since 0.15.0 */
+      readonly timeoutMs?: number;
     }
   | {
       /** Discriminator: this job fires on a fixed interval. */
@@ -255,6 +257,8 @@ export type SchedulerJobDefinition =
       readonly data?: unknown;
       /** Optional retry configuration, exactly as the imperative `every()` accepts. */
       readonly retry?: RetryOptions;
+      /** Maximum duration of one attempt, in milliseconds. @since 0.15.0 */
+      readonly timeoutMs?: number;
     }
   | {
       /** Discriminator: this job fires once, after a delay. */
@@ -269,6 +273,8 @@ export type SchedulerJobDefinition =
       readonly data?: unknown;
       /** Optional retry configuration, exactly as the imperative `delay()` accepts. */
       readonly retry?: RetryOptions;
+      /** Maximum duration of one attempt, in milliseconds. @since 0.15.0 */
+      readonly timeoutMs?: number;
     };
 
 /**
@@ -283,7 +289,7 @@ export type SchedulerJobEntry = SchedulerJobDefinition | RegistryFactory<Schedul
 /**
  * Options for distributed locking.
  */
-export interface DistributedLockOptions {
+interface DistributedLockSettings {
   /**
    * Whether to use the shared lock. `true` needs `storage: 'redis'` or a `lock`; `false` uses the
    * process-local lock, a given `lock` included. Must be set when `storage`, `url` or `client` is.
@@ -291,8 +297,8 @@ export interface DistributedLockOptions {
    */
   enabled?: boolean;
 
-  /** Lock backend. Only `'redis'` is supported. */
-  storage?: 'redis';
+  /** Prefix shared by replicas of one application. @since 0.15.0 */
+  keyPrefix?: string;
 
   /** Redis connection URL. Default `'redis://localhost:6379'`. */
   url?: string;
@@ -308,20 +314,12 @@ export interface DistributedLockOptions {
   client?: IRedisLockClient;
 
   /**
-   * Custom lock implementation. Takes priority over `storage` when present, and is not used with
-   * `enabled: false`.
-   */
-  lock?: IDistributedLock;
-
-  /**
    * Lock TTL in milliseconds, a whole number of at least `1`. Must exceed the job's worst-case
    * runtime.
    *
-   * Bounds TWO distinct guarantees (M70l C3): how long the per-handler
-   * OVERLAP mutex lives after a holder dies without releasing, and how long
-   * a claimed fire SLOT is remembered before a late replica may re-run it —
-   * the slot lock of a `cron` or `every` job is not released once its handler
-   * was called, so this value is the replica-skew window.
+   * Bounds the run lock and the period during which another replica cannot claim
+   * the same occurrence.
+   * The slot lock of a `cron` or `every` job expires on its own after dispatch.
    * A value below the maximum skew between replicas lets a slow replica
    * re-run an already-claimed fire.
    *
@@ -330,13 +328,10 @@ export interface DistributedLockOptions {
   ttlMs?: number;
 
   /**
-   * How long one lock acquire may run before the fire it serves is skipped
-   * and counted `lock-failed` (M101a V8-24). Bounds every acquire the
-   * scheduler makes — the fire slot, the handler mutex and the `delay` slot
-   * claimed at registration — for EVERY lock, including an injected `lock`,
-   * so a lock backend that stops answering skips fires instead of stopping
-   * them. Keep it below the job's interval. An acquire abandoned at the bound
-   * that later returns a token has that token released.
+   * Bounds each lock acquire, including acquires on an injected lock. An unanswered
+   * recurring acquire skips the fire. An unanswered delay claim rejects registration,
+   * and an unanswered delay run acquire is retried. A custom lock token returned
+   * after the bound is released.
    *
    * `0` disables the bound. Must be a number from `0` to `2147483647`.
    *
@@ -362,6 +357,36 @@ export interface DistributedLockOptions {
 }
 
 /**
+ * Distributed locking settings. Redis requires a prefix unless a custom lock is supplied.
+ * @since 0.15.0
+ */
+export type DistributedLockOptions = DistributedLockSettings &
+  (
+    | {
+        /** Selects the built-in Redis lock. @since 0.15.0 */
+        storage: 'redis';
+        /** The built-in Redis lock is used. @since 0.15.0 */
+        lock?: never;
+        /** Prefix shared by replicas of one application. @since 0.15.0 */
+        keyPrefix: string;
+      }
+    | (
+        | {
+            /** Custom lock takes priority over Redis unless locking is disabled. @since 0.15.0 */
+            lock: IDistributedLock;
+            /** Optional Redis selection overridden by the custom lock. @since 0.15.0 */
+            storage?: 'redis';
+          }
+        | {
+            /** The in-process lock is used. @since 0.15.0 */
+            lock?: never;
+            /** No shared storage is configured. @since 0.15.0 */
+            storage?: never;
+          }
+      )
+  );
+
+/**
  * Fields common to every registry-entry variant.
  *
  * Variant-specific fields live on the discriminated union members below; the
@@ -374,6 +399,8 @@ interface RegistryEntryBase<T = unknown> {
   handler: (job: import('@setu-ts/common').ScheduledJob<T>) => void | Promise<void>;
   /** Optional payload. */
   data?: T;
+  /** Maximum duration of one attempt, in milliseconds. @since 0.15.0 */
+  timeoutMs?: number;
   /** Optional retry config. */
   retry?: import('@setu-ts/common').RetryOptions;
   /** Current pause state. */
@@ -382,12 +409,6 @@ interface RegistryEntryBase<T = unknown> {
   nextRunAtMs: number;
   /** Armed timer handle. */
   timerHandle: import('@setu-ts/common').TimerHandle | null;
-  /**
-   * Generation counter for re-arm guarding (C4).
-   * Incremented on each resume() to prevent double-fire when pause()+resume()
-   * fires during an in-flight job's await.
-   */
-  generation?: number;
 }
 
 /**
@@ -412,6 +433,12 @@ export interface EveryRegistryEntry<T = unknown> extends RegistryEntryBase<T> {
   kind: 'every';
   /** Interval in milliseconds. Always present for `every` entries. */
   intervalMs: number;
+  /** Monotonic timer deadline. @since 0.15.0 */
+  dueAt: number;
+  /** Grid occurrence most recently used by this entry. @since 0.15.0 */
+  lastOccurrence?: number;
+  /** Highest grid occurrence this entry has used. @since 0.15.0 */
+  highestOccurrence?: number;
 }
 
 /**
@@ -422,19 +449,12 @@ export interface DelayRegistryEntry<T = unknown> extends RegistryEntryBase<T> {
   kind: 'delay';
   /** Original delay in milliseconds. Always present for `delay` entries. */
   delayMs: number;
-  /**
-   * Outcome of this entry's fire-slot claim (M70l F2; tri-state since M101a).
-   *
-   * Claimed at REGISTRATION time, keyed on the job name — never on
-   * `nextRunAtMs`, which for a delay is `now + delayMs` and therefore
-   * carries per-replica startup skew that a fire-time key would turn into
-   * non-colliding slots. Set by `SchedulerService` in `delay()`; read by
-   * `#fire` to decide whether this replica runs the handler. `'contended'`
-   * means another replica holds the slot and will run it; `'failed'` means
-   * the lock backend could not answer, which `#fire` counts `lock-failed` —
-   * a failed lock is evidence of nothing about other replicas.
-   */
-  slotClaim: 'claimed' | 'contended' | 'failed';
+  /** Monotonic timer deadline. @since 0.15.0 */
+  dueAt: number;
+  /** Whether another replica claimed the registration. @since 0.15.0 */
+  contended: boolean;
+  /** Monotonic deadline of the held slot. @since 0.15.0 */
+  slotExpiresAt: number;
   /**
    * The token of the held fire slot, or `null` when this entry does not
    * hold it. Released when the entry leaves the registry (fire, `remove`),
@@ -477,6 +497,15 @@ export interface IRedisLockClient {
  * Options for RedisLock construction.
  */
 export interface RedisLockOptions {
+  /** Clock and timers for command deadlines and release retries. @since 0.15.0 */
+  runtime: import('@setu-ts/common').IRuntimeServices;
+  /**
+   * Bound on the SET of an acquire, and on the release that may have to come before it.
+   * @since 0.15.0
+   */
+  acquireTimeoutMs?: number;
+  /** Reports a failed graceful close. @since 0.15.0 */
+  reportWarning?: (message: string) => void;
   /** Redis connection URL. */
   url: string;
   /**
