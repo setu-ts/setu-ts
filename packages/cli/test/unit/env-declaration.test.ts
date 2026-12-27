@@ -734,7 +734,7 @@ const READINGS: readonly ReadingRow[] = [
   ],
 ];
 
-/** Shapes that are less common, each of which takes its own way through the reader. */
+/** Shapes that are less common. */
 const RARE_READINGS: readonly ReadingRow[] = [
   [
     'spreads of null, false and undefined add nothing',
@@ -839,7 +839,7 @@ const RARE_READINGS: readonly ReadingRow[] = [
   ],
   [
     'another export of the package beside the factory',
-    `import { ConfigPlugin, ConfigService } from '@setu-ts/config-plugin';\nConfigPlugin({ envFilePath: '.env.local' });`,
+    `import { ConfigPlugin, defineConfigSection } from '@setu-ts/config-plugin';\nConfigPlugin({ envFilePath: '.env.local' });`,
     PATHS_LOCAL,
   ],
   ['an import() of a computed name', `await import(name);`, UNREADABLE],
@@ -854,8 +854,18 @@ const RARE_READINGS: readonly ReadingRow[] = [
     UNREADABLE,
   ],
   [
+    'two calls, one of which names no path',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local' });\nConfigPlugin({});`,
+    UNREADABLE,
+  ],
+  [
+    'two calls that name the same path',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local' });\nConfigPlugin({ envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
     'a plugin list that spreads optional values written here',
-    `import { createApplication } from '@setu-ts/kernel';\ncreateApplication({ plugins: [...(x && [a]), ...(z ? [] : null), ...undefined] });`,
+    `import { createApplication } from '@setu-ts/kernel';\nconst y = undefined;\ncreateApplication({ plugins: [...(x ? [a] : []), ...(y ?? [])] });`,
     ABSENT,
   ],
   [

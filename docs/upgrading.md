@@ -446,14 +446,15 @@ Tests that relied on development records now start with an empty database.
 
 **Who:** projects whose `setu.config.ts` takes `createApp`, its options, a plugin list or
 `ConfigPlugin`'s options from another file, even in part, builds them with code instead of writing
-them out, loads a module with `import()`, or names different dotenv files in two calls.
+them out, loads a module with `import()`, or has two calls that do not name the same dotenv file.
 
 Run `setu commands`. If it prints `Cannot read the envFilePath declaration`, plugin commands,
 `setu commands` and `setu client` load no dotenv file for this project.
 
 Write the application, its plugin list and all of `ConfigPlugin`'s options out in `setu.config.ts`,
-with one plain `envFilePath`, or export the variables in the shell. Import `ConfigPlugin` and the
-starters normally; with any other `import()`, writing `envFilePath` is enough.
+with the same plain `envFilePath` in every call, or export the variables in the shell. Import
+`ConfigPlugin` and the starters normally; with any other `import()`, writing `envFilePath` is
+enough.
 
 ### Keep a member's SQLite files out of its image with `deploy.dockerignore`
 
