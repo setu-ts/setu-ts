@@ -32,9 +32,9 @@ All notable changes to this project are documented here. The format follows
   a JSON value of the model itself is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **BREAKING — database-plugin** (PR pending) — An object in the related records of a Prisma write
-  counts as five plus the columns of its model toward the 10,000 members, or as at least 100 (a
-  `deleteMany` condition 1,000) with `relationMode = "prisma"` or a mode the client does not show;
-  more answers `InvalidFieldValueError` (400)
+  counts as five plus the columns of its model toward the 10,000 members, or, with
+  `relationMode = "prisma"` or an unknown mode, as at least 100, and 1,000 for a delete or a changed
+  id; more answers `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#keep-the-related-records-of-a-prisma-create-or-update-within-its-10000-members)).
 - **BREAKING — database-plugin** (PR pending) — A time that a Prisma `DateTime` column would not
   give back is refused with `InvalidFieldValueError` (400)

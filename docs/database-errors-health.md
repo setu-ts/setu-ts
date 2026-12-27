@@ -261,15 +261,20 @@ at most 10,000 members together, related records included, and a `Date` in a con
 data has a year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400).
 Inside the data of a related record, each object counts as five members plus the number of columns
 of its model, and each name as one more, Prisma's own such as `create` and `where` and those inside
-JSON included. An object counts as at least 100 with `relationMode = "prisma"`, and when the client
-does not show the mode or the model. Each `deleteMany` condition counts as at least 1,000 with
-`relationMode = "prisma"`, and when the client does not show the mode;
+JSON included. With `relationMode = "prisma"`, and when the client does not show the mode, whatever
+makes Prisma work through the models that refer to a record counts as at least 1,000, and every
+other object as at least 100: 1,000 is for each condition of `deleteMany`, each `delete` (once for a
+list), and each `update`, that of an `upsert` included, that writes a field a relation refers to,
+such as an id. `updateMany`, `connect`, `set` and `disconnect` are not among them. When the client
+does not show its schema, every column counts as such a field, and without its models, every
+`update` does. With foreign keys, an object of a model the client does not show counts as 100.
 `PrismaAdapterOptions.relationMode` states the mode. An object inside a JSON field counts as five,
-and where a name can be read in two ways, the higher count holds. What a `toJSON()` returns is not
-counted. With a model of 16 columns, one write takes about 380 new related records of four fields or
-430 `connect` ids, and with `relationMode = "prisma"` about 95 of either, or nine simple
-`deleteMany` conditions. Split a larger write into several in one transaction. To delete many
-related records, list the ids with `in` in one `deleteMany`, or use `delete` with each id. In the
+and where a name can be read in two ways, the higher count holds. An object with a `toJSON()` is not
+counted, nor is what it returns. With a model of 16 columns, one write takes about 380 new related
+records of four fields or 430 `connect` ids, and with `relationMode = "prisma"` about 95 of either,
+nine simple `deleteMany` conditions, eight nested updates that change an id, or seven that each
+delete a record. Split a larger write into several in one transaction. To delete many related
+records, list the ids with `in` in one `deleteMany`, or give one `delete` the list of ids. In the
 data of a write, a time that would not be read back is refused the same way: on MySQL one before the
 year 0100, and one that a column with fewer than three decimals would round to the year 10000 or,
 for `@db.Time` and `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not

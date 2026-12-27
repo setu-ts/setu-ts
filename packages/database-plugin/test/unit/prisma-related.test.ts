@@ -1,6 +1,6 @@
 /** What an object in the data of a related record counts as. */
 import { describe, expect, it } from 'vitest';
-import { relatedPlace } from '../../src/adapters/prisma/prisma-related.ts';
+import { membersOf, relatedPlace } from '../../src/adapters/prisma/prisma-related.ts';
 
 const scalar = (name: string, type = 'String') => ({ name, kind: 'scalar', type });
 const relation = (name: string, type: string) => ({ name, kind: 'object', type });
@@ -70,6 +70,7 @@ describe('an object in the data of a related record', () => {
             relation('data', 'Two'),
             relation('some', 'Two'),
             relation('parts', 'Two'),
+            relation('not', 'One'),
           ],
         },
         One: { fields: [scalar('id'), relation('card', 'Card')] },
@@ -106,6 +107,9 @@ describe('an object in the data of a related record', () => {
     ['cards.delete.set.isNot.card.is', 14],
     ['cards.delete.set.card.some', 14],
     ['cards.delete.set.card.data', 7],
+    // The value of a column, whatever its names.
+    ['cards.delete.id.not', 14],
+    ['cards.create.id.set', 14],
     // Prisma refuses such a name.
     ['cards.other', 14],
   ])('counts by its place when fields have the names of operations: %s', (path, members) => {
@@ -116,10 +120,12 @@ describe('an object in the data of a related record', () => {
   it('follows a deep path in which each name can be read in several ways', () => {
     const own = {
       _runtimeDataModel: {
-        models: { Node: { fields: [scalar('id'), relation('update', 'Node')] } },
+        models: {
+          Node: { fields: [scalar('id'), relation('update', 'Node'), relation('data', 'Node')] },
+        },
       },
     };
-    expect(membersAt(`update${'.update'.repeat(5_000)}`, false, own, 'Node')).toBe(6);
+    expect(membersAt(`update${'.update.data'.repeat(2_500)}`, false, own, 'Node')).toBe(6);
   });
 
   it('counts as at least 100 where Prisma emulates relations', () => {
@@ -149,6 +155,124 @@ describe('an object in the data of a related record', () => {
   it('counts a deleteMany by its model where the database has the foreign keys', () => {
     expect(membersAt('lines.deleteMany')).toBe(9);
     expect(membersAt('gone.deleteMany')).toBe(100);
+  });
+
+  // Other models refer to the id and the code of a line, not to its state.
+  const referring = {
+    ...client,
+    _engineConfig: {
+      inlineSchema: `model Line {
+  id Int @id
+  state State
+  order Order? @relation("lines")
+}
+model Order {
+  id Int @id
+  up Order? @relation(fields: [upId], references: [id])
+  line Line @relation(fields: [lineId, lineState], references: [id, code])
+}
+`,
+    },
+  };
+  const skip = { ifUndefined: () => skip };
+  /** What `value` at `path` under `field` of an order counts as. */
+  const countOf = (path: string, value: object, of: unknown = referring, emulated = true) => {
+    const [field = '', ...names] = path.split('.');
+    const start = relatedPlace(of, 'Order', field, emulated);
+    return membersOf(
+      names.reduce((place, name) => place.under(name), start),
+      value,
+    );
+  };
+
+  it.each<[string, object, number]>([
+    // A `delete`, once for a list.
+    ['lines', { delete: { id: 1 } }, 1_000],
+    ['lines', { delete: {} }, 1_000],
+    ['lines', { delete: true }, 1_000],
+    ['lines', { delete: [{ id: 1 }] }, 1_000],
+    ['lines', { delete: [{ id: 1 }, { id: 2 }], create: {} }, 1_000],
+    ['lines.update.data.order', { delete: true }, 1_000],
+    ['lines.upsert.update.order', { delete: { id: 1 } }, 1_000],
+    ['lines.create.order.update.lines', { delete: true }, 1_000],
+    ['lines', { delete: false }, 100],
+    ['lines', { delete: [] }, 100],
+    ['lines', { delete: undefined }, 100],
+    ['lines', { delete: skip }, 100],
+    ['lines.delete', { id: 1 }, 100],
+    // A field a relation refers to, in what an `update` writes.
+    ['lines.update.data', { id: 1 }, 1_000],
+    ['lines.update.data', { code: { set: 1 } }, 1_000],
+    ['lines.update.data', { id: { increment: 1 }, code: 2 }, 1_000],
+    [
+      'lines.update.data',
+      new (class Named {
+        id = null;
+      })(),
+      1_000,
+    ],
+    ['lines.update.data', Object.create({ id: 1 }), 1_000],
+    ['lines.update', { id: 1 }, 1_000],
+    ['lines.upsert.update', { id: 1 }, 1_000],
+    ['lines.update.data.order.update', { id: 1 }, 1_000],
+    ['lines.update.data', { id: undefined, code: skip }, 100],
+    ['lines.update.data', { state: 'a', order: {}, wide: {} }, 100],
+    ['lines.update.data', {}, 100],
+    ['lines.update', { where: { id: 1 }, data: { id: 1 } }, 100],
+    ['lines.update.where', { id: 1 }, 100],
+    ['lines.update.data.id', { set: 1 }, 100],
+    // Prisma does not work through the referring models for these.
+    ['lines.create', { id: 1 }, 100],
+    ['lines.upsert.create', { id: 1 }, 100],
+    ['lines.upsert', { where: {}, update: {}, create: {} }, 100],
+    ['lines.updateMany.data', { id: 1 }, 100],
+    ['lines.connect', { id: 1 }, 100],
+    ['lines.set', { id: 1 }, 100],
+    ['lines.disconnect', { id: 1 }, 100],
+    ['lines', { connect: { id: 1 }, set: [], disconnect: true, updateMany: {} }, 100],
+    ['lines', { updateMany: { where: {}, data: { id: 1 } } }, 100],
+  ])(
+    'counts a delete and a referred field as 1,000 where relations are emulated: %s %o',
+    (path, value, members) => {
+      expect(countOf(path, value)).toBe(members);
+      // With foreign keys an object counts by its model.
+      expect(countOf(path, value, referring, false)).toBeLessThan(10);
+    },
+  );
+
+  it('takes any column for a referred one when the schema does not tell', () => {
+    expect(countOf('lines.update.data', { state: 'a' }, client)).toBe(1_000);
+    expect(countOf('lines.update', { state: 'a' }, client)).toBe(1_000);
+    expect(countOf('lines.update.data', { order: {}, wide: {} }, client)).toBe(100);
+    expect(countOf('lines.update', { where: {}, order: {} }, client)).toBe(100);
+  });
+
+  it.each([
+    ['a client without a list of models', {}, 'lines'],
+    ['a model the client does not list', referring, 'gone'],
+  ])('counts a delete and each update as 1,000 for %s', (_label, of, field) => {
+    expect(countOf(field, { delete: true }, of)).toBe(1_000);
+    expect(countOf(`${field}.update.data.any`, { delete: [{}] }, of)).toBe(1_000);
+    expect(countOf(field, { delete: false }, of)).toBe(100);
+    expect(countOf(`${field}.update`, { where: {}, data: {} }, of)).toBe(1_000);
+    expect(countOf(`${field}.upsert.update`, {}, of)).toBe(1_000);
+    expect(countOf(`${field}.update.data`, { id: 1 }, of)).toBe(100);
+    expect(countOf(`${field}.updateMany`, { data: { id: 1 } }, of)).toBe(100);
+    expect(countOf(field, { delete: true }, of, false)).toBe(100);
+  });
+
+  it('counts a delete as 1,000 where its place can be read in two ways', () => {
+    const own = {
+      _runtimeDataModel: {
+        models: {
+          Order: { fields: [relation('lines', 'Line')] },
+          Line: { fields: [scalar('id'), relation('data', 'Order')] },
+        },
+      },
+    };
+    expect(countOf('lines.update.data', { delete: true }, own)).toBe(1_000);
+    expect(countOf('lines.update.data', { id: 1 }, own)).toBe(1_000);
+    expect(countOf('lines.update.data', { delete: false }, own)).toBe(100);
   });
 
   it.each([

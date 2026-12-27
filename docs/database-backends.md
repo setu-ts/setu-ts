@@ -449,9 +449,10 @@ in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on e
 point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
 data of one Prisma write hold at most 10,000 members together, where inside the data of a related
 record each object counts as five plus the columns of its model (with `relationMode = "prisma"`, or
-when the client does not show the mode, at least 100, and 1,000 for a `deleteMany` condition) and
-each name as one more, and what is inside a JSON value of the model itself is not counted; a time
-that would not be read back is refused, see
+when the client does not show the mode, at least 100, and 1,000 for each `deleteMany` condition,
+each `delete` and each `update` that changes an id or another field a relation refers to) and each
+name as one more, and what is inside a JSON value of the model itself is not counted; a time that
+would not be read back is refused, see
 [What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
 A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
 with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first

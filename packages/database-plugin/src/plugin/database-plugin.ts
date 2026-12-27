@@ -679,7 +679,7 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
   carry('provider');
   // The Prisma arm's relationMode assertion; without it an unreadable schema
   // keeps the conditional writes refused, and an object in related data counts
-  // as at least 100.
+  // as at least 100 or 1,000.
   carry('relationMode');
   carry('drizzleInstance');
   carry('drizzleTables');

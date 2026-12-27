@@ -2773,31 +2773,37 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   and a `Date` in a condition, a key or the data has a year from 0000 to 9999; anything else is
   refused with `InvalidFieldValueError` (400). Inside the data of a related record, each object
   counts as five members plus the number of columns of its model, and each name as one more,
-  Prisma's own such as `create` and `where` and those inside JSON included. An object counts as at
-  least 100 with `relationMode = "prisma"`, and when the client does not show the mode or the model.
-  Each `deleteMany` condition counts as at least 1,000 with `relationMode = "prisma"`, and when the
-  client does not show the mode; `PrismaAdapterOptions.relationMode` states the mode. An object
-  inside a JSON field counts as five, and where a name can be read in two ways, the higher count
-  holds. What a `toJSON()` returns is not counted. With a model of 16 columns, one write takes about
-  380 new related records of four fields or 430 `connect` ids, and with `relationMode = "prisma"`
-  about 95 of either, or nine simple `deleteMany` conditions. Split a larger write into several in
-  one transaction. To delete many related records, list the ids with `in` in one `deleteMany`, or
-  use `delete` with each id. In the data of a write, a time that would not be read back is refused
-  the same way: on MySQL one before the year 0100, and one that a column with fewer than three
-  decimals would round to the year 10000 or, for `@db.Time` and `@db.Timetz`, to midnight. Within
-  the years 0000 to 9999, the year does not matter to a `@db.Time` column, and a `@db.Date` column
-  takes every time. The column is read from the schema the client carries; without it, only the rule
-  for MySQL applies, to every column. The columns of a related record are not looked at for this, so
-  neither rule holds for its data: validate such times first. What is inside a JSON value of the
-  model itself is not counted, and each member of a `Json[]` list counts as one; a `Date` there is
-  not checked, so pass it as text. The lists and dates inside JSON of a related record are checked
-  too. An object in the data of a write through Prisma may not have a reserved name at any depth; it
-  is refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of
-  its column: a number, bigint or boolean is sent as text to a text column, and a number column
-  refuses a `Date` and text that is not a number (a whole number for an integer column) with
-  `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or text when it
-  is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value with a
-  `TypeError`, a masked 500.
+  Prisma's own such as `create` and `where` and those inside JSON included. With
+  `relationMode = "prisma"`, and when the client does not show the mode, whatever makes Prisma work
+  through the models that refer to a record counts as at least 1,000, and every other object as at
+  least 100: 1,000 is for each condition of `deleteMany`, each `delete` (once for a list), and each
+  `update`, that of an `upsert` included, that writes a field a relation refers to, such as an id.
+  `updateMany`, `connect`, `set` and `disconnect` are not among them. When the client does not show
+  its schema, every column counts as such a field, and without its models, every `update` does. With
+  foreign keys, an object of a model the client does not show counts as 100.
+  `PrismaAdapterOptions.relationMode` states the mode. An object inside a JSON field counts as five,
+  and where a name can be read in two ways, the higher count holds. An object with a `toJSON()` is
+  not counted, nor is what it returns. With a model of 16 columns, one write takes about 380 new
+  related records of four fields or 430 `connect` ids, and with `relationMode = "prisma"` about 95
+  of either, nine simple `deleteMany` conditions, eight nested updates that change an id, or seven
+  that each delete a record. Split a larger write into several in one transaction. To delete many
+  related records, list the ids with `in` in one `deleteMany`, or give one `delete` the list of ids.
+  In the data of a write, a time that would not be read back is refused the same way: on MySQL one
+  before the year 0100, and one that a column with fewer than three decimals would round to the year
+  10000 or, for `@db.Time` and `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year
+  does not matter to a `@db.Time` column, and a `@db.Date` column takes every time. The column is
+  read from the schema the client carries; without it, only the rule for MySQL applies, to every
+  column. The columns of a related record are not looked at for this, so neither rule holds for its
+  data: validate such times first. What is inside a JSON value of the model itself is not counted,
+  and each member of a `Json[]` list counts as one; a `Date` there is not checked, so pass it as
+  text. The lists and dates inside JSON of a related record are checked too. An object in the data
+  of a write through Prisma may not have a reserved name at any depth; it is refused with
+  `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its column: a
+  number, bigint or boolean is sent as text to a text column, and a number column refuses a `Date`
+  and text that is not a number (a whole number for an integer column) with `InvalidFieldValueError`
+  (400). A `timestamp` or `datetime` column takes a `Date`, or text when it is declared with
+  `mode: 'string'`. Without that mode, Drizzle refuses any other value with a `TypeError`, a
+  masked 500.
 - `where`, `orderBy`, `select` and a write condition name at most 1,000 fields each; a write
   condition over the limit is refused with `UnsupportedQueryFeatureError` (400). `filter` takes the
   operators `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, grouped with `and` and `or`, nests

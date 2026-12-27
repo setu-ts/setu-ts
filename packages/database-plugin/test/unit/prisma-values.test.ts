@@ -624,6 +624,47 @@ model Row {
     await expect(f.source.create(conditions(10))).rejects.toBeInstanceOf(InvalidFieldValueError);
   });
 
+  it('counts deletes, deleteMany conditions and changed ids of one write together', async () => {
+    const schema = `${FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}')}
+model Row {
+  a Int @id
+}
+model Owner {
+  a Int @id
+  row Row @relation(fields: [b], references: [a])
+}
+`;
+    const models = {
+      Row: { fields: [column('a'), column('b'), { name: 'owner', kind: 'object', type: 'Owner' }] },
+      Owner: { fields: [column('a'), column('b'), { name: 'rows', kind: 'object', type: 'Row' }] },
+    };
+    const f = setup(['id'], { id: { typeName: 'String' } }, schema, 'postgresql', models);
+    const mixed = (conditions: number, gone = true, changed = 'a', upserted = 'a') => ({
+      owner: {
+        delete: gone,
+        update: {
+          rows: {
+            delete: [{ a: 1 }],
+            deleteMany: Array.from({ length: conditions }, (_, b) => ({ b })),
+            update: [{ where: { a: 1 }, data: { [changed]: 5 } }],
+            upsert: { where: { a: 3 }, update: { [upserted]: 4 }, create: {} },
+          },
+        },
+      },
+    });
+    // Two deletes and two changed ids leave room for five conditions; each one less for one more.
+    for (const [fits, over] of [
+      [mixed(5), mixed(6)],
+      [mixed(6, false), mixed(7, false)],
+      [mixed(6, true, 'b'), mixed(7, true, 'b')],
+      [mixed(6, true, 'a', 'b'), mixed(7, true, 'a', 'b')],
+    ] as const) {
+      await f.source.create(fits);
+      await expect(f.source.create(over)).rejects.toBeInstanceOf(InvalidFieldValueError);
+    }
+    expect(f.created).toHaveLength(4);
+  });
+
   it.each([
     ['foreignKeys', FOREIGN_KEYS, 900],
     ['prisma', FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'), 90],
@@ -646,6 +687,27 @@ model Row {
     }
     await transaction.commit();
     expect(f.created).toHaveLength(2);
+  });
+
+  it('counts no object for a mark of Prisma', async () => {
+    class Skip {
+      ifUndefined() {
+        return this;
+      }
+    }
+    const f = setup(['id'], fields, FOREIGN_KEYS, 'postgresql', MODELS);
+    class DbNull {
+      _getName() {
+        return 'DbNull';
+      }
+    }
+    const [skip, js] = [new Skip(), new DbNull()];
+    const records = (count: number) => ({
+      owner: { create: Array.from({ length: count }, () => ({ a: skip, b: skip, js })) },
+    });
+    // Each record counts as nine, its three names and one member of the list.
+    await f.source.create(records(767));
+    await expect(f.source.create(records(769))).rejects.toBeInstanceOf(InvalidFieldValueError);
   });
 
   it('counts each use of an object in related data', async () => {

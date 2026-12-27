@@ -27,7 +27,8 @@ import {
   hasFourDigitYear,
   valueForm,
 } from './prisma-forms.ts';
-import { relatedPlace, type IRelatedPlace } from './prisma-related.ts';
+import { membersOf, relatedPlace, type IRelatedPlace } from './prisma-related.ts';
+import { inlineSchemaOf, plainSchemaOf } from './prisma-schema.ts';
 import {
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
@@ -221,23 +222,13 @@ export function relationModeOf(client: unknown): string | undefined {
   return mode ?? (provider === 'mongodb' ? 'prisma' : 'foreignKeys');
 }
 
-/** The schema text a generated client carries, or `undefined` when it shows none. */
-function inlineSchemaOf(client: unknown): string | undefined {
-  const config = (client as { _engineConfig?: unknown } | null | undefined)?._engineConfig;
-  const schema = (config as { inlineSchema?: unknown } | null | undefined)?.inlineSchema;
-  return typeof schema === 'string' ? schema : undefined;
-}
-
 /**
  * The line of the schema that declares `field` of `model`, without comments and
  * the text in quotes, or `undefined` when the schema shows none.
  */
 function fieldLineOf(client: unknown, model: unknown, field: string): string | undefined {
   if (typeof model !== 'string') return undefined;
-  const schema = inlineSchemaOf(client)?.replace(
-    /"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-    (part) => (part.startsWith('"') ? '""' : ''),
-  );
+  const schema = plainSchemaOf(client);
   let open = false;
   for (const line of schema?.split('\n') ?? []) {
     if (!open) open = /^\s*(?:model|view)\s+(\w+)\s*\{/.exec(line)?.[1] === model;
@@ -2033,8 +2024,9 @@ function checkedValue(
  * object counts by its model and each name as one more. Text is read as a
  * decimal or a time, and the column of a time is looked at, only for a field of
  * this model: those of a related model are not looked at. Data for a JSON field
- * of this model is one value: the lists and dates inside are not looked at. The
- * answer of a `toJSON()` is not counted. In related data each use of an object counts.
+ * of this model is one value: the lists and dates inside are not looked at. An
+ * object with a `toJSON()` is not counted, nor is its answer. In related data
+ * each use of an object counts.
  */
 function checkedData(
   target: IWriteTarget,
@@ -2072,7 +2064,7 @@ function checkedData(
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
       if (ArrayBuffer.isView(one)) continue;
-      // In related data each use of an object counts, so the walk ends at the limit.
+      // In related data each use of an object counts.
       if (place === undefined) {
         if (seen.has(one)) continue;
         seen.add(one);
@@ -2091,7 +2083,7 @@ function checkedData(
       assertUnreserved(entity, one);
       // The members of a list are counted above.
       const named = Array.isArray(one) ? undefined : place;
-      members += named?.members ?? 0;
+      if (named !== undefined) members += membersOf(named, one);
       // Inherited fields too, as Prisma reads them.
       for (const name in one) {
         if (named !== undefined && ++members > MAX_PRISMA_VALUES) refuseLongLists(entity);

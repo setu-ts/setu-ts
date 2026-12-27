@@ -937,9 +937,8 @@ export interface PrismaAdapterOptions extends DatabaseAdapterOptions {
    * one `warn` is logged. Set this option only once you have confirmed the
    * schema uses `foreignKeys`; it lifts that refusal. On every connector,
    * PostgreSQL included, an object in the data of a related record then counts
-   * by the columns of its model, when the client shows them, not as at least 100,
-   * or 1,000 for a `deleteMany` condition. A schema read as `"prisma"` stays
-   * refused and counts as before.
+   * by the columns of its model, when the client shows them, not as at least 100
+   * or 1,000. A schema read as `"prisma"` stays refused and counts as before.
    *
    * @since 0.14.0
    */
