@@ -27,7 +27,6 @@ import {
   hasFourDigitYear,
   valueForm,
 } from './prisma-forms.ts';
-import { membersOf, relatedPlace, type IRelatedPlace } from './prisma-related.ts';
 import { inlineSchemaOf, plainSchemaOf } from './prisma-schema.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -156,14 +155,6 @@ function relationModeRefusalFor(
   if (mode === 'prisma') return 'prisma';
   if (mode === undefined && asserted !== 'foreignKeys') return 'unread';
   return undefined;
-}
-
-/**
- * Whether Prisma emulates the relations of the schema, or may do so: a mode
- * that cannot be read counts as emulated unless the application asserts another.
- */
-function mayEmulateRelations(client: unknown, asserted: 'foreignKeys' | undefined): boolean {
-  return (relationModeOf(client) ?? asserted) !== 'foreignKeys';
 }
 
 /**
@@ -438,8 +429,6 @@ export class PrismaAdapter implements IDatabaseAdapter {
   private _conditionalPath: 'single' | 'count' = 'count';
   /** Set at `connect()` when the count path refuses conditional writes. */
   private _relationModeRefusal: RelationModeRefusal;
-  /** Set at `connect()`: how much an object in related data counts as depends on it. */
-  private _mayEmulateRelations = true;
   private readonly _warn: ((message: string) => void) | undefined;
   private _relationModeWarned = false;
   private _planCacheWarned = false;
@@ -504,8 +493,6 @@ export class PrismaAdapter implements IDatabaseAdapter {
    * conditional write throws `UnsupportedRelationModeError`. When the mode
    * cannot be read, they throw it too, unless the options assert
    * `relationMode: 'foreignKeys'`; an unreadable mode also logs one `warn`.
-   * On every connector the mode decides how much an object in related data
-   * counts as.
    */
   async connect(): Promise<void> {
     this._client = await this.resolveClient();
@@ -518,7 +505,6 @@ export class PrismaAdapter implements IDatabaseAdapter {
       asserted,
       this._provider,
     );
-    this._mayEmulateRelations = mayEmulateRelations(this._client, asserted);
     if (
       this._conditionalPath === 'count' &&
       relationModeOf(this._client) === undefined &&
@@ -588,7 +574,6 @@ export class PrismaAdapter implements IDatabaseAdapter {
     const pagingNullability = this._pagingNullability;
     const conditionalPath = this._conditionalPath;
     const relationModeRefusal = this._relationModeRefusal;
-    const emulated = this._mayEmulateRelations;
     const transactionTimeout = this._options?.transactionTimeout ?? 30_000;
     const entities = (this._options as PrismaAdapterOptions | undefined)?.entities;
 
@@ -660,7 +645,6 @@ export class PrismaAdapter implements IDatabaseAdapter {
             transactionTimeout,
             relationModeRefusal,
             pagingNullability,
-            emulated,
           ),
         ),
       commit: outcome.commit,
@@ -718,7 +702,6 @@ export class PrismaAdapter implements IDatabaseAdapter {
       this._options?.transactionTimeout ?? 30_000,
       this._relationModeRefusal,
       this._pagingNullability,
-      this._mayEmulateRelations,
     );
   }
 
@@ -1419,8 +1402,6 @@ export function createPrismaDataSource(
     conditionalPath,
     30_000,
     relationModeRefusalFor(conditionalPath, client, options?.relationMode, provider),
-    undefined,
-    mayEmulateRelations(client, options?.relationMode),
   );
 }
 
@@ -1453,7 +1434,6 @@ function prismaDelegateKey(entity: string): string {
  * @param conditionalPath - The conditional-write strategy chosen for the connector
  * @param transactionTimeout - The root client's short-transaction timeout
  * @param relationModeRefusal - Why conditional writes throw `UnsupportedRelationModeError`, if they do
- * @param emulated - Whether Prisma emulates the relations, or may do so
  * @returns A data source bound to the Prisma model
  * @internal
  */
@@ -1468,7 +1448,6 @@ function createPrismaDataSourceInner(
   transactionTimeout = 30_000,
   relationModeRefusal: RelationModeRefusal = undefined,
   nullability: PrismaNullability = new Map(),
-  emulated = true,
 ): DataSource {
   // Resolve delegate: 'User' → client.user (the ONE rule, via
   // `prismaDelegateKey`, shared with `PrismaAdapter.entityKey`).
@@ -1565,7 +1544,6 @@ function createPrismaDataSourceInner(
     entity,
     fields: delegate.fields,
     provider,
-    emulated,
   };
   return checkedSource({
     [KEY_COLUMNS]: keyColumns,
@@ -1640,8 +1618,8 @@ function createPrismaDataSourceInner(
         delegate.fields,
       );
       return await delegate.update({ where, data }).catch(async (err: unknown) => {
-        // Prisma raises P2025 for a missing related row in a nested write too,
-        // so only a second read says which row was missing. When that read
+        // An extension of the client may raise P2025 for a row it looks up itself,
+        // so only a second read says whether this row was missing. When that read
         // fails, Prisma's own error stands.
         if ((err as { code?: string } | null)?.code !== 'P2025') throw err;
         const missing = await delegate.findUnique({ where }).then(
@@ -1803,7 +1781,6 @@ interface IWriteTarget {
   readonly entity: string;
   readonly fields: PrismaFields | undefined;
   readonly provider: PrismaSqlProvider | undefined;
-  readonly emulated: boolean;
 }
 
 /** The first time Prisma reads back from MySQL as it was written. */
@@ -1953,7 +1930,7 @@ function fitsInt64(value: number | bigint): boolean {
  * Refuses write data that names anything but a column of the model. A client
  * that does not list its fields cannot tell a relation from a JSON column, so
  * there an object or a function is refused as the value of either, one with a
- * `toJSON()` too, unless it is a time, bytes, a decimal or `Prisma.DbNull` and its like.
+ * `toJSON()` too, unless it is a time, bytes, a decimal, `Prisma.skip` or `Prisma.DbNull` and its like.
  */
 function checkOwnColumns(
   entity: string,
@@ -1969,7 +1946,9 @@ function checkOwnColumns(
   const nested = names.find((name) => {
     const value = data[name];
     if (typeof value === 'function') return true;
-    return typeof value === 'object' && !Array.isArray(value) && !isOneValue(value);
+    if (typeof value !== 'object' || Array.isArray(value) || isOneValue(value)) return false;
+    // `Prisma.skip` leaves the field out.
+    return typeof (value as { ifUndefined?: unknown }).ifUndefined !== 'function';
   });
   if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
 }
@@ -2017,25 +1996,21 @@ function checkedValue(
 }
 
 /**
- * A copy of the own fields of a write's data, checked at every depth for what
- * Prisma cannot take as data: an object with the name Prisma reserves, a
- * decimal with too many digits, a time that would not be read back, and lists
- * with too many members together, where inside the data of a related record each
- * object counts by its model and each name as one more. Text is read as a
- * decimal or a time, and the column of a time is looked at, only for a field of
- * this model: those of a related model are not looked at. Data for a JSON field
- * of this model is one value: the lists and dates inside are not looked at. An
- * object with a `toJSON()` is not counted, nor is its answer. In related data
- * each use of an object counts.
+ * A copy of the own fields of a write's data, which names columns of the model
+ * only, checked at every depth for what Prisma cannot take as data: an object
+ * with the name Prisma reserves, a decimal with too many digits, a time that
+ * would not be read back, and lists with too many members together. Text is read
+ * as a decimal or a time only for a field of that type. Data for a JSON field is
+ * one value: the lists and dates inside are not looked at.
  */
 function checkedData(
   target: IWriteTarget,
   data: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const { client, entity, fields, provider, emulated } = target;
+  const { client, entity, fields, provider } = target;
   const copy = { ...data };
   assertUnreserved(entity, copy);
-  const model = modelNameOf(entity, fields);
+  checkOwnColumns(entity, fields, copy);
   let members = 0;
   const jsonMembers: [field: string, count: number][] = [];
   for (const [field, value] of Object.entries(copy)) {
@@ -2051,12 +2026,10 @@ function checkedData(
       refuseMisfit(entity, field, storedTimeMisfit(provider, columnType, valueForm(type, time)));
     };
     if (json) jsonMembers.push([field, outerMembers(value)]);
-    // A relation has no type here.
-    const start = type === undefined ? relatedPlace(client, model, field, emulated) : undefined;
-    const open: [value: unknown, place: IRelatedPlace | undefined][] = [[value, start]];
+    const open: unknown[] = [value];
     const seen = new Set<unknown>();
-    for (let next = open.pop(); next !== undefined; next = open.pop()) {
-      const [one, place] = next;
+    while (open.length > 0) {
+      const one = open.pop();
       if (isDecimal(one) || typeof one !== 'object' || one === null) {
         if (decimal || isDecimal(one)) refuseMisfit(entity, field, digitMisfit(one));
         checkStoredTime(one);
@@ -2064,11 +2037,8 @@ function checkedData(
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
       if (ArrayBuffer.isView(one)) continue;
-      // In related data each use of an object counts.
-      if (place === undefined) {
-        if (seen.has(one)) continue;
-        seen.add(one);
-      }
+      if (seen.has(one)) continue;
+      seen.add(one);
       if (!json && Array.isArray(one)) {
         members += one.length;
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
@@ -2081,14 +2051,8 @@ function checkedData(
         continue;
       }
       assertUnreserved(entity, one);
-      // The members of a list are counted above.
-      const named = Array.isArray(one) ? undefined : place;
-      if (named !== undefined) members += membersOf(named, one);
       // Inherited fields too, as Prisma reads them.
-      for (const name in one) {
-        if (named !== undefined && ++members > MAX_PRISMA_VALUES) refuseLongLists(entity);
-        open.push([(one as Record<string, unknown>)[name], named?.under(name) ?? place]);
-      }
+      for (const name in one) open.push((one as Record<string, unknown>)[name]);
     }
     copy[field] = dataForm(type, value);
   }
@@ -2100,13 +2064,6 @@ function checkedData(
     if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
   }
   return copy;
-}
-
-/** The name of the model of `entity`: as its fields have it, or else as Prisma writes one. */
-function modelNameOf(entity: string, fields: PrismaFields | undefined): string {
-  const [first] = Object.keys(fields ?? {});
-  const named = first === undefined ? undefined : fields?.[first]?.modelName;
-  return typeof named === 'string' ? named : entity;
 }
 
 /** The members a list field is given: those of `value`, or of the lists of its operations. */
@@ -2124,9 +2081,7 @@ function outerMembers(value: unknown): number {
 /** Refuses data whose lists hold more members than one write takes. */
 function refuseLongLists(entity: string): never {
   throw new InvalidFieldValueError(entity, {
-    cause: new Error(
-      `The lists of one write, and the objects (counted by their model) and names inside related records, are at most ${MAX_PRISMA_VALUES} together.`,
-    ),
+    cause: new Error(`The lists of one write hold at most ${MAX_PRISMA_VALUES} members together.`),
   });
 }
 

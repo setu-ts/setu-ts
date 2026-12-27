@@ -248,52 +248,39 @@ its column is refused with `InvalidCursorError` (400).
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
 field, is refused with `UnknownPayloadFieldError` (400).
 
+On Prisma the data of a write names the columns of the model; another name, such as a relation, is
+refused with `UnknownPayloadFieldError` (400). A client whose models show no `fields` cannot tell a
+relation from a JSON column, so there an object or a function is refused as a value, but for a list,
+a time, bytes, a decimal, `Prisma.skip` and `Prisma.DbNull` and its like. Write a related record
+through its own repository, in the same transaction, or with your own client. A many-to-many
+relation without a model has no repository: link its records with your own client after the
+transaction, do the whole write in that client's `$transaction`, or give the join table a model.
+
 Prisma drops the fraction of a number it sends to an `Int` field, so a fraction there is refused
 with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition. In the data
 of a write Prisma still drops it: validate the input. A Prisma `Decimal` field takes at most 1,000
 digits on either side of the point, in a condition, a key and the data of a write; more is refused
 with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of a
-write, `NaN` and an infinite number. Text in the data of a write to a related model is not checked.
-Validate the length of such input yourself, or write it with your own client. On a Prisma JSON field
-or a path inside one, `gt`, `gte`, `lt` and `lte` take text or a number; `null` and a boolean are
-refused with `InvalidFieldValueError` (400). The lists in the data of one write through Prisma hold
-at most 10,000 members together, related records included, and a `Date` in a condition, a key or the
-data has a year from 0000 to 9999; anything else is refused with `InvalidFieldValueError` (400).
-Inside the data of a related record, each object counts as five members plus the number of columns
-of its model, and each name as one more, Prisma's own such as `create` and `where` and those inside
-JSON included. With `relationMode = "prisma"`, and when the client does not show the mode, whatever
-makes Prisma work through the models that refer to a record counts as at least 1,000, and every
-other object as at least 100: 1,000 is for each condition of `deleteMany`, each `delete` (once for a
-list), and each `update`, that of an `upsert` included, that writes a field a relation refers to,
-such as an id. `updateMany`, `connect`, `set` and `disconnect` are not among them. When the client
-does not show its schema, every column counts as such a field, and without its models, every
-`update` does. With foreign keys, an object of a model the client does not show counts as 100.
-`PrismaAdapterOptions.relationMode` states the mode. An object inside a JSON field counts as five,
-and where a name can be read in two ways, the higher count holds. An object with a `toJSON()` is not
-counted, nor is what it returns, and neither is `Prisma.skip` or `Prisma.DbNull` and its like. With
-a model of 16 columns, one write takes about 380 new related records of four fields or 430 `connect`
-ids, and with `relationMode = "prisma"` about 95 of either, nine simple `deleteMany` conditions,
-eight nested updates that write an id, or seven that each delete a record. Split a larger write into
-several in one transaction. To delete many related records, list the ids with `in` in one
-`deleteMany`, or give one `delete` the list of ids. An `update` writes an id also when the value is
-the one stored: leave an id that stays the same out of the data. In the data of a write, a time that
-would not be read back is refused the same way: on MySQL one before the year 0100, and one that a
-column with fewer than three decimals would round to the year 10000 or, for `@db.Time` and
-`@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not matter to a `@db.Time`
-column, and a `@db.Date` column takes every time. The column is read from the schema the client
-carries; without it, only the rule for MySQL applies, to every column. The columns of a related
-record are not looked at for this, so neither rule holds for its data: validate such times first.
-What is inside a JSON value of the model itself is not counted, and each member of a `Json[]` list
-counts as one; a `Date` there is not checked, so pass it as text. The lists and dates inside JSON of
-a related record are checked too. An object in the data of a write through Prisma may not have a
-reserved name at any depth; it is refused with `InvalidFieldValueError` (400). Prisma joins lookups
-made at the same moment into one query. `findById` refuses a `String`, `Int` or `BigInt` key of the
-wrong type or range before that, and before a client extension sees the key. Another key is checked
-by Prisma or the database, together with the lookups joined with it: a number outside the range of a
-PostgreSQL column, text that is not a UUID in a `uuid` column or an unknown enum value answers an
-error for each of them. Validate such a key first. On a Prisma model with one key column,
-`findById`, `exists`, `update` and `delete` answer 501 for a record key; `updateWhere` and
-`deleteWhere` take it.
+write, `NaN` and an infinite number. Validate the length of such input yourself, or write it with
+your own client. On a Prisma JSON field or a path inside one, `gt`, `gte`, `lt` and `lte` take text
+or a number; `null` and a boolean are refused with `InvalidFieldValueError` (400). The lists in the
+data of one write through Prisma hold at most 10,000 members together, and a `Date` in a condition,
+a key or the data has a year from 0000 to 9999; anything else is refused with
+`InvalidFieldValueError` (400). In the data of a write, a time that would not be read back is
+refused the same way: on MySQL one before the year 0100, and one that a column with fewer than three
+decimals would round to the year 10000 or, for `@db.Time` and `@db.Timetz`, to midnight. Within the
+years 0000 to 9999, the year does not matter to a `@db.Time` column, and a `@db.Date` column takes
+every time. The column is read from the schema the client carries; without it, only the rule for
+MySQL applies, to every column. What is inside a JSON value is not counted, and each member of a
+`Json[]` list counts as one; a `Date` there is not checked, so pass it as text. An object in the
+data of a write through Prisma may not have a reserved name at any depth; it is refused with
+`InvalidFieldValueError` (400). Prisma joins lookups made at the same moment into one query.
+`findById` refuses a `String`, `Int` or `BigInt` key of the wrong type or range before that, and
+before a client extension sees the key. Another key is checked by Prisma or the database, together
+with the lookups joined with it: a number outside the range of a PostgreSQL column, text that is not
+a UUID in a `uuid` column or an unknown enum value answers an error for each of them. Validate such
+a key first. On a Prisma model with one key column, `findById`, `exists`, `update` and `delete`
+answer 501 for a record key; `updateWhere` and `deleteWhere` take it.
 
 DynamoDB has one text for a lookup with a key of the wrong type and with a key name it does not
 know, so `findById`, `update` and `delete` with a wrong key name in the entity mapping also answer

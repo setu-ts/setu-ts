@@ -447,12 +447,9 @@ encoding and a `Uint8Array`. DynamoDB, D1, Cosmos DB and Bigtable take no bigint
 field refuses a number that is not whole with `InvalidFieldValueError` (400), but drops the fraction
 in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the
 point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
-data of one Prisma write hold at most 10,000 members together, where inside the data of a related
-record each object counts as five plus the columns of its model (with `relationMode = "prisma"`, or
-when the client does not show the mode, at least 100, and 1,000 for each `deleteMany` condition,
-each `delete` and each `update` that writes an id or another field a relation refers to) and each
-name as one more, and what is inside a JSON value of the model itself is not counted; a time that
-would not be read back is refused, see
+data of one Prisma write hold at most 10,000 members together, not counting what is inside a JSON
+value; the data names the columns of the model, and a relation is refused with
+`UnknownPayloadFieldError` (400); a time that would not be read back is refused, see
 [What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
 A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
 with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
@@ -587,10 +584,9 @@ value is accepted; it is compared as a string for `string`, `number`, `bigint` a
 values, and by time for `Date` values.
 
 That is why `update('5', { id: 5 })` is accepted — a route parameter is a string, a JSON body
-carries a number — while `'05'` against `5` is refused. The check covers scalar key columns. Through
-a Prisma repository, a nested relation write such as `{ tenant: { connect: … } }` can still change a
-key column that is also the relation's foreign key, so write the fields you mean rather than
-forwarding a body. A tenant store with a tenant column takes no relation.
+carries a number — while `'05'` against `5` is refused. The check covers scalar key columns, and a
+relation is no field of a repository on Prisma. Write the fields you mean rather than forwarding a
+body.
 
 The first two rows are things this adapter can decide, and it does. The primary key is the one
 constraint it knows, and every lookup by id addresses the first match, so a `create` whose

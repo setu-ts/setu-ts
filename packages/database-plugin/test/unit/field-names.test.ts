@@ -316,11 +316,13 @@ describe('a tenant store on Prisma', () => {
     expect(Object.keys(calls[0] as object)).toEqual(expect.arrayContaining(Object.keys(one)));
   });
 
-  it('leaves relations to a repository', async () => {
-    const { calls, service } = await prismaStore(columns);
+  it('answers the same for a relation, whoever the row belongs to', async () => {
+    const { calls, store } = await prismaStore(columns);
     const lines = { create: { title: 'x' } };
-    await service.getRepository('docs').create({ id: '1', lines });
-    expect(calls).toMatchObject([{ lines }]);
+    for (const tenant of ['a', 'b']) {
+      expect(await refusal(() => store.update(tenant, 'docs', '1', { lines }))).toContain('lines');
+    }
+    expect(calls).toEqual([]);
   });
 });
 

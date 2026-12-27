@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { DuplicateKeyError, EntityNotFoundError, InvalidFieldValueError } from '@setu-ts/common';
 import type { EntityKey } from '@setu-ts/common';
+import { DatabaseService, PrismaAdapter } from '../../src/index.ts';
 import { mysqlHarness } from '../fixtures/mysql-harness.ts';
 import { mysqlConditionCells } from '../fixtures/mysql-condition-cells.ts';
 
@@ -60,18 +61,81 @@ describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, ()
     }
   });
 
-  it('tells a missing row from a missing related row in a nested write', async () => {
+  it('answers EntityNotFoundError for an update of a missing row', async () => {
     const h = await mysqlHarness('prisma');
     try {
       const repo = h.database.getRepository<Record<string, unknown>>('BusinessMember');
-      const connect = { business: { connect: { id: 'nowhere' } } };
-      await expect(repo.update('nobody', connect)).rejects.toBeInstanceOf(EntityNotFoundError);
-      await repo.create({ id: 'member' });
-      const related: unknown = await repo
-        .update('member', connect)
-        .catch((error: unknown) => error);
-      expect(related).not.toBeInstanceOf(EntityNotFoundError);
-      expect(related).toMatchObject({ code: 'P2025' });
+      await expect(repo.update('nobody', { businessId: null })).rejects.toBeInstanceOf(
+        EntityNotFoundError,
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('writes the own columns of a model, through an extended client too', async () => {
+    const h = await mysqlHarness('prisma');
+    try {
+      const extended = new PrismaAdapter({
+        prismaClient: h.client!.$extends({
+          result: { row: { label: { needs: { name: true }, compute: () => 'label' } } },
+          query: {
+            $allModels: {
+              $allOperations: ({ args, query }: { args: unknown; query(args: unknown): unknown }) =>
+                query(args),
+            },
+          },
+        }) as never,
+        provider: 'mysql',
+      });
+      await extended.connect();
+      const database = new DatabaseService(
+        extended,
+        (entity) => extended.createDataSource(entity),
+        'prisma',
+      );
+      for (const [index, db] of [h.database, database].entries()) {
+        const id = `own-${index}`;
+        const members = db.getRepository<Record<string, unknown>>('BusinessMember');
+        const refused = { name: 'UnknownPayloadFieldError' };
+        for (const business of [
+          { create: { id: 'other' } },
+          { connect: { id: 'other' } },
+          { connectOrCreate: { where: { id: 'other' }, create: { id: 'other' } } },
+          { disconnect: true },
+        ]) {
+          await expect(members.create({ id, business })).rejects.toMatchObject(refused);
+          await expect(members.update(id, { business })).rejects.toMatchObject(refused);
+          await expect(members.updateWhere!(id, { id }, { business })).rejects.toMatchObject(
+            refused,
+          );
+        }
+        // Each record through its own repository, in one transaction.
+        await db.transaction(async (uow) => {
+          await uow.getRepository<Record<string, unknown>>('Business').create({ id });
+          await uow
+            .getRepository<Record<string, unknown>>('BusinessMember')
+            .create({ id, businessId: id });
+        });
+        const [stored] = await h.database.query<{ business_id: string }>(
+          'SELECT business_id FROM business_members WHERE id = ?',
+          [id],
+        );
+        expect(stored).toEqual({ business_id: id });
+
+        const rows = db.getRepository<Record<string, unknown>>('Row');
+        const profile = { create: { deep: [1, { connect: true }] } };
+        await rows.create({ id, version: 1, balance: 5, profile });
+        await rows.update(id, { id, balance: { increment: 2 }, name: { set: 'a' } });
+        expect(await rows.findById(id)).toMatchObject({ balance: 7, name: 'a', profile });
+        expect(
+          await rows.updateWhere!(id, { version: 1 }, { version: { increment: 1 }, profile: {} }),
+        ).toMatchObject({ version: 2, profile: {} });
+      }
+      const [other] = await h.database.query<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM business WHERE id = 'other'",
+      );
+      expect(Number(other!.count)).toBe(0);
     } finally {
       await h.dispose();
     }

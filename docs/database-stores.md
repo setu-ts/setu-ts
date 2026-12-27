@@ -164,9 +164,9 @@ key go through the repository's own `findById`, so an entity whose primary key i
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back.
 
-In this arm the data of a write names the entity's own columns. On Prisma a relation, such as
-`items: { create: … }`, is refused with `UnknownPayloadFieldError` (400), and so is the tenant
-column in other capitals on D1. Write each related record through the store, in one transaction with
+On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
+`UnknownPayloadFieldError` (400) in every arm. In this arm the tenant column in other capitals on D1
+is refused the same way. Write each related record through the store, in one transaction with
 `withUnitOfWork`. A foreign key is an ordinary value to the store: check that the row it names is
 the tenant's before you write it.
 

@@ -200,7 +200,7 @@ export function staysInPlan(type: unknown, value: unknown): boolean {
  * @returns The value to send
  */
 export function dataForm(type: unknown, value: unknown): unknown {
-  // A relation has no type here, and Json data is one value.
+  // A client that lists no fields gives no type, and Json data is one value.
   if (type === undefined || type === 'Json') return value;
   const listAsGiven = type === 'Bytes' || type === 'DateTime';
   if (listAsGiven && Array.isArray(value)) return value;

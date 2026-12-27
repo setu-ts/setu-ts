@@ -2735,11 +2735,13 @@ most 10,000 fields; more is refused with `InvalidQueryError` (400) and the detai
 version field of `updateVersioned` that the framework adds count too. D1's own data source keeps its
 limit of 100 values.
 
-The names are the entity's own. `UnknownPayloadFieldError` (400) refuses: a relation in the data of
-a tenant store with a tenant column on Prisma; on an adapter with `fieldKey`, such as D1, the tenant
-column, a stamped field, or an encrypted or blind-index field in another spelling; on D1 also a key
-column in another spelling and one column named twice; and on Cloud Bigtable a column named like a
-member every object has, such as `toString`.
+The names are the entity's own. `UnknownPayloadFieldError` (400) refuses: on Prisma a name that is
+no column of the model, such as a relation (from a client whose models show no `fields`, an object
+or a function as a value, but for a list, a time, bytes, a decimal, `Prisma.skip` and
+`Prisma.DbNull` and its like); on an adapter with `fieldKey`, such as D1, the tenant column, a
+stamped field, or an encrypted or blind-index field in another spelling; on D1 also a key column in
+another spelling and one column named twice; and on Cloud Bigtable a column named like a member
+every object has, such as `toString`.
 
 **Refused query options (since 0.15.0).** `InvalidQueryError` answers `400 Bad Request` with the
 fixed detail `The query options are not valid.`, before any query runs and on every adapter:
@@ -2766,46 +2768,24 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   in the data of a write, Prisma drops the fraction. A Prisma `Decimal` field takes at most 1,000
   digits on either side of the point, in a condition, a key and the data of a write; more is refused
   with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of
-  a write, `NaN` and an infinite number. Text in the data of a write to a related model is not
-  checked. On a Prisma JSON field or a path inside one, `gt`, `gte`, `lt` and `lte` take text or a
-  number; `null` and a boolean are refused with `InvalidFieldValueError` (400). The lists in the
-  data of one write through Prisma hold at most 10,000 members together, related records included,
-  and a `Date` in a condition, a key or the data has a year from 0000 to 9999; anything else is
-  refused with `InvalidFieldValueError` (400). Inside the data of a related record, each object
-  counts as five members plus the number of columns of its model, and each name as one more,
-  Prisma's own such as `create` and `where` and those inside JSON included. With
-  `relationMode = "prisma"`, and when the client does not show the mode, whatever makes Prisma work
-  through the models that refer to a record counts as at least 1,000, and every other object as at
-  least 100: 1,000 is for each condition of `deleteMany`, each `delete` (once for a list), and each
-  `update`, that of an `upsert` included, that writes a field a relation refers to, such as an id.
-  `updateMany`, `connect`, `set` and `disconnect` are not among them. When the client does not show
-  its schema, every column counts as such a field, and without its models, every `update` does. With
-  foreign keys, an object of a model the client does not show counts as 100.
-  `PrismaAdapterOptions.relationMode` states the mode. An object inside a JSON field counts as five,
-  and where a name can be read in two ways, the higher count holds. An object with a `toJSON()` is
-  not counted, nor is what it returns, and neither is `Prisma.skip` or `Prisma.DbNull` and its like.
-  With a model of 16 columns, one write takes about 380 new related records of four fields or 430
-  `connect` ids, and with `relationMode = "prisma"` about 95 of either, nine simple `deleteMany`
-  conditions, eight nested updates that write an id, or seven that each delete a record. Split a
-  larger write into several in one transaction. To delete many related records, list the ids with
-  `in` in one `deleteMany`, or give one `delete` the list of ids. An `update` writes an id also when
-  the value is the one stored: leave an id that stays the same out of the data. In the data of a
-  write, a time that would not be read back is refused the same way: on MySQL one before the year
-  0100, and one that a column with fewer than three decimals would round to the year 10000 or, for
-  `@db.Time` and `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not matter
-  to a `@db.Time` column, and a `@db.Date` column takes every time. The column is read from the
-  schema the client carries; without it, only the rule for MySQL applies, to every column. The
-  columns of a related record are not looked at for this, so neither rule holds for its data:
-  validate such times first. What is inside a JSON value of the model itself is not counted, and
-  each member of a `Json[]` list counts as one; a `Date` there is not checked, so pass it as text.
-  The lists and dates inside JSON of a related record are checked too. An object in the data of a
-  write through Prisma may not have a reserved name at any depth; it is refused with
-  `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its column: a
-  number, bigint or boolean is sent as text to a text column, and a number column refuses a `Date`
-  and text that is not a number (a whole number for an integer column) with `InvalidFieldValueError`
-  (400). A `timestamp` or `datetime` column takes a `Date`, or text when it is declared with
-  `mode: 'string'`. Without that mode, Drizzle refuses any other value with a `TypeError`, a
-  masked 500.
+  a write, `NaN` and an infinite number. On a Prisma JSON field or a path inside one, `gt`, `gte`,
+  `lt` and `lte` take text or a number; `null` and a boolean are refused with
+  `InvalidFieldValueError` (400). The lists in the data of one write through Prisma hold at most
+  10,000 members together, and a `Date` in a condition, a key or the data has a year from 0000 to
+  9999; anything else is refused with `InvalidFieldValueError` (400). In the data of a write, a time
+  that would not be read back is refused the same way: on MySQL one before the year 0100, and one
+  that a column with fewer than three decimals would round to the year 10000 or, for `@db.Time` and
+  `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not matter to a `@db.Time`
+  column, and a `@db.Date` column takes every time. The column is read from the schema the client
+  carries; without it, only the rule for MySQL applies, to every column. What is inside a JSON value
+  is not counted, and each member of a `Json[]` list counts as one; a `Date` there is not checked,
+  so pass it as text. An object in the data of a write through Prisma may not have a reserved name
+  at any depth; it is refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a value
+  in the type of its column: a number, bigint or boolean is sent as text to a text column, and a
+  number column refuses a `Date` and text that is not a number (a whole number for an integer
+  column) with `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or
+  text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value
+  with a `TypeError`, a masked 500.
 - `where`, `orderBy`, `select` and a write condition name at most 1,000 fields each; a write
   condition over the limit is refused with `UnsupportedQueryFeatureError` (400). `filter` takes the
   operators `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, grouped with `and` and `or`, nests
@@ -3109,9 +3089,8 @@ the field is absent or unreadable, `connect()` logs one `warn` and the four writ
 same way, with or without a `warn` sink, unless `PrismaAdapterOptions.relationMode` is
 `'foreignKeys'` (since 0.14.0; `createPrismaDataSource` takes it as an optional sixth argument,
 `{ relationMode: 'foreignKeys' }`, and `DatabasePlugin` carries it). The assertion speaks only for
-an unread mode: it lifts that refusal, and an object in related data then counts by the columns of
-its model. A schema read as `"prisma"` stays refused, and its objects count as at least 100 or
-1,000. On a `mongodb` connector the writes are always refused, and the message names Setu's native
+an unread mode: it lifts that refusal and nothing else. A schema read as `"prisma"` stays refused
+with it. On a `mongodb` connector the writes are always refused, and the message names Setu's native
 MongoDB backend (`DatabasePlugin({ type: 'mongodb', … })`) as the way out. The message names the
 mode, the hazard and the ways out: `relationMode = "foreignKeys"`, or wait for the upstream fix and
 a Setu release that accepts it; for an unread mode it says to add `relationMode: 'foreignKeys'` once

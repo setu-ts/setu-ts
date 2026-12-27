@@ -29,19 +29,15 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
 - **BREAKING — database-plugin** (PR pending) — The lists in the data of one Prisma write hold at
   most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; what is inside
-  a JSON value of the model itself is not counted
+  a JSON value is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
-- **BREAKING — database-plugin** (PR pending) — An object in the related records of a Prisma write
-  counts as five plus the columns of its model toward the 10,000 members, or, with
-  `relationMode = "prisma"` or an unknown mode, as at least 100, and 1,000 for a delete or a written
-  id; more answers `InvalidFieldValueError` (400)
-  ([upgrade step](docs/upgrading.md#keep-the-related-records-of-a-prisma-create-or-update-within-its-10000-members)).
+- **BREAKING — database-plugin** (PR pending) — On Prisma, `create`, `update` and `updateWhere` of a
+  repository and a tenant store take the model's own columns; a relation, and an object from a
+  client whose models show no `fields`, are refused with `UnknownPayloadFieldError` (400)
+  ([upgrade step](docs/upgrading.md#write-related-prisma-records-through-their-own-repositories)).
 - **BREAKING — database-plugin** (PR pending) — A time that a Prisma `DateTime` column would not
   give back is refused with `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#write-times-that-a-prisma-datetime-column-can-give-back)).
-- **BREAKING — database-plugin** (PR pending) — `DatabaseTenantDataStore` with a tenant column takes
-  the model's own columns on Prisma; a relation is refused with `UnknownPayloadFieldError` (400)
-  ([upgrade step](docs/upgrading.md#pass-a-tenant-store-the-models-own-columns-without-a-prisma-connect-or-create)).
 - **BREAKING — common, database-plugin, cloudflare-plugin** (PR pending) — On D1, a key, tenant,
   stamped or encrypted column takes its configured spelling, and a write names a column once. A
   custom adapter opts in with `IDatabaseAdapter.fieldKey`

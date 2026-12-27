@@ -876,7 +876,8 @@ it(
         path: '/unknown-field',
         work: () => repo.create({ id: crypto.randomUUID(), age: 1, surprise: 'canary-value' }),
         errorClass: UnknownPayloadFieldError,
-        causeMessage: 'Prisma refused the input (PrismaClientValidationError).',
+        // Refused before Prisma is asked, so no error of Prisma stands behind it.
+        causeMessage: undefined,
         detail: 'The request names a field this resource does not have.',
       },
     ];
@@ -896,16 +897,14 @@ it(
       const field: unknown = await source
         .create({ id: crypto.randomUUID(), age: 1, surprise: 'canary-value' })
         .catch((error: unknown) => error);
-      expect(field).toHaveProperty('name', 'PrismaClientValidationError');
-      expect(field).not.toHaveProperty('code');
-      expect((field as Error).message).toContain('Unknown argument `surprise`');
+      expect(field).toBeInstanceOf(UnknownPayloadFieldError);
       await app.start();
       for (const row of cases) {
         const mapped: unknown = await row.work().catch((error: unknown) => error);
         expect(mapped).toBeInstanceOf(row.errorClass);
-        expect((mapped as Error).cause).toBeInstanceOf(Error);
-        expect(((mapped as Error).cause as Error).message).toBe(row.causeMessage);
-        expect((mapped as Error).cause).not.toHaveProperty('cause');
+        const cause = (mapped as Error).cause as Error | undefined;
+        expect(cause?.message).toBe(row.causeMessage);
+        expect(cause?.cause).toBeUndefined();
         const response = await app.inject({ method: 'GET', url: row.path });
         expect(response.statusCode).toBe(400);
         expect(response.json()).toEqual({

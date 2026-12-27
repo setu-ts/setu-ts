@@ -139,27 +139,32 @@ members at once, or use a `Date` outside the years 0000 to 9999.
 
 `where` and `filter` hold at most 10,000 values together; more answers `InvalidQueryError` (400).
 The lists in the data of one write hold at most 10,000 members together, and a `Date` has a year
-from 0000 to 9999; anything else answers `InvalidFieldValueError` (400). JSON of the model itself is
-not counted, except each member of a `Json[]` list. A `Date` in it is not checked: pass it as text.
+from 0000 to 9999; anything else answers `InvalidFieldValueError` (400). What is inside JSON is not
+counted, except each member of a `Json[]` list. A `Date` in it is not checked: pass it as text.
 Split longer lists, or use your own Prisma client. Keep other times in a text or `BigInt` column.
 
-### Keep the related records of a Prisma `create` or `update` within its 10,000 members
+### Write related Prisma records through their own repositories
 
-**Who:** applications on Prisma that write hundreds of related records at once, or, with
-`relationMode = "prisma"`, about a hundred, or eight updates that delete one or write its id.
+**Who:** applications on Prisma that write a relation, such as `lines: { create: … }`, through a
+repository or a tenant store, or that use a hand-made client.
 
-Each object in related data counts as five plus the columns of its model, and each name and list
-member as one: with 16 columns, about 380 new records of four fields fit. With
-`relationMode = "prisma"`, about 95 fit; each `deleteMany` condition, `delete` and `update` that
-writes an id counts as 1,000. More answers `InvalidFieldValueError` (400).
-
-A client that hides its mode counts like `"prisma"`: set `relationMode: 'foreignKeys'` if that
-holds. Otherwise leave out unchanged ids, or split the write in one transaction. To delete many,
-list ids:
+`create`, `update` and `updateWhere` take the model's own columns; a relation answers
+`UnknownPayloadFieldError` (400). Write each record through its own repository; for a tenant, pass
+`uow` to `store.withUnitOfWork` or `tenancy.getRepository`, and check that a foreign key names the
+tenant's row:
 
 ```typescript
-await orders.update(orderId, { lines: { deleteMany: { id: { in: lineIds } } } });
+await db.transaction(async (uow) => {
+  const order = await uow.getRepository<Order>('Order').create({ customerId });
+  await uow.getRepository('OrderLine').create({ orderId: order.id, sku });
+});
 ```
+
+A many-to-many relation without a model has no repository: link with your own Prisma client after
+the transaction, write everything in its `$transaction`, or give the join table a model.
+
+A client whose models show no `fields` takes no object as a value, such as JSON: add `fields`, with
+a `typeName` each.
 
 ### Write times that a Prisma `DateTime` column can give back
 
@@ -167,27 +172,8 @@ await orders.update(orderId, { lines: { deleteMany: { id: { in: lineIds } } } })
 
 On MySQL, a `DateTime` column starts at the year 0100, except `@db.Date` and `@db.Time`. A column
 with fewer than three decimals, such as `@db.Timestamp(0)` on PostgreSQL, refuses a time that would
-round to the year 10000, and `@db.Time(0)` one that would round to midnight: send whole seconds.
-Validate times in related records yourself. A refused write answers `InvalidFieldValueError` (400).
-
-### Pass a tenant store the model's own columns, without a Prisma `connect` or `create`
-
-**Who:** applications on Prisma with one table for all tenants that write related records through
-the tenant store.
-
-In a store with a tenant column, `create`, `update` and `updateWhere` take the columns of the model.
-A relation answers `UnknownPayloadFieldError` (400). Write each record through the store:
-
-```typescript
-await db.transaction(async (uow) => {
-  const tenantRows = store.withUnitOfWork(uow);
-  const order = await tenantRows.create<Order>(tenantId, 'Order', { customer });
-  await tenantRows.create(tenantId, 'OrderLine', { orderId: order.id, sku });
-});
-```
-
-A foreign key can name any row: check that the row belongs to the tenant first. Through the
-multi-tenancy plugin, pass `uow` as the last argument of `getRepository`.
+round to the year 10000, and `@db.Time(0)` one that would round to midnight: send whole seconds. A
+refused write answers `InvalidFieldValueError` (400).
 
 ### Spell field names on D1 as they are configured, and implement `fieldKey` in a custom adapter
 

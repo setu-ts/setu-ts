@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InvalidFieldValueError, UnknownPayloadFieldError } from '@setu-ts/common';
 import type { FilterComparison, FilterExpression, NormalizedQuery } from '@setu-ts/common';
-import { createPrismaDataSource, PrismaAdapter } from '../../src/adapters/prisma/prisma-adapter.ts';
+import { createPrismaDataSource } from '../../src/adapters/prisma/prisma-adapter.ts';
 import { valueForm } from '../../src/adapters/prisma/prisma-forms.ts';
 import { PRISMA_RESERVED_NAME } from '../../src/query/query-input.ts';
 
@@ -13,8 +13,6 @@ function setup(
   fields?: Record<string, { typeName: string; modelName?: string }>,
   schema?: string,
   provider: 'postgresql' | 'mysql' = 'postgresql',
-  models?: Record<string, unknown>,
-  relationMode?: 'foreignKeys',
 ) {
   const wheres: unknown[] = [];
   const created: unknown[] = [];
@@ -38,7 +36,6 @@ function setup(
   const client = {
     row,
     ...(schema === undefined ? {} : { _engineConfig: { inlineSchema: schema } }),
-    ...(models === undefined ? {} : { _runtimeDataModel: { models } }),
   };
   return {
     wheres,
@@ -50,7 +47,6 @@ function setup(
       provider,
       keys,
       keys.length > 1 ? keys.join('_') : undefined,
-      relationMode === undefined ? undefined : { relationMode },
     ),
   };
 }
@@ -443,7 +439,7 @@ it('sends the text of a contains as it is, and a repeated value of a list once',
 
 it('sends a write condition in the type of its field', async () => {
   const { source, wheres } = setup(['id'], { at: { typeName: 'DateTime' } });
-  await source.updateWhere!('1', { at: '2024-01-02T03:04:05Z' }, { t: 1 });
+  await source.updateWhere!('1', { at: '2024-01-02T03:04:05Z' }, { at: null });
   expect(wheres).toEqual([{ id: '1', AND: [{ at: new Date('2024-01-02T03:04:05Z') }] }]);
 });
 
@@ -466,23 +462,7 @@ model Row {
   list Json[]
 }
 `;
-  const FOREIGN_KEYS = 'datasource db {\n  provider = "postgresql"\n}\n';
-  const column = (name: string, type = 'Int') => ({ name, kind: 'scalar', type });
-  const MODELS = {
-    Row: { fields: [column('id'), { name: 'owner', kind: 'object', type: 'Owner' }] },
-    Owner: {
-      fields: [
-        column('a'),
-        column('b'),
-        column('c'),
-        column('js', 'Json'),
-        { name: 'rows', kind: 'object', type: 'Row' },
-      ],
-    },
-  };
   const reserved = (values: unknown) => ({ [PRISMA_RESERVED_NAME]: true, values });
-  const names = (count: number) =>
-    Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, i]));
   const inherited = (own: object, prototype: object) =>
     Object.assign(Object.create(prototype), own) as Record<string, unknown>;
 
@@ -491,11 +471,9 @@ model Row {
     ['the reserved name around a value', { n: reserved('1') }],
     ['the reserved name in an operation', { n: { set: reserved('1') } }],
     ['the reserved name in JSON', { js: [{ a: reserved(1) }] }],
-    ['the reserved name in a related record', { owner: { create: reserved({}) } }],
     ['an inherited operation', { n: inherited({}, { set: '1e1001' }) }],
     ['a long decimal in an Int field', { i: new Digits('', 5_000) }],
     ['a long decimal in JSON', { js: { a: [new Digits('', 5_000)] } }],
-    ['a long decimal in a related record', { owner: { create: { d: new Digits('', 5_000) } } }],
   ])('refuses %s', async (_label, data) => {
     const f = setup(['id'], fields);
     for (const run of [
@@ -518,49 +496,9 @@ model Row {
       (count) => ({ list: inherited({}, { set: Array(count).fill(1) }) }),
     ],
     ['a push of JSON', 'list', (count) => ({ list: { push: Array(count).fill([1, 2]) } })],
-    // Inside the value of a relation, an object counts as five and the four columns of its
-    // model, one inside JSON as five, and each name as one.
-    [
-      'related records',
-      'owner',
-      (count) => ({
-        owner: {
-          create: Array.from({ length: 900 }, () => ({})),
-          connect: { a: 1 },
-          ...names(count - 9_021),
-        },
-      }),
-    ],
-    [
-      'the fields of related records',
-      'owner',
-      (count) => ({
-        owner: {
-          create: [
-            ...Array.from({ length: 700 }, () => ({ a: 1, b: null, c: 'x' })),
-            names(count - 9_120),
-          ],
-        },
-      }),
-    ],
-    [
-      'JSON of a related record',
-      'owner',
-      (count) => ({
-        owner: {
-          update: { js: names(count - 25) },
-        },
-      }),
-    ],
     ['two fields', 'n', (count) => ({ n: Array(count - 1).fill('1'), i: [1] })],
   ])('takes 10,000 members in the lists of one write: %s', async (_label, field, data) => {
-    const f = setup(
-      ['id'],
-      { ...fields, ...JSON_LIST },
-      `${FOREIGN_KEYS}${SCHEMA}`,
-      'postgresql',
-      MODELS,
-    );
+    const f = setup(['id'], { ...fields, ...JSON_LIST }, SCHEMA);
     await f.source.create(data(10_000));
     expect(Object.keys(f.created[0] as object)).toContain(field);
     for (const run of [
@@ -570,157 +508,6 @@ model Row {
     ]) {
       await expect(run()).rejects.toBeInstanceOf(InvalidFieldValueError);
     }
-    expect(f.created).toHaveLength(1);
-  });
-
-  it.each([
-    ['foreign keys in the schema', FOREIGN_KEYS, undefined, 9],
-    ['foreign keys the application states', undefined, 'foreignKeys', 9],
-    [
-      'relations Prisma emulates',
-      FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'),
-      undefined,
-      100,
-    ],
-    [
-      'an option that differs from the schema',
-      FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'),
-      'foreignKeys',
-      100,
-    ],
-    ['a mode that cannot be read', undefined, undefined, 100],
-  ] as const)(
-    'counts an object of a related record by the mode: %s',
-    async (_label, schema, mode, members) => {
-      const f = setup(['id'], fields, schema, 'postgresql', MODELS, mode);
-      const records = (count: number) => ({
-        owner: {
-          create: Array(count)
-            .fill(0)
-            .map(() => ({})),
-        },
-      });
-      const most = Math.floor((10_000 - members - 1) / (members + 1));
-      await f.source.create(records(most));
-      expect(f.created).toHaveLength(1);
-      await expect(f.source.create(records(most + 1))).rejects.toBeInstanceOf(
-        InvalidFieldValueError,
-      );
-    },
-  );
-
-  it.each([
-    ['relations Prisma emulates', FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}')],
-    ['a mode that cannot be read', undefined],
-  ])('takes nine deleteMany conditions in one write with %s', async (_label, schema) => {
-    const f = setup(['id'], fields, schema, 'postgresql', MODELS);
-    const conditions = (count: number) => ({
-      owner: { update: { rows: { deleteMany: Array.from({ length: count }, (_, a) => ({ a })) } } },
-    });
-    await f.source.create(conditions(9));
-    // One condition may list many ids: each id counts as one.
-    await f.source.create({ owner: { deleteMany: { id: { in: Array(8_000).fill(1) } } } });
-    expect(f.created).toHaveLength(2);
-    await expect(f.source.create(conditions(10))).rejects.toBeInstanceOf(InvalidFieldValueError);
-  });
-
-  it('counts deletes, deleteMany conditions and changed ids of one write together', async () => {
-    const schema = `${FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}')}
-model Row {
-  a Int @id
-}
-model Owner {
-  a Int @id
-  row Row @relation(fields: [b], references: [a])
-}
-`;
-    const models = {
-      Row: { fields: [column('a'), column('b'), { name: 'owner', kind: 'object', type: 'Owner' }] },
-      Owner: { fields: [column('a'), column('b'), { name: 'rows', kind: 'object', type: 'Row' }] },
-    };
-    const f = setup(['id'], { id: { typeName: 'String' } }, schema, 'postgresql', models);
-    const mixed = (conditions: number, gone = true, changed = 'a', upserted = 'a') => ({
-      owner: {
-        delete: gone,
-        update: {
-          rows: {
-            delete: [{ a: 1 }],
-            deleteMany: Array.from({ length: conditions }, (_, b) => ({ b })),
-            update: [{ where: { a: 1 }, data: { [changed]: 5 } }],
-            upsert: { where: { a: 3 }, update: { [upserted]: 4 }, create: {} },
-          },
-        },
-      },
-    });
-    // Two deletes and two changed ids leave room for five conditions; each one less for one more.
-    for (const [fits, over] of [
-      [mixed(5), mixed(6)],
-      [mixed(6, false), mixed(7, false)],
-      [mixed(6, true, 'b'), mixed(7, true, 'b')],
-      [mixed(6, true, 'a', 'b'), mixed(7, true, 'a', 'b')],
-    ] as const) {
-      await f.source.create(fits);
-      await expect(f.source.create(over)).rejects.toBeInstanceOf(InvalidFieldValueError);
-    }
-    expect(f.created).toHaveLength(4);
-  });
-
-  it.each([
-    ['foreignKeys', FOREIGN_KEYS, 900],
-    ['prisma', FOREIGN_KEYS.replace('}', 'relationMode = "prisma"\n}'), 90],
-  ])('counts the same in a repository and a transaction: %s', async (_mode, schema, fits) => {
-    const f = setup(['id'], fields, schema, 'postgresql', MODELS);
-    const client: Record<string, unknown> = { ...f.client, _activeProvider: 'postgresql' };
-    client['$connect'] = client['$disconnect'] = () => Promise.resolve();
-    client['$transaction'] = (work: (tx: unknown) => unknown) => work(client);
-    const adapter = new PrismaAdapter({ prismaClient: client });
-    await adapter.connect();
-    const transaction = await adapter.beginTransaction();
-    const records = (count: number) => ({
-      owner: { create: Array.from({ length: count }, () => ({})) },
-    });
-    for (const source of [adapter.createDataSource('Row'), transaction.createDataSource('Row')]) {
-      await source.create(records(fits));
-      await expect(source.create(records(fits + 100))).rejects.toBeInstanceOf(
-        InvalidFieldValueError,
-      );
-    }
-    await transaction.commit();
-    expect(f.created).toHaveLength(2);
-  });
-
-  it('counts no object for a mark of Prisma', async () => {
-    class Skip {
-      ifUndefined() {
-        return this;
-      }
-    }
-    const f = setup(['id'], fields, FOREIGN_KEYS, 'postgresql', MODELS);
-    class DbNull {
-      _getName() {
-        return 'DbNull';
-      }
-    }
-    const [skip, js] = [new Skip(), new DbNull()];
-    const records = (count: number) => ({
-      owner: { create: Array.from({ length: count }, () => ({ a: skip, b: skip, js })) },
-    });
-    // Each record counts as nine, its three names and one member of the list.
-    await f.source.create(records(767));
-    await expect(f.source.create(records(769))).rejects.toBeInstanceOf(InvalidFieldValueError);
-  });
-
-  it('counts each use of an object in related data', async () => {
-    const f = setup(['id'], fields, FOREIGN_KEYS, 'postgresql', MODELS);
-    const one = { a: 1 };
-    const uses = (count: number) => ({ owner: { create: Array(count).fill(one) } });
-    await f.source.create(uses(900));
-    await expect(f.source.create(uses(1_000))).rejects.toBeInstanceOf(InvalidFieldValueError);
-    const own: Record<string, unknown> = {};
-    own['own'] = own;
-    await expect(f.source.create({ owner: { create: own } })).rejects.toBeInstanceOf(
-      InvalidFieldValueError,
-    );
     expect(f.created).toHaveLength(1);
   });
 
@@ -831,7 +618,6 @@ describe('the values and times of a Prisma condition', () => {
       for (const run of [
         () => f.source.create({ at }),
         () => f.source.update('1', { at: { set: at } }),
-        () => f.source.create({ owner: { create: { at } } }),
         () => f.source.updateWhere!({ id: at } as never, { name: 'a' }, { name: 'n' }),
         () => f.source.count({ at }),
         () => f.source.count({ name: at }),
@@ -954,7 +740,7 @@ describe('a time Prisma stores', () => {
     const f = setup(['id'], { ...DATE_TIME, js: { typeName: 'Json' }, t: { typeName: 'String' } });
     let calls = 0;
     const value = { toJSON: () => (calls += 1) };
-    await f.source.create({ js: value, t: value, owner: { create: { js: value } } });
+    await f.source.create({ js: value, t: value });
     expect(calls).toBe(0);
   });
 
@@ -977,12 +763,11 @@ describe('a time Prisma stores', () => {
     expect(reads).toBe(1);
   });
 
-  it('takes any in a condition and in a related record, whose column is not known', async () => {
+  it('takes any in a condition', async () => {
     const f = setup(['id'], DATE_TIME, at(''), 'mysql');
     const early = new Date('0099-12-31T00:00:00Z');
-    await f.source.create({ owner: { create: { at: early } } });
     await f.source.count({ at: early });
-    expect([f.created.length, f.wheres.length]).toEqual([1, 1]);
+    expect(f.wheres).toHaveLength(1);
   });
 });
 

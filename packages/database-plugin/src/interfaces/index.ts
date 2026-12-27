@@ -895,8 +895,7 @@ export interface PrismaAdapterOptions extends DatabaseAdapterOptions {
    *
    * Its schema's `relationMode` is read at `connect()` (see `provider`): off
    * PostgreSQL, `"prisma"` refuses conditional writes with
-   * `UnsupportedRelationModeError`. The mode and the columns of a model also
-   * set how much an object in the data of a related record counts as.
+   * `UnsupportedRelationModeError`.
    *
    * @since 0.2.0
    */
@@ -935,11 +934,8 @@ export interface PrismaAdapterOptions extends DatabaseAdapterOptions {
    * `relationMode = "prisma"` Prisma drops the write's predicate
    * (prisma/orm#30758). When the mode cannot be read, they are refused too, and
    * one `warn` is logged. Set this option only once you have confirmed the
-   * schema uses `foreignKeys`; it lifts that refusal. On every connector,
-   * PostgreSQL included, an object in the data of a related record then counts
-   * by the columns of its model, when the client shows them, not as at least 100
-   * or 1,000. A schema read as `"prisma"` stays refused, and its objects count
-   * as at least 100 or 1,000.
+   * schema uses `foreignKeys`; it lifts that refusal and nothing else. A schema
+   * read as `"prisma"` stays refused with it.
    *
    * @since 0.14.0
    */
