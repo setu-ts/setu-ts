@@ -1,6 +1,7 @@
 /* eslint-disable require-await -- test fixtures use sync methods matching async interface signatures */
 import { describe, expect, it, vi } from 'vitest';
 
+import { CacheClosedError } from '../../src/errors.ts';
 import { RedisStore, validateClient } from '../../src/stores/redis-store.ts';
 import type { IRedisClient } from '../../src/interfaces/index.ts';
 import { createFakeIoredis } from '../fixtures/fake-ioredis-client.ts';
@@ -141,40 +142,78 @@ describe('RedisStore', () => {
       expect(await store.has('missing')).toBe(false);
     });
 
-    it('clear() uses SCAN+DEL with prefix pattern', async () => {
-      const { client, calls } = createFakeIoredis({
+    it('clear() deletes the keys under its prefix, one command per key', async () => {
+      const { client, calls, data } = createFakeIoredis({
         initialData: { 'm11:foo': 1, 'm11:bar': 2, 'other:baz': 3 },
       });
       const store = new RedisStore('m11:', { client });
       await store.connect();
       await store.clear();
-      const scanCall = calls.find((c) => c.method === 'scan');
-      expect(scanCall?.args[2]).toBe('m11:*');
-      const delCall = calls.find((c) => c.method === 'del');
-      // Only m11: keys deleted, not other:baz
-      expect(delCall?.args).toContain('m11:foo');
-      expect(delCall?.args).toContain('m11:bar');
-      expect(delCall?.args).not.toContain('other:baz');
+      expect(calls.filter((c) => c.method === 'scan').map((c) => c.args)).toEqual([
+        ['0', 'MATCH', 'm11:*'],
+      ]);
+      expect(calls.filter((c) => c.method === 'del').map((c) => c.args)).toEqual([
+        ['m11:foo'],
+        ['m11:bar'],
+      ]);
+      expect([...data.keys()]).toEqual(['other:baz']);
     });
 
-    it('clear() with empty prefix scans *', async () => {
-      const { client, calls } = createFakeIoredis({
-        initialData: { a: 1, b: 2 },
-      });
-      const store = new RedisStore('', { client });
+    it('clear() goes through every page of the scan', async () => {
+      const initialData = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`p:${i}`, i]));
+      const { client, calls, data } = createFakeIoredis({ initialData, scanPage: 10 });
+      const store = new RedisStore('p:', { client });
       await store.connect();
       await store.clear();
-      const scanCall = calls.find((c) => c.method === 'scan');
-      expect(scanCall?.args[2]).toBe('*');
+      expect(data.size).toBe(0);
+      expect(calls.filter((c) => c.method === 'scan')).toHaveLength(3);
     });
 
-    it('disconnect calls quit', async () => {
-      const { client, calls } = createFakeIoredis();
+    it.each(['a*:', 'a?:', '[ab]:', 'a\\\\:'])(
+      'clear() takes the prefix %s literally',
+      async (prefix) => {
+        const others = ['ax:1', 'a:1', 'b:1', 'a*x:1'].filter((key) => !key.startsWith(prefix));
+        const { client, data } = createFakeIoredis({
+          initialData: Object.fromEntries([`${prefix}1`, ...others].map((key) => [key, 1])),
+        });
+        const store = new RedisStore(prefix, { client });
+        await store.connect();
+        await store.clear();
+        expect([...data.keys()]).toEqual(others);
+      },
+    );
+
+    it('clear() works with a client that has a key prefix of its own', async () => {
+      const { client, data } = createFakeIoredis({
+        keyPrefix: 'app1:',
+        initialData: { 'app1:c:1': 1, 'app2:c:1': 2, 'c:1': 3 },
+      });
+      const store = new RedisStore('c:', { client });
+      await store.connect();
+      await store.clear();
+      expect([...data.keys()]).toEqual(['app2:c:1', 'c:1']);
+    });
+
+    it('clear() without a prefix is refused before any command', async () => {
+      const { client, calls } = createFakeIoredis({ initialData: { a: 1 } });
       const store = new RedisStore('', { client });
+      await store.connect();
+      await expect(store.clear()).rejects.toThrow(/needs a key prefix/);
+      expect(calls.map((call) => call.method)).toEqual(['connect']);
+    });
+
+    it('answers as if empty, and refuses writes, once disconnected', async () => {
+      const { client, calls } = createFakeIoredis({ initialData: { 'p:k': 1 } });
+      const store = new RedisStore('p:', { client });
       await store.connect();
       await store.disconnect();
       expect(store.isReady()).toBe(false);
-      expect(calls.some((c) => c.method === 'quit')).toBe(true);
+      expect(await store.get('p:k')).toBeNull();
+      expect(await store.has('p:k')).toBe(false);
+      expect(await store.delete('p:k')).toBe(false);
+      await expect(store.set('p:k', 'v')).rejects.toBeInstanceOf(CacheClosedError);
+      await expect(store.clear()).rejects.toBeInstanceOf(CacheClosedError);
+      expect(calls.map((call) => call.method)).toEqual(['connect']);
     });
 
     it('operations return safe defaults when not connected', async () => {
@@ -189,13 +228,13 @@ describe('RedisStore', () => {
     it('set throws when not connected', async () => {
       const { client } = createFakeIoredis();
       const store = new RedisStore('', { client });
-      await expect(store.set('k', 'v')).rejects.toThrow('not connected');
+      await expect(store.set('k', 'v')).rejects.toBeInstanceOf(CacheClosedError);
     });
 
-    it('clear returns silently when not connected', async () => {
+    it('clear throws when not connected', async () => {
       const { client } = createFakeIoredis();
-      const store = new RedisStore('', { client });
-      await expect(store.clear()).resolves.toBeUndefined();
+      const store = new RedisStore('p:', { client });
+      await expect(store.clear()).rejects.toBeInstanceOf(CacheClosedError);
     });
   });
 

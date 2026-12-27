@@ -29,7 +29,7 @@
     "@aws-sdk/client-sqs": "npm:@aws-sdk/client-sqs@^3",
     "@opentelemetry/api": "npm:@opentelemetry/api@~1.10.0",
     "@opentelemetry/sdk-trace": "npm:@opentelemetry/sdk-trace@^3.1.2",
-    "amqplib": "npm:amqplib@0.10.x",
+    "amqplib": "npm:amqplib@^2.4.5",
     "ioredis": "npm:ioredis@5.x",
     "redis": "npm:redis@6.x",
     "vitest": "npm:vitest@5.0.3"

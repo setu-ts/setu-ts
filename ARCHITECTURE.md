@@ -1347,7 +1347,7 @@ graph TB
 | **Dependencies**     | `common`, `kernel`                                                                                                            |
 | **Public API**       | `CachePlugin()`, `CacheService`, `MemoryStore`, `RedisStore`, `NoopStore`, `cacheMiddleware`, types in `src/interfaces/index` |
 | **Extension Points** | Custom cache store (override `cache` token); custom key generators; named multi-cache instances                               |
-| **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory store default; `ICacheStore` has 5 methods    |
+| **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory store default; `ICacheStore` has 5 required methods and an optional `setNow`    |
 
 #### @setu-ts/events-plugin
 

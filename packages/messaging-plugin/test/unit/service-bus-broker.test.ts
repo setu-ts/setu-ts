@@ -322,7 +322,10 @@ describe('ServiceBusBroker', () => {
 
       expect(nackCount).toBe(1);
       expect(logged).toHaveLength(1);
-      expect(logged[0]).toContain('Service Bus reply deserialization error: SyntaxError:');
+      expect(logged[0]).toBe(
+        'Service Bus reply deserialization error: ' +
+          'UnreadableMessageError: The message could not be read: SyntaxError',
+      );
     });
   });
 
@@ -496,8 +499,8 @@ describe('ServiceBusBroker', () => {
       );
 
       await broker.connect();
-      const sub1 = await broker.subscribe('topic', () => {});
-      const sub2 = await broker.subscribe('topic', () => {});
+      const sub1 = await broker.subscribe('topic', () => {}, { queue: 'shared' });
+      const sub2 = await broker.subscribe('topic', () => {}, { queue: 'shared' });
 
       // Both subscriptions should exist
       expect(sub1).toBeDefined();
@@ -540,8 +543,8 @@ describe('ServiceBusBroker', () => {
       );
 
       await broker.connect();
-      await broker.subscribe('topic', () => {});
-      await broker.subscribe('topic', () => {});
+      await broker.subscribe('topic', () => {}, { queue: 'shared' });
+      await broker.subscribe('topic', () => {}, { queue: 'shared' });
 
       await broker.disconnect();
 

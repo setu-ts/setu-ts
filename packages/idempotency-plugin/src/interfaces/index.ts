@@ -74,7 +74,7 @@ export type IdempotencyStoreConfig =
       readonly type: 'redis';
       /** Required. Isolates this application's records from another on the same Redis. */
       readonly namespace: string;
-      /** The caller-owned Redis client. */
+      /** The Redis client. It stays open, except one made by `fromNodeRedis(() => client)`. */
       readonly client: IRedisIdempotencyClient;
       /** Must be absent on this arm — a client and a URL are mutually exclusive. */
       readonly url?: never;

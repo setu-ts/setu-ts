@@ -6,6 +6,7 @@ import { CloudBrokerUnavailableError } from '../../src/errors.ts';
 import type { MessagingPluginOptions } from '../../src/index.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { flushCloud } from '../fixtures/cloud-transports.ts';
 
 function createRuntime(platform: string = 'node'): IRuntimeServices {
   return {
@@ -293,6 +294,7 @@ describe('GcpPubSubBroker', () => {
       });
 
       onMessageCb!({ payload: JSON.stringify({ hello: 'world' }), ack: () => {}, nack: () => {} });
+      await flushCloud();
       expect(received).toHaveLength(1);
     });
   });
@@ -1002,7 +1004,7 @@ describe('subscribe ack/nack path', () => {
         nackCalled = true;
       },
     });
-    await Promise.resolve();
+    await flushCloud();
     expect(ackCalled).toBe(true);
     expect(nackCalled).toBe(false);
   });

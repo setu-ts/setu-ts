@@ -281,10 +281,14 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
       await app.start();
 
       // The stream now exists with EXACTLY the configured subjects plus its
-      // own schedule space (M149 D7, I9) — and no `no_ack` key, which the
+      // own schedule and dead-letter spaces — and no `no_ack` key, which the
       // reversed design needed to even create one.
       const info = await jsm.streams.info(streamName);
-      expect(info.config.subjects).toEqual([`${subjectScope}.>`, `_setu_sched.${streamName}.>`]);
+      expect(info.config.subjects).toEqual([
+        `${subjectScope}.>`,
+        `_setu_sched.${streamName}.>`,
+        `_setu_dead.${streamName}.>`,
+      ]);
       expect(info.config.no_ack).toBeFalsy();
 
       // Publish/subscribe round trip. The publish PROMISE must RESOLVE —
@@ -744,8 +748,12 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
 
       await app.start();
       const info = await jsm.streams.info(streamName);
-      // The broker adds its own per-stream schedule space (plan M149 I9).
-      expect(info.config.subjects).toEqual([...subjects, `_setu_sched.${streamName}.>`]);
+      // The broker adds its own per-stream schedule and dead-letter spaces.
+      expect(info.config.subjects).toEqual([
+        ...subjects,
+        `_setu_sched.${streamName}.>`,
+        `_setu_dead.${streamName}.>`,
+      ]);
 
       // Publish/subscribe under `app.>` …
       const received: unknown[] = [];

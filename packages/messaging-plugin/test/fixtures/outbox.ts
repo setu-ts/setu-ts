@@ -10,6 +10,7 @@
  */
 import type {
   EntityKey,
+  ILogger,
   IMessageBroker,
   IOutboxStore,
   IOutboxWriteScope,
@@ -255,6 +256,15 @@ export class FaultStore implements IOutboxStore {
   release(id: string, action: 'retry' | 'discard', now: number): Promise<OutboxTransition> {
     return this.#run('release', [id, action, now], () => this.inner.release(id, action, now));
   }
+  releaseFailed(action: 'retry' | 'discard', now: number): Promise<number> {
+    return this.#run('releaseFailed', [action, now], () => {
+      const inner = this.inner.releaseFailed;
+      if (inner === undefined) {
+        return Promise.reject(new Error('the inner store does not implement releaseFailed'));
+      }
+      return inner.call(this.inner, action, now);
+    });
+  }
   stats(): Promise<OutboxStoreStats> {
     return this.#run('stats', [], () => this.inner.stats());
   }
@@ -357,6 +367,10 @@ export interface HarnessOptions {
   readonly shared?: { readonly db: IDatabaseService; readonly store: FaultStore };
   readonly clock?: OutboxClock;
   readonly broker?: FakeOutboxBroker;
+  /** The broker reachability question the relay asks on an uncertain outcome. */
+  readonly reachable?: () => Promise<boolean | undefined>;
+  /** The logger the service reads at call time, for observing its log lines. */
+  readonly logger?: () => ILogger | undefined;
 }
 
 /** Builds an active outbox service over the real memory-backed bridge. */
@@ -371,6 +385,8 @@ export async function outboxHarness(opts: HarnessOptions = {}): Promise<OutboxHa
     options: resolveOutboxOptions(options),
     ...(opts.telemetry !== undefined ? { telemetry: opts.telemetry } : {}),
     ...(opts.observer !== undefined ? { observer: opts.observer } : {}),
+    ...(opts.reachable !== undefined ? { reachable: opts.reachable } : {}),
+    ...(opts.logger !== undefined ? { logger: opts.logger } : {}),
   });
   service.activate({ kind: 'single', store });
   return {

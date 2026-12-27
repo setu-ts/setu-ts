@@ -275,7 +275,7 @@ describe('RedisStreamsBroker.subscribeBatch reclaim', () => {
 });
 
 describe('RedisStreamsBroker.subscribeBatch shutdown', () => {
-  it('abandons a hung batch at the drain deadline and never acknowledges it', async () => {
+  it('stops waiting for a hung batch at the drain deadline, and settles a late result', async () => {
     const { clock, client, broker, logs } = setup();
     await broker.connect();
     const held = Promise.withResolvers<void>();
@@ -288,15 +288,14 @@ describe('RedisStreamsBroker.subscribeBatch shutdown', () => {
     const stopping = subscription.unsubscribe();
     await clock.advance(5000);
     await stopping;
-    expect(logs).toContain(
-      'Redis batch subscription shutdown drain timed out; pending work retained',
-    );
+    expect(logs).toContain('Redis subscription shutdown drain timed out; pending work retained');
+    // Pending, so another consumer can reclaim it.
+    expect(await pending(client)).toHaveLength(1);
+
     held.resolve();
     await flush();
-
-    // The abandoned batch is left pending for another consumer to reclaim.
-    expect(client.calls.some((c) => c.method === 'xack')).toBe(false);
-    expect(await pending(client)).toHaveLength(1);
+    // The broker is still connected, so the batch is not handled a second time.
+    expect(await pending(client)).toEqual([]);
     expect(handler).toHaveBeenCalledOnce();
     await broker.disconnect();
   });

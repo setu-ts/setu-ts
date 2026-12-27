@@ -24,11 +24,15 @@ export interface IRedisQueueClient {
   /** Add a member to a sorted set. */
   zadd(key: string, score: number, member: string): Promise<number>;
   /** Get members with scores in a range by score. */
+  zrangebyscore(key: string, min: number | string, max: number | string): Promise<string[]>;
+  /** Get at most `count` members with scores in a range by score, after `offset`. */
   zrangebyscore(
     key: string,
     min: number | string,
     max: number | string,
-    ...limitClause: readonly ['LIMIT', number, number] | readonly []
+    limit: 'LIMIT',
+    offset: number,
+    count: number,
   ): Promise<string[]>;
   /** Remove members from a sorted set. */
   zrem(key: string, ...members: string[]): Promise<number>;
@@ -92,7 +96,7 @@ export interface IRedisQueueClient {
    */
   readonly status?: string;
   /** Close the connection. */
-  quit(): Promise<void>;
+  quit(): Promise<unknown>;
 }
 
 /**
@@ -600,7 +604,16 @@ export interface RedisQueueOptions {
   visibilityTimeoutMs?: number;
   /** Redis connection URL (default 'redis://localhost:6379'). */
   url?: string;
-  /** Injected Redis client (bypasses lazy import). */
+  /**
+   * Injected Redis client (bypasses lazy import). The adapter opens it only
+   * while its `status` is `'wait'` (a lazy client), or when it has a `connect`
+   * method and no `status`; one already connecting or ready is left to the
+   * connection the application started. The application owns it: the adapter
+   * never quits or disconnects it, on any path, and only removes the listener
+   * it added. The exception is an adapter built from
+   * `fromNodeRedis(() => ...)`, which creates its client itself — the adapter
+   * opens and closes that one as if it had built it from the URL.
+   */
   client?: IRedisQueueClient;
   /**
    * How long a dead-lettered job's payload is retained, in milliseconds; see

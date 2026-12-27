@@ -3,9 +3,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { ApqResolver } from '../../src/apq/apq-resolver.ts';
+import { ApqResolver, APQ_WRITE_FAILED_LOG } from '../../src/apq/apq-resolver.ts';
 import { persistedQueryHash } from '../../src/apq/persisted-query.ts';
-import type { ICacheStore } from '@setu-ts/common';
+import type { ICacheStore, ILogger } from '@setu-ts/common';
 
 const subtle = globalThis.crypto.subtle;
 
@@ -314,6 +314,26 @@ describe('ApqResolver', () => {
     expect(receivedTtl).toBe(600);
   });
 
+  it('writes a document at once where the store has a way to', async () => {
+    const written: unknown[] = [];
+    const cacheStore: ICacheStore = {
+      get: () => Promise.resolve(null),
+      set: () => Promise.reject(new Error('not used')),
+      setNow: (key, value, ttlSeconds) => {
+        written.push([key, value, ttlSeconds]);
+        return Promise.resolve();
+      },
+      delete: () => Promise.resolve(true),
+      has: () => Promise.resolve(false),
+      clear: () => Promise.resolve(),
+    };
+    const resolver = new ApqResolver(cacheStore, subtle, { ttlSeconds: 600 });
+    const query = '{ hello }';
+    const sha256Hash = await persistedQueryHash(query, subtle);
+    await resolver.resolve({ query, extensions: { persistedQuery: { version: 1, sha256Hash } } });
+    expect(written).toEqual([[`apq:${sha256Hash}`, query, 600]]);
+  });
+
   it('treats an empty-string query with a hash as hash-only (lookup, not verify)', async () => {
     // The branch `params.query !== undefined && params.query.length > 0` is
     // false for `''`, so the resolver falls through to the hash-only lookup.
@@ -408,5 +428,156 @@ describe('ApqResolver', () => {
     });
     expect(r.ok).toBe(false); // q2 evicted
     if (!r.ok) expect(r.code).toBe('PERSISTED_QUERY_NOT_FOUND');
+  });
+});
+
+describe('ApqResolver — a persisted-query write that fails', () => {
+  // A document unlike any log text, so a line carrying it is recognisable.
+  const query = '{ helloDistinctiveDocument }';
+
+  /** A cache store whose `set` fails the way it is told to; `get` serves what was stored. */
+  class FailingStore implements ICacheStore {
+    failing: 'reject' | 'throw' | null = 'reject';
+    sets = 0;
+    gets = 0;
+    readonly values = new Map<string, string>();
+
+    get<T>(key: string): Promise<T | null> {
+      this.gets++;
+      const value = this.values.get(key);
+      return Promise.resolve(value === undefined ? null : (value as T));
+    }
+
+    set<T>(key: string, value: T): Promise<void> {
+      this.sets++;
+      // A store's own error text may name the key, which carries the hash.
+      if (this.failing === 'throw') throw new Error(`cannot write ${key}`);
+      if (this.failing === 'reject') return Promise.reject(new Error(`cannot write ${key}`));
+      this.values.set(key, String(value));
+      return Promise.resolve();
+    }
+
+    delete(key: string): Promise<boolean> {
+      return Promise.resolve(this.values.delete(key));
+    }
+
+    has(key: string): Promise<boolean> {
+      return Promise.resolve(this.values.has(key));
+    }
+
+    clear(): Promise<void> {
+      this.values.clear();
+      return Promise.resolve();
+    }
+  }
+
+  /** A resolver logger that records every argument of each `warn` call. */
+  function recorder(): { logger: Pick<ILogger, 'warn'>; lines: unknown[][] } {
+    const lines: unknown[][] = [];
+    return {
+      lines,
+      logger: {
+        warn: (...args: unknown[]) => {
+          lines.push(args);
+        },
+      },
+    };
+  }
+
+  /** Registers `query` under its own hash, as a client's first request does. */
+  async function register(resolver: ApqResolver): Promise<{ hash: string; outcome: unknown }> {
+    const hash = await persistedQueryHash(query, subtle);
+    const outcome = await resolver.resolve({
+      query,
+      extensions: { persistedQuery: { version: 1, sha256Hash: hash } },
+    });
+    return { hash, outcome };
+  }
+
+  it.each(['reject', 'throw'] as const)(
+    'answers with the query when the store would %s the write, and warns once',
+    async (failing) => {
+      const store = new FailingStore();
+      store.failing = failing;
+      const { logger, lines } = recorder();
+      const resolver = new ApqResolver(store, subtle, { logger });
+
+      const { hash, outcome } = await register(resolver);
+
+      expect(outcome).toEqual({ ok: true, query });
+      expect(store.sets).toBe(1);
+      expect(store.values.size).toBe(0);
+      // One line, one fixed argument: no query text, no hash, nothing else.
+      expect(lines).toEqual([[APQ_WRITE_FAILED_LOG]]);
+      expect(String(lines[0])).not.toContain(query);
+      expect(String(lines[0])).not.toContain(hash);
+    },
+  );
+
+  it('writes one line for a run of failures and again after a success in between', async () => {
+    const store = new FailingStore();
+    const { logger, lines } = recorder();
+    const resolver = new ApqResolver(store, subtle, { logger });
+
+    for (let i = 0; i < 3; i++) {
+      expect((await register(resolver)).outcome).toEqual({ ok: true, query });
+    }
+    expect(store.sets).toBe(3);
+    expect(lines).toHaveLength(1);
+
+    // A write the store takes stores the document and re-arms the report.
+    store.failing = null;
+    expect((await register(resolver)).outcome).toEqual({ ok: true, query });
+    expect(store.values.size).toBe(1);
+    expect(lines).toHaveLength(1);
+
+    store.failing = 'reject';
+    expect((await register(resolver)).outcome).toEqual({ ok: true, query });
+    expect(lines).toHaveLength(2);
+  });
+
+  it('answers with the query when no logger is given', async () => {
+    const store = new FailingStore();
+    const resolver = new ApqResolver(store, subtle, {});
+    expect((await register(resolver)).outcome).toEqual({ ok: true, query });
+    expect(store.sets).toBe(1);
+  });
+
+  it('answers with the query when the logger throws', async () => {
+    const store = new FailingStore();
+    const logger: Pick<ILogger, 'warn'> = {
+      warn: () => {
+        throw new Error('logger is down');
+      },
+    };
+    const resolver = new ApqResolver(store, subtle, { logger });
+    expect((await register(resolver)).outcome).toEqual({ ok: true, query });
+    expect(store.sets).toBe(1);
+  });
+
+  it('still fails a hash-only request when the store cannot be read', async () => {
+    // The request carries no query here, so there is nothing to fall back to.
+    const store = new FailingStore();
+    store.get = <T>(_key: string): Promise<T | null> => Promise.reject(new Error('cannot read'));
+    const { logger, lines } = recorder();
+    const resolver = new ApqResolver(store, subtle, { logger });
+    await expect(
+      resolver.resolve({ extensions: { persistedQuery: { version: 1, sha256Hash: 'h' } } }),
+    ).rejects.toThrow('cannot read');
+    expect(lines).toEqual([]);
+  });
+
+  it('writes nothing when the store takes the write', async () => {
+    const store = new FailingStore();
+    store.failing = null;
+    const { logger, lines } = recorder();
+    const resolver = new ApqResolver(store, subtle, { logger });
+    const { hash, outcome } = await register(resolver);
+    expect(outcome).toEqual({ ok: true, query });
+    // Read back: the hash-only request is served what the store took.
+    expect(
+      await resolver.resolve({ extensions: { persistedQuery: { version: 1, sha256Hash: hash } } }),
+    ).toEqual({ ok: true, query });
+    expect(lines).toEqual([]);
   });
 });

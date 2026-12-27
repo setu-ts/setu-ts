@@ -8,8 +8,10 @@ import { FrameAge, type BackplaneReporter } from './frame-age.ts';
 
 import {
   BackendUnavailableError,
+  closesGivenRedisClient,
   dispatchRealtimeFrame,
   BackendOutcomeUnknownError,
+  openGivenRedisClient,
   toBackendFault,
   watchConnection,
   withDeadline,
@@ -271,12 +273,12 @@ export class RedisBackplane implements IRealtimeBackplane {
             detachAll();
             return;
           }
-          if (client.status === 'wait' && typeof client.connect === 'function') {
-            const connected = await settledUnlessCancelled(client.connect(), wait.signal);
-            if (!connected) {
-              detachAll();
-              return;
-            }
+          // Opens only a waiting client; one connecting or ready is left to the
+          // connection the application started. The wait stays cancellable.
+          const connected = await settledUnlessCancelled(openGivenRedisClient(client), wait.signal);
+          if (!connected) {
+            detachAll();
+            return;
           }
         }
       } catch (error) {
@@ -563,14 +565,16 @@ export class RedisBackplane implements IRealtimeBackplane {
   }
 
   /**
-   * Leaves the topic and QUITs both clients after the backplane's own open
-   * succeeds, with disconnect as the fallback on failure. A failed, cancelled
-   * or timed-out backplane open leaves injected clients alone.
+   * Leaves the topic, removes the listener this transport added, and ends the
+   * clients it owns, with disconnect as the fallback on a failed QUIT.
    *
-   * Once the backplane open succeeds, every close QUITs the injected pair,
-   * including kernel cleanup after a later plugin's registration fails or
-   * stop() cancels application startup. Retrying application startup requires
-   * new injected clients. Detaches all watches after normal close cleanup.
+   * A client the application passed in stays open for the application on every
+   * path — normal stop, a failed or cancelled open, a timeout — unless a factory
+   * created it (`fromNodeRedis(() => ...)`), in which case this transport closes
+   * it as if it had built it. Ownership is judged per client, and a pair that is
+   * the same client twice is ended at most once. A factory-created client is
+   * ended even when no open ever succeeded; a pair built from the URL is always
+   * ended. Every watch this transport attached is detached.
    *
    * @throws The first failure among applicable UNSUBSCRIBE, QUIT and disconnect
    * steps, after all cleanup has been attempted
@@ -586,7 +590,7 @@ export class RedisBackplane implements IRealtimeBackplane {
     this.#handlers.clear();
     const subscriber = this.#subscriber;
     const publisher = this.#publisher;
-    const owned = this.#owned;
+    const built = this.#owned;
     this.#owned = false;
     const listener = this.#listener;
     this.#subscriber = undefined;
@@ -607,6 +611,8 @@ export class RedisBackplane implements IRealtimeBackplane {
     // would leave connections reconnecting after shutdown.
     // The first failure is still reported, once everything is released.
     const failures: unknown[] = [];
+    // Leave the topic on the connection that subscribed, and remove our
+    // listener — for a borrowed connection too, so it is not left subscribed.
     if (subscriber !== undefined) {
       if (listener !== undefined) {
         subscriber.off('message', listener);
@@ -616,19 +622,42 @@ export class RedisBackplane implements IRealtimeBackplane {
       } catch (error) {
         failures.push(error);
       }
-      await this.#release(subscriber, failures);
     }
-    if (publisher !== undefined && publisher !== subscriber) {
-      await this.#release(publisher, failures);
+    // End each client this transport owns, once per distinct client. The given
+    // pair is read from the options too, so a factory-created client is ended
+    // even when no open ever succeeded.
+    const ended = new Set<IRedisBackplaneClient>();
+    for (const client of [subscriber, publisher, this.#options.client, this.#options.subscriber]) {
+      if (client === undefined || ended.has(client) || !this.#closes(client, built)) {
+        continue;
+      }
+      ended.add(client);
+      if (subscriber === undefined) {
+        // No open succeeded, so nothing waits to be sent. A QUIT would wait for a connection that
+        // may never come, for ever without a command timeout.
+        await this.#forceClose(client, failures);
+      } else {
+        await this.#release(client, failures);
+      }
     }
-    // Owned clients keep only a quiet sink until their final end event.
-    retireWatches(
-      watches,
-      owned ? [subscriber, publisher].filter((client) => client !== undefined) : [],
-    );
+    // Ended clients keep only a quiet sink until their final end event.
+    retireWatches(watches, [...ended]);
     if (failures.length > 0) {
       throw failures[0];
     }
+  }
+
+  /**
+   * Whether this transport ends a client: one it built from the URL, or a given
+   * client a factory created. A client the application created stays open.
+   *
+   * @param client - The client to judge
+   * @param built - Whether the pair was built from the URL
+   * @returns `true` when this transport closes the client
+   * @since 0.15.0
+   */
+  #closes(client: IRedisBackplaneClient, built: boolean): boolean {
+    return built || closesGivenRedisClient(client);
   }
 
   /**
@@ -655,6 +684,19 @@ export class RedisBackplane implements IRealtimeBackplane {
       } catch (disconnectError) {
         failures.push(disconnectError);
       }
+    }
+  }
+
+  /** Closes a client without QUIT; one that has no `disconnect` gets a QUIT after all. */
+  async #forceClose(client: IRedisBackplaneClient, failures: unknown[]): Promise<void> {
+    if (client.disconnect === undefined) {
+      await this.#release(client, failures);
+      return;
+    }
+    try {
+      client.disconnect();
+    } catch (error) {
+      failures.push(error);
     }
   }
 

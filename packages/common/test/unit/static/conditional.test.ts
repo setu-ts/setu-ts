@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { computeETag, formatHttpDate, shouldReturn304 } from '../../../src/static/conditional.ts';
+import {
+  computeETag,
+  formatHttpDate,
+  ifNoneMatchMatches,
+  shouldReturn304,
+} from '../../../src/static/conditional.ts';
 
 describe('computeETag', () => {
   it('is STRONG and includes mtime when present', () => {
@@ -176,5 +181,29 @@ describe('formatHttpDate', () => {
     expect(formatHttpDate(new Date('2024-01-01T00:00:00.000Z'))).toBe(
       'Mon, 01 Jan 2024 00:00:00 GMT',
     );
+  });
+});
+
+describe('ifNoneMatchMatches', () => {
+  it.each([
+    ['"a"', '"a"', true],
+    ['W/"a"', '"a"', true],
+    ['"a"', 'W/"a"', true],
+    ['"b", W/"a"', '"a"', true],
+    ['*', '"a"', true],
+    [' * ', 'W/"a"', true],
+    ['"a,b"', '"a,b"', true],
+    ['"x", W/"a,b" , "c"', '"a,b"', true],
+    ['"a,b"', '"a"', false],
+    ['"a,b"', '"b"', false],
+    ['w/"a"', '"a"', false],
+    ['a', '"a"', false],
+    ['"a', '"a"', false],
+    ['x"a"', '"a"', false],
+    ['"*"', '"a"', false],
+    ['', '"a"', false],
+    [',,', '"a"', false],
+  ])('%s against %s: %s', (header, etag, expected) => {
+    expect(ifNoneMatchMatches(header, etag)).toBe(expected);
   });
 });

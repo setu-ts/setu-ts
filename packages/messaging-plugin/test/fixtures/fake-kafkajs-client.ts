@@ -138,7 +138,7 @@ export interface FakeEachBatchPage {
  * Fake Kafka consumer.
  */
 export class FakeKafkaConsumer {
-  readonly events = { GROUP_JOIN: 'consumer.group_join' } as const;
+  readonly events = { GROUP_JOIN: 'consumer.group_join', CRASH: 'consumer.crash' } as const;
   #joinListeners: Array<
     (event: { payload: { memberAssignment: Record<string, number[]> } }) => Promise<void>
   > = [];
@@ -146,6 +146,8 @@ export class FakeKafkaConsumer {
     event: string,
     listener: (event: { payload: { memberAssignment: Record<string, number[]> } }) => Promise<void>,
   ): void {
+    // `fake-kafka-cluster.ts` is the fake whose consumers crash.
+    if (event === this.events.CRASH) return;
     if (event !== this.events.GROUP_JOIN) throw new Error('Invalid consumer event');
     this.#joinListeners.push(listener);
   }
@@ -159,6 +161,14 @@ export class FakeKafkaConsumer {
    * next fetch, and until then a page fetched before it reports `isStale()`.
    */
   #pendingSeeks = new Set<string>();
+  /** Recorded only: `fake-kafka-cluster.ts` is the fake that holds a partition back. */
+  pause(topics: readonly { topic: string; partitions?: readonly number[] }[]): void {
+    this.#record('pause', [topics]);
+  }
+  /** See {@linkcode FakeKafkaConsumer.pause}. */
+  resume(topics: readonly { topic: string; partitions?: readonly number[] }[]): void {
+    this.#record('resume', [topics]);
+  }
   seek(options: { topic: string; partition: number; offset: string }): void {
     this.#record('seek', [options]);
     this.#pendingSeeks.add(`${options.topic}/${options.partition}`);

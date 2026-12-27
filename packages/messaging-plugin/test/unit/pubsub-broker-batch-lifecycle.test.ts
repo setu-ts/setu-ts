@@ -205,7 +205,7 @@ describe('GcpPubSubBroker.subscribeBatch settlement', () => {
     await h.broker.disconnect();
   });
 
-  it('settles nothing when the subscription ends while a dead-letter forward is pending', async () => {
+  it('gives the message back when the subscription ends while a dead-letter forward is pending', async () => {
     const h = harness({ deadLetterTopic: 'dead', consumerRetry: { isRetryable: () => false } });
     await h.broker.connect();
     const subscription = await h.broker.subscribeBatch('t', () => {
@@ -217,16 +217,16 @@ describe('GcpPubSubBroker.subscribeBatch settlement', () => {
     await h.advance(1000);
     await flush();
 
-    // The forward's deadline is cancelled by the close: the delivery is left
-    // for the platform to redeliver, neither ACKed nor NACKed.
-    await subscription.unsubscribe();
-    await flush();
+    // The wait for the forward ends five seconds later, and with it the forward.
+    const ending = subscription.unsubscribe();
+    await h.advance(6_000);
+    await ending;
     expect(ack).not.toHaveBeenCalled();
-    expect(nack).not.toHaveBeenCalled();
+    expect(nack).toHaveBeenCalledOnce();
     await h.broker.disconnect();
   });
 
-  it('settles nothing when the subscription ends while the batch handler runs', async () => {
+  it('gives the message back when the batch handler outlasts the end of its subscription', async () => {
     const h = harness();
     await h.broker.connect();
     const running = Promise.withResolvers<void>();
@@ -236,11 +236,14 @@ describe('GcpPubSubBroker.subscribeBatch settlement', () => {
     await h.advance(1000);
     await flush();
 
-    await subscription.unsubscribe();
-    running.reject(new Error('failed after close'));
+    const ending = subscription.unsubscribe();
+    await h.advance(6_000);
+    await ending;
+    expect(nack).toHaveBeenCalledOnce();
+    running.resolve();
     await flush();
     expect(ack).not.toHaveBeenCalled();
-    expect(nack).not.toHaveBeenCalled();
+    expect(nack).toHaveBeenCalledOnce();
     await h.broker.disconnect();
   });
 });

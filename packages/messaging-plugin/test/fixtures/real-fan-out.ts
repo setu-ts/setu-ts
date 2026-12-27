@@ -111,7 +111,7 @@ export async function realFanOutPair(
             const own = await client.createConfirmChannel();
             const assertQueue = own.assertQueue.bind(own);
             own.assertQueue = (queue, options) => {
-              queues.add(queue);
+              if (queue !== undefined) queues.add(queue);
               return assertQueue(queue, options);
             };
             return own;

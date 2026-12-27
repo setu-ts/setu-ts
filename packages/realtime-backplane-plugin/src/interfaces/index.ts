@@ -77,8 +77,9 @@ export interface IRedisBackplaneClient {
    */
   ping?(): Promise<unknown>;
   /**
-   * Opens a caller-owned lazy connection. The backplane awaits this at start
-   * only when an injected client's status is `'wait'`, before subscribing.
+   * Opens a caller-owned lazy connection. The backplane awaits this at start,
+   * before subscribing, only when an injected client's status is `'wait'` or
+   * the client has no status.
    *
    * @returns Resolves when the client is connected
    * @since 0.11.0
@@ -229,9 +230,21 @@ export interface RedisBackplaneOptions extends BackplaneCommonOptions {
    * {@linkcode RedisBackplaneOptions.subscriber}: a Redis connection in
    * subscriber mode refuses every other command, so one connection cannot do
    * both jobs.
+   *
+   * The transport opens it only while its `status` is `'wait'`, or when it has
+   * a `connect` method and no `status`; one connecting
+   * or ready is left to the connection the application started. The application
+   * owns it: the transport never quits or disconnects it, on any path, and only
+   * removes the listener it added and leaves the topic. The exception is an
+   * adapter built from `fromNodeRedis(() => ...)`, which creates its client
+   * itself — the transport opens and closes that one as if it had built it.
    */
   readonly client?: IRedisBackplaneClient;
-  /** The dedicated subscriber client. */
+  /**
+   * The dedicated subscriber client. Opened and owned exactly as
+   * {@linkcode RedisBackplaneOptions.client}; judged per client, so a pair that
+   * is the same client twice is closed at most once.
+   */
   readonly subscriber?: IRedisBackplaneClient;
   /**
    * Connection URL used to build both clients on the lazy `ioredis` path.

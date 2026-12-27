@@ -10,7 +10,7 @@
  * @module
  */
 import type { DeadlineOptions } from '@setu-ts/common';
-import { toBackendFault, withDeadline } from '@setu-ts/common';
+import { closeOwnedRedisClient, toBackendFault, withDeadline } from '@setu-ts/common';
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import type { IRedisStreamsClient } from '../interfaces/index.ts';
 
@@ -91,23 +91,6 @@ class ReadExpiredError extends Error {
 export function forceClose(client: unknown): void {
   const force = (client as { disconnect?: unknown }).disconnect;
   if (typeof force === 'function') (force as () => void).call(client);
-}
-
-/**
- * QUIT, and when it rejects (an unreachable server), a forced `disconnect()`:
- * a built ioredis client whose QUIT failed keeps reconnecting, and once its
- * listener is detached each failure reaches the console (M131a audit R3-3).
- *
- * @param client - The client to close
- * @throws The QUIT failure, after the forced disconnect
- */
-export async function quitOrForce(client: { quit(): Promise<unknown> }): Promise<void> {
-  try {
-    await client.quit();
-  } catch (error) {
-    forceClose(client);
-    throw error;
-  }
 }
 
 /**
@@ -256,7 +239,7 @@ export function createStreamReader(deps: StreamReaderDeps): StreamReader {
         return;
       }
       try {
-        await withDeadline(() => quitOrForce(closing), {
+        await withDeadline(() => closeOwnedRedisClient(closing, true), {
           timeoutMs: QUIT_MS,
           onTimeout: () => new ReadExpiredError('QUIT was not answered'),
           timing,

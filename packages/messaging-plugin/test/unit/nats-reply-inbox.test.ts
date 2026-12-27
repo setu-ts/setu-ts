@@ -44,6 +44,7 @@ describe('NATS ephemeral reply inbox', () => {
       durable_name: 'rr_2einbox_2ex',
       filter_subject: 'rr.inbox.x',
       ack_policy: 'explicit',
+      deliver_policy: 'new',
       metadata: { 'setu.queue': 'rr.inbox.x' },
     });
     await broker.disconnect();
@@ -69,7 +70,7 @@ describe('NATS ephemeral reply inbox', () => {
         await vi.advanceTimersByTimeAsync(2000);
         await close;
         expect(logger.error).toHaveBeenCalledTimes(1);
-        expect(logger.error.mock.calls[0]![0]).toContain('inbox delete');
+        expect(logger.error.mock.calls[0]![0]).toContain('consumer delete');
       } finally {
         vi.useRealTimers();
       }

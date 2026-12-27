@@ -50,6 +50,28 @@ export function computeETag(stat: StatResult): string {
 }
 
 /**
+ * Whether an `If-None-Match` value names an entity tag, by the weak comparison (RFC 9110 §13.1.2):
+ * `W/"a"` and `"a"` match. `*` matches every tag.
+ *
+ * @param ifNoneMatch - The request header value
+ * @param etag - The entity tag of the current response
+ * @returns `true` when the client already has this response
+ * @example
+ * ```typescript
+ * ifNoneMatchMatches('"a", W/"b,c"', '"b,c"'); // true
+ * ```
+ * @since 0.15.0
+ */
+export function ifNoneMatchMatches(ifNoneMatch: string, etag: string): boolean {
+  if (ifNoneMatch.trim() === '*') return true;
+  const strong = (tag: string): string => (tag.startsWith('W/"') ? tag.slice(2) : tag);
+  const wanted = strong(etag);
+  // An entity tag may contain a comma, so split only outside its quotes.
+  const tags = ifNoneMatch.match(/(?:"[^"]*"|[^,"])+/g) ?? [];
+  return tags.some((tag) => strong(tag.trim()) === wanted);
+}
+
+/**
  * Checks if a conditional request should result in a 304 Not Modified.
  *
  * If-None-Match takes precedence over If-Modified-Since per RFC 9110 §13.1.3.
@@ -65,17 +87,7 @@ export function shouldReturn304(options: ConditionalOptions): boolean {
 
   // If-None-Match takes precedence over If-Modified-Since (RFC 9110 §13.1.3)
   if (etag && ifNoneMatch) {
-    const computedEtag = computeETag(stat);
-    // Handle wildcard and multiple values with weak comparison
-    if (ifNoneMatch === '*') {
-      return true;
-    }
-    const ifNoneMatchValues = ifNoneMatch.split(',').map((v) => v.trim());
-    // Weak comparison: strip weak validator indicator if present
-    const normalizeForComparison = (tag: string): string =>
-      tag.startsWith('W/"') ? `"${tag.slice(3, -1)}"` : tag;
-    const normalizedComputed = normalizeForComparison(computedEtag);
-    return ifNoneMatchValues.some((v) => normalizeForComparison(v) === normalizedComputed);
+    return ifNoneMatchMatches(ifNoneMatch, computeETag(stat));
   }
 
   // Reached only when If-None-Match is absent or ETags are disabled, so this
@@ -117,7 +129,7 @@ const ASCTIME_DATE =
  * @param value - The header value
  * @returns Epoch milliseconds, or `undefined` when it is not an HTTP-date
  */
-function parseHttpDate(value: string): number | undefined {
+export function parseHttpDate(value: string): number | undefined {
   let day: string, month: string, year: number, hh: string, mm: string, ss: string;
   const imf = IMF_FIXDATE.exec(value);
   const rfc850 = imf === null ? RFC850_DATE.exec(value) : null;

@@ -69,7 +69,8 @@ to extend them. `RedisRateLimitStore` prefixes its keys with `'setu:ratelimit:'`
 Pass `connectionErrorReporter` (built with `createConnectionErrorReporter` from `@setu-ts/common`
 over your logger) and the `'error'` events of the client it builds are logged — first error at
 `warn`, repeats at `debug`, recovery at `info` — rather than printed by `ioredis` to `console.error`
-on every reconnect attempt. An injected `client` never gets a listener.
+on every reconnect attempt. An injected `client` gets the same listener until you call
+`disconnect()`, which closes that client too if the store has used it.
 
 To back the store with node-redis, pass
 `new RedisRateLimitStore({ client: fromNodeRedis(createClient({ url })) })` (`fromNodeRedis` from

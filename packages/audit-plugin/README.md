@@ -82,8 +82,10 @@ export async function deactivate(db: IDatabaseService, audit: IAuditLogger): Pro
 
 `AuditService.log` stamps and redacts the entry before either write path. With a scope it calls
 `DatabaseAuditStorage.appendIn(scope, entry)`, which writes `toAuditRow(entry)` through
-`scope.getRepository(options.table).create(...)`. Rollback removes the audit row too. Without a
-scope it keeps using the injected client's `insert`.
+`scope.getRepository(options.table).create(...)`. Pass the unit of work, not the database service:
+the service writes outside your transaction, so `log` rejects it with a `TypeError` and writes
+nothing. Rollback removes the audit row too. Without a scope it keeps using the injected client's
+`insert`.
 
 Register the entity named by `options.table` (default `audit_logs`) with the database. Its property
 names must be the stored snake_case names, including `resource_id` and `user_id`, rather than

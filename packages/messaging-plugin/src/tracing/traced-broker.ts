@@ -6,6 +6,8 @@ import {
   type BatchMessage,
   type BatchMessageHandler,
   type BatchSubscribeOptions,
+  checkMessageHandler,
+  checkMessageTopic,
   type ISubscription,
   type ITelemetryService,
   type MessageHandler,
@@ -19,6 +21,7 @@ import {
   TRACEPARENT_HEADER,
   traceHeaders,
 } from '@setu-ts/common';
+import type { DrainPhase } from '../brokers/handler-drain.ts';
 import type { MessageBrokerAdapter } from '../brokers/message-broker.ts';
 
 /** Wraps a broker with producer and consumer tracing. @internal */
@@ -44,12 +47,14 @@ export class TracedBroker implements MessageBrokerAdapter {
     this.#system = system;
     const subscribeBatch = broker.subscribeBatch;
     if (subscribeBatch !== undefined) {
-      this.subscribeBatch = <T>(
+      this.subscribeBatch = async <T>(
         topic: string,
         handler: BatchMessageHandler<T>,
         options?: BatchSubscribeOptions,
       ): Promise<ISubscription> => {
-        return subscribeBatch.call(
+        checkMessageTopic(topic);
+        checkMessageHandler(handler);
+        return await subscribeBatch.call(
           broker,
           topic,
           (messages: readonly BatchMessage<unknown>[]) => {
@@ -86,6 +91,9 @@ export class TracedBroker implements MessageBrokerAdapter {
   reachability(): Promise<boolean | undefined> {
     return this.#broker.reachability();
   }
+  drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    return this.#broker.drainHandlers(phase, timeoutMs);
+  }
   isHealthy(): Promise<boolean> {
     return this.#broker.isHealthy?.() ?? Promise.resolve(true);
   }
@@ -94,13 +102,14 @@ export class TracedBroker implements MessageBrokerAdapter {
     return this.publishWithHeaders(topic, message, {}, options);
   }
 
-  publishWithHeaders<T>(
+  async publishWithHeaders<T>(
     topic: string,
     message: T,
     headers: Readonly<Record<string, string>>,
     options?: PublishOptions,
   ): Promise<void> {
-    return this.#telemetry.withSpan(
+    checkMessageTopic(topic);
+    return await this.#telemetry.withSpan(
       `publish ${topic}`,
       (span) => {
         // `traceparent` is a FRAMEWORK header: it rides the framework channel and
@@ -121,12 +130,15 @@ export class TracedBroker implements MessageBrokerAdapter {
     return this.subscribeWithHeaders(topic, handler, options);
   }
 
-  subscribeWithHeaders<T>(
+  async subscribeWithHeaders<T>(
     topic: string,
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return this.#broker.subscribeWithHeaders(
+    // Checked before the handler is put in a closure, which hides its type.
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    return await this.#broker.subscribeWithHeaders(
       topic,
       (message, metadata) =>
         this.#telemetry.withSpan(
@@ -152,13 +164,14 @@ export class TracedBroker implements MessageBrokerAdapter {
     return this.requestWithHeaders(topic, message, {}, options);
   }
 
-  requestWithHeaders<TReq, TRes>(
+  async requestWithHeaders<TReq, TRes>(
     topic: string,
     message: TReq,
     headers: Readonly<Record<string, string>>,
     options?: RequestOptions,
   ): Promise<TRes> {
-    return this.#telemetry.withSpan(
+    checkMessageTopic(topic);
+    return await this.#telemetry.withSpan(
       `publish rr.req.${topic}`,
       (span) => {
         return this.#broker.requestWithHeaders(
@@ -172,12 +185,14 @@ export class TracedBroker implements MessageBrokerAdapter {
     );
   }
 
-  respond<TReq, TRes>(
+  async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return this.#broker.respond(
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    return await this.#broker.respond(
       topic,
       (message, metadata) =>
         this.#telemetry.withSpan(

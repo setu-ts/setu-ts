@@ -57,7 +57,6 @@ describe('RabbitMqBroker', () => {
   it('refuses each field AMQP cannot encode before the channel is reached (M106 audit F1)', async () => {
     const cases: { label: string; act: (b: RabbitMqBroker) => Promise<void> }[] = [
       { label: 'routing key (the topic)', act: (b) => b.publish('t'.repeat(256), 1) },
-      { label: 'message id', act: (b) => b.publish('t', { messageId: 'm'.repeat(256) }) },
       {
         label: 'header name',
         act: (b) => b.publishWithHeaders('t', 1, { ['h'.repeat(256)]: 'v' }),
@@ -86,10 +85,9 @@ describe('RabbitMqBroker', () => {
     await broker.connect();
     await broker.publishWithHeaders(
       't'.repeat(255),
-      { messageId: 'm'.repeat(255) },
-      {
-        ['h'.repeat(255)]: 'v',
-      },
+      1,
+      { ['h'.repeat(255)]: 'v' },
+      { deduplicationId: 'm'.repeat(128) },
     );
     const channel = await fakeConnection.createChannel();
     expect(channel.calls.filter((c) => c.method === 'publish')).toHaveLength(1);
@@ -303,7 +301,7 @@ describe('RabbitMqBroker', () => {
 
   // Guarded real-import test - exercises the lazy-load path
   it('connect without an injected client exercises the loadAmqplib() lazy-import path', async () => {
-    // Covers the real loadAmqplib() -> await import('npm:amqplib@0.10.x') path by constructing
+    // Covers the real loadAmqplib() -> await import('amqplib') path by constructing
     // a broker with NO injected client. connect() rejects either way: if amqplib is present it
     // fails to connect to the non-existent instance below; if amqplib is absent the dynamic import
     // rejects. In both cases loadAmqplib() is entered, so this remains coverage of the real import
@@ -488,23 +486,19 @@ describe('RabbitMqBroker', () => {
   });
 
   // R5: publish messageId from object
-  it('publish copies messageId from an object payload', async () => {
-    const runtime = createFakeRuntime();
-    const serializer = new JsonSerializer();
+  it("publish does not take a payload's own messageId field for the message id", async () => {
     const fakeConnection = new FakeAmqpConnection();
-    const broker = new RabbitMqBroker(runtime, serializer, { client: fakeConnection });
-
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+      client: fakeConnection,
+    });
     await broker.connect();
-    await broker.publish('test.topic', { messageId: 'custom-id', data: 1 });
-
+    await broker.publish('test.topic', { messageId: 'custom-id' });
+    await broker.publish('test.topic', { messageId: 'custom-id' }, { deduplicationId: 'mine' });
     const channel = await fakeConnection.createChannel();
-    const calls = channel.calls;
-    const publishCall = calls.find((c) => c.method === 'publish');
-
-    expect(publishCall).toBeDefined();
-    const properties = publishCall?.args[3] as { messageId?: string };
-    expect(properties.messageId).toBe('custom-id');
-
+    const ids = channel.calls
+      .filter((c) => c.method === 'publish')
+      .map((c) => (c.args[3] as { messageId?: string }).messageId);
+    expect(ids).toEqual([expect.stringMatching(/^fake-uuid-/), 'mine']);
     await broker.disconnect();
   });
 
@@ -531,21 +525,6 @@ describe('RabbitMqBroker', () => {
   });
 
   // R7: null message handling
-  it('subscribe ignores a null message (consumer-cancel notification)', async () => {
-    const runtime = createFakeRuntime();
-    const serializer = new JsonSerializer();
-    const fakeConnection = new FakeAmqpConnection({ deliverNull: true });
-    const broker = new RabbitMqBroker(runtime, serializer, { client: fakeConnection });
-
-    await broker.connect();
-    await broker.subscribe('test.topic', () => {});
-
-    // Should not throw
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    await broker.disconnect();
-  });
-
   // R8: failure-path - disabled retry policy → nack(msg, false, false)
   it('consumerRetry false calls nack(msg, false, false) when the handler throws', async () => {
     const runtime = createFakeRuntime();

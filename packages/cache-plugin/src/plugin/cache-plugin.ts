@@ -11,6 +11,7 @@ import type {
   CapabilityToken,
   ConnectionErrorReporter,
   ICacheDiagnosticsSource,
+  IAsyncContext,
   ICacheStore,
   IPlugin,
   IPluginContext,
@@ -27,14 +28,19 @@ import {
 } from '@setu-ts/common';
 import type { CachePluginOptions, CacheStoreOptions } from '../interfaces/index.ts';
 import type { CacheStore } from '../stores/cache-store.ts';
-import { MemoryStore } from '../stores/memory-store.ts';
+import type { MemoryStoreTimers } from '../stores/memory-store.ts';
+import { MemoryStore, resolveMaxBytes } from '../stores/memory-store.ts';
 import { RedisStore, resolveCommandTimeoutMs } from '../stores/redis-store.ts';
 import { NoopStore } from '../stores/noop-store.ts';
 import { CustomStore } from '../stores/custom-store.ts';
+import { CacheStoreNotRegisteredError } from '../errors.ts';
+import { missingStoreTokens } from '../middleware/cache-middleware.ts';
 import type { CacheSwrRuntime } from '../services/cache-service.ts';
+import type { LoadFrame } from '../services/load-registry.ts';
 import {
   attachCacheCollector,
   CacheService,
+  DEFAULT_JOIN_TIMEOUT_MS,
   detachCacheCollector,
 } from '../services/cache-service.ts';
 import {
@@ -51,8 +57,8 @@ const DEFAULT_STORE = 'memory';
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'cache-plugin';
 
-/** Default key prefix when none is configured. */
-const DEFAULT_PREFIX = '';
+/** The largest delay a runtime timer accepts (2^31 - 1 ms). */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Creates the CachePlugin.
@@ -92,6 +98,8 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   if (storeType === 'redis') resolveCommandTimeoutMs(storeOptions.commandTimeoutMs);
   // V13-294: a non-finite default TTL is refused before any application exists.
   classifyTtl(storeOptions.defaultTtl);
+  resolveMaxBytes(storeOptions.maxBytes);
+  const joinTimeoutMs = resolveJoinTimeoutMs(options?.joinTimeoutMs);
   // The 'custom' arm wraps an application-built store — required
   // on it, refused on every other arm — checked here, before any application
   // exists, like the two checks above.
@@ -138,7 +146,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
-      const prefix = storeOptions.prefix ?? DEFAULT_PREFIX;
+      const prefix = storeOptions.prefix ?? (storeType === 'redis' ? `cache:${instanceName}:` : '');
 
       // Derive a runtime clock for the MemoryStore — outside packages/runtime,
       // get time via IRuntimeServices, never a bare runtime API.
@@ -147,6 +155,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
       // Create the backend store.
       const backend = createBackend(storeType, prefix, storeOptions, {
         clock,
+        timers: ctx.runtime,
         // A built ioredis client's connection errors go to the logger — read
         // at call time, so one registered later is honoured — instead of
         // ioredis printing each reconnect failure to the console.
@@ -154,6 +163,15 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
           source: `${pluginName}: redis store`,
           logger: () => ctx.logger,
         }),
+      });
+
+      // Before the store opens: when the start fails, the kernel runs the close hooks registered
+      // so far, and a client a factory made is this plugin's to close. The collector is detached
+      // first, so no late call is observed.
+      let detachCollector: (() => void) | undefined;
+      ctx.lifecycle.onClose(async () => {
+        detachCollector?.();
+        await backend.disconnect();
       });
 
       // Connect the backend.
@@ -175,7 +193,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
         backend,
         prefix,
         storeOptions.defaultTtl,
-        buildSwrRuntime(ctx, transactionScopeToken),
+        buildServiceRuntime(ctx, transactionScopeToken, joinTimeoutMs),
       );
 
       // Register the cache service under the derived token.
@@ -192,6 +210,10 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
           : new CacheObservationCollector(diagnosticsAlias, ctx.runtime.hrtime.bind(ctx.runtime));
       if (collector !== null) {
         attachCacheCollector(service, collector);
+        detachCollector = (): void => {
+          detachCacheCollector(service);
+          collector.close();
+        };
       }
       ctx.services.register<ICacheDiagnosticsSource>(
         CAPABILITIES.CACHE_DIAGNOSTICS,
@@ -227,12 +249,12 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
         };
       });
 
-      // Register shutdown hook.
-      ctx.lifecycle.onClose(async () => {
-        // Detach first so no late call is observed, then clear.
-        detachCacheCollector(service);
-        collector?.close();
-        await backend.disconnect();
+      // Every route is registered by now, and the server does not listen yet.
+      ctx.lifecycle.onBootstrap(() => {
+        const missing = missingStoreTokens(ctx.router.listRoutes(), (name) =>
+          ctx.services.has(name),
+        );
+        if (missing.length > 0) throw new CacheStoreNotRegisteredError(missing);
       });
     },
   };
@@ -253,6 +275,7 @@ function createBackend(
   options: CacheStoreOptions,
   extra?: {
     clock?: (() => number) | undefined;
+    timers?: MemoryStoreTimers | undefined;
     connectionErrorReporter?: ConnectionErrorReporter | undefined;
   },
 ): CacheStore {
@@ -270,7 +293,12 @@ function createBackend(
       return new CustomStore(customStoreOf(options));
     case 'memory':
     default:
-      return new MemoryStore(prefix, { maxSize: options.maxSize, clock: extra?.clock });
+      return new MemoryStore(prefix, {
+        maxSize: options.maxSize,
+        maxBytes: options.maxBytes,
+        clock: extra?.clock,
+        timers: extra?.timers,
+      });
   }
 }
 
@@ -294,58 +322,62 @@ function customStoreOf(options: CacheStoreOptions): ICacheStore {
 }
 
 /**
- * Builds the stale-while-revalidate runtime for a plugin's service.
- * `now` is the runtime's WALL clock — several instances can
- * share one store, and only the epoch clock agrees between them. `uuid`
- * feeds the SWR envelope's write id, the runtime's own UUID v4.
- * `waitUntil` is present only when the runtime has one (a process that
- * outlives its requests has nothing to extend), and `warn` reaches the
- * logger at call time, so one registered later is honoured — the same
- * reading the Redis connection-error reporter takes.
+ * Checks `joinTimeoutMs`.
  *
- * `onSettled` is the transaction-scope seam: the configured
- * token — the bare `CAPABILITIES.TRANSACTION_SCOPE` by default — is
- * resolved AT CALL TIME (the cache may register before the database
- * plugin) through the same has-then-get reading the connection-error
- * reporter takes. When the token is not registered at call time the answer
- * is `false`, and the cache work runs exactly as before. `isOpen`
- * is exposed beside it from the same token: it reports the open state
- * without registering, so `getOrSet` picks its joined path over the
- * coalesced one.
+ * @param value - The configured bound
+ * @returns The bound in milliseconds
+ * @throws {RangeError} When it is not a whole number from 1 to 2147483647
+ */
+function resolveJoinTimeoutMs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_JOIN_TIMEOUT_MS;
+  if (!Number.isInteger(value) || value < 1 || value > MAX_TIMER_MS) {
+    throw new RangeError(
+      `cache-plugin: joinTimeoutMs must be a whole number from 1 to ${MAX_TIMER_MS}`,
+    );
+  }
+  return value;
+}
+
+/**
+ * Builds what the service needs from the runtime, the logger and the database.
+ *
+ * `now` is the runtime's WALL clock: several instances can share one store, and only the epoch
+ * clock agrees between them. The logger and the transaction scope are read at call time, so ones
+ * registered later are used too. Without a registered scope no transaction is open, and cache work
+ * runs at once.
  *
  * @param ctx - Plugin context
  * @param transactionScope - The transaction-scope token to resolve at call time
+ * @param joinTimeoutMs - The longest wait for another caller's load
  * @returns The runtime handed to the service
  */
-function buildSwrRuntime(ctx: IPluginContext, transactionScope: CapabilityToken): CacheSwrRuntime {
-  const runtime: CacheSwrRuntime = {
-    now: () => ctx.runtime.now(),
-    uuid: () => ctx.runtime.uuid(),
+function buildServiceRuntime(
+  ctx: IPluginContext,
+  transactionScope: CapabilityToken,
+  joinTimeoutMs: number,
+): CacheSwrRuntime {
+  const { runtime, services } = ctx;
+  const scope = (): ITransactionScope | undefined =>
+    services.has(transactionScope) ? services.get<ITransactionScope>(transactionScope) : undefined;
+  const loadContext: IAsyncContext<LoadFrame> | undefined =
+    runtime.createAsyncContext?.<LoadFrame>();
+  return {
+    now: () => runtime.now(),
+    uuid: () => runtime.uuid(),
     warn: (message, meta) => {
       ctx.logger?.warn(message, meta);
     },
-    onSettled: (callback): boolean => {
-      if (!ctx.services.has(transactionScope)) {
-        return false;
-      }
-      const scope = ctx.services.get<ITransactionScope>(transactionScope);
-      return scope.onSettled(callback);
-    },
-    isOpen: (): boolean => {
-      if (!ctx.services.has(transactionScope)) {
-        return false;
-      }
-      const scope = ctx.services.get<ITransactionScope>(transactionScope);
-      return scope.isOpen();
-    },
+    // Absent where a process outlives its requests: there is nothing to extend.
+    waitUntil:
+      runtime.waitUntil === undefined ? undefined : (promise) => runtime.waitUntil?.(promise),
+    onSettled: (callback) => scope()?.onSettled(callback) ?? false,
+    isOpen: () => scope()?.isOpen() ?? false,
+    openTransactions: () => scope()?.openTransactions?.() ?? [],
+    joinTimeoutMs,
+    setTimer: (callback, ms) => runtime.setTimeout(callback, ms),
+    clearTimer: (handle) => runtime.clearTimeout(handle),
+    loadContext,
   };
-  const waitUntil = ctx.runtime.waitUntil;
-  if (waitUntil !== undefined) {
-    runtime.waitUntil = (promise: Promise<unknown>): void => {
-      waitUntil.call(ctx.runtime, promise);
-    };
-  }
-  return runtime;
 }
 
 /**
@@ -384,6 +416,9 @@ function buildStoreOptions(opts?: CacheStoreOptions): CacheStoreOptions {
   }
   if (opts?.maxSize !== undefined) {
     result.maxSize = opts.maxSize;
+  }
+  if (opts?.maxBytes !== undefined) {
+    result.maxBytes = opts.maxBytes;
   }
   if (opts?.commandTimeoutMs !== undefined) {
     result.commandTimeoutMs = opts.commandTimeoutMs;

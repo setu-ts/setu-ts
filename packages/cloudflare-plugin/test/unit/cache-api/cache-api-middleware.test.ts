@@ -14,10 +14,11 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, TENANT_HEADERS_STATE_KEY } from '@setu-ts/common';
 import type { IRequestContext, IServiceRegistry } from '@setu-ts/common';
 import { createTestContext, MockServiceRegistry } from '@setu-ts/testing';
 
+import { cacheApiKey } from '../../../src/cache-api/cache-api-key.ts';
 import { cacheApiMiddleware } from '../../../src/cache-api/cache-api-middleware.ts';
 import type { ICloudflareBindings } from '../../../src/bindings/binding-registry.ts';
 import type { ICacheApi } from '../../../src/cache-api/cache-api.ts';
@@ -77,6 +78,22 @@ function contextFor(
   });
 }
 
+/** Stores a response the way the middleware does: through a request of its own. */
+async function seed(
+  cache: FakeCacheApi,
+  url: string,
+  write: (ctx: IRequestContext) => void,
+  before: (ctx: IRequestContext) => void = () => {},
+): Promise<void> {
+  const ctx = contextFor(url);
+  before(ctx);
+  await cacheApiMiddleware({ cache, cacheableStatuses: [200, 203, 204] })(ctx, () => {
+    write(ctx);
+    return Promise.resolve();
+  });
+  expect(ctx.response.snapshot().headers.get('X-Cache-Api')).toBe('MISS');
+}
+
 /** A registry carrying the Cloudflare bindings service. */
 function registryWithBindings(sink: Promise<unknown>[]): IServiceRegistry {
   const registry = new MockServiceRegistry();
@@ -98,7 +115,9 @@ describe('cacheApiMiddleware — miss', () => {
 
     expect(handlerRan).toBe(true);
     expect(ctx.response.snapshot().headers.get('X-Cache-Api')).toBe('MISS');
-    expect(cache.puts.map((put) => put.key)).toEqual(['https://example.test/catalog']);
+    expect(cache.puts.map((put) => put.key)).toEqual([
+      'https://example.test/catalog?setu-cache-v=1',
+    ]);
     expect(await cache.puts[0]?.response.json()).toEqual({ items: 2 });
   });
 
@@ -111,8 +130,8 @@ describe('cacheApiMiddleware — miss', () => {
       return Promise.resolve();
     });
 
-    expect(cache.matches).toEqual(['https://example.test/search?q=hono&page=2']);
-    expect(cache.puts.at(0)?.key).toBe('https://example.test/search?q=hono&page=2');
+    expect(cache.matches).toEqual(['https://example.test/search?q=hono&page=2&setu-cache-v=1']);
+    expect(cache.puts.at(0)?.key).toBe('https://example.test/search?q=hono&page=2&setu-cache-v=1');
   });
 
   it('keys a localized request on its locale, so two locales never share an entry (M103)', async () => {
@@ -125,27 +144,28 @@ describe('cacheApiMiddleware — miss', () => {
       });
     }
     expect(cache.puts.map((put) => put.key)).toEqual([
-      'https://example.test/cart?page=1&setu-cache-locale=de',
-      'https://example.test/cart?page=1&setu-cache-locale=en',
+      'https://example.test/cart?page=1&setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/cart?page=1&setu-cache-locale=en&setu-cache-v=1',
     ]);
   });
 
-  it('keeps a client-supplied locale parameter IN the key, so it cannot poison or steer', async () => {
-    // `set` would strip the client's copy from the key while the handler still
-    // sees it, so `/cart?setu-cache-locale=x` would fill the canonical `/cart`
-    // entry with a response reflecting the attacker's input.
-    const cache = new FakeCacheApi();
-    const attacker = contextFor('https://example.test/cart?setu-cache-locale=en', { locale: 'de' });
-    await cacheApiMiddleware({ cache })(attacker, () => {
-      attacker.response.json({ link: attacker.request.url });
-      return Promise.resolve();
-    });
-    const key = 'https://example.test/cart?setu-cache-locale=en&setu-cache-locale=de';
-    expect(cache.matches).toEqual([key]);
-    // Neither the canonical German entry nor the English one.
-    expect(key).not.toBe('https://example.test/cart?setu-cache-locale=de');
-    expect(key).not.toBe('https://example.test/cart?setu-cache-locale=en');
-  });
+  it.each(['locale=en', 'tenant=acme', 'v=1', 'v='])(
+    'serves a URL that carries the reserved setu-cache-%s uncached, whatever the request is',
+    async (reserved) => {
+      // Whatever the key adds behind it, the handler sees the client's copy, and an entry made
+      // from it must not be found by anybody.
+      for (const scope of [{}, { locale: 'de' }, { tenant: 'acme' }]) {
+        const cache = new FakeCacheApi();
+        const ctx = contextFor(`https://example.test/cart?a=1&setu-cache-${reserved}`, scope);
+        await cacheApiMiddleware({ cache })(ctx, () => {
+          ctx.response.json({ link: ctx.request.url });
+          return Promise.resolve();
+        });
+        expect(ctx.response.snapshot().headers.get('X-Cache-Api')).toBe('BYPASS');
+        expect([cache.matches, cache.puts]).toEqual([[], []]);
+      }
+    },
+  );
 
   it('keys on the URL text as sent, so encoding variants never share an entry (M103)', async () => {
     // A re-serialized query folds these together, letting a client choose the
@@ -168,13 +188,13 @@ describe('cacheApiMiddleware — miss', () => {
       });
     }
     expect(cache.matches).toEqual([
-      'https://example.test/page?setu-cache-locale=de',
-      'https://example.test/page?&setu-cache-locale=de',
-      'https://example.test/page?&&&&setu-cache-locale=de',
-      'https://example.test/page?p=2&setu-cache-locale=de',
-      'https://example.test/page?p=%32&setu-cache-locale=de',
-      'https://example.test/page?q=a+b&setu-cache-locale=de',
-      'https://example.test/page?q=a%20b&setu-cache-locale=de',
+      'https://example.test/page?setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/page?&setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/page?&&&&setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/page?p=2&setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/page?p=%32&setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/page?q=a+b&setu-cache-locale=de&setu-cache-v=1',
+      'https://example.test/page?q=a%20b&setu-cache-locale=de&setu-cache-v=1',
     ]);
   });
 
@@ -188,7 +208,7 @@ describe('cacheApiMiddleware — miss', () => {
       return Promise.resolve();
     });
     expect(cache.matches).toEqual([
-      'https://example.test/page?a=1&setu-cache-locale=en%26setu-cache-locale%3Dde',
+      'https://example.test/page?a=1&setu-cache-locale=en%26setu-cache-locale%3Dde&setu-cache-v=1',
     ]);
   });
 
@@ -259,33 +279,7 @@ describe('cacheApiMiddleware — miss', () => {
       return Promise.resolve();
     });
     expect(cache.matches).toEqual([
-      'https://example.test/page?q=%22%3E%3Cb%3E&setu-cache-locale=de',
-    ]);
-  });
-
-  it('serves a locale-less request carrying the reserved parameter uncached', async () => {
-    // Its key would be the URL itself — exactly `/page`'s key in `de` — so an
-    // app that sets the locale only sometimes would let it fill that entry.
-    const cache = new FakeCacheApi();
-    const anonymous = contextFor('https://example.test/page?setu-cache-locale=de');
-    await cacheApiMiddleware({ cache })(anonymous, () => {
-      anonymous.response.json({ link: anonymous.request.url });
-      return Promise.resolve();
-    });
-    expect(cache.matches).toEqual([]);
-    expect(cache.puts).toEqual([]);
-    expect(anonymous.response.snapshot().headers.get('X-Cache-Api')).toBe('BYPASS');
-
-    // Control: the same request with the locale resolved is keyed and cached.
-    const localized = contextFor('https://example.test/page?setu-cache-locale=de', {
-      locale: 'de',
-    });
-    await cacheApiMiddleware({ cache })(localized, () => {
-      localized.response.json({ ok: true });
-      return Promise.resolve();
-    });
-    expect(cache.matches).toEqual([
-      'https://example.test/page?setu-cache-locale=de&setu-cache-locale=de',
+      'https://example.test/page?q=%22%3E%3Cb%3E&setu-cache-locale=de&setu-cache-v=1',
     ]);
   });
 
@@ -301,8 +295,8 @@ describe('cacheApiMiddleware — miss', () => {
       });
     }
     expect(cache.puts.map((put) => put.key)).toEqual([
-      'https://example.test/dashboard?page=1&setu-cache-tenant=acme',
-      'https://example.test/dashboard?page=1&setu-cache-tenant=globex',
+      'https://example.test/dashboard?page=1&setu-cache-tenant=acme&setu-cache-v=1',
+      'https://example.test/dashboard?page=1&setu-cache-tenant=globex&setu-cache-v=1',
     ]);
   });
 
@@ -314,39 +308,7 @@ describe('cacheApiMiddleware — miss', () => {
       return Promise.resolve();
     });
     expect(cache.matches).toEqual([
-      'https://example.test/page?setu-cache-tenant=a%26b%3Dc&setu-cache-locale=de',
-    ]);
-  });
-
-  it('serves a tenant-less request carrying the reserved tenant parameter uncached', async () => {
-    // Its key would be exactly `/page`'s key for tenant `acme`, so an app that
-    // resolves the tenant only on some routes would let an anonymous request
-    // fill a tenant's entry — including one that also carries a locale.
-    for (const locale of [undefined, 'de']) {
-      const cache = new FakeCacheApi();
-      const anonymous = contextFor(
-        'https://example.test/page?setu-cache-tenant=acme',
-        locale === undefined ? {} : { locale },
-      );
-      await cacheApiMiddleware({ cache })(anonymous, () => {
-        anonymous.response.json({ link: anonymous.request.url });
-        return Promise.resolve();
-      });
-      expect(cache.matches).toEqual([]);
-      expect(cache.puts).toEqual([]);
-      expect(anonymous.response.snapshot().headers.get('X-Cache-Api')).toBe('BYPASS');
-    }
-    // Control: the same URL with the tenant resolved is keyed and cached.
-    const cache = new FakeCacheApi();
-    const tenanted = contextFor('https://example.test/page?setu-cache-tenant=acme', {
-      tenant: 'acme',
-    });
-    await cacheApiMiddleware({ cache })(tenanted, () => {
-      tenanted.response.json({ ok: true });
-      return Promise.resolve();
-    });
-    expect(cache.matches).toEqual([
-      'https://example.test/page?setu-cache-tenant=acme&setu-cache-tenant=acme',
+      'https://example.test/page?setu-cache-tenant=a%26b%3Dc&setu-cache-locale=de&setu-cache-v=1',
     ]);
   });
 
@@ -432,12 +394,8 @@ describe('cacheApiMiddleware — hit', () => {
     // The mandatory short-circuit assertion: a hit must make the handler
     // unreachable, not merely be overwritten by it afterwards.
     const cache = new FakeCacheApi();
-    await cache.put(
-      'https://example.test/catalog',
-      new Response('{"items":2}', {
-        status: 203,
-        headers: { 'content-type': 'application/json', 'x-origin': 'edge' },
-      }),
+    await seed(cache, 'https://example.test/catalog', (ctx) =>
+      ctx.response.status(203).header('x-origin', 'edge').json({ items: 2 }),
     );
 
     // The seeding put above counts, so the write-back assertion below compares
@@ -464,68 +422,123 @@ describe('cacheApiMiddleware — hit', () => {
     expect(cache.puts).toHaveLength(putsAfterSeeding);
   });
 
-  it('strips hop-by-hop headers from the replayed response', async () => {
+  it('replays the headers of the handler, and keeps those of the current request', async () => {
     const cache = new FakeCacheApi();
-    await cache.put(
+    const outer = (id: string) => (ctx: IRequestContext) => {
+      ctx.response
+        .header('x-request-id', id)
+        .header('content-security-policy', `script-src 'nonce-${id}'`)
+        .header('x-outer', 'default')
+        .header('vary', 'Accept-Encoding');
+    };
+    await seed(
+      cache,
       'https://example.test/x',
-      new Response('body', { headers: { 'x-keep': 'yes', 'transfer-encoding': 'chunked' } }),
+      (ctx) => {
+        ctx.response
+          .setHeaders({
+            connection: 'x-hop',
+            'x-hop': '1',
+            'transfer-encoding': 'chunked',
+            'x-ratelimit-remaining': '3',
+            'ratelimit-remaining': '3',
+            etag: '"v1"',
+            'x-outer': 'changed',
+            'server-timing': 'db;dur=5',
+          })
+          .appendHeader('vary', 'Cookie')
+          .text('body');
+      },
+      outer('first'),
     );
+    const ctx = contextFor('https://example.test/x');
+    outer('second')(ctx);
+    await cacheApiMiddleware({ cache })(ctx, () => Promise.reject(new Error('must not run')));
 
+    const { headers } = ctx.response.snapshot();
+    const names = [
+      'x-request-id',
+      'content-security-policy',
+      'x-outer',
+      'etag',
+      'content-type',
+      'x-cache-api',
+      'x-hop',
+      'transfer-encoding',
+      'ratelimit-remaining',
+      'server-timing',
+      'x-setu-cache-entry',
+    ];
+    expect(names.map((name) => headers.get(name))).toEqual([
+      'second',
+      "script-src 'nonce-second'",
+      'changed',
+      '"v1"',
+      'text/plain; charset=utf-8',
+      'HIT',
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(headers.get('vary')?.toLowerCase()).toBe('accept-encoding, cookie');
+  });
+
+  it('replays an extended Cache-Control once', async () => {
+    const cache = new FakeCacheApi();
+    const outer = (ctx: IRequestContext) => {
+      ctx.response.header('cache-control', 'public');
+    };
+    await seed(
+      cache,
+      'https://example.test/x',
+      (ctx) => ctx.response.appendHeader('cache-control', 'max-age=60').text('body'),
+      outer,
+    );
+    const ctx = contextFor('https://example.test/x');
+    outer(ctx);
+    await cacheApiMiddleware({ cache })(ctx, () => Promise.reject(new Error('must not run')));
+    expect(ctx.response.snapshot().headers.get('cache-control')).toBe('public, max-age=60');
+  });
+
+  it('passes on the age and status the platform adds to a match', async () => {
+    const cache = new FakeCacheApi();
+    await seed(cache, 'https://example.test/x', (ctx) => ctx.response.text('body'));
+    for (const entry of cache.entries.values()) {
+      entry.headers.set('age', '12');
+      entry.headers.set('cf-cache-status', 'HIT');
+    }
     const ctx = contextFor('https://example.test/x');
     await cacheApiMiddleware({ cache })(ctx, () => Promise.resolve());
-
-    const headers = ctx.response.snapshot().headers;
-    expect(headers.get('x-keep')).toBe('yes');
-    expect(headers.has('transfer-encoding')).toBe(false);
+    const { headers } = ctx.response.snapshot();
+    expect([headers.get('age'), headers.get('cf-cache-status')]).toEqual(['12', 'HIT']);
   });
 
-  it('replays EVERY Set-Cookie, not just the last one', async () => {
-    // A `Headers` iterator yields set-cookie once per value rather than
-    // comma-joined, so copying with `header()` (which overwrites) kept only the
-    // last and silently dropped the rest. Reachable through the platform's
-    // `Cache-Control: private=Set-Cookie` opt-in, which is the only way a
-    // cookie-bearing response is stored at all.
+  it.each([
+    ['no notes', undefined],
+    ['damaged notes', '%7B'],
+    ['notes of another shape', encodeURIComponent('{"set":"x","add":[],"vary":null}')],
+    ['notes that are not an object', 'null'],
+  ])('treats an entry with %s as a miss and replaces it', async (_label, notes) => {
     const cache = new FakeCacheApi();
+    const key = 'https://example.test/x?setu-cache-v=1';
     await cache.put(
-      'https://example.test/multi',
-      new Response('body', {
-        headers: [
-          ['set-cookie', 'a=1; Path=/'],
-          ['set-cookie', 'b=2; Path=/'],
-          ['cache-control', 'private=Set-Cookie'],
-        ],
-      }),
+      key,
+      new Response('old', { headers: notes === undefined ? {} : { 'x-setu-cache-entry': notes } }),
     );
-
-    const ctx = contextFor('https://example.test/multi');
-    await cacheApiMiddleware({ cache })(ctx, () => Promise.resolve());
-
-    expect(ctx.response.snapshot().headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/']);
-  });
-
-  it('still overwrites rather than appends for an ordinary repeated header', async () => {
-    // Only set-cookie is special-cased. `Vary: Accept, Origin` arrives already
-    // combined, so appending it would duplicate the whole comma-joined value.
-    const cache = new FakeCacheApi();
-    await cache.put(
-      'https://example.test/vary',
-      new Response('body', {
-        headers: [
-          ['vary', 'Accept'],
-          ['vary', 'Origin'],
-        ],
-      }),
-    );
-
-    const ctx = contextFor('https://example.test/vary');
-    await cacheApiMiddleware({ cache })(ctx, () => Promise.resolve());
-
-    expect(ctx.response.snapshot().headers.get('vary')).toBe('Accept, Origin');
+    const ctx = contextFor('https://example.test/x');
+    await cacheApiMiddleware({ cache })(ctx, () => {
+      ctx.response.text('new');
+      return Promise.resolve();
+    });
+    expect(ctx.response.snapshot().body).toBe('new');
+    expect(await cache.entries.get(key)?.clone().text()).toBe('new');
   });
 
   it('ends the response for a cached entry with no body', async () => {
     const cache = new FakeCacheApi();
-    await cache.put('https://example.test/none', new Response(null, { status: 204 }));
+    await seed(cache, 'https://example.test/none', (ctx) => ctx.response.status(204).send());
 
     const ctx = contextFor('https://example.test/none');
     await cacheApiMiddleware({ cache })(ctx, () => Promise.resolve());
@@ -654,7 +667,8 @@ describe('cacheApiMiddleware — skips', () => {
     // skip the handler — a mutation silently discarded behind a 200. Reachable
     // whenever the middleware sits on the global pipeline.
     const cache = new FakeCacheApi();
-    await cache.put('https://example.test/cart', new Response('{"items":0}', { status: 200 }));
+    await seed(cache, 'https://example.test/cart', (ctx) => ctx.response.json({ items: 0 }));
+    cache.matches.length = 0;
 
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const ctx = contextFor('https://example.test/cart', { method });
@@ -679,11 +693,7 @@ describe('cacheApiMiddleware — skips', () => {
     // Guards the fix from being over-broad: the method check must skip only the
     // non-GET request, not disable caching for the route.
     const cache = new FakeCacheApi();
-    const seed = contextFor('https://example.test/mixed');
-    await cacheApiMiddleware({ cache })(seed, () => {
-      seed.response.json({ v: 1 });
-      return Promise.resolve();
-    });
+    await seed(cache, 'https://example.test/mixed', (ctx) => ctx.response.json({ v: 1 }));
 
     const post = contextFor('https://example.test/mixed', { method: 'POST' });
     await cacheApiMiddleware({ cache })(post, () => Promise.resolve());
@@ -751,6 +761,137 @@ describe('cacheApiMiddleware — ttlSeconds', () => {
     });
 
     expect(cache.puts.at(0)?.response.headers.has('cache-control')).toBe(false);
+  });
+});
+
+describe('cacheApiMiddleware — Expires and Vary', () => {
+  it.each(['the handler', 'a middleware before the cache'])(
+    'leaves an Expires of %s as the lifetime',
+    async (from) => {
+      const cache = new FakeCacheApi();
+      const ctx = contextFor('https://example.test/x');
+      if (from !== 'the handler') ctx.response.header('expires', '0');
+      await cacheApiMiddleware({ cache, ttlSeconds: 300 })(ctx, () => {
+        if (from === 'the handler') ctx.response.header('expires', '0');
+        ctx.response.text('x');
+        return Promise.resolve();
+      });
+      const stored = cache.puts.at(0)?.response.headers;
+      expect(stored?.get('expires')).toBe('0');
+      expect(stored?.has('cache-control')).toBe(false);
+    },
+  );
+
+  it('replays an Expires that two components wrote once', async () => {
+    const cache = new FakeCacheApi();
+    const seen: (string | null)[] = [];
+    for (let i = 0; i < 2; i++) {
+      const ctx = contextFor('https://example.test/x');
+      ctx.response.header('expires', 'A');
+      await cacheApiMiddleware({ cache })(ctx, () => {
+        ctx.response.appendHeader('expires', 'B').text('x');
+        return Promise.resolve();
+      });
+      seen.push(ctx.response.snapshot().headers.get('expires'));
+    }
+    expect(cache.puts).toHaveLength(1);
+    expect(seen).toEqual(['A, B', 'A, B']);
+  });
+
+  const scope = { tenant: 'acme', locale: 'de' };
+  const built = (url: string, parts: Partial<typeof scope>) => cacheApiKey({ url, ...parts });
+  it.each<[string, boolean, (url: string) => string | undefined, string]>([
+    ['the request URL', false, (url) => url, ''],
+    ['cacheApiKey', true, (url) => built(url, scope), ''],
+    ['cacheApiKey, over another URL', true, () => built('https://k.test/?p=1', scope), ''],
+    ['cacheApiKey without the locale', false, (url) => built(url, { tenant: 'acme' }), ''],
+    ['cacheApiKey of another tenant', false, (url) => built(url, { ...scope, tenant: 'a' }), ''],
+    [
+      'the request URL, in which the caller wrote the parameters',
+      false,
+      (url) => url,
+      '?setu-cache-tenant=acme&setu-cache-locale=de&setu-cache-v=1',
+    ],
+    ...[1, 2, 5].map((times): [string, boolean, (url: string) => string, string] => [
+      `made of a query value the caller encoded ${times} times`,
+      false,
+      () => 'https://k.test/?q=x&setu-cache-tenant=acme&setu-cache-locale=de&setu-cache-v=1',
+      `?q=${'x&setu%2Dcache%2Dtenant=acme'.replaceAll('%', `%${'25'.repeat(times - 1)}`)}`,
+    ]),
+    ['cacheApiKey over a URL with encoded text', true, (url) => built(url, scope), '?q=100%2525'],
+  ])('a key that is %s holds tenant and locale: %s', async (_name, holds, key, query) => {
+    for (const vary of ['X-Tenant-ID', 'Accept-Language']) {
+      const cache = new FakeCacheApi();
+      const ctx = contextFor(`https://example.test/x${query}`, scope);
+      ctx.request.headers.set('x-tenant-id', 'acme');
+      ctx.state.set(TENANT_HEADERS_STATE_KEY, ['x-tenant-id']);
+      await cacheApiMiddleware({ cache, key: (made) => key(made.request.url) })(ctx, () => {
+        ctx.response.header('vary', vary).text('x');
+        return Promise.resolve();
+      });
+      expect(cache.puts).toHaveLength(holds ? 1 : 0);
+    }
+  });
+
+  it('skips the cache when the key of the application is undefined', async () => {
+    const cache = new FakeCacheApi();
+    const ctx = contextFor('https://example.test/x');
+    await cacheApiMiddleware({ cache, key: () => undefined })(ctx, () => {
+      ctx.response.text('x');
+      return Promise.resolve();
+    });
+    expect(ctx.response.snapshot().headers.get('X-Cache-Api')).toBe('BYPASS');
+    expect(cache.puts).toHaveLength(0);
+  });
+
+  it.each<[string, string, boolean, readonly string[] | undefined, string | undefined]>([
+    ['a tenant header', 'X-Tenant-ID', true, ['x-tenant-id'], 'acme'],
+    ['a tenant header without a tenant', 'X-Tenant-ID', false, ['x-tenant-id'], undefined],
+    // Only the tenant middleware says so: a caller can send any header with the tenant's name in it.
+    ['another header with the same value', 'Accept', false, ['x-tenant-id'], 'acme'],
+    ['a tenant header nobody recorded', 'X-Tenant-ID', false, undefined, 'acme'],
+    ['a header of credentialHeaders', 'X-Ticket', true, undefined, undefined],
+  ])('stores a response varying on %s: %s, %s', async (_, vary, stored, recorded, tenant) => {
+    const cache = new FakeCacheApi();
+    const ctx = contextFor('https://example.test/x', tenant === undefined ? {} : { tenant });
+    if (tenant !== undefined) {
+      ctx.request.headers.set('accept', tenant);
+      ctx.request.headers.set('x-tenant-id', tenant);
+    }
+    if (recorded !== undefined) ctx.state.set(TENANT_HEADERS_STATE_KEY, recorded);
+    await cacheApiMiddleware({ cache, credentialHeaders: ['X-Ticket'] })(ctx, () => {
+      ctx.response.header('vary', vary).text('x');
+      return Promise.resolve();
+    });
+    expect(cache.puts).toHaveLength(stored ? 1 : 0);
+  });
+
+  it('a failing lookup and a failing logger do not fail the request', async () => {
+    const cache = new FakeCacheApi();
+    cache.match = () => Promise.reject(new TypeError('secret detail'));
+    const logger = new RecordingLogger();
+    for (const broken of [false, true]) {
+      const services = new MockServiceRegistry();
+      if (broken) {
+        logger.error = () => {
+          throw new Error('the logger is broken');
+        };
+      }
+      services.register(CAPABILITIES.LOGGER, logger);
+      const ctx = contextFor('https://example.test/x?q=1', { services });
+      await cacheApiMiddleware({ cache })(ctx, () => {
+        ctx.response.text('answered');
+        return Promise.resolve();
+      });
+      expect(ctx.response.snapshot().body).toBe('answered');
+    }
+    expect(logger.records).toEqual([
+      {
+        level: 'error',
+        message: 'cloudflare-cache-api: edge cache read failed, the handler answers',
+        meta: { path: '/x', error: 'TypeError' },
+      },
+    ]);
   });
 });
 

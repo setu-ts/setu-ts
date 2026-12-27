@@ -424,10 +424,11 @@ as `nonce="…"` on its inline `<script>`. React Router reads it as `cspNonceCon
 and GraphiQL put it on their tags themselves. Reading it marks the response
 `Cache-Control: private, no-store`, and the middleware keeps that after the handler, even over a
 route's own `public` value: a cached page would hand every later visitor the same nonce. A response
-that never reads the nonce stays cacheable; a cache then replays its CSP header, nonce included,
-with a body written before that nonce was drawn (a revalidation may give the old body a newer
-header, whose nonce is newer still), so content injected into the body cannot carry it, and new
-content is a new response with a fresh nonce.
+that never reads the nonce stays cacheable. `cacheMiddleware` answers it with the CSP header of the
+current request. A cache outside the application replays the stored header, nonce included, with a
+body written before that nonce was drawn (a revalidation may give the old body a newer header, whose
+nonce is newer still). Either way, content injected into the body cannot carry it, and new content
+is a new response with a fresh nonce.
 
 `styleNonce` stays off here: a nonce in `style-src` makes browsers ignore `'unsafe-inline'`, which
 blocks the `style` attributes React components write.

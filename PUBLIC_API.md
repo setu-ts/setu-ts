@@ -255,28 +255,33 @@ interface StartOptions {
 }
 ```
 
-The kernel drain bound is `StartOptions.drainTimeoutMs`. `QueuePlugin` registers a second drain of
-its own — `QueuePluginOptions.drainTimeoutMs` — waited for before the HTTP drain; see
-[Queue](#queue-setu-tsqueue-plugin) and the budget below.
+The kernel drain bound is `StartOptions.drainTimeoutMs`. The queue, messaging and scheduler plugins
+wait for their own running work before the HTTP drain.
 
-**The two drain numbers, in one place.** The queue drain and the kernel drain must together fit
-inside the orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the pre-stop
-delay and the time the shutdown and close hooks need: **queue `drainTimeoutMs` + kernel
-`drainTimeoutMs` + hooks ≤ grace − pre-stop**. Several named `QueuePlugin` instances drain one after
-another, so the queue term is the sum of their bounds. The library default is **10 000 ms** for each
-drain. On the manifests `setu new` generates — 30 s of grace and a 5 s pre-stop sleep, leaving 25 s
-— the generated entry passes **10 000 ms** for the kernel drain, so one queue fits the whole budget:
-queue 10 s + kernel 10 s + 5 s hooks = 25 s = grace − pre-stop, with or without `QueuePlugin`. With
-more queues, lower the queue bounds so their sum and the kernel drain still fit. When RabbitMQ does
-not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a connection it opened;
-count it under hooks. On a connection you pass as `client`, a poll RabbitMQ never answers can hold
-the hook until that connection ends. Other plugins can wait in their hooks too, and those waits add
-up, so count under hooks what your application uses. For example: an OTLP collector that does not
-answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a
-mail event listener or an authentication event listener that hangs (twice `events.drainTimeoutMs` or
-`signIn.events.drainTimeoutMs`, 10 s each by default), and a password reset whose account lookup or
-mail hangs (10 s). Change any one of the grace period, the pre-stop sleep or either drain bound, and
-recheck the others.
+**The shutdown waits, in one place.** Everything `app.stop()` waits for must fit inside the
+orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the pre-stop delay:
+
+| Wait                     | Option                                | Default                |
+| ------------------------ | ------------------------------------- | ---------------------- |
+| running jobs of a queue  | `QueuePluginOptions.drainTimeoutMs`   | 10,000 ms              |
+| running message handlers | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms               |
+| running scheduled jobs   | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms               |
+| open HTTP requests       | `StartOptions.drainTimeoutMs`         | 10,000 ms              |
+| shutdown and close hooks | —                                     | what your plugins need |
+
+The waits run one after another, and each plugin instance has its own, so two named queues count
+twice. A wait ends as soon as nothing is running; the numbers are upper bounds. The manifests
+`setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
+four waits and 10 s for the hooks. With more instances, or longer waits, raise the grace period too.
+
+When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
+connection it opened; count it under hooks. On a connection you pass as `client`, a poll RabbitMQ
+never answers can hold the hook until that connection ends. Other plugins can wait in their hooks
+too, and those waits add up, so count under hooks what your application uses. For example: an OTLP
+collector that does not answer (up to 10 s for traces and 20 s for metrics;
+`OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an authentication event
+listener that hangs (twice `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by
+default), and a password reset whose account lookup or mail hangs (10 s).
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -455,9 +460,9 @@ symbols.
 window's capped ceiling. Attempts are unbounded.
 
 Call `start()` to attach listeners, `fault()` to mark an outage and start drive-mode retries,
-`recovered()` to clear a fault, and `stop()` to cancel scheduled attempts and dispose listeners.
-`faulted` reports the current fault window. A stopped supervisor is terminal; construct a new
-instance to start another lifecycle.
+`recovered()` to clear a fault (it does nothing while a drive-mode attempt runs), and `stop()` to
+cancel scheduled attempts and dispose listeners. `faulted` reports the current fault window. A
+stopped supervisor is terminal; construct a new instance to start another lifecycle.
 
 ## Typed capability registry (`@setu-ts/common`)
 
@@ -2520,7 +2525,9 @@ immediately; a throwing callback is logged at `warn` by the settling transaction
 the transaction's caller. No context is ever cleared and no `run` chain is built: a transaction ends
 on its own terms, and the callback is owed that moment. `isOpen()` reports, registering nothing,
 whether any live service has a transaction open (not `done`) in the calling async context — the same
-scan `onSettled` makes before it registers.
+scan `onSettled` makes before it registers. `openTransactions()` (optional, since 0.15.0) returns
+those transactions, the same object for one transaction at every call, so that a caller can keep a
+value beside it in a `WeakMap`.
 
 The cache plugin resolves its configured transaction-scope token at call time — the bare token by
 default, `CachePlugin({ transactionScope })` for a named database instance — through the same
@@ -5345,8 +5352,9 @@ The application constructs `RedisRateLimitStore`, so no plugin supplies its conn
 reporter. Pass `connectionErrorReporter` — built with `createConnectionErrorReporter` from
 `@setu-ts/common` over your logger — and the `'error'` events of the client the store builds are
 logged (first error at `warn`, repeats at `debug`, recovery at `info`). Absent, the built client's
-connection errors are dropped, so nothing reaches the console or a log; an injected `client` never
-gets a listener.
+connection errors are dropped, so nothing reaches the console or a log; an injected `client` gets
+the same listener. `disconnect()` removes it and closes the client, an injected one too, if the
+store has used it.
 
 The default key is `defaultRateLimitKey`, which resolves in this order: the authenticated principal
 (`user:<id>`), the client IP published by `ipSecurityMiddleware` (`ip:<address>`), `IRequest.ip`
@@ -5613,9 +5621,9 @@ allows none. A denied origin echoes nothing. Echoing is the default because the 
 default advertised every standard method and then refused `content-type`, so every browser blocked
 every JSON request; it does not widen the boundary, which the `origin` allowlist alone decides.
 
-`Vary: Origin` is appended to **every** response for a request carrying an `Origin` header —
-including a denied one — so a shared cache cannot serve an allowed origin's response to a denied
-origin or the reverse.
+`Vary: Origin` is appended to **every** response — with or without an `Origin` header on the
+request, and also for a denied origin — so a shared cache cannot serve an allowed origin's response
+to a denied origin or the reverse.
 
 `origin: true` (reflect any origin) combined with `credentials: true` **throws at construction**:
 reflecting an arbitrary origin while allowing credentials lets any site the user visits read
@@ -5770,8 +5778,7 @@ address only, and the public origin stays the request URL.
 errors propagate unchanged. Inspect `cause` for driver diagnostics.
 
 Provides caching with multiple stores (Memory, Redis, Noop) and a transparent response-caching
-middleware. `CacheService.getOrSet()` offers coalesced programmatic read-through for callers that
-resolve the concrete exported service.
+middleware. `CacheService.getOrSet()` loads a value once for all concurrent callers.
 
 Registers `ICacheStore` under `CAPABILITIES.CACHE`.
 
@@ -5779,23 +5786,29 @@ Registers `ICacheStore` under `CAPABILITIES.CACHE`.
 
 <!-- version:history -->
 
-| Export                    | File                                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CachePlugin`             | `src/plugin/cache-plugin.ts`         | Plugin factory                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `CacheService`            | `src/services/cache-service.ts`      | Wrapper applying prefix + defaultTTL                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `MemoryStore`             | `src/stores/memory-store.ts`         | In-memory LRU + TTL store                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `RedisStore`              | `src/stores/redis-store.ts`          | Redis store via ioredis                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `NoopStore`               | `src/stores/noop-store.ts`           | No-op store (dev/test)                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `cacheMiddleware`         | `src/middleware/cache-middleware.ts` | Transparent response-caching middleware                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `CacheStoreType`          | `src/interfaces/index.ts`            | `'memory' \| 'redis' \| 'noop' \| 'custom'` (`'custom'` since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `CacheStoreOptions`       | `src/interfaces/index.ts`            | Store-specific options; `store` is the application-built `ICacheStore` the `'custom'` arm wraps (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                            |
-| `CachePluginOptions`      | `src/interfaces/index.ts`            | Plugin factory options; `transactionScope` names the transaction-scope token this cache defers through, the bare `CAPABILITIES.TRANSACTION_SCOPE` by default; an explicitly configured token is a startup dependency, the default stays optional (since 0.14.0). With only named database instances, pass `transactionScope: 'transaction-scope.<name>'`: without it the cache cannot see their transactions, so a loader inside one can cache data that later rolls back |
-| `GetOrSetOptions`         | re-exported from `@setu-ts/common`   | `getOrSet`'s third argument: `{ ttlSeconds?, staleSeconds? }` (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                              |
-| `IRedisClient`            | `src/interfaces/index.ts`            | Structural ioredis shape; `set`'s third parameter is `'EX' \| 'PX'` (`PX` for a fractional TTL)                                                                                                                                                                                                                                                                                                                                                                           |
-| `CacheMiddlewareOptions`  | `src/interfaces/index.ts`            | Middleware options                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `CachedResponsePayload`   | `src/interfaces/index.ts`            | Cached response shape                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `ICacheStore`             | `src/interfaces/index.ts`            | Re-export from `@setu-ts/common`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `CacheDiagnosticsOptions` | `src/interfaces/index.ts`            | Opt-in cache operation counters (M98i)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Export                         | File                                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CachePlugin`                  | `src/plugin/cache-plugin.ts`         | Plugin factory                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `CacheService`                 | `src/services/cache-service.ts`      | Wrapper applying prefix + defaultTTL                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `MemoryStore`                  | `src/stores/memory-store.ts`         | In-memory LRU + TTL store                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `RedisStore`                   | `src/stores/redis-store.ts`          | Redis store via ioredis                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `NoopStore`                    | `src/stores/noop-store.ts`           | No-op store (dev/test)                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `cacheMiddleware`              | `src/middleware/cache-middleware.ts` | Transparent response-caching middleware                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `CacheStoreType`               | `src/interfaces/index.ts`            | `'memory' \| 'redis' \| 'noop' \| 'custom'` (`'custom'` since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `CacheStoreOptions`            | `src/interfaces/index.ts`            | Store-specific options; `store` is the application-built `ICacheStore` the `'custom'` arm wraps (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                            |
+| `CachePluginOptions`           | `src/interfaces/index.ts`            | Plugin factory options; `transactionScope` names the transaction-scope token this cache defers through, the bare `CAPABILITIES.TRANSACTION_SCOPE` by default; an explicitly configured token is a startup dependency, the default stays optional (since 0.14.0). With only named database instances, pass `transactionScope: 'transaction-scope.<name>'`: without it the cache cannot see their transactions, so a loader inside one can cache data that later rolls back |
+| `GetOrSetOptions`              | re-exported from `@setu-ts/common`   | `getOrSet`'s third argument: `{ ttlSeconds?, staleSeconds? }` (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                              |
+| `IRedisClient`                 | `src/interfaces/index.ts`            | Structural ioredis shape; `set`'s third parameter is `'EX' \| 'PX'` (`PX` for a fractional TTL)                                                                                                                                                                                                                                                                                                                                                                           |
+| `CacheMiddlewareOptions`       | `src/interfaces/index.ts`            | Middleware options                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `CachedResponsePayload`        | `src/interfaces/index.ts`            | Cached response shape. Since 0.15.0 `headers` is a list of `StoredHeader`, and `vary`, `cacheControl`, `storedAt`, `expiresAt` and `age` are required                                                                                                                                                                                                                                                                                                                     |
+| `ICacheStore`                  | `src/interfaces/index.ts`            | Re-export from `@setu-ts/common`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `CacheDiagnosticsOptions`      | `src/interfaces/index.ts`            | Opt-in cache operation counters (M98i)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `cachedResponseKey`            | `src/utils/cache-key.ts`             | The key a response is stored under, for `cache.delete()` (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `CachedResponseKeyOptions`     | `src/utils/cache-key.ts`             | `{ method?, tenantId?, locale?, vary? }` (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `CacheStoreUnavailableError`   | `src/errors.ts`                      | A Redis outage, answered as 503                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `CacheClosedError`             | `src/errors.ts`                      | `set` or `clear` on a store that is not open (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `RecursiveCacheLoadError`      | `src/errors.ts`                      | A `getOrSet` loader asked for its own key (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `CacheStoreNotRegisteredError` | `src/errors.ts`                      | `cacheMiddleware` names a cache nobody registered (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ### Registration
 
@@ -5843,9 +5856,7 @@ app.router.get('/users/:id', async (ctx) => {
 });
 ```
 
-For a programmatic read-through, resolve the exported `CacheService` and use `getOrSet()`.
-Concurrent cold reads for the same key share one factory invocation; a rejected leader leaves no
-in-flight entry, so each joined caller retries its own factory.
+For a read-through, use `getOrSet()`. Concurrent callers of one key share one load.
 
 ```typescript
 const cache = app.services.get<CacheService>('cache');
@@ -5854,44 +5865,52 @@ const user = await cache.getOrSet(`user:${id}`, async () => await getUser(id), 3
 
 <!-- version:history -->
 
-Since 0.14.0 the third argument also takes a `GetOrSetOptions` object
-(`{ ttlSeconds?, staleSeconds? }`). `staleSeconds` stores the value in a stale-while-revalidate
-envelope whose store TTL covers BOTH windows (`ttlSeconds + staleSeconds`). A hit inside the fresh
-window serves the value; a hit inside the stale window serves it AND starts ONE background refresh
-through the same per-key coalescer — the refresh promise goes to the runtime's `waitUntil` when it
-has one — while a refresh failure keeps serving the stale value, writes nothing, and warns
-`Cache refresh failed; serving the stale value` with the key. The refresh writes only over the stale
-entry it replaces: after the factory it re-reads the key and writes the new envelope only while that
-same stale envelope is still there, so a `delete`, a plain `set` or a `clear` landing before the
-re-read wins and the next read computes afresh; the re-read and the write are two steps with no
-compare-and-set, so a change landing between them is overwritten. With a stale window a `null`
-result, or one whose JSON form is `null` (`NaN`, an invalid `Date`), is never stored, and a refresh
-that produces one deletes the stale entry under the same check. A plain miss (no stale entry) is
-last-writer-wins, a load that started before an invalidation can still write its result. Inside an
-open transaction the miss paths leave the coalescer behind — an uncommitted read must never reach
-another caller's concurrent miss: the miss registers its settle callback ONCE, before its loader
-runs, and the loader runs JOINED (the loader sees the caller's own writes); its value goes back to
-the caller. The settle callback alone decides the cache write — written only when that callback
-reports a commit, whichever of "the loader resolved" and "the transaction settled" comes second, so
-a transaction that ends while the loader is still running is decided by the callback, never by a
-second check; a rollback drops the write. The after-commit write runs through the service's serial
-queue — queued work runs in order — and is handed to the runtime's `waitUntil` when it has one; a
-write that fails is reported at `warn`, never reaching a caller. An SWR stale hit starts its refresh
-only after the transaction ends, whatever its outcome. The seam is `ITransactionScope.onSettled`,
-resolved at call time under the token the plugin is configured with — the bare
-`CAPABILITIES.TRANSACTION_SCOPE` by default, or `CachePlugin({ transactionScope })` (e.g.
-`transaction-scope.<name>`) when every database instance is named; the default database instance
-registers the bare token, a named one the derived name. An explicitly configured token is also a
-startup dependency (the app fails to start with the kernel's missing-dependency error when no
-database instance provides it); the default bare token stays optional. `set`, `delete` and `clear` —
-inside or outside a transaction — cancel the after-commit writes waiting for their key (`clear`:
-every key), whether still waiting for their commit or already queued; inside an open transaction
-`delete` and `clear` also run again after the transaction settles, whatever its outcome. With no
-transaction open, no token registered at call time, or a `CacheService` built by hand without the
-SWR runtime, the factories run as before. `get()` unwraps the envelope; plain values pass through.
-`staleSeconds` must be a finite number >= 0 and needs a fresh window from `ttlSeconds` or the
-service's default TTL (`RangeError` otherwise); a `CacheService` built without the SWR runtime the
-plugin assembles from `ctx.runtime` throws.
+Rules of `getOrSet` (since 0.15.0 unless noted):
+
+- A caller waits at most `CachePluginOptions.joinTimeoutMs` (default 5,000) for another caller's
+  load. Then one waiting caller loads, and the first load no longer writes. A loader slower than
+  that under steady traffic is overtaken every time and never stored: set the option above its
+  duration.
+- A failed load rejects every caller that waited with the same error; the next call loads again.
+  When the first caller was cancelled (`AbortError` or a text, thrown or as a `cause`), one of the
+  others loads for all of them; after a second one, each loads for itself.
+- `undefined` from the loader is returned and not stored. A value that cannot be stored is returned,
+  and one warning per outage is logged.
+- A `set`, `delete` or `clear` ends the running loads of the key: they answer and do not write. This
+  holds inside one process, not between processes that share a Redis.
+- A loader that asks for its own key gets `RecursiveCacheLoadError`.
+
+<!-- version:history -->
+
+The third argument is a TTL or `GetOrSetOptions` (`{ ttlSeconds?, staleSeconds? }`, since 0.14.0).
+With `staleSeconds` an entry past its TTL is served for that much longer while one refresh runs
+behind it, kept alive by the runtime's `waitUntil`. After a failed refresh the next one starts ten
+seconds later at the earliest. Only calls that pass `staleSeconds` see an entry past its TTL; `get`
+and `has` treat it as absent. `staleSeconds` is a finite number from 0 and needs a TTL (`RangeError`
+otherwise).
+
+**Transactions.** Inside `db.transaction()` a `set` removes the stored entry now and writes the
+value after the commit; the transaction itself reads the new value. `delete` and `clear` run now and
+again when the transaction ends. `getOrSet` runs its loader in the transaction, does not share it,
+and stores the value after the commit. `cacheMiddleware` stores a response after the commit too, and
+no other request gets it before (an `ICacheStore` that `CachePlugin` did not register is written at
+once). A rollback writes nothing. `setNow` writes at once and a rollback does not undo it; a
+`delete` or `clear` earlier in the same transaction still removes it at the end. The session store
+and GraphQL's stored queries use it. The transaction is found through
+`CAPABILITIES.TRANSACTION_SCOPE`, or through `CachePlugin({ transactionScope })` when every database
+instance is named; a configured token is a startup dependency.
+
+**TTL.** Zero or less stores nothing and removes the entry. Without a TTL and without `defaultTtl`
+an entry has no end. `NaN`, an infinite value and one above 8,640,000,000,000 seconds throw
+`RangeError`.
+
+**Memory store.** Two limits: `maxSize` (default 1,000 entries) and `maxBytes` (default 64 MiB, at
+two bytes per character of key and JSON text, `Infinity` for none). A larger value is not stored.
+
+**Redis store.** Keys start with `cache:default:`, or `cache:<name>:` for a named instance; `prefix`
+replaces that. With `prefix: ''`, `clear()` rejects and sends nothing. The plugin opens a client you
+pass when it is not connected yet, and does not close it, except one from
+`fromNodeRedis(() => client)`.
 
 <!-- version:history -->
 
@@ -5903,10 +5922,8 @@ wrapped; the health indicator forwards an `isHealthy` the store carries and othe
 the wrapped store's `clear()`, clearing the ENTIRE store rather than only this plugin's prefixed
 keys. A BentoCache recipe — memory tier, Redis tier and bus behind this arm — lives in the
 [cache-plugin README](https://github.com/setu-ts/setu-ts/blob/main/packages/cache-plugin/README.md#bentocache-recipe).
-The transaction-scope deferral's ordering guarantees assume the wrapped store completes calls in the
-order they are issued, as the memory and Redis stores do — a later `set`/`delete`/`clear` wins over
-a deferred after-commit write only because of that ordering, and a deferred write already running is
-not cancelled.
+The store must complete calls in the order they were made, or an older value can land after a newer
+one.
 
 ### Health status
 
@@ -5928,8 +5945,8 @@ absent capability stays explicitly `'unknown'`.
 **Connection errors.** The Redis store routes the `'error'` events of the `ioredis` client it builds
 to the application logger through `createConnectionErrorReporter` (common): the first error of an
 outage at `warn`, identical repeats at `debug`, the recovery at `info`. Without a listener `ioredis`
-prints every reconnect failure to `console.error`, bypassing the logger and redaction. An injected
-client gets no listener — it belongs to the caller. Health semantics are unchanged; the indicator
+prints every reconnect failure to `console.error`, bypassing the logger and redaction. A client you
+pass gets the same listener until the plugin stops. Health semantics are unchanged; the indicator
 still reports the outage.
 
 **Command bound.** Since M101a the Redis store's `options.commandTimeoutMs` (default `15000`, `0`
@@ -5970,14 +5987,11 @@ or registered by application code are outside coverage.
 
 <!-- version:history -->
 
-Transparent response-caching middleware that stores full HTTP responses (status, headers, body) and
-replays them on cache HIT without invoking the handler. Concurrent misses for one key coalesce
-within one process: the leader answers `X-Cache: MISS` and waiters replay a cacheable buffered
-response with `X-Cache: COALESCED`. A failed, streaming, or uncacheable leader is never replayed, so
-each waiter runs the origin itself. Multiple processes do not coordinate; an overlapping successful
-batch produces at most one origin call per process. Only `GET` and `HEAD` requests are cached (since
-0.14.0): any other method runs the route untouched, with no lookup, no store and no `X-Cache`
-header, because the key cannot see a request body.
+Stores complete responses to `GET` and `HEAD` requests and answers later requests with them, without
+running the handler. Any other method runs the route untouched.
+
+`X-Cache` is `MISS`, `HIT` or `COALESCED` (the response of an equal request that was running). A
+stored response carries `Age`, and a matching `If-None-Match` gets a `304` (since 0.15.0).
 
 ```typescript
 import { cacheMiddleware } from '@setu-ts/cache-plugin';
@@ -6001,47 +6015,69 @@ app.router.get('/users/:id', {
 
 <!-- version:history -->
 
-| Option              | Type                         | Default              | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------- | ---------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ttlSeconds`        | `number`                     | store default        | Per-route TTL override in seconds; when omitted the store's `defaultTtl` applies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `key`               | `(ctx) => string`            | `${method}:${url}`   | Custom cache key generator. The tenant and locale discriminator segments are composed around this key too, so a tenant-aware application stores one entry per tenant even when a custom key is supplied                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `vary`              | `(ctx) => readonly string[]` | —                    | Per-request discriminator values appended to the key after the tenant and locale segments. Each returned string is length-prefixed and joined in order, so two requests differing in any value never share an entry; omitted leaves the key unchanged                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `bypass`            | `(ctx) => boolean`           | —                    | When `true`, skip caching entirely for this request and pass through to the handler                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `store`             | `string`                     | `CAPABILITIES.CACHE` | Capability token for the cache store to use                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `cacheableStatuses` | `number[]`                   | `[200]`              | HTTP status codes eligible for caching                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `credentialCookies` | `readonly string[]`          | any cookie           | The cookie names that make a request credentialed (0.14.0); `Authorization` always does. A credentialed request is served a HIT only from an entry stored with `Cache-Control: public` whose `Vary` names neither `Cookie` nor `Authorization`, never joins or leads a coalesced flight, and its response is stored only when it says `public` and varies on neither. A response varying on `Cookie` or `Authorization` is stored and served only for requests carrying no cookie and no `Authorization`, whatever `credentialCookies` names, and a request carrying any cookie never joins or leads a coalesced flight; a `Vary: *` response is never stored. Omitted, any cookie counts; `[]` leaves only `Authorization` |
+| Option              | Type                         | Default                          | Behavior                                                                                                |
+| ------------------- | ---------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `ttlSeconds`        | `number`                     | the store's default TTL, then 60 | How long a response is stored; a shorter `s-maxage`, `max-age` or `Expires` of the response wins        |
+| `key`               | `(ctx) => string`            | the full request URL             | Names the response; method, tenant, locale and `vary` values are added to it                            |
+| `vary`              | `(ctx) => readonly string[]` | —                                | Values that tell responses apart when no header does                                                    |
+| `bypass`            | `(ctx) => boolean`           | —                                | `true` runs the handler without the cache                                                               |
+| `store`             | `string`                     | `CAPABILITIES.CACHE`             | Token of the cache to use                                                                               |
+| `cacheableStatuses` | `number[]`                   | `[200]`                          | The statuses that may be stored                                                                         |
+| `credentialCookies` | `readonly string[]`          | any cookie                       | The cookies that make a request credentialed; `[]` counts none (since 0.14.0)                           |
+| `credentialHeaders` | `readonly string[]`          | —                                | Request headers that make a request credentialed, beside `Authorization` and `X-API-Key` (since 0.15.0) |
 
 <!-- version:history -->
 
-Since 0.14.0 a response is never stored when its `Cache-Control` holds `private` or `no-store` or
-its `Vary` is `*`, or when it was captured after a component set `PER_VISITOR_RESPONSE_STATE_KEY`,
-which the session plugin does at a request's first write (an application key set, deleted or
-cleared, a `regenerate()` or a `destroy()`), at a CSRF token read and at a read of a restored
-session holding application data. Streaming, a non-cacheable status and `Set-Cookie` are refused as
-before. A response captured after a component set `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` (the session
-plugin does at the first application read) is treated as varying on `Cookie` whatever its own `Vary`
-says: it is stored only for a request carrying no cookie and no `Authorization`, with `Cookie` added
-to the stored `Vary`. A response whose `Vary` names `Cookie` or `Authorization` is stored and served
-only for a request carrying no cookie and no `Authorization`. A request carrying `Authorization` or
-a credential cookie follows the credentialed rule of `credentialCookies`; one carrying only cookies
-`credentialCookies` does not name skips entries varying on `Cookie` or `Authorization` and never
-joins or leads a coalesced flight.
+**Who may be answered (since 0.15.0).** A request is credentialed when it carries one of those
+headers or cookies, has a signed-in principal, or a guard decided about it (`markAccessDecided`).
+This is checked at the lookup and again after the handler.
 
-#### Key composition
+| The request carries            | It is answered from the cache, and its response is stored, when |
+| ------------------------------ | --------------------------------------------------------------- |
+| nothing personal               | always                                                          |
+| only cookies that do not count | `Vary` names no credential                                      |
+| a credential                   | `Vary` names no credential, and `Cache-Control` says `public`   |
 
-The key is `tenant segment + locale segment + vary segment + base key`. The tenant segment comes
-from `ctx.request.tenant?.id` and the locale segment (M103) from `ctx.request.locale`, each
-length-prefixed and empty when absent — so an application with neither multi-tenancy nor
-localization keeps byte-identical keys. Both segments are read **when `cacheMiddleware` runs**: a
-route-level `cacheMiddleware` runs after every global middleware and sees whatever global middleware
-set, while a GLOBAL registration must have a higher priority number than the middleware that sets
-each one — the tenant middleware (40) and the locale middleware (45 by default, or the configured
-`middleware.priority`). Where the locale middleware is applied per route instead
-(`middleware.enabled: false`), a global cache runs before it, so the cache belongs on that route,
-listed after `localeMiddleware`. A `replaceLocale` override is reflected only when it runs before
-the cache lookup; a route that changes the locale inside its handler must not be response-cached.
-The segments protect this plugin's own store only — a shared cache or CDN relies on the `Vary`
-header the localization middleware writes.
+Only requests of the first kind share a run of the handler.
+
+**What is never stored.** A stream; a status outside `cacheableStatuses`; a response with
+`Set-Cookie`; `Cache-Control` with `private`, `no-store` or `no-cache`, or one that cannot be read;
+`Vary: *`; a response that is stale at once; one that varies on more than ten headers or on a value
+longer than 1,024 characters; one whose tenant or locale changed after the lookup; and one captured
+after a component set `PER_VISITOR_RESPONSE_STATE_KEY`. The session plugin sets that key at a
+request's first write, at a CSRF token read, and at a read of a restored session holding application
+data. A response captured after `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` was set is treated as varying
+on `Cookie`.
+
+**`Vary`.** One entry is kept for each combination of the values of the named request headers. When
+`ctx.request.locale` is set it is part of the key, and `Accept-Language` alone makes no further
+entries.
+
+**Order.** Register the middleware after the one that sets the tenant (40) and the locale (45, or
+the configured `middleware.priority`), and on a protected route after the guard. Where the locale
+middleware is applied per route (`middleware.enabled: false`), the cache belongs on that route,
+listed after it.
+
+**A missing cache (since 0.15.0).** A route naming a token nobody registered makes `app.start()`
+reject with `CacheStoreNotRegisteredError`. A middleware in the global pipeline, or an application
+without any `CachePlugin`, reports it at the first request.
+
+#### Removing a stored response
+
+`cachedResponseKey(key, options?)` (since 0.15.0) gives the key to delete:
+
+```typescript
+import { cachedResponseKey } from '@setu-ts/cache-plugin';
+import type { ICacheStore } from '@setu-ts/common';
+
+declare const cache: ICacheStore;
+
+await cache.delete(cachedResponseKey('https://shop.example/products/7', { tenantId: 'acme' }));
+```
+
+`key` is the full URL as the server sees it, or what the `key` option returned. `method` defaults to
+`'GET'`; `HEAD` responses are stored apart. Every `Vary` variant is removed. `set`, `setNow` and
+`getOrSet` refuse such keys with `TypeError`.
 
 ### ICacheStore Interface
 
@@ -6049,16 +6085,15 @@ header the localization middleware writes.
 interface ICacheStore {
   get<T>(key: string): Promise<T | null>;
   set<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
+  /** Writes at once, also inside a database transaction. Since 0.15.0. */
+  setNow?<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
   delete(key: string): Promise<boolean>;
   has(key: string): Promise<boolean>;
   clear(): Promise<void>;
+  /** The TTL `set` applies without one; `cacheMiddleware` uses it too. Since 0.15.0. */
+  readonly defaultTtlSeconds?: number | undefined;
 }
 ```
-
-`set` with a `ttlSeconds` of zero or less stores nothing and removes any existing entry; a
-fractional TTL is kept to the millisecond; the memory and Redis stores refuse a `NaN` or infinite
-TTL with `RangeError` (`NoopStore` ignores the TTL), and so does `cacheMiddleware({ ttlSeconds })`
-when it is built. The memory store keeps a JSON copy of each value, as the Redis store does.
 
 ---
 
@@ -8230,8 +8265,10 @@ not part of the public capability this milestone.
 with toAuditRow and calls `scope.getRepository(table).create(row)`. The entity named by
 options.table (default audit_logs) must use the stored snake_case property names, including
 resource_id and user_id. SQL adapters refuse unknown fields. With no scope, client.insert is used.
-Memory, log and file sinks reject a scope with the exported `AuditScopeUnsupportedError`, before
-writing. Use database storage to join the transaction or omit the scope for an independent write.
+The scope is the unit of work the `transaction(...)` callback received: since 0.15.0 the database
+service rejects with a `TypeError` on every storage, before anything is written. Memory, log and
+file sinks reject a scope with the exported `AuditScopeUnsupportedError`, before writing. Use
+database storage to join the transaction or omit the scope for an independent write.
 
 <!-- version:history -->
 
@@ -8608,6 +8645,8 @@ Provides message broker abstraction for cross-service integration events.
   interface ICustomMessageBroker extends IMessageBroker {
     publishWithHeaders?<T>(topic: string, message: T, headers: Readonly<Record<string, string>>, options?: PublishOptions): Promise<void>;
     requestWithHeaders?<TReq, TRes>(topic: string, request: TReq, headers: Readonly<Record<string, string>>, options?: RequestOptions): Promise<TRes>;
+    /** Since 0.15.0: called once at a stop, before disconnect(). */
+    drain?(timeoutMs: number): Promise<void>;
   }
   ```
 
@@ -8650,12 +8689,32 @@ app.register(
 );
 ```
 
-**Connection errors.** The `'redis-streams'` broker routes the `'error'` events of the `ioredis`
-client it builds to the application logger through `createConnectionErrorReporter` (common): the
-first error of an outage at `warn`, identical repeats at `debug`, the recovery at `info`. Without a
-listener `ioredis` prints every reconnect failure to `console.error`, bypassing the logger and
-redaction. An injected client gets no listener — it belongs to the caller. Health semantics are
-unchanged; the indicator still reports the outage.
+**Connection errors.** The `'redis-streams'` broker reports the `'error'` events of its `ioredis`
+client to the application logger through `createConnectionErrorReporter` (common): the first error
+of an outage at `warn`, identical repeats at `debug`, the recovery at `info`. The indicator reports
+the outage as well.
+
+**A Redis client you pass** is opened when it is not connected yet, and your application closes it.
+The broker closes only the connections it made, and a client from `fromNodeRedis(() => client)`.
+
+**Rules for topics and queues (since 0.15.0).** They hold on every built-in broker and are checked
+before anything reaches the server; the
+[messaging brokers guide](./docs/messaging-brokers.md#topics-queues-and-groups) has the details:
+
+- An empty topic, a handler that is not a function, a wildcard the broker does not support, and a
+  message that does not serialize to text are refused with `TypeError`.
+- One `queue` serves one topic (`QueueTopicConflictError`).
+- One `subscribe` or `subscribeBatch` per topic may leave out both `queue` and `fanOut`
+  (`SharedDefaultQueueError`); responders do not count. An empty `queue` is a `TypeError`.
+- A consumer group that is new on the server starts at the messages published after it, except on a
+  NATS stream with work-queue retention.
+
+**Retries on Kafka and NATS (since 0.15.0).** A failing message is tried five times by default, with
+1, 5, 30 and 120 seconds between the attempts. Then a copy goes to the Kafka topic
+`<topic>.dead.<group>` or the NATS subject `_setu_dead.<stream>.<subject>.<consumer>`, and the
+original is finished. See [Kafka failures](./docs/messaging-brokers.md#kafka-failures) and
+[NATS failures](./docs/messaging-brokers.md#nats-failures-and-concurrency) for what the server
+needs.
 
 <!-- version:history -->
 
@@ -8672,18 +8731,21 @@ channel (returning it to `Q`) and starts the reconnect-and-replay recovery, whic
 helper queues; a late confirm or a crash between publish and ack can duplicate it. Handlers must be
 idempotent. `Q.dead` carries preserved properties/headers (less `expiration`, `userId`, `CC` and
 `BCC`, which the broker would act on) plus `x-setu-attempts`, `x-setu-topic`, and a 1 KiB UTF-8
-`x-setu-error` description. Changing the cap requires draining and deleting `Q.dead`. Private
-exclusive queues and RPC reply inboxes retain nack-and-discard. `consumerRetry: false` retains the
-operator-DLX path. Prefetch is re-applied on reconnect, which re-declares retry and dead queues
-before consuming. Retry/dead copies are mandatory; correlated `basic.return` rejects disposition
-despite a positive confirm. The framework replaces `x-setu-disposition-id` per copy, preserving the
-message ID. Recovery requires confirm channels with `on`/`off` return listeners and `close()`,
-including injected clients: `subscribe()` refuses a retrying consumer group without them, before
-declaring anything, rather than letting every failure stay unacked until `prefetch` stalls the
-consumer. With retries enabled, group names ending in `.dead` or `.retry.<digits>ms` are reserved,
-and helper names must fit 255 UTF-8 bytes. Names are validated before declaration (at construction
-for declarative instances). Rename conflicting groups or set `consumerRetry: false`; migrate
-existing queues occupying helper names before enabling retries.
+`x-setu-error` description. When these headers would not fit, `Q.dead` carries only the framework's
+own, and a message with no room for `x-setu-attempt`, or with a header or property that cannot be
+written again, is dead-lettered after its first attempt. Changing the cap requires draining and
+deleting `Q.dead`. Private exclusive queues and RPC reply inboxes retain nack-and-discard.
+`consumerRetry: false` retains the operator-DLX path. Prefetch is re-applied on reconnect, which
+re-declares retry and dead queues before consuming. Retry/dead copies are mandatory; correlated
+`basic.return` rejects disposition despite a positive confirm. The framework replaces
+`x-setu-disposition-id` per copy, preserving the message ID. Recovery requires confirm channels with
+`on`/`off` return listeners and `close()`, including injected clients: `subscribe()` refuses a
+retrying consumer group without them, before declaring anything, rather than letting every failure
+stay unacked until `prefetch` stalls the consumer. With retries enabled, group names ending in
+`.dead` or `.retry.<digits>ms` are reserved, and helper names must fit 255 UTF-8 bytes. Names are
+validated before declaration (at construction for declarative instances). Rename conflicting groups
+or set `consumerRetry: false`; migrate existing queues occupying helper names before enabling
+retries.
 
 <!-- version:history -->
 
@@ -8694,18 +8756,19 @@ Reclaim atomically claims up to ten idle pending entries per pass; delivery meta
 acknowledgement share the new-entry path. Deserialize/missing-payload failures and
 `IntegrationEventRejectedError` dead-letter immediately. Other failures use the classifier and total
 delivery budget. Dead-letter `XADD MAXLEN ~` to `<topic>.dead.<group>` precedes source `XACK`, with
-original fields plus `x-setu-source-id` and `x-setu-deliveries`; crashes between writes can
-duplicate entries. Pending consumers survive shutdown, while empty consumers are deleted and old
-foreign empty consumers are swept.
+original fields (of more than 10,000, only `payload`) plus `x-setu-source-id` and
+`x-setu-deliveries`; crashes between writes can duplicate entries. Pending consumers survive
+shutdown, while empty consumers are deleted and old foreign empty consumers are swept.
 
 All counts are positive safe integers; all new millisecond options are positive integers
 ≤2147483647. Empty/decreasing delay arrays and invalid numeric values throw `RangeError` at
 construction. No `consumerRetry: false` arm exists. Injected `IRedisStreamsClient` facades require
 `xpending(...args)` returning `[id, owner, idleMs, deliveries][]`, `xclaim(...args)` returning
-`([id, fields] | null)[]`, and `xinfo(...args)` returning consumer field/value arrays, plus `xgroup`
-accepting `DELCONSUMER` and returning a number for that command. Redis 6.2 null claims of trimmed
-entries are acknowledged; Redis 7 removes them server-side. Empty race-loser claims are never
-acknowledged. Since 0.15.0 each subscription reads on its own connection, made with the optional
+`([id, fields] | null)[]`, and `xinfo('STREAM' | 'CONSUMERS' | 'GROUPS', ...)` returning field/value
+arrays, plus `xgroup` accepting `DELCONSUMER` and returning a number for that command. Redis 6.2
+null claims of trimmed entries are acknowledged; Redis 7 removes them server-side. Empty race-loser
+claims are never acknowledged. When a stream or its group disappears, the group is created again
+(since 0.15.0). Since 0.15.0 each subscription reads on its own connection, made with the optional
 `IRedisStreamsClient.duplicate?(): IRedisStreamsClient`; a client without it is read without
 blocking on each `pollIntervalMs`, with one warning
 ([connection count](./docs/messaging-brokers.md#redis-streams-connections)). See the
@@ -8734,6 +8797,8 @@ interface MessagingCommonOptions {
   serializer?: ISerializer;
   /** Create producer and consumer spans when telemetry is registered. @defaultValue true */
   tracing?: boolean;
+  /** Longest wait for running handlers at a stop, in ms; 0 does not wait. @defaultValue 5000 @since 0.15.0 */
+  drainTimeoutMs?: number;
 }
 
 // ── Default (in-memory). `broker` is optional so MessagingPlugin() and {} are valid. ──
@@ -8742,7 +8807,7 @@ interface MemoryMessagingOptions extends MessagingCommonOptions {
 }
 
 // version:history
-/** Shared retry shape; defaults and lease semantics depend on the broker. @since 0.9.0 */
+/** Shared retry shape; its defaults depend on the broker. @since 0.9.0 */
 interface ConsumerRetryOptions {
   readonly maxAttempts?: number;
   readonly delaysMs?: readonly number[];
@@ -8772,6 +8837,10 @@ interface RedisStreamsMessagingOptions extends MessagingCommonOptions {
   deadLetterMaxLen?: number;
   /** Foreign empty consumer inactivity threshold, default 3600000 ms. */
   consumerIdleSweepMs?: number;
+  /** Remove messages every group has finished with, once an hour old. @defaultValue true @since 0.15.0 */
+  trimHandled?: boolean;
+  /** Most messages a stream keeps, approximately, handled or not. No limit when absent. @since 0.15.0 */
+  maxStreamLength?: number;
   /**
    * Publish acknowledgement bound in ms, from 0 through 2147483647. Zero disables the bound;
    * an expired publish may still be delivered. Consumer reads are unaffected.
@@ -8833,6 +8902,10 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
    * @defaultValue 15000 @since 0.11.0
    */
   publishTimeoutMs?: number;
+  /** 5 attempts and [1000, 5000, 30000, 120000] ms; false retries without limit. @since 0.15.0 */
+  consumerRetry?: false | ConsumerRetryOptions;
+  /** Handlers one subscription runs at once, 1–10000. @defaultValue 32 @since 0.15.0 */
+  concurrency?: number;
   /** Lazy connection only: defaults -1 (forever) / 2000 ms. @since 0.10.0 */
   reconnect?: { maxAttempts?: number; waitMs?: number };
   broker: 'nats';
@@ -8878,6 +8951,8 @@ interface KafkaMessagingOptions extends MessagingCommonOptions {
   // version:history
   /** Publish bound in ms; default 15000, 0 unbounded. Timeout may still deliver. @since 0.10.0 */
   publishTimeoutMs?: number;
+  /** 5 attempts and [1000, 5000, 30000, 120000] ms; false retries without limit. @since 0.15.0 */
+  consumerRetry?: false | ConsumerRetryOptions;
 
   broker: 'kafka';
   /** Kafka bootstrap brokers. */
@@ -8970,6 +9045,8 @@ interface PubSubMessagingOptionsInjected extends MessagingCommonOptions {
    * the topic has a subscription or message retention enabled. @since 0.14.0
    */
   deadLetterTopic?: string;
+  /** Handlers one subscription runs at once, 1–10000. @defaultValue 32 @since 0.15.0 */
+  concurrency?: number;
 }
 
 // ── GCP Pub/Sub — production (projectId required; client must be omitted) ────────────
@@ -9013,6 +9090,8 @@ interface PubSubMessagingOptionsProduction extends MessagingCommonOptions {
    * the topic has a subscription or message retention enabled. @since 0.14.0
    */
   deadLetterTopic?: string;
+  /** Handlers one subscription runs at once, 1–10000. @defaultValue 32 @since 0.15.0 */
+  concurrency?: number;
 }
 
 /** GCP Pub/Sub options — exclusive union of injected and production arms. */
@@ -9117,7 +9196,7 @@ type ServiceBusMessagingOptions =
 // ── Custom — inject any IMessageBroker implementation ────────────────────────────────
 interface CustomMessagingOptions extends MessagingCommonOptions {
   broker: 'custom';
-  /** Pre-built IMessageBroker instance. Required for this arm. */
+  /** Your broker. Without it `MessagingPlugin(...)` throws `CustomBrokerMissingError`. */
   instance: ICustomMessageBroker;
 }
 
@@ -9319,12 +9398,24 @@ for a subscription that receives every message published after it subscribed, in
 other subscriber; it is not durable and is removed on `unsubscribe()`. `fanOut` with `queue` throws
 `RangeError`. A broker that honoured it returns `ISubscription.fanOut: true`; a broker that does not
 know the option ignores it, so a caller that needs fan-out checks the marker. Every built-in broker
-honours it (memory, Redis Streams, RabbitMQ, NATS, Kafka, Pub/Sub, Service Bus); `custom` passes the
-option to the injected broker; Cloudflare's `WorkersBroker` does not. `onIntegrationEvent` with
+honours it (memory, Redis Streams, RabbitMQ, NATS, Kafka, Pub/Sub, Service Bus). A failing message
+is not retried on RabbitMQ, Redis Streams, Kafka and NATS: it is logged and skipped. `custom` passes
+the option to the injected broker; Cloudflare's `WorkersBroker` does not. `onIntegrationEvent` with
 `inbox` refuses `fanOut` with `RangeError`. On Redis Streams a fan-out reader uses `XREAD` without a
 consumer group, needs `IRedisStreamsClient.xread` and `xrevrange` (optional members since 0.14.0; a
 client without them is refused at that `subscribe()` with `TypeError`), and is not retried by
 `consumerRetry`.
+
+<!-- version:history -->
+
+Errors added in 0.15.0:
+
+| Error                      | Thrown when                                                                                               |
+| -------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `QueueTopicConflictError`  | A queue already serves another topic. Carries `queue`, `activeTopic` and `topic`.                         |
+| `SharedDefaultQueueError`  | A topic already has a subscriber without `queue` and `fanOut`. Carries `topic`.                           |
+| `DeadLetterTopicNameError` | The dead-letter topic of a Kafka subscription would exceed 249 characters. Carries `topic` and `groupId`. |
+| `CustomBrokerMissingError` | `MessagingPlugin({ broker: 'custom' })` was given no `instance`.                                          |
 
 <!-- version:history -->
 
@@ -9462,6 +9553,8 @@ export type { ISerializer } from '@setu-ts/messaging-plugin';
 export {
   ChainGateTimeoutError,
   CloudBrokerUnavailableError,
+  CustomBrokerMissingError, // 0.15.0
+  DeadLetterTopicNameError, // 0.15.0
   JetStreamStreamError,
   JetStreamUnavailableError,
   KafkaTopicUnavailableError,
@@ -9472,9 +9565,11 @@ export {
   PubSubTopicMissingError, // 0.14.0
   PubSubSubscriptionBoundElsewhereError,
   PublishTimeoutError,
+  QueueTopicConflictError, // 0.15.0
   RemoteHandlerError,
   ReplyInboxUnavailableError,
   RequestTimeoutError,
+  SharedDefaultQueueError, // 0.15.0
   UnroutableMessageError, // 0.14.0
 } from '@setu-ts/messaging-plugin';
 
@@ -9571,8 +9666,7 @@ export type {
 } from '@setu-ts/messaging-plugin';
 ```
 
-> **Kafka Commit Model:** Kafka uses the producer/consumer commit model — handler success
-> auto-commits; a thrown handler prevents commit.
+> **Kafka commits** an offset once its message is handled, or stored in the dead-letter topic.
 
 ---
 
@@ -10063,22 +10157,23 @@ absorbs. Two windows remain: a relay can pause AFTER the fence check and resume 
 a publish the broker accepts after it was abandoned can arrive late. Those repeats can arrive out of
 order. A relay paused past its claim BEFORE the fence check publishes nothing.
 
-| Export                          | Kind      | Notes                                                                                                                                                                                                                                             |
-| ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `IOutbox`                       | interface | `write(scope, definition, payload, input?)` → envelope id; `dispatch()` (never throws); `sweep()`; `purge()`; `release(id, action, options?)`                                                                                                     |
-| `OutboxOptions`                 | type      | `OutboxCommonOptions` plus exactly one of `store` (one store) and `stores` (per tenant id); supplying both is a compile error                                                                                                                     |
-| `OutboxCommonOptions`           | interface | `maxEnvelopeBytes`, `background`, `relay`, `health`, `retainSentMs`, `purgeBatch`, `purgeIntervalMs`                                                                                                                                              |
-| `OutboxRelayOptions`            | interface | `schedule`, `intervalMs`, `pageSize`, `scanLimit`, `publishLimit`, `maxFailedScan`, `maxAttempts`, backoff bounds, the sweep deadline, `claimLeaseMs`, `maxClockSkewMs`                                                                           |
-| `OutboxHealthOptions`           | interface | `degradedAfterMs` (default 60 000), `overlapWindowMs` (default 600 000)                                                                                                                                                                           |
-| `OutboxStoreEntry`              | type      | an `IOutboxStore` or a `RegistryFactory<IOutboxStore>`, resolved in `onInit`                                                                                                                                                                      |
-| `OutboxWriteInput`              | interface | `metadata?`, `options?` (`PublishOptions`, the `publishIntegrationEvent` precedence), `tenantId?`                                                                                                                                                 |
-| `OutboxSweepResult`             | interface | `origin`, `scanned`, `published`, `failures`, `poisoned`, `endedBy`                                                                                                                                                                               |
-| `OutboxEnvelopeTooLargeError`   | class     | `write` — the serialized envelope exceeds `maxEnvelopeBytes` (`bytes`, `limit`); the caller's transaction rolls back                                                                                                                              |
-| `OutboxRelayUnscheduledError`   | class     | `start()` — the relay is scheduled (the default) but no `CAPABILITIES.SCHEDULER` is registered                                                                                                                                                    |
-| `OutboxUnknownTenantError`      | class     | `write` / `release` with per-tenant `stores` naming no tenant, or one with no store; the tenant id is never quoted                                                                                                                                |
-| `OutboxRowStateError`           | class     | `release` — `outcome: 'invalid-id'` (400), `'missing'` (404) or `'not-failed'` (409, with the row's `status`); each is status-hinted (`withHttpStatusHint`), so an `errorHandler` answers the mapped status with the class's own title and detail |
-| `OutboxNotReadyError`           | class     | any call before `onInit` resolved and verified the store                                                                                                                                                                                          |
-| `OutboxStoreVerifyTimeoutError` | class     | `start()` — a store's `verify()` did not settle within `relay.storeTimeoutMs` (`timeoutMs`); no tenant or store is named                                                                                                                          |
+| Export                                | Kind      | Notes                                                                                                                                                                                                                                             |
+| ------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IOutbox`                             | interface | `write(scope, definition, payload, input?)` → envelope id; `dispatch()` (never throws); `sweep()`; `purge()`; `release(id, action, options?)`; `releaseFailed(action, options?)` → rows released (0.15.0)                                         |
+| `OutboxOptions`                       | type      | `OutboxCommonOptions` plus exactly one of `store` (one store) and `stores` (per tenant id); supplying both is a compile error                                                                                                                     |
+| `OutboxCommonOptions`                 | interface | `maxEnvelopeBytes`, `background`, `relay`, `health`, `retainSentMs`, `purgeBatch`, `purgeIntervalMs`                                                                                                                                              |
+| `OutboxRelayOptions`                  | interface | `schedule`, `intervalMs`, `pageSize`, `scanLimit`, `publishLimit`, `maxFailedScan`, `maxAttempts`, backoff bounds, the sweep deadline, `claimLeaseMs`, `maxClockSkewMs`                                                                           |
+| `OutboxHealthOptions`                 | interface | `degradedAfterMs` (default 60 000), `overlapWindowMs` (default 600 000)                                                                                                                                                                           |
+| `OutboxStoreEntry`                    | type      | an `IOutboxStore` or a `RegistryFactory<IOutboxStore>`, resolved in `onInit`                                                                                                                                                                      |
+| `OutboxWriteInput`                    | interface | `metadata?`, `options?` (`PublishOptions`, the `publishIntegrationEvent` precedence), `tenantId?`                                                                                                                                                 |
+| `OutboxSweepResult`                   | interface | `origin`, `scanned`, `published`, `failures`, `poisoned`, `endedBy` (`'broker-unavailable'` since 0.15.0: the broker was unreachable, no attempt was counted and the sweep ended)                                                                 |
+| `OutboxEnvelopeTooLargeError`         | class     | `write` — the serialized envelope exceeds `maxEnvelopeBytes` (`bytes`, `limit`); the caller's transaction rolls back                                                                                                                              |
+| `OutboxRelayUnscheduledError`         | class     | `start()` — the relay is scheduled (the default) but no `CAPABILITIES.SCHEDULER` is registered                                                                                                                                                    |
+| `OutboxUnknownTenantError`            | class     | `write` / `release` with per-tenant `stores` naming no tenant, or one with no store; the tenant id is never quoted                                                                                                                                |
+| `OutboxRowStateError`                 | class     | `release` — `outcome: 'invalid-id'` (400), `'missing'` (404) or `'not-failed'` (409, with the row's `status`); each is status-hinted (`withHttpStatusHint`), so an `errorHandler` answers the mapped status with the class's own title and detail |
+| `OutboxReleaseFailedUnsupportedError` | class     | `releaseFailed` — the selected store has no optional `releaseFailed` member (0.15.0)                                                                                                                                                              |
+| `OutboxNotReadyError`                 | class     | any call before `onInit` resolved and verified the store                                                                                                                                                                                          |
+| `OutboxStoreVerifyTimeoutError`       | class     | `start()` — a store's `verify()` did not settle within `relay.storeTimeoutMs` (`timeoutMs`); no tenant or store is named                                                                                                                          |
 
 **Wiring.** With `outbox` set the plugin also provides `CAPABILITIES.OUTBOX` (`outbox.<name>` for a
 named instance), declares `CAPABILITIES.SCHEDULER` and `CAPABILITIES.METRICS` as optional
@@ -10102,10 +10197,17 @@ value out of range, `NaN` or a fraction throws a `RangeError` naming the option,
   `publishTimeoutMs + 2 * storeTimeoutMs < sweepDeadlineMs`; the default 15 000 ms reserve leaves
   the first 15 000 ms for row starts. A purge call running past the deadline rejects; deletions
   already completed stay completed.
-- **Shutdown.** The relay drains in an `onShutdown` hook, which the kernel runs before ANY close
-  hook — the broker's and the database's included: the outbox becomes closing (`dispatch()` is a
-  no-op and a failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited.
-  An `onClose` hook repeats the same drain idempotently, because a failed `start()` runs close hooks
+- **Broker outage (0.15.0).** A publish that failed because the broker was unreachable leaves the
+  row `pending` with its attempt count, and the sweep ends. An unknown outcome asks the broker,
+  within `storeTimeoutMs`; only a clear answer that it is reachable counts the attempt. See the
+  [relay guide](docs/messaging-reliability.md#the-relay).
+- **Write scope (0.15.0).** `write` takes the unit of work the `transaction(...)` callback received;
+  the database service is a compile error and rejects with a `TypeError`.
+- **Shutdown.** A scheduled sweep ends after its current row once the application begins to stop.
+  The relay then drains in an `onShutdown` hook, which the kernel runs before ANY close hook — the
+  broker's and the database's included: the outbox becomes closing (`dispatch()` is a no-op and a
+  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. An
+  `onClose` hook repeats the same drain idempotently, because a failed `start()` runs close hooks
   only; it is registered ahead of the broker's own close hook, so the drain precedes the disconnect
   on that path too.
 - **Health.** `down` with `ready: false` before the store is verified and once closing; `down` with
@@ -10280,8 +10382,7 @@ adapter disconnects at `onClose`, and `add()` keeps working until then. Past the
 `queue drain timed out` warning carries the number of running processors and the bound; Redis, SQS
 and RabbitMQ redeliver those jobs — after the visibility timeout or on the channel close — and the
 memory adapter loses them with the process. Budget this drain with the kernel's
-`StartOptions.drainTimeoutMs` and the shutdown hooks (see "The two drain numbers, in one place"
-above).
+`StartOptions.drainTimeoutMs` and the shutdown hooks (see "The shutdown waits, in one place" above).
 
 <!-- version:history -->
 
@@ -10577,7 +10678,7 @@ app.register(
 builds to the application logger through `createConnectionErrorReporter` (common): the first error
 of an outage at `warn`, identical repeats at `debug`, the recovery at `info`. Without a listener
 `ioredis` prints every reconnect failure to `console.error`, bypassing the logger and redaction. An
-injected client gets no listener — it belongs to the caller. Health semantics are unchanged; the
+injected client gets the same listener until the adapter stops. Health semantics are unchanged; the
 indicator still reports the outage.
 
 **Command bound.** Since M101a the `'redis'` adapter's `commandTimeoutMs` option (default `15000`,
@@ -11037,7 +11138,9 @@ schedule until the registering plugin re-creates it. For durable background work
 - **`SchedulerUnavailableError`** — Thrown by `register()` when the runtime platform cannot run the
   scheduler (Cloudflare Workers); catch it by identity to branch on the refusal
 - **`SchedulerPluginOptions`** — Plugin configuration options (`timeZone?`, `distributedLock?`,
-  `jobs?`, `behaviors?`, `diagnostics?`)
+  `jobs?`, `behaviors?`, `diagnostics?`, and since 0.15.0 `drainTimeoutMs?`: how long `app.stop()`
+  waits for running jobs, default 5000, `0` does not wait, whole numbers to 2147483647, else
+  `RangeError`)
 - **`DistributedLockOptions`** — Lock configuration (`enabled?`, `storage?`, `url?`, `client?`,
   `lock?`, `ttlMs?`, `acquireTimeoutMs?`, `commandTimeoutMs?`). **Since M101a** every lock acquire
   is bounded by `acquireTimeoutMs` (default `5000`, `0` waits indefinitely), whichever lock is in
@@ -11053,7 +11156,9 @@ schedule until the registering plugin re-creates it. For durable background work
 - **`IRedisLockClient`** — Structural ioredis shape accepted by `distributedLock.client`; optional
   `ping?(): Promise<unknown>` supports lock reachability probes; `eval(...)` returns
   `Promise<unknown>` (M117, widened from `Promise<number | string | null>` so a `fromNodeRedis`
-  adapter satisfies it; the lock ignores the result)
+  adapter satisfies it; the lock ignores the result). Since 0.15.0 `set` is called as
+  `set(key, value, 'PX', ttl, 'NX')`, so an ioredis client fits without a cast, and the lock leaves
+  a given client open
 - **`IScheduler`** — Scheduler service interface (re-exported from `@setu-ts/common`)
 - **`ScheduledJob<T>`** — Job instance handed to the handler (re-exported)
 - **`SchedulerJobHandler<T>`** — Handler callback type (re-exported)
@@ -11116,21 +11221,22 @@ A Redis lock client the plugin builds routes the `'error'` events of the `ioredi
 to the application logger through `createConnectionErrorReporter` (common): the first error of an
 outage at `warn`, identical repeats at `debug`, the recovery at `info`. Without a listener `ioredis`
 prints every reconnect failure to `console.error`, bypassing the logger and redaction. An injected
-client gets no listener — it belongs to the caller. A lock that cannot reach Redis still fails its
+client gets the same listener until the plugin stops. A lock that cannot reach Redis still fails its
 `acquire`; the health indicator exposes that outage in `data.lock.reachable`.
 
 **Multi-instance deduplication** works across replicas sharing one lock backend. `cron` and `every`
-fires each claim a never-released _slot_ lock keyed on the fire's intended time
-(`scheduler:job:<name>:<slot>`), so two replicas whose timers land anywhere in the same intended
-slot run the handler exactly once between them; `ttlMs` bounds how long a claimed slot is
-remembered, so it must exceed the maximum skew between replicas. `delay` jobs claim their slot at
-REGISTRATION, keyed on the job name plus a `:once` suffix (`scheduler:job:<name>:once`), because a
-delay's intended fire time is `now + delayMs` and carries per-replica startup skew — the name is
-what identifies "the same one-shot job" across replicas. The suffix is load-bearing: the bare
-`scheduler:job:<name>` is the per-handler mutex, and a slot holding that key would make the mutex
-acquire at fire time always lose to the slot's own claim. A delay's slot is released when the job
-leaves the registry (on final settlement or `remove`), on `disconnect`, or by TTL expiry, so
-re-registering the same name after it fired gets a fresh slot and fires again.
+fires each claim a _slot_ lock keyed on the fire's intended time (`scheduler:job:<name>:<slot>`),
+which is released only when the fire is stopped before its handler was called, so two replicas whose
+timers land anywhere in the same intended slot run the handler exactly once between them; `ttlMs`
+bounds how long a claimed slot is remembered, so it must exceed the maximum skew between replicas.
+`delay` jobs claim their slot at REGISTRATION, keyed on the job name plus a `:once` suffix
+(`scheduler:job:<name>:once`), because a delay's intended fire time is `now + delayMs` and carries
+per-replica startup skew — the name is what identifies "the same one-shot job" across replicas. The
+suffix is load-bearing: the bare `scheduler:job:<name>` is the per-handler mutex, and a slot holding
+that key would make the mutex acquire at fire time always lose to the slot's own claim. A delay's
+slot is released when the job leaves the registry (on final settlement or `remove`), on
+`disconnect`, or by TTL expiry, so re-registering the same name after it fired gets a fresh slot and
+fires again.
 
 **A `delay` job is lost if the replica that claimed it leaves before firing.** The claim is decided
 at registration, so a replica that already found the slot held never re-attempts: if the claiming
@@ -17066,13 +17172,26 @@ resolves at once for an open client and connects once otherwise; `quit()` is ide
 `close()` and falls back to `destroy()` past the bound; `disconnect()` destroys; `status` is
 `'wait'`, `'connecting'`, `'ready'` or `'end'`. Pub/sub: `subscribe(channel)` delivers
 `(channel, message)` to `on('message', …)` listeners. Cluster and sentinel clients are not
-supported. `NodeRedisClientFactory` (`() => NodeRedisClientLike | Promise<NodeRedisClientLike>`) may
-be passed instead of a client: it is called once, on the first connect (a rejection is retried on
-the next), and listeners registered with `on`/`off` before then are attached when the client exists.
-A factory that imports `redis` inside it is how a client built at module load is traced:
-OpenTelemetry patches `@redis/client` as Node loads it, after `TelemetryPlugin` has registered. A
-`quit()` before or during the first connect opens no socket, and one issued while a connect is in
-flight closes the socket that connect opens.
+supported.
+
+**Who closes a Redis client (0.15.0).** Whoever creates a client closes it.
+`closesGivenRedisClient(client: object): boolean` answers `false` for a client the application
+created, `fromNodeRedis(client)` included, and `true` for `fromNodeRedis(() => client)`, whose
+client the receiving component creates and therefore closes.
+`openGivenRedisClient(client: object): Promise<void>` calls `connect()` only while the client's
+`status` is `'wait'`, or when it has a `connect` method and no `status`.
+`closeOwnedRedisClient(client, opened?: boolean): Promise<void>` closes a client that belongs to the
+component: with QUIT, or with `disconnect()` when the client was never opened (`opened: false`), is
+connecting or reconnecting by its `status`, or refuses QUIT. Use all three in a plugin that takes a
+Redis client.
+
+`NodeRedisClientFactory` (`() => NodeRedisClientLike | Promise<NodeRedisClientLike>`) may be passed
+instead of a client: it is called once, on the first connect (a rejection is retried on the next),
+and listeners registered with `on`/`off` before then are attached when the client exists. A factory
+that imports `redis` inside it is how a client built at module load is traced: OpenTelemetry patches
+`@redis/client` as Node loads it, after `TelemetryPlugin` has registered. A `quit()` before or
+during the first connect opens no socket, and one issued while a connect is in flight closes the
+socket that connect opens.
 
 `isConnectionFaultCode(code: unknown): boolean` returns true only for a string in the module-private
 set: `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EHOSTUNREACH`, `ENETUNREACH`, `ENOTFOUND`,
@@ -17150,6 +17269,26 @@ share this pure predicate; each keeps its byte limit and fixed error message. Pr
 as `é` remains accepted. The browser SDK maintains the same policy locally to preserve its type-only
 common imports. Its runtime imports use the dependency-free `@setu-ts/common/breaker-window`,
 `@setu-ts/common/retry-delay` and `@setu-ts/common/trace-headers` subpaths.
+
+### Response cache rules (`@setu-ts/common/response-cache`, since 0.15.0)
+
+The rules `cacheMiddleware` and `cacheApiMiddleware` share, for a response cache over another store.
+Pure functions: no store, no timer, no clock.
+
+| Export                                                                              | What it does                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requestCredential(input: RequestCredentialInput): RequestCredential`               | Whether a request identifies its caller, and how                                                                                                                                                                                                               |
+| `judgeResponse(headers, cookieDependent?): ResponseJudgement`                       | The complete `vary` and `cacheControl` a decision is made on                                                                                                                                                                                                   |
+| `servableTo(judgement, credential, credentialHeaders?): boolean`                    | Whether a stored response may answer a request with that credential                                                                                                                                                                                            |
+| `assessStorable(input: StorableInput): readonly ResponseStoreRefusal[]`             | Every reason not to store a response; empty when it may be stored. `ResponseScope` holds the tenant and locale before and after the handler                                                                                                                    |
+| `responseCacheKey(input: ResponseCacheKeyInput): string`                            | The key for a method, tenant, locale and URL                                                                                                                                                                                                                   |
+| `isResponseCacheKey(key): boolean`                                                  | Whether a key is one of these                                                                                                                                                                                                                                  |
+| `varyNames(vary, localeInKey?)`                                                     | The header names in `Vary`, in lower case and sorted, or `'*'`                                                                                                                                                                                                 |
+| `variantKey(key, generation, names, headers, subtle): Promise<string \| undefined>` | The key of one `Vary` variant; `undefined` when a header value is too long                                                                                                                                                                                     |
+| `headerDifference(before, after): readonly StoredHeader[]`                          | The headers to store: what the handler and the middleware below the cache changed                                                                                                                                                                              |
+| `mergeStoredHeaders(current, stored)`                                               | The headers to set when a stored response is replayed                                                                                                                                                                                                          |
+| `SINGLE_RESPONSE_HEADERS`                                                           | Headers that belong to one response and are never stored                                                                                                                                                                                                       |
+| `freshnessSeconds`, `ageSeconds`, `initialAgeSeconds`                               | `freshnessSeconds(headers, ttlSeconds, now)`: how long a response may be used, from its headers and the TTL. `initialAgeSeconds(headers, now)`: how old it already was, by `Age` or `Date`. `ageSeconds(storedAt, now, storedAge?)`: the `Age` to send with it |
 
 ### Redaction
 
@@ -17246,6 +17385,15 @@ reaches `redactors[<string>]`):
 | `attachConnectionErrorReporter(client, reporter?)`     | function  | Attaches a reporter to a client's `'error'` (→ `report`) and `'ready'` (→ `recovered`) events, returning `false` when the value exposes no `on` method. With no `reporter` the listeners still attach and drop every event, so a built client never writes to the console. For clients a package BUILT: an injected client belongs to the caller, and adding an `'error'` listener to it would silence the caller's own handling, since `ioredis` falls back to `console.error` only when no listener exists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `parseCookie(header)`                                  | function  | Parses a `Cookie` header into a name→value record; percent-decodes, strips RFC 6265 quoting, first occurrence wins. Here because the session plugin and the decorator plugin's `Cookie()` source both need it and no plugin may import another                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `cacheControlDirectives(value)`                        | function  | The lowercased directive names of a `Cache-Control` value (0.14.0), split at commas outside quoted-string arguments with backslash escapes honoured, so `x="a,public"` holds no `public`; `undefined` for an unclosed quoted-string, which each caller fails safe. Here because `cache-plugin` and `session-plugin` both decide what a cache may store and must read one header the same way                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `parseCacheControl(value)`                             | function  | **Since 0.15.0.** The directives of a `Cache-Control` value with their arguments, as `CacheControlDirective[]`; `undefined` when it cannot be read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `ifNoneMatchMatches(ifNoneMatch, etag)`                | function  | **Since 0.15.0.** Whether an `If-None-Match` value names an entity tag, by the weak comparison.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `markAccessDecided(ctx)`                               | function  | **Since 0.15.0.** Says that a guard decided about this caller, so a response cache treats the request as credentialed. The guards of `@setu-ts/auth-plugin` and the authorization decorators call it; call it in a guard of your own.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `accessWasDecided(ctx)`                                | function  | **Since 0.15.0.** Whether `markAccessDecided` was called for this request.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `checkMessageTopic(topic)`                             | function  | **Since 0.15.0.** Throws `TypeError` unless the topic is a non-empty string. For message brokers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `checkMessageHandler(handler)`                         | function  | **Since 0.15.0.** Throws `TypeError` unless the handler is a function. For message brokers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `checkSerializedMessage(text)`                         | function  | **Since 0.15.0.** Returns the text of a serialized message, or throws `TypeError` when there is none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `hasTopicWildcard(topic)`                              | function  | **Since 0.15.0.** Whether a segment of the topic is `*`, `>` or `#`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `refuseTopicWildcard(broker, topic)`                   | function  | **Since 0.15.0.** Throws `TypeError` for such a topic, for a broker without wildcards.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `encodeRedirectLocation(url)`                          | function  | Percent-encodes a redirect target for the `Location` header (0.14.0): tabs, line breaks and spaces at either end dropped first, as `Headers` drops them; then valid `%XX` escapes and URL punctuation kept; spaces, controls, non-ASCII text and a `%` that starts no escape UTF-8 encoded; a lone surrogate becomes U+FFFD; idempotent. Here because the kernel's `redirect()`, the testing package's `MockResponse.redirect()` and the decorator plugin's `@Redirect` must send the same header                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `serializeCookie(n, v, a?)`                            | function  | Serializes a `Set-Cookie` value; percent-encodes so a payload cannot inject attributes, and forces `Secure` alongside `SameSite=None`. Throws `TypeError` on an invalid name or a non-integer `maxAge`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `isWorkerReadySignal(m)`                               | function  | Guard: narrows a worker message to a `WorkerReadySignal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -17335,7 +17483,8 @@ reaches `redactors[<string>]`):
 | `IAuthEventSource`                                     | interface | (0.14.0) `subscribe(listener)` returns an unsubscribe (calling twice is a no-op); refuses a non-function listener with `TypeError` before registering anything. Served by auth-plugin under `CAPABILITIES.AUTH_EVENTS`; delivery is best-effort: one bounded queue per listener, dropping only when it is full, when the event's request has ended (on Workers) or at shutdown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `createFieldKeyring(subtle, material)`                 | function  | (0.14.0) HKDF-SHA-256 derivation (salt `setu-ts-field-keys-v1`) of one non-extractable AES-256-GCM key per id and an optional HMAC-SHA-256 blind-index key, each on first use and kept. Throws `RangeError`, naming the key id and never the value, for an id outside `^[A-Za-z0-9_-]{1,32}$`, an unknown `current`, or a secret under 32 bytes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `assertFieldKeyIds(current, ids, option)`              | function  | (0.14.0) The key-id refusals `createFieldKeyring` applies, for `secrets-plugin` to check `fieldKeys` before reading any secret                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `COOKIE_DEPENDENT_RESPONSE_STATE_KEY`                  | const     | `session-plugin:cookie-dependent-response` (0.14.0), the `ctx.state` key a component sets to `true` once the response depends on the request's cookies whatever its `Vary` says; `session-plugin` sets it at a request's first application read, and `cache-plugin`'s `cacheMiddleware` stores such a response only for a request carrying no cookie and no `Authorization`, with `Cookie` added to the stored `Vary`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `COOKIE_DEPENDENT_RESPONSE_STATE_KEY`                  | const     | `session-plugin:cookie-dependent-response` (0.14.0), the `ctx.state` key a component sets to `true` once the response depends on the request's cookies whatever its `Vary` says; `session-plugin` sets it at a request's first application read, and `cache-plugin`'s `cacheMiddleware` stores such a response only for a request carrying no cookie and no credential, with `Cookie` added to the stored `Vary`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `TENANT_HEADERS_STATE_KEY`                             | const     | `multi-tenancy-plugin:tenant-headers` (0.15.0), the `ctx.state` key under which the tenant middleware puts the name, in lower case, of the request header the tenant was read from, when its whole value was the tenant id. A cache whose key holds the tenant may store a response that varies on it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `ICsrfTokenAccess`                                     | interface | `{ headerName, tokenForExistingSession(): string \| undefined }` (0.14.0): the token of a session the request restored, minted if absent; `undefined` for a new session, so it never starts one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `SESSION_TENANT_BINDING_KEY`                           | const     | `__setu_tenant`, the reserved session-payload key under which the sealed tenant binding is stored and read by both compare sites (M101c, V8-7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `SESSION_TENANT_BINDING_STATE_KEY`                     | const     | `session-plugin:tenant-binding`, set to `true` by `session-plugin`'s middleware when `tenantBinding` is on; `multi-tenancy-plugin`'s tenant-side compare runs only when it reads `true`, so `tenantBinding: false` disables both compare sites in every middleware order (M101c, V8-7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -17385,7 +17534,7 @@ reaches `redactors[<string>]`):
 | Notifications          | `INotifier` (with optional `sendSettled?`), `NotificationMessage`, `ChannelSendResult`; since 0.14.0 `StoredNotification`, `INotificationStore`, `INotificationInbox` (served under `CAPABILITIES.NOTIFICATION_INBOX`, `notification-inbox`), `NotificationListOptions` and `NotificationPage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Errors                 | `IErrorResponder`, `ErrorResponseInit`, `ProblemTypeInit`, `ErrorResponderTarget`, `SerializedError`, `AuthorizationFailure` — the request-scoped error responder seam (including the optional registered problem type), standard authorization refusals, and the pure error serializer (M70f)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Feature flags          | `IFeatureFlags`, `FlagContext`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Multi-tenancy          | `IMultiTenancyService`, `ITenantRepository`, `ITenantUnitOfWork` (since 0.13.0), `ITenantResolver`, `ITenant`, `ITenantRegistry` (since 0.12.0; `IMultiTenancyService.lookupTenant` likewise)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Multi-tenancy          | `IMultiTenancyService`, `ITenantRepository`, `ITenantUnitOfWork` (since 0.13.0), `ITenantResolver` (optional `varyHeaders` since 0.15.0: the request headers its answer depends on), `ITenant`, `ITenantRegistry` (since 0.12.0; `IMultiTenancyService.lookupTenant` likewise)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | SSR                    | `ISsrService`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | SSE                    | `ISseService`, `ISseConnection`, `SseChannel`, `SseMessage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Realtime backplane     | `IRealtimeBackplane`, `RealtimeFrame`, `RealtimeFrameHandler`, `RealtimeFrameKind`, `EncodedPayload`, `REALTIME_FRAME_EXCEPT_IDS_LIMIT` (16, 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -17402,10 +17551,10 @@ reaches `redactors[<string>]`):
 | Cloudflare             | `splitWorkerEnv`, `SplitWorkerEnv`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | View rendering         | `IViewEngine`, `Component` — the view port (`render(component, props): string \| Promise<string>`) and the structural component type it renders, named by `@Render` and `renderView` (M92); plus `resolveViewEngine(services)` — the one lookup `renderView` and `@Render` use per request: the registry's `CAPABILITIES.VIEW`, else the DI container's when it has the token; a construction failure propagates (0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Localization           | `ILocalizer`, `LocalizationMessage`, `PluralForms`, `MessageCatalogue` — the localization port (`t(key, values?)`, `locale`, `locales`, `forLocale(tag)`) served under `CAPABILITIES.LOCALIZATION`, and the catalogue shape: a string with `{name}` placeholders or a CLDR plural record with `other` required (M103)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Outbox                 | `IOutboxStore`, `IOutboxWriteScope`, `OutboxRecord`, `OutboxStatus`, `OutboxKey`, `OutboxTransition`, `OutboxStoreStats`, `OUTBOX_RECORD_KIND` — the transactional-outbox store port (`append`, `scanPending`, `failedKeys`, `claim`, `markInvalid`, `markSent`, `markFailure`, `release`, `stats`, `purge`, `verify`; every method rejects, never throws), the row shape (every field a JSON scalar, times as epoch ms; `claimVersion` starts at zero and is claimable in `[0, Number.MAX_SAFE_INTEGER - 1]`, `leaseUntil` starts at zero; PostgreSQL `bigint`, SQLite/D1 64-bit `INTEGER`, JSON numbers elsewhere), the conditional-transition outcome (`applied` / `missing` / `not-pending` / `not-failed` / `claim-lost`), and the `'setu-outbox'` discriminator every row carries and every read requires (M107)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Outbox                 | `IOutboxStore`, `IOutboxWriteScope`, `OutboxRecord`, `OutboxStatus`, `OutboxKey`, `OutboxTransition`, `OutboxStoreStats`, `OUTBOX_RECORD_KIND` — the transactional-outbox store port (`append`, `scanPending`, `failedKeys`, `claim`, `markInvalid`, `markSent`, `markFailure`, `release`, optional `releaseFailed` since 0.15.0, `stats`, `purge`, `verify`; every method rejects, never throws). A write scope is a unit of work: `IOutboxWriteScope.transaction?: never` (0.15.0) makes the database service a compile error. Also, the row shape (every field a JSON scalar, times as epoch ms; `claimVersion` starts at zero and is claimable in `[0, Number.MAX_SAFE_INTEGER - 1]`, `leaseUntil` starts at zero; PostgreSQL `bigint`, SQLite/D1 64-bit `INTEGER`, JSON numbers elsewhere), the conditional-transition outcome (`applied` / `missing` / `not-pending` / `not-failed` / `claim-lost`), and the `'setu-outbox'` discriminator every row carries and every read requires (M107)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Inbox                  | `IInboxStore`, `InboxRecord`, `InboxStatus`, `InboxIds`, `InboxFailureUpdate`, `InboxReleaseOutcome`, `InboxStoreStats`, `INBOX_RECORD_KIND` — the consumer-inbox store port (`find`, `run`, `recordFailure`, `park`, `parked`, `release`, `stats`, `purge`, `verify`; every method rejects, never throws; `run` creates the marker first in one transaction), the row shape (every field a JSON scalar, times as epoch ms), the release outcome (`applied` / `missing` / `not-parked`), and the `'setu-inbox'` discriminator every row carries and every read requires (M108)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Data changes           | `DataChangeEvent`, `DataChangeSubscription`, `IDataChangeSource` — the subscription seam `@setu-ts/database-plugin` serves under `CAPABILITIES.DATA_CHANGES` (`data-changes.<name>` for a named instance): `subscribe({ entities, before? }, listener)` returns an unsubscribe; listeners run in subscription order inside the write's own transaction, a listener rejection rolls the write back — a rejection the work catches inside `db.transaction(...)` marks the transaction rollback-only, so its commit throws `TransactionRollbackOnlyError` — and a listener's own write commits or rolls back with it through the event's `scope`; on an entity with field encryption the event's `before`/`after` rows carry the fixed string `'[encrypted]'` for every encrypted field; entity names are matched through the writing service's adapter key (`IDatabaseAdapter.entityKey`), so every name the adapter keys alike is covered and the event keeps the name written                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Transaction scope      | `ITransactionScope` — the seam `@setu-ts/database-plugin` serves under `CAPABILITIES.TRANSACTION_SCOPE` (`transaction-scope.<name>` for a named instance): `onSettled(callback)` registers `callback` on every transaction open (not `done`) in the calling async context across the live database services — per-tenant services included — and invokes it once after all of them have ended, with `committed` true only when every one committed; it returns `false`, registering nothing, when none is open, so the caller runs its work immediately, and a throwing callback is logged at `warn`, never reaching the transaction's caller. `isOpen()` reports, registering nothing, whether any live service has a transaction open (not `done`) in the calling async context — the same scan `onSettled` makes before it registers (0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Transaction scope      | `ITransactionScope` — the seam `@setu-ts/database-plugin` serves under `CAPABILITIES.TRANSACTION_SCOPE` (`transaction-scope.<name>` for a named instance): `onSettled(callback)` registers `callback` on every transaction open (not `done`) in the calling async context across the live database services — per-tenant services included — and invokes it once after all of them have ended, with `committed` true only when every one committed; it returns `false`, registering nothing, when none is open, so the caller runs its work immediately, and a throwing callback is logged at `warn`, never reaching the transaction's caller. `isOpen()` reports, registering nothing, whether any live service has a transaction open (not `done`) in the calling async context — the same scan `onSettled` makes before it registers (0.14.0). `openTransactions?()` returns one object for each of those transactions, the same at every call (0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Idempotency            | `IIdempotencyStore`, `IdempotencyClaimRequest`, `IdempotencyClaimResult`, `IdempotencySettleResult`, `IIdempotencyService`, `IdempotentRouteOptions`, `IdempotencyKeySource`, `IdempotencyFingerprintSource`, `IdempotentIngressOptions`, `IdempotentIngressCommonOptions`, `IngressIdempotencyKeySource`, `IngressIdempotencyFingerprintSource` — the store port, the service contract served under `CAPABILITIES.IDEMPOTENCY`, and the route/ingress option types (M109a). The record is an opaque string so every store holds identical bytes; the mechanism lives in `@setu-ts/idempotency-plugin`. `IngressContext.consumer` (below) is the dispatch identity the ingress key is scoped by.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `createToken<T>(name)` enforces T at compile time only: T is erased and no runtime type guard runs
@@ -20962,24 +21111,24 @@ validates its binding too, where the adapter is built.
   before the tenant was keyed, tenant A's cached page was served to tenant B for the TTL. When
   `ctx.request.tenant` and/or `ctx.request.locale` is set, the default key is the request URL's own
   text with `setu-cache-tenant=<encoded id>` and then `setu-cache-locale=<encoded locale>`
-  concatenated after it, in that order. The query is never re-serialized and the parameter never
-  `set`: `set` would strip a client-supplied copy from the key while the handler still saw it, and
-  re-serializing would fold encoding variants (`?p=%32` and `?p=2`) into one entry, either way
-  letting one client choose what another is served. Without a tenant or locale the key is the URL
-  unchanged, except as below. Four kinds of request are served uncached (`X-Cache-Api: BYPASS`)
-  because no key could keep them apart from another: a URL whose text is not its own WHATWG
-  serialization (Deno, and Node for some targets, deliver the request target as sent, while the
-  Cache API parses a key before matching), a URL carrying a fragment (delivered by Deno, Node and
-  Bun, ignored by the Cache API when matching), a tenant id or locale that is not well-formed UTF-16
-  (`encodeURIComponent` cannot encode a lone surrogate), and a request lacking a tenant or locale
-  whose URL already contains `setu-cache-tenant=` or `setu-cache-locale=` (its key would equal a
-  tenanted or localized request's). Workers normalizes the URL and strips the fragment, so the first
-  two do not arise there. The tenant and locale are the ones present when the middleware runs, so
-  the same conditions as `cache-plugin` apply: the middleware must run after the tenant (40) and
-  locale (45) middleware (globally, at a higher priority number than theirs; per route, listed after
-  them), and a `replaceTenant` or `replaceLocale` made inside the handler is not reflected — such a
-  route must not be cached here. A custom `key` replaces this and must include the tenant and locale
-  itself.
+  concatenated after it, in that order, and always `setu-cache-v=1` at the end (since 0.15.0). The
+  query is never re-serialized and the parameter never `set`: `set` would strip a client-supplied
+  copy from the key while the handler still saw it, and re-serializing would fold encoding variants
+  (`?p=%32` and `?p=2`) into one entry, either way letting one client choose what another is served.
+  Four kinds of request are served uncached (`X-Cache-Api: BYPASS`) because no key could keep them
+  apart from another: a URL whose text is not its own WHATWG serialization (Deno, and Node for some
+  targets, deliver the request target as sent, while the Cache API parses a key before matching), a
+  URL carrying a fragment (delivered by Deno, Node and Bun, ignored by the Cache API when matching),
+  a tenant id or locale that is not well-formed UTF-16 (`encodeURIComponent` cannot encode a lone
+  surrogate), and a URL that already contains `setu-cache-tenant=`, `setu-cache-locale=` or
+  `setu-cache-v=`. Workers normalizes the URL and strips the fragment, so the first two do not arise
+  there. The tenant and locale are the ones present when the middleware runs, so the same conditions
+  as `cache-plugin` apply: the middleware must run after the tenant (40) and locale (45) middleware
+  (globally, at a higher priority number than theirs; per route, listed after them), and a
+  `replaceTenant` or `replaceLocale` made inside the handler is not reflected — such a route must
+  not be cached here. A custom `key` replaces this and must include the tenant and locale itself;
+  build it with `cacheApiKey`, with parts of your own in the `url`, not after the result. Since
+  0.15.0 it may return `undefined`, which skips the cache.
 - **The platform's cache refusals are checked before the write, not discovered by it.**
   `caches.default.put` throws for a non-GET request, status 206, `Vary: *`, and an uncleared
   `Set-Cookie`; `assessCacheability` reports each as a `CacheRefusal` and the middleware skips the
@@ -20988,17 +21137,20 @@ validates its binding too, where the adapter is built.
   throwing. Since 0.14.0 `CacheRefusal` also has `'private'`: `Cache-Control` holding `private`
   (with or without a field list) or `no-store`, or unreadable (an unclosed quote), read quote-aware.
   `private=Set-Cookie` is therefore refused as `'set-cookie'` and `'private'`, and the middleware
-  warns once per instance naming that header.
+  warns once per instance naming that header. Since 0.15.0 there are two more: `'no-cache'`, and
+  `'vary'` for a response whose `Vary` names a request header the key does not hold. `Cookie`,
+  `Authorization` and `X-API-Key` are no refusal, nor is `Accept-Encoding` on an uncompressed body,
+  nor `Accept-Language` when the key holds the locale (`CacheabilityInput.localeInKey`), nor a
+  header in `CacheabilityInput.allowedVary`: the middleware passes `credentialHeaders`, and the
+  header the tenant was read from, when its whole value is the tenant id. It counts the tenant and
+  the locale as held only by the default key and by one `cacheApiKey` built from both. A failing
+  lookup is logged and the handler answers.
 - **The edge cache stores nothing per visitor (0.14.0)**, the same rule as `cacheMiddleware`,
-  checked on read and on write because the key cannot carry `Vary`. A request carrying
-  `Authorization` or a cookie that counts (`credentialCookies`; any cookie by default, `[]` for
-  `Authorization` only) is served only a stored response that says `public` and whose `Vary` names
-  neither `Cookie` nor `Authorization`, and its response is stored only on those terms. A request
-  carrying any cookie is never served an entry varying on `Cookie` or `Authorization`. A response
-  captured with `PER_VISITOR_RESPONSE_STATE_KEY` set is never stored; one captured with
-  `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` set is stored only from a request with no cookie and no
-  `Authorization`, with `Cookie` added to the stored `Vary`. `ttlSeconds` writes `max-age=N`, never
-  `public`.
+  checked on read and on write because the key cannot carry `Vary`; see
+  [Cache Middleware](#cache-middleware) for who counts as credentialed. The options
+  `credentialCookies` and `credentialHeaders` (since 0.15.0) are the same. A response is not stored
+  when its tenant or locale changed after the lookup; one warning says so. `ttlSeconds` writes
+  `max-age=N` on the stored copy only, never `public`.
 - **Eviction (0.14.0).** `cacheApiKey({ url, tenant?, locale? }): string | undefined` returns the
   default key text (the middleware's default key calls it).
   `purgeCacheApi({ url, tenant?, locales? }, { cache? }): Promise<number>` deletes the entry for

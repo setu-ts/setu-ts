@@ -14,6 +14,7 @@
  */
 import {
   CAPABILITIES,
+  markAccessDecided,
   respondWithAuthorizationFailure,
   usablePrincipal,
   SCOPED_RBAC_POLICY,
@@ -222,6 +223,7 @@ export function createPolicyMiddleware(
       );
       return;
     }
+    markAccessDecided(ctx);
     await next();
   };
   return withSecurityMetadata(middleware, { authenticated: !anonymous, forbids: true });
@@ -358,6 +360,7 @@ export function createScopedRbacMiddleware(
       );
       return;
     }
+    markAccessDecided(ctx);
     await next();
   };
   return withSecurityMetadata(middleware, { authenticated: true, forbids: true });

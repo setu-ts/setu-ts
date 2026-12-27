@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { RabbitMqBroker } from '../../src/brokers/rabbitmq-broker.ts';
 import { IntegrationEventRejectedError, MessagingPlugin } from '../../src/index.ts';
@@ -7,6 +8,7 @@ import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { FakeAmqpConnection } from '../fixtures/fake-amqplib-client.ts';
 import { REPLY_INBOX_TRANSIENT } from '../../src/brokers/inbox.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
+import { flushCloud } from '../fixtures/cloud-transports.ts';
 
 describe('RabbitMQ consumer retry', () => {
   for (const [label, characters] of [
@@ -57,6 +59,142 @@ describe('RabbitMQ consumer retry', () => {
       }
     });
   }
+
+  it.each([1, 3])(
+    'dead-letters a message whose headers leave no room for its own, at %i attempts',
+    async (maxAttempts) => {
+      const logs: string[] = [];
+      const client = new FakeAmqpConnection();
+      const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+        client,
+        consumerRetry: { maxAttempts, delaysMs: [10] },
+        logger: { error: (message) => logs.push(message) },
+      });
+      await broker.connect();
+      await broker.subscribe('t', () => Promise.reject(new Error('boom')), { queue: 'q' });
+      const channel = await client.createChannel();
+      // amqplib writes a header table into 65,536 bytes.
+      const large = { bytes: new Uint8Array(30_000), list: ['x'.repeat(30_000), 7, null, true] };
+      await channel.deliver('1', { headers: { ...large, nested: { text: 'x'.repeat(5_400) } } });
+      await channel.deliver('2', { headers: { trace: 'abc', 'X-Setu-Error': 'old' } });
+      const published = channel.calls.filter((call) => call.method === 'publish');
+      const [target, small] = published.map(({ args }) => args[1]);
+      expect([target, small]).toEqual(['q.dead', maxAttempts === 1 ? 'q.dead' : 'q.retry.10ms']);
+      const { headers } = published[0]!.args[3] as { headers: Record<string, unknown> };
+      expect(headers).toMatchObject({ 'x-setu-attempts': 1, 'x-setu-topic': 't' });
+      expect(Object.keys(headers)).not.toContain('bytes');
+      if (maxAttempts === 1) {
+        const copy = published[1]!.args[3] as { headers: Record<string, unknown> };
+        expect(copy.headers).toMatchObject({ trace: 'abc', 'x-setu-error': 'Error: boom' });
+        expect(copy.headers).not.toHaveProperty('X-Setu-Error');
+      }
+      expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(2);
+      expect(logs.filter((line) => line.includes('lacks headers'))).toHaveLength(1);
+      await broker.disconnect();
+    },
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a table that is left out of the copy', { headers: { table: { hasOwnProperty: 1 } } }],
+    ['a number that is left out', { headers: { large: -1e300 } }],
+    ['a name that is left out', { headers: { ['\ufffd'.repeat(200)]: 1 } }],
+    ['a property that is left out', { headers: {}, correlationId: '\ufffd'.repeat(200) }],
+  ])('dead-letters a message with %s, and keeps its channel', async (_label, properties) => {
+    const client = new FakeAmqpConnection();
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    await broker.subscribe('t', () => Promise.reject(new Error('boom')), { queue: 'q' });
+    const channel = await client.createChannel();
+    await channel.deliver('1', properties);
+    const published = channel.calls.filter((call) => call.method === 'publish');
+    expect(published.map(({ args }) => args[1])).toEqual(['q.dead']);
+    expect(published[0]!.args[3]).toMatchObject({ headers: { 'x-setu-attempts': 1 } });
+    expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(1);
+    expect(channel.calls.filter((call) => call.method === 'close')).toHaveLength(0);
+    await broker.disconnect();
+  });
+
+  it('learns the largest message the server takes from its first refusal', async () => {
+    const clock = clockRuntime();
+    const connection = new EventEmitter();
+    const client = Object.assign(
+      new FakeAmqpConnection({ withholdConfirms: true, distinctChannels: true }),
+      { on: connection.on.bind(connection), off: connection.off.bind(connection) },
+    );
+    const broker = new RabbitMqBroker(clock.runtime, new JsonSerializer(), { client });
+    await broker.connect();
+    const tooLarge = {
+      name: 'RangeError',
+      message: "RabbitMQ cannot publish: the message exceeds the server's 100 bytes",
+    };
+    const first = expect(broker.publish('t', 'x'.repeat(200))).rejects.toMatchObject(tooLarge);
+    const unknown = { name: 'BackendOutcomeUnknownError' };
+    const small = expect(broker.publish('t', 1)).rejects.toMatchObject(unknown);
+    await flushCloud();
+    const channel = client.channels[1]!;
+    channel.emitError(
+      new Error('PRECONDITION_FAILED - message size 202 is larger than configured max size 100'),
+    );
+    channel.closeWithDrain();
+    await Promise.all([first, small]);
+    await clock.advance(1_000);
+    await expect(broker.publish('t', 'x'.repeat(200))).rejects.toMatchObject(tooLarge);
+    // Closing the connection to replace a channel keeps the limit; losing it does not.
+    const sent = (): boolean =>
+      client.channels.at(-1)!.calls.some((call) => call.method === 'publish');
+    connection.emit('close');
+    await clock.advance(1_000);
+    await expect(broker.publish('t', 'x'.repeat(200))).rejects.toMatchObject(tooLarge);
+    expect(sent()).toBe(false);
+    connection.emit('error', new Error('server restarted'));
+    await clock.advance(1_000);
+    const again = expect(broker.publish('t', 'x'.repeat(200))).rejects.toThrow();
+    await flushCloud();
+    expect(sent()).toBe(true);
+    client.channels
+      .at(-1)!
+      .emitError(
+        new Error('PRECONDITION_FAILED - message size 202 is larger than configured max size 100'),
+      );
+    client.channels.at(-1)!.closeWithDrain();
+    await again;
+    await clock.advance(1_000);
+    await expect(broker.publish('t', 'x'.repeat(200))).rejects.toMatchObject(tooLarge);
+    // Another connect may reach a server with another limit.
+    await broker.disconnect();
+    await broker.connect();
+    const afresh = expect(broker.publish('t', 'x'.repeat(200))).rejects.toThrow();
+    await flushCloud();
+    expect(sent()).toBe(true);
+    client.channels.at(-1)!.closeWithDrain();
+    await afresh;
+    await broker.disconnect();
+  });
+
+  it('refuses to publish headers amqplib cannot write, before the channel sees them', async () => {
+    const client = new FakeAmqpConnection();
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    const headers = { large: 'x'.repeat(65_600) };
+    await expect(broker.publishWithHeaders('t', 1, headers)).rejects.toMatchObject({
+      name: 'RangeError',
+      message: 'RabbitMQ cannot publish: the headers exceed 65536 bytes',
+    });
+    const channel = await client.createChannel();
+    expect(channel.calls.some((call) => call.method === 'publish')).toBe(false);
+    await broker.disconnect();
+  });
+
+  it('refuses headers that do not fit the frame agreed with the server', async () => {
+    const client = Object.assign(new FakeAmqpConnection(), { connection: { frameMax: 8_192 } });
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    await broker.publishWithHeaders('t', 1, { h: 'x'.repeat(8_000) });
+    await expect(broker.publishWithHeaders('t', 1, { h: 'x'.repeat(8_100) })).rejects.toMatchObject(
+      { name: 'RangeError', code: 'MESSAGE_TOO_LARGE' },
+    );
+    await broker.disconnect();
+  });
 
   // The topic sits at AMQP's 255-byte limit (a longer one is refused at
   // subscribe, M106 re-audit O1), so the error text is what needs bounding.
@@ -135,7 +273,7 @@ describe('RabbitMQ consumer retry', () => {
     const channel = await client.createChannel();
     let settled = false;
     const delivery = channel.deliver('1').then(() => (settled = true));
-    await clock.advance(0);
+    await flushCloud();
     expect(channel.calls.some((c) => c.method === 'publish')).toBe(true);
     expect(settled).toBe(false);
     await clock.advance(16);
@@ -189,7 +327,7 @@ describe('RabbitMQ consumer retry', () => {
     expect(clock.timerCount()).toBe(0);
   });
 
-  it('correlates returned copies even with identical targets and message IDs, without acking them', async () => {
+  it('correlates returned copies even with identical targets and message IDs', async () => {
     const client = new FakeAmqpConnection({ withholdConfirms: true });
     const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
     await broker.connect();
@@ -228,11 +366,9 @@ describe('RabbitMQ consumer retry', () => {
     expect(channel.listenerCount('return')).toBe(1);
     channel.releaseConfirms();
     await second;
-    const acks = channel.calls.filter((c) => c.method === 'ack');
-    expect(acks).toHaveLength(1);
-    expect(new TextDecoder().decode((acks[0]!.args[0] as { content: Uint8Array }).content)).toBe(
-      '2',
-    );
+    // The returned copy closed the channel, which gives both messages back.
+    expect(channel.closed).toBe(true);
+    expect(channel.calls.some((c) => c.method === 'ack')).toBe(false);
     expect(channel.listenerCount('return')).toBe(0);
     expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     await broker.disconnect();
@@ -372,7 +508,9 @@ describe('RabbitMQ consumer retry', () => {
     await broker.connect();
     await broker.subscribe('t', () => {}, { queue: 'orders.dead' });
     await broker.disconnect();
-    const reply = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    const reply = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+      client: new FakeAmqpConnection(),
+    });
     await reply.connect();
     const replyOptions = { queue: 'orders.dead', [REPLY_INBOX_TRANSIENT]: true };
     await reply.subscribe('t', () => {}, replyOptions);
@@ -414,7 +552,7 @@ describe('RabbitMQ consumer retry', () => {
     });
   }
 
-  it('settles on the delivery channel when disconnect occurs while a confirm is pending', async () => {
+  it('waits for a pending confirm before a disconnect closes the channel', async () => {
     const client = new FakeAmqpConnection({ withholdConfirms: true });
     const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
     await broker.connect();
@@ -429,9 +567,12 @@ describe('RabbitMQ consumer retry', () => {
     const delivery = channel.deliver('1');
     await new Promise((r) => setTimeout(r, 0));
     expect(channel.calls.some((c) => c.method === 'ack')).toBe(false);
-    await broker.disconnect();
+    const disconnected = broker.disconnect();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(channel.closed).toBe(false);
     channel.releaseConfirms();
     await delivery;
+    await disconnected;
     expect(channel.calls.filter((c) => c.method === 'ack')).toHaveLength(1);
   });
   for (const [name, options] of Object.entries({
@@ -676,6 +817,12 @@ describe('RabbitMQ consumer retry', () => {
         expect(
           new TextEncoder().encode(headers['x-setu-error'] as string).length,
         ).toBeLessThanOrEqual(1024);
+      }
+      if (name === 'deserialize') {
+        // The text of the message, which a JSON error quotes, stays out of both.
+        const text = 'UnreadableMessageError: The message could not be read: SyntaxError';
+        expect(headers['x-setu-error']).toBe(text);
+        expect(logs.at(-1)).toContain(text);
       }
       if (name === 'deserialize' || name === 'integration rejection') {
         expect(classifications).toBe(0);

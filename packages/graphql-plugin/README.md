@@ -258,10 +258,12 @@ GraphqlPlugin({
 APQ stores documents under an `apq:` prefix in `CAPABILITIES.CACHE` when a cache store is
 registered, and in a bounded in-process LRU otherwise. A submitted hash is **verified** against the
 submitted document before it is persisted, so a shared store cannot be poisoned with a document
-under another client's hash. Hashing uses `IRuntimeServices.subtle`, so `apq` requires
-`CAPABILITIES.RUNTIME`. `ttlSeconds` (default 300) applies to the cache store only, and must be a
-finite number above 0, and `maxEntries` (default 1000, the in-process LRU's bound) a whole number of
-at least 1: any other value of either is refused when the plugin registers.
+under another client's hash. When the cache store cannot take a document, the query still runs,
+because the request carries it; the first failure in a row logs one `warn`. Hashing uses
+`IRuntimeServices.subtle`, so `apq` requires `CAPABILITIES.RUNTIME`. `ttlSeconds` (default 300)
+applies to the cache store only, and must be a finite number above 0, and `maxEntries` (default
+1000, the in-process LRU's bound) a whole number of at least 1: any other value of either is refused
+when the plugin registers.
 
 ## Security
 

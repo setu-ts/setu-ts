@@ -229,6 +229,28 @@ describe('ServiceBusBroker.subscribeBatch', () => {
     await broker.disconnect();
   });
 
+  it('dead-letters an undecodable payload at once, beside a batch that succeeds', async () => {
+    const { runtime } = clockRuntime();
+    const { transport, batches } = serviceBusTransport();
+    const isRetryable = vi.fn(() => true);
+    const broker = new ServiceBusBroker(runtime, new JsonSerializer(), {
+      client: transport,
+      consumerRetry: { maxAttempts: 10, isRetryable },
+    });
+    await broker.connect();
+    const bad = undecodableMsg();
+    const good = batchMsg({ n: 1 }, { deliveryCount: 0 });
+    await broker.subscribeBatch('orders', () => {});
+    batches[0]!.push([{ ...bad.message, deliveryCount: 0 }, good.message]);
+    await flush();
+
+    expect(bad.deadLetter.mock.calls).toEqual([['setu-not-retryable']]);
+    expect(bad.abandon).not.toHaveBeenCalled();
+    expect(good.complete).toHaveBeenCalledTimes(1);
+    expect(isRetryable).not.toHaveBeenCalled();
+    await broker.disconnect();
+  });
+
   it('refuses out-of-range batch bounds before anything subscribes', async () => {
     const { runtime } = clockRuntime();
     const { transport, batches } = serviceBusTransport();

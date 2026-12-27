@@ -29,7 +29,6 @@ import type {
   RetryOptions,
   ScheduleOptions,
   SchedulerJobHandler,
-  TimerHandle,
 } from '@setu-ts/common';
 import type {
   CronRegistryEntry,
@@ -83,6 +82,49 @@ export interface SchedulerServiceOptions {
    * @default 'UTC'
    */
   defaultTimeZone?: string | undefined;
+  /**
+   * How long {@linkcode SchedulerService.drain} waits for running fires;
+   * `0` does not wait. The plugin always passes its resolved
+   * `drainTimeoutMs`, so only code that builds the service directly sees
+   * this default.
+   *
+   * @default 0
+   * @since 0.15.0
+   */
+  drainTimeoutMs?: number | undefined;
+}
+
+/** The largest delay a runtime timer accepts (2^31 - 1 ms). */
+const MAX_DRAIN_TIMEOUT_MS = 2_147_483_647;
+
+/** The default bound on the drain, in milliseconds. */
+export const DEFAULT_DRAIN_TIMEOUT_MS = 5000;
+
+/**
+ * Resolves the plugin's `drainTimeoutMs` option, refusing a value the runtime
+ * timer could not honour.
+ *
+ * `NaN` (what `Number(env.X)` yields for an unset variable) and a fraction
+ * would otherwise reach the timer silently. The message is fixed and never
+ * echoes the value.
+ *
+ * @param value - The declared value, or `undefined` for the default
+ * @returns The bound in milliseconds; `0` means the drain does not wait
+ * @throws {RangeError} If the value is not a whole number from `0` to
+ *   `2147483647`
+ * @since 0.15.0
+ */
+export function resolveDrainTimeoutMs(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_DRAIN_TIMEOUT_MS;
+  }
+  if (!Number.isInteger(value) || value < 0 || value > MAX_DRAIN_TIMEOUT_MS) {
+    throw new RangeError(
+      `scheduler-plugin: options.drainTimeoutMs must be a whole number of milliseconds ` +
+        `from 0 to ${MAX_DRAIN_TIMEOUT_MS}`,
+    );
+  }
+  return value;
 }
 
 /**
@@ -101,20 +143,29 @@ export class SchedulerService implements IScheduler {
   #acquireTimeoutMs: number;
   #timing: ProbeTiming;
   #defaultTimeZone: string;
+  #drainTimeoutMs: number;
   /** One clock (and `Intl` formatter) per canonical zone name in use. */
   #clocks = new Map<string, ZoneClock>();
   #connected = false;
   #names: Set<string> = new Set();
   /** One cancellation scope per entry's scheduled fire, replaced on resume/re-arm. */
   #runControllers = new WeakMap<RegistryEntry<unknown>, AbortController>();
-  /** The fire currently running for an entry, so resume never overlaps it. */
-  #inFlight = new WeakMap<RegistryEntry<unknown>, Promise<void>>();
+  /**
+   * Each running fire, keyed by its entry, with the promise that settles once
+   * the fire has — lock release included. One fire per entry runs at a time.
+   * A settled fire leaves no entry behind.
+   */
+  #running = new Map<RegistryEntry<unknown>, Promise<void>>();
   /** Entries resumed while a fire was in flight; armed when that fire settles. */
   #rearmOnSettle = new WeakSet<RegistryEntry<unknown>>();
   /** A resume still awaiting its slot re-claim; a second resume waits for it. */
   #pendingResume = new WeakMap<RegistryEntry<unknown>, Promise<void>>();
   /** Counts pause() calls per entry, so a resume can see a pause made during its await. */
   #pauseCount = new WeakMap<RegistryEntry<unknown>, number>();
+  /** Set once a drain began: nothing arms a timer or starts a fire until the next connect(). */
+  #intakeStopped = false;
+  /** The drain in progress or completed since the last connect(); shared by every caller. */
+  #draining: Promise<void> | null = null;
 
   /**
    * The M98k collector, set only by the owning SchedulerPlugin through
@@ -146,6 +197,8 @@ export class SchedulerService implements IScheduler {
     this.#logger = options?.logger;
     this.#ttlMs = options?.ttlMs ?? 30000;
     this.#acquireTimeoutMs = acquireTimeoutMs;
+    // The plugin validates and passes its bound; a service built directly does not wait.
+    this.#drainTimeoutMs = options?.drainTimeoutMs ?? 0;
     this.#timing = resolveProbeTiming(runtime);
     const configuredZone: unknown = options?.defaultTimeZone;
     this.#defaultTimeZone = assertTimeZone(
@@ -223,9 +276,12 @@ export class SchedulerService implements IScheduler {
   }
 
   /**
-   * Connect the service (start accepting schedules).
+   * Connect the service: start accepting schedules. A drain that ran before
+   * is forgotten, so the next one waits again for what runs from now on.
    */
   async connect(): Promise<void> {
+    this.#intakeStopped = false;
+    this.#draining = null;
     this.#connected = true;
   }
 
@@ -234,7 +290,8 @@ export class SchedulerService implements IScheduler {
    * every one-shot slot this service holds, each release bounded by the
    * acquire timeout. In-flight handlers may still reach a final outcome. A
    * slot still being claimed by an unfinished `delay()` call is not released
-   * here; it expires on its own TTL.
+   * here; it expires on its own TTL. It does not wait for a running fire:
+   * {@linkcode SchedulerService.drain} does that.
    */
   async disconnect(): Promise<void> {
     this.#connected = false;
@@ -256,6 +313,94 @@ export class SchedulerService implements IScheduler {
     }
     this.#names.clear();
     await Promise.all(releases);
+  }
+
+  /**
+   * Stops every job from firing again and waits for the fires still running.
+   *
+   * From the moment it is called no fire starts, whatever would start one: an
+   * armed timer, a re-arm after a fire, a resume, or a job registered from now
+   * on. Waiting retries are cancelled through their abort signals, so a
+   * handler waiting out its backoff ends at once; a handler already running
+   * continues to its end and its outcome is recorded as for any fire. The
+   * drain then waits until every running fire has settled, its lock release
+   * included, or until `drainTimeoutMs` passes, when one warning names the
+   * jobs still running and it resolves. With a bound of `0` it does not wait.
+   *
+   * `cron()`, `every()`, `delay()` and `remove()` keep working while it
+   * drains; a job registered then never fires in this process. Never rejects,
+   * and repeated calls share one promise until the next `connect()`.
+   *
+   * @returns Resolves when the running fires settled or the bound passed
+   * @since 0.15.0
+   */
+  drain(): Promise<void> {
+    if (this.#draining !== null) {
+      return this.#draining;
+    }
+    this.#intakeStopped = true;
+    this.#cancelWaits();
+    this.#draining = this.#drainInternal();
+    return this.#draining;
+  }
+
+  /**
+   * Cancels every armed timer and every waiting retry. A handler that is
+   * already running keeps its entry and finishes on its own.
+   */
+  #cancelWaits(): void {
+    for (const name of this.#names) {
+      try {
+        const entry = this.#registry.get(name);
+        this.#runControllers.get(entry)?.abort();
+        if (entry.timerHandle !== null) {
+          this.#runtime.clearTimeout(entry.timerHandle);
+          entry.timerHandle = null;
+        }
+      } catch {
+        // The job was removed while its name was still listed: nothing to cancel.
+      }
+    }
+  }
+
+  async #drainInternal(): Promise<void> {
+    // `0` does not wait: no timer is armed and nothing is awaited, so the
+    // fires still running finish after the drain has resolved.
+    if (this.#drainTimeoutMs === 0) {
+      return;
+    }
+    const { promise: expired, resolve: expire } = Promise.withResolvers<void>();
+    const deadline = this.#timing.setTimer(expire, this.#drainTimeoutMs);
+    try {
+      // One race is enough: no fire can start during a drain, so the running
+      // set only shrinks, and a settled fire removes its own entry.
+      const settled = Promise.allSettled(this.#running.values()).then(() => 'settled' as const);
+      const outcome = await Promise.race([settled, expired.then(() => 'expired' as const)]);
+      if (outcome === 'expired') {
+        this.#reportDrainTimeout();
+      }
+    } finally {
+      this.#timing.clearTimer(deadline);
+    }
+  }
+
+  /**
+   * Reports the bound passing through the logger's `warn`, guarded: the drain
+   * must still resolve once the logger has failed.
+   */
+  #reportDrainTimeout(): void {
+    const logger = this.#logger;
+    if (logger === undefined) {
+      return;
+    }
+    try {
+      logger.warn('scheduler drain timed out', {
+        jobs: [...this.#running.keys()].map((entry) => entry.name),
+        drainTimeoutMs: this.#drainTimeoutMs,
+      });
+    } catch {
+      // The logger itself failed; nothing further can report it.
+    }
   }
 
   /**
@@ -511,7 +656,7 @@ export class SchedulerService implements IScheduler {
       if ((this.#pauseCount.get(entry) ?? 0) !== pauses) return;
     }
 
-    if (this.#inFlight.has(entry)) {
+    if (this.#running.has(entry)) {
       entry.paused = false;
       entry.generation = (entry.generation ?? 0) + 1;
       this.#rearmOnSettle.add(entry);
@@ -547,12 +692,11 @@ export class SchedulerService implements IScheduler {
     // C1 FIX: Assign nextRunAtMs BEFORE arming the timer so #armTimer uses the fresh value
     entry.nextRunAtMs = nextRunAtMs;
 
-    const timerHandle = this.#armTimer(entry);
+    this.#armTimer(entry);
 
     entry.paused = false;
     // C4 FIX: Increment generation to prevent double-fire if pause()+resume() fires during an in-flight job
     entry.generation = (entry.generation ?? 0) + 1;
-    entry.timerHandle = timerHandle;
   }
 
   /**
@@ -596,12 +740,17 @@ export class SchedulerService implements IScheduler {
   /**
    * Arms bounded chunks to `nextRunAtMs`, checking the due time on every wake.
    * `every` retains its epoch grid alignment. Every re-arm updates the live
-   * handle so pause, remove and disconnect cancel the current chunk.
+   * handle so pause, remove and disconnect cancel the current chunk. A
+   * draining service arms nothing: the timer would start a fire after the
+   * drain began.
    */
-  #armTimer(entry: RegistryEntry<unknown>): TimerHandle {
+  #armTimer(entry: RegistryEntry<unknown>): void {
+    if (this.#intakeStopped) {
+      return;
+    }
     const controller = new AbortController();
     this.#runControllers.set(entry, controller);
-    return armAt(
+    armAt(
       this.#runtime,
       entry.nextRunAtMs,
       () => this.#track(entry, this.#fire(entry, controller.signal)),
@@ -710,7 +859,11 @@ export class SchedulerService implements IScheduler {
     // release twice, or later release a replacement entry's claim.
     const token = entry.slotToken;
     entry.slotToken = null;
-    const slotKey = this.#delaySlotKey(entry);
+    await this.#releaseSlot(entry.name, this.#delaySlotKey(entry), token);
+  }
+
+  /** Gives a fire slot back within the acquire bound; a failure is logged and never thrown. */
+  async #releaseSlot(name: string, slotKey: string, token: string): Promise<void> {
     try {
       if (this.#acquireTimeoutMs === 0) {
         await this.#lock.release(slotKey, token);
@@ -723,7 +876,7 @@ export class SchedulerService implements IScheduler {
         });
       }
     } catch (error) {
-      this.#logger?.error(`Job '${entry.name}': could not release fire slot`, {
+      this.#logger?.error(`Job '${name}': could not release fire slot`, {
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -842,9 +995,8 @@ export class SchedulerService implements IScheduler {
    * returned promise settles once the fire has, and never rejects.
    */
   #track(entry: RegistryEntry<unknown>, fire: Promise<void>): Promise<void> {
-    this.#inFlight.set(entry, fire);
     const settle = (): void => {
-      this.#inFlight.delete(entry);
+      this.#running.delete(entry);
       if (!this.#rearmOnSettle.delete(entry)) return;
       if (
         this.#connected &&
@@ -855,7 +1007,8 @@ export class SchedulerService implements IScheduler {
         this.#armResumed(entry);
       }
     };
-    return fire.then(settle, (error: unknown) => {
+    // The settled promise is what the drain waits for, so it is the one kept.
+    const settled = fire.then(settle, (error: unknown) => {
       settle();
       try {
         this.#logger?.error(`Job '${entry.name}': fire failed unexpectedly`, {
@@ -865,6 +1018,8 @@ export class SchedulerService implements IScheduler {
         // The logger itself failed; nothing further can report it.
       }
     });
+    this.#running.set(entry, settled);
+    return settled;
   }
 
   async #fire(entry: RegistryEntry<unknown>, signal: AbortSignal): Promise<void> {
@@ -901,6 +1056,7 @@ export class SchedulerService implements IScheduler {
     // released when the entry leaves the registry, so re-registration gets
     // a fresh slot.
     let slotClaimed: boolean;
+    let slot: { readonly key: string; readonly token: string } | undefined;
     if (entry.kind === 'delay') {
       slotClaimed = entry.slotClaim === 'claimed';
       if (entry.slotClaim === 'contended') {
@@ -926,6 +1082,8 @@ export class SchedulerService implements IScheduler {
           );
           slotClaimed = false;
           this.#collector?.fireSettled(fireObs, 'contended', null, null);
+        } else {
+          slot = { key: slotKey, token: slotToken };
         }
       } catch (error) {
         // Lock backend unreachable — treat as unclaimed-but-unprovable and skip
@@ -944,6 +1102,12 @@ export class SchedulerService implements IScheduler {
     // NORMAL multi-instance path, and a lock backend blip is transient. Every
     // lock failure below is contained here so the re-arm logic still runs.
     const outcome = slotClaimed ? await this.#runWithLock(entry, lockKey, fireObs, signal) : null;
+
+    // Stopped or paused before the handler's first call: give the slot back, so that another
+    // replica whose timer has yet to fire can run this one.
+    if (slot !== undefined && outcome === 'not-started') {
+      await this.#releaseSlot(entry.name, slot.key, slot.token);
+    }
 
     // One-shot delay jobs are removed after firing, regardless of pause state.
     if (entry.kind === 'delay') {

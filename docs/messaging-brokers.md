@@ -39,6 +39,107 @@ recovery at `info` — instead of `ioredis` printing every reconnect failure to 
 `commandTimeoutMs` above `blockSizeMs`, or it ends each blocking read early. See
 [Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110).
 
+### Topics, queues and groups
+
+These rules hold on every built-in broker, for `subscribe`, `subscribeBatch` and `respond`:
+
+- A topic must be a non-empty string and a handler a function; anything else is refused with a
+  `TypeError` before anything reaches the broker. A message must serialize to text, so publishing
+  `undefined` or a function is refused too; `null` is a message.
+- One `queue` serves one topic. A second topic on it is refused with `QueueTopicConflictError`:
+  otherwise one topic's handler would receive the other's messages.
+- One subscriber per topic may leave out both `queue` and `fanOut`. A second one is refused with
+  `SharedDefaultQueueError`: give each its own `queue`, or pass `fanOut: true` for its own copy of
+  every message. A responder does not count. Several without a `queue` share the requests of a
+  topic, except on RabbitMQ and memory, where each one runs every request.
+- `queue` is a name: an empty one is refused with a `TypeError`. Leave it out for the default.
+- A group that is new on the server starts at the messages published after it. An existing group
+  goes on where it stopped. A NATS stream with work-queue retention is the exception: a new group
+  starts with everything stored, because nobody has handled it yet.
+
+The two conflict errors compare the subscriptions of one broker object. Wildcards differ:
+
+| Broker                                             | `*`     | `#`     | `>`     |
+| -------------------------------------------------- | ------- | ------- | ------- |
+| RabbitMQ                                           | yes     | yes     | refused |
+| NATS                                               | yes     | refused | yes     |
+| memory, Redis Streams, Kafka, Pub/Sub, Service Bus | refused | refused | refused |
+
+A refused wildcard is a `TypeError` when subscribing: such a subscription would never receive
+anything.
+
+### Failing messages
+
+A handler that throws, or returns a rejected promise, fails its message. On a shared queue the
+message is tried again and, once its attempts are used up, kept where you can inspect it:
+
+| Broker        | Attempts and delays (defaults)                      | Kept afterwards                                       |
+| ------------- | --------------------------------------------------- | ----------------------------------------------------- |
+| RabbitMQ      | 5: 5 s, 30 s, 2 min, 10 min                         | queue `<queue>.dead`                                  |
+| Redis Streams | 5: 30 s, 1 min, 5 min, 10 min                       | stream `<topic>.dead.<group>`                         |
+| Kafka         | 5: 1 s, 5 s, 30 s, 2 min                            | topic `<topic>.dead.<group>`                          |
+| NATS          | 5: 1 s, 5 s, 30 s, 2 min                            | subject `_setu_dead.<stream>.<subject>.<consumer>`    |
+| Service Bus   | 5: 1 s, 5 s, 30 s, 2 min                            | the subscription's dead-letter queue                  |
+| Pub/Sub       | backoff of 10 s to 10 min, 5 with `deadLetterTopic` | `deadLetterTopic`; without one, retried without limit |
+| memory        | one attempt                                         | nothing: the failure is logged                        |
+
+`consumerRetry` changes the attempts and delays. With it on, a message that cannot be read, or that
+`onIntegrationEvent` refuses, is kept there without another attempt, which could not help. Pub/Sub
+without `deadLetterTopic` has no such place and delivers it again. `isRetryable` is not asked about
+those two. A `fanOut` subscription does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor
+does one without a `queue` on RabbitMQ: the failure is logged and the message skipped. Handlers must
+be idempotent, because every broker except memory can deliver a message twice.
+
+A message near a size limit of the broker may be too large with the headers about its failure. Its
+copy then lacks headers, and the log line that reports it says so:
+
+- Kafka: the headers about the failure, and if that is not enough, all headers. A body over 1 MiB is
+  sent compressed with GZIP, and so is a smaller one that does not fit without.
+- NATS: the headers about the failure, and if that is not enough, all headers.
+- RabbitMQ: the headers of the sender. The limit for all headers is 64 KiB, or less when the
+  connection's `frame_max` is smaller. Of headers and properties that some versions of the client
+  library cannot write, only those are missing. A message with such a header or property, or with no
+  room for the attempt count, is dead-lettered after its first attempt.
+- Redis Streams: of an entry with more than 10,000 fields, all but `payload`.
+
+### Handlers that run at once
+
+| Broker               | Option               | Default  |
+| -------------------- | -------------------- | -------- |
+| RabbitMQ             | `prefetch`           | 32       |
+| NATS, Pub/Sub        | `concurrency`        | 32       |
+| Service Bus          | `maxConcurrentCalls` | 1        |
+| Kafka, Redis Streams | none                 | 1        |
+| memory               | none                 | no limit |
+
+The number is per subscription; on Kafka it covers all partitions a process reads. A batch
+subscription handles one batch at a time. On NATS and Kafka, messages above the number wait in the
+process; elsewhere they wait at the broker.
+
+### Stopping
+
+When the application stops, running handlers finish first. On an external broker, a `subscribe` that
+is not done when the broker disconnects is rejected. `drainTimeoutMs` on `MessagingPlugin` (default
+5000, `0` does not wait) bounds the wait:
+
+1. While the application still serves requests, subscriptions without `fanOut` stop taking messages.
+   Another process can take their messages over.
+2. After the last request, `fanOut` subscriptions, responders, RabbitMQ subscriptions without a
+   `queue` and everything on the memory broker stop.
+
+Both steps share the one bound. A running handler can still publish and send requests. If handlers
+are left at the bound, one warning gives their number, and their messages are delivered again,
+except on the memory broker, to `fanOut` subscriptions, and on RabbitMQ to subscriptions without a
+`queue`. A batch that is not full yet is handled on the memory broker and given back on the others,
+and so are messages that wait for a retry. `fanOut` subscriptions, and RabbitMQ ones without a
+`queue`, have a private destination, which may be removed with the messages given back to it.
+
+`unsubscribe()` waits up to 5 seconds for the running handlers of its subscription on Redis Streams,
+Kafka, Pub/Sub and Service Bus, and for a batch subscription on RabbitMQ. A handler that awaits its
+own `unsubscribe()` therefore waits that long; its message is still settled. On the memory broker,
+on NATS and for single messages on RabbitMQ it does not wait, and running handlers go on. Add
+`drainTimeoutMs` to the [time your platform gives the process](./deployment.md) before it is killed.
+
 ### RabbitMQ durability
 
 <!-- version:history -->
@@ -51,18 +152,26 @@ accepted the message, and rejects when it refuses it (or the channel closes firs
 stopped broker is not a masked `500`: when nothing was sent, because the channel or the connection
 was gone, it rejects with `BackendUnavailableError` (`503`): the message was not sent. When the
 message was written but not confirmed, it rejects with `BackendOutcomeUnknownError` (`504`, it may
-be stored). A server that closes the channel for a protocol reason (`PRECONDITION_FAILED`,
-`ACCESS_REFUSED`, `NOT_FOUND`) in answer to the exchange declaration rejects the publish with that
-error unchanged. A close that answers a message is a `504` for every message waiting on its confirm,
-because RabbitMQ does not say which one it refused, and a `503` for one not sent yet. See
-[What the client receives](#publish-bounds).
+be stored). When RabbitMQ closes the channel over a message it refuses, that is a `504` for every
+message waiting on its confirm, because RabbitMQ does not say which one it refused; one that was too
+large itself gets a `RangeError`. See [What the client receives](#publish-bounds).
 
-The broker declares a topic's exchange once per channel, not with every message, and opens its own
+`publish()`, `request()` and replies have a channel of their own. When RabbitMQ refuses a message
+and closes it, the subscriptions go on, and the next publish opens another. Retry and dead-letter
+copies use the channel the message arrived on.
+
+The broker declares the exchange when it connects, not with every message, and opens its own
 connection with `noDelay: true`. On a connection you inject, set the same amqplib socket option, or
-TCP packet batching can hold back each small publish. If an exchange is deleted while the
-application runs, RabbitMQ closes the channel: the publishes on it fail, and the next one declares
-the exchange again. On an injected connection without confirm channels those lost publishes report
-no error.
+TCP packet batching can hold back each small publish. If the exchange is deleted while the
+application runs, the next publish or subscribe fails. The broker then declares the exchange and
+opens its subscriptions again; until that is done it reports unreachable, publishes and requests
+fail with a `503`, and new subscriptions may. Restart every other process that subscribes: once the
+exchange is back, they cannot tell that their bindings are gone. On an injected connection without
+confirm channels those lost publishes report no error. The broker does not reopen a connection you
+inject: when it is lost, restart the application.
+
+Give each plugin its own RabbitMQ connection; with `url`, each opens one. Two plugins that share one
+through `client` can both lose it when RabbitMQ refuses a message that is too large.
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -109,7 +218,8 @@ after a confirmed copy but before the original ack can duplicate a message.
 
 These numeric options throw `RangeError` at construction for invalid values, including `NaN`,
 fractions, empty delay arrays and decreasing tiers. `ConsumerRetryOptions` is shared with Redis
-Streams, Pub/Sub and Service Bus; each broker retains its own defaults, bounds and lease semantics.
+Streams, Kafka, NATS, Pub/Sub and Service Bus; each broker retains its own defaults, bounds and
+lease semantics.
 
 For group queue `Q`, each distinct delay `d` creates a durable quorum queue `Q.retry.<d>ms`, with
 queue-level `x-message-ttl: d` and default-exchange dead-letter routing back to `Q`. It uses
@@ -141,7 +251,23 @@ traceparent), adding `x-setu-attempt` (absent means initial attempt 1). Copies o
 `userId` and the `CC`/`BCC` headers: RabbitMQ refuses another user's `user_id` by closing the
 channel, and CC/BCC would deliver the copy to the queues they name. Malformed attempt headers
 dead-letter immediately. Dead letters add `x-setu-attempts`, `x-setu-topic` and `x-setu-error`,
-rendered via `describeError` and bounded to 1 KiB UTF-8.
+rendered via `describeError` and bounded to 1 KiB UTF-8. The sender's headers are left out when the
+copy would exceed the limit for headers.
+
+RabbitMQ answers a message over its `max_message_size` by closing the channel. The broker learns the
+limit from the first one and refuses the next with a `RangeError` before it is sent, until it loses
+the connection.
+
+If publishers you do not trust can reach a queue:
+
+- Limit who may publish to it.
+- Set the virtual host's default queue type to `quorum` before its queues are created. From RabbitMQ
+  4.0, a quorum queue removes a message that has come back more than 20 times because its channel or
+  connection closed. To keep removed messages, set a `dead-letter-exchange` with a policy and bind a
+  queue to it.
+- Existing queues stay classic, and subscribing to them then fails with `PRECONDITION_FAILED`. Drain
+  and delete them first, or use a new virtual host.
+- `@setu-ts/queue-plugin` needs classic queues, so give messaging a virtual host of its own.
 
 Error descriptions and payloads may contain sensitive data: grant queue and diagnostic-log access
 only to readers trusted with that data, and apply retention policy. Dead-letter log lines normalize
@@ -184,6 +310,23 @@ their latency and reduce fairness across replicas. Handlers may run concurrently
 Local RabbitMQ 4 measurement (2,000 persistent messages, 2 ms async handler): prefetch 1/8/32/128
 took 6554/813/209/65 ms. Default 32 bounds local backlog while reaching about 9,570 messages/s in
 this probe; these numbers describe this machine, not a throughput guarantee.
+
+**What a handler sees.** `metadata.topic` is the topic the message was published to, also when the
+subscription uses a wildcard and on every retry. It is what the publisher states, so do not base a
+permission on it, and limit who may publish to the exchange and to the queues. `messageId` and
+`timestamp` keep their first values through the retries. A message from another program carries them
+only when it sets the AMQP properties. A field named `messageId` inside your payload is not read.
+
+**Bindings that do not belong to the subscription.** A queue keeps every binding it was ever given.
+When a message arrives for a topic the subscription did not ask for, for example after its topic was
+changed, the broker does not hand it to your handler: it logs one warning naming the binding to
+remove, and moves the message to `Q.dead` (with `consumerRetry: false` it is rejected). A message
+that was already waiting for a retry still reaches the handler, with its old topic in
+`metadata.topic`.
+
+**A deleted queue.** When RabbitMQ cancels a consumer, because its queue was deleted for example,
+the broker reports unreachable, declares the queue again and consumes from it. The cancellation and
+the recovery are each logged once.
 
 ### Redis Streams connections
 
@@ -235,10 +378,11 @@ rotating through a larger backlog adds passes. Reclaimed entries may arrive afte
 
 Deserialize failures, missing payloads, and `IntegrationEventRejectedError` go directly to
 `<topic>.dead.<group>`. Exhausted deliveries go there too. The stream carries the original fields
-plus `x-setu-source-id` and `x-setu-deliveries`, written with `XADD MAXLEN ~` **before** source
-`XACK`. A crash between those commands can duplicate a dead-letter entry; a failed write preserves
-the source pending entry. Approximate trimming can exceed the configured length by Redis allocation
-blocks. Dead-letter streams retain message data; apply suitable Redis ACLs and retention.
+(of more than 10,000, only `payload`) plus `x-setu-source-id` and `x-setu-deliveries`, written with
+`XADD MAXLEN ~` **before** source `XACK`. A crash between those commands can duplicate a dead-letter
+entry; a failed write preserves the source pending entry. Approximate trimming can exceed the
+configured length by Redis allocation blocks. Dead-letter streams retain message data; apply
+suitable Redis ACLs and retention.
 
 Each pass adds a pending query, up to ten claims, and a consumer-info query; cleanup adds deletion
 commands as needed. Clean unsubscribe/disconnect deletes its own consumer only when pending count is
@@ -246,8 +390,34 @@ zero. Pending consumers survive shutdown for another replica to reclaim. Redis 6
 `idle` for the sweep; Redis 7.2+ uses `inactive` (falling back to `idle` for consumers that have
 never delivered).
 
-Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` as well as the
-existing methods, and support `xgroup('DELCONSUMER', ...)`.
+Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` (`STREAM`,
+`CONSUMERS` and `GROUPS`) as well as the existing methods, and support `xgroup('DELCONSUMER', ...)`.
+
+**A lost group.** When the stream or its group disappears (`FLUSHALL`, a failover that lost it), the
+broker creates the group again and logs it. It then reads from the oldest message this process was
+still working on, or else after the last one it had received. A process that had received nothing
+reads from where the group stood when it subscribed. Messages already handled can therefore be
+delivered once more, most of all when a replica that had received little creates the group first.
+What only a stopped process was working on may not be delivered again.
+
+**How long messages stay.** A stream keeps handled messages until something removes them. The broker
+does so at most once a minute per stream:
+
+| Redis option      | Default | Behavior                                                                                                                          |
+| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `trimHandled`     | `true`  | Removes messages every group has finished with, an hour old or more. A message a group has not read, or not acknowledged, is kept |
+| `maxStreamLength` | none    | The most messages a stream keeps, approximately. The oldest go at publish, whether or not they were handled                       |
+
+- A group nobody uses any more holds everything after its last message. After a day the broker names
+  it in a warning; delete it with `XGROUP DESTROY`.
+- A stream without groups is left alone, so one that only `fanOut` subscriptions read needs
+  `maxStreamLength`.
+- Trimming needs `call` on the client; `ioredis` and `fromNodeRedis` have it.
+- Reply inboxes expire an hour after their last use.
+
+**A client of your own.** The application closes a client it passes in; the plugin closes the
+connections it made from it. A client made by a factory, `fromNodeRedis(() => client)`, belongs to
+the plugin, which closes it.
 
 ### NATS prerequisites
 
@@ -276,6 +446,37 @@ MessagingPlugin({
 ```
 
 An existing stream is never touched, with or without `streamSubjects`.
+
+### NATS failures and concurrency
+
+A failing message is delivered again after each delay of `consumerRetry`, and after the last attempt
+stored under `_setu_dead.<stream>.<subject>.<consumer>` (a subject over 2,000 bytes is cut and ends
+in `_long`), with its original headers and `x-setu-attempts`, `x-setu-topic` and `x-setu-error`
+(left out when they make it too large). When the NATS client cannot read a message's headers, its
+copy carries none of them, and the handler does not run for such a message. A stream the broker
+creates captures `_setu_dead.<stream>.>`. Add that subject to a stream you created yourself:
+
+```bash
+nats stream edit messaging --subjects 'orders.>,_setu_dead.messaging.>'
+```
+
+Until then the message is delivered again at the last delay, and one warning says so. A stream with
+`interest` retention cannot keep the copies, because no consumer waits for them.
+
+- `consumerRetry: false` delivers a failing message again without limit and keeps no copy.
+- An attempt is a delivery, so one that ended with its process counts too.
+- When the answer to storing a copy is lost, the copy is sent again. After the stream's duplicate
+  window (2 minutes by default) that can store it twice, and at any time when the copy has no
+  headers about the failure.
+- Up to `concurrency` handlers run at once (default 32). Messages above that wait in this process,
+  which keeps telling NATS that it is working on them. A message waiting for a retry counts toward
+  the consumer's `max_ack_pending`.
+- Topics that start with `_setu_sched.` or `_setu_dead.` are refused with a `TypeError`.
+- On a stream with work-queue retention, do not begin a topic with a wildcard. `*.*.eu.>` also
+  matches the copies under `_setu_dead.`, and can remove those of another subscription.
+
+Give `<stream>` your `streamName`. The copies hold your message data, so limit who can read the
+subject.
 
 A lazily built NATS connection reconnects forever by default
 (`reconnect: { maxAttempts: -1, waitMs: 2000 }`). Set a finite `maxAttempts` to cap attempts; when
@@ -326,12 +527,12 @@ re-attaches to the existing consumer and resumes from its acknowledgement floor.
 
 <!-- version:history -->
 
-A group created for the first time starts at messages published after it, as a new Kafka group does;
-an explicit `queue` is unchanged. Before 0.11.0 each process created its own durable
-`messaging-<uuid>` consumer that replayed the whole stream on every start and was never removed. To
-have every replica receive every message, pass a `queue` that is stable and unique per replica (for
-example the pod name); a queue made from a random per-start value would leave a durable consumer
-behind on every start.
+A group created for the first time, with or without a `queue`, starts at messages published after
+it, as a new Kafka group does; on a stream with work-queue retention it starts with everything
+stored. Before 0.11.0 each process created its own durable `messaging-<uuid>` consumer that replayed
+the whole stream on every start and was never removed. To have every replica receive every message,
+pass a `queue` that is stable and unique per replica (for example the pod name); a queue made from a
+random per-start value would leave a durable consumer behind on every start.
 
 **The reply inbox is ephemeral.** The `request()` reply inbox (`rr.inbox.<uuid>`) is an ephemeral
 consumer: it is deleted on shutdown, and if the server removes it the broker re-creates it, so
@@ -360,6 +561,10 @@ naming the subscription, its topic and the requested topic — pass a distinct `
 subscription. Pub/Sub reserves no character in a name, so unlike Kafka's colon the `.` separator is
 not recoverable by splitting. A derived or supplied name over 255 characters is refused at
 `subscribe()`. Topics must already exist; the broker creates none.
+
+Up to `concurrency` handlers of one subscription run at once (default 32, 1 to 10,000). The process
+holds as many messages, or `maxSize` for a batch subscription when that is larger. Handlers of one
+ordering key still run one after another.
 
 ### Pub/Sub retries and dead letters
 
@@ -398,6 +603,9 @@ When the broker creates a subscription with a dead-letter policy:
 
 Attaching to an existing subscription, a `fanOut` subscription and a service that only publishes run
 no check. A custom `IPubSubTransport` must report `created` from `open` for the check to run.
+
+With `deadLetterTopic`, a message that cannot be read, or that `onIntegrationEvent` refuses, is
+forwarded there at once. Without one it is redelivered like any other failure.
 
 On a broker with `enableMessageOrdering`, handlers run one at a time per ordering key (see
 [What `orderingKey` promises](../packages/messaging-plugin/README.md#what-orderingkey-promises)).
@@ -485,6 +693,11 @@ answers costs every such call the full 5 s. `adminConnectionString` falls back t
 `adminConnectionString` to a reachable administration endpoint, or `consumerRetry: false`, to avoid
 the wait.
 
+A message that cannot be read, or that `onIntegrationEvent` refuses, is dead-lettered at once as
+`setu-not-retryable`. When the application stops, the receivers stop first and running handlers can
+still settle their messages. A handler that does not end in time keeps its message until the lock
+expires.
+
 ### Publish bounds
 
 The network broker arms — Kafka, GCP Pub/Sub, RabbitMQ, Redis Streams, NATS and Service Bus — bound
@@ -535,14 +748,11 @@ message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` wi
 unavailable.".
 
 RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
-gone — the exchange declaration or the publish itself refused because the channel had closed — sent
-nothing, and rejects with `BackendUnavailableError` (`503`). A server that refuses the exchange
-declaration itself (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) is the exception: its
-error is returned unchanged and answers a masked `500`. A message that was written may be stored, so
-it rejects with `BackendOutcomeUnknownError` (`504`) when the channel closes before its confirm and
-when the broker refuses it: with several queues bound, a full one can refuse a message the others
-keep. Before `connect()` and after `disconnect()` the publish keeps its plain "is not connected"
-error.
+gone sent nothing, and rejects with `BackendUnavailableError` (`503`). A message that was written
+may be stored, so it rejects with `BackendOutcomeUnknownError` (`504`) when the channel closes
+before its confirm and when the broker refuses it: with several queues bound, a full one can refuse
+a message the others keep. Before `connect()` and after `disconnect()` the publish keeps its plain
+"is not connected" error.
 
 A lost connection (`MaxRetriesPerRequestError`, "Connection is closed.", a reset) or an expired
 bound (`Command timed out`) answers `BackendOutcomeUnknownError`, `504`, in every case: the message
@@ -552,6 +762,10 @@ therefore answers `504` once the retry budget or the bound runs out, except node
 refused connect, which is a `503`. A client that retries a `504` should send an idempotency key.
 Both are exported by `@setu-ts/common` and keep the driver error as `cause` for the log; it is never
 served. Any other driver error is rethrown unchanged and answers a masked `500`.
+
+On Kafka, a send that ends in a connection error or a request timeout rejects with
+`BackendOutcomeUnknownError` (`504`), after kafkajs has used up its retries. What Kafka refuses, a
+message that is too large for example, is rethrown unchanged.
 
 ### Kafka consumer groups
 
@@ -622,6 +836,40 @@ larger message goes alone. Publishes without a key, and other keys, do not wait.
 - A shared send runs in the trace of its first waiting caller.
 
 kafkajs repeats a send whose answer was lost, so a duplicate is still possible.
+
+### Kafka failures
+
+Only the partition of a failing message waits. The others go on, and the message is tried again
+after each delay of `consumerRetry`. After the last attempt it is copied to `<topic>.dead.<group>`,
+with its original headers and `x-setu-attempts`, `x-setu-topic` and `x-setu-error` (left out when
+they make it too large), and the partition goes on.
+
+- In the topic name every character of the group other than letters, digits, `.` and `-` is written
+  as `_` and two hex digits: the default group `messaging-consumers:orders` gives
+  `orders.dead.messaging-consumers_3Aorders`. When `dead` is a whole part of the group and another
+  part follows, as in `a.dead.b`, its first `d` becomes `_64`: `orders.dead.a._64ead.b`. A name over
+  249 characters is refused when subscribing, with `DeadLetterTopicNameError`.
+- That topic must exist, or the cluster must create topics (`auto.create.topics.enable`). If neither
+  is so, subscribing logs a warning. A message that uses up its attempts then holds its partition,
+  and the broker reports unreachable until the copy can be stored. The same happens when the topic
+  takes smaller messages than the original's: give both the same `max.message.bytes`, or the
+  dead-letter topic a larger one where producers compress.
+- `consumerRetry: false` tries a failing message without limit, so its partition waits until it
+  succeeds, and keeps no copy.
+- kafkajs reads messages without compression or with GZIP. For Snappy, LZ4 or Zstandard, register a
+  codec in its `CompressionCodecs` before the application starts. Without it the consumer ends at
+  the first such message: one error names the topic and the group, and the broker reports
+  unreachable until that subscription is unsubscribed. Or set the topic's `compression.type` to
+  `gzip` or `uncompressed`: Kafka then stores new messages that way, whatever the producer used.
+- If publishers you do not trust can write to a topic, limit who may, and keep its
+  `max.message.bytes` as small as your producers allow. It limits the compressed batch, and kafkajs
+  reads a whole batch before your handler sees it. On Kafka 4.2 and later,
+  `max.decompressed.message.bytes` also limits the unpacked size of one message.
+- While every partition of a consumer waits, kafkajs looks for work only every 5 seconds, so a retry
+  can start that much late.
+- A handler may run longer than the session timeout: the broker keeps the group membership alive.
+
+Warnings and errors of kafkajs go to your `logger`, without message contents.
 
 ### Kafka topics
 
@@ -704,6 +952,8 @@ Per-broker limits:
   recovery does not replay them. Transient receive errors and durable competing subscriptions do not
   trigger this recreation.
 - **Pub/Sub.** A failed delete on close is logged and left to the one-day idle expiry.
+- **Kafka and NATS.** A handler failure is logged and the message skipped; `consumerRetry` does not
+  apply.
 - **NATS.** A stream provisioned with the work-queue retention policy refuses a second consumer on a
   subject, so a fan-out subscribe there fails.
 
@@ -764,11 +1014,12 @@ On Redis Streams and Kafka, messages that arrive slowly therefore come in small 
 a read already returns full ones.
 
 Handlers on the same subscription run serially. NATS and Service Bus batch receive loops retry after
-transient errors. NATS recreates its consumer. Service Bus retries on the same receiver. On the
-Workers broker wrangler's `max_batch_size` (at most 100) and `max_batch_timeout` (at most 60 s)
-bound the wait there, and a topic with a batch subscriber delivers its publishes only to batch
-subscribers. On the other brokers a batch subscription is one more consumer and does not take the
-topic away from its per-message subscribers.
+transient errors. NATS recreates its consumer. Service Bus retries on the same receiver. A message
+that cannot be read fails alone, and the rest of its batch goes to the handler. On the Workers
+broker wrangler's `max_batch_size` (at most 100) and `max_batch_timeout` (at most 60 s) bound the
+wait there, and a topic with a batch subscriber delivers its publishes only to batch subscribers. On
+the other brokers a batch subscription is one more consumer and does not take the topic away from
+its per-message subscribers.
 
 Ingress behaviours run once per batch with `kind: 'messaging-batch'`, the array as the payload and
 no `headers` member. A custom broker without the method exposes none — never a silent per-message
@@ -826,6 +1077,17 @@ failure is reported once, through the broker's warning sink (its `logger`'s `war
 it has no `warn`; the Redis Streams broker always uses `error`), as
 `Messaging responder failed on topic "<topic>": <error>`.
 
+A responder skips a request that its caller stopped waiting for more than 5 seconds ago. It compares
+the caller's clock with its own, so keep the clocks of both hosts in step.
+
+The address for the reply comes with the request. On memory, Redis Streams, RabbitMQ and NATS a
+responder answers only to a reply inbox and ignores a request that names another topic, with one
+warning. A reply that the broker refuses is lost with one warning too; the request is not handled
+again. The request comes back only after an outage, or a refusal that will pass, such as a missing
+partition leader on Kafka. On Kafka, Pub/Sub and Service Bus the requester's `replyTopic` can be any
+topic, so limit on the broker who may publish requests, and which topics a responder may write to.
+Kafka ignores a request whose address is not a valid topic name.
+
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage
 longer than that idle lifetime can expire it. A receive report of `MessagingEntityNotFound`, or a
@@ -876,10 +1138,12 @@ export function messagingFor(instance: ICustomMessageBroker): IPlugin {
 
 The instance owns RPC correlation and reply cleanup, and must implement `request` and `respond`. An
 optional `isHealthy()` feeds the wrapper's boolean reachability; without it health is unknown. The
-wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner). `subscribe`
-receives every option, including `fanOut`: return `ISubscription.fanOut: true` only when every
-subscribing instance receives a copy. The wrapper calls `subscribe`, not an internal
-`subscribeWithHeaders`; it derives health from `isHealthy`, not an internal `reachability`.
+wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner). An optional
+`drain(timeoutMs)` is called once when the application stops, before `disconnect()`: stop taking
+messages and wait for running handlers in it. `subscribe` receives every option, including `fanOut`:
+return `ISubscription.fanOut: true` only when every subscribing instance receives a copy. The
+wrapper calls `subscribe`, not an internal `subscribeWithHeaders`; it derives health from
+`isHealthy`, not an internal `reachability`.
 
 ## Health indicator
 

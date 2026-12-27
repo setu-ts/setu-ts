@@ -41,6 +41,13 @@ export interface CacheStore {
   isHealthy?(): Promise<boolean>;
 
   /**
+   * The TTL in seconds the backend applies by itself when `set` gets none.
+   *
+   * @since 0.15.0
+   */
+  readonly defaultTtlSeconds?: number | undefined;
+
+  /**
    * Read a value. The key is already-prefixed by CacheService.
    * @typeParam T - Expected value type
    * @param key - Already-prefixed cache key
@@ -56,6 +63,19 @@ export interface CacheStore {
    * @param ttlSeconds - Optional TTL in seconds
    */
   set<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
+
+  /**
+   * Writes a value at once and does nothing more when a database transaction ends; a TTL of zero
+   * removes the entry in the same way. Only a wrapped store with a `setNow` of its own has it, such
+   * as another cache of this plugin. The other backends know no transactions.
+   *
+   * @typeParam T - Value type
+   * @param key - Already-prefixed cache key
+   * @param value - Value to store
+   * @param ttlSeconds - Optional TTL in seconds
+   * @since 0.15.0
+   */
+  setNow?<T>(key: string, value: T, ttlSeconds?: number): Promise<void>;
 
   /**
    * Delete a value. The key is already-prefixed by CacheService.

@@ -67,6 +67,9 @@ export interface DatabaseOutboxStoreOptions {
 /** The default outbox entity. */
 const DEFAULT_ENTITY = 'Outbox';
 
+/** The most failed rows `releaseFailed` reads per page. */
+const RELEASE_FAILED_PAGE = 100;
+
 /** The record fields every row carries. */
 const REQUIRED_FIELDS = [
   'id',
@@ -361,6 +364,37 @@ export class DatabaseOutboxStore implements IOutboxStore {
         ? { status: 'pending', attempts: 0, availableAt: now, leaseUntil: 0, lastError: null }
         : { status: 'discarded', settledAt: now },
     );
+  }
+
+  /** @inheritdoc */
+  async releaseFailed(action: 'retry' | 'discard', now: number): Promise<number> {
+    const repo = this.#repo();
+    let released = 0;
+    let after: string | undefined;
+    // The cursor moves strictly forward past every examined row, so a row that
+    // fails again during the call sits behind it and is never released twice.
+    // Each pass reads a strictly later page of a finite set, so the loop ends.
+    for (;;) {
+      const page = await repo.findAll({
+        where: this.#where('failed'),
+        ...(after === undefined
+          ? {}
+          : { filter: { type: 'comparison', field: 'position', operator: 'gt', value: after } }),
+        orderBy: { position: 'asc' },
+        select: ['id', 'position'],
+        limit: RELEASE_FAILED_PAGE,
+      });
+      if (page.length === 0) break;
+      for (const row of page) {
+        after = row.position as string;
+        const transition = await this.release(row.id as string, action, now);
+        // A row another operator released meanwhile answers `not-failed` or
+        // `missing`: it is not counted and is no error.
+        if (transition.outcome === 'applied') released += 1;
+      }
+      if (page.length < RELEASE_FAILED_PAGE) break;
+    }
+    return released;
   }
 
   /** Native transition, with bounded classifying re-reads and an optional claim guard. */

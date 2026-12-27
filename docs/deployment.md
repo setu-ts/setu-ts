@@ -610,22 +610,29 @@ its deadline. An ordinary application 503 has no such guarantee.
    notices — without it, traffic still arrives at a pod that is shutting down.
 3. `SIGTERM` is delivered; your handler calls `app.stop()`.
 4. `stop()` runs `onStopping` hooks **before** closing the socket, so a service deregisters while it
-   can still be reached, then drains, then runs `onShutdown`. With `QueuePlugin` registered, its
-   `onStopping` hook waits for the queue's running jobs first — up to
-   `QueuePluginOptions.drainTimeoutMs` (default 10000) — before the HTTP drain. Budget the two
-   drains and the hooks together: queue `drainTimeoutMs` + kernel `drainTimeoutMs` + hooks ≤ grace −
-   pre-stop, adding the bound of every named `QueuePlugin` (they drain one after another). The
-   generated entry passes 10 000 ms for the kernel drain, so on the generated manifests with one
-   queue the whole budget fits: queue 10 s + kernel 10 s + 5 s hooks = 25 s = 30 s grace − 5 s
-   pre-stop, with or without `QueuePlugin` (`PUBLIC_API.md`, "The two drain numbers, in one place").
-   When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
-   connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
-   waits add up. For example: an OTLP collector that does not answer (up to 10 s for traces and 20 s
-   for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an
-   authentication event listener that hangs (twice `events.drainTimeoutMs` or
+   can still be reached, then drains, then runs `onShutdown`. The queue, messaging and scheduler
+   plugins first wait for the work they are running. Add up every wait your application can have:
+
+   | Wait                     | Option                                | Default   |
+   | ------------------------ | ------------------------------------- | --------- |
+   | running jobs             | `QueuePlugin({ drainTimeoutMs })`     | 10,000 ms |
+   | running message handlers | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
+   | running scheduled jobs   | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
+   | open HTTP requests       | `app.start({ drainTimeoutMs })`       | 10,000 ms |
+
+   The waits run one after another, and every named instance has its own. The generated manifests
+   give 45 s: 5 s before the signal, 30 s for these four, and 10 s for the shutdown and close hooks.
+   With more instances or longer waits, raise `terminationGracePeriodSeconds` or
+   `stop_grace_period`. When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in
+   its close hook for a connection it opened; count it under hooks. Other plugins can wait in their
+   hooks too, and those waits add up. For example: an OTLP collector that does not answer (up to 10
+   s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event
+   listener or an authentication event listener that hangs (twice `events.drainTimeoutMs` or
    `signIn.events.drainTimeoutMs`, 10 s each by default), and a password reset whose account lookup
    or mail hangs (10 s).
-5. If the process has not exited after `terminationGracePeriodSeconds` (default 30), it is killed.
+
+5. If the process has not exited after `terminationGracePeriodSeconds` (45 in the generated
+   manifests; Kubernetes' own default is 30), it is killed.
 
 Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.
 

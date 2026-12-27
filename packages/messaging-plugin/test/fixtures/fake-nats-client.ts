@@ -132,6 +132,7 @@ export class FakeNatsMessage {
   #headers: unknown;
   #acked = false;
   #naked = false;
+  #ended = false;
 
   constructor(
     data: string,
@@ -160,8 +161,8 @@ export class FakeNatsMessage {
   }
 
   /** Matches the real `ConsumerMsg.info`: `timestampNanos`, not `timestamp`. */
-  get info(): { timestampNanos: number } {
-    return { timestampNanos: this.#timestampNanos };
+  get info(): { timestampNanos: number; deliveryCount: number } {
+    return { timestampNanos: this.#timestampNanos, deliveryCount: 1 };
   }
 
   get headers(): unknown {
@@ -174,6 +175,17 @@ export class FakeNatsMessage {
 
   nak(): void {
     this.#naked = true;
+  }
+
+  working(): void {}
+
+  term(): void {
+    this.#ended = true;
+  }
+
+  /** Whether the message was ended without another delivery. */
+  isEnded(): boolean {
+    return this.#ended;
   }
 
   /** Whether the message was acknowledged. */

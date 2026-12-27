@@ -33,6 +33,12 @@ import {
  * oldest finished first out, and a finished record past its retention is
  * dropped on the next read or finish.
  *
+ * A job's payload is stored as JSON text, the same representation RedisQueue
+ * writes, and every delivery parses a fresh copy. A producer that mutates the
+ * object after `enqueue`, or a handler that mutates it before a retry, never
+ * changes what the next attempt receives. A payload JSON cannot write rejects
+ * `enqueue` with the same error RedisQueue gives, and nothing is stored.
+ *
  * @since 0.1.0
  */
 export class MemoryQueue implements QueueAdapter {
@@ -134,7 +140,9 @@ export class MemoryQueue implements QueueAdapter {
       throw new Error('MemoryQueue is not connected');
     }
 
-    this.#getOrCreateReady(job.name).add({ ...job });
+    // Stored as JSON text, exactly as RedisQueue writes it, so a payload JSON
+    // cannot write rejects here with that same error before anything is kept.
+    this.#getOrCreateReady(job.name).add(this.#asText(job));
     this.#recordsOf(job.name)?.added(job);
   }
 
@@ -153,14 +161,18 @@ export class MemoryQueue implements QueueAdapter {
     // registered limiter before calling, so the limiter option needs nothing here.
     const due = this.#getOrCreateReady(name).take(limit, nowMs);
     const processing = this.#getOrCreateProcessing(name);
+    const delivered: StoredJob<T>[] = [];
     for (const job of due) {
+      // Processing keeps the text; each delivery parses its own fresh object,
+      // so a handler's mutation never reaches the next attempt.
       processing.set(job.id, { ...job });
+      delivered.push(this.#parseJob<T>(job));
       const record = this.#records.get(name)?.get(job.id);
       if (record === undefined) continue;
       record.state = 'active';
       record.attempts = Math.max(record.attempts, 1);
     }
-    return due as readonly StoredJob<T>[];
+    return delivered;
   }
 
   // eslint-disable-next-line require-await
@@ -206,7 +218,10 @@ export class MemoryQueue implements QueueAdapter {
       record.attempts = attempts;
     }
 
-    this.#getOrCreateReady(name).add({ ...job, availableAtMs, attempts });
+    // Re-serialize with the new attempt count and availability, as RedisQueue
+    // does, so the stored text never goes stale; the payload text is unchanged.
+    const updated: StoredJob = { ...this.#parseJob(job), availableAtMs, attempts };
+    this.#getOrCreateReady(name).add(this.#asText(updated));
   }
 
   // eslint-disable-next-line require-await
@@ -297,8 +312,11 @@ export class MemoryQueue implements QueueAdapter {
       throw new Error('MemoryQueue is not connected');
     }
 
-    this.#recurringJobs.set(rec.id, { ...rec });
-    this.#recurringDue.push({ ...rec });
+    // Stored as JSON text, exactly as RedisQueue writes it; a payload JSON
+    // cannot write rejects here with that same error before anything is kept.
+    const stored: StoredRecurring = { ...rec, data: JSON.stringify(rec) };
+    this.#recurringJobs.set(rec.id, stored);
+    this.#recurringDue.push({ ...stored });
     this.#recurringDue.sort((a, b) => a.nextRunAtMs - b.nextRunAtMs);
   }
 
@@ -308,7 +326,10 @@ export class MemoryQueue implements QueueAdapter {
       throw new Error('MemoryQueue is not connected');
     }
 
-    return this.#recurringDue.filter((r) => r.nextRunAtMs <= nowMs);
+    // Each read parses its own fresh objects from the stored text.
+    return this.#recurringDue
+      .filter((r) => r.nextRunAtMs <= nowMs)
+      .map((r) => JSON.parse(r.data as string) as StoredRecurring);
   }
 
   // eslint-disable-next-line require-await
@@ -322,14 +343,17 @@ export class MemoryQueue implements QueueAdapter {
       return;
     }
 
-    // Update nextRunAtMs
-    const updated: StoredRecurring = { ...rec, nextRunAtMs };
-    this.#recurringJobs.set(id, updated);
+    // Re-serialize with the new run time, as RedisQueue does, so the stored
+    // text never goes stale; the payload text is unchanged.
+    const parsed = JSON.parse(rec.data as string) as StoredRecurring;
+    const updated: StoredRecurring = { ...parsed, nextRunAtMs };
+    const stored: StoredRecurring = { ...updated, data: JSON.stringify(updated) };
+    this.#recurringJobs.set(id, stored);
 
     // Update in due list
     const idx = this.#recurringDue.findIndex((r) => r.id === id);
     if (idx >= 0) {
-      this.#recurringDue[idx] = updated;
+      this.#recurringDue[idx] = stored;
       this.#recurringDue.sort((a, b) => a.nextRunAtMs - b.nextRunAtMs);
     }
   }
@@ -352,7 +376,37 @@ export class MemoryQueue implements QueueAdapter {
     if (!this.#connected) {
       throw new Error('MemoryQueue is not connected');
     }
-    return [...(this.#dead.get(name) ?? [])] as readonly StoredJob<T>[];
+    // Parsed copies: the dead set keeps the text, and each read hands back its
+    // own objects rather than the stored ones.
+    return (this.#dead.get(name) ?? []).map((job) => this.#parseJob<T>(job));
+  }
+
+  /**
+   * Stores a job as its JSON text, the same representation RedisQueue writes
+   * with `JSON.stringify(job)`. Serializing the whole job means a payload JSON
+   * cannot write (a `bigint`, a cycle) throws the identical error here, before
+   * the job is kept. The metadata fields stay live for ordering and records;
+   * the `data` field carries the text every read parses back.
+   *
+   * @param job - The job to store
+   * @returns The job with its `data` replaced by the whole-job JSON text
+   * @since 0.15.0
+   */
+  #asText(job: StoredJob): StoredJob {
+    return { ...job, data: JSON.stringify(job) };
+  }
+
+  /**
+   * Parses a stored job's JSON text into a fresh object, so every delivery and
+   * every dead-letter read hands back its own copy rather than a shared one.
+   *
+   * @typeParam T - The job payload type
+   * @param job - The stored job whose `data` holds the whole-job JSON text
+   * @returns A freshly parsed job
+   * @since 0.15.0
+   */
+  #parseJob<T>(job: StoredJob): StoredJob<T> {
+    return JSON.parse(job.data as string) as StoredJob<T>;
   }
 
   #getOrCreateReady(name: string): ReadyJobs {

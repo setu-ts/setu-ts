@@ -70,6 +70,7 @@ function createHarness(platform: 'deno' | 'cloudflare-workers' = 'deno'): Harnes
       register: (_name: string, _check: () => Promise<HealthCheckResult>): void => {},
     },
     lifecycle: {
+      onStopping: (_hook: () => void | Promise<void>): void => {},
       onClose: (_hook: () => void | Promise<void>): void => {},
       onInit: (hook: () => void | Promise<void>): void => {
         initHooks.push(hook);

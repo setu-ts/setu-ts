@@ -47,6 +47,12 @@ export { NoopStore } from './stores/noop-store.ts';
  */
 export { cacheMiddleware } from './middleware/cache-middleware.ts';
 
+/** The key of a stored response, for deleting it. */
+export { cachedResponseKey } from './utils/cache-key.ts';
+
+/** What tells one stored response from another with the same URL. */
+export type { CachedResponseKeyOptions } from './utils/cache-key.ts';
+
 // ── Public types ────────────────────────────────────────────────────────────
 
 /**
@@ -81,9 +87,18 @@ export type { CachedResponsePayload } from './interfaces/index.ts';
 // ── Re-exported from @setu-ts/common ────────────────────────────────
 
 /**
- * The committed cache store interface (5 methods: get, set, delete, has, clear).
+ * The committed cache store interface (get, set, delete, has, clear, and the optional setNow).
  */
 export type { ICacheStore } from '@setu-ts/common';
 
 /** A cache connection outage carrying a value-free HTTP 503 status hint. */
 export { CacheStoreUnavailableError } from './errors.ts';
+
+/** A write to a cache that is not open. */
+export { CacheClosedError } from './errors.ts';
+
+/** A `getOrSet` loader that asked for its own key. */
+export { RecursiveCacheLoadError } from './errors.ts';
+
+/** A `cacheMiddleware` whose cache is not registered. */
+export { CacheStoreNotRegisteredError } from './errors.ts';

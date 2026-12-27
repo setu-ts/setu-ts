@@ -13,6 +13,7 @@
 import {
   CAPABILITIES,
   respondWithError,
+  markAccessDecided,
   respondWithAuthorizationFailure,
   usablePrincipal,
   SCOPED_RBAC_POLICY,
@@ -180,6 +181,7 @@ function scopedGuard(
       );
       return;
     }
+    markAccessDecided(ctx);
     await next();
   };
   brandPolicyGuard(guard, { policy: SCOPED_RBAC_POLICY, abilities, anonymous: false });

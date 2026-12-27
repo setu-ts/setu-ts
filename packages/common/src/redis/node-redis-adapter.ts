@@ -1,5 +1,6 @@
 /** Structural node-redis bridge for the seven Redis consumers. @module */
 import { deadlineRangeError, withDeadline } from '../health/deadline.ts';
+import { markCreatedByFactory } from './client-ownership.ts';
 import { normalizeResp3 } from './resp3.ts';
 
 /**
@@ -82,6 +83,10 @@ export type NodeRedisAdapter = RedisAdapter;
  * The bound must exceed a streams consumer's blocking read duration.
  * The adapter has `duplicate()`, which streams subscriptions read on, when it
  * was given a factory or a client that has `duplicate()` itself.
+ *
+ * A plugin never closes an adapter around a client you created, so it can be
+ * shared; close that client yourself. An adapter built from a factory is closed
+ * by the plugin it is given to.
  *
  * @param client - An application-created single-node client (RESP3 or RESP2), or a
  * factory that creates one on the first connect (see {@link NodeRedisClientFactory})
@@ -170,6 +175,7 @@ class RedisAdapter {
     if (typeof client === 'function') {
       const factory = factoryIsFresh ? client : freshClients(client);
       this.#factory = factory;
+      markCreatedByFactory(this);
       this.duplicate = () => new RedisAdapter(factory, options, true);
     } else {
       this.#adopt(client);

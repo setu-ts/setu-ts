@@ -181,7 +181,7 @@ describe('workspaceK8sFiles', () => {
   // Only real because the generated entry installs a SIGTERM handler.
   it('gives every pod a termination grace period', () => {
     expect(objectsFor([{ name: 'orders', port: 3000 }])).toContain(
-      'terminationGracePeriodSeconds: 30',
+      'terminationGracePeriodSeconds: 45',
     );
   });
 

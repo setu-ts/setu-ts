@@ -704,7 +704,7 @@ ${[...dependsOn]
     # Honoured because the generated entry installs a SIGTERM handler; without one
     # the process dies from the signal in milliseconds and this window is
     # decorative.
-    stop_grace_period: 30s
+    stop_grace_period: 45s
 `;
 }
 

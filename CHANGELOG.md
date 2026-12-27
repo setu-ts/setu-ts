@@ -8,6 +8,60 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (#663) — A Redis client you
+  pass in stays open when the application stops; the plugins close only the clients they create
+  ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).
+- **BREAKING — queue-plugin** (#663) — The memory queue stores payloads as JSON and gives each
+  attempt its own copy, as Redis does
+  ([upgrade step](docs/upgrading.md#expect-json-copies-from-the-memory-queue)).
+- **BREAKING — messaging-plugin** (#663) — `publishIntegrationEvent` and `outbox.write` refuse
+  `null` or other non-string causal fields, and payloads whose `toJSON` returns nothing; every
+  consumer refused them already
+  ([upgrade step](docs/upgrading.md#leave-out-metadata-you-do-not-have-in-publishintegrationevent)).
+- **BREAKING — messaging, audit, common** (#663) — An outbox write and a scoped audit write refuse
+  the database service; pass the unit of work of your transaction
+  ([upgrade step](docs/upgrading.md#pass-the-unit-of-work-to-outboxwrite-and-auditlog)).
+- **BREAKING — messaging-plugin** (#663) — One `queue` serves one topic (`QueueTopicConflictError`),
+  one `subscribe` per topic may leave out both `queue` and `fanOut` (`SharedDefaultQueueError`), and
+  an empty `queue` is refused, on every broker
+  ([upgrade step](docs/upgrading.md#give-every-subscription-its-own-queue)).
+- **BREAKING — messaging-plugin** (#663) — A new consumer group starts at the messages published
+  after it, on Redis Streams and NATS (except a work-queue stream) as on Kafka
+  ([upgrade step](docs/upgrading.md#subscribe-with-messaging-plugin-before-you-publish-to-a-new-group)).
+- **BREAKING — messaging-plugin** (#663) — Kafka and NATS try a failing message five times and then
+  keep a copy in a dead-letter topic or subject; `consumerRetry` changes this
+  ([upgrade step](docs/upgrading.md#create-the-kafka-and-nats-dead-letter-topics-of-consumerretry)).
+- **BREAKING — messaging-plugin** (#663) — NATS and Pub/Sub run up to 32 handlers of one
+  subscription at once; `concurrency` changes it
+  ([upgrade step](docs/upgrading.md#set-concurrency-to-1-for-handlers-that-need-order)).
+- **BREAKING — messaging-plugin** (#663) — Redis Streams removes messages an hour after every group
+  has handled them; `trimHandled: false` keeps them, `maxStreamLength` caps a stream
+  ([upgrade step](docs/upgrading.md#set-trimhandled-false-to-keep-handled-redis-stream-messages)).
+- **BREAKING — queue, scheduler** (#663) — `IRedisQueueClient` and `IRedisLockClient` accept an
+  ioredis client without a cast. The lock now passes `PX`, the time and then `NX` to `set`, which a
+  hand-written client must accept
+  ([upgrade step](docs/upgrading.md#update-a-hand-written-iredislockclient)).
+- **BREAKING — messaging, queue** (#663) — RabbitMQ needs `amqplib` 2.4.5 or a later 2.x, which
+  takes in that library's published security fixes. A connection of 0.10 has to be passed in as
+  `client` ([upgrade step](docs/upgrading.md#raise-amqplib-to-245-or-a-later-2x)).
+- **BREAKING — messaging, scheduler** (#663) — A stop waits up to 5 seconds each for running message
+  handlers and scheduled jobs. Manifests generated earlier may end the process before that
+  ([upgrade step](docs/upgrading.md#give-the-process-more-time-to-stop-draintimeoutms)).
+- **BREAKING — cache-plugin** (#663) — The Redis store puts `cache:<name>:` before its keys by
+  default, and `clear()` rejects with an empty `prefix`
+  ([upgrade step](docs/upgrading.md#expect-new-cache-keys-in-redis)).
+- **BREAKING — cache-plugin, cloudflare-plugin** (#663) — `cacheMiddleware` and `cacheApiMiddleware`
+  follow one set of rules for what is stored and who is answered from it, and both store under new
+  keys
+  ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
+- **BREAKING — cache-plugin** (#663) — `CachedResponsePayload` keeps its headers as a list of
+  `StoredHeader` and requires `vary`, `cacheControl`, `storedAt`, `expiresAt` and `age`; read stored
+  responses through `cacheMiddleware`
+  ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
+- **BREAKING — cache-plugin** (#663) — `getOrSet` passes a failed load on to every caller that
+  waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
+  TTL, and what a database transaction stores is written after the commit
+  ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
 - **BREAKING — database-plugin** (#661) — `where` refuses `undefined`, `NaN`, infinite numbers,
   invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field that begins
   with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot send as one
@@ -81,6 +135,57 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
+  running handlers; a custom broker can add `drain(timeoutMs)`.
+- **cache-plugin** (#663) — `cachedResponseKey` (`CachedResponseKeyOptions`) gives the key of a
+  stored response, so that a write can delete it with every `Vary` variant.
+- **cache-plugin** (#663) — `cacheMiddleware` keeps one entry for each combination of the headers a
+  response names in `Vary`, honors `max-age`, `s-maxage` and `Expires`, and answers with `Age` and
+  `304`.
+- **cache-plugin** (#663) — `maxBytes` (default 64 MiB) limits the memory store, and `joinTimeoutMs`
+  (default 5000) limits the wait for another caller's load.
+- **cloudflare-plugin** (#663) — `cacheApiMiddleware` accepts a `key` that returns `undefined`,
+  which skips the cache for that request.
+- **cache-plugin, cloudflare-plugin** (#663) — `credentialHeaders` names request headers that
+  identify a caller; `markAccessDecided` from `common` does so for a guard of your own.
+- **common, cache-plugin** (#663) — `setNow` (optional on `ICacheStore`) writes at once also inside
+  a database transaction. Sessions and GraphQL's stored queries in the cache use it.
+- **cache-plugin** (#663) — Named errors: `CacheClosedError` after the application has stopped,
+  `RecursiveCacheLoadError` for a loader that asks for its own key, and
+  `CacheStoreNotRegisteredError` for a middleware without its cache.
+- **messaging-plugin** (#663) — Named errors: `CustomBrokerMissingError` for `broker: 'custom'`
+  without `instance`, and `DeadLetterTopicNameError` for a Kafka dead-letter topic whose name would
+  be too long.
+- **common** (#663) — `@setu-ts/common/response-cache` decides what a response cache may store and
+  serve: `requestCredential` (`RequestCredentialInput`, `RequestCredential`), `judgeResponse`
+  (`ResponseJudgement`), `servableTo`, and `assessStorable` (`StorableInput`, `ResponseScope`,
+  `ResponseStoreRefusal`).
+- **common** (#663) — The same module has the keys, headers and times of a response cache:
+  `responseCacheKey` (`ResponseCacheKeyInput`), `isResponseCacheKey`, `variantKey`, `varyNames`,
+  `headerDifference`, `mergeStoredHeaders`, `StoredHeader`, `SINGLE_RESPONSE_HEADERS`,
+  `freshnessSeconds`, `initialAgeSeconds` and `ageSeconds`.
+- **common** (#663) — `accessWasDecided` reads what `markAccessDecided` set; `parseCacheControl`
+  (`CacheControlDirective`) reads a `Cache-Control` value with its arguments, and
+  `ifNoneMatchMatches` compares entity tags.
+- **common** (#663) — For a message broker of your own: `checkMessageTopic`, `checkMessageHandler`,
+  `checkSerializedMessage`, `hasTopicWildcard` and `refuseTopicWildcard`.
+- **messaging, common, database** (#663) — `IOutbox.releaseFailed` releases every failed outbox row
+  at once; a custom store adds the optional `IOutboxStore.releaseFailed`, or the call rejects with
+  `OutboxReleaseFailedUnsupportedError`.
+- **scheduler-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long `app.stop()` waits for
+  running jobs.
+- **common, multi-tenancy** (#663) — `ITenantResolver.varyHeaders` names the request headers a
+  custom resolver reads, for the response's `Vary`.
+- **common, multi-tenancy, cloudflare** (#663) — `TENANT_HEADERS_STATE_KEY` names the request header
+  that held just the tenant id, and `CacheabilityInput.allowedVary` the headers a key covers, so the
+  edge cache can store responses of tenants read from a header.
+- **resilience-plugin** (#663) — When the plugin itself rejects a cancelled call and the signal's
+  reason is not an `Error`, the rejection is named `AbortError`; its message is unchanged.
+- **common, database** (#663) — `ITransactionScope.openTransactions` gives the open transactions of
+  the calling code, one object each.
+- **common** (#663) — `closesGivenRedisClient` and `openGivenRedisClient` tell a plugin whether to
+  close, and when to open, a Redis client it was given; `closeOwnedRedisClient` closes one of its
+  own.
 - **auth-plugin, common** (#662) — `auth-plugin`: `InvalidPrincipalError`. `common`:
   `usablePrincipal`, `authenticationFailureInit`, `AuthenticationFailure` and
   `AUTHENTICATION_FAILURE_STATE_KEY`, for middleware that answers `401` itself, and the address
@@ -213,6 +318,44 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
+  sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
+  `failed` logs one `error`.
+- **messaging-plugin** (#663) — Logs and the `x-setu-error` header no longer quote a message that is
+  not valid JSON; except on Redis Streams they name `UnreadableMessageError`.
+- **messaging-plugin** (#663) — On Redis Streams a batch that is delivered again keeps to `maxSize`,
+  and a message that cannot be read no longer holds back the rest when its dead-letter copy fails.
+- **messaging-plugin** (#663) — A responder ignores a request whose reply address is no reply inbox
+  (memory, Redis Streams, RabbitMQ, NATS) or no valid topic name (Kafka). A reply the broker refuses
+  is reported once, and the request is not handled again.
+- **messaging-plugin** (#663) — On RabbitMQ `publish()`, `request()` and replies go through a
+  channel of their own, separate from the subscriptions'.
+- **messaging-plugin** (#663) — When a publish or a subscribe finds the RabbitMQ exchange deleted,
+  the broker declares it and opens its subscriptions again. Restart every other process that
+  subscribes. `subscribe()`, and a `request()` that has to open its reply inbox, reject with
+  `BackendUnavailableError` (503) when the channel is lost.
+- **messaging-plugin** (#663) — NATS refuses to publish or subscribe to a topic with white space
+  (`TypeError`).
+- **messaging-plugin** (#663) — A Kafka consumer that kafkajs ends for good is logged with its topic
+  and group and makes the broker report unreachable.
+- **messaging-plugin** (#663) — A RabbitMQ message whose headers leave no room for the attempt
+  count, or cannot be written again, is dead-lettered after its first attempt, without those
+  headers. Publishing headers over 64 KiB or the connection's frame size is refused (`RangeError`).
+  So is a message over the server's `max_message_size`, once the first one has closed the channel.
+- **messaging-plugin** (#663) — A stop waits at most 5 seconds for Redis to answer `QUIT`, then
+  closes the connection.
+- **messaging-plugin** (#663) — A stop while RabbitMQ is still connecting closes that connection,
+  and `connect()` rejects.
+- **messaging-plugin** (#663) — A Kafka publish that ends in a connection error or a request timeout
+  rejects with `BackendOutcomeUnknownError` (504) instead of the error of kafkajs.
+- **http-security-plugin** (#663) — `corsMiddleware` adds `Vary: Origin` to every response, also to
+  a request without `Origin`.
+- **scheduler-plugin** (#663) — Once the application begins to stop, no job fires again, and running
+  jobs are waited for before anything closes.
+- **graphql-plugin** (#663) — Every answer names `Accept` in `Vary`, and a persisted query still
+  runs when the cache store cannot save it.
+- **idempotency-plugin** (#663) — The Redis store closes a client made by `fromNodeRedis(() => ...)`
+  when the application stops; it kept the process running.
 - **auth-plugin** (#662) — Stricter validation of identity values, options, keys, and provider and
   store answers; `503` while a sign-in store is down.
 - **cli** (PR pending) — In a new full-stack project, the sign-in guard and the README say how to
@@ -301,6 +444,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
+  so a shared cache can keep tenants apart.
+- **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
+  the cache.
 - **database-plugin** (#661) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take text or a
   number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
 - **database-plugin** (#661) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key of

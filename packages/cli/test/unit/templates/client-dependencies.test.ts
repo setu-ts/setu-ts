@@ -87,11 +87,11 @@ describe('withClientDependencies', () => {
   it('declares each client for both manifest kinds, keeping what the host had', () => {
     const seeded = { ...host, extraDependencies: { kept: '1' }, extraImports: { kept: 'x' } };
     const out = withClientDependencies(seeded, ['ioredis', 'amqplib']);
-    expect(out.extraDependencies).toEqual({ kept: '1', ioredis: '5.x', amqplib: '0.10.x' });
+    expect(out.extraDependencies).toEqual({ kept: '1', ioredis: '5.x', amqplib: '^2.4.5' });
     expect(out.extraImports).toEqual({
       kept: 'x',
       ioredis: 'npm:ioredis@5.x',
-      amqplib: 'npm:amqplib@0.10.x',
+      amqplib: 'npm:amqplib@^2.4.5',
     });
     // The input is not mutated.
     expect(seeded.extraDependencies).toEqual({ kept: '1' });

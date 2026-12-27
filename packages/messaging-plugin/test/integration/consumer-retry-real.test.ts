@@ -144,6 +144,63 @@ describe('REAL RabbitMQ consumer retry', () => {
     }
   });
 
+  it('dead-letters a message whose headers leave no room for its own', guard, async () => {
+    const f = await fixture([200]);
+    let good = 0;
+    const app = f.application((message) => {
+      if (message !== 'good') throw Error('always');
+      good++;
+    });
+    try {
+      await app.start();
+      // Another client may fill the 65,536 bytes amqplib has for a header table.
+      const send = (body: string, headers: object): Promise<void> =>
+        new Promise((resolve, reject) => {
+          const content = Buffer.from(JSON.stringify(body));
+          f.channel.sendToQueue(f.queue, content, { headers }, (error) =>
+            error === null || error === undefined ? resolve() : reject(error as Error),
+          );
+        });
+      await send('large', { big: 'y'.repeat(65_500) });
+      await send('good', {});
+      await until(() => good === 1);
+      await until(() => f.logger.entries.some(({ message }) => message.includes('lacks headers')));
+      const copy = await f.channel.get(`${f.queue}.dead`, { noAck: true });
+      if (copy === false) throw Error('Expected retained dead letter');
+      expect(JSON.parse(copy.content.toString())).toBe('large');
+      expect(copy.properties.headers).toMatchObject({ 'x-setu-attempts': 1 });
+      expect(copy.properties.headers).not.toHaveProperty('big');
+      expect((await f.channel.checkQueue(f.queue)).messageCount).toBe(0);
+    } finally {
+      await app.stop();
+      await f.close();
+    }
+  });
+
+  it('ends a request whose reply is larger than the server takes', guard, async () => {
+    const f = await fixture();
+    const app = f.application(() => {});
+    try {
+      await app.start();
+      const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+      let runs = 0;
+      // The default `max_message_size` is 16 MiB.
+      const responder = await broker.respond<number, string>(`${f.topic}.rpc`, (size) => {
+        runs++;
+        return 'x'.repeat(size);
+      });
+      const asked = broker.request(`${f.topic}.rpc`, 17_000_000, { timeoutMs: 8_000 });
+      await expect(asked).rejects.toThrow();
+      expect(runs).toBeLessThanOrEqual(2);
+      expect(runs).toBeGreaterThan(0);
+      await expect(broker.request(`${f.topic}.rpc`, 3, { timeoutMs: 5_000 })).resolves.toBe('xxx');
+      await responder.unsubscribe();
+    } finally {
+      await app.stop();
+      await f.close();
+    }
+  });
+
   for (const kind of ['retry', 'dead'] as const) {
     it(
       `recovers the original when the ${kind} destination disappears before disposition`,
@@ -318,14 +375,8 @@ describe('REAL RabbitMQ consumer retry', () => {
         expect(dead.properties.deliveryMode).toBe(2);
         const copied = dead.properties.headers!;
         expect(copied.traceparent).toBe('trace-canary');
-        // amqplib decodes a header table with `fields[key] = value`. Deno ships without the
-        // `__proto__` accessor, so that creates an own property and the broker copies it; Node runs
-        // the setter, which ignores a string, so the header never reaches the broker at all.
-        const probe: Record<string, unknown> = {};
-        probe['__proto__'] = 'safe';
-        const assignmentKeepsProto = Object.hasOwn(probe, '__proto__');
-        expect(Object.hasOwn(copied, '__proto__')).toBe(assignmentKeepsProto);
-        if (assignmentKeepsProto) expect(copied['__proto__']).toBe('safe');
+        // amqplib 2 reads it as a header like any other.
+        expect(Object.getOwnPropertyDescriptor(copied, '__proto__')?.value).toBe('safe');
         expect(Object.getPrototypeOf(copied)).toBe(Object.prototype);
         expect(copied['x-setu-attempts']).toBe(3);
         expect(copied['x-setu-topic']).toBe(f.topic);

@@ -103,7 +103,7 @@ describe('NatsBroker.subscribeBatch', () => {
     await broker.disconnect();
   });
 
-  it('an undecodable payload fails the batch the same way a throw does', async () => {
+  it('a payload that cannot be read is never handed over, and only it fails', async () => {
     const { runtime } = clockRuntime();
     const errors: string[] = [];
     const fakeConnection = new FakeNatsConnection({
@@ -127,11 +127,14 @@ describe('NatsBroker.subscribeBatch', () => {
     });
     await flush();
 
-    // The handler never ran: deserialization failed for the whole page.
     expect(calls).toBe(0);
-    expect(errors.some((message) => message.includes('Message batch handler failed'))).toBe(true);
+    expect(errors).toEqual([
+      expect.stringContaining('no NATS headers factory'),
+      'NATS message 1 of orders.created failed and was dead-lettered, attempts 1: ' +
+        'UnreadableMessageError: The message could not be read: SyntaxError',
+    ]);
     const js = fakeConnection.jetstream();
-    expect(js.deliveredMessages.every((message) => message.isNaked())).toBe(true);
+    expect(js.deliveredMessages.map((message) => message.isEnded())).toEqual([true]);
     await subscription.unsubscribe();
     await broker.disconnect();
   });

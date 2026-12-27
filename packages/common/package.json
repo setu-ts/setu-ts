@@ -44,6 +44,10 @@
       "types": "./dist/services/breaker-window.d.ts",
       "default": "./dist/services/breaker-window.js"
     },
+    "./response-cache": {
+      "types": "./dist/http/response-cache/index.d.ts",
+      "default": "./dist/http/response-cache/index.js"
+    },
     "./retry-delay": {
       "types": "./dist/services/retry-delay.d.ts",
       "default": "./dist/services/retry-delay.js"

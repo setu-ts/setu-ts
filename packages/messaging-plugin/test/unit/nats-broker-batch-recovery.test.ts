@@ -416,9 +416,7 @@ describe('NatsBroker.subscribeBatch fan-out consumer', () => {
     vi.spyOn(jsm.consumers, 'delete').mockRejectedValueOnce(new Error('timeout'));
 
     await expect(subscription.unsubscribe()).resolves.toBeUndefined();
-    expect(
-      errors.some((m) => m.startsWith('NatsBroker fan-out batch consumer delete failed')),
-    ).toBe(true);
+    expect(errors.some((m) => m.startsWith('NatsBroker consumer delete failed'))).toBe(true);
     await broker.disconnect();
   });
 

@@ -9,12 +9,26 @@ export interface FakeRedisOptions {
   now?: () => number;
   /** Redis 6.2 returns a null slot for a successfully claimed trimmed entry. */
   trimmedClaimReply?: 'null';
+  /** What the trim script answers: the group that holds the stream back. */
+  trimAnswer?: () => string;
   seededMessages?: Array<{
     id: string;
     payload: string;
     fields?: Readonly<Record<string, string>>;
   }>;
 }
+const CREATED_BY_FACTORY = Symbol.for('@setu-ts/common.redis.created-by-factory');
+
+/** Marks a client as one its receiver closes, as `fromNodeRedis(() => client)` does. */
+export function ownedByReceiver<T extends object>(client: T): T {
+  return Object.defineProperty(client, CREATED_BY_FACTORY, { value: true });
+}
+
+const numericId = (id: string): bigint => {
+  const [ms, seq] = id.split('-');
+  return BigInt(ms!) * 2n ** 64n + BigInt(seq ?? 0);
+};
+
 interface Pending {
   id: string;
   owner: string;
@@ -94,8 +108,17 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
   }
   #group(topic: string, group: string): Group {
     const state = this.#groups.get(topic)?.get(group);
-    if (!state) throw new Error('NOGROUP');
+    if (!state) throw new Error(`NOGROUP No such key '${topic}' or consumer group '${group}'`);
     return state;
+  }
+  /** The entries of a stream, for assertions. */
+  entries(topic: string): ReadonlyArray<[string, string[]]> {
+    return this.#streams.get(topic) ?? [];
+  }
+  /** Deletes a stream and its groups, as `DEL` and a flushed server do. */
+  drop(topic: string): boolean {
+    this.#groups.delete(topic);
+    return this.#streams.delete(topic);
   }
   #touch(group: Group, consumer: string, active: boolean): void {
     const previous = group.consumers.get(consumer);
@@ -113,10 +136,14 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
   ): Promise<string> {
     this.#record('xadd', [name, id, data, ...args]);
     if (this.#options.rejectXadd) throw new Error('XADD failed');
-    const parts = [id, ...(typeof data === 'string' ? [data] : data), ...args];
+    let parts = [id, ...(typeof data === 'string' ? [data] : data), ...args];
+    if (id === 'NOMKSTREAM') {
+      if (!this.#streams.has(name)) return null as unknown as string;
+      parts = parts.slice(1);
+    }
     const star = parts.indexOf('*');
-    const limited = id === 'MAXLEN';
-    const actualId = limited ? parts[star] : id;
+    const limited = parts[0] === 'MAXLEN';
+    const actualId = limited ? parts[star] : parts[0]!;
     const fields = parts.slice(limited ? star + 1 : 1);
     const entryId = actualId === '*' ? `0-${this.#sequence++}` : actualId;
     const stream = this.#streams.get(name) ?? [];
@@ -137,8 +164,10 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
       const groups = this.#groups.get(topic) ?? new Map<string, Group>();
       if (groups.has(group)) throw new Error('BUSYGROUP Consumer Group name already exists');
       const delivered = new Set<string>();
-      if (args[2] === '$') {
-        for (const [id] of this.#streams.get(topic) ?? []) delivered.add(id);
+      // `0-0`, the id a real stream never gives an entry, is one here.
+      const from = args[2] === '0' || args[2] === '0-0' ? -1n : undefined;
+      for (const [id] of this.#streams.get(topic) ?? []) {
+        if (args[2] === '$' || numericId(id) <= (from ?? numericId(args[2]!))) delivered.add(id);
       }
       groups.set(group, { delivered, pending: new Map(), consumers: new Map() });
       this.#groups.set(topic, groups);
@@ -191,10 +220,6 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
     const filtered = args[2] === 'IDLE';
     const threshold = filtered ? Number(args[3]) : 0;
     const [start, end, count, owner] = args.slice(filtered ? 4 : 2);
-    const numericId = (id: string): bigint => {
-      const [a, b] = id.split('-');
-      return BigInt(a) * 1000000n + BigInt(b);
-    };
     return [...this.#group(topic, group).pending.values()]
       .sort((a, b) => (numericId(a.id) < numericId(b.id) ? -1 : 1))
       .filter(
@@ -213,7 +238,12 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
   // eslint-disable-next-line require-await
   async xclaim(...args: string[]): Promise<Array<[string, string[]] | null>> {
     this.#record('xclaim', args);
-    const [topic, group, owner, minIdle, ...ids] = args;
+    const [topic, group, owner, minIdle, ...rest] = args;
+    const option = (name: string): number | undefined =>
+      rest.includes(name) ? Number(rest[rest.indexOf(name) + 1]) : undefined;
+    const ids = rest.filter((value) => /^\d+-\d+$/.test(value));
+    const [idle, deliveries] = [option('IDLE') ?? 0, option('RETRYCOUNT')];
+    const justId = rest.includes('JUSTID');
     const state = this.#group(topic, group);
     this.#touch(state, owner, false);
     const entries: Array<[string, string[]] | null> = [];
@@ -224,15 +254,16 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
       if (!entry) {
         if (this.#options.trimmedClaimReply === 'null') {
           pending.owner = owner;
-          pending.deliveredAt = this.#now();
-          pending.deliveries++;
+          pending.deliveredAt = this.#now() - idle;
+          pending.deliveries = deliveries ?? pending.deliveries + 1;
           entries.push(null);
         } else state.pending.delete(id);
         continue;
       }
       pending.owner = owner;
-      pending.deliveredAt = this.#now();
-      pending.deliveries++;
+      pending.deliveredAt = this.#now() - idle;
+      // `JUSTID` leaves the count alone; `RETRYCOUNT` sets it either way.
+      pending.deliveries = deliveries ?? pending.deliveries + (justId ? 0 : 1);
       entries.push(entry);
       this.#touch(state, owner, true);
     }
@@ -241,7 +272,19 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
   // eslint-disable-next-line require-await
   async xinfo(...args: string[]): Promise<unknown[][]> {
     this.#record('xinfo', args);
-    const [, topic, group] = args;
+    const [what, topic, group] = args;
+    if (what === 'STREAM') {
+      const stream = this.#streams.get(topic!);
+      if (stream === undefined) throw new Error('ERR no such key');
+      const lastId = stream.at(-1)?.[0] ?? '0-0';
+      return ['length', stream.length, 'last-generated-id', lastId] as unknown as unknown[][];
+    }
+    if (what === 'GROUPS') {
+      return [...(this.#groups.get(topic!) ?? [])].map(([name, { delivered }]) => {
+        const read = [...delivered].sort((a, b) => (numericId(a) < numericId(b) ? -1 : 1));
+        return ['name', name, 'last-delivered-id', read.at(-1) ?? '0-0'];
+      });
+    }
     const state = this.#group(topic, group);
     return [...state.consumers].map(([name, times]) => [
       'name',
@@ -254,10 +297,23 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
       times.activeAt < 0 ? -1 : this.#now() - times.activeAt,
     ]);
   }
-  // eslint-disable-next-line require-await
+
   async call(command: string, ...args: string[]): Promise<unknown> {
     this.#record('call', [command, ...args]);
+    if (command === 'DEL') return this.drop(args[0]!) ? 1 : 0;
+    if (command === 'EXPIRE') return this.#streams.has(args[0]!) ? 1 : 0;
     if (command !== 'EVAL') throw new Error('Unsupported command');
+    // Which entries the trim script removes is proven on a real Redis.
+    if (args[0]!.includes('XTRIM')) return this.#options.trimAnswer?.() ?? '';
+    if (args[0]!.includes('SETID')) return this.#moveBack(args[2]!, args[3]!, args[4]!);
+    if (args[0]!.includes('XCLAIM')) {
+      const [, , stream, name, owner, id, idle, count] = args as [string, ...string[]];
+      const own = await this.xpending(stream!, name!, id!, id!, '1', owner!);
+      if (own.length === 0) return 0;
+      const state = ['IDLE', idle!, 'RETRYCOUNT', count!, 'JUSTID'];
+      await this.xclaim(stream!, name!, owner!, '0', id!, ...state);
+      return 1;
+    }
     const [, , topic, group, self, threshold] = args;
     const state = this.#group(topic, group);
     let removed = 0;
@@ -272,6 +328,13 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
       }
     }
     return removed;
+  }
+  /** Undoes the delivery of everything after `id`, when something after it was delivered. */
+  #moveBack(topic: string, group: string, id: string): number {
+    const state = this.#group(topic, group);
+    const later = [...state.delivered].filter((entry) => numericId(entry) > numericId(id));
+    for (const entry of later) state.delivered.delete(entry);
+    return later.length > 0 ? 1 : 0;
   }
   // eslint-disable-next-line require-await
   async xack(topic: string, group: string, ...ids: string[]): Promise<number> {

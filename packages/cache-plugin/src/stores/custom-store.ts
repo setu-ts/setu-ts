@@ -47,6 +47,8 @@ export class CustomStore implements CacheStore {
    * probe and `reachable: 'unknown'`.
    */
   readonly isHealthy?: () => Promise<boolean>;
+  /** The wrapped store's own `setNow`; absent when it has none. */
+  readonly setNow?: <T>(key: string, value: T, ttlSeconds?: number) => Promise<void>;
 
   /**
    * @param store - The application-built cache store to wrap
@@ -59,6 +61,14 @@ export class CustomStore implements CacheStore {
       // `this` must see its own.
       this.isHealthy = (): Promise<boolean> => probe.call(store);
     }
+    if (store.setNow !== undefined) {
+      this.setNow = (key, value, ttlSeconds) => store.setNow!(key, value, ttlSeconds);
+    }
+  }
+
+  /** The wrapped store's own default, which it applies when `set` gets no TTL. */
+  get defaultTtlSeconds(): number | undefined {
+    return this.#store.defaultTtlSeconds;
   }
 
   /** Resolves without touching the wrapped store — the application owns it. */

@@ -7,7 +7,13 @@
  * @module
  */
 
-import { deadlineRangeError, watchConnection } from '@setu-ts/common';
+import {
+  closeOwnedRedisClient,
+  closesGivenRedisClient,
+  deadlineRangeError,
+  openGivenRedisClient,
+  watchConnection,
+} from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import { JobPriorityUnsupportedError, QueueRateLimitUnsupportedError } from '@setu-ts/common';
 import { StaleClaimError } from '../errors.ts';
@@ -246,24 +252,6 @@ async function resolveClient(
 const DISCONNECTED_STATUSES: ReadonlySet<string> = new Set(['reconnecting', 'close', 'end']);
 
 /**
- * QUIT, and when it rejects (an unreachable server), a forced `disconnect()`:
- * a built ioredis client whose QUIT failed keeps reconnecting, and once its
- * listener is detached each failure reaches the console (M131a audit R3-3).
- *
- * @param client - The client to close
- * @throws The QUIT failure, after the forced disconnect
- */
-async function quitOrForce(client: { quit(): Promise<unknown> }): Promise<void> {
-  try {
-    await client.quit();
-  } catch (error) {
-    const force = (client as { disconnect?: unknown }).disconnect;
-    if (typeof force === 'function') (force as () => void).call(client);
-    throw error;
-  }
-}
-
-/**
  * Redis queue adapter implementation.
  *
  * Uses Redis sorted sets (ZSET) for ready/processing/dead sets and
@@ -401,23 +389,29 @@ export class RedisQueue implements QueueAdapter {
     // stacked: each attempt would otherwise add a listener pair (N-3).
     this.#watch?.detach();
     this.#watch = watch;
-    if (typeof client.connect === 'function') {
-      try {
+    try {
+      if (this.#injectedClient !== undefined) {
+        // A given client is opened only while it waits; one already connecting
+        // or ready is left to the connection the application started.
+        await openGivenRedisClient(client);
+      } else if (typeof client.connect === 'function') {
         await client.connect();
-      } catch (error) {
-        // A client this component built keeps reconnecting after a failed
-        // connect; stop it before its listener comes off, or every retry prints
-        // to the console. An injected client stays the caller's (CodeRabbit #543).
-        if (this.#injectedClient === undefined) {
-          const force = (client as { disconnect?: unknown }).disconnect;
-          if (typeof force === 'function') (force as () => void).call(client);
-        }
-        // Only this attempt's watch: a concurrent attempt may have replaced it
-        // with its own, which must stay attached (audit R3-2).
-        watch.detach();
-        if (this.#watch === watch) this.#watch = undefined;
-        throw error;
       }
+    } catch (error) {
+      // A client this component built from a URL keeps reconnecting after a
+      // failed connect; stop it before its listener comes off, or every retry
+      // prints to the console. A given client stays the caller's — even one a
+      // factory created, which this component closes, is left openable for a
+      // retry; the final disconnect closes it.
+      if (this.#injectedClient === undefined) {
+        const force = (client as { disconnect?: unknown }).disconnect;
+        if (typeof force === 'function') (force as () => void).call(client);
+      }
+      // Only this attempt's watch: a concurrent attempt may have replaced it
+      // with its own, which must stay attached (audit R3-2).
+      watch.detach();
+      if (this.#watch === watch) this.#watch = undefined;
+      throw error;
     }
     this.#ready = true;
     this.#installProbe();
@@ -488,8 +482,14 @@ export class RedisQueue implements QueueAdapter {
     const watch = this.#watch;
     this.#watch = undefined;
     try {
-      if (this.#client) {
-        await quitOrForce(this.#client);
+      // A client this component built from a URL, or one a factory created, is
+      // ours to close. A client the application passed in stays open for the
+      // application; only our listener comes off.
+      if (
+        this.#client &&
+        (this.#injectedClient === undefined || closesGivenRedisClient(this.#client))
+      ) {
+        await closeOwnedRedisClient(this.#client, this.#ready);
       }
     } finally {
       watch?.detach();

@@ -153,6 +153,23 @@ export class OutboxNotReadyError extends Error {
 }
 
 /**
+ * Rejected by `IOutbox.releaseFailed` when the selected store does not
+ * implement the optional `releaseFailed` member. The store must add it to
+ * release every failed row at once; releasing rows one at a time through
+ * `release` remains available.
+ *
+ * @since 0.15.0
+ */
+export class OutboxReleaseFailedUnsupportedError extends Error {
+  constructor() {
+    super(
+      'outbox: this store does not support releaseFailed — add the optional releaseFailed member to the store to release every failed row at once',
+    );
+    this.name = 'OutboxReleaseFailedUnsupportedError';
+  }
+}
+
+/**
  * Rejects application `start()` when a store's startup `verify()` did not
  * settle within `relay.storeTimeoutMs` — a database that accepts the
  * connection and never answers. Without the bound, `start()` would wait for

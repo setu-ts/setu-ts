@@ -20,17 +20,13 @@ const redisUrl = process.env['REDIS_URL'];
 /**
  * Adapts a real ioredis `Redis` to the structural `IRedisQueueClient` the
  * queue takes: the `status` field is the driver's own (the fix reads it), and
- * `zrangebyscore` is reshaped from ioredis's `LIMIT`-token form to the
- * interface's positional clause. `quit` is the ioredis `disconnect` (a clean
- * teardown that does not flush a closed port's offline queue).
+ * `quit` is the ioredis `disconnect` (a clean teardown that does not flush a
+ * closed port's offline queue).
  */
 function toQueueClient(raw: Redis): IRedisQueueClient {
   return {
     zadd: (key, score, member) => raw.zadd(key, score, member),
-    zrangebyscore: (key, min, max, ...limitClause) =>
-      limitClause.length === 3
-        ? raw.zrangebyscore(key, min, max, 'LIMIT', limitClause[1], limitClause[2])
-        : raw.zrangebyscore(key, min, max),
+    zrangebyscore: raw.zrangebyscore.bind(raw),
     zrem: (key, ...members) => raw.zrem(key, ...members),
     hset: (key, field, value) => raw.hset(key, field, value),
     hget: (key, field) => raw.hget(key, field),

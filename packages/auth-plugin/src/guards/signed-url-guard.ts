@@ -4,7 +4,12 @@
  *
  * @module
  */
-import { CAPABILITIES, requestOriginOf, respondWithError } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  markAccessDecided,
+  requestOriginOf,
+  respondWithError,
+} from '@setu-ts/common';
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 
 /**
@@ -72,6 +77,7 @@ export function requireSignedUrl(options: RequireSignedUrlOptions = {}): Middlew
       });
       return;
     }
+    markAccessDecided(ctx);
     await next();
   };
 }
