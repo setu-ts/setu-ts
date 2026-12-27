@@ -68,7 +68,7 @@ const MARKER_KINDS: readonly MarkerKind[] = ['revoked', 'superseded'];
  */
 const SUCCESSOR_PREFIX = 'successor';
 
-/** The field of a successor link naming the new id. */
+/** The field of a successor link, and of a regeneration's `superseded` marker, naming the new id. */
 const SUCCESSOR_FIELD = 'next';
 
 /**
@@ -475,6 +475,7 @@ export class SessionService implements ISessionService {
     // The id an earlier regeneration of the same session moved it to. A sign-out there marks only
     // the ids from there on. Read just before this commit's own link replaces that one.
     let renewed: string | undefined;
+    let replaced: string | undefined;
     if (session.wasRegenerated && source !== null && !cookieHeld) {
       renewed = await this.#successorOf(source);
       if (await this.#endedSince(renewed)) {
@@ -491,7 +492,7 @@ export class SessionService implements ISessionService {
         if (cookieHeld) {
           await this.#revoke(source, 'revoked');
         } else {
-          await this.#revoke(source, 'superseded', snapshot.id);
+          replaced = await this.#revoke(source, 'superseded', snapshot.id);
         }
       } else if (cookieHeld && source !== null) {
         // Moving a stored session into the cookie (a logout by `clear()`)
@@ -502,7 +503,7 @@ export class SessionService implements ISessionService {
 
       if (!cookieHeld) {
         await store.write(snapshot.id, snapshot.data, ttlMs);
-        if (await this.#fenced(session, source, snapshot.id, renewed)) {
+        if (await this.#fenced(session, source, snapshot.id, [renewed, replaced])) {
           return this.#refused(ctx);
         }
       }
@@ -619,8 +620,12 @@ export class SessionService implements ISessionService {
    * other — the regeneration refuses, or the sign-out ends the new session. A
    * failed regeneration's cleanup writes only the `superseded` marker, never
    * the link. The link names one successor: when two requests regenerate the
-   * same id, the later link overwrites the earlier, and a sign-out racing both
-   * follows only the id the later one names.
+   * same id, the later link overwrites the earlier. The `superseded` marker
+   * names the new id too, and is read between the link write and its own: of
+   * two regenerations, either this one finds the other's id there, or the
+   * other finds this one's link at its fence.
+   *
+   * @returns The id another regeneration of `id` had moved the session to
    */
   async #revoke(
     id: string,
@@ -628,27 +633,32 @@ export class SessionService implements ISessionService {
     successor?: string,
     visited: Set<string> = new Set(),
     followChain = true,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const store = this.#store!;
     const ttlMs = this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS;
     visited.add(id);
     let fault: { readonly error: unknown } | undefined;
+    let replaced: string | undefined;
     if (successor !== undefined) {
       // Before the marker, so the link exists whenever a sign-out can see the regeneration at all.
       // A failed link write still marks and deletes the old id below: the commit then throws
       // before writing the new row, so no successor exists for a link to name.
       try {
-        await store.write(
-          `${SUCCESSOR_PREFIX}:${id}`,
-          { [MARKER_FIELD]: SUCCESSOR_PREFIX, [SUCCESSOR_FIELD]: successor },
-          ttlMs,
-        );
+        await this.#link(id, successor);
+        replaced = await this.#successorOf(id, 'superseded');
       } catch (error) {
         fault = { error };
       }
     }
     try {
-      await store.write(`${kind}:${id}`, { [MARKER_FIELD]: kind }, ttlMs);
+      await store.write(
+        `${kind}:${id}`,
+        {
+          [MARKER_FIELD]: kind,
+          ...(successor === undefined ? {} : { [SUCCESSOR_FIELD]: successor }),
+        },
+        ttlMs,
+      );
     } catch (error) {
       fault ??= { error };
     }
@@ -666,6 +676,7 @@ export class SessionService implements ISessionService {
         await this.#revoke(next, 'revoked', undefined, visited);
       }
     }
+    return replaced;
   }
 
   /**
@@ -680,11 +691,32 @@ export class SessionService implements ISessionService {
     }
   }
 
-  /** The id a committed regeneration of `id` moved the session to, from its successor link. */
-  async #successorOf(id: string): Promise<string | undefined> {
-    const row = await this.#store!.read(`${SUCCESSOR_PREFIX}:${id}`);
+  /** Writes the link a sign-out of `id` follows to `next`; it lives as long as a marker. */
+  #link(id: string, next: string): Promise<void> {
+    return this.#store!.write(
+      `${SUCCESSOR_PREFIX}:${id}`,
+      { [MARKER_FIELD]: SUCCESSOR_PREFIX, [SUCCESSOR_FIELD]: next },
+      this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS,
+    );
+  }
+
+  /**
+   * Links two regenerations of one id to each other, so a sign-out of either ends both. A link the
+   * sibling already has stays: it names the id that session itself moved to.
+   */
+  async #linkBoth(written: string, sibling: string): Promise<void> {
+    await this.#link(written, sibling);
+    if ((await this.#successorOf(sibling)) === undefined) await this.#link(sibling, written);
+  }
+
+  /** The id a regeneration of `id` moved the session to, from its link or its `superseded` marker. */
+  async #successorOf(
+    id: string,
+    kind: typeof SUCCESSOR_PREFIX | 'superseded' = SUCCESSOR_PREFIX,
+  ): Promise<string | undefined> {
+    const row = await this.#store!.read(`${kind}:${id}`);
     const next = row?.[SUCCESSOR_FIELD];
-    return row?.[MARKER_FIELD] === SUCCESSOR_PREFIX && typeof next === 'string' && !isMarkerId(next)
+    return row?.[MARKER_FIELD] === kind && typeof next === 'string' && !isMarkerId(next)
       ? next
       : undefined;
   }
@@ -715,15 +747,17 @@ export class SessionService implements ISessionService {
   /**
    * The write-then-verify fence, run after a commit's row write: a write to
    * the restored id checks both markers of that id, and a regenerating write
-   * checks that its source, and the session `renewed` names, were not signed
-   * out meanwhile. When the check fails,
-   * or the check itself throws, the commit deletes its own write.
+   * checks that its source, its own new id and the sessions other
+   * regenerations of the source moved to (`others`, and the link read again)
+   * were not signed out meanwhile. It links itself with those sessions first.
+   * When the check fails, or the check itself throws, the commit deletes its
+   * own write.
    */
   async #fenced(
     session: Session,
     source: string | null,
     written: string,
-    renewed: string | undefined,
+    others: readonly (string | undefined)[],
   ): Promise<boolean> {
     if (source === null) {
       // A fresh id with no stored source: no other request can hold it.
@@ -732,15 +766,21 @@ export class SessionService implements ISessionService {
     const kinds: readonly MarkerKind[] = session.wasRegenerated ? ['revoked'] : MARKER_KINDS;
     let marked: boolean;
     try {
-      // The link is read again: another regeneration may have replaced this commit's own meanwhile.
-      const [revoked, link] = await Promise.all([
-        this.#hasMarker(source, kinds),
-        session.wasRegenerated ? this.#successorOf(source) : undefined,
-      ]);
-      marked =
-        revoked ||
-        (await this.#endedSince(renewed)) ||
-        (link !== written && (await this.#endedSince(link)));
+      if (session.wasRegenerated) {
+        const siblings = new Set([...others, await this.#successorOf(source)]);
+        siblings.delete(undefined);
+        siblings.delete(written);
+        // Before the checks, so that a sign-out of either session sees the link or is seen here.
+        for (const sibling of siblings) await this.#linkBoth(written, sibling!);
+        const ended = await Promise.all([
+          this.#hasMarker(source, kinds),
+          this.#hasMarker(written, kinds),
+          ...[...siblings].map((id) => this.#endedSince(id)),
+        ]);
+        marked = ended.includes(true);
+      } else {
+        marked = await this.#hasMarker(source, kinds);
+      }
     } catch (error) {
       await this.#store!.destroy(written).catch(() => false);
       throw error;

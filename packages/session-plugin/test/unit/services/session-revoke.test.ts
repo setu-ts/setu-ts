@@ -176,9 +176,13 @@ describe('revocation markers', () => {
     store.calls.length = 0;
     expect(await service.commit(c.ctx, s)).toBe('written');
     expect(store.rows.get(`successor:${id}`)).toEqual({ __setu_marker: 'successor', next: s.id });
-    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded' });
-    // After the three reads: the link, then the marker.
-    expect(store.calls.slice(3, 5)).toEqual([`write:successor:${id}`, `write:superseded:${id}`]);
+    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded', next: s.id });
+    // After the three reads: the link, then the marker, read before it is replaced.
+    expect(store.calls.slice(3, 6)).toEqual([
+      `write:successor:${id}`,
+      `read:superseded:${id}`,
+      `write:superseded:${id}`,
+    ]);
   });
 
   it('a failed link write still marks and deletes the old id, then rethrows', async () => {
@@ -191,7 +195,7 @@ describe('revocation markers', () => {
     store.failing = { step: 'write', key: (k) => k.startsWith('successor:') };
     await expect(service.commit(c.ctx, s)).rejects.toThrow('write failed');
     expect(store.rows.has(id)).toBe(false);
-    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded' });
+    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded', next: s.id });
     expect(store.rows.has(s.id)).toBe(false);
   });
 
@@ -381,11 +385,13 @@ describe('revocation markers', () => {
       `read:${id}`,
       `read:successor:${id}`,
       `write:successor:${id}`,
+      `read:superseded:${id}`,
       `write:superseded:${id}`,
       `destroy:${id}`,
       `write:${s.id}`,
-      `read:revoked:${id}`,
       `read:successor:${id}`,
+      `read:revoked:${id}`,
+      `read:revoked:${s.id}`,
     ]);
   });
 

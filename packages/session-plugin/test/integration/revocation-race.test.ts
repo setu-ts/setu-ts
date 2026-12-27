@@ -233,6 +233,48 @@ class PausingStore implements ISessionStore {
   }
 }
 
+/** A store whose next read or write of a matching id pauses after it lands, until released. */
+class GatedStore implements ISessionStore {
+  readonly #rows = new Map<string, SessionData>();
+  readonly #holds: {
+    op: 'read' | 'write';
+    matches: (id: string) => boolean;
+    landed: () => void;
+    gate: Promise<void>;
+  }[] = [];
+
+  hold(op: 'read' | 'write', matches: (id: string) => boolean) {
+    let land = (): void => {};
+    let release = (): void => {};
+    const landed = new Promise<void>((resolve) => (land = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    this.#holds.push({ op, matches, landed: land, gate });
+    return { landed, release };
+  }
+
+  async #pause(op: 'read' | 'write', id: string): Promise<void> {
+    const index = this.#holds.findIndex((hold) => hold.op === op && hold.matches(id));
+    const [hold] = index === -1 ? [] : this.#holds.splice(index, 1);
+    hold?.landed();
+    await hold?.gate;
+  }
+
+  async read(id: string): Promise<SessionData | null> {
+    const row = this.#rows.get(id) ?? null;
+    await this.#pause('read', id);
+    return row;
+  }
+
+  async write(id: string, data: SessionData): Promise<void> {
+    this.#rows.set(id, data);
+    await this.#pause('write', id);
+  }
+
+  destroy(id: string): Promise<boolean> {
+    return Promise.resolve(this.#rows.delete(id));
+  }
+}
+
 /** A store that pauses after the `nth` read of one id, until released. */
 class ReadPausingStore implements ISessionStore {
   readonly #inner: ISessionStore;
@@ -535,6 +577,85 @@ describe('a sign-out of the renewed session while a late regeneration writes', (
   });
 });
 
+describe('two regenerations of one id, the later one replacing the link of the earlier', () => {
+  const link = (id: string) => id.startsWith('successor:');
+  const marker = (id: string) => id.startsWith('superseded:');
+
+  /** Holds the late one after it read no link; the first gets as far as `reaches`, or commits. */
+  async function overlapping(reaches: ((id: string) => boolean) | undefined) {
+    const store = new GatedStore();
+    const service = await createService(store);
+    const cookie = await signedIn(service);
+    const [late, first] = await Promise.all(
+      [0, 1].map(async () => {
+        const { ctx, response } = makeContext({ headers: { cookie } });
+        const session = await service.load(ctx);
+        session.regenerate();
+        return { ctx, response, session };
+      }),
+    );
+    const lateRead = store.hold('read', link);
+    const lateCommit = service.commit(late!.ctx, late!.session);
+    await lateRead.landed;
+    const firstWrite = reaches === undefined ? undefined : store.hold('write', reaches);
+    const firstCommit = service.commit(first!.ctx, first!.session);
+    await (firstWrite === undefined ? firstCommit : firstWrite.landed);
+    const lateRow = store.hold('write', (id) => id === late!.session.id);
+    lateRead.release();
+    await lateRow.landed;
+    firstWrite?.release();
+    expect(await firstCommit).toBe('written');
+    const cookieIn = (request: typeof late) => cookieOf(request!.response.setCookies());
+    return {
+      service,
+      late: () => cookieIn(late),
+      first: () => cookieIn(first),
+      finishLate: () => (lateRow.release(), lateCommit),
+      signOut: async (signedInCookie: string) => {
+        const { ctx } = makeContext({ headers: { cookie: signedInCookie } });
+        const session = await service.load(ctx);
+        session.destroy();
+        await service.commit(ctx, session);
+      },
+    };
+  }
+
+  const ORDERS: [string, ((id: string) => boolean) | undefined][] = [
+    ['wrote its link', link],
+    ['wrote its marker', marker],
+    ['committed', undefined],
+  ];
+
+  it.each(ORDERS)('a sign-out meanwhile is seen when the first %s', async (_name, reaches) => {
+    const race = await overlapping(reaches);
+    await race.signOut(race.first());
+    expect(await race.finishLate()).toBe('refused');
+  });
+
+  it.each(
+    ORDERS.flatMap(([name, reaches]) => [
+      [name, 'first', reaches] as const,
+      [name, 'late', reaches] as const,
+    ]),
+  )(
+    'when the first %s, a sign-out from the %s one afterwards ends both',
+    async (_n, from, reaches) => {
+      const race = await overlapping(reaches);
+      expect(await race.finishLate()).toBe('written');
+      await race.signOut(race[from]());
+      expect(await userOf(race.service, race.first())).toBeUndefined();
+      expect(await userOf(race.service, race.late())).toBeUndefined();
+    },
+  );
+
+  it.each(ORDERS)('both stay signed in without one when the first %s', async (_name, reaches) => {
+    const race = await overlapping(reaches);
+    expect(await race.finishLate()).toBe('written');
+    expect(await userOf(race.service, race.first())).toBe('u1');
+    expect(await userOf(race.service, race.late())).toBe('u1');
+  });
+});
+
 describe('a sign-out racing a regeneration past its fence', () => {
   it('also ends the session the regeneration moved to', async () => {
     const store = new ReadPausingStore(memoryStore());
@@ -711,7 +832,10 @@ describe('a commit that stalls past every marker after its age check', () => {
     expect(await committing).toBe('refused');
     expect(await store.read(s.id)).toBeNull();
     expect(await store.read(oldId)).toBeNull();
-    expect(await store.read(`superseded:${oldId}`)).toEqual({ __setu_marker: 'superseded' });
+    expect(await store.read(`superseded:${oldId}`)).toEqual({
+      __setu_marker: 'superseded',
+      next: s.id,
+    });
     expect(await store.read(`revoked:${oldId}`)).toBeNull();
   });
 });
