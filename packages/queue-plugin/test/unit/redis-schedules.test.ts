@@ -14,7 +14,7 @@ import {
 import type { IRecurringOccurrence } from '../../src/adapters/queue-adapter.ts';
 import { RedisSchedules } from '../../src/adapters/redis-schedules.ts';
 import type { IRedisQueueClient, StoredJob } from '../../src/interfaces/index.ts';
-import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
+import { FakeEvalRedisClient, FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 import { active, everyMinute, row } from '../fixtures/recurring.ts';
 
 const KEYS = ['q:schedules', 'q:schedules.due', 'q:schedules.epoch'] as const;
@@ -485,4 +485,28 @@ it('gives a restored schedule without eval the due time that an earlier try did 
   failing = false;
   expect((await store.due(client, () => 'e3', active)).restoreError).toBeUndefined();
   await expect(fake.call('ZRANGE', KEYS[1], 0, -1)).resolves.toContain('a');
+});
+
+it.each(['with', 'without'])('reads past schedules that cannot be fired, %s eval', async (kind) => {
+  const fake = kind === 'with' ? new FakeEvalRedisClient() : new FakeRedisClient();
+  await fake.connect();
+  for (let i = 0; i < 230; i++) {
+    const id = `s${String(i).padStart(3, '0')}`;
+    await fake.call('HSET', KEYS[0], id, body(id));
+    await fake.call('ZADD', KEYS[1], i, id);
+  }
+  const store = new RedisSchedules('q:', () => {});
+  const read = async () => (await store.due(fake, () => 'e', active)).due;
+  const jobKeys = ['q:jobs', 'q:ready', ''] as const;
+  const first = await read();
+  expect([first.length, first[0]!.id]).toEqual([100, 's000']);
+  // 40 of them leave the due set; the other 60 cannot be fired.
+  for (const due of first.slice(0, 40)) {
+    expect(await store.fire(fake, due, null, active, jobKeys)).toBe(true);
+  }
+  const second = await read();
+  expect([second.length, second[0]!.id]).toEqual([100, 's100']);
+  const third = await read();
+  expect([third.length, third[0]!.id]).toEqual([30, 's200']);
+  expect((await read())[0]!.id).toBe('s040');
 });

@@ -479,6 +479,9 @@ export const RABBITMQ_MAX_PRIORITY = 9;
 /** How long a dead letter that RabbitMQ refused waits before it is published again. */
 const DEAD_LETTER_RETRY_MS = 60_000;
 
+/** How often a job name that stays blocked is reported again. */
+const BLOCKED_WARNING_MS = 60_000;
+
 /** The most refused dead letters one reserve call publishes again. */
 const MAX_DEAD_LETTER_RETRIES = 10;
 
@@ -522,8 +525,9 @@ export class RabbitMqQueue implements QueueAdapter {
   #topology = new Map<'delivery' | 'levels', Promise<void>>();
   #nextUndeliverableCheck = -Infinity;
   #hasUndeliverable = false;
-  #quarantineBlocked = new Set<string>();
-  #copiesBlocked = new Set<string>();
+  /** Per job name, when a blocked move or copy was last reported. */
+  readonly #quarantineBlocked = new Map<string, number>();
+  readonly #copiesBlocked = new Map<string, number>();
   #rememberedAttempts = new Map<string, number>();
   /** Whether the no-confirm-channel warning has been reported (once). */
   #warnedUnconfirmed = false;
@@ -1469,6 +1473,11 @@ export class RabbitMqQueue implements QueueAdapter {
         if (job.attempts <= job.maxAttempts) {
           const copied = await this.#copyRedelivery(channel, job, msg);
           if (copied === 'stop') break;
+          if (copied === 'uncopyable') {
+            skipped++;
+            if (!(await this.#quarantine(channel, name, msg))) break;
+            continue;
+          }
           if (copied === 'copied') {
             this.#rememberedAttempts.delete(attemptKey);
             skipped++;
@@ -1511,16 +1520,17 @@ export class RabbitMqQueue implements QueueAdapter {
     channel: IAmqpQueueChannel,
     job: StoredJob,
     msg: IAmqpQueueMessage,
-  ): Promise<'copied' | 'stop' | 'dispatch' | 'last'> {
+  ): Promise<'copied' | 'stop' | 'dispatch' | 'last' | 'uncopyable'> {
+    const content = this.#storeCopy(job);
+    if (content === null) return 'uncopyable';
     try {
-      await this.#publishJob(channel, job, this.#storeCopy(job), 0, 'copy');
+      await this.#publishJob(channel, job, content, 0, 'copy');
     } catch (error) {
-      if (!this.#copiesBlocked.has(job.name)) {
-        this.#copiesBlocked.add(job.name);
-        this.#warn(
-          `RabbitMQ could not copy redelivered job ${JSON.stringify(job.id)}: ${describeError(this.#diagnostic(error))}`,
-        );
-      }
+      this.#warnBlocked(
+        this.#copiesBlocked,
+        job.name,
+        `RabbitMQ could not copy redelivered job ${JSON.stringify(job.id)}: ${describeError(this.#diagnostic(error))}`,
+      );
       // On a closed channel the delivery is no longer ours, so it must not run here.
       if (!this.#canSettle(channel)) return 'stop';
       if (
@@ -1539,7 +1549,7 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   /**
-   * Moves an unreadable message into the dead queue with its bytes unchanged,
+   * Moves a message that cannot be read, or not be written again, into the dead queue with its bytes unchanged,
    * then acks it, and warns without echoing the body.
    */
   async #quarantine(
@@ -1554,13 +1564,12 @@ export class RabbitMqQueue implements QueueAdapter {
         this.#publish(channel, name, { exchange: '', key: dead }, msg.content, source, signal),
       );
     } catch (error) {
-      if (!this.#quarantineBlocked.has(name)) {
-        this.#quarantineBlocked.add(name);
-        this.#warn(
-          `${source}: a RabbitMQ message that is not a stored job could not be moved to the dead queue; ` +
-            `it stays unacknowledged until the channel closes: ${describeError(this.#diagnostic(error))}`,
-        );
-      }
+      this.#warnBlocked(
+        this.#quarantineBlocked,
+        name,
+        `${source}: a RabbitMQ message that is not a stored job could not be moved to the dead queue; ` +
+          `it stays unacknowledged until the channel closes: ${describeError(this.#diagnostic(error))}`,
+      );
       return false;
     }
     channel.ack(msg);
@@ -1569,6 +1578,14 @@ export class RabbitMqQueue implements QueueAdapter {
       'queue-plugin: a RabbitMQ message that is not a stored job was moved to the dead queue',
     );
     return true;
+  }
+
+  #warnBlocked(blocked: Map<string, number>, name: string, message: string): void {
+    const now = this.#runtime.hrtime();
+    const last = blocked.get(name);
+    if (last !== undefined && now - last < BLOCKED_WARNING_MS) return;
+    blocked.set(name, now);
+    this.#warn(message);
   }
 
   #diagnostic(error: unknown): unknown {
@@ -1626,7 +1643,9 @@ export class RabbitMqQueue implements QueueAdapter {
       held,
       async () => {
         const updated = { ...this.#readHeld(name, held.entry), availableAtMs, attempts };
-        await this.#publishJob(channel, updated, this.#storeCopy(updated), wait, 'requeue');
+        const content = this.#storeCopy(updated);
+        if (content === null) throw new Error('RabbitMQ could not copy a stored job');
+        await this.#publishJob(channel, updated, content, wait, 'requeue');
       },
       async (error) => {
         try {
@@ -1683,7 +1702,8 @@ export class RabbitMqQueue implements QueueAdapter {
   ): Promise<void> {
     const dead = this.#deadQueue(name);
     const source = this.#publishSource('dead-letter');
-    const content = this.#storeCopy(this.#readHeld(name, entry));
+    // A body that cannot be written again goes there with its bytes unchanged.
+    const content = this.#storeCopy(this.#readHeld(name, entry)) ?? entry.message.content;
     await this.#bounded(dead, source, async (signal) => {
       await this.#assertQueues(name, 'dead-letter');
       await this.#publish(channel, name, { exchange: '', key: dead }, content, source, signal, {
@@ -1743,11 +1763,15 @@ export class RabbitMqQueue implements QueueAdapter {
     return stored;
   }
 
-  #storeCopy(job: StoredJob): Buffer {
+  /**
+   * The body of a copy, or `null` when it cannot be written: the parser reads
+   * data nested more deeply than the serializer can write.
+   */
+  #storeCopy(job: StoredJob): Buffer | null {
     try {
       return Buffer.from(JSON.stringify(job), 'utf8');
     } catch {
-      throw new Error('RabbitMQ could not copy a stored job');
+      return null;
     }
   }
 
@@ -1801,10 +1825,13 @@ export class RabbitMqQueue implements QueueAdapter {
       if (this.#canSettle(channel) && attempts <= MAX_JOB_ATTEMPTS) {
         const job = this.#readHeld(name, entry);
         job.attempts = attempts;
-        await this.#publishJob(channel, job, this.#storeCopy(job), 0, 'copy', shutdown);
-        channel.ack(entry.message);
-        this.#rememberedAttempts.delete(entry.attemptKey);
-        return;
+        const content = this.#storeCopy(job);
+        if (content !== null) {
+          await this.#publishJob(channel, job, content, 0, 'copy', shutdown);
+          channel.ack(entry.message);
+          this.#rememberedAttempts.delete(entry.attemptKey);
+          return;
+        }
       }
     } catch {
       // A refused or unconfirmed copy cannot settle the original.

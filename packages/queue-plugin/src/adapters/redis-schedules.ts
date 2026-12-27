@@ -16,6 +16,7 @@ import {
 } from './queue-adapter.ts';
 import type { IRecurringBatch, IRecurringOccurrence } from './queue-adapter.ts';
 import {
+  DUE_SCHEDULES_LIMIT,
   DUE_SCHEDULES_SCRIPT,
   FIRE_SCHEDULE_SCRIPT,
   LIST_SCHEDULES_SCRIPT,
@@ -90,6 +91,10 @@ export class RedisSchedules {
   readonly #warn: (message: string) => void;
   #warnedEpoch: string | undefined;
   #legacyChecked = false;
+  /** Due rows to pass over, so that ones that cannot be fired do not hide the rest. */
+  #offset = 0;
+  /** Rows of the last batch that were not fired. */
+  #unfired = new Set<string>();
 
   /**
    * @param prefix - Queue key prefix
@@ -191,9 +196,17 @@ export class RedisSchedules {
   ): Promise<IRecurringBatch> {
     await this.#warnLegacy(client, active);
     if (!active()) return { nowMs: 0, due: [] };
+    this.#offset += this.#unfired.size;
+    this.#unfired.clear();
     const remembered = [...this.#remembered.values()];
     const snapshot = await this.#snapshot(client, remembered, active);
     if (!active()) return snapshot;
+    this.#unfired = new Set(snapshot.due.map(({ id }) => id));
+    if (this.#unfired.size < DUE_SCHEDULES_LIMIT) {
+      // The last batch: the next read starts at the front again.
+      this.#offset = 0;
+      this.#unfired.clear();
+    }
     // A same-epoch absence is a removal. Process all such results before
     // starting any write that might fail.
     for (const [index, entry] of remembered.entries()) {
@@ -245,6 +258,18 @@ export class RedisSchedules {
 
   /** Applies one fire while its connection and observed schedule are current. @since 0.15.0 */
   async fire(
+    client: IRedisQueueClient,
+    row: IRecurringOccurrence,
+    next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
+    active: () => boolean,
+    jobKeys: readonly [string, string, string],
+  ): Promise<boolean> {
+    const applied = await this.#fireRow(client, row, next, active, jobKeys);
+    this.#unfired.delete(row.id);
+    return applied;
+  }
+
+  async #fireRow(
     client: IRedisQueueClient,
     row: IRecurringOccurrence,
     next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
@@ -313,6 +338,7 @@ export class RedisSchedules {
           client,
           DUE_SCHEDULES_SCRIPT,
           this.#keys,
+          this.#offset,
           ...remembered.map(({ id }) => id),
         ),
       );
@@ -356,8 +382,8 @@ export class RedisSchedules {
             until,
             'WITHSCORES',
             'LIMIT',
-            0,
-            100,
+            this.#offset,
+            DUE_SCHEDULES_LIMIT,
           )),
     );
     // RESP3 returns score pairs and RESP2 returns a flat sequence.

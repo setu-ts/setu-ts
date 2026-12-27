@@ -753,6 +753,74 @@ describe('RabbitMQ settlement refusals', () => {
     }
   });
 
+  describe('a job nested more deeply than JSON.stringify can write', () => {
+    const deep = `{"id":"deep","name":${JSON.stringify(name)},"attempts":0,"maxAttempts":3,"availableAtMs":0,"data":${'['.repeat(20_000)}${']'.repeat(20_000)}}`;
+    const bytes = (client: ReturnType<typeof createFakeAmqpConnection>) =>
+      client.consumer.getReadyBuffer(dead).map(({ content }) => content.toString() === deep);
+    async function delivered() {
+      const all = await setup();
+      all.client.publisher.publish('', ready, Buffer.from(deep));
+      const [first] = await all.queue.reserve(name, 1, 0);
+      expect(first?.id).toBe('deep');
+      await all.queue.enqueue({ ...job, id: 'healthy' });
+      return { ...all, first };
+    }
+
+    it('does not hold up its job name when RabbitMQ delivers it again', async () => {
+      const { client, queue, runtime, first } = await delivered();
+      try {
+        await expect(
+          queue.requeue(name, first.id, runtime.now(), 1, first.claimToken),
+        ).rejects.toThrow('could not requeue');
+        const next = await queue.reserve(name, 1, 0);
+        expect(next.map(({ id }) => id)).toEqual(['healthy']);
+        expect(bytes(client)).toEqual([true]);
+      } finally {
+        await queue.disconnect();
+      }
+    });
+
+    it('goes to the dead queue with its bytes unchanged', async () => {
+      const { client, queue, first } = await delivered();
+      try {
+        await queue.deadLetter(name, first.id, 0, first.claimToken);
+        expect(bytes(client)).toEqual([true]);
+        const next = await queue.reserve(name, 2, 0);
+        expect(next.map(({ id }) => id)).toEqual(['healthy']);
+      } finally {
+        await queue.disconnect();
+      }
+    });
+
+    it('is given back at a stop', async () => {
+      const { client, queue } = await delivered();
+      await queue.disconnect();
+      expect(client.consumer.getReadyBuffer(ready)).toHaveLength(2);
+    });
+  });
+
+  it('reports a blocked job name again every minute', async () => {
+    const { client, queue, runtime, reportWarning } = await setup();
+    try {
+      await queue.enqueue(job);
+      client.consumer.nack(await client.consumer.get(ready));
+      const publish = vi.spyOn(client.publisher, 'publish').mockImplementation(() => {
+        throw new Error('no route');
+      });
+      const poll = async () => expect(await queue.reserve(name, 1, 0)).toEqual([]);
+      await poll();
+      await runtime.advanceMs(59_999);
+      await poll();
+      expect(reportWarning).toHaveBeenCalledTimes(1);
+      await runtime.advanceMs(1);
+      await poll();
+      expect(reportWarning).toHaveBeenCalledTimes(2);
+      publish.mockRestore();
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
   it('hands over an unconfirmed redelivery without waiting for the next one', async () => {
     const { client, queue, runtime } = await setup();
     try {

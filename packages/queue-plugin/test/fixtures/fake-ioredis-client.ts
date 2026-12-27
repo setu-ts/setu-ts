@@ -357,11 +357,10 @@ export class FakeRedisClient implements IRedisQueueClient {
 
     return this.#zsets.has(key) || this.#hashes.has(key) ? 1 : 0;
   }
-  #scores(key: string, until = Infinity, limit = Infinity): [string, string][] {
+  #scores(key: string, until = Infinity): [string, string][] {
     return [...(this.#zsets.get(key) ?? new Map<string, number>())]
       .filter(([, score]) => score <= until)
       .sort(([a, scoreA], [b, scoreB]) => scoreA - scoreB || (a < b ? -1 : Number(a > b)))
-      .slice(0, limit)
       .map(([id, score]) => [
         id,
         Number.isFinite(score) ? String(score) : score < 0 ? '-inf' : 'inf',
@@ -405,7 +404,11 @@ export class FakeRedisClient implements IRedisQueueClient {
         return Promise.resolve(this.#scores(key).flat());
       case 'ZRANGEBYSCORE':
         this.#record('zrangebyscore', [key, field, value]);
-        return Promise.resolve(this.#scores(key, Number(value), Number(args[6])).flat());
+        return Promise.resolve(
+          this.#scores(key, Number(value))
+            .slice(Number(args[5]), Number(args[5]) + Number(args[6]))
+            .flat(),
+        );
       case 'ZREM':
         return this.zrem(key, field);
       case 'ZADD':
@@ -453,8 +456,8 @@ export class FakeRedisClient implements IRedisQueueClient {
         return [
           this.serverNowMs,
           epoch,
-          args.map((member) => Number(this.#hashes.get(jobs)?.has(member) ?? false)),
-          rows(this.#scores(due, this.serverNowMs, 100)),
+          args.slice(1).map((member) => Number(this.#hashes.get(jobs)?.has(member) ?? false)),
+          rows(this.#scores(due, this.serverNowMs).slice(Number(args[0]), Number(args[0]) + 100)),
         ];
       case LIST_SCHEDULES_SCRIPT:
         return rows(this.#scores(due));

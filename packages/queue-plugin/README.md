@@ -90,6 +90,8 @@ tries.
 
 **Limits:**
 
+- Two applications on one RabbitMQ need sibling prefixes, never nested ones: `shop` with a job
+  `eu.mail` and `shop.eu` with a job `mail` use the same queue.
 - Delays are rounded up to 100 ms. Over about 310 days `add()` throws a `RangeError`.
 - A job name may have 199 bytes, where `%`, `.`, `*` and `#` count as three, and
   `<prefix>.<name>.ready` may have 255. `add()` and `process()` refuse a longer one.
@@ -801,11 +803,14 @@ Requires the `amqplib` package at runtime (or an injected `IAmqpQueueConnection`
 
 - A message whose body is not a stored job is moved with its bytes unchanged into the dead queue and
   acknowledged, with a warning that does not quote the body; the other jobs of the batch run.
-- If the dead queue refuses that move, one warning says so, fetching stops, and the message stays
-  unacknowledged until the channel closes, when RabbitMQ redelivers it and the move is tried again.
+- If the dead queue refuses that move, a warning says so at most once a minute, fetching stops, and
+  the message stays unacknowledged until the channel closes, when RabbitMQ redelivers it and the
+  move is tried again.
 - A dead-letter that RabbitMQ refuses or does not answer costs one warning; the job is not run
   again, and the plugin tries the dead queue again every minute. After a lost answer the dead queue
   can hold the job twice.
+- A job whose data is nested thousands of levels deep cannot be written again: a retry or a second
+  delivery moves it to the dead queue.
 - A retry whose publish RabbitMQ refuses still puts the job back, with the next attempt number.
 - A job over the server's `max_message_size` makes `add()` reject with a `RangeError` whose `code`
   is `MESSAGE_TOO_LARGE`.

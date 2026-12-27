@@ -491,14 +491,17 @@ export const LIST_SCHEDULES_SCRIPT: string = `${SCHEDULE_ROWS}
 return rows(redis.call('ZRANGE', KEYS[2], 0, -1, 'WITHSCORES'))
 `;
 
-/** Reads the clock, one due batch, and the presence of remembered schedules. @since 0.15.0 */
+/** Due schedules read in one batch. @since 0.15.0 */
+export const DUE_SCHEDULES_LIMIT: number = 100;
+
+/** Reads the clock, one due batch from an offset, and the presence of remembered schedules. @since 0.15.0 */
 export const DUE_SCHEDULES_SCRIPT: string = `${SCHEDULE_ROWS}${SERVER_TIME}
 local epoch = redis.call('GET', KEYS[3])
 local exists = {}
-for _, id in ipairs(ARGV) do
-  exists[#exists + 1] = redis.call('HEXISTS', KEYS[1], id)
+for i = 2, #ARGV do
+  exists[#exists + 1] = redis.call('HEXISTS', KEYS[1], ARGV[i])
 end
-return {now, epoch, exists, rows(redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'WITHSCORES', 'LIMIT', 0, 100))}
+return {now, epoch, exists, rows(redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'WITHSCORES', 'LIMIT', ARGV[1], ${DUE_SCHEDULES_LIMIT}))}
 `;
 
 /** Removes the stored schedule and its due entry. @since 0.15.0 */
