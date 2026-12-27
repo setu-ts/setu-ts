@@ -175,7 +175,8 @@ describe('a response that varies', () => {
 
   it('gives requests waiting together only what fits their own values', async () => {
     const { get, runs } = await serve(async (ctx, run) => {
-      await pause(5);
+      // Longer than the waiting requests need to compute the keys of their variants.
+      await pause(50);
       return echo('Accept')(ctx, run);
     });
     const accepts = ['a', 'b', 'a', 'c', 'b', 'a', 'c'];

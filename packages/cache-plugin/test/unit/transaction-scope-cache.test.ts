@@ -1878,6 +1878,11 @@ describe('cache transaction-scope deferral', () => {
       await app.start();
       const stored = vi.spyOn(MemoryStore.prototype, 'set');
       await app.inject({ method: 'GET', url: '/page' });
+      // The key of a variant is a hash, which is computed on another thread.
+      for (let turn = 0; turn < 500 && stored.mock.calls.length < ttls.length; turn++) {
+        await settleQueue();
+      }
+      // One turn more, for a write that should not come.
       await settleQueue();
       const seconds = stored.mock.calls.map(([, , ttlSeconds]) => ttlSeconds);
       stored.mockRestore();
