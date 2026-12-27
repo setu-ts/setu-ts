@@ -1,4 +1,3 @@
-import { posix } from 'node:path';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
@@ -88,8 +87,10 @@ import {
   writeFiles,
 } from '../utils/file-writer.ts';
 import {
+  databaseFilePath,
   planAddEnvVariable,
   planIgnoreEntries,
+  planMemberDatabaseIgnores,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
   readProjectText,
@@ -98,7 +99,7 @@ import {
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
-import { configNamesEnvTest } from '../templates/env-test-file.ts';
+import { configNamesEnvTest, ENV_TEST_FILE, isEnvTestPath } from '../templates/env-test-file.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -119,7 +120,8 @@ import {
   TEST_SERVER_PATH,
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
-import { envFileDeclaration, isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
+import { isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
+import { envFileDeclaration, type EnvFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
@@ -3219,12 +3221,12 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
  *
  * @param configText - The configuration, or undefined for a project without one
  * @returns The file, `.env` without a configuration, or undefined when the
- *   configuration loads none, loads `.env.test` alone, or names it in a form the
- *   CLI cannot read
+ *   configuration loads none, loads `.env.test` alone, or names it in a form
+ *   the CLI cannot read
  */
-function dotenvFile(configText: string | undefined): string | undefined {
+async function dotenvFile(configText: string | undefined): Promise<string | undefined> {
   if (configText === undefined) return '.env';
-  const declaration = envFileDeclaration(configText);
+  const declaration = await envFileDeclaration(configText);
   return declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
 }
 
@@ -3251,7 +3253,7 @@ async function planLocalServicesReadme(
   if (base === undefined || base.includes(`\n${LOCAL_TRANSPORT_HEADING}\n`)) return true;
   const configText = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
   if (configText === null) return false;
-  const envFile = dotenvFile(configText);
+  const envFile = await dotenvFile(configText);
   const example = envFile === undefined ? undefined : joinPath(dir, `${envFile}.example`);
   const tracked =
     example !== undefined &&
@@ -5418,7 +5420,7 @@ async function addOne(
       description: 'Use a random signing secret of at least 32 characters.',
       generated: 'secret',
     };
-    const declaration = configText === undefined ? undefined : envFileDeclaration(configText);
+    const declaration = configText === undefined ? undefined : await envFileDeclaration(configText);
     const envEdits: GeneratedFile[] = [];
     // The JWT secret this run generated, when it generated one: a generated
     // SIGNING_SECRET is drawn until it differs from it, because AuthPlugin
@@ -5568,7 +5570,9 @@ async function addOne(
       if (signedValuesRequested) {
         deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
         signedValuesProblem =
-          "This project's config names no dotenv file for its secrets, so signedValues was not added.";
+          declaration?.kind === 'unreadable'
+            ? `The CLI could not tell which dotenv file ${CONFIG_MODULE} loads, so signedValues was not added.`
+            : "This project's config names no dotenv file for its secrets, so signedValues was not added.";
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
@@ -5990,7 +5994,7 @@ async function addOne(
     // cannot read, gets no guess.
     const declaration =
       configText !== undefined
-        ? envFileDeclaration(configText)
+        ? await envFileDeclaration(configText)
         : ({ kind: 'paths', paths: ['.env'] } as const);
     const envFile = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
     const updated: string[] = [];
@@ -6044,7 +6048,7 @@ async function addOne(
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
           : declaration.kind === 'paths'
             ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
-            : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
+            : `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads`;
       deps.log(
         `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
       );
@@ -6284,19 +6288,18 @@ async function addOne(
           `  ${MODULE_CONTEXT_PATH} was edited, so it was left alone: start its test application with DatabasePlugin({ type: 'memory' }) for services that read the database.`,
         );
     }
+    // The paths the configuration declares, `.env` when none is readable: the
+    // rendered drizzle/prisma config reads exactly those files.
+    const declared = configText === undefined ? undefined : await envFileDeclaration(configText);
+    const envPaths = declared?.kind === 'paths' ? declared.paths : ['.env'];
     const config = databaseConfig(
       backendArm,
       // The dialect the project actually runs: a kept config's dialect wins over
       // the flag, so the dotenv names the URL the app's server speaks.
       schemaDialect,
-      configText === undefined
-        ? ['.env']
-        : (() => {
-            const declaration = envFileDeclaration(configText);
-            return declaration.kind === 'paths' ? declaration.paths : ['.env'];
-          })(),
+      envPaths,
       runtime,
-      resolveEnvFile(runtime, configText) !== undefined,
+      (await resolveEnvFile(runtime, configText)) !== undefined,
     );
     if (config !== undefined) {
       const env = await planAddEnvVariable(
@@ -6340,10 +6343,8 @@ async function addOne(
           return EXIT_ERROR;
       }
       // The tests write records, so they get a database of their own beside the developer's.
-      const testUrl = testDatabaseUrl(
-        config.localUrl,
-        (await workspaceMemberOf(deps.fs, dir))?.member.name,
-      );
+      const workspace = await workspaceMemberOf(deps.fs, dir);
+      const testUrl = testDatabaseUrl(config.localUrl, workspace?.member.name);
       const testValues = await planTestSecrets(deps, {
         dir,
         runtime,
@@ -6356,13 +6357,19 @@ async function addOne(
       });
       if (testValues === undefined) return EXIT_ERROR;
       // Both files that start the application for tests check the address first.
+      const checking: string[] = [];
       for (const [file, written, checked] of [
         [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
         [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer(runtime)],
       ] as const) {
         const path = joinPath(dir, file);
         const current = await readExistingText(deps.fs, path);
-        if (current === undefined || current.includes('assertTestDatabase')) continue;
+        if (current === undefined) continue;
+        // A call, not a mention: the message below promises that these files stop.
+        if (/^[ \t]*assertTestDatabase\(\)/m.test(current)) {
+          checking.push(file);
+          continue;
+        }
         // A formatter adds brackets too, so the text as the project lays it out counts as well.
         const [laidOut] = await formatForTarget(
           [{ path, contents: written }],
@@ -6372,11 +6379,12 @@ async function addOne(
           undefined,
           deps,
         );
-        if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text)))
+        if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text))) {
           edits.push({ path, contents: checked });
-        else
+          checking.push(file);
+        } else
           deps.log(
-            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when process.env.DATABASE_URL is not the address in .env.test.`,
+            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when .env.test names no DATABASE_URL, its address contains \${, or process.env.DATABASE_URL is another address.`,
           );
       }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
@@ -6388,34 +6396,70 @@ async function addOne(
         });
       }
       const testAddress = parseNodeEnv(testValues)['DATABASE_URL'];
+      const stops =
+        checking.length === 0 ? '' : `: those that use ${checking.join(' or ')} stop with an error`;
       deps.log(
         !testAddress
           ? configText !== undefined && configNamesEnvTest(configText)
-            ? '  The tests have no database of their own while setu.config.ts names .env.test: those that start the application stop with an error when DATABASE_URL is set.'
-            : '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
-          : `  The tests use their own database, ${
+            ? `  The tests have no database of their own while setu.config.ts names .env.test${stops}.`
+            : `  The tests have no database of their own until .env.test names one as DATABASE_URL${stops}. Then run db:migrate:test before them, and again after every new migration.`
+          : `  The tests have their own database, ${
               // A project's own address may hold a real password.
               testAddress === testUrl
                 ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
                 : 'the one .env.test names'
             }. Run db:migrate:test before them, and again after every new migration.`,
       );
-      // A file database lives in the project: never committed, never copied into an image. The
-      // one a project's own .env.test names counts when it is a plain path inside the project.
-      const filePath = (url: string) => posix.normalize(url.slice('file:'.length).split('?')[0]!);
-      const files = config.localUrl.startsWith('file:')
-        ? new Set([config.localUrl, testUrl].map(filePath))
-        : new Set<string>();
-      if (files.size > 0 && testAddress?.startsWith('file:')) {
-        const own = filePath(testAddress);
-        if (!/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) {
-          if (/^[\w./-]+$/.test(own)) files.add(own);
-          else
-            deps.log(
-              '  The file .env.test names was not added to .gitignore and .dockerignore: add it and its -* companions there.',
-            );
+      // A file database lives in the project: never committed, never copied into an image.
+      // One path rule decides for every address this run knows: the local and test ones it
+      // writes, the one .env.test names, and the one the project's dotenv file holds.
+      const files = new Set<string>();
+      const unspelled: string[] = [];
+      const unresolved: string[] = [];
+      const keepOut = (address: string, from: string) => {
+        const file = databaseFilePath(address);
+        if (file.kind === 'inside') files.add(file.path);
+        else if (file.kind === 'unwritable') unspelled.push(from);
+        else if (file.kind === 'unresolved') unresolved.push(from);
+      };
+      const localFile = databaseFilePath(config.localUrl);
+      if (localFile.kind === 'inside') {
+        files.add(localFile.path);
+        // testUrl is a file: URL exactly when the local one is.
+        const testFile = databaseFilePath(testUrl);
+        if (testFile.kind === 'inside') files.add(testFile.path);
+        keepOut(testAddress ?? '', ENV_TEST_FILE);
+        // The value a dotenv file already assigns counts, in every file the project
+        // loads: an earlier one overrides the one this run writes to.
+        const loaded = env.envFile === undefined ? [] : [...envPaths, env.envFile];
+        for (const envFile of new Set(loaded.filter((path) => !isEnvTestPath(path)))) {
+          const dotenvPath = joinPath(dir, envFile);
+          // What the project loads is the text this run planned, else the file as it stands.
+          const dotenvText =
+            edits.find((edit) => edit.path === dotenvPath)?.contents ??
+            (await readProjectText(deps, dotenvPath, envFile));
+          if (dotenvText === null) return EXIT_ERROR;
+          const held = dotenvSecret(dotenvText ?? '', 'DATABASE_URL', runtime);
+          if (held.kind === 'value') keepOut(held.value, envFile);
+          else if (held.kind !== 'absent') unresolved.push(envFile);
         }
       }
+      // Where a name no ignore entry can spell belongs: in a member the member's own
+      // .dockerignore is read by nothing, so there the record is the manifest's.
+      const byHand =
+        workspace === undefined
+          ? '.gitignore and .dockerignore'
+          : `.gitignore and deploy.dockerignore in ${WORKSPACE_MANIFEST}`;
+      const afterwards =
+        workspace === undefined ? '' : ', then run setu sync at the workspace root';
+      for (const from of unspelled)
+        deps.log(
+          `  The file ${escapeName(from)} names was not added to ${byHand}: add it and its -* companions there${afterwards}.`,
+        );
+      for (const from of unresolved)
+        deps.log(
+          `  The CLI cannot tell which database DATABASE_URL in ${escapeName(from)} names. If it is a file in the project, add it and its -* companions to ${byHand}${afterwards}.`,
+        );
       for (const file of files) {
         for (const ignore of ['.gitignore', '.dockerignore'] as const)
           if (
@@ -6430,6 +6474,21 @@ async function addOne(
             ))
           )
             return EXIT_ERROR;
+      }
+      if (workspace !== undefined && files.size > 0) {
+        // A member's own .dockerignore is read by nothing: the build context is the
+        // workspace root, and the Bun and Deno images copy the member's folder whole.
+        writeRoot = workspace.root;
+        if (
+          !(await planMemberDatabaseIgnores(
+            deps,
+            workspace,
+            [...files],
+            args.flags['dry-run'] === true,
+            edits,
+          ))
+        )
+          return EXIT_ERROR;
       }
       // drizzle-kit writes its snapshots with its own JSON layout, which the
       // project's format check would otherwise reject after the first db:generate.
@@ -7458,7 +7517,7 @@ async function startTaskBlocks(
  * @returns The message for the log sink
  */
 function secretEnvironmentLine(
-  declaration: ReturnType<typeof envFileDeclaration> | undefined,
+  declaration: EnvFileDeclaration | undefined,
   variableName: string,
 ): string {
   return declaration?.kind === 'absent'

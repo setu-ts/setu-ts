@@ -55,6 +55,9 @@ a production build. Node uses `npm run start:dev`, Bun `bun run start:dev`, and 
 `deno task start:dev`. Workers uses `npm run dev`: Wrangler builds the client and server first,
 without the in-process Vite loop or hot module replacement.
 
+Stop a development server with Ctrl+C. Deno's watcher takes one `kill` (`SIGTERM`) as the end of the
+program only and waits for the next edit; a second `kill` ends it.
+
 Production uses built output: Node runs `npm run build` then `npm start`; Bun runs `bun run build`
 then `bun run start`; Deno runs `deno task build` then `deno task start`. Workers ships with
 `npm run deploy`. See [React Router development](./react-router-dev.md#in-a-scaffolded-project) for
