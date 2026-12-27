@@ -116,7 +116,9 @@ async function remainingLogins(origin: string, token?: string): Promise<number> 
     body: JSON.stringify({ email: 'reader@example.com', password: 'example-only-password' }),
   });
   expect(response.status, await response.text()).toBe(200);
-  return Number(/;r=(\d+)/.exec(response.headers.get('ratelimit') ?? '')?.[1]);
+  const remaining = /;r=(\d+)/.exec(response.headers.get('ratelimit') ?? '')?.[1];
+  expect(remaining, 'the login route sends its remaining budget').toBeDefined();
+  return Number(remaining);
 }
 
 async function checkPersistedBookmark(origin: string, created: Bookmark): Promise<void> {

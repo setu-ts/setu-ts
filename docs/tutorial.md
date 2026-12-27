@@ -275,8 +275,10 @@ The rate limit allows 20 requests per minute from one client, counted across bot
 client is counted by its address and an IPv6 client by its /64 network, because one subscriber
 usually holds a whole /64. The count is kept in this process.
 
-Behind a proxy, all clients would share one count. Before you deploy, list your trusted proxies as
-[Behind a reverse proxy](./deployment.md#behind-a-reverse-proxy) shows.
+Behind a proxy, all clients would share one count. Before you deploy, add
+`ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.0/8'] }`, with your own proxies'
+addresses, to the `HttpSecurityPlugin` call in `setu.config.ts`.
+[Behind a reverse proxy](./deployment.md#behind-a-reverse-proxy) explains these settings.
 
 ```typescript
 // src/auth/routes.ts
