@@ -276,8 +276,8 @@ export class RedisRateLimitStore implements RateLimitStore {
    * its `disconnect()` when it refuses that or does not answer within 5
    * seconds. One that is not connected is ended at once. A resolution that
    * fails leaves nothing to close, and a client that arrives after the 5000 ms
-   * is closed when it does. Concurrent calls share one close; a call after it
-   * finishes does nothing.
+   * is closed when it does. Concurrent calls share one close. A call after a
+   * finished close does nothing; one after the 5000 ms waits for the client again.
    *
    * @throws What QUIT rejected with, an error naming the 5 seconds, or an error
    *   when the first client was not created within 5000 ms

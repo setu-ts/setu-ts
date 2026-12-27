@@ -490,26 +490,31 @@ describe.each(CASES)(
 );
 
 describe('a sign-out of the renewed session while a late regeneration writes', () => {
-  /** Renews a session, and holds a second regeneration of it at its row write. */
-  async function heldAtWrite() {
+  /**
+   * Renews a session, and holds a second regeneration of it at its row write. The first renewal
+   * commits before the second starts, or while it is held.
+   */
+  async function heldAtWrite(first: 'before' | 'meanwhile') {
     const store = new PausingStore(await STORES[0]![1]());
     const service = await createService(store);
     const cookie = await signedIn(service);
     const late = makeContext({ headers: { cookie } });
     const lateSession = await service.load(late.ctx);
-    const first = makeContext({ headers: { cookie } });
-    const firstSession = await service.load(first.ctx);
-    firstSession.regenerate();
-    await service.commit(first.ctx, firstSession);
+    const renewed = makeContext({ headers: { cookie } });
+    const renewedSession = await service.load(renewed.ctx);
+    renewedSession.regenerate();
+    if (first === 'before') await service.commit(renewed.ctx, renewedSession);
     lateSession.regenerate();
     const { landed, release } = store.pauseNextWrite();
     const committing = service.commit(late.ctx, lateSession);
     await landed;
-    return { store, release, service, late, lateSession, committing, renewed: first };
+    if (first === 'meanwhile') await service.commit(renewed.ctx, renewedSession);
+    return { store, release, service, late, lateSession, committing, renewed };
   }
 
-  it('is refused and leaves no row', async () => {
-    const { store, release, service, late, lateSession, committing, renewed } = await heldAtWrite();
+  it.each(['before', 'meanwhile'] as const)('is refused (renewed %s)', async (first) => {
+    const { store, release, service, late, lateSession, committing, renewed } =
+      await heldAtWrite(first);
     const out = makeContext({ headers: { cookie: cookieOf(renewed.response.setCookies()) } });
     const leaving = await service.load(out.ctx);
     leaving.destroy();
@@ -520,8 +525,8 @@ describe('a sign-out of the renewed session while a late regeneration writes', (
     expect(await store.read(lateSession.id)).toBeNull();
   });
 
-  it('commits when nobody signed out', async () => {
-    const { release, service, late, committing, renewed } = await heldAtWrite();
+  it.each(['before', 'meanwhile'] as const)('else commits (renewed %s)', async (first) => {
+    const { release, service, late, committing, renewed } = await heldAtWrite(first);
     release();
     expect(await committing).toBe('written');
     for (const { response } of [late, renewed]) {

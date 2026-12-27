@@ -138,10 +138,10 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
 - **BREAKING — session-plugin** (PR pending) — A commit whose session row is gone is refused also
   with `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` has already
-  moved the session to a new id
+  moved the session to a new id and nobody signed out there
   ([upgrade step](docs/upgrading.md#keep-sessions-in-a-store-that-does-not-evict-them)).
 - **BREAKING — session-plugin** (PR pending) — Deleting the last key of a stored session no longer
-  ends it; `destroy()`, `clear()` and a `regenerate()` that leaves no application key do
+  ends it; `destroy()` does, and a `clear()` or `regenerate()` that leaves no application key
   ([upgrade step](docs/upgrading.md#sign-out-with-destroy-or-clear)).
 
 ### Added
@@ -458,7 +458,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **session-plugin** (PR pending) — A sign-out whose cookie names an id already replaced also ends
-  the session it was replaced with, when the request commits its session.
+  the session it was replaced with, when the request commits its session, or throws after `clear()`
+  and `regenerate()`.
 - **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
   another `regenerate()` had renewed it.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`

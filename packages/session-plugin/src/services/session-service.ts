@@ -294,7 +294,8 @@ export class SessionService implements ISessionService {
    * markers after its write and deletes its own write when the session was
    * signed out or superseded while this request ran, so an in-flight request
    * cannot undo a `destroy()` or `regenerate()`. A commit whose row is gone is
-   * refused too, except a regeneration another regeneration overtook. A refused
+   * refused too, except a regeneration another regeneration overtook, when nobody
+   * signed out there. A refused
    * commit sends no cookie.
    *
    * @param ctx - The request context
@@ -435,7 +436,7 @@ export class SessionService implements ISessionService {
 
     // On the store strategy the payload goes server-side and the cookie carries
     // only the id, which is why the same envelope stays well under any limit —
-    // unless the session holds only reserved keys, in which case the cookie
+    // unless the session holds only reserved keys and has no row to keep, in which case the cookie
     // carries them and no row is written (M113e, V9-46), so anonymous traffic
     // rendering forms does not grow the store.
     const payload =
@@ -731,7 +732,15 @@ export class SessionService implements ISessionService {
     const kinds: readonly MarkerKind[] = session.wasRegenerated ? ['revoked'] : MARKER_KINDS;
     let marked: boolean;
     try {
-      marked = (await this.#hasMarker(source, kinds)) || (await this.#endedSince(renewed));
+      // The link is read again: another regeneration may have replaced this commit's own meanwhile.
+      const [revoked, link] = await Promise.all([
+        this.#hasMarker(source, kinds),
+        session.wasRegenerated ? this.#successorOf(source) : undefined,
+      ]);
+      marked =
+        revoked ||
+        (await this.#endedSince(renewed)) ||
+        (link !== written && (await this.#endedSince(link)));
     } catch (error) {
       await this.#store!.destroy(written).catch(() => false);
       throw error;

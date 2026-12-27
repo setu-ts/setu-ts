@@ -152,8 +152,8 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 **Who:** applications with `SessionPlugin({ store })` that sign out with `session.delete('user')`.
 
 Deleting the last key keeps the session in the store, empty. The session keeps its id, and a
-`regenerate()` running at the same time can keep the visitor signed in. Call `destroy()` or
-`clear()` to sign out. `@setu-ts/auth-plugin` already does.
+`regenerate()` running at the same time can keep the visitor signed in. To sign out, call
+`destroy()`, or `clear()` without setting a key after it. `@setu-ts/auth-plugin` already does.
 
 ### Keep sessions in a store that does not evict them
 
@@ -162,9 +162,9 @@ Deleting the last key keeps the session in the store, empty. The session keeps i
 
 A request no longer writes back a session whose row is gone; the visitor is signed out. The
 exception is a request that calls `regenerate()` or `setPersistence()` itself after another one has
-already moved the session to a new id. Also when another request called `regenerate()` and then
-failed, a second `regenerate()` is refused, and the visitor signs in again. Use Redis with
-`noeviction`, or a dedicated instance, so that no row disappears early.
+already moved the session to a new id, when nobody has signed out there. Also when another request
+called `regenerate()` and then failed, a second `regenerate()` is refused, and the visitor signs in
+again. Use Redis with `noeviction`, or a dedicated instance, so that no row disappears early.
 
 ### `where` values are plain values
 
