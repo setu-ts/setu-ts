@@ -457,19 +457,17 @@ export class RedisSchedules {
     await this.#command(client, 'SET', epochKey, epoch, 'NX');
     if (!active()) return null;
     if (onlyAbsent) {
-      if (prior === null) {
-        const created = await this.#command(client, 'HSETNX', jobs, id, raw);
-        // Finished also after a stop. A removal in between undoes the body, so
-        // that one which failed does not leave a schedule without a due time.
-        if (Number(created) === 1) {
-          if (!this.#remembered.has(id)) {
-            await this.#command(client, 'HDEL', jobs, id);
-            // Not written, also when the removal failed meanwhile: the next check restores it.
-            return null;
-          }
-          await this.#command(client, 'ZADD', due, next, id);
-        }
+      // Finished also after a stop, so that no body stays without a due time.
+      const created =
+        prior === null && Number(await this.#command(client, 'HSETNX', jobs, id, raw)) === 1;
+      if (!this.#remembered.has(id)) {
+        // Removed in between: undo the body, also for a removal that failed.
+        if (created) await this.#command(client, 'HDEL', jobs, id);
+        // Not written. The next check restores it if the removal failed.
+        return null;
       }
+      // An earlier try may have stored the body and not the time.
+      await this.#command(client, 'ZADD', due, 'NX', next, id);
     } else {
       const oldTime = await this.#command(client, 'ZSCORE', due, id);
       if (!active()) return null;

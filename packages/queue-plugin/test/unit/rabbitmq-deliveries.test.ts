@@ -726,7 +726,7 @@ describe('RabbitMQ settlement refusals', () => {
     }
   });
 
-  it('says so when a dead letter tried again gets no answer', async () => {
+  it('tries a dead letter that got no answer again every minute', async () => {
     const { client, queue, runtime, reportWarning } = await setup();
     try {
       await queue.enqueue({ ...job, maxAttempts: 1 });
@@ -737,17 +737,17 @@ describe('RabbitMQ settlement refusals', () => {
           args[4]?.(new Error('message nacked'));
           return true;
         })
-        .mockImplementation(() => true);
+        .mockImplementationOnce(() => true);
       await expect(queue.deadLetter(name, first.id, 0, first.claimToken)).rejects.toThrow();
       await runtime.advanceMs(60_000);
       await queue.reserve(name, 1, 0);
       await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
       await runtime.advanceMs(15_000);
-      await vi.waitFor(() =>
-        expect(reportWarning).toHaveBeenLastCalledWith(
-          expect.stringContaining('stays unacknowledged until the channel closes'),
-        ),
-      );
+      expect(client.consumer.getReadyBuffer(dead)).toEqual([]);
+      await runtime.advanceMs(60_000);
+      await queue.reserve(name, 1, 0);
+      await vi.waitFor(() => expect(client.consumer.getReadyBuffer(dead)).toHaveLength(1));
+      expect(reportWarning).toHaveBeenCalledTimes(1);
     } finally {
       await queue.disconnect();
     }

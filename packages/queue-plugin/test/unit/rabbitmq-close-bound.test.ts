@@ -75,6 +75,29 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(connection.channels[0].listenerCount('error')).toBe(2);
   });
 
+  it('disconnects within ten seconds while it holds a job it cannot give back', async () => {
+    const connection = new Connection();
+    const confirmChannel = async () =>
+      Object.assign(await connection.createChannel(), { confirmMode: true });
+    Object.assign(connection, { createConfirmChannel: confirmChannel });
+    factory.connect.mockResolvedValueOnce(connection);
+    const queue = new RabbitMqQueue(runtime);
+    await queue.connect();
+    await queue.enqueue(job);
+    expect(await queue.reserve(job.name, 1, 0)).toHaveLength(1);
+    connection.silent = true;
+    const publishes = connection.channels.map((channel) =>
+      vi.spyOn(channel, 'publish').mockImplementation(() => true),
+    );
+    const disconnecting = queue.disconnect();
+    await runtime.advanceMs(4_900);
+    expect(publishes.reduce((sum, publish) => sum + publish.mock.calls.length, 0)).toBe(1);
+    expect(await settled(disconnecting)).toBe(false);
+    for (let i = 0; i < 6; i++) await runtime.advanceMs(900);
+    expect(await settled(disconnecting)).toBe(true);
+    expect(connection.destroyed).toHaveLength(1);
+  });
+
   it('leaves no listener or timer behind when the closes are answered', async () => {
     const connection = new Connection();
     factory.connect.mockResolvedValueOnce(connection);

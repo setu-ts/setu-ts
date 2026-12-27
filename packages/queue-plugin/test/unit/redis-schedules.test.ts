@@ -465,3 +465,24 @@ describe('stored schedule bodies and times', () => {
     expect(() => nextRecurringTime(everyMinute, last)).toThrow();
   });
 });
+
+it('gives a restored schedule without eval the due time that an earlier try did not store', async () => {
+  const fake = new FakeRedisClient();
+  await fake.connect();
+  const store = new RedisSchedules('q:', () => {});
+  await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+  fake.clearData();
+  let failing = true;
+  const client = {
+    zcard: (key: string) => fake.zcard(key),
+    call: (command: string, ...args: (string | number)[]) =>
+      command === 'ZADD' && failing
+        ? Promise.reject(new Error('READONLY'))
+        : fake.call(command, ...args),
+  } as unknown as IRedisQueueClient;
+  expect((await store.due(client, () => 'e2', active)).restoreError?.message).toContain('READONLY');
+  await expect(fake.call('HGET', KEYS[0], 'a')).resolves.not.toBeNull();
+  failing = false;
+  expect((await store.due(client, () => 'e3', active)).restoreError).toBeUndefined();
+  await expect(fake.call('ZRANGE', KEYS[1], 0, -1)).resolves.toContain('a');
+});

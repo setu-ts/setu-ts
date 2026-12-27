@@ -1693,16 +1693,11 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   /**
-   * A dead letter that RabbitMQ refused can be accepted later. One that is too
-   * large cannot, and one without an answer may be stored already.
+   * A dead letter that RabbitMQ refused or left unanswered is tried again, so
+   * the dead queue can hold a copy twice. One that is too large never fits.
    */
   #planDeadLetterRetry(entry: HeldMessage, nowMs: number, error: unknown): boolean {
-    if (
-      error instanceof RabbitMqMessageTooLargeError ||
-      error instanceof BackendOutcomeUnknownError
-    ) {
-      return false;
-    }
+    if (error instanceof RabbitMqMessageTooLargeError) return false;
     entry.deadLetter = { nowMs, retryAt: this.#runtime.hrtime() + DEAD_LETTER_RETRY_MS };
     return true;
   }

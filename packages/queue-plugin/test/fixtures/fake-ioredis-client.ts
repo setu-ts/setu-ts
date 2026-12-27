@@ -409,7 +409,10 @@ export class FakeRedisClient implements IRedisQueueClient {
       case 'ZREM':
         return this.zrem(key, field);
       case 'ZADD':
-        return this.zadd(key, Number(field), value);
+        if (field !== 'NX') return this.zadd(key, Number(field), value);
+        return this.#scores(key).some(([id]) => id === String(args[3]))
+          ? Promise.resolve(0)
+          : this.zadd(key, Number(value), String(args[3]));
       default:
         return Promise.reject(new Error('Unknown raw command'));
     }

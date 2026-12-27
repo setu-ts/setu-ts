@@ -85,7 +85,8 @@ app.register(QueuePlugin({ name: 'reports', adapter: 'rabbitmq', url: 'amqp://lo
 ```
 
 A delayed job that a full queue refuses stays stored. RabbitMQ tries it again only every 3 minutes
-by default, so it can run that much late even when there is room again.
+by default. After there is room again, it can run minutes late, and many such jobs need several
+tries.
 
 **Limits:**
 
@@ -802,8 +803,9 @@ Requires the `amqplib` package at runtime (or an injected `IAmqpQueueConnection`
   acknowledged, with a warning that does not quote the body; the other jobs of the batch run.
 - If the dead queue refuses that move, one warning says so, fetching stops, and the message stays
   unacknowledged until the channel closes, when RabbitMQ redelivers it and the move is tried again.
-- A dead-letter that RabbitMQ refuses costs one warning; the job is not run again, and the plugin
-  tries the dead queue again every minute.
+- A dead-letter that RabbitMQ refuses or does not answer costs one warning; the job is not run
+  again, and the plugin tries the dead queue again every minute. After a lost answer the dead queue
+  can hold the job twice.
 - A retry whose publish RabbitMQ refuses still puts the job back, with the next attempt number.
 - A job over the server's `max_message_size` makes `add()` reject with a `RangeError` whose `code`
   is `MESSAGE_TOO_LARGE`.
