@@ -420,7 +420,7 @@ describe('createDenoRuntimeServices | onSignal', () => {
   });
 
   // Deno before 2.9 asks for the run permission even for the process's own id.
-  it.each([
+  for (const [deno, state, signals] of [
     ['2.8.5', undefined, false],
     ['2.8.5', 'prompt', false],
     ['2.8.5', 'denied', false],
@@ -428,19 +428,21 @@ describe('createDenoRuntimeServices | onSignal', () => {
     ['2.9.0', 'prompt', true],
     ['2.10.1', 'prompt', true],
     ['3.0.0', undefined, true],
-  ])('on Deno %s with the run permission %s, signals itself: %s', (deno, state, signals) => {
-    const { host, listeners, calls } = signalHost(() => {}, {
-      version: { deno },
-      ...(state === undefined ? {} : { permissions: { querySync: () => ({ state }) } }),
+  ] as const) {
+    it(`on Deno ${deno} with the run permission ${state}, signals itself: ${signals}`, () => {
+      const { host, listeners, calls } = signalHost(() => {}, {
+        version: { deno },
+        ...(state === undefined ? {} : { permissions: { querySync: () => ({ state }) } }),
+      });
+      const services = createDenoRuntimeServices(host);
+      services.onSignal?.('SIGHUP', () => {});
+
+      for (const { handler } of [...listeners]) handler();
+      expect(() => services.exit(0)).toThrow('exit 0');
+
+      expect(calls).toEqual([...(signals ? ['kill 42 SIGHUP, listeners left: '] : []), 'exit 0']);
     });
-    const services = createDenoRuntimeServices(host);
-    services.onSignal?.('SIGHUP', () => {});
-
-    for (const { handler } of [...listeners]) handler();
-    expect(() => services.exit(0)).toThrow('exit 0');
-
-    expect(calls).toEqual([...(signals ? ['kill 42 SIGHUP, listeners left: '] : []), 'exit 0']);
-  });
+  }
 
   it('exits plainly after SIGHUP on a host that cannot send signals', () => {
     const listeners: (() => void)[] = [];
