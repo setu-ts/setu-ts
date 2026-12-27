@@ -41,7 +41,7 @@ import {
   UPDATE_PROGRESS_SCRIPT,
 } from './redis-queue-scripts.ts';
 import { checks } from '../options.ts';
-import { parseStoredJob } from './stored-job.ts';
+import { logId, parseStoredJob } from './stored-job.ts';
 import {
   decodeJobRecord,
   type QueueResultsOptions,
@@ -859,7 +859,7 @@ export class RedisQueue implements QueueAdapter {
   #warnUnreadable(name: string, id: string): void {
     try {
       this.#reportWarning?.(
-        `RedisQueue: the stored body of job ${JSON.stringify(id)} on ${JSON.stringify(name)} ` +
+        `RedisQueue: the stored body of job ${logId(id)} on ${JSON.stringify(name)} ` +
           'is not a readable job; the job was set aside in the dead set',
       );
     } catch {
@@ -876,7 +876,7 @@ export class RedisQueue implements QueueAdapter {
     const others = count === 1 ? '' : ` and ${count - 1} more`;
     try {
       this.#reportWarning?.(
-        `RedisQueue: setting aside the unreadable body of job ${JSON.stringify(id)}${others} on ` +
+        `RedisQueue: setting aside the unreadable body of job ${logId(id)}${others} on ` +
           `${JSON.stringify(name)} failed; ${after}`,
       );
     } catch {
@@ -1325,7 +1325,7 @@ export class RedisQueue implements QueueAdapter {
           this.#recordWarned.add(seen);
           try {
             this.#reportWarning?.(
-              `RedisQueue: the stored record of job ${JSON.stringify(id)} on ` +
+              `RedisQueue: the stored record of job ${logId(id)} on ` +
                 `${JSON.stringify(name)} is damaged and reads as if none was kept`,
             );
           } catch {

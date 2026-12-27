@@ -93,7 +93,7 @@ export class RedisSchedules {
   #legacyChecked = false;
   /** Due rows to pass over, so that ones that cannot be fired do not hide the rest. */
   #offset = 0;
-  /** How many rows of the last batch were not fired. */
+  /** How many rows of the last batch may still be due. */
   #unfired = 0;
   /** The time of the last read from the front. */
   #passStartMs = 0;
@@ -267,9 +267,10 @@ export class RedisSchedules {
     active: () => boolean,
     jobKeys: readonly [string, string, string],
   ): Promise<boolean> {
-    const applied = await this.#fireRow(client, row, next, active, jobKeys);
-    if (applied && this.#unfired > 0) this.#unfired--;
-    return applied;
+    const outcome = await this.#fireRow(client, row, next, active, jobKeys);
+    // A row that another process moved on has left the due set as well.
+    if (outcome !== 'unfired' && this.#unfired > 0) this.#unfired--;
+    return outcome === 'fired';
   }
 
   async #fireRow(
@@ -278,41 +279,44 @@ export class RedisSchedules {
     next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
     active: () => boolean,
     jobKeys: readonly [string, string, string],
-  ): Promise<boolean> {
+  ): Promise<'fired' | 'moved' | 'unfired'> {
     let body: string;
     try {
       body = next === null ? '' : JSON.stringify(next.job);
     } catch {
       throw new TypeError('RedisQueue recurring job body could not be copied');
     }
-    if (!active()) return false;
+    if (!active()) return 'unfired';
     const { id, raw, nextRunAtMs, digest = '' } = row;
     const [jobs, due] = this.#keys;
     if (client.eval !== undefined) {
       const keys =
         next === null ? [jobs, due] : [jobs, due, ...jobKeys.filter((key) => key !== '')];
-      return (
-        Number(
-          await this.#script(
-            client,
-            FIRE_SCHEDULE_SCRIPT,
-            keys,
-            id,
-            raw === null ? '0' : '1',
-            digest,
-            scoreArg(nextRunAtMs),
-            next?.nextRunAtMs ?? '',
-            next?.job.id ?? '',
-            body,
-            next?.job.name ?? '',
-          ),
-        ) === 1
+      const reply = Number(
+        await this.#script(
+          client,
+          FIRE_SCHEDULE_SCRIPT,
+          keys,
+          id,
+          raw === null ? '0' : '1',
+          digest,
+          scoreArg(nextRunAtMs),
+          next?.nextRunAtMs ?? '',
+          next?.job.id ?? '',
+          body,
+          next?.job.name ?? '',
+        ),
       );
+      if (reply === 2) return 'moved';
+      return reply === 1 ? 'fired' : 'unfired';
     }
     const stored = await this.#readBody(client, jobs, id);
-    if (!active() || stored !== raw) return false;
+    if (!active() || stored !== raw) return 'unfired';
     const observed = await this.#command(client, 'ZSCORE', due, id);
-    if (!active() || observed === null || score(observed) !== nextRunAtMs) return false;
+    if (!active() || observed === null) return 'unfired';
+    const dueMs = score(observed);
+    // The next time is always after the one that was read.
+    if (dueMs !== nextRunAtMs) return dueMs > nextRunAtMs ? 'moved' : 'unfired';
     if (next === null) {
       await this.#command(client, 'ZREM', due, id);
     } else {
@@ -322,7 +326,7 @@ export class RedisSchedules {
       await this.#command(client, 'ZADD', jobKeys[1], next.job.availableAtMs, next.job.id);
       await this.#command(client, 'ZADD', due, next.nextRunAtMs, id);
     }
-    return true;
+    return 'fired';
   }
 
   async #time(client: IRedisQueueClient): Promise<number> {

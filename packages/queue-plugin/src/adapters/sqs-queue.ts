@@ -25,6 +25,7 @@ import { checkAwsClientOptions, resolveSqsRequestTimeout, toSqsFault } from './s
 import { decodeSqsEnvelope, encodeSqsEnvelope } from './sqs-envelope.ts';
 import { assertSqsLayout, withoutUserinfo } from './sqs-layout.ts';
 import { SqsRedrive } from './sqs-redrive.ts';
+import { logId } from './stored-job.ts';
 import type { ISqsRedriveTarget } from './sqs-redrive.ts';
 import type { QueueAdapter } from './queue-adapter.ts';
 import type { StoredJob } from '../interfaces/index.ts';
@@ -1442,18 +1443,6 @@ function spentAttempts(attributes: Readonly<Record<string, string>> | undefined)
   if (raw === undefined || !/^\d{1,4}$/.test(raw)) return 0;
   const spent = Number(raw);
   return spent <= MAX_SPENT_ATTEMPTS ? spent : 0;
-}
-
-/**
- * Renders a sender-chosen job id for a log line: JSON-quoted, so a CR/LF or a
- * quote cannot forge a second record in a plain-text logger, and cut to 128
- * characters, so a large id cannot flood the log.
- *
- * @param id - The envelope id, as the sender wrote it
- * @returns The quoted, bounded id
- */
-function logId(id: string): string {
-  return JSON.stringify(id.length > 128 ? `${id.slice(0, 128)}…` : id);
 }
 
 /**

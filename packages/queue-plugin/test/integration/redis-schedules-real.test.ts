@@ -437,6 +437,37 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
       });
     },
   );
+
+  it.skipIf(url === undefined).each([false, true])(
+    'reads the schedules after the ones another instance fired, without eval: %s',
+    async (plain) => {
+      await withRedis(variant, async ({ inspect, prefix, make, now }) => {
+        const [a, b] = [make(plain), make(plain)];
+        await a.connect();
+        await b.connect();
+        const time = await now();
+        for (let i = 0; i < 160; i++) {
+          const id = `s${String(i).padStart(3, '0')}`;
+          await inspect.hset(prefix + 'schedules', id, row(id, 'beat').raw!);
+          await inspect.zadd(prefix + 'schedules.due', time - 1_000 + i, id);
+        }
+        const { due } = await a.fetchRecurringDue(0, () => 'epoch', active);
+        await b.fetchRecurringDue(0, () => 'epoch', active);
+        expect(due).toHaveLength(100);
+        for (const [i, one] of due.entries()) {
+          const next = { job: job(`job-${one.id}`), nextRunAtMs: time + 60_000 };
+          const [first, second] = i % 2 === 0 ? [a, b] : [b, a];
+          expect(await first.fireRecurring(one, next, active)).toBe(true);
+          expect(await second.fireRecurring(one, next, active)).toBe(false);
+        }
+        for (const store of [a, b]) {
+          const rest = (await store.fetchRecurringDue(0, () => 'epoch', active)).due;
+          expect([rest.length, rest[0]?.id]).toEqual([60, 's100']);
+        }
+        expect(await inspect.zcard(prefix + 'beat:ready')).toBe(100);
+      });
+    },
+  );
 });
 
 it.skipIf(url === undefined)(

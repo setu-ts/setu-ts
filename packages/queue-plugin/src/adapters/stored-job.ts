@@ -203,3 +203,15 @@ function readHeaders(value: unknown): Readonly<Record<string, string>> | undefin
   }
   return kept;
 }
+
+/**
+ * Renders a sender-chosen job id for a log line: JSON-quoted, so a CR/LF or a
+ * quote cannot forge a second record in a plain-text logger, and cut to 128
+ * characters, so a large id cannot flood the log.
+ *
+ * @param id - The envelope id, as the sender wrote it
+ * @returns The quoted, bounded id
+ */
+export function logId(id: string): string {
+  return JSON.stringify(id.length > 128 ? `${id.slice(0, 128)}…` : id);
+}

@@ -38,7 +38,7 @@ import {
 } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import { checks, MAX_JOB_ATTEMPTS } from '../options.ts';
-import { parseStoredJob } from './stored-job.ts';
+import { logId, parseStoredJob } from './stored-job.ts';
 import {
   declareDelayLevels,
   declareDelivery,
@@ -1529,7 +1529,7 @@ export class RabbitMqQueue implements QueueAdapter {
       this.#warnBlocked(
         this.#copiesBlocked,
         job.name,
-        `RabbitMQ could not copy redelivered job ${JSON.stringify(job.id)}: ${describeError(this.#diagnostic(error))}`,
+        `RabbitMQ could not copy redelivered job ${logId(job.id)}: ${describeError(this.#diagnostic(error))}`,
       );
       // On a closed channel the delivery is no longer ours, so it must not run here.
       if (!this.#canSettle(channel)) return 'stop';
@@ -1562,7 +1562,7 @@ export class RabbitMqQueue implements QueueAdapter {
     const what =
       id === undefined
         ? 'a RabbitMQ message that is not a stored job'
-        : `job ${JSON.stringify(id)}, which cannot be stored again for another attempt,`;
+        : `job ${logId(id)}, which cannot be stored again for another attempt,`;
     try {
       await this.#bounded(dead, source, (signal) =>
         this.#publish(channel, name, { exchange: '', key: dead }, msg.content, source, signal),
@@ -1686,7 +1686,7 @@ export class RabbitMqQueue implements QueueAdapter {
         const again = this.#planDeadLetterRetry(held.entry, nowMs, error);
         if (this.#canSettle(channel)) {
           this.#warn(
-            `RabbitMQ could not dead-letter job ${JSON.stringify(id)}; it stays unacknowledged ` +
+            `RabbitMQ could not dead-letter job ${logId(id)}; it stays unacknowledged ` +
               `${again ? 'and is tried again every minute' : 'until the channel closes'}: ` +
               describeError(this.#diagnostic(error)),
           );
@@ -1761,7 +1761,7 @@ export class RabbitMqQueue implements QueueAdapter {
             return;
           }
           this.#warn(
-            `RabbitMQ could not dead-letter job ${JSON.stringify(entry.id)}; it stays ` +
+            `RabbitMQ could not dead-letter job ${logId(entry.id)}; it stays ` +
               `unacknowledged until the channel closes: ${describeError(this.#diagnostic(error))}`,
           );
         },
