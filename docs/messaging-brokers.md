@@ -132,8 +132,11 @@ Both steps share the one bound. A running handler can still publish and send req
 are left at the bound, one warning gives their number, and their messages are delivered again,
 except on the memory broker, to `fanOut` subscriptions, and on RabbitMQ to subscriptions without a
 `queue`. A batch that is not full yet is handled on the memory broker and given back on the others,
-and so are messages that wait for a retry. `fanOut` subscriptions, and RabbitMQ ones without a
-`queue`, have a private destination, which may be removed with the messages given back to it.
+and so are messages that wait for a retry. A Redis client of your own without `call()` cannot give
+them back: they are claimed again later, and that attempt counts, so one on its last attempt is
+dead-lettered. `fanOut` subscriptions, and
+RabbitMQ ones without a `queue`, have a private destination, which may be removed with the messages
+given back to it.
 
 `unsubscribe()` waits up to 5 seconds for the running handlers of its subscription on Redis Streams,
 Kafka, Pub/Sub and Service Bus, and for a batch subscription on RabbitMQ. A handler that awaits its
@@ -386,11 +389,11 @@ commands can duplicate a dead-letter entry; a failed write preserves the source 
 Approximate trimming can exceed the configured length by Redis allocation blocks. Dead-letter
 streams retain message data; apply suitable Redis ACLs and retention.
 
-Each pass adds a pending query, one more with a claim for up to ten entries, and a consumer-info
-query; cleanup adds deletion commands as needed. Clean unsubscribe/disconnect deletes its own
-consumer only when pending count is zero. Pending consumers survive shutdown for another replica to
-reclaim. Redis 6.2 uses consumer `idle` for the sweep; Redis 7.2+ uses `inactive` (falling back to
-`idle` for consumers that have never delivered).
+Each pass adds a pending query, another one and a claim for each of up to ten due entries, and a
+consumer-info query; cleanup adds deletion commands as needed. Clean unsubscribe/disconnect deletes
+its own consumer only when pending count is zero. Pending consumers survive shutdown for another
+replica to reclaim. Redis 6.2 uses consumer `idle` for the sweep; Redis 7.2+ uses `inactive`
+(falling back to `idle` for consumers that have never delivered).
 
 Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` (`STREAM`,
 `CONSUMERS` and `GROUPS`) as well as the existing methods, and support `xgroup('DELCONSUMER', ...)`.
@@ -1144,7 +1147,8 @@ The instance owns RPC correlation and reply cleanup, and must implement `request
 optional `isHealthy()` feeds the wrapper's boolean reachability; without it health is unknown. The
 wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner). An optional
 `drain(timeoutMs)` is called once when the application stops, before `disconnect()`: stop taking
-messages and wait for running handlers in it. `subscribe` receives every option, including `fanOut`:
+messages and wait for running handlers in it. `disconnect()` is also called when `connect()` failed
+or still runs while the application stops. `subscribe` receives every option, including `fanOut`:
 return `ISubscription.fanOut: true` only when every subscribing instance receives a copy. The
 wrapper calls `subscribe`, not an internal `subscribeWithHeaders`; it derives health from
 `isHealthy`, not an internal `reachability`.

@@ -472,7 +472,7 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (PR pending) — A NATS handler that waits for a reply while the broker
   disconnects still receives it.
 - **messaging-plugin** (PR pending) — After a NATS consumer was created again with another
-  `ack_wait`, long handlers confirm their messages in time for it. Kafka compresses a dead-letter
+  `ack_wait`, long `subscribeBatch` handlers confirm their messages in time for it. Kafka compresses a dead-letter
   copy first when its key or headers are large.
 - **messaging-plugin** (PR pending) — A custom broker whose `drain()` fails is logged also with
   `drainTimeoutMs: 0`.

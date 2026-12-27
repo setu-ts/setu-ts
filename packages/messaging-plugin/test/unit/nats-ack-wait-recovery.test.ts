@@ -2,7 +2,7 @@
  * After a lost consumer is created again, the subscription keeps the messages
  * it holds from being delivered again at the acknowledgement wait of the
  * consumer that exists NOW, not of the one it started with — on both recovery
- * paths, the per-message one and the fetch loop's.
+ * paths, the per-message one of a `fanOut` subscription and the fetch loop's.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';

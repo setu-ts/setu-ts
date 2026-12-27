@@ -8760,10 +8760,11 @@ exceed the longest handler runtime: it also guards against another replica steal
 Reclaim atomically claims up to ten idle pending entries per pass; delivery metadata and
 acknowledgement share the new-entry path. Deserialize/missing-payload failures and
 `IntegrationEventRejectedError` dead-letter immediately. Other failures use the classifier and total
-delivery budget. Dead-letter `XADD MAXLEN ~` to `<topic>.dead.<group>` precedes source `XACK`, with
-original fields (of more than 10,000, only `payload`) plus `x-setu-source-id` and
-`x-setu-deliveries`; crashes between writes can duplicate entries. Pending consumers survive
-shutdown, while empty consumers are deleted and old foreign empty consumers are swept.
+delivery budget. Dead-letter `XADD MAXLEN ~` to `<topic>.dead.<group>` (since 0.15.0 a group part
+`dead` that another part follows is written `_64ead`) precedes source `XACK`, with original fields
+(of more than 10,000, only `payload`) plus `x-setu-source-id` and `x-setu-deliveries`; crashes
+between writes can duplicate entries. Pending consumers survive shutdown, while empty consumers are
+deleted and old foreign empty consumers are swept.
 
 All counts are positive safe integers; all new millisecond options are positive integers
 ≤2147483647. Empty/decreasing delay arrays and invalid numeric values throw `RangeError` at

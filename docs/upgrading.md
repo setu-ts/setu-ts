@@ -89,8 +89,8 @@ message whose attempts are used up holds its Kafka partition, or is retried on N
 
 ### Read the renamed Redis dead-letter streams (`._64ead.`)
 
-**Who:** applications on Redis Streams whose `queue` or `defaultQueue` has `dead` between dots or at
-the start before a dot, such as `a.dead.b` or `dead.b`.
+**Who:** applications on Redis Streams whose `queue` or `defaultQueue` has `dead` or `_64ead`
+between dots, or at the start before a dot, such as `a.dead.b` or `dead.b`.
 
 Failed messages now go to `<topic>.dead.a._64ead.b` instead of `<topic>.dead.a.dead.b`. Read the new
 stream, and handle what the old one still holds. A part `_64ead` in the same place gets one more

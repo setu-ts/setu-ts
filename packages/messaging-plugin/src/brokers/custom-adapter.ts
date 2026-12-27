@@ -36,6 +36,9 @@ import {
   validatePublishOptions,
 } from './publish-options.ts';
 
+/** The longest wait for the `disconnect()` of a custom broker that is not connected. */
+const UNCONNECTED_CLOSE_MS = 5_000;
+
 /**
  * Converts a public {@linkcode IMessageBroker} into a
  * {@linkcode MessageBrokerAdapter} that satisfies the health indicator.
@@ -43,7 +46,8 @@ import {
  * @param instance - The custom broker instance
  * @param warn - Optional warning sink: a missing header channel (once), and a
  *   `drain` that fails or passes its bound
- * @param runtime - Timer source for the `drain` bound; without it `drain` has none
+ * @param runtime - Timer source for the bounds of `drain`, and of a `disconnect` without a
+ *   connection; without it neither has one
  * @returns A MessageBrokerAdapter wrapping the instance
  * @since 0.14.1
  */
@@ -103,7 +107,17 @@ export function asBrokerAdapter(
       connected = true;
     },
     disconnect: async () => {
-      await instance.disconnect();
+      const close = async (): Promise<void> => await instance.disconnect();
+      // Without a connection there is nothing to wait for, and the start that
+      // failed is reported only after this.
+      if (connected) await close();
+      else {
+        await withDeadline(close, {
+          timeoutMs: UNCONNECTED_CLOSE_MS,
+          onTimeout: () => new Error('Custom message broker did not disconnect in time'),
+          ...(runtime !== undefined ? { timing: resolveProbeTiming(runtime) } : {}),
+        });
+      }
       connected = false;
     },
     publish: async (topic, message, options) => {
