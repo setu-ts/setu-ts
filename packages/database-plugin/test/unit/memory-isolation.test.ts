@@ -30,6 +30,23 @@ describe('MemoryAdapter transaction isolation', () => {
     await expect(source.findById('counter')).resolves.toMatchObject({ value: 90 });
   });
 
+  it('reads and writes other rows beside a stored key that has no text', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const source = adapter.createDataSource('Counter');
+    await source.create({ id: { toString: 1 }, value: 1 });
+    await source.create({ id: [{ toString: 1 }], value: 1 });
+    await source.create({ id: 'counter', value: 1 });
+    const tx = await adapter.beginTransaction();
+    const inside = tx.createDataSource('Counter');
+    await inside.update('counter', { value: 2 });
+    await inside.create({ id: 'next', value: 2 });
+    await expect(inside.count({ value: 1 })).resolves.toBe(2);
+    await tx.commit();
+    await expect(source.count({ value: 1 })).resolves.toBe(2);
+    await expect(source.count({ value: 2 })).resolves.toBe(2);
+  });
+
   it('serializes read-modify-write transactions when serializable is requested', async () => {
     const adapter = new MemoryAdapter();
     await adapter.connect();

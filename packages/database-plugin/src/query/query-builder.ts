@@ -271,7 +271,7 @@ export function applyOrderBy<Entity extends Record<string, unknown>>(
   return [...entities].sort((a, b) => compareOrderedRows(a, b, fields));
 }
 
-/** The kind of plain objects and lists: `<` reads neither as a value, and two of them tie. */
+/** The kind of plain objects and lists: `<` would compare their text, so two of them tie. */
 const UNORDERED = 4;
 
 /**
