@@ -704,7 +704,8 @@ export class SessionService implements ISessionService {
   }
 
   /**
-   * Links the regenerations of one id in a ring, so a sign-out of any of them ends all. Each
+   * Links the regenerations of one id in a ring, so a sign-out of any of them ends all
+   * (two that write links at once can still leave one out: the README names the limits). Each
    * sibling's own links stay, as they name the ids that session moved to since; the last id of its
    * chain gets the next link.
    */

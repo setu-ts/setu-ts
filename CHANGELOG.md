@@ -461,7 +461,7 @@ All notable changes to this project are documented here. The format follows
   the session it was replaced with, when the request commits its session, or throws after `clear()`
   and `regenerate()`.
 - **session-plugin** (PR pending) — When two overlapping `regenerate()` calls renew one session, a
-  sign-out reaches both renewed sessions.
+  sign-out reaches both renewed sessions (the README names the limits).
 - **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
   another `regenerate()` had renewed it.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
