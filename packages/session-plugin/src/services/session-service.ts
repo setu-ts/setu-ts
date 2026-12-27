@@ -146,7 +146,7 @@ export class SessionService implements ISessionService {
   readonly #store: ISessionStore | undefined;
   /** When each store-held session was loaded, so a commit outliving every marker is refused. */
   readonly #loadedAt = new WeakMap<Session, number>();
-  /** The id a genuine cookie presented when its row was gone, by the fresh session served instead. */
+  /** The id a genuine cookie presented when its row was gone or marked, by the fresh session served. */
   readonly #presentedGone = new WeakMap<Session, string>();
 
   /**
@@ -268,6 +268,7 @@ export class SessionService implements ISessionService {
    * row must not survive the throw. A no-op without a store or a regeneration.
    * A sign-in or second-factor step that regenerates and then throws therefore
    * also loses the pre-login stored session (fails closed; the user starts again).
+   * A `clear()` and `regenerate()` under a replaced cookie ends the renewed session.
    *
    * @param session - The request's session
    * @since 0.12.0
@@ -316,6 +317,7 @@ export class SessionService implements ISessionService {
       // `regenerate()` in this same request `session.id` is a new id that was
       // never written, and a new or cookie-held session has no row at all, so
       // neither gets a marker: anonymous `POST /logout` traffic writes nothing.
+      // A new session served for a replaced cookie ends the renewed one instead.
       if (source !== null) await this.#revoke(source, 'revoked');
       else await this.#endRenewed(session);
       ctx.response.appendHeader('set-cookie', this.#cookie(ctx, '', 0));
@@ -527,7 +529,7 @@ export class SessionService implements ISessionService {
   /**
    * Opens a cookie and rebuilds the session, or returns `null` when any step
    * says this request has no usable session. `onGone` receives the id of an authentic cookie,
-   * inside its lifetime, whose row is gone.
+   * inside its lifetime, whose row is gone or carries a marker.
    */
   async #restore(raw: string, now: number, onGone?: (id: string) => void): Promise<Session | null> {
     const plaintext = await open(this.#deps.subtle, this.#ring, raw);
@@ -651,8 +653,8 @@ export class SessionService implements ISessionService {
 
   /**
    * Ends the session a sign-out presented under an id that a regeneration had already replaced: the
-   * request's cookie was authentic, but its row was gone when it was loaded. Reads the link once,
-   * and writes nothing without one.
+   * request's cookie was authentic, but its row was gone or marked when it was loaded. Without
+   * a link it costs one read and writes nothing.
    */
   async #endRenewed(session: Session): Promise<void> {
     const gone = this.#presentedGone.get(session);

@@ -76,25 +76,26 @@ stays in the store also writes a link, `successor:<old id>`, naming the new id, 
 check (a regeneration refused there leaves a link to an id it deleted, which a sign-out revokes
 harmlessly), and a sign-out of the old id also revokes the id it names, along the whole chain: a
 sign-out that lands after a regeneration's marker check therefore still ends the regenerated
-session. Since 0.15.0 so does a sign-out (`destroy()`, or `clear()` with or without `regenerate()`)
-whose cookie names an id that was replaced before the request arrived. With form CSRF, such a
-request gets the `403` for a missing token first, because no session is restored for it. Markers are
-written only for an id that had a row, so anonymous `POST /logout` traffic writes nothing; they
-expire one second after `maxAge` (for stores that round a TTL down), and a commit whose request
-loaded the session `maxAge` or more ago is refused, since no marker could still fence it (a
-regeneration or a `clear()` sign-out refused that way still revokes the old id). A commit that
-reaches its marker check that late, having passed the first check, cannot tell whether its session
-was signed out, so it ends the session (deleting its row under a `revoked` marker, which every
-commit and regeneration that checks its markers afterwards refuses (one that committed during the
-stall keeps its new id), without following its successor links; a stalled regeneration deletes only
-its new row). A failed regeneration's cleanup never touches the link. A link names one successor,
-which gives one limit: when two regenerations of one id both commit (a double-submitted sign-in,
-say), the later link replaces the earlier, and a sign-out with the old id ends only the session the
-surviving link names. The other regenerated session stays valid until its row expires (under
-`rolling`, its own commits keep extending it). Both regenerations answered the same browser, which
-keeps whichever cookie reached it last; the sign-out's cleared cookie wins only if its response
-arrives after both. An application that must end every session of a user for certain sets
-`signIn.sessionStamp` (below).
+session. Since 0.15.0 so does a sign-out (`destroy()`, or a `clear()` that leaves no key of your
+own, with or without `regenerate()`) whose cookie names an id that was replaced before the request
+arrived, until that cookie's own expiry. Such a cookie restores no session, so it reads nothing. A
+request that form CSRF checks is refused with `403` before your handler, and one exempt from it
+commits no session; in both cases the renewed session stays signed in. Markers are written only for
+an id that had a row, so anonymous `POST /logout` traffic writes nothing; they expire one second
+after `maxAge` (for stores that round a TTL down), and a commit whose request loaded the session
+`maxAge` or more ago is refused, since no marker could still fence it (a regeneration or a `clear()`
+sign-out refused that way still revokes the old id). A commit that reaches its marker check that
+late, having passed the first check, cannot tell whether its session was signed out, so it ends the
+session (deleting its row under a `revoked` marker, which every commit and regeneration that checks
+its markers afterwards refuses (one that committed during the stall keeps its new id), without
+following its successor links; a stalled regeneration deletes only its new row). A failed
+regeneration's cleanup never touches the link. A link names one successor, which gives one limit:
+when two regenerations of one id both commit (a double-submitted sign-in, say), the later link
+replaces the earlier, and a sign-out with the old id ends only the session the surviving link names.
+The other regenerated session stays valid until its row expires (under `rolling`, its own commits
+keep extending it). Both regenerations answered the same browser, which keeps whichever cookie
+reached it last; the sign-out's cleared cookie wins only if its response arrives after both. An
+application that must end every session of a user for certain sets `signIn.sessionStamp` (below).
 
 **Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
 Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
@@ -323,7 +324,9 @@ tenant is refused. No middleware can precede the handler's own write, so this is
 than fixed.
 
 When either the session or the request carries no tenant, nothing is compared, so an application
-without tenancy is inert. `false` restores the previous behaviour (no seal, no compare).
+without tenancy is inert. A cookie whose session is gone has no binding to compare either: a
+sign-out with a cookie that a `regenerate()` replaced ends the renewed session whatever the
+request's tenant. `false` restores the previous behaviour (no seal, no compare).
 
 ```typescript
 SessionPlugin({ secret, tenantBinding: true }); // default: seal the tenant on commit

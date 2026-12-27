@@ -374,9 +374,10 @@ app.router.post('/chat', {
 With `signIn` configured, the plugin registers an `IAuthEventSource` under
 `CAPABILITIES.AUTH_EVENTS` and delivers one `AuthenticationEvent` for every sign-in completion,
 refusal and sign-out — with three exceptions: a `signOut` with no usable session record or no
-nameable method reports nothing, `verifyCredentials` reports a refusal only when auth-plugin's own
-`local.verify` is configured, and a sign-in held for a second factor is reported when that factor
-completes.
+nameable method reports nothing (also when its cookie named a session that a `regenerate()` had
+replaced, and it ends the renewed one), `verifyCredentials` reports a refusal only when
+auth-plugin's own `local.verify` is configured, and a sign-in held for a second factor is reported
+when that factor completes.
 
 Delivery is detached from the response, so a listener that never settles cannot hang a sign-in. Each
 listener function has its own queue and gets one event at a time, so a slow listener delays only its

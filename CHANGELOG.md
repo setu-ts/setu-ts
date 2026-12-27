@@ -455,7 +455,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **session-plugin** (PR pending) — A sign-out whose cookie names an id that `regenerate()` has
-  replaced also ends the session it was replaced with.
+  replaced also ends the session it was replaced with, unless form CSRF refuses the request first.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
   store no response to a request whose authentication could not be checked.
 - **common, cache, queue, scheduler, idempotency, auth** (PR pending) — Closing a Redis client waits

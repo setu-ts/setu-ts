@@ -149,13 +149,13 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 
 ### Keep sessions in a store that does not evict them
 
-**Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'` or call
-`regenerate()`.
+**Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'`, or call
+`regenerate()` or `setPersistence()`, directly or through `@setu-ts/auth-plugin` sign-in.
 
-A request no longer writes back a session whose row is gone; the visitor is signed out. Also when
-another request called `regenerate()` and then failed, a second `regenerate()` is refused, and the
-visitor signs in again. Use Redis with `noeviction`, or a dedicated instance, so that no row
-disappears early.
+A request no longer writes back a session whose row is gone, unless another `regenerate()` has
+already moved it to a new id; the visitor is signed out. Also when another request called
+`regenerate()` and then failed, a second `regenerate()` is refused, and the visitor signs in again.
+Use Redis with `noeviction`, or a dedicated instance, so that no row disappears early.
 
 ### `where` values are plain values
 
@@ -2526,7 +2526,8 @@ below 10 (or 125) if it must run first.
 **Who:** applications on the session store strategy (`@setu-ts/session-plugin`).
 
 - A commit writes this request's changes onto the current row; set `storeCommit: 'snapshot'` to keep
-  writing the whole payload. A commit whose row is gone is refused (with `'snapshot'` since 0.15.0).
+  writing the whole payload. A commit whose row is gone is refused (with `'snapshot'`, and for
+  `regenerate()`, since 0.15.0).
 - A sign-out or regeneration writes a `revoked:<id>` or `superseded:<id>` marker beside the session
   rows, so a custom `ISessionStore` sees those ids; a commit finding its session revoked is refused
   and sends no cookie.

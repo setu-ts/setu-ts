@@ -9,6 +9,7 @@ import type { IRequestContext, ISession, ISessionStore, SessionData } from '@set
 import { CAPABILITIES } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
 
 import { csrfFormMiddleware, getSession, SessionPlugin } from '../../src/index.ts';
 import type { SessionPluginOptions } from '../../src/options.ts';
@@ -177,6 +178,46 @@ describe('a replaced cookie', () => {
     const cookies = await signedIn(1);
     expect((await go('/logout', cookies[0], 'POST')).status).toBe(403);
     expect(await user(cookies[1]!)).toBe('u1');
+  });
+});
+
+describe('a replaced cookie under another tenant', () => {
+  it('signs out the renewed session, which a live cookie cannot', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'header' }),
+        SessionPlugin({ secret: 'x'.repeat(48), store: 'memory' }),
+      ],
+    });
+    const act = (path: string, run: (session: ISession) => void) =>
+      app.router.get(path, (ctx: IRequestContext) => {
+        run(getSession(ctx));
+        return ctx.response.json({ user: getSession(ctx).get('user') ?? null });
+      });
+    act('/in', (session) => session.set('user', 'u1'));
+    act('/renew', (session) => session.regenerate());
+    act('/me', () => {});
+    act('/out', (session) => session.destroy());
+    await app.start();
+    stops.push(() => app.stop());
+    const go = async (path: string, tenant: string, cookie = '') => {
+      const response = await app.inject({
+        method: 'GET',
+        url: `http://localhost${path}`,
+        headers: { 'x-tenant-id': tenant, ...(cookie === '' ? {} : { cookie }) },
+      });
+      const set = new Headers(response.headers).get('set-cookie') ?? '';
+      return { status: response.statusCode, cookie: set.split(';')[0]!, response };
+    };
+    const old = (await go('/in', 'a')).cookie;
+    const renewed = (await go('/renew', 'a', old)).cookie;
+
+    expect((await go('/out', 'b', renewed)).status).toBe(403);
+    expect((await go('/me', 'a', renewed)).response.json()).toEqual({ user: 'u1' });
+
+    expect((await go('/out', 'b', old)).status).toBe(200);
+    expect((await go('/me', 'a', renewed)).response.json()).toEqual({ user: null });
   });
 });
 
