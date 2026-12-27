@@ -100,6 +100,40 @@ describe('a Redis Streams handler that waits for a reply while the broker discon
     },
   );
 
+  it('receives it when the disconnect begins while the reply inbox opens', async () => {
+    const clock = clockRuntime();
+    const { client, broker, other } = await pair(clock);
+    const gate = Promise.withResolvers<void>();
+    const outcomes: unknown[] = [];
+    await broker.subscribe(
+      'orders',
+      async () => {
+        outcomes.push(await broker.request('price', {}).catch((error: Error) => error.message));
+      },
+      { queue: 'workers' },
+    );
+    const describeStream = client.xinfo.bind(client);
+    let opening = false;
+    vi.spyOn(client, 'xinfo').mockImplementation(async (...args) => {
+      if (args.some((arg) => String(arg).startsWith('rr.inbox.'))) {
+        opening = true;
+        await gate.promise;
+      }
+      return await describeStream(...args);
+    });
+    await client.xadd('orders', '*', 'payload', '{}');
+    await clock.advance(5);
+    expect(opening).toBe(true);
+
+    const disconnected = broker.disconnect();
+    gate.resolve();
+    await clock.finish(disconnected);
+
+    expect(outcomes).toEqual([7]);
+    await clock.finish(other.disconnect());
+    expect(clock.timerCount()).toBe(0);
+  });
+
   it('refuses a request that begins after the inbox closed, and opens nothing for it', async () => {
     const clock = clockRuntime();
     const gate = Promise.withResolvers<void>();

@@ -103,11 +103,12 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
     const gate = Promise.withResolvers<void>();
     const events = new EventEmitter();
     const disconnect = vi.fn();
+    const connect = vi.fn(() => Promise.resolve());
     const held = {
       on: events.on.bind(events),
       off: events.off.bind(events),
       disconnect,
-      connect: (): Promise<void> => Promise.resolve(),
+      connect,
       quit: (): Promise<void> => Promise.resolve(),
     };
     const working = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
@@ -126,6 +127,7 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
       'RedisStreamsBroker was disconnected while it was connecting',
     );
     await closing;
+    expect(connect).not.toHaveBeenCalled(); // no connection was opened for it
     expect(disconnect).toHaveBeenCalledOnce(); // force-closed
     expect(events.listenerCount('error')).toBe(0); // the watch came off
     expect(broker.isReady()).toBe(false);
