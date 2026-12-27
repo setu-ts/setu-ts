@@ -1391,7 +1391,7 @@ graph TB
 | **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                                                                                                                                                                                                                                      |
 | **Public API**       | `QueuePlugin()`; `MemoryQueue`; `RedisQueue`; `RabbitMqQueue`; `SqsQueue`; `SnsPublisher`; `IQueue` (re-exported from `common`)                                                                                                                                                                                                                                    |
 | **Extension Points** | Custom queue adapter via internal `QueueAdapter` seam; custom retry strategies; custom SQS transport injection                                                                                                                                                                                                                                                     |
-| **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory queue for testing; RabbitMQ adapter (polling via basicGet, TTL+DLX for delays); SQS adapter via AWS SDK `@aws-sdk/client-sqs` (injected or lazy-loaded); SNS publisher via AWS SDK `@aws-sdk/client-sns` (injected or lazy-loaded); DLQ forwards original body then deletes source |
+| **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory queue for testing; RabbitMQ adapter (polling via basicGet, shared delay queues); SQS adapter via AWS SDK `@aws-sdk/client-sqs` (injected or lazy-loaded); SNS publisher via AWS SDK `@aws-sdk/client-sns` (injected or lazy-loaded); DLQ forwards original body then deletes source |
 
 <!-- version:history -->
 
@@ -1400,8 +1400,7 @@ graph TB
 service owns the backend-agnostic machinery (worker poll loop, retry with exponential backoff,
 cron-driven recurring scheduling) and delegates storage to an internal `QueueAdapter` transport
 seam. `MemoryQueue` and `RedisQueue` (ioredis-based delayed queue using Redis sorted sets) implement
-this seam in M15. `RabbitMqQueue` (implemented in M15b) uses polling via `basicGet` over a ready
-queue and per-message TTL + dead-letter-exchange for delayed enqueue/requeue. `SqsQueue` (M54) uses
+this seam in M15. `RabbitMqQueue` (implemented in M15b) uses polling via `basicGet` over a ready queue; delayed jobs and retries wait in shared delay queues of fixed length. `SqsQueue` (M54) uses
 AWS SQS with visibility timeouts, attempts counted from SQS's `ApproximateReceiveCount`, and DLQ
 promotion when
 `maxAttempts` is reached. Since 0.14.0 the target comes from `deadLetterQueues[name]` or the queue's

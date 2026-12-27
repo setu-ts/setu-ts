@@ -278,7 +278,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
     'queue-plugin',
     {
       description:
-        'Background jobs over memory, Redis, or RabbitMQ, with retries and cron scheduling',
+        'Background jobs over memory, Redis, RabbitMQ, or SQS, with retries and cron scheduling',
       tokens: ['QUEUE', 'QUEUE_DIAGNOSTICS'],
     },
   ],

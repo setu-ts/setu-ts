@@ -1138,6 +1138,126 @@ even under `nohup`: to keep a run going without a terminal, use a terminal multi
 `tmux`. In watch mode a command can outlive a crash and wait for an edit, as `tsx watch` does; the
 runner does not see that crash.
 
+### Add `keyPrefix` to the scheduler's distributed lock
+
+**Who:** applications that set `distributedLock` with `storage: 'redis'` (`scheduler-plugin`).
+
+- Add `keyPrefix`, one per application and the same on all its replicas. `SchedulerPlugin(...)`
+  refuses the options without it, `enabled: false` included.
+- The lock keys moved under it (`<keyPrefix>scheduler:run:<job>` and friends). Widen a Redis user
+  limited to `scheduler:*`; during a rolling update old and new keys do not meet, so a firing can
+  run twice. Stop the old replicas first when that hurts.
+
+### Handle the `delay()`, `resume()` and `getNextRun` rejections
+
+**Who:** callers of `getNextRun`, and callers of `delay()` or `resume()` with the shared lock
+(`scheduler-plugin`).
+
+- `delay()` and `resume()` reject with `SchedulerLockUnavailableError` while the lock does not
+  answer; a `delay` declared in `jobs` or with `@Delay` stops the start. Catch the rejection and
+  call again.
+- `getNextRun` rejects while a `delay` job runs; for a running `every` or `cron` job it answers the
+  run after the present one.
+
+### Pass plain `data` to scheduled jobs
+
+**Who:** scheduler users who keep state in `job.data`, or pass class instances or functions as
+`data` (`scheduler-plugin`).
+
+- Each attempt receives a copy of `data`; keep mutable state outside it.
+- `data` must survive `structuredClone`: class instances lose their methods, and a function in it
+  rejects the registration.
+
+### Give each recurring schedule its own `id`
+
+**Who:** applications that call `addRecurring` more than once for one job name, or call it on
+RabbitMQ or SQS (`queue-plugin`).
+
+- On RabbitMQ and SQS `addRecurring` rejects with `RecurringNotSupportedError`; schedule with the
+  scheduler plugin and `queue.add()` instead.
+- One schedule is stored per `id`, which defaults to the job name. In one process a second call
+  without `id` and with other cron or data is refused; across processes the later call replaces the
+  first. Give concurrent schedules their own `id`.
+
+### Register `addRecurring` schedules again and delete the old Redis keys
+
+**Who:** applications with recurring jobs on the `redis` queue adapter (`queue-plugin`).
+
+- Schedules stored by earlier versions are not read: call `addRecurring` for each at startup, and
+  add again the ones your code created at run time. Until every replica is upgraded, an occurrence
+  can run twice.
+- One warning at the start names the old keys: `<prefix>recurring:due` can be deleted;
+  `<prefix>recurring:jobs` only when no job is named `recurring`.
+
+### Register one processor per job name (`DuplicateProcessorError`)
+
+**Who:** applications that register two processors for one queue job name — two `process()` calls,
+two `processors` entries or two `@Processor` methods — on the queue or Cloudflare Queues, and test
+doubles of the queue (`queue-plugin`).
+
+The second registration throws `DuplicateProcessorError` and the first stands; two declared
+processors for one name stop the start. Keep one registration per name.
+
+### Set `keyPrefix` or `prefix` on a named queue
+
+**Who:** applications that register `QueuePlugin({ name })` without `keyPrefix` (Redis) or `prefix`
+(RabbitMQ) (`queue-plugin`).
+
+A named queue now derives its own place: `queue@<name>:` in Redis, `he.queue@<name>:` on RabbitMQ.
+Waiting jobs stay behind, a producer and a worker that name the queue differently no longer meet,
+and RabbitMQ permissions tied to the old names no longer fit. To keep the old place, set
+`keyPrefix: 'queue:'` or `prefix: 'he.queue'`; otherwise drain the old queue first.
+
+### Keep `maxAttempts` within 1,000,000
+
+**Who:** applications that pass a very large `maxAttempts` or `defaultMaxAttempts` (`queue-plugin`).
+
+A whole number from 1 to 1000000 is accepted; more is refused with a `RangeError` at the call. Lower
+the number.
+
+### Expect attempts to be spent (`QueueShutdownError` and lost RabbitMQ deliveries)
+
+**Who:** code that threw `QueueShutdownError` itself to requeue a job, and RabbitMQ applications
+that lose a worker or its connection (`queue-plugin`).
+
+- A self-thrown `QueueShutdownError` now spends an attempt; throw a normal error and set
+  `maxAttempts` instead.
+- A lost RabbitMQ delivery spends an attempt too: with `maxAttempts: 1` the job is dead-lettered
+  with `onFailed` and does not run again. Raise `maxAttempts` where a second run is safe; `onFailed`
+  can run twice after a refused dead letter and reconnect.
+
+### Prepare RabbitMQ for the shared `QueuePlugin` delay queues
+
+**Who:** applications that delay or retry jobs on RabbitMQ (`queue-plugin`).
+
+- Every worker declares the `<prefix>.delay.*` exchanges and queues before its first poll, also when
+  nothing is delayed: give the user configure, write and read rights on `<prefix>.*`, and write on
+  `amq.default`. RabbitMQ must be 3.10 or later.
+- Delays move in 100 ms steps; more than about 310 days refuses `add()` with a `RangeError`. A job
+  name keeps at most 199 bytes, with `%`, `.`, `*` and `#` counting three.
+- Delete the old `<prefix>.<name>.delay` queues once they are empty.
+
+### Read queue state through `getJob`
+
+**Who:** code and dashboards that read the queue's Redis keys directly, or `getJob().attempts`
+between two attempts (`queue-plugin`, `scheduler-plugin`).
+
+- The keys have other names: `<name>:dead:jobs` is `<name>:dead-jobs`, `recurring:*` is
+  `schedules*`, and the scheduler lock's keys moved under `keyPrefix`. Read jobs with `getJob` and
+  schedules with `listRecurring` instead of the keys.
+- Between two attempts `getJob()` reports the attempts started, one less than before; adjust
+  comparisons.
+
+### Add `removeRecurring`, `listRecurring` and `signal` to your own implementations
+
+**Who:** own `IQueue` classes and test doubles, tests that build a `ScheduledJob` by hand, and own
+RabbitMQ connection wrappers (`queue-plugin`, `common`).
+
+- `IQueue` requires `removeRecurring(id)` and `listRecurring()`; implement both.
+- `ScheduledJob` requires `signal`, the attempt's `AbortSignal`.
+- An injected RabbitMQ connection must provide the new channel methods (`assertExchange`,
+  `bindQueue`, `checkQueue` and the rest); a missing one is refused when the adapter connects.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

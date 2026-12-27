@@ -192,9 +192,9 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
   that is not a whole number of at least 1. In a message from another producer it counts as
   `max(1, floor(maxAttempts))`, and a non-finite one as unset. A larger `maxAttempts` is capped,
   with one warning per job name; raise both settings together to allow more attempts.
-- **`onFailed` runs once, on the final attempt**, with the error the processor threw. Then the job
-  is sent to the dead-letter queue unchanged, plus `failedAt`, `attempts` and a bounded `error`
-  text, and acked.
+- **`onFailed` runs once, on the final attempt**, with the error the processor threw. A failed
+  dead-letter send is retried without calling it again. Then the job is sent to the dead-letter
+  queue unchanged, plus `failedAt`, `attempts` and a bounded `error` text, and acked.
 - **One delivery stays in reserve.** The platform delivers a message up to `max_retries + 1` times
   and the budget stops one short, so a dead-letter send that fails is retried on a later delivery
   (on the default budget that is the last one, and the copy then carries no error text, to stay
@@ -244,7 +244,7 @@ rest by name:
   no counter. Set `concurrency` times the instance count instead.
 - **`getJob` always rejects** with `JobStateUnavailableError`, and the `results` option is refused
   at construction: the platform keeps no job record. Progress and results still reach the lifecycle
-  handlers.
+  handlers. One `process()` per job name: a second throws `DuplicateProcessorError`.
 
 ## Messaging
 
@@ -735,8 +735,9 @@ app.router.get('/invoices/:id', {
   not one of this package's job envelopes, or a job name with no registered processor, goes back for
   redelivery and is reported through the logger. On its last attempt it is forwarded to the
   `deadLetterQueue` (or discarded with a warning when that is `false`).
-- **`queue.addRecurring` throws.** Cloudflare Queues has no recurring message. Declare the schedule
-  in `[triggers] crons` and let a `WorkersCron` handler enqueue the work.
+- **`queue.addRecurring` throws.** `addRecurring`, `removeRecurring` and `listRecurring` reject with
+  `CloudflareUnsupportedError`. Declare the schedule in `[triggers] crons` and let a `WorkersCron`
+  handler enqueue the work.
 - **There is no `IScheduler` on Workers, deliberately.** `every` and `delay` arm timers, and the
   isolate is evicted between invocations, so they would silently never fire; `pause`/`resume`/
   `remove` need state that does not survive an invocation; and `getNextRun` is owned by

@@ -79,7 +79,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M90i: +1 for the trace-propagation example.
   // M149: +5 for the job-timeout, progress/results, rate-limit, chain-recipe
   // and batch-recipe examples.
-  'packages/queue-plugin/README.md': 16,
+  'packages/queue-plugin/README.md': 18,
   // M149: +3 for the transfer-run, assertTransferList and task-module examples.
   'packages/worker-pool-plugin/README.md': 8,
   // M98b: +1 for the development-only composition example, which must

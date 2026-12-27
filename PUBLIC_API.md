@@ -276,13 +276,12 @@ twice. A wait ends as soon as nothing is running; the numbers are upper bounds. 
 four waits and 10 s for the hooks. With more instances, or longer waits, raise the grace period too.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
-connection it opened; count it under hooks. On a connection you pass as `client`, a poll RabbitMQ
-never answers can hold the hook until that connection ends. Other plugins can wait in their hooks
-too, and those waits add up, so count under hooks what your application uses. For example: an OTLP
-collector that does not answer (up to 10 s for traces and 20 s for metrics;
-`OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an authentication event
-listener that hangs (twice `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by
-default), and a password reset whose account lookup or mail hangs (10 s).
+connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
+waits add up, so count under hooks what your application uses. For example: an OTLP collector that
+does not answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens
+both), a mail event listener or an authentication event listener that hangs (twice
+`events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by default), and a password
+reset whose account lookup or mail hangs (10 s).
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -10495,8 +10494,8 @@ SNS uses runtime timers when supplied and ambient deadline timers otherwise.
 `min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` ms (0 remains unbounded when
 `requestTimeoutMs` is 0). Each name reserves independently, at most one in flight per name.
 Disconnect aborts receives and drains reserve tasks; old generations dispatch and report nothing. An
-injected transport ignoring the abort signal may hold stop until its receive returns. At 50
-configured names with long polling the adapter warns about the SDK's default 50 HTTP sockets.
+injected transport that ignores the abort signal holds the stop at most 1 s longer. At 50 configured
+names with long polling the adapter warns about the SDK's default 50 HTTP sockets.
 
 `ISqsTransport.send`, `getQueueAttributes`, `getQueueUrl`, `delete` and `changeVisibility` gain
 optional trailing `options?: { abortSignal?: AbortSignal }`;
@@ -10560,9 +10559,10 @@ reserve does not reject for that move, and the warning does not expose driver te
   and `visibilityTimeoutMs?` (default `30000`); since 0.14.0 `results?` (the same job-record bounds;
   records need the client's `eval`) and `reportWarning?` (receives the one warning a differing
   limiter registration emits)
-- **`RabbitMqQueue`** — RabbitMQ queue adapter via amqplib (polling via basicGet, TTL+DLX for
-  delays). Since 0.15.0 `prepareConsumer(name: string): Promise<void>` declares a name's queues
-  before it is consumed: it throws `RabbitMqQueueRefusedError` when RabbitMQ refuses one and
+- **`RabbitMqQueue`** — RabbitMQ queue adapter via amqplib (polling via basicGet; delayed jobs and
+  retries wait in the shared delay levels of the plugin's prefix). Since 0.15.0
+  `prepareConsumer(name: string): Promise<void>` declares a name's queues and the shared delay
+  levels before it is consumed: it throws `RabbitMqQueueRefusedError` when RabbitMQ refuses one and
   `BackendUnavailableError` for any other failure, which the service retries
 - **`RabbitMqQueueRefusedError`** (since 0.15.0) — RabbitMQ refused to declare a queue: it exists
   with other settings or the server's default queue type does not support them (`code` 406), or the
@@ -10668,7 +10668,12 @@ reserve does not reject for that move, and the warning does not expose driver te
 - **`ProcessOptions`** — Options for `queue.process()` (re-exported)
 - **`QueueDepths`** — `{ ready, processing, dead }` per job name, as the health indicator publishes
   them
-- **`RecurringOptions`** — Options for `queue.addRecurring()` (re-exported)
+- **`RecurringOptions`** — Options for `queue.addRecurring()`: `cron`, and since 0.15.0 `id?`, the
+  schedule identifier that defaults to the job name (re-exported)
+- **`RecurringSchedule`** (since 0.15.0) — A stored schedule as `listRecurring()` reads it: `id`,
+  `name`, `cron` and `nextRunAt`
+- **`RecurringNotSupportedError`** (since 0.15.0) — `addRecurring`, `removeRecurring` and
+  `listRecurring` reject with it on RabbitMQ and SQS, which store no schedules
 - **`QueueLogger`** — Required `error`, optional `warn`/`info` logger surface for background
   failures and recovery (structurally compatible with `ILogger`)
 - **`QueueDiagnosticsOptions`** — Opt-in minimized attempt/depth observations for the diagnostics
@@ -10773,10 +10778,12 @@ the adapter reports one warning through the logger.
 ### Redis namespaces
 
 `RedisQueueOptions.keyPrefix` and the flat `QueuePluginOptions.keyPrefix` default to `queue:`,
-preserving existing keys. Every Redis key, including recurring and dead-letter keys, uses this
-prefix. Use a distinct prefix per application on a shared Redis. It must be a non-empty string of at
-most 128 characters with no control characters; invalid values throw `RangeError` at adapter or
-Redis plugin construction. The RabbitMQ-only `prefix` option does not configure Redis.
+preserving existing keys; a plugin registered with a `name` derives its own instead: `queue@<name>:`
+without `keyPrefix` (Redis), `he.queue@<name>:` without `prefix` (RabbitMQ). Every Redis key,
+including recurring and dead-letter keys, uses this prefix. Use a distinct prefix per application on
+a shared Redis. It must be a non-empty string of at most 128 characters with no control characters;
+invalid values throw `RangeError` at adapter or Redis plugin construction. The RabbitMQ-only
+`prefix` option does not configure Redis.
 
 <!-- version:history -->
 
@@ -10784,26 +10791,28 @@ Redis plugin construction. The RabbitMQ-only `prefix` option does not configure 
 full-jitter backoff through the common supervisor. Readiness reports down during the fault window.
 An injected connection receives only a new channel. Successful recovery clears local delivery
 bookkeeping and lazily re-declares queues. Unacked jobs return to the broker for at-least-once
-redelivery, possibly with the original attempt count. Disconnect stops scheduled retries and
+redelivery; since 0.15.0 each redelivery spends an attempt. Disconnect stops scheduled retries and
 disposes listeners. Since 0.15.0 it waits at most 5 s each for the channel's and the connection's
 close, then ends a connection the adapter opened; a reconnect closes the old pair the same way.
 
 <!-- version:history -->
 
 **Delivery claims (0.10.0).** RabbitMQ uses a fresh runtime UUID for each delivery. Redis 5+ uses
-atomic Lua scripts, server `TIME` for lease deadlines, the reserving replica's `nowMs` (the clock
-that wrote `availableAtMs`) to decide which jobs are due, and `INCR <keyPrefix><name>:claimseq`
-tokens shared across replicas. Redis's `visibilityTimeoutMs` (also a flat `QueuePluginOptions`
-field) defaults to `30000`, must be from `1000` to `2147483647`, and is validated at adapter and
-Redis plugin construction. The service renews every `Math.floor(visibilityTimeoutMs / 3)` ms with no
-overlapping calls and reports a failed or false renewal once per delivery, while the processor
-continues. Each reserve reclaims up to its limit of expired claims and removes payload-less orphans.
-Attempts become `max(stored attempts, 1) + stalls`; dispatch dead-letters an over-budget job without
-running it. Successful settlement clears the claim and stalls. Redis and RabbitMQ reject stale ack,
-requeue and dead-letter calls with internal `StaleClaimError` (not barrel-exported); the service
-reports failed settlement and the new delivery remains intact. These tokens fence deliveries, not
-Redis writers; ACLs remain the boundary. Delivery is at least once, including on pauses longer than
-the Redis lease. A live stuck processor keeps renewing. Drain older replicas before upgrading: their
+atomic Lua scripts and server `TIME` throughout: the scripts that write a due time read it there,
+lease deadlines and reclaimed leases are checked against the same read, and a replica's own clock
+decides nothing — replicas whose clocks disagree still agree about when a job is due. Tokens are
+minted with `INCR <keyPrefix><name>:claimseq` and are unique across replicas. Redis's
+`visibilityTimeoutMs` (also a flat `QueuePluginOptions` field) defaults to `30000`, must be from
+`1000` to `2147483647`, and is validated at adapter and Redis plugin construction. The service
+renews every `Math.floor(visibilityTimeoutMs / 3)` ms with no overlapping calls and reports a failed
+or false renewal once per delivery, while the processor continues. Each reserve reclaims up to its
+limit of expired claims and removes payload-less orphans. Attempts become
+`max(stored attempts, 1) + stalls`; dispatch dead-letters an over-budget job without running it.
+Successful settlement clears the claim and stalls. Redis and RabbitMQ reject stale ack, requeue and
+dead-letter calls with internal `StaleClaimError` (not barrel-exported); the service reports failed
+settlement and the new delivery remains intact. These tokens fence deliveries, not Redis writers;
+ACLs remain the boundary. Delivery is at least once, including on pauses longer than the Redis
+lease. A live stuck processor keeps renewing. Drain older replicas before upgrading: their
 processing entries are immediately reclaimable. An injected Redis facade without `eval` retains the
 prior multi-command behavior, no claims or reclaim, and `connect()` reports once through the
 connection-error reporter, when one is configured, that `visibilityTimeoutMs` is inactive.
@@ -10818,10 +10827,10 @@ when it round-trips as JSON within the queue's result bound, the record `IQueue.
 definitions and typed inline processors fit the `processors` list. The method is called with its
 definition as `this`; its member is no longer `readonly`. `QueueProcessorEntry` is unchanged.
 
-| Option       | Type                                                                 | Behavior                                                                                                                                                                                                                                                                                                                                                |
-| ------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `processors` | `readonly QueueProcessorEntry[]`                                     | Declarative `process()` registrations. A `QueueProcessorDefinition` is `{ name, processor, options? }`; factory entries resolve at `onInit`. An array containing a factory registers wholly in `onInit`, in DECLARED order, because `process()` is last-wins on a job name. A `behaviors` factory additionally holds dispatch until the chain is final. |
-| `behaviors`  | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | Wraps every processor in declared order with `kind: 'queue'`, job name, the delivered `IJob`, and its attempt count. A short circuit acknowledges the job; a throw preserves retry, `onFailed`, and final dead-letter behavior.                                                                                                                         |
+| Option       | Type                                                                 | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `processors` | `readonly QueueProcessorEntry[]`                                     | Declarative `process()` registrations. A `QueueProcessorDefinition` is `{ name, processor, options? }`; factory entries resolve at `onInit`. An array containing a factory registers wholly in `onInit`, in DECLARED order, because one job name holds one processor: a second registration throws `DuplicateProcessorError` and the first stands. A `behaviors` factory additionally holds dispatch until the chain is final. |
+| `behaviors`  | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | Wraps every processor in declared order with `kind: 'queue'`, job name, the delivered `IJob`, and its attempt count. A short circuit acknowledges the job; a throw preserves retry, `onFailed`, and final dead-letter behavior.                                                                                                                                                                                                |
 
 Both arms coexist with imperative `queue.process()` calls. With no behaviours, a processor receives
 the original job directly and no chain is allocated.
@@ -11004,7 +11013,9 @@ await queue.addRecurring('daily-report', { type: 'summary' }, { cron: '0 9 * * *
 ```
 
 A cron field is a comma-separated list of items. Each item is `*`, a number, a range, `*/step` or
-`range/step`; `1-5,10` is valid. An item with any other character is refused.
+`range/step`; `1-5,10` is valid. An item with any other character is refused. The schedule is stored
+once per `id` (`RecurringOptions.id`, default the job name); RabbitMQ and SQS reject the call with
+`RecurringNotSupportedError`.
 
 ### Failure Reporting
 
@@ -11039,7 +11050,7 @@ console.log(dead.length, dead[0]?.attempts); // 1 3
 // AddJobOptions
 interface AddJobOptions {
   readonly delayMs?: number; // Delay before job becomes available (ms); QueuePlugin's queue and WorkersQueue throw a RangeError for a non-finite value
-  readonly maxAttempts?: number; // Maximum retry attempts (default: 3)
+  readonly maxAttempts?: number; // Maximum retry attempts (default: 3; a whole number from 1 to 1000000)
   // Transport headers to carry with the job, delivered as `IJob.headers`.
   // Delivered whether or not telemetry is registered; with a telemetry
   // capability present the framework ADDS a `traceparent` alongside them.
@@ -11063,8 +11074,9 @@ interface QueueRateLimit {
 interface ProcessOptions {
   readonly concurrency?: number; // Jobs processed concurrently (default: 1)
   // Since 0.14.0: each attempt's time limit in ms. At the deadline `job.signal`
-  // aborts with JobTimeoutError and the attempt fails and retries; the
-  // concurrency slot stays held until the processor settles. No default.
+  // aborts with JobTimeoutError and the attempt fails and retries. The
+  // abandoned attempt keeps its concurrency slot until the processor returns;
+  // its retry starts on a free slot, here or on another replica. No default.
   readonly timeoutMs?: number;
   // Since 0.14.0: shared across instances on Redis, per process on memory;
   // RabbitMQ, SQS, Cloudflare Queues and Redis clients without eval
@@ -11074,10 +11086,12 @@ interface ProcessOptions {
   readonly onCompleted?: (job: IJob, result: unknown) => void | Promise<void>;
   // Since 0.14.0: on each job.updateProgress() call.
   readonly onProgress?: (job: IJob, progress: JobProgress) => void | Promise<void>;
-  // Invoked ONCE when a job has exhausted its attempts, immediately before it
-  // is dead-lettered. Does NOT fire on an attempt that will be retried. A
-  // callback that throws or rejects is reported through the logger and
-  // swallowed — the dead-letter still happens.
+  // Invoked when a job has exhausted its attempts, immediately before it is
+  // dead-lettered. It can run more than once for one job (a refused RabbitMQ
+  // dead letter and a reconnect deliver the job again), so keep it safe to
+  // repeat. Does NOT fire on an attempt that will be retried. A callback that
+  // throws or rejects is reported through the logger and swallowed — the
+  // dead-letter still happens.
   readonly onFailed?: (job: IJob, error: unknown) => void | Promise<void>;
 }
 
@@ -11110,7 +11124,19 @@ type JobProcessor<T = unknown> = (job: IJob<T>) => unknown;
 
 // RecurringOptions
 interface RecurringOptions {
-  readonly cron: string; // Cron expression (e.g., '0 * * * *')
+  readonly cron: string; // Cron expression (e.g., '0 * * * *'), read in UTC
+  // Since 0.15.0: the schedule identifier; defaults to the job name. A second
+  // call without id and with other cron or data is refused in the process that
+  // stored the first; with an id it replaces the schedule.
+  readonly id?: string;
+}
+
+// Since 0.15.0: what listRecurring() answers, sorted by id.
+interface RecurringSchedule {
+  readonly id: string;
+  readonly name: string;
+  readonly cron: string;
+  readonly nextRunAt: Date;
 }
 
 // version:history
@@ -11136,11 +11162,19 @@ interface IJob<T = unknown> {
 // IQueue interface
 interface IQueue {
   add<T>(name: string, data: T, options?: AddJobOptions): Promise<string>;
+  // One job name holds one processor: a second registration throws
+  // DuplicateProcessorError (since 0.15.0), and the first stands.
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void;
+  // RabbitMQ and SQS reject with RecurringNotSupportedError (since 0.15.0);
+  // schedule with the scheduler plugin and queue.add() there.
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void>;
+  // Since 0.15.0 (required — BREAKING for custom IQueue implementations):
+  removeRecurring(id: string): Promise<boolean>;
+  listRecurring(): Promise<readonly RecurringSchedule[]>;
   // Since 0.14.0 (required — BREAKING): the stored record, or null. Rejects with
   // JobStateUnavailableError where no records are kept (RabbitMQ, SQS,
-  // Cloudflare Queues, `results: false`, a Redis client without `eval`).
+  // Cloudflare Queues, `results: false`, a Redis client without `eval`), and
+  // after the queue has stopped.
   getJob(name: string, id: string): Promise<JobStateRecord | null>;
 }
 ```
@@ -11208,19 +11242,28 @@ schedule until the registering plugin re-creates it. For durable background work
   use `WorkersCron` with `[triggers] crons` there instead
 - **`SchedulerUnavailableError`** — Thrown by `register()` when the runtime platform cannot run the
   scheduler (Cloudflare Workers); catch it by identity to branch on the refusal
+- **`SchedulerLockUnavailableError`** (since 0.15.0) — A `delay` claim failed because the shared
+  lock did not answer; `delay()` and `resume()` reject with it, and one declared in `jobs` or with
+  `@Delay` stops the start. Carries `jobName` and the failure as `cause`
+- **`SchedulerShutdownError`** (since 0.15.0) — The abort reason of `job.signal` shortly before
+  `drainTimeoutMs` ends; a rejection that answers it does not count the run as failed
 - **`SchedulerPluginOptions`** — Plugin configuration options (`timeZone?`, `distributedLock?`,
   `jobs?`, `behaviors?`, `diagnostics?`, and since 0.15.0 `drainTimeoutMs?`: how long `app.stop()`
   waits for running jobs, default 5000, `0` does not wait, whole numbers to 2147483647, else
   `RangeError`)
-- **`DistributedLockOptions`** — Lock configuration (`enabled?`, `storage?`, `url?`, `client?`,
-  `lock?`, `ttlMs?`, `acquireTimeoutMs?`, `commandTimeoutMs?`). **Since M101a** every lock acquire
-  is bounded by `acquireTimeoutMs` (default `5000`, `0` waits indefinitely), whichever lock is in
-  use: an acquire still unsettled at the bound is a skipped fire — logged, counted `lockFailed` in
-  the execution observations, and re-armed for the next slot — and a token it returns later is
-  released. `commandTimeoutMs` is the ioredis `commandTimeout` on the client `RedisLock` builds
-  (default `acquireTimeoutMs`, or `15000` when that is `0`; never applied to an injected client or
-  lock); a timed-out `SET` may still apply on the server, so `RedisLock` releases that exact token
-  before rethrowing. Either value outside `0`–`2147483647`, or a `commandTimeoutMs` above a non-zero
+- **`DistributedLockOptions`** — Lock configuration (`enabled?`, `storage?`, `keyPrefix?`, `url?`,
+  `client?`, `lock?`, `ttlMs?`, `acquireTimeoutMs?`, `commandTimeoutMs?`). Since 0.15.0 `keyPrefix`
+  is required for `storage: 'redis'` — one prefix per application, the same on all its replicas; it
+  names the lock keys (`<keyPrefix>scheduler:run:<job>`, `scheduler:slot:<occurrence>:<job>`,
+  `scheduler:once:<job>`). **Since M101a** every lock acquire is bounded by `acquireTimeoutMs`
+  (default `5000`, `0` waits indefinitely), whichever lock is in use, and so is each release: an
+  acquire still unsettled at the bound is a skipped fire — logged, counted `lockFailed` in the
+  execution observations, and re-armed for the next slot — and a token it returns later is released.
+  A `delay` job is not skipped: its registration rejects, and its run tries the lock again.
+  `commandTimeoutMs` is the ioredis `commandTimeout` on the client `RedisLock` builds (default
+  `acquireTimeoutMs`, or `15000` when that is `0`; never applied to an injected client or lock); a
+  timed-out `SET` may still apply on the server, so `RedisLock` releases that exact token before
+  rethrowing. Either value outside `0`–`2147483647`, or a `commandTimeoutMs` above a non-zero
   `acquireTimeoutMs`, throws `RangeError` when `SchedulerPlugin(...)` is called. Since 0.15.0
   `enabled: true` needs `storage: 'redis'` or a `lock`, `enabled: false` uses the process-local lock
   even when a `lock` is given, and `storage`, `url` or `client` without `enabled` is refused
@@ -11234,9 +11277,12 @@ schedule until the registering plugin re-creates it. For durable background work
   `set(key, value, 'PX', ttl, 'NX')`, so an ioredis client fits without a cast, and the lock leaves
   a given client open
 - **`IScheduler`** — Scheduler service interface (re-exported from `@setu-ts/common`)
-- **`ScheduledJob<T>`** — Job instance handed to the handler (re-exported)
+- **`ScheduledJob<T>`** — Job instance handed to the handler (re-exported); since 0.15.0 it carries
+  `signal`, aborted at the attempt's time limit and at a stop
 - **`SchedulerJobHandler<T>`** — Handler callback type (re-exported)
-- **`ScheduleOptions<T>`** — Options for `cron()`/`every()`/`delay()` (re-exported)
+- **`ScheduleOptions<T>`** — Options for `cron()`/`every()`/`delay()` (re-exported): `data?`,
+  `retry?` and, since 0.15.0, `timeoutMs?`, which bounds one attempt and aborts `job.signal` with a
+  `JobTimeoutError`
 - **`CronScheduleOptions<T>`** — `ScheduleOptions<T>` plus `timeZone?`, the options of `cron()`
   (re-exported, since 0.14.0)
 - **`CRON_PRESETS`** — Named 5-field expressions (re-exported from `@setu-ts/common`, since 0.14.0)
@@ -11258,6 +11304,7 @@ app.register(
     distributedLock: {
       enabled: true,
       storage: 'redis',
+      keyPrefix: 'my-app:',
       url: config.get('REDIS_URL'),
       ttlMs: 30000,
     },
@@ -11302,19 +11349,18 @@ prints every reconnect failure to `console.error`, bypassing the logger and reda
 client gets the same listener until the plugin stops. A lock that cannot reach Redis still fails its
 `acquire`; the health indicator exposes that outage in `data.lock.reachable`.
 
-**Multi-instance deduplication** works across replicas sharing one lock backend. `cron` and `every`
-fires each claim a _slot_ lock keyed on the fire's intended time (`scheduler:job:<name>:<slot>`),
-which is released only when the fire is stopped before its handler was called, so two replicas whose
-timers land anywhere in the same intended slot run the handler exactly once between them; `ttlMs`
-bounds how long a claimed slot is remembered, so it must exceed the maximum skew between replicas.
-`delay` jobs claim their slot at REGISTRATION, keyed on the job name plus a `:once` suffix
-(`scheduler:job:<name>:once`), because a delay's intended fire time is `now + delayMs` and carries
-per-replica startup skew — the name is what identifies "the same one-shot job" across replicas. The
-suffix is load-bearing: the bare `scheduler:job:<name>` is the per-handler mutex, and a slot holding
-that key would make the mutex acquire at fire time always lose to the slot's own claim. A delay's
-slot is released when the job leaves the registry (on final settlement or `remove`), on
-`disconnect`, or by TTL expiry, so re-registering the same name after it fired gets a fresh slot and
-fires again.
+**Multi-instance deduplication** works across replicas sharing one lock backend and `keyPrefix`.
+`cron` and `every` fires each claim a _slot_ lock keyed on the fire's intended time
+(`<keyPrefix>scheduler:slot:<occurrence>:<name>`), which is released only when the fire is stopped
+before its handler was called, so two replicas whose timers land anywhere in the same intended slot
+run the handler exactly once between them; `ttlMs` bounds how long a claimed slot is remembered, so
+it must exceed the maximum skew between replicas. `delay` jobs claim their slot at REGISTRATION,
+keyed on the job name (`<keyPrefix>scheduler:once:<name>`), because a delay's intended fire time is
+`now + delayMs` and carries per-replica startup skew — the name is what identifies "the same
+one-shot job" across replicas. `<keyPrefix>scheduler:run:<name>` is the lock a running handler
+holds. A delay's slot is released when the job leaves the registry (on final settlement or
+`remove`), on `disconnect`, or by TTL expiry, so re-registering the same name after it fired gets a
+fresh slot and fires again.
 
 **A `delay` job is lost if the replica that claimed it leaves before firing.** The claim is decided
 at registration, so a replica that already found the slot held never re-attempts: if the claiming
@@ -11430,7 +11476,9 @@ const nextRun = await scheduler.getNextRun('cleanup-temp-files');
 ```
 
 All four **throw** if no job with that name exists — including after a `delay` job has fired and
-auto-removed itself. `getNextRun` additionally throws if the job is currently paused.
+auto-removed itself. `getNextRun` additionally throws if the job is currently paused or the `delay`
+job is running; for a running `every` or `cron` job it answers the run after the present one, and
+for a waiting `every` job the multiple of its interval it will fire on.
 
 <!-- version:history -->
 
@@ -11446,10 +11494,12 @@ the others.
 
 ### Timing and registration refusals (M113m)
 
-`delay`, `every`, `cron` and retry backoff wait in chunks of at most 2147483647 ms and check the
-wall clock on every wake. A job never runs before its due time, including after an early wake or a
-clock step backwards. There is no upper limit on a delay or interval: long delays and monthly cron
-waits are honoured instead of being clamped by Node, Deno or Bun to about 1 ms.
+`every` and `delay` measure elapsed time; `cron` follows the wall clock of its zone. Waits run in
+chunks of at most 2147483647 ms and the clock is checked again after every wake, so a job never runs
+before its due time — including after an early wake or a clock step backwards. There is no upper
+limit on a delay or interval: long delays and monthly cron waits are honoured in full. The fire
+times of an `every` job sit on multiples of its interval, so replicas that share a lock arm the same
+times.
 
 The async registration call rejects with a `RangeError` for these values:
 
@@ -11478,10 +11528,10 @@ cancelled fire is not reported as success: diagnostics settle it with `false`, c
 `failed` because there is no separate cancellation counter. An in-flight handler may still reach a
 final success or failure after cancellation. If a job is resumed while that handler is still
 running, it is armed only once the handler settles, so the two never overlap. Disconnect releases
-every one-shot `:once` slot this service holds, each release bounded by `acquireTimeoutMs`;
-`resume()` rejects on a disconnected service, and after reconnecting a one-shot re-claims its slot,
-so a replica that claimed it meanwhile runs the job instead. A pause, remove or disconnect during
-that re-claim wins over the resume, and a second `resume()` waits for the first.
+every one-shot slot this service holds, each release bounded by `acquireTimeoutMs`; `resume()`
+rejects on a disconnected service, and after reconnecting a one-shot re-claims its slot, so a
+replica that claimed it meanwhile runs the job instead. A pause, remove or disconnect during that
+re-claim wins over the resume, and a second `resume()` waits for the first.
 
 ### IScheduler Interface
 
@@ -11516,15 +11566,19 @@ interface ScheduledJob<T = unknown> {
   readonly name: string;
   readonly data: T;
   readonly attempts: number;
+  // Since 0.15.0 (required — BREAKING for hand-built jobs in tests): aborted at
+  // the attempt's time limit and when the scheduler is stopping.
+  readonly signal: AbortSignal;
 }
 ```
 
 ### Health status
 
 The plugin registers a `'scheduler'` health indicator with
-`data: { connected, lock: { reachable: true | false | 'unknown' } }`. Status stays lifecycle:
-connected → `up`, disconnected → `down`. Lock reachability is diagnostic because a shared lock
-outage stops scheduled fires while request serving can continue; alert on `data.lock.reachable`.
+`data: { connected, overdue, lock: { reachable: true | false | 'unknown' } }`, where `overdue`
+counts the jobs still running at their next scheduled time. Status stays lifecycle: connected →
+`up`, disconnected → `down`. Lock reachability is diagnostic because a shared lock outage stops
+scheduled fires while request serving can continue; alert on `data.lock.reachable`.
 
 The indicator probes only while connected, caches answers for 5 s and bounds each probe at 2 s using
 runtime clocks and timers. A missing `IDistributedLock.isHealthy`, an `undefined` answer, or a
@@ -17681,8 +17735,8 @@ empty string is allowed.
 | Events                     | `IEventBus`, `IDomainEvent<T>`, `EventHandler<T>`, `Unsubscribe`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Messaging                  | `IMessageBroker`, `PublishOptions`, `ISubscription`, `MessageHandler<T>`, `MessageMetadata`, `SubscribeOptions`, `RequestOptions`, `RequestHandler<TReq, TRes>`, `ORDERING_KEY_HEADER`, `DEDUPLICATION_ID_HEADER`, `MAX_PUBLISH_ID_BYTES`, `parsePublishOptions`, `ParsedPublishOptions`, `publishIdProblem`, `isValidPublishId`, `MAX_PUBLISH_HEADERS`, `MAX_PUBLISH_HEADER_NAME_BYTES`, `MAX_PUBLISH_HEADER_VALUE_BYTES`, `RESERVED_HEADER_NAMES`, `RESERVED_HEADER_PREFIXES`, `publishHeaderNameProblem`, `publishHeaderValueProblem`; since 0.14.0 `PublishOptions.delayMs`, `BatchMessage<T>`, `BatchMessageHandler<T>`, `BatchSubscribeOptions`, `ParsedBatchBounds`, `parseBatchSubscribeOptions`, `DEFAULT_BATCH_MAX_SIZE` (100), `DEFAULT_BATCH_MAX_WAIT_MS` (1000), `chunkBatch`, the optional `IMessageBroker.subscribeBatch`, and the reserved `x-opt-` header prefix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Ingress                    | `IngressKind`, `IngressContext<TPayload>`, `BehaviorLike<TWork, TResult>`, `IIngressBehavior`, `composeBehaviorChain`; `IngressKind` gains `'messaging-batch'` (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Queue                      | `IQueue`, `IJob<T>`, `JobProcessor<T>`, `AddJobOptions`, `ProcessOptions`, `RecurringOptions`; since 0.14.0 `JobProgress`, `JobState`, `JobStateRecord`, `QueueRateLimit`, and the required `IJob.signal`, `IJob.updateProgress` and `IQueue.getJob`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Scheduler                  | `IScheduler`, `ScheduledJob<T>`, `SchedulerJobHandler<T>`, `ScheduleOptions<T>`, `CronScheduleOptions<T>` (since 0.14.0), `RetryOptions`, `SchedulerBackoff`; constant `CRON_PRESETS` (since 0.14.0) — named 5-field expressions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Queue                      | `IQueue`, `IJob<T>`, `JobProcessor<T>`, `AddJobOptions`, `ProcessOptions`, `RecurringOptions`; since 0.14.0 `JobProgress`, `JobState`, `JobStateRecord`, `QueueRateLimit`, and the required `IJob.signal`, `IJob.updateProgress` and `IQueue.getJob`; since 0.15.0 `RecurringOptions.id`, `RecurringSchedule`, and the required `IQueue.removeRecurring` and `IQueue.listRecurring`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Scheduler                  | `IScheduler`, `ScheduledJob<T>`, `SchedulerJobHandler<T>`, `ScheduleOptions<T>`, `CronScheduleOptions<T>` (since 0.14.0), `RetryOptions`, `SchedulerBackoff`; constant `CRON_PRESETS` (since 0.14.0) — named 5-field expressions; since 0.15.0 the required `ScheduledJob.signal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Option and callback checks | `OptionChecks`, `NumberRange`, `CallbackAnswers`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Secrets                    | `ISecretManager`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Audit                      | `IAuditLogger`, `AuditEntry`, `AuditLogOptions` — `log(entry: AuditEntry, options?: AuditLogOptions): Promise<void>`; `AuditLogOptions` is `{ readonly scope?: IOutboxWriteScope }` for an atomic audit write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -17984,7 +18038,9 @@ Contract notes:
   `QueueRateLimitUnsupportedError` (each with `adapter`), `ScheduledDeliveryUnsupportedError` and
   `BatchConsumptionUnsupportedError` (each with `broker`; `BatchConsumptionUnsupportedError` takes
   an optional second constructor argument `consumer`, the subscriber it names in its message), and
-  `StorageOperationUnsupportedError` (`provider`, `operation`).
+  `StorageOperationUnsupportedError` (`provider`, `operation`); since 0.15.0
+  `DuplicateProcessorError` (`jobName`), and `isAbortRejection(error, reason)` reports whether a
+  rejection answers an abort with that reason.
 - `FORM_FILE_METADATA = Symbol.for("setu.form-file.metadata")`, `FormFileMetadata`
   (`readonly mimeTypes?: readonly string[]; readonly maxBytes?: number`),
   `withFormFileMetadata<T extends object>(schema: T, metadata: FormFileMetadata): T` and

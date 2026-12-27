@@ -72,6 +72,54 @@ All notable changes to this project are documented here. The format follows
   waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
   TTL, and what a database transaction stores is written after the commit
   ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
+- **BREAKING — scheduler-plugin** (PR pending) — `distributedLock` with `storage: 'redis'` requires
+  `keyPrefix`, and the lock keys moved under it, so during a rolling update a firing can run twice;
+  a Redis user limited to `scheduler:*` is refused
+  ([upgrade step](docs/upgrading.md#add-keyprefix-to-the-schedulers-distributed-lock)).
+- **BREAKING — scheduler-plugin** (PR pending) — With the shared lock, `delay()` and `resume()`
+  reject with `SchedulerLockUnavailableError` when the lock does not answer, and a declared `delay`
+  job then stops the start; `getNextRun` rejects while a `delay` job runs
+  ([upgrade step](docs/upgrading.md#handle-the-delay-resume-and-getnextrun-rejections)).
+- **BREAKING — scheduler-plugin** (PR pending) — `data` is copied for each attempt: a handler cannot
+  keep state in `job.data`, class instances lose their methods, and data with a function is refused
+  at registration ([upgrade step](docs/upgrading.md#pass-plain-data-to-scheduled-jobs)).
+- **BREAKING — queue-plugin** (PR pending) — `addRecurring` on RabbitMQ and SQS rejects with
+  `RecurringNotSupportedError`; schedule with the scheduler plugin and `queue.add()`
+  ([upgrade step](docs/upgrading.md#give-each-recurring-schedule-its-own-id)).
+- **BREAKING — queue-plugin** (PR pending) — `addRecurring` stores one schedule per `id`, which
+  defaults to the job name. In one process a second call without `id` and with other cron or data is
+  refused; across processes the later call replaces the first
+  ([upgrade step](docs/upgrading.md#give-each-recurring-schedule-its-own-id)).
+- **BREAKING — queue-plugin** (PR pending) — Redis recurring schedules live under new keys, so
+  schedules stored by earlier versions are not read and an occurrence can run twice during a rolling
+  update
+  ([upgrade step](docs/upgrading.md#register-addrecurring-schedules-again-and-delete-the-old-redis-keys)).
+- **BREAKING — queue-plugin, cloudflare-plugin** (PR pending) — One job name holds one processor: a
+  second `process()` throws `DuplicateProcessorError`, and two declared processors stop the start
+  ([upgrade step](docs/upgrading.md#register-one-processor-per-job-name-duplicateprocessorerror)).
+- **BREAKING — queue-plugin** (PR pending) — A queue registered with a `name`, without `keyPrefix`
+  (Redis) or `prefix` (RabbitMQ), uses its own keys or queue names (`queue@<name>:`,
+  `he.queue@<name>:`), so waiting jobs stay behind
+  ([upgrade step](docs/upgrading.md#set-keyprefix-or-prefix-on-a-named-queue)).
+- **BREAKING — queue-plugin** (PR pending) — `maxAttempts` and `defaultMaxAttempts` above 1000000
+  are refused with a `RangeError`
+  ([upgrade step](docs/upgrading.md#keep-maxattempts-within-1000000)).
+- **BREAKING — queue-plugin** (PR pending) — A `QueueShutdownError` a processor throws itself is a
+  normal failure and spends an attempt; so does a lost RabbitMQ delivery, which with
+  `maxAttempts: 1` dead-letters the job with `onFailed`
+  ([upgrade step](docs/upgrading.md#expect-attempts-to-be-spent-queueshutdownerror-and-lost-rabbitmq-deliveries)).
+- **BREAKING — queue-plugin** (PR pending) — RabbitMQ delays wait in shared `<prefix>.delay.*`
+  exchanges, which workers must be allowed to create; delays move in 100 ms steps, over about 310
+  days is a `RangeError`, and a job name keeps at most 199 bytes
+  ([upgrade step](docs/upgrading.md#prepare-rabbitmq-for-the-shared-queueplugin-delay-queues)).
+- **BREAKING — queue-plugin, scheduler-plugin** (PR pending) — The queue's and lock's Redis keys
+  have other names (`dead:jobs` is `dead-jobs`, `recurring:*` is `schedules*`); read jobs with
+  `getJob` and schedules with `listRecurring`, and expect one less `attempts` between attempts
+  ([upgrade step](docs/upgrading.md#read-queue-state-through-getjob)).
+- **BREAKING — queue-plugin, common, scheduler-plugin** (PR pending) — `IQueue` requires
+  `removeRecurring` and `listRecurring`, `ScheduledJob` requires `signal`, and an injected RabbitMQ
+  connection must provide the new channel methods
+  ([upgrade step](docs/upgrading.md#add-removerecurring-listrecurring-and-signal-to-your-own-implementations)).
 - **BREAKING — database-plugin** (#661) — `where` refuses `undefined`, `NaN`, infinite numbers,
   invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field that begins
   with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot send as one
@@ -356,6 +404,14 @@ All notable changes to this project are documented here. The format follows
   `BuiltInErrorFormatter` types the built-in ones.
 - **queue-plugin, scheduler-plugin** (PR pending) — A cron list may contain ranges and steps:
   `1-5,10`.
+- **queue-plugin, common** (PR pending) — `removeRecurring(id)` and `listRecurring()` read and
+  remove recurring schedules (`RecurringSchedule`); `RecurringNotSupportedError` names an adapter
+  without them.
+- **common** (PR pending) — `DuplicateProcessorError` names a second processor for one job name, and
+  `isAbortRejection` reports whether a rejection answers an abort.
+- **scheduler-plugin** (PR pending) — `SchedulerLockUnavailableError` names a `delay` claim that
+  failed; `SchedulerShutdownError` is the abort reason at a stop. A job takes `timeoutMs`, its
+  handler gets `job.signal`, and the health data gains `overdue`.
 
 ### Changed
 
@@ -401,6 +457,18 @@ All notable changes to this project are documented here. The format follows
   store answers; `503` while a sign-in store is down.
 - **cli** (#665) — In a new full-stack project, the sign-in guard and the README say how to answer
   `503` or `500` for a sign-in that could not be checked.
+- **queue-plugin** (PR pending) — RabbitMQ delays wait in shared delay queues, so a long delay no
+  longer holds up a short one, and Redis waits and due jobs follow the Redis server's clock.
+- **scheduler-plugin** (PR pending) — `every` and `delay` measure elapsed time; `cron` follows the
+  wall clock of its zone.
+- **queue-plugin** (PR pending) — A stop can take up to 1 s longer than `drainTimeoutMs` while a
+  reserve is open; the jobs it claimed go back without spending an attempt.
+- **queue-plugin** (PR pending) — `updateProgress` refuses `null` with a `RangeError`, and `getJob`
+  rejects once the queue has stopped.
+- **queue-plugin** (PR pending) — On RabbitMQ, `add()` rejects a job that is too large with a
+  `RangeError` whose `code` is `MESSAGE_TOO_LARGE`.
+- **cli** (PR pending) — `setu add scheduler --lock redis` works in a workspace member and writes
+  `keyPrefix`.
 - **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
   answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
@@ -498,6 +566,14 @@ All notable changes to this project are documented here. The format follows
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
   the cache.
+- **queue-plugin** (PR pending) — Each due time of a recurring job adds one job across replicas, a
+  stored job that cannot be read is moved to the dead set and the other jobs run, and delays are
+  whole milliseconds.
+- **queue-plugin, common** (PR pending) — `getJob` reads `waiting` for a delayed job whose time has
+  come.
+- **scheduler-plugin** (PR pending) — A delayed job is not claimed twice by one scheduler process.
+- **queue-plugin** (PR pending) — A refused RabbitMQ retry or dead letter is tried again and never
+  runs past `maxAttempts`.
 - **database-plugin** (#661) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take text or a
   number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
 - **database-plugin** (#661) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key of

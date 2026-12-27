@@ -204,8 +204,11 @@ triggered by the application. Mail records direct sends and template inputs. Not
 both send methods, and `sendSettled()` returns one success per requested channel in order.
 
 The queue records adds immediately. `runAll()` makes one attempt per job with a registered
-processor, including one attempt per recurring registration. Jobs without a processor stay waiting.
-Use `getJob()` to read progress and outcomes. The fake awaits progress, completion, and failure
+processor, including one attempt per recurring registration — one per schedule `id`. Jobs without a
+processor stay waiting, and one `process()` per job name: a second throws `DuplicateProcessorError`.
+`addRecurring` keeps one schedule per `id` (default the job name) and refuses a second call without
+`id` and with other cron or data; `removeRecurring(id)` and `listRecurring()` read them. Use
+`getJob()` to read progress and outcomes. The fake awaits progress, completion, and failure
 callbacks. It clears job state on `clear()` and retains registered processors.
 
 The fakes record and do not check. Options the real queue refuses — an invalid cron, a `timeoutMs`,

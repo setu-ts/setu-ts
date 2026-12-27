@@ -519,6 +519,7 @@ allowlist for baggage before forwarding it.
 | `ifNoneMatchMatches`                  | function  |
 | `installRequestIdentityGuard`         | function  |
 | `ipv6ToBigInt`                        | function  |
+| `isAbortRejection`                    | function  |
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
 | `isErr`                               | function  |
@@ -639,6 +640,7 @@ allowlist for baggage before forwarding it.
 | `BackendUnavailableError`             | class     |
 | `BatchConsumptionUnsupportedError`    | class     |
 | `DuplicateKeyError`                   | class     |
+| `DuplicateProcessorError`             | class     |
 | `EntityNotFoundError`                 | class     |
 | `InvalidCursorError`                  | class     |
 | `InvalidFieldValueError`              | class     |
@@ -1043,6 +1045,7 @@ allowlist for baggage before forwarding it.
 | `RealtimeObservationCollectorInit`    | interface |
 | `ReconnectSupervisorOptions`          | interface |
 | `RecurringOptions`                    | interface |
+| `RecurringSchedule`                   | interface |
 | `RedactionContext`                    | interface |
 | `RedactionPolicy`                     | interface |
 | `RegisterOptions`                     | interface |

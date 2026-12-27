@@ -31,15 +31,14 @@ app.register(
 );
 ```
 
-<!-- version:history -->
+Connection errors of the `ioredis` client the adapter builds go to the application logger: the first
+error of an outage at `warn`, identical repeats at `debug`, the recovery at `info`.
 
-Connection errors of the `ioredis` client the adapter builds go to the application logger — the
-first error of an outage at `warn`, identical repeats at `debug`, the recovery at `info` — instead
-of `ioredis` printing every reconnect failure to `console.error`. Since 0.12.0 an injected client
-gets the same listener, removed again when the adapter stops. Since 0.15.0 the adapter leaves an
-injected client open: close it yourself when your application stops. It closes only
-`fromNodeRedis(() => ...)`, whose client it created. It opens an injected client only while its
-`status` is `'wait'`, or when the client has a `connect` method and no `status`.
+- An injected client gets the same listener; the adapter removes it when it stops.
+- The adapter leaves an injected client open — close it yourself when your application stops. It
+  closes only `fromNodeRedis(() => ...)`, whose client it created.
+- The adapter opens an injected client only while its `status` is `'wait'`, or when the client has a
+  `connect` method and no `status`.
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `QueuePlugin({ adapter: 'redis', client: fromNodeRedis(createClient({ url })) })` (`fromNodeRedis`
@@ -56,37 +55,55 @@ app.register(
   QueuePlugin({
     adapter: 'rabbitmq',
     url: 'amqp://localhost:5672',
-    // Queue names are derived per job name from this prefix
-    // (`<prefix>.<name>.ready` / `.delay` / `.dead`); there is no `queues` map.
+    // Per job name: <prefix>.<name>.ready and <prefix>.<name>.dead.
+    // The <prefix>.delay.* exchanges and queues are shared by all job names.
     prefix: 'he.queue',
   }),
 );
 ```
 
-<!-- version:history -->
+**Before you start:**
 
-Every job is published **persistent** through a **confirm channel**. The ready, delay and dead
-queues are durable, and a durable queue keeps only persistent messages across a broker restart —
-before 0.9.0 jobs were published transient, so a RabbitMQ restart silently discarded every job not
-yet processed. `add()` resolves only once RabbitMQ has accepted the job, and a retry or dead-letter
-acknowledges the reserved job only after its replacement is accepted, so a broker failure between
-the two can run a job twice but cannot lose it. `publishTimeoutMs` (default `15000`) bounds each
-publish, queue declarations included, so a paused broker rejects `add()` rather than leaving it
-pending; a rejection is not proof the job was dropped. `persistentMessages: false` restores the
-transient publishes. An injected `client` without `createConfirmChannel()` keeps a plain channel and
-the adapter logs one warning saying its publishes are unconfirmed. The adapter opens its own
-connection with `noDelay: true`; set the same amqplib socket option on a connection you inject, or
-TCP packet batching can hold back each small publish.
+- Use RabbitMQ 3.10 or later.
+- Give the connection's user configure, write and read permission on names that begin with
+  `<prefix>.`, and write permission on `amq.default`.
+- Use a virtual host whose default queue type is classic. The ready queues need it.
+- Give each plugin its own connection. `url` does that; do not pass one connection as `client` to
+  two plugins.
+- An existing queue with other settings stops the start of an application that lists its processor
+  in `processors`, with `RabbitMqQueueRefusedError`, which names the queue.
 
-<!-- version:history -->
+**Do not limit a shared ready queue.** A length limit with `reject-publish` also holds up delayed
+jobs and retries of the plugin's other job names. Give the limited job its own plugin, without
+setting the same `prefix` on both:
 
-A queue name is an AMQP short string of at most 255 UTF-8 bytes, so `<prefix>.<name>.delay` must
-fit: with the default prefix a job name may be at most 240 bytes. A longer name is refused with a
-`RangeError` before the channel is touched — by `add()`, and at registration by `process()` and
-`addRecurring()`, so a declared processor with such a name stops `start()` rather than failing every
-poll — and a `prefix` over 247 bytes is refused at construction. Before 0.9.0 an oversized name
-reached amqplib, which had already claimed the channel's reply slot, so every later queue
-declaration on the channel waited forever.
+```typescript
+import { QueuePlugin } from '@setu-ts/queue-plugin';
+
+app.register(QueuePlugin({ adapter: 'rabbitmq', url: 'amqp://localhost:5672' }));
+app.register(QueuePlugin({ name: 'reports', adapter: 'rabbitmq', url: 'amqp://localhost:5672' }));
+```
+
+A delayed job that a full queue refuses stays stored. RabbitMQ tries it again only every 3 minutes
+by default, so it can run that much late even when there is room again.
+
+**Limits:**
+
+- Delays are rounded up to 100 ms. Over about 310 days `add()` throws a `RangeError`.
+- A job name may have 199 bytes, where `%`, `.`, `*` and `#` count as three, and
+  `<prefix>.<name>.ready` may have 255. `add()` and `process()` refuse a longer one.
+
+**What to expect:**
+
+- A job can run twice: when RabbitMQ does not answer a publish, or the connection closes before a
+  job is settled. No accepted job is lost.
+- `add()` resolves once RabbitMQ has accepted the job. `publishTimeoutMs` (default `15000`) bounds
+  the wait; a rejected `add()` can still have stored the job.
+- Jobs survive a RabbitMQ restart. `persistentMessages: false` turns that off.
+- `<prefix>.delay.undeliverable` holds delayed jobs whose ready queue was deleted. The plugin logs
+  one warning when it finds some. Move or delete them yourself.
+- An injected `client` should have `createConfirmChannel()`, or publishes are unconfirmed and one
+  warning says so. Open it with `noDelay: true`, as the plugin does for its own connection.
 
 Independently of the backend, one job name whose reserve or recurring enqueue fails is reported and
 skipped for that tick; the processors and recurring jobs after it still run, and a recurring job
@@ -131,6 +148,13 @@ app.register(QueuePlugin({ adapter: 'memory', name: 'foreground' }));
 // Background queue
 app.register(QueuePlugin({ adapter: 'memory', name: 'background' }));
 ```
+
+A named instance registers its own capability (`queue.<name>`) and gets its own default place: Redis
+`keyPrefix` defaults to `queue@<name>:`, RabbitMQ `prefix` to `he.queue@<name>:`.
+
+- A producer and its worker must use the same `name`, or they store and poll in different places.
+- Two applications that share one broker with unnamed instances use the same default places, so
+  their jobs land in one queue: set `prefix`/`keyPrefix` for each.
 
 ## API
 
@@ -185,8 +209,8 @@ queue.process<SendEmail>(
   },
   {
     concurrency: 3,
-    // Invoked once when a job has exhausted its attempts, immediately before it
-    // is dead-lettered — the only programmatic notice that work was abandoned.
+    // Invoked when a job has exhausted its attempts, immediately before it is
+    // dead-lettered. It can run more than once for one job: keep it safe to repeat.
     onFailed: (job, error) => {
       logger.error('job dead-lettered', { id: job.id, name: job.name, error: String(error) });
     },
@@ -194,13 +218,21 @@ queue.process<SendEmail>(
 );
 ```
 
+- A second `process()` for one job name — or a second declared processor for it — throws
+  `DuplicateProcessorError`; the first registration stands.
+- `onFailed` can be called twice for one job: on RabbitMQ when the dead queue refuses the job and
+  the connection then closes. Make it safe to repeat.
+- A processor can run twice for one job: keep it safe to repeat.
+- A processor that ignores `job.signal` can overlap with its retry.
+
 ### Job timeouts
 
 `timeoutMs` bounds one attempt, per job (`AddJobOptions.timeoutMs`) or per name
 (`ProcessOptions.timeoutMs`, the default for that name). At the deadline the queue aborts the job's
 `signal` with a `JobTimeoutError` and settles the attempt as failed — retried, or dead-lettered on
-the last attempt — while the concurrency slot stays held until the processor returns, so a processor
-that ignores the signal cannot multiply. Pass `job.signal` to `fetch`, drivers and loops so the work
+the last attempt. The abandoned attempt keeps its concurrency slot until the processor returns; the
+retry starts on a free slot, so a processor that ignores the signal can overlap with its retry (see
+[Processing Jobs](#processing-jobs)). Pass `job.signal` to `fetch`, drivers and loops so the work
 actually stops. A processor still running a full `timeoutMs` after the abort logs one warning per
 attempt. A shutdown drain about to elapse aborts every running job with a `QueueShutdownError`
 reason, one second before `drainTimeoutMs` ends (halfway through a bound under two seconds). A job
@@ -238,6 +270,12 @@ progress and results still reach the lifecycle handlers there. Redis also refuse
 client lacks `eval`. A result that does not round-trip as JSON, or exceeds `maxBytes`, completes the
 job without storing a result and warns once. `updateProgress` writes are not coalesced.
 
+- `updateProgress` refuses `null`, and an object whose `toJSON` turns it into anything but a number
+  from 0 to 100 or an object.
+- A delayed job reads `waiting` once its time has come.
+- Between two attempts `attempts` is the number of runs started.
+- `getJob` rejects once the queue has stopped.
+
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IQueue, JobStateRecord } from '@setu-ts/common';
@@ -258,9 +296,9 @@ const record: JobStateRecord | null = await queue.getJob('import', 'job-id');
 ### Lifecycle handlers
 
 `ProcessOptions` carries `onCompleted(job, result)` — after the acknowledgement and the record write
-— and `onProgress(job, progress)`, beside the existing final-attempt-only `onFailed(job, error)`.
-The handlers run in the process that ran the job; a throw is logged and swallowed, as `onFailed`
-already is.
+— and `onProgress(job, progress)`, beside `onFailed(job, error)`. `onFailed` can run more than once
+for one job (see [Processing Jobs](#processing-jobs)). The handlers run in the process that ran the
+job; a throw is logged and swallowed.
 
 ### Priorities
 
@@ -317,36 +355,80 @@ import type { IQueue } from '@setu-ts/common';
 
 const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
 
-await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midnight
+await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midnight UTC
+await queue.addRecurring('cleanup', {}, { cron: '*/10 * * * *', id: 'cleanup-every-ten' });
 ```
 
-A cron field is a comma-separated list of items. Each item is `*`, a number, a range, `*/step` or
-`range/step`; `1-5,10` is valid. An item with any other character is refused.
+- `addRecurring(name, data, { cron, id? })` stores one schedule per `id`; without `id` the job name
+  is the id. Call it at every start on every replica: there is still one schedule.
+- A second call without `id` and with another cron or other data is refused; with an `id` it
+  replaces the schedule.
+- `listRecurring()` lists the schedules; `removeRecurring(id)` removes one. A schedule whose code
+  was deleted keeps adding jobs until `removeRecurring` removes it.
+- After a pause one job is added for the missed times.
+- The cron is read in UTC; for a time zone use the scheduler plugin.
+
+The schedule lives with the adapter: on memory in the process, on Redis in the store, where each due
+time adds one job across all replicas. RabbitMQ and SQS store none and refuse `addRecurring` with
+`RecurringNotSupportedError`; run a scheduler job that calls `queue.add()` instead — with the
+distributed lock on when several replicas run, which for Redis needs `keyPrefix`:
+
+```typescript
+import { CAPABILITIES, type IQueue } from '@setu-ts/common';
+import { createApplication } from '@setu-ts/kernel';
+import { QueuePlugin } from '@setu-ts/queue-plugin';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    QueuePlugin({ adapter: 'rabbitmq', url: 'amqp://localhost:5672' }),
+    SchedulerPlugin({
+      distributedLock: {
+        enabled: true,
+        storage: 'redis',
+        keyPrefix: 'my-app:',
+        url: 'redis://localhost:6379',
+      },
+      jobs: [
+        {
+          trigger: 'cron',
+          name: 'cleanup',
+          expression: '0 0 * * *',
+          handler: async () => {
+            const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
+            await queue.add('cleanup', {});
+          },
+        },
+      ],
+    }),
+  ],
+});
+```
 
 ## Options
 
-<!-- version:history -->
-
-| Option               | Type                                                                 | Default                    | Description                                                                                                                                                                                                                                                                                                                           |
-| -------------------- | -------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `adapter`            | `'memory' \| 'redis' \| 'rabbitmq' \| 'sqs'`                         | `'memory'`                 | Queue adapter type                                                                                                                                                                                                                                                                                                                    |
-| `name`               | `string`                                                             | —                          | Instance name for multi-instance support                                                                                                                                                                                                                                                                                              |
-| `url`                | `string`                                                             | `'redis://localhost:6379'` | Redis / RabbitMQ connection URL                                                                                                                                                                                                                                                                                                       |
-| `client`             | `IRedisQueueClient \| IAmqpQueueConnection`                          | —                          | Injected client, bypassing the lazy import                                                                                                                                                                                                                                                                                            |
-| `prefix`             | `string`                                                             | `'he.queue'`               | Queue-name prefix (RabbitMQ)                                                                                                                                                                                                                                                                                                          |
-| `sqs`                | `SqsQueueOptions`                                                    | —                          | SQS configuration; required when `adapter: 'sqs'`                                                                                                                                                                                                                                                                                     |
-| `defaultMaxAttempts` | `number`                                                             | `3`                        | Default retry attempts                                                                                                                                                                                                                                                                                                                |
-| `pollIntervalMs`     | `number`                                                             | `1000`                     | How often an empty queue is polled; while jobs are waiting, the next one starts as soon as a slot frees                                                                                                                                                                                                                               |
-| `drainTimeoutMs`     | `number`                                                             | `10000`                    | The longest `stop()` waits for running jobs before the adapter disconnects: a whole number from 0 to 2147483647; `0` does not wait. Anything else is a `RangeError` from `QueuePlugin(...)`                                                                                                                                           |
-| `deadLetterTtlMs`    | `number`                                                             | — (retained forever)       | Retention for a dead-lettered payload (Redis only)                                                                                                                                                                                                                                                                                    |
-| `keyPrefix`          | `string`                                                             | `'queue:'`                 | Redis namespace for every key, including recurring keys; non-empty, at most 128 characters, no control characters                                                                                                                                                                                                                     |
-| `commandTimeoutMs`   | `number`                                                             | `15000`                    | Bound on one Redis command (Redis only; `0` disables). A paused server makes `add()` reject and a poll record the failure instead of waiting forever. The server may still apply a timed-out command, so a rejected `add()` can still have enqueued the job — retrying it can run the job twice. Not applied to an injected `client`. |
-| `persistentMessages` | `boolean`                                                            | `true`                     | Publish every job persistent so it survives a RabbitMQ restart (adapter `rabbitmq` only); `false` restores the pre-0.9.0 transient publishes                                                                                                                                                                                          |
-| `publishTimeoutMs`   | `number`                                                             | `15000`                    | Bound on one job publish, including its broker confirm (adapter `rabbitmq` only); `0` disables it                                                                                                                                                                                                                                     |
-| `processors`         | `readonly QueueProcessorEntry[]`                                     | —                          | Declarative `process()` registrations. A `QueueProcessorDefinition` is `{ name, processor, options? }`; factories resolve at `onInit`.                                                                                                                                                                                                |
-| `results`            | `QueueResultsOptions \| false`                                       | —                          | Job-record bounds for `getJob`: `maxBytes` (64 KiB), `retainCompletedMs` (24 h), `retainFailedMs` (7 days), `maxRecords` (memory, 1000 per name); `false` keeps no records and `getJob` refuses. A `MemoryQueue` needs a clock to keep records. RabbitMQ and SQS refuse this option at plugin construction.                           |
-| `behaviors`          | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —                          | Chain around every processor. It sees `kind: 'queue'`, job name, the delivered job, and its attempt count.                                                                                                                                                                                                                            |
-| `diagnostics`        | `QueueDiagnosticsOptions`                                            | — (disabled)               | Opt-in minimized attempt and depth observations for the diagnostics connector (M98f) — see below.                                                                                                                                                                                                                                     |
+| Option               | Type                                                                 | Default                                                | Description                                                                                                                                                                                                                                                                                                                           |
+| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `adapter`            | `'memory' \| 'redis' \| 'rabbitmq' \| 'sqs'`                         | `'memory'`                                             | Queue adapter type                                                                                                                                                                                                                                                                                                                    |
+| `name`               | `string`                                                             | —                                                      | Instance name for multi-instance support; registers the capability `queue.<name>` and gives the instance its own default places (see `prefix` and `keyPrefix`)                                                                                                                                                                        |
+| `url`                | `string`                                                             | `'redis://localhost:6379'`                             | Redis / RabbitMQ connection URL                                                                                                                                                                                                                                                                                                       |
+| `client`             | `IRedisQueueClient \| IAmqpQueueConnection`                          | —                                                      | Injected client, bypassing the lazy import                                                                                                                                                                                                                                                                                            |
+| `prefix`             | `string`                                                             | `'he.queue'`, or `he.queue@<name>:` when `name` is set | Queue-name prefix (RabbitMQ); it must leave room for queue names within AMQP's 255 UTF-8 bytes                                                                                                                                                                                                                                        |
+| `sqs`                | `SqsQueueOptions`                                                    | —                                                      | SQS configuration; required when `adapter: 'sqs'`                                                                                                                                                                                                                                                                                     |
+| `defaultMaxAttempts` | `number`                                                             | `3`                                                    | Default retry attempts; a whole number from 1 to 1000000                                                                                                                                                                                                                                                                              |
+| `pollIntervalMs`     | `number`                                                             | `1000`                                                 | How often an empty queue is polled; while jobs are waiting, the next one starts as soon as a slot frees                                                                                                                                                                                                                               |
+| `drainTimeoutMs`     | `number`                                                             | `10000`                                                | The longest `stop()` waits for running jobs before the adapter disconnects: a whole number from 0 to 2147483647; `0` does not wait. Anything else is a `RangeError` from `QueuePlugin(...)`                                                                                                                                           |
+| `deadLetterTtlMs`    | `number`                                                             | — (retained forever)                                   | Retention for a dead-lettered payload (Redis only)                                                                                                                                                                                                                                                                                    |
+| `keyPrefix`          | `string`                                                             | `'queue:'`, or `queue@<name>:` when `name` is set      | Redis namespace for every key, including recurring keys; non-empty, at most 128 characters, no control characters                                                                                                                                                                                                                     |
+| `commandTimeoutMs`   | `number`                                                             | `15000`                                                | Bound on one Redis command (Redis only; `0` disables). A paused server makes `add()` reject and a poll record the failure instead of waiting forever. The server may still apply a timed-out command, so a rejected `add()` can still have enqueued the job — retrying it can run the job twice. Not applied to an injected `client`. |
+| `persistentMessages` | `boolean`                                                            | `true`                                                 | Publish every job persistent so it survives a RabbitMQ restart (adapter `rabbitmq` only); `false` publishes transient messages                                                                                                                                                                                                        |
+| `publishTimeoutMs`   | `number`                                                             | `15000`                                                | Bound on one job publish, including its broker confirm (adapter `rabbitmq` only); `0` disables it                                                                                                                                                                                                                                     |
+| `processors`         | `readonly QueueProcessorEntry[]`                                     | —                                                      | Declarative `process()` registrations. A `QueueProcessorDefinition` is `{ name, processor, options? }`; factories resolve at `onInit`.                                                                                                                                                                                                |
+| `results`            | `QueueResultsOptions \| false`                                       | —                                                      | Job-record bounds for `getJob`: `maxBytes` (64 KiB), `retainCompletedMs` (24 h), `retainFailedMs` (7 days), `maxRecords` (memory, 1000 per name); `false` keeps no records and `getJob` refuses. A `MemoryQueue` needs a clock to keep records. RabbitMQ and SQS refuse this option at plugin construction.                           |
+| `behaviors`          | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —                                                      | Chain around every processor. It sees `kind: 'queue'`, job name, the delivered job, and its attempt count.                                                                                                                                                                                                                            |
+| `diagnostics`        | `QueueDiagnosticsOptions`                                            | — (disabled)                                           | Opt-in minimized attempt and depth observations for the diagnostics connector — see below.                                                                                                                                                                                                                                            |
 
 ### Values that are refused
 
@@ -359,28 +441,27 @@ queue does not connect somewhere else instead.
 
 These arguments are checked before anything is stored:
 
-| Argument                            | Accepted                                     |
-| ----------------------------------- | -------------------------------------------- |
-| `name` of any job                   | non-blank text without control characters    |
-| `data` of `add` and `addRecurring`  | any value JSON can write; `null` for no data |
-| `maxAttempts`, `defaultMaxAttempts` | a whole number of at least 1                 |
-| `headers` of `add`                  | an object whose values are text              |
-| `concurrency` of `process`          | a whole number of at least 1                 |
-| `deadLetterTtlMs`                   | a number from 1 to 8640000000000000          |
-| `pollIntervalMs`                    | a whole number from 1 to 2147483647          |
-| a processor and its callbacks       | functions                                    |
-
-The options table used to list two options that do not exist and never did: `region` (SQS
-configuration lives under `sqs`) and `queues` (RabbitMQ derives its queue names from `prefix`).
+| Argument                                     | Accepted                                                                                                                                                                                        |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name` of any job                            | non-blank text without control characters                                                                                                                                                       |
+| `data` of `add` and `addRecurring`           | any value JSON can write; `null` for no data                                                                                                                                                    |
+| `maxAttempts`, `defaultMaxAttempts`          | a whole number from 1 to 1000000                                                                                                                                                                |
+| `headers` of `add`                           | an object whose values are text                                                                                                                                                                 |
+| `concurrency` of `process`                   | a whole number of at least 1                                                                                                                                                                    |
+| `cron` of `addRecurring`                     | text with five fields — minute, hour, day of month, month, day of week; each a comma-separated list of `*`, numbers, ranges, `*/step` or `range/step`, with ascending ranges and positive steps |
+| `id` of `addRecurring` and `removeRecurring` | non-blank text without control characters, like a job name                                                                                                                                      |
+| `deadLetterTtlMs`                            | a number from 1 to 8640000000000000                                                                                                                                                             |
+| `pollIntervalMs`                             | a whole number from 1 to 2147483647                                                                                                                                                             |
+| a processor and its callbacks                | functions                                                                                                                                                                                       |
 
 `QueueProcessorDefinition<T = unknown>` uses method syntax: `processor(job: IJob<T>): unknown`. Its
 resolved value is the job result. Typed payload processors fit the declarative list, and methods
 retain their definition as `this`. The processor member is writable.
 
 Declarative processors coexist with imperative `queue.process()` calls. Behaviours run in declared
-order; a short circuit acknowledges the job, while a throw follows the existing retry, final
-`onFailed`, and dead-letter path. With no behaviours, the processor receives the original job
-directly and no chain is allocated.
+order; a short circuit acknowledges the job, while a throw follows the retry, `onFailed`, and
+dead-letter path. With no behaviours, the processor receives the original job directly and no chain
+is allocated.
 
 A behaviour also sees `IngressContext.consumer`, which the queue service sets to `job.name` — the
 dispatch identity a behaviour keys per-consumer state on (an idempotency record, for example). It is
@@ -467,26 +548,35 @@ async function markStepDone(batchId: string, stepId: string): Promise<number> {
 On `app.stop()` the queue stops intake and waits — in its own `onStopping` hook, while the
 application still serves — for the in-flight reserve tasks, recurring ticks and dispatched
 processors, together, up to `drainTimeoutMs` (default `10000`; a whole number from `0` to
-`2147483647`, `0` does not wait, anything else a `RangeError` from `QueuePlugin(...)`). The adapter
-disconnects at `onClose`, after the drain; `add()` keeps working throughout, because the service
-stays connected until `onClose`. Stopping hooks run in reverse registration order, so a plugin
-registered before the queue stops after this wait. An idle SQS long poll is cancelled when the drain
-starts rather than waited out, so it does not hold the drain. Cancelling cannot recall a message SQS
-is already handing over: that message becomes visible again after its visibility timeout, and the
-receive counts. Jobs still running are aborted one second before the bound ends, or halfway through
-a bound under two seconds; `0` aborts them at once. Past the bound the queue logs one
-`queue drain timed out` warning with the number of running processors and the bound: Redis, SQS and
-RabbitMQ redeliver those jobs — after the visibility timeout or on the channel close — and the
-memory adapter loses them with the process, as it loses every queued job. Budget the queue drain
-with the kernel's own `drainTimeoutMs` and the shutdown hooks: queue + kernel + hooks must fit
-inside the orchestrator's grace period minus the pre-stop delay. When RabbitMQ does not answer, its
-adapter adds up to 10 seconds in the close hook for a connection it opened; count it under hooks. On
-a connection you pass as `client`, a poll RabbitMQ never answers can hold the hook until that
-connection ends. Several named `QueuePlugin` instances drain one after another, so the queue term is
-the sum of their bounds (`PUBLIC_API.md`, "The shutdown waits, in one place" carries the arithmetic
-for the generated deployment manifests).
+`2147483647`, `0` does not wait, anything else a `RangeError` from `QueuePlugin(...)`).
 
-## Queue observations (M98f)
+- The adapter disconnects at `onClose`, after the drain; `add()` keeps working throughout, because
+  the service stays connected until `onClose`.
+- Stopping hooks run in reverse registration order, so a plugin registered before the queue stops
+  after this wait.
+- Jobs still running are aborted one second before the bound ends, or halfway through a bound under
+  two seconds; `0` aborts them at once.
+- A reserve that is still open when the drain ends can hold the stop up to one second longer; a job
+  it already claimed goes back without spending an attempt.
+- A `QueueShutdownError` that a processor throws on its own is a normal failure: only the drain's
+  own abort puts a job back without spending an attempt.
+- Past the bound the queue logs one `queue drain timed out` warning with the number of running
+  processors and the bound: Redis, SQS and RabbitMQ redeliver those jobs — after the visibility
+  timeout or on the channel close — and the memory adapter loses them with the process, as it loses
+  every queued job.
+- An idle SQS long poll is cancelled when the drain starts rather than waited out, so it does not
+  hold the drain. Cancelling cannot recall a message SQS is already handing over: that message
+  becomes visible again after its visibility timeout, and the receive counts.
+- When RabbitMQ does not answer, its adapter adds up to 10 seconds in the close hook for a
+  connection it opened; count it under hooks.
+- Several named `QueuePlugin` instances drain one after another, so the queue term is the sum of
+  their bounds (`PUBLIC_API.md`, "The shutdown waits, in one place" carries the arithmetic for the
+  generated deployment manifests).
+
+Budget the queue drain with the kernel's own `drainTimeoutMs` and the shutdown hooks: queue, kernel
+and hooks together must fit inside the orchestrator's grace period minus the pre-stop delay.
+
+## Queue observations
 
 `diagnostics` exposes actual attempts and supported depths as minimized observations through the
 local diagnostics connector's `GET /v1/queues` (`@setu-ts/diagnostics-plugin`). It never changes a
@@ -580,16 +670,16 @@ data the option exists to keep. Exact per-payload expiry is not expressible here
 per-member TTL on a sorted set, and the payloads share one hash.
 
 With a client exposing `eval` — always true of the client the adapter builds — the payload move and
-the dead-set insert run as one Lua script and are atomic (M101a). The rest of this paragraph
-describes an injected client without `eval`, which keeps separate commands. The payload move is
-issued **before** the dead-set insert, and that order is load-bearing: no two of these commands are
-atomic, and a sweep starts from the dead set, so a member that became visible before its payload was
-written can be swept by a concurrent `deadLetter` — deleting the member and stranding the payload
-where no later sweep can reach it. Writing first means a sweep either misses the id, and a later one
-collects it, or finds both together. Ordering closes that window; it does not make the sequence
-atomic, so a process that dies mid-sequence can still leave a payload behind.
+the dead-set insert run as one Lua script and are atomic. The rest of this paragraph describes an
+injected client without `eval`, which keeps separate commands. The payload move is issued **before**
+the dead-set insert, and that order is load-bearing: no two of these commands are atomic, and a
+sweep starts from the dead set, so a member that became visible before its payload was written can
+be swept by a concurrent `deadLetter` — deleting the member and stranding the payload where no later
+sweep can reach it. Writing first means a sweep either misses the id, and a later one collects it,
+or finds both together. Ordering closes that window; it does not make the sequence atomic, so a
+process that dies mid-sequence can still leave a payload behind.
 
-Setting it MOVES a dead job's payload from `queue:<name>:jobs` into `queue:<name>:dead:jobs`, and
+Setting it MOVES a dead job's payload from `queue:<name>:jobs` into `queue:<name>:dead-jobs`, and
 the expiry is applied to that key and the dead set. It is never applied to the live jobs hash: that
 key holds the payload of **every** job for the name, Redis keeps a key's TTL across later writes,
 and a job whose payload has vanished cannot be returned by `reserve` — so expiring it would silently
@@ -629,24 +719,35 @@ another's prefix.
 Connection and channel faults start automatic reconnect with full-jitter backoff. Readiness is down
 during the fault window. An injected connection receives a fresh channel only; the caller owns
 reconnecting that connection. Queues are re-declared lazily after recovery. RabbitMQ returns unacked
-jobs for at-least-once redelivery: a job can run twice across an outage, and its redelivery can
-carry the original attempt count. Make processors idempotent. Disconnect stops scheduled reconnects
-and removes listeners. It waits at most 5 seconds each for RabbitMQ to answer the channel's and the
-connection's close, then ends a connection the adapter opened; a reconnect closes the old pair the
-same way. Each delivery has a fresh claim token: two messages with one job id settle apart, and a
-pre-outage delivery cannot settle the redelivered message. A late ack, retry or dead-letter rejects
-with the internal `StaleClaimError`, reported by the service as a failed settlement.
+jobs for at-least-once redelivery: a job can run twice across an outage, and every redelivery spends
+an attempt — also one that reaches the application after a lost connection (see
+[Claims and dead workers](#claims-and-dead-workers)). Make processors idempotent. Disconnect stops
+scheduled reconnects and removes listeners. It waits at most 5 seconds each for RabbitMQ to answer
+the channel's and the connection's close, then ends a connection the adapter opened; a reconnect
+closes the old pair the same way. Each delivery has a fresh claim token: two messages with one job
+id settle apart, and a pre-outage delivery cannot settle the redelivered message. A late ack, retry
+or dead-letter rejects with the internal `StaleClaimError`, reported by the service as a failed
+settlement.
 
 ### RedisQueue
 
 Redis-backed queue using sorted sets for delayed job storage. Supports persistence and distributed
 processing.
 
-Since M101a each transition (`enqueue`, `reserve`, `ack`, `requeue`, dead-lettering) runs as one Lua
-script through the client's `eval`, so a command that times out locally cannot leave a job half
-moved. An injected client without `eval` keeps the separate commands. The scripts touch several
+Each transition (`enqueue`, `reserve`, `ack`, `requeue`, dead-lettering) runs as one Lua script
+through the client's `eval`, so a command that times out locally cannot leave a job half moved. An
+injected client without `eval` keeps the separate commands. The scripts touch several
 `<keyPrefix><name>:*` keys with no hash tag, so a Redis Cluster client is not supported: it would
 refuse them with `CROSSSLOT`.
+
+Dead letters:
+
+- A stored job that cannot be read is moved to the dead set, and the other jobs run.
+- Read jobs with `getJob` and schedules with `listRecurring`, not from the keys.
+
+Without `eval`, recurring schedules keep the separate commands: several replicas can add one due
+time twice, and a recurring operation is refused when the client has neither `eval` nor raw commands
+(`call`).
 
 ### Claims and dead workers
 
@@ -655,11 +756,11 @@ replication. `RedisQueueOptions.visibilityTimeoutMs` and the flat
 `QueuePluginOptions.visibilityTimeoutMs` default to `30000`. A duration from `1000` to `2147483647`
 is required, so renewal never runs more often than every 333 ms; invalid values throw `RangeError`
 at construction. Each reservation sets its lease deadline by Redis server time and mints a token
-with `INCR <keyPrefix><name>:claimseq`. Which jobs are due is decided by the reserving replica's own
-clock, the same clock that wrote `availableAtMs`, so clock skew between an application host and
-Redis shifts neither delays nor retries. Reclaimed jobs become due at once. The service renews the
-claim every `Math.floor(visibilityTimeoutMs / 3)` ms while the processor runs, without overlapping
-renewal calls. A failed or false renewal is reported once per delivery; the processor continues.
+with `INCR <keyPrefix><name>:claimseq`. With `eval`, waits and due jobs follow the Redis server's
+clock: the scripts read it where they write a due time, so replicas whose clocks disagree still
+agree about when a job is due. Reclaimed jobs become due at once. The service renews the claim every
+`Math.floor(visibilityTimeoutMs / 3)` ms while the processor runs, without overlapping renewal
+calls. A failed or false renewal is reported once per delivery; the processor continues.
 
 On reserve, up to the requested limit of expired claims return to ready. Each reclaim counts as an
 attempt: a delivery has `max(stored attempts, 1) + stalls`. Once that exceeds `maxAttempts`,
@@ -673,8 +774,10 @@ Settlement clears claims and stalls; a stale ack, retry or dead-letter rejects w
 Payload bytes are unchanged by reclaim.
 
 Delivery is at least once: a process death, GC pause or event-loop stall longer than the lease can
-run a job twice. Make processors idempotent and raise the lease for expected pauses. An alive but
-stuck processor keeps renewing and is not reclaimed. Drain old replicas before upgrading, since
+run a job twice. A lost delivery spends an attempt on every broker, RabbitMQ included, also after a
+lost connection: with `maxAttempts: 1` the job goes to the dead queue with `onFailed` and does not
+run again. Make processors idempotent and raise the lease for expected pauses. An alive but stuck
+processor keeps renewing and is not reclaimed. Drain old replicas before upgrading, since
 pre-upgrade processing entries are immediately reclaimable. Claim tokens fence deliveries; they are
 not authorization. A Redis writer can read them and already has access to delete jobs; Redis ACLs
 are the security boundary.
@@ -686,19 +789,27 @@ inactive. The client the adapter builds always has `eval`.
 ### RabbitMqQueue
 
 RabbitMQ-backed queue polling per-name durable queues through the default exchange. Delayed jobs and
-retries wait in a per-name delay queue whose message TTL dead-letters them into the ready queue.
-Jobs are published persistent through a confirm channel (see [RabbitMQ Adapter](#rabbitmq-adapter)).
-Requires the `amqplib` package at runtime (or an injected `IAmqpQueueConnection`). Each connection
-attempt the adapter makes is bounded at 10 seconds in total, TCP and AMQP handshake together, so a
-broker that never answers, or answers too slowly, is retried rather than waited on; a connection
-that opens after its attempt expired is closed at once. A message in a ready queue whose body is not
-a stored job (not JSON, not an object, or missing a string `id` or `name`, `data`, or a finite
-`attempts`, `maxAttempts` or `availableAtMs`) is moved with its bytes unchanged into the dead queue,
-acknowledged, and reported once as a warning that does not quote the body; the rest of the batch is
-reserved normally. If the dead queue refuses the move (a `reject-publish` length policy, or a
-blocked broker past `publishTimeoutMs`), the warning says so, the jobs already claimed in that call
-are returned, fetching stops, and the message stays unacknowledged until the channel closes, when
-RabbitMQ redelivers it and the move is tried again.
+retries wait in the shared delay levels of the plugin's prefix (see
+[RabbitMQ Adapter](#rabbitmq-adapter)). Jobs are published persistent through a confirm channel.
+Requires the `amqplib` package at runtime (or an injected `IAmqpQueueConnection`).
+
+- Each connection attempt is bounded at 10 seconds in total, TCP and AMQP handshake together, so a
+  broker that never answers, or answers too slowly, is retried rather than waited on; a connection
+  that opens after its attempt expired is closed at once.
+- `publishTimeoutMs` also bounds each declaration step at the start.
+
+- A message whose body is not a stored job is moved with its bytes unchanged into the dead queue and
+  acknowledged, with a warning that does not quote the body; the other jobs of the batch run.
+- If the dead queue refuses that move, one warning says so, fetching stops, and the message stays
+  unacknowledged until the channel closes, when RabbitMQ redelivers it and the move is tried again.
+- A dead-letter that RabbitMQ refuses costs one warning; the job is not run again, and the plugin
+  tries the dead queue again every minute.
+- A retry whose publish RabbitMQ refuses still puts the job back, with the next attempt number.
+- A job over the server's `max_message_size` makes `add()` reject with a `RangeError` whose `code`
+  is `MESSAGE_TOO_LARGE`.
+- A queue or exchange deleted by hand is declared again by the next `add()` after one failure —
+  except `<prefix>.delay.deliver`: jobs wait in RabbitMQ and arrive a few minutes after the next
+  connect.
 
 The adapter declares a name's queues before it consumes from it. When RabbitMQ refuses one, because
 it exists with other settings or the server's default queue type does not support them (406), or the
@@ -746,11 +857,11 @@ ignores the optional trailing `{ abortSignal }` on its methods.
 Long polls run independently per consumed name, with at most one reserve per name. A message
 arriving during a wait is received immediately. Disconnect aborts in-flight receives, awaits the
 reserve tasks and dispatches nothing returned from an old connection generation. A custom transport
-ignoring the signal may hold stop until its receive returns. Fifty or more configured names with
-long polling can exhaust the SDK's default 50 HTTP sockets and delay sends; the adapter warns once
-at connect. On the SDK path, the probe uses a separate one-attempt SDK client.
+that ignores the signal holds the stop at most one second longer. Fifty or more configured names
+with long polling can exhaust the SDK's default 50 HTTP sockets and delay sends; the adapter warns
+once at connect. On the SDK path, the probe uses a separate one-attempt SDK client.
 
-The SDK path now probes every distinct URL in `queues` with `GetQueueAttributes(['QueueArn'])`, in
+The SDK path probes every distinct URL in `queues` with `GetQueueAttributes(['QueueArn'])`, in
 parallel. Each call is bounded at `min(1500, floor(0.75 * health.probeTimeoutMs))` ms: the default
 2000 ms outer bound gives 1500 ms per call; a configured 1000 ms gives 750 ms, so a hung endpoint
 reads down before the outer timeout. At an outer bound of 1 ms, the rounded call budget is 0 and the
@@ -787,9 +898,9 @@ failure count. Other loop failures follow the same episode rule. Every queue loo
 (`queue reserve failed`, `queue poll failed`, `queue recurring failed`, `queue depth-probe failed`,
 `queue recurring enqueue failed`) uses the one-line `describeError` rendering for its `error`
 metadata, including the error name and available classifiers/causes, with URL userinfo masked and no
-stack field added. Job-processing failures keep their own error reports. RabbitMQ enqueue now
-answers 503 for definite refusal and 504 for an expired publish or a channel lost after writing and
-before confirmation.
+stack field added. Job-processing failures keep their own error reports. RabbitMQ enqueue answers
+503 for definite refusal and 504 for an expired publish or a channel lost after writing and before
+confirmation.
 
 #### Long jobs
 
@@ -948,7 +1059,7 @@ from `IJob.headers`.
 
 Every registration route is covered — the `processors` arm, a `processors` factory, and an
 imperative `queue.process()` through the resolved capability — and all four adapters carry the map
-end to end. An M86 ingress behaviour reads it as `IngressContext.headers`, the same member the
+end to end. An ingress behaviour reads it as `IngressContext.headers`, the same member the
 `'messaging'` arm uses.
 
 ```typescript
@@ -1002,8 +1113,8 @@ MIT
 
 ## Health indicator
 
-Registered under the queue's capability token. Since M70c it reports two signals: the adapter's
-lifecycle (`isReady()`) and its reachability (`isHealthy()`).
+Registered under the queue's capability token. It reports two signals: the adapter's lifecycle
+(`isReady()`) and its reachability (`isHealthy()`).
 
 | Status | Meaning                                                                                                                                                                       |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1013,19 +1124,18 @@ lifecycle (`isReady()`) and its reachability (`isHealthy()`).
 `data` reports `{ adapter, reachable }`, where `reachable` is `true`, `false`, or `'unknown'` when
 the adapter has no liveness check.
 
-**Probes and readiness (M119b, V10-22).** The reachability check stays cached for 5 s and bounded at
-2 s. The RabbitMQ adapter no longer reads a supervisor flag — its check opens and closes a throwaway
-AMQP channel on the connection, so a paused broker can no longer report `reachable: true`; a refused
-round trip answers `false`. For every queue adapter, a check that does not answer within the 2 s
-bound now reports `up` with `reachable: 'unknown'` and no depth counts, instead of `down`: a hung
-probe is not evidence the backend is down. A check that answers `false` — a stopped broker — still
-reads `down` at once. The Redis adapter answers `false` without I/O when the client's own `status`
-says it lost its connection (`reconnecting`, `close`, `end`; M131a, V11-10): ioredis parks a stopped
-server's commands in its offline queue, so a ping there would hang like a paused server's and read
-`unknown`. A paused Redis keeps its TCP connection, so it still reads `up` with
-`reachable: 'unknown'`. A client that has not connected yet (`wait`, `connecting`, such as an
-injected lazy client) still pings, which connects it. The indicator counts toward readiness by
-default; the health plugin's `readiness` option overrides it by name.
+**Probes and readiness.** The reachability check is cached for 5 s and bounded at 2 s. The RabbitMQ
+check opens and closes a throwaway AMQP channel on the connection, so a paused broker cannot report
+`reachable: true`; a refused round trip answers `false`. A check that does not answer within the 2 s
+bound reports `up` with `reachable: 'unknown'` and no depth counts: a hung probe is not evidence the
+backend is down. A check that answers `false` — a stopped broker — reads `down` at once. The Redis
+adapter answers `false` without I/O when the client's own `status` says it lost its connection
+(`reconnecting`, `close`, `end`): ioredis parks a stopped server's commands in its offline queue, so
+a ping there would hang like a paused server's and read `unknown`. A paused Redis keeps its TCP
+connection, so it reads `up` with `reachable: 'unknown'`. A client that has not connected yet
+(`wait`, `connecting`, such as an injected lazy client) still pings, which connects it. The
+indicator counts toward readiness by default; the health plugin's `readiness` option overrides it by
+name.
 
 ## Exports
 
@@ -1040,6 +1150,7 @@ default; the health plugin's `readiness` option overrides it by name.
 | `QueueBackendUnavailableError`     | class     |
 | `RabbitMqQueue`                    | class     |
 | `RabbitMqQueueRefusedError`        | class     |
+| `RecurringNotSupportedError`       | class     |
 | `RedisQueue`                       | class     |
 | `SnsPublisher`                     | class     |
 | `SqsDeadLetterTargetMissingError`  | class     |
@@ -1060,6 +1171,7 @@ default; the health plugin's `readiness` option overrides it by name.
 | `QueueProcessorDefinition`         | interface |
 | `RabbitMqQueueOptions`             | interface |
 | `RecurringOptions`                 | interface |
+| `RecurringSchedule`                | interface |
 | `RedisQueueOptions`                | interface |
 | `SnsPublisherOptions`              | interface |
 | `SnsSdkModule`                     | interface |

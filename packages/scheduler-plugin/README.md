@@ -164,16 +164,13 @@ repeats: at both 02:00s in Berlin, at both 01:00s in New York. Zones whose chang
 hour or lasts less than an hour, such as `'America/Santiago'` or `'Australia/Lord_Howe'`, skip their
 own times instead. This is the rule Linux cron (cronie) uses.
 
-<!-- version:history -->
-
 A zone the runtime does not recognise, an offset such as `'+01:00'`, or `null`, is refused with a
 `RangeError` naming it: `SchedulerPlugin({ timeZone })` throws when it is called, and a direct
 `scheduler.cron()` call rejects with it. A `@Cron` method makes `start()` reject with the
 `RangeError` itself; a `jobs` entry makes it reject with an `Error` naming the entry, which carries
 the `RangeError` as its `cause`. A fixed offset never follows daylight saving, so `'+01:00'` written
 for Berlin would be wrong half the year; use `'Europe/Berlin'`, or `'Etc/GMT-1'` if you really want
-a fixed offset. The option was called `timezone` before 0.14.0; passing that key now throws an error
-naming `timeZone`, rather than falling back to UTC.
+a fixed offset. The old spelling `timezone` is refused with a `SchedulerOptionRenamedError`.
 
 Each runtime reads time-zone rules from its own bundled data, so run every replica of a service on
 the same runtime build: replicas that disagree about a zone's rules compute different fire times,
@@ -233,7 +230,14 @@ declare function warmCaches(): Promise<void>;
 const app = createApplication({
   plugins: [
     RuntimePlugin(),
-    SchedulerPlugin({ distributedLock: { enabled: true, storage: 'redis' } }),
+    SchedulerPlugin({
+      distributedLock: {
+        enabled: true,
+        storage: 'redis',
+        keyPrefix: 'my-app:',
+        url: 'redis://localhost:6379',
+      },
+    }),
   ],
 });
 await app.start({ port: 3000 });
@@ -258,13 +262,39 @@ await scheduler.pause('poll-inbox');
 await scheduler.resume('poll-inbox');
 ```
 
+## Handlers
+
+- `data` is copied for each attempt, so a handler can change its copy. Pass plain data: a value
+  `structuredClone` refuses — a function, for example — rejects the registration.
+- `timeoutMs` bounds one attempt. At the deadline `job.signal` is aborted with a `JobTimeoutError`;
+  the attempt counts as failed once the handler ends, so a retry never overlaps it. Pass
+  `job.signal` to `fetch`, drivers and loops so the work actually stops.
+- The handlers run inside the distributed lock (see Distributed locking).
+
+## Delayed jobs
+
+- A `delay` lives in its process: it is lost when the process is killed. For work that must survive,
+  add a delayed queue job (`queue.add(name, data, { delayMs })`).
+- With the shared lock, `delay()` and `resume()` reject with `SchedulerLockUnavailableError` when
+  the lock does not answer. One declared in `jobs` or with `@Delay` then stops the start. Handle the
+  rejection and call `delay()` again.
+- A second `delay()` under the same name waits until the earlier claim of that name is released;
+  while the earlier job is still registered the call throws `Job '<name>' is already scheduled`.
+
 ## Timing and registration refusals
 
-`delay`, `every`, `cron` and retry backoff honour long waits in timer chunks of at most 2147483647
-ms, checking the wall clock on every wake. A job never runs before its due time, even after an early
-wake or a clock step backwards. There is no upper limit on a delay or interval: `delay(30 days)`
-waits the full 30 days, and monthly cron jobs wait until their next due instant. Previously, Node,
-Deno and Bun clamped an over-limit timer to about 1 ms, so these jobs could fire early.
+`every` and `delay` measure elapsed time; `cron` follows the wall clock of its zone. Long waits run
+in timer chunks of at most 2147483647 ms, and the clock is checked again after every wake, so a job
+never runs before its due time — not after an early wake, a clock step backwards, or a wait the
+runtime cut short. There is no upper limit on a delay or interval: `delay(30 days)` waits the full
+30 days, and monthly cron jobs wait until their next due instant. The fire times of an `every` job
+sit on multiples of its interval, so with a shared lock every replica arms the same times.
+
+`getNextRun(name)` reads the plan:
+
+- While a `delay` job runs it rejects; a waiting one answers the time it will run.
+- A running `every` or `cron` job answers the run after the present one.
+- A waiting `every` job answers the time it will run — normally a multiple of its interval.
 
 A value a job cannot run with makes the async registration call reject, before anything is
 registered. The first three rows, `timeZone` and a `retry.limit` out of its range are a
@@ -288,8 +318,7 @@ bigint with its `n`), and an object, function or symbol by its type, as in `(an 
 `delayMs` and zero `retry.delay` are accepted; large finite values are accepted. Fix invalid values
 before registering jobs.
 
-An exponential backoff that overflows to `Infinity` with an enormous retry limit now waits forever
-instead of retrying after about 1 ms.
+An exponential backoff that overflows to `Infinity` with an enormous retry limit waits forever.
 
 Disconnect, remove and pause cancel pending retry backoff without another attempt. A one-shot that
 already succeeded or exhausted its retries is removed even while paused and is not re-run. A
@@ -299,35 +328,52 @@ cancelled fire is not reported as success: diagnostics settle it with `false`, c
 `failed` because there is no separate cancellation counter. An in-flight handler may still reach a
 final success or failure after cancellation. If a job is resumed while that handler is still
 running, it is armed only once the handler settles, so the two never overlap. Disconnect releases
-every one-shot `:once` slot this service holds, each release bounded by `acquireTimeoutMs`;
-`resume()` rejects on a disconnected service, and after reconnecting a one-shot re-claims its slot,
-so a replica that claimed it meanwhile runs the job instead. A pause, remove or disconnect during
-that re-claim wins over the resume, and a second `resume()` waits for the first.
+every one-shot slot this service holds, each release bounded by `acquireTimeoutMs`; `resume()`
+rejects on a disconnected service, and after reconnecting a one-shot re-claims its slot, so a
+replica that claimed it meanwhile runs the job instead. A pause, remove or disconnect during that
+re-claim wins over the resume, and a second `resume()` waits for the first.
 
 ## Options
 
-| Option            | Type                                                                 | Default  | Description                                                                                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `timeZone`        | `string`                                                             | `'UTC'`  | IANA zone every cron job without its own `timeZone` is read in; see Time zones. A leftover `timezone` key throws.                                                                               |
-| `distributedLock` | `DistributedLockOptions`                                             | disabled | Multi-instance safety; see below.                                                                                                                                                               |
-| `jobs`            | `readonly SchedulerJobEntry[]`                                       | —        | Declarative `cron()` / `every()` / `delay()` registrations. `SchedulerJobDefinition` is discriminated by `trigger`; factories resolve at `onInit`.                                              |
-| `behaviors`       | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —        | Chain around every handler. It sees `kind: 'scheduler'`, job name, the delivered job, and its 1-based attempt.                                                                                  |
-| `drainTimeoutMs`  | `number`                                                             | `5000`   | How long `app.stop()` waits for running jobs; `0` does not wait. See Stopping.                                                                                                                  |
-| `diagnostics`     | `SchedulerDiagnosticsOptions`                                        | —        | Opt-in execution observations (M98k): `{ enabled: true, alias, jobs }`, `jobs` mapping exact job names to approved aliases (at most 64). Absent — an inert `disabled` source, nothing observed. |
+| Option            | Type                                                                 | Default  | Description                                                                                                                                                                              |
+| ----------------- | -------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeZone`        | `string`                                                             | `'UTC'`  | IANA zone every cron job without its own `timeZone` is read in; see Time zones. A leftover `timezone` key throws.                                                                        |
+| `distributedLock` | `DistributedLockOptions`                                             | disabled | Multi-instance safety; see below.                                                                                                                                                        |
+| `jobs`            | `readonly SchedulerJobEntry[]`                                       | —        | Declarative `cron()` / `every()` / `delay()` registrations. `SchedulerJobDefinition` is discriminated by `trigger`; factories resolve at `onInit`.                                       |
+| `behaviors`       | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —        | Chain around every handler. It sees `kind: 'scheduler'`, job name, the delivered job, and its 1-based attempt.                                                                           |
+| `drainTimeoutMs`  | `number`                                                             | `5000`   | How long `app.stop()` waits for running jobs; `0` does not wait. See Stopping.                                                                                                           |
+| `diagnostics`     | `SchedulerDiagnosticsOptions`                                        | —        | Opt-in execution observations: `{ enabled: true, alias, jobs }`, `jobs` mapping exact job names to approved aliases (at most 64). Absent — an inert `disabled` source, nothing observed. |
 
 ## Stopping
 
 When the application begins to stop, no job fires again and a handler waiting for its next retry
 gives up. `app.stop()` then waits up to `drainTimeoutMs` for the handlers that are still running,
-while requests are still served. After that, one warning names the jobs still running and the stop
-goes on; those handlers are not cancelled. Count this wait in your grace period together with the
-other drains.
+while requests are still served.
+
+- Shortly before the bound — one second, or halfway through a bound under two seconds — every
+  running handler gets its `job.signal` aborted with a `SchedulerShutdownError` as the reason;
+  `drainTimeoutMs: 0` aborts at once. A handler that ignores the signal goes on running.
+- At the bound, one warning names the jobs still running and the stop goes on.
+
+Count this wait in your grace period together with the other drains.
 
 ## Distributed locking
 
 Without `distributedLock`, a process-local `MemoryLock` is used — fine for a single instance, but
-**every replica will run every job**. Set `{ enabled: true, storage: 'redis' }` to use `RedisLock`
-(over `ioredis`, lazily imported or injected) so only one replica executes each firing.
+**every replica will run every job**. Set `{ enabled: true, storage: 'redis', keyPrefix }` to use
+`RedisLock` (over `ioredis`, lazily imported or injected) so only one replica executes each firing.
+
+**Set these:**
+
+- `keyPrefix` — required for `storage: 'redis'`, with `enabled: false` too. Give one prefix per
+  application, the same on all its replicas. It makes the keys `<keyPrefix>scheduler:run:<job>`,
+  `<keyPrefix>scheduler:slot:<occurrence>:<job>` and `<keyPrefix>scheduler:once:<job>`, so a Redis
+  user limited to a key pattern needs `<keyPrefix>scheduler:*`.
+- `ttlMs` (default `30000`) — longer than the longest run of a job, or a second replica can start it
+  while the first still holds the expired lock; and longer than the largest clock difference between
+  replicas, or an occurrence can run twice.
+- `acquireTimeoutMs` (default `5000`) — bounds each lock acquire, and a release too. `0` waits
+  indefinitely: a lock that never answers then also holds up every later claim of the same name.
 
 `enabled` decides which lock is used. `true` needs `storage: 'redis'` or a `lock`; `false` always
 gives the process-local one, so a flag can switch the shared lock off. `storage`, `url` and `client`
@@ -335,20 +381,28 @@ need it to be set. A `lock` alone is used without it. `SchedulerPlugin(...)` ref
 without `set`, `eval` and `quit`, and a `lock` without `acquire` and `release`.
 
 A custom `lock` answers `acquire` with a non-empty string, its token, or with `null` while another
-instance holds the lock. Any other answer skips the fire, like an acquire that fails; it is logged
-at `warn` once and shows as `lock.reachable: false` in the health data.
+instance holds the lock. Any other answer counts as an acquire that fails; it is logged at `warn`
+once and shows as `lock.reachable: false` in the health data.
 
 Every lock acquire is bounded, whichever lock is in use. An acquire still unsettled after
 `acquireTimeoutMs` is a skipped fire: it is logged, counted as `lockFailed` in the execution
 observations, and the job is re-armed for its next slot, so a paused or unreachable lock backend
-skips fires instead of stopping the schedule. Keep the bound below the job's interval. An acquire
-that returns a token after the bound has its lock released, so the abandoned token does not block
-the next fire until its TTL expires.
+skips fires instead of stopping the schedule. A `delay` job is not skipped: its registration
+rejects, and its run tries the lock again. Keep the bound below the job's interval. An acquire that
+returns a token after the bound has its lock released, so the abandoned token does not block the
+next fire until its TTL expires.
 
-| `DistributedLockOptions` | Default            | Meaning                                                                                                                                                                                                                                                                                                                |
-| ------------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `acquireTimeoutMs`       | `5000`             | Bound on each lock acquire. `0` waits indefinitely. A value outside `0`–`2147483647` is refused with a `RangeError` when `SchedulerPlugin(...)` is called.                                                                                                                                                             |
-| `commandTimeoutMs`       | `acquireTimeoutMs` | ioredis `commandTimeout` on the client `RedisLock` builds; `15000` when `acquireTimeoutMs` is `0`. Refused when it exceeds a non-zero `acquireTimeoutMs`. Not applied to an injected client or lock. A timed-out `SET` can still apply once Redis answers, so `RedisLock` releases that exact token before rethrowing. |
+| `DistributedLockOptions` | Default                    | Meaning                                                                                                                                                                                                                                                                                                                |
+| ------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                | —                          | `true` uses the shared lock (`storage: 'redis'` or a `lock`); `false` uses the process-local one, a given `lock` included. Required when `storage`, `url` or `client` is set.                                                                                                                                          |
+| `storage`                | —                          | `'redis'` selects the built-in Redis lock; it needs `keyPrefix`. A given `lock` overrides it unless `enabled: false`.                                                                                                                                                                                                  |
+| `keyPrefix`              | —                          | Required for `storage: 'redis'`; see above.                                                                                                                                                                                                                                                                            |
+| `ttlMs`                  | `30000`                    | Lock lifetime in milliseconds, a whole number of at least `1`; see above.                                                                                                                                                                                                                                              |
+| `url`                    | `'redis://localhost:6379'` | Redis connection URL for the client the lock builds.                                                                                                                                                                                                                                                                   |
+| `client`                 | —                          | An injected ioredis-compatible client with `set`, `eval` and `quit`. You close it, except `fromNodeRedis(() => ...)`.                                                                                                                                                                                                  |
+| `lock`                   | —                          | An injected `IDistributedLock`, used instead of Redis. Needs `acquire` and `release`; what `acquire` answers is described below.                                                                                                                                                                                       |
+| `acquireTimeoutMs`       | `5000`                     | Bound on each lock acquire, and on each release. `0` waits indefinitely. A value outside `0`–`2147483647` is refused with a `RangeError` when `SchedulerPlugin(...)` is called.                                                                                                                                        |
+| `commandTimeoutMs`       | `acquireTimeoutMs`         | ioredis `commandTimeout` on the client `RedisLock` builds; `15000` when `acquireTimeoutMs` is `0`. Refused when it exceeds a non-zero `acquireTimeoutMs`. Not applied to an injected client or lock. A timed-out `SET` can still apply once Redis answers, so `RedisLock` releases that exact token before rethrowing. |
 
 Connection errors of the `ioredis` client the lock builds go to the application logger — the first
 error of an outage at `warn`, identical repeats at `debug`, the recovery at `info` — instead of
@@ -357,7 +411,7 @@ listener while the lock uses it. It stays yours: close it after your application
 lock closes it only when it is `fromNodeRedis(() => ...)`, because then the lock created it.
 
 **node-redis.** To use node-redis instead of ioredis, pass
-`distributedLock: { enabled: true, storage: 'redis', client: fromNodeRedis(createClient({ url })) }`
+`distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'my-app:', client: fromNodeRedis(createClient({ url })) }`
 (`fromNodeRedis` from `@setu-ts/common`, `createClient` from `redis`, installed in your
 application). See
 [Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110).
@@ -369,12 +423,13 @@ the handler receives its original job directly and no chain is allocated.
 ## Health
 
 The `scheduler` indicator reports `up` while the scheduler is connected and `down` after disconnect.
-Its `data` includes `connected` and `lock: { reachable }`, where `reachable` is `true`, `false`, or
-`'unknown'`. A shared lock outage stops job fires while request serving can continue, so
-reachability does not change lifecycle status or remove the replica from readiness. Alert on
-`data.lock.reachable` to detect lock outages. `/health` includes `data` only with
-`HealthPlugin({ details: true })`; the default body carries each check's `status` alone. Detailed
-reports expose every indicator's data, so protect the health endpoints when they carry it
+Its `data` includes `connected`, `overdue` — the number of jobs still running at their next
+scheduled time — and `lock: { reachable }`, where `reachable` is `true`, `false`, or `'unknown'`. A
+shared lock outage stops job fires while request serving can continue, so reachability does not
+change lifecycle status or remove the replica from readiness. Alert on `data.lock.reachable` to
+detect lock outages. `/health` includes `data` only with `HealthPlugin({ details: true })`; the
+default body carries each check's `status` alone. Detailed reports expose every indicator's data, so
+protect the health endpoints when they carry it
 ([Statuses](https://github.com/setu-ts/setu-ts/blob/main/packages/health-plugin/README.md#statuses)).
 
 `IDistributedLock.isHealthy?(): Promise<boolean | undefined>` is optional: an absent probe, an
@@ -399,25 +454,27 @@ and thrown errors are never captured; without the option nothing is observed at 
 
 ## Exports
 
-| Export                        | Kind      |
-| ----------------------------- | --------- |
-| `SchedulerPlugin`             | function  |
-| `SchedulerUnavailableError`   | class     |
-| `CRON_PRESETS`                | const     |
-| `CronScheduleOptions`         | interface |
-| `DistributedLockOptions`      | interface |
-| `IDistributedLock`            | interface |
-| `IRedisLockClient`            | interface |
-| `IScheduler`                  | interface |
-| `RetryOptions`                | interface |
-| `ScheduledJob`                | interface |
-| `ScheduleOptions`             | interface |
-| `SchedulerDiagnosticsOptions` | interface |
-| `SchedulerPluginOptions`      | interface |
-| `SchedulerBackoff`            | type      |
-| `SchedulerJobDefinition`      | type      |
-| `SchedulerJobEntry`           | type      |
-| `SchedulerJobHandler`         | type      |
+| Export                          | Kind      |
+| ------------------------------- | --------- |
+| `SchedulerPlugin`               | function  |
+| `SchedulerLockUnavailableError` | class     |
+| `SchedulerShutdownError`        | class     |
+| `SchedulerUnavailableError`     | class     |
+| `CRON_PRESETS`                  | const     |
+| `CronScheduleOptions`           | interface |
+| `IDistributedLock`              | interface |
+| `IRedisLockClient`              | interface |
+| `IScheduler`                    | interface |
+| `RetryOptions`                  | interface |
+| `ScheduledJob`                  | interface |
+| `ScheduleOptions`               | interface |
+| `SchedulerDiagnosticsOptions`   | interface |
+| `SchedulerPluginOptions`        | interface |
+| `DistributedLockOptions`        | type      |
+| `SchedulerBackoff`              | type      |
+| `SchedulerJobDefinition`        | type      |
+| `SchedulerJobEntry`             | type      |
+| `SchedulerJobHandler`           | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

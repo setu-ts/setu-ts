@@ -250,9 +250,10 @@ export interface ProcessOptions {
    */
   readonly onProgress?: (job: IJob, progress: JobProgress) => void | Promise<void>;
   /**
-   * Invoked once when a job has exhausted its attempts, immediately before it
-   * is dead-lettered — the only programmatic notice that work was permanently
-   * abandoned. It does NOT fire on an attempt that will be retried.
+   * Invoked when a job has exhausted its attempts, immediately before it is
+   * dead-lettered — the only programmatic notice that work was permanently
+   * abandoned. It can run more than once for one job, so keep it safe to
+   * repeat. It does NOT fire on an attempt that will be retried.
    *
    * Without it a dead-lettered job is reachable only through
    * {@linkcode IQueue.getJob}, which reads it on the adapters that keep job
