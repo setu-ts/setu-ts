@@ -427,8 +427,8 @@ Migrations stay a `wrangler d1 migrations` concern — the adapter has no `migra
 D1 honours the same two portable refusal rules `@setu-ts/database-plugin` answers: a primary-key
 change through `update` (or `updateWhere`) is refused with `PrimaryKeyChangeError` (`400`) instead
 of moving the row, and a cursor D1 cannot use — malformed, made under a different sort, of the wrong
-shape for the target, or carrying a `Date`, which SQLite has no type for — is refused with
-`InvalidCursorError` (`400`) before any query runs. Both classes are exported from
+shape for the target, or carrying a `Date` or a boolean, which SQLite has no type for — is refused
+with `InvalidCursorError` (`400`) before any query runs. Both classes are exported from
 `@setu-ts/common`. In a sort D1 places nulls first ascending and last descending; a walk by a
 nullable field follows that order.
 

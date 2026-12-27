@@ -247,7 +247,8 @@ other value with a `TypeError`, a masked 500. A page cursor that holds a value o
 its column is refused with `InvalidCursorError` (400).
 
 On Drizzle, `select` and `orderBy` take the columns of the table; another name is refused with
-`UnknownPayloadFieldError` (400).
+`UnknownPayloadFieldError` (400). The memory adapter's `findAll` and `findOne` refuse a name that no
+stored row carries.
 
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
 field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
@@ -323,13 +324,13 @@ DynamoDB rather than the `500 Internal Server Error` it used to (M89b).
 
 A cursor the backend cannot use is not one of these. A `?cursor=` token that is malformed, that was
 made under a different sort (a sort-fingerprint mismatch), whose decoded key-value list is the wrong
-shape for the target, or whose value cannot be compared on its column (D1 refuses a `Date`) is
-refused with `InvalidCursorError` (from `@setu-ts/common`), answered **`400 Bad Request`** with the
-fixed detail `The pagination cursor is not valid for this query.`, before any backend call. On
-Prisma, when a sort time is finer than a millisecond and other rows share its millisecond, a cursor
-whose row is no longer side by side with the row recorded after it in the query's results is refused
-the same way, after the reads that look for it: start the walk again (see
-[Cursor paging](./database-backends.md#cursor-paging)).
+shape for the target, or whose value cannot be compared on its column (D1 refuses a `Date` and a
+boolean) is refused with `InvalidCursorError` (from `@setu-ts/common`), answered
+**`400 Bad Request`** with the fixed detail `The pagination cursor is not valid for this query.`,
+before any backend call. On Prisma, when a sort time is finer than a millisecond and other rows
+share its millisecond, a cursor whose row is no longer side by side with the row recorded after it
+in the query's results is refused the same way, after the reads that look for it: start the walk
+again (see [Cursor paging](./database-backends.md#cursor-paging)).
 
 The error's `message` names the entity and which check failed, and never the token or its values. On
 Drizzle and Prisma, a cursor that decodes cleanly but carries a value of the wrong type for its sort

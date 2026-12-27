@@ -395,8 +395,8 @@ function observedColumns(rows: readonly Record<string, unknown>[]): ReadonlySet<
  *
  * Drizzle rejects unknown projection and sort columns by name, as Prisma does for projections.
  * The memory adapter used to accept one silently, so a projection quietly lost a field
- * and a sort quietly returned rows unordered. Memory now answers 400 for an
- * unknown projection or sort column, as Drizzle does. Only `select` and `orderBy` are checked:
+ * and a sort quietly returned rows unordered. `findAll` now answers 400 for one, as
+ * Drizzle does; `findPage` does not check. Only `select` and `orderBy` are checked:
  * both are meaningless against a column no row has, whereas a `where` or
  * `filter` on one is an ordinary "no row matches" query, and the memory
  * adapter cannot tell an unknown column from one that is absent everywhere.

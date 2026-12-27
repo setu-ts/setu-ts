@@ -519,8 +519,9 @@ When the connector cannot be determined the same error is thrown naming the `pro
 
 `findPage` walks a sort with a cursor. The sort is the `orderBy` fields followed by the key columns,
 and a walk passes through null sort values and through times finer than a millisecond. A sort field
-holds text, numbers, times or true/false values; a key column holds no true/false value. Each
-database places nulls in its own order, and a walk follows that order:
+holds text, numbers, times or true/false values; a key column holds no true/false value. A
+true/false column stored as a number must hold only 0, 1 or null. Each database places nulls in its
+own order, and a walk follows that order:
 
 | Database                    | Ascending                         | Descending                       |
 | --------------------------- | --------------------------------- | -------------------------------- |
@@ -561,11 +562,11 @@ or another key. A Prisma cursor from an earlier version is refused once with `In
 
 A cursor is refused with `InvalidCursorError` (400) when it was made under another sort, when its
 values do not fit the entity's key, or when a value cannot be compared on its column: D1 refuses a
-`Date`. Restart the walk from the first page. A walk cannot sort by a stored value the row does not
-carry, such as Cosmos DB's `_ts` or an `_id` mapped to another key name; sort by a field the row
-carries, which is the mapped key for `_id` and your own timestamp field for `_ts`. Through Drizzle,
-a column read as a `Date` cannot be paged by when it holds a MySQL zero date, or when PostgreSQL's
-`DateStyle` is not ISO.
+`Date` and a boolean. Restart the walk from the first page. A walk cannot sort by a stored value the
+row does not carry, such as Cosmos DB's `_ts` or an `_id` mapped to another key name; sort by a
+field the row carries, which is the mapped key for `_id` and your own timestamp field for `_ts`.
+Through Drizzle, a column read as a `Date` cannot be paged by when it holds a MySQL zero date, or
+when PostgreSQL's `DateStyle` is not ISO.
 
 ## The Memory adapter's guarantees
 
@@ -574,15 +575,15 @@ is **never given a schema**, so what it can and cannot enforce follows from that
 matters most to the people it is aimed at: develop against the default, deploy against Prisma or
 Drizzle, and an unenforced rule becomes a 500 in production.
 
-| Behaviour                           | Memory                                        | Prisma / Drizzle                         |
-| ----------------------------------- | --------------------------------------------- | ---------------------------------------- |
-| Unknown `select` / `orderBy` column | **Refused by name**                           | Refused by name                          |
-| Unknown `where` / `filter` field    | Matches nothing                               | Refused                                  |
-| Duplicate primary key               | **Refused** (a caller-supplied key)           | Refused                                  |
-| Changing a primary key by `update`  | **Refused** (`PrimaryKeyChangeError`, `400`)  | Refused (`PrimaryKeyChangeError`, `400`) |
-| Unique constraint                   | Not enforced — a duplicate value is accepted  | Enforced                                 |
-| Column types                        | Not enforced — a string into an Int is stored | Enforced                                 |
-| Foreign keys, checks, defaults      | Not enforced                                  | Enforced                                 |
+| Behaviour                           | Memory                                         | Prisma / Drizzle                         |
+| ----------------------------------- | ---------------------------------------------- | ---------------------------------------- |
+| Unknown `select` / `orderBy` column | **Refused by name** in `findAll` and `findOne` | Refused by name                          |
+| Unknown `where` / `filter` field    | Matches nothing                                | Refused                                  |
+| Duplicate primary key               | **Refused** (a caller-supplied key)            | Refused                                  |
+| Changing a primary key by `update`  | **Refused** (`PrimaryKeyChangeError`, `400`)   | Refused (`PrimaryKeyChangeError`, `400`) |
+| Unique constraint                   | Not enforced — a duplicate value is accepted   | Enforced                                 |
+| Column types                        | Not enforced — a string into an Int is stored  | Enforced                                 |
+| Foreign keys, checks, defaults      | Not enforced                                   | Enforced                                 |
 
 This refusal is now portable. On **every** adapter — Memory, Drizzle, Prisma, MongoDB, DynamoDB,
 Cosmos DB, Cloud Bigtable and the D1 adapter in `@setu-ts/cloudflare-plugin` — an `update` or
@@ -600,12 +601,12 @@ The first two rows are things this adapter can decide, and it does. The primary 
 constraint it knows, and every lookup by id addresses the first match, so a `create` whose
 caller-supplied key is already stored is refused instead of leaving a second, unaddressable row.
 
-For `select`/`orderBy`: in `findAll`, a `select` or `orderBy` field that **no stored row carries**
-is refused with `UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column. The
-message names the field and the error's `cause` lists the observed columns; the response shows
-neither. Two consequences of measuring rather than declaring are worth knowing: a field carried by
-at least one row counts as known (so a sparse optional column works), and an entity holding no rows
-at all accepts anything, because there is nothing to observe and nothing to return.
+For `select`/`orderBy`: in `findAll` and `findOne`, a `select` or `orderBy` field that **no stored
+row carries** is refused with `UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no
+column. The message names the field and the error's `cause` lists the observed columns; the response
+shows neither. Two consequences of measuring rather than declaring are worth knowing: a field
+carried by at least one row counts as known (so a sparse optional column works), and an entity
+holding no rows at all accepts anything, because there is nothing to observe and nothing to return.
 
 The field names of `where` and `filter` are deliberately **not** checked. Without a schema this
 adapter cannot tell an unknown column from one that is absent on every row, and returning no rows is

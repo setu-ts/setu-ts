@@ -325,8 +325,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **database-plugin** (PR pending) — On Drizzle, and in `findAll` on the memory adapter, a `select`
-  or `orderBy` field the entity does not have answers `UnknownPayloadFieldError` (400), not a 500.
+- **database-plugin** (PR pending) — On Drizzle, and in `findAll` and `findOne` on the memory
+  adapter, a `select` or `orderBy` field the entity does not have answers `UnknownPayloadFieldError`
+  (400), not a 500.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.
@@ -457,9 +458,10 @@ All notable changes to this project are documented here. The format follows
 
 - **common, database-plugin, cloudflare-plugin** (PR pending) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
-- **database-plugin** (PR pending) — The memory adapter handles object keys, and class instances
-  without text, the same way everywhere.
-- **database-plugin** (PR pending) — Decimals for Prisma are recognised by Prisma 7's own rule.
+- **database-plugin** (PR pending) — The memory adapter sorts class instances without text after
+  text, and a transaction treats list keys as it treats plain-object keys.
+- **database-plugin** (PR pending) — The Prisma adapter takes an object as a decimal only when it
+  has the shape Prisma 7 checks for.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in

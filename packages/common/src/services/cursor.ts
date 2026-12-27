@@ -358,7 +358,7 @@ export function keysetAfter(
       pins.push({ field, op: 'is-missing' });
     } else {
       if (typeof value === 'boolean') {
-        // Stores refuse gt/lt on a boolean. Only the other value can follow, and
+        // Not every store takes gt/lt on a boolean. Only the other value can follow, and
         // only from false ascending or from true descending.
         if (value !== (direction === 'asc')) add({ field, op: 'eq', value: !value });
       } else {
