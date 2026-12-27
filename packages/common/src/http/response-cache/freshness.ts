@@ -11,7 +11,7 @@ const MAX_DELTA_SECONDS = 2 ** 31;
 
 /**
  * How many seconds a response stays fresh: `s-maxage`, else `max-age`, else `Expires` minus `Date`,
- * less the `Age` it arrived with. The shorter of that and `ttlSeconds` wins.
+ * less the age it arrived with ({@linkcode initialAgeSeconds}). The shorter of that and `ttlSeconds` wins.
  *
  * A repeated directive, a malformed number and an `Expires` that is no HTTP date count as 0, which
  * means: do not store.
@@ -29,8 +29,24 @@ export function freshnessSeconds(
 ): number | undefined {
   const own = headerLifetime(headers, now);
   if (own === undefined) return ttlSeconds;
-  const left = Math.max(0, own - (deltaSeconds(headers.get('age') ?? '0') ?? 0));
+  const left = Math.max(0, own - initialAgeSeconds(headers, now));
   return ttlSeconds === undefined ? left : Math.min(left, ttlSeconds);
+}
+
+/**
+ * How old a response already is when it arrives: its `Age`, or the time since its `Date` when that
+ * is longer (RFC 9111 §4.2.3). A response made here has neither, one passed on from another server
+ * can have both.
+ *
+ * @param headers - The response headers
+ * @param now - The wall clock, in milliseconds
+ * @returns Whole seconds, never negative; a malformed header counts as absent
+ * @since 0.15.0
+ */
+export function initialAgeSeconds(headers: Headers, now: number): number {
+  const age = deltaSeconds(headers.get('age') ?? '') ?? 0;
+  const made = parseHttpDate(headers.get('date') ?? '');
+  return made === undefined ? age : Math.max(age, ageSeconds(made, now));
 }
 
 /**
@@ -38,7 +54,7 @@ export function freshnessSeconds(
  *
  * @param storedAt - When it was stored, wall clock in milliseconds
  * @param now - The wall clock now
- * @param storedAge - The `Age` it already had when it was stored
+ * @param storedAge - How old it already was when it was stored ({@linkcode initialAgeSeconds})
  * @returns Whole seconds, never negative
  * @since 0.15.0
  */

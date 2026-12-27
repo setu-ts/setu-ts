@@ -31,13 +31,16 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { HttpMethod } from '@setu-ts/common';
 import type {
   IAsyncContext,
+  ICacheService,
   IDataChangeSource,
   IPluginContext,
   ITransactionScope,
 } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { cacheMiddleware } from '../../src/middleware/cache-middleware.ts';
 import { CachePlugin } from '../../src/plugin/cache-plugin.ts';
+import { cachedResponseKey } from '../../src/utils/cache-key.ts';
 import { CacheService } from '../../src/services/cache-service.ts';
 import type { CacheSwrRuntime } from '../../src/services/cache-service.ts';
 import { openTicketCount } from '../../src/services/load-registry.ts';
@@ -49,6 +52,7 @@ import type {
   DatabasePluginOptions,
   IDatabaseService,
 } from '../../../database-plugin/src/interfaces/index.ts';
+import { MemoryAdapter } from '../../../database-plugin/src/adapters/memory/memory-adapter.ts';
 import { OuterWriteInTransactionError } from '../../../database-plugin/src/errors.ts';
 import { createAsyncContext } from '../../../runtime/src/services/async-context.ts';
 
@@ -1681,6 +1685,249 @@ describe('cache transaction-scope deferral', () => {
     // Every key ends empty, and the store never saw 'k'.
     expect(await cache.get('k')).toBeNull();
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
+  });
+
+  it.each([
+    ['commits', ['HIT', 'run 1']],
+    ['rolls back', ['HIT', 'run 2']],
+    // The delete is repeated after the commit, so it ends the response of the other request too.
+    ['commits after the key was deleted', ['MISS', 'run 3']],
+  ])('a cached response waits for the transaction around it, which %s', async (end, next) => {
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DatabasePlugin(), CachePlugin()],
+    });
+    let runs = 0;
+    const inside = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    app.middleware.add(async (ctx, next) => {
+      if (ctx.request.headers.get('x-transaction') === null) return await next();
+      const db = ctx.services.get(CAPABILITIES.DATABASE) as IDatabaseService;
+      await db.transaction(async () => {
+        await next();
+        if (end.includes('deleted')) {
+          const cache = ctx.services.get(CAPABILITIES.CACHE) as ICacheService;
+          await cache.delete(cachedResponseKey('page'));
+        }
+        inside.resolve();
+        await gate.promise;
+        if (end === 'rolls back') throw new Error('undone');
+      });
+    });
+    app.router.get('/page', {
+      middleware: [cacheMiddleware({ key: () => 'page' })],
+      handler: (ctx) => ctx.response.text(`run ${++runs}`),
+    });
+    await app.start();
+    const get = async (headers: Record<string, string> = {}): Promise<[string, unknown]> => {
+      const { headers: sent, body } = await app.inject({ method: 'GET', url: '/page', headers });
+      return [new Headers(sent as HeadersInit).get('x-cache') ?? '', body];
+    };
+    const wrapped = get({ 'x-transaction': '1' });
+    await inside.promise;
+    // Not stored yet: this request runs the handler itself, and its own response is stored.
+    expect(await get()).toEqual(['MISS', 'run 2']);
+    gate.resolve();
+    await wrapped;
+    await settleQueue();
+    expect(await get()).toEqual(next);
+    await app.stop();
+  });
+
+  it.each(['kept', 'deleted'])(
+    'a request that waits for a response from an open transaction runs its own handler: key %s',
+    async (key) => {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), DatabasePlugin(), CachePlugin()],
+      });
+      let runs = 0;
+      const started = Promise.withResolvers<void>();
+      const joined = Promise.withResolvers<void>();
+      app.middleware.add(async (ctx, next) => {
+        if (ctx.request.headers.get('x-transaction') === null) return await next();
+        const db = ctx.services.get(CAPABILITIES.DATABASE) as IDatabaseService;
+        await db.transaction(async () => {
+          await next();
+          throw new Error('undone');
+        });
+      });
+      app.router.get('/page', {
+        middleware: [cacheMiddleware({ key: () => 'page' })],
+        handler: async (ctx) => {
+          const run = ++runs;
+          if (run === 1) {
+            started.resolve();
+            await joined.promise;
+            const cache = ctx.services.get(CAPABILITIES.CACHE) as ICacheService;
+            if (key === 'deleted') await cache.delete(cachedResponseKey('page'));
+          }
+          return ctx.response.text(`run ${run}`);
+        },
+      });
+      await app.start();
+      const first = app.inject({
+        method: 'GET',
+        url: '/page',
+        headers: { 'x-transaction': '1' },
+      });
+      await started.promise;
+      const second = app.inject({ method: 'GET', url: '/page' });
+      await settleQueue();
+      expect(runs).toBe(1);
+      joined.resolve();
+      expect((await second).body).toBe('run 2');
+      await first;
+      await app.stop();
+    },
+  );
+
+  it.each([
+    ['after its transaction rolled back', 'run 2'],
+    ['after its transaction committed', 'run 1'],
+    ['while its transaction rolls back', 'run 2'],
+    ['while its transaction commits', 'run 2'],
+  ])('a response whose handler ends %s', async (end, shared) => {
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DatabasePlugin(), CachePlugin()],
+    });
+    let runs = 0;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const ending = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    const begin = MemoryAdapter.prototype.beginTransaction;
+    const spy = vi.spyOn(MemoryAdapter.prototype, 'beginTransaction');
+    spy.mockImplementation(async function (this: MemoryAdapter, ...args) {
+      const transaction = await begin.apply(this, args);
+      const held = (finish: () => Promise<void>) => async (): Promise<void> => {
+        ending.resolve();
+        await ended.promise;
+        await finish();
+      };
+      return {
+        ...transaction,
+        commit: held(() => transaction.commit()),
+        rollback: held(() => transaction.rollback()),
+      };
+    });
+    app.middleware.add(async (ctx, next) => {
+      if (ctx.request.headers.get('x-transaction') === null) return await next();
+      const db = ctx.services.get(CAPABILITIES.DATABASE) as IDatabaseService;
+      let handler: Promise<void> | undefined;
+      const work = db.transaction(async () => {
+        handler = Promise.resolve(next());
+        await started.promise;
+        if (end.includes('roll')) throw new Error('undone');
+      });
+      const done = work.catch(() => {});
+      await ending.promise;
+      if (end.startsWith('after')) {
+        ended.resolve();
+        await done;
+        await settleQueue();
+      }
+      gate.resolve();
+      await handler;
+      ended.resolve();
+      await done;
+    });
+    app.router.get('/page', {
+      middleware: [cacheMiddleware({ key: () => 'page' })],
+      handler: async (ctx) => {
+        const run = ++runs;
+        if (run === 1) {
+          started.resolve();
+          await gate.promise;
+        }
+        return ctx.response.text(`run ${run}`);
+      },
+    });
+    await app.start();
+    const first = app.inject({ method: 'GET', url: '/page', headers: { 'x-transaction': '1' } });
+    await started.promise;
+    const waiting = app.inject({ method: 'GET', url: '/page' });
+    expect((await first).body).toBe('run 1');
+    expect((await waiting).body).toBe(shared);
+    expect((await app.inject({ method: 'GET', url: '/page' })).body).toBe(shared);
+    await app.stop();
+    spy.mockRestore();
+  });
+
+  it.each([
+    [undefined, [40]],
+    ['accept-language', [100, 40]],
+  ])('a late commit stores a response for the rest of its time: Vary %s', async (vary, ttls) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), DatabasePlugin(), CachePlugin()],
+      });
+      app.middleware.add(async (ctx, next) => {
+        const db = ctx.services.get(CAPABILITIES.DATABASE) as IDatabaseService;
+        await db.transaction(async () => {
+          await next();
+          vi.setSystemTime(Date.now() + 20_000);
+        });
+      });
+      app.router.get('/page', {
+        middleware: [cacheMiddleware({ key: () => 'page', ttlSeconds: 60 })],
+        handler: (ctx) => {
+          if (vary !== undefined) ctx.response.header('Vary', vary);
+          return ctx.response.text('page');
+        },
+      });
+      await app.start();
+      const stored = vi.spyOn(MemoryStore.prototype, 'set');
+      await app.inject({ method: 'GET', url: '/page' });
+      await settleQueue();
+      const seconds = stored.mock.calls.map(([, , ttlSeconds]) => ttlSeconds);
+      stored.mockRestore();
+      // With `Vary` the list of names comes first and outlives its variants by a minute.
+      expect(seconds).toEqual(ttls);
+      await app.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a response whose time has passed by the commit does not replace a newer one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), DatabasePlugin(), CachePlugin()],
+      });
+      let runs = 0;
+      const inside = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      app.middleware.add(async (ctx, next) => {
+        if (ctx.request.headers.get('x-transaction') === null) return await next();
+        const db = ctx.services.get(CAPABILITIES.DATABASE) as IDatabaseService;
+        await db.transaction(async () => {
+          await next();
+          inside.resolve();
+          await gate.promise;
+        });
+      });
+      app.router.get('/page', {
+        middleware: [cacheMiddleware({ key: () => 'page', ttlSeconds: 60 })],
+        handler: (ctx) => ctx.response.text(`run ${++runs}`),
+      });
+      await app.start();
+      const wrapped = app.inject({
+        method: 'GET',
+        url: '/page',
+        headers: { 'x-transaction': '1' },
+      });
+      await inside.promise;
+      vi.setSystemTime(Date.now() + 61_000);
+      expect((await app.inject({ method: 'GET', url: '/page' })).body).toBe('run 2');
+      gate.resolve();
+      await wrapped;
+      await settleQueue();
+      expect((await app.inject({ method: 'GET', url: '/page' })).body).toBe('run 2');
+      await app.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a configured transactionScope is a hard dependency — boot fails when nothing provides it', async () => {

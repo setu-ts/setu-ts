@@ -182,6 +182,31 @@ describe('memory broker stopping', () => {
     expect(seen).toHaveLength(4);
   });
 
+  it('waits for a batch that begins when the one before it ends', async () => {
+    const { broker, advance } = await connected();
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let handled = 0;
+    let begun = 0;
+    await broker.subscribeBatch(
+      't',
+      async () => {
+        await gates[begun++]!.promise;
+        handled++;
+      },
+      { maxSize: 1 },
+    );
+    await broker.publish('t', 1);
+    await broker.publish('t', 2);
+    let left: number | undefined;
+    const waiting = broker.drainHandlers('rest', 1_000).then((count) => (left = count));
+    gates[0]!.resolve();
+    await advance(10);
+    expect([begun, left]).toEqual([2, undefined]);
+    gates[1]!.resolve();
+    await waiting;
+    expect([handled, left]).toEqual([2, 0]);
+  });
+
   it('gives up at the bound, and with 0 at once', async () => {
     for (const bound of [300, 0]) {
       const { broker, advance } = await connected();

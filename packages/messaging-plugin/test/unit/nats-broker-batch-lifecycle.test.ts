@@ -122,6 +122,25 @@ describe('NatsBroker.subscribeBatch refusals', () => {
     await stopping;
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('refuses every kind of subscription made while it disconnects', async () => {
+    const { broker, connection } = await connected();
+    const get = vi.spyOn(connection.jetstream().consumers, 'get');
+    const stopping = broker.disconnect();
+    const late = [
+      broker.subscribe('orders.created', () => {}, { queue: 'late' }),
+      broker.subscribeBatch('orders.created', () => {}, { queue: 'late' }),
+      broker.respond('orders.created', () => Promise.resolve({}), { queue: 'late' }),
+    ];
+    for (const outcome of await Promise.allSettled(late)) {
+      expect(outcome).toMatchObject({
+        status: 'rejected',
+        reason: { message: 'NatsBroker disconnected while subscribing' },
+      });
+    }
+    await stopping;
+    expect(get).not.toHaveBeenCalled();
+  });
 });
 
 describe('NatsBroker.subscribeBatch consumer identity', () => {

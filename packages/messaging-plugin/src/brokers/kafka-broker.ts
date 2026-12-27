@@ -536,6 +536,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
   #subscribeRetry: SubscribeRetryBudget;
   /** Advanced by `disconnect()`, so a subscribe retry waiting across it stops (M101b). */
   #generation = 0;
+  /** How many `disconnect()` calls are running. */
+  #disconnecting = 0;
   /** Cancels each pending subscribe-retry wait, so `disconnect()` holds no timer open. */
   #retryWaits = new Set<() => void>();
   #logger: GuardedLogger | undefined;
@@ -549,6 +551,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
   #probeAdmin: IKafkaAdmin | null = null;
   #groupAdmin: IKafkaAdmin | null = null;
   #groupAdminConnect: Promise<void> | null = null;
+  /** What is still being read through the group admin. */
+  readonly #groupReads = new Set<Promise<unknown>>();
   #probe: (() => Promise<boolean | undefined>) | null = null;
   #factory: IKafkaFactory | null = null;
   #producer: unknown | null = null;
@@ -722,6 +726,15 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @since 0.1.0
    */
   async disconnect(): Promise<void> {
+    this.#disconnecting++;
+    try {
+      await this.#disconnect();
+    } finally {
+      this.#disconnecting--;
+    }
+  }
+
+  async #disconnect(): Promise<void> {
     this.#supervisor.stop();
     this.#probe = null;
     // M101b: end every subscribe retry waiting out its backoff now, rather
@@ -751,7 +764,15 @@ export class KafkaBroker implements MessageBrokerAdapter {
 
     // A group admin may still be connecting for a subscribe racing shutdown.
     await this.#groupAdminConnect?.catch(() => {});
-    await Promise.allSettled([this.#probeAdmin?.disconnect(), this.#groupAdmin?.disconnect()]);
+    const groupAdmin = this.#groupAdmin;
+    const reads = [...this.#groupReads];
+    await Promise.allSettled([this.#probeAdmin?.disconnect(), groupAdmin?.disconnect()]);
+    // A read still running makes kafkajs open a connection again. The stop does not wait for it.
+    if (reads.length > 0) {
+      void Promise.allSettled(reads)
+        .then(() => groupAdmin?.disconnect())
+        .catch(() => {});
+    }
     this.#probeAdmin = null;
     this.#groupAdmin = null;
     this.#groupAdminConnect = null;
@@ -850,7 +871,11 @@ export class KafkaBroker implements MessageBrokerAdapter {
       entry.pauseAll();
     }
     const left = await this.#running.wait(phase, timeoutMs);
-    for (const entry of consumers) entry.abandoned ||= entry.delivery.current !== null;
+    for (const entry of consumers) {
+      if (entry.delivery.current === null) continue;
+      entry.abandoned = true;
+      entry.delivery.abandon();
+    }
     return left;
   }
 
@@ -1102,6 +1127,10 @@ export class KafkaBroker implements MessageBrokerAdapter {
     checkMessageHandler(handler);
     refuseTopicWildcard('KafkaBroker', topic);
     if (!this.#factory) throw new Error('KafkaBroker is not connected');
+    // Nothing would stop a consumer opened from here on. The reply inbox takes another way in.
+    if (this.#disconnecting > 0) {
+      throw new Error('KafkaBroker was disconnected while subscribing');
+    }
   }
 
   /** One handler call per message; responders and the reply inbox use it too. */
@@ -1184,7 +1213,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
         isUnknownTopicError,
         generation,
       );
-      start = await this.#captureGroupStart(topic, groupId, warn, generation);
+      start = await this.#trackGroupRead(this.#captureGroupStart(topic, groupId, warn, generation));
       // A disconnect() that landed while the consumer was connecting, or during
       // a first attempt that then succeeded, must not leave a consumer running
       // after shutdown (security audit O1). The catch below releases it.
@@ -1304,7 +1333,9 @@ export class KafkaBroker implements MessageBrokerAdapter {
     });
     this.#activeConsumers.set(subscriptionId, activeConsumer);
     activeConsumer.run();
-    if (deadTopic !== null) void this.#warnMissingDeadTopic(topic, deadTopic);
+    if (deadTopic !== null) {
+      void this.#trackGroupRead(this.#warnMissingDeadTopic(topic, deadTopic));
+    }
 
     return markFanOut(
       {
@@ -1351,6 +1382,16 @@ export class KafkaBroker implements MessageBrokerAdapter {
       onTimeout: () => this.#publishTimeout(topic),
       timing: resolveProbeTiming(this.#runtime),
     });
+  }
+
+  /** Remembers a read of the group admin until it ends; see `#disconnect()`. None of them rejects. */
+  async #trackGroupRead<T>(read: Promise<T>): Promise<T> {
+    this.#groupReads.add(read);
+    try {
+      return await read;
+    } finally {
+      this.#groupReads.delete(read);
+    }
   }
 
   /** Warns at subscribe when failed messages would have nowhere to go. */
@@ -1518,7 +1559,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
       firstJoin = false;
       // Assigned before the first await: kafkajs emits the join before its
       // first fetch, so every page of this consumer sees the pending decision.
-      decision = decide(payload.memberAssignment);
+      decision = this.#trackGroupRead(decide(payload.memberAssignment));
       await decision;
     });
     return () => decision;
@@ -1532,7 +1573,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
     generation: number,
   ): Promise<KafkaStartOffsets | null> {
     const factory = this.#factory;
-    if (typeof factory?.admin !== 'function') return null;
+    if (typeof factory?.admin !== 'function' || generation !== this.#generation) return null;
     try {
       if (this.#groupAdmin === null) {
         const created = factory.admin() as IKafkaAdmin;
@@ -1549,6 +1590,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
       }
       const admin = this.#groupAdmin;
       await this.#groupAdminConnect;
+      if (generation !== this.#generation) return null;
       // On a broker whose group coordinator is not ready yet — the first group
       // on a fresh broker, measured on Kafka 4.0 — this read fails with
       // NOT_COORDINATOR. Returning null then skipped every message published
@@ -1696,6 +1738,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
       }),
     ]);
     this.#runtime.clearTimeout(handle);
+    if (!ended) consumer.delivery.abandon();
     return ended;
   }
 

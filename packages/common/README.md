@@ -1306,6 +1306,7 @@ allowlist for baggage before forwarding it.
 | `assessStorable`          | function  |
 | `freshnessSeconds`        | function  |
 | `headerDifference`        | function  |
+| `initialAgeSeconds`       | function  |
 | `isResponseCacheKey`      | function  |
 | `judgeResponse`           | function  |
 | `mergeStoredHeaders`      | function  |

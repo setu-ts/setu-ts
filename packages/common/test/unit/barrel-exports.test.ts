@@ -1151,6 +1151,7 @@ it('keeps the response-cache rules on their subpath', async () => {
     'assessStorable',
     'freshnessSeconds',
     'headerDifference',
+    'initialAgeSeconds',
     'isResponseCacheKey',
     'judgeResponse',
     'mergeStoredHeaders',

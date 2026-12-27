@@ -43,6 +43,57 @@ afterEach(async () => {
   await clock.finish(broker.disconnect());
 });
 
+it('refuses a subscription made while the broker disconnects, and opens no consumer', async () => {
+  await start();
+  await broker.subscribe('orders', () => {}, queue);
+  await settle();
+  const closing = broker.disconnect();
+  const late = expect(broker.subscribe('orders', () => {}, { queue: 'late' })).rejects.toThrow(
+    'disconnected while subscribing',
+  );
+  await clock.finish(closing);
+  await late;
+  expect(cluster.consumers).toHaveLength(1);
+});
+
+it('closes the group admin again after a read that outlived the stop', async () => {
+  await start();
+  const read = Promise.withResolvers<never>();
+  const admin = cluster.admin() as Record<string, unknown>;
+  const disconnect = vi.fn(() => Promise.resolve());
+  const fetchOffsets = vi.fn(() => read.promise);
+  vi.spyOn(cluster, 'admin').mockReturnValue({ ...admin, disconnect, fetchOffsets });
+  const opening = expect(broker.subscribe('orders', () => {}, queue)).rejects.toThrow(
+    'disconnected while subscribing',
+  );
+  await settle();
+  expect(fetchOffsets).toHaveBeenCalledOnce();
+  // The stop does not wait for the read.
+  await clock.finish(broker.disconnect());
+  const closed = disconnect.mock.calls.length;
+  read.reject(new Error('closed'));
+  await opening;
+  await settle();
+  expect(disconnect.mock.calls.length).toBe(closed + 1);
+});
+
+it('closes the group admin again after the check for a dead-letter topic outlived the stop', async () => {
+  await start();
+  const list = Promise.withResolvers<string[]>();
+  const admin = cluster.admin() as Record<string, unknown>;
+  const disconnect = vi.fn(() => Promise.resolve());
+  const listTopics = vi.fn(() => list.promise);
+  vi.spyOn(cluster, 'admin').mockReturnValue({ ...admin, disconnect, listTopics });
+  await broker.subscribe('orders', () => {}, queue);
+  await settle();
+  expect(listTopics).toHaveBeenCalledOnce();
+  await clock.finish(broker.disconnect());
+  const closed = disconnect.mock.calls.length;
+  list.resolve([]);
+  await settle();
+  expect(disconnect.mock.calls.length).toBe(closed + 1);
+});
+
 describe('a consumer that kafkajs ends for good', () => {
   const unknownCodec = new Error('ZSTD compression not implemented');
 
@@ -613,6 +664,9 @@ describe('stopping', () => {
     await stop;
     expect(lines('warn')).toEqual([expect.stringContaining('still running')]);
     expect(cluster.consumers[0]!.disconnected).toBe(1);
+    // No heartbeat keeps the partition from another member any longer.
+    await clock.advance(10_000);
+    expect(clock.timerCount()).toBe(0);
   });
 
   it('does not wait a second time for a handler the drain gave up on', async () => {
@@ -623,6 +677,8 @@ describe('stopping', () => {
     const drained = broker.drainHandlers('shared', 100);
     await clock.advance(100);
     expect(await drained).toBe(1);
+    await clock.advance(10_000);
+    expect(clock.timerCount()).toBe(0);
     let stopped = false;
     void broker.disconnect().then(() => (stopped = true));
     await clock.advance(10);

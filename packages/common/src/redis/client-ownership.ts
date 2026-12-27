@@ -6,8 +6,8 @@
  */
 const CREATED_BY_FACTORY = Symbol.for('@setu-ts/common.redis.created-by-factory');
 
-/** The states of an ioredis client before it can take commands. */
-const NOT_OPEN_YET: readonly unknown[] = ['wait', 'connecting', 'connect'];
+/** The states of an ioredis client that is not ready for commands. */
+const NOT_OPEN: readonly unknown[] = ['wait', 'connecting', 'connect', 'reconnecting'];
 
 /** The members of a Redis client that opening it reads. */
 type OpenableRedisClient = {
@@ -69,13 +69,16 @@ export async function openGivenRedisClient(client: object): Promise<void> {
  *
  * An open client gets QUIT, which lets the commands already sent finish. One
  * that rejects QUIT is ended with its `disconnect()`, or ioredis would go on
- * reconnecting. A client that is not open yet is ended with `disconnect()` at
- * once: its QUIT would wait for a connection that may never come. A client
- * without `disconnect()` gets QUIT in either case.
+ * reconnecting. A client that is not ready for commands is ended with
+ * `disconnect()` at once: its QUIT would wait for a connection that may never
+ * come. ioredis leaves commands that wait for a connection without an answer when
+ * it is closed while reconnecting. A client without `disconnect()` gets QUIT in
+ * either case.
  *
  * @param client - The client to close
- * @param opened - Whether the client is open. Omitted, its `status` tells:
- *   `'wait'`, `'connecting'` and `'connect'` mean not yet
+ * @param opened - `false` for a client that was never opened. Its `status` tells
+ *   too: `'wait'`, `'connecting'`, `'connect'` and `'reconnecting'` mean that it is
+ *   not ready for commands
  * @throws What QUIT rejected with, after the client was ended
  * @since 0.15.0
  */
@@ -84,7 +87,7 @@ export async function closeOwnedRedisClient(
   opened?: boolean,
 ): Promise<void> {
   const { disconnect, status } = client as { disconnect?: unknown; status?: unknown };
-  const open = opened ?? !NOT_OPEN_YET.includes(status);
+  const open = opened !== false && !NOT_OPEN.includes(status);
   const end =
     typeof disconnect === 'function'
       ? (): void => void (disconnect as () => unknown).call(client)

@@ -32,6 +32,7 @@ import {
   assessStorable,
   freshnessSeconds,
   headerDifference,
+  initialAgeSeconds,
   judgeResponse,
   mergeStoredHeaders,
   requestCredential,
@@ -214,6 +215,7 @@ async function runHandler(
 ): Promise<Shareable | undefined> {
   const { ctx, next, settings, responses, key, before, scope } = exchange;
   return await responses.withTicket(key, async (own) => {
+    const transaction = responses.followTransaction();
     await next();
     const snapshot = ctx.response.snapshot();
     // Judged as varying on `Cookie` when a component said so; the live response is not changed.
@@ -249,7 +251,7 @@ async function runHandler(
       ...judgement,
       storedAt: now,
       expiresAt: now + freshSeconds * 1000,
-      age: ageOf(snapshot.headers),
+      age: initialAgeSeconds(snapshot.headers, now),
     };
     const placed = await responses.place({
       key,
@@ -259,6 +261,7 @@ async function runHandler(
       freshSeconds,
       headers: ctx.request.headers,
       tickets: shared === undefined ? [own] : [own, shared],
+      transaction,
     });
     return placed && { response: { payload, body: snapshot.body }, placed };
   });
@@ -306,12 +309,6 @@ function credentialOf(ctx: IRequestContext, settings: Settings): RequestCredenti
 /** The tenant and locale by now. */
 function scopeOf(ctx: IRequestContext): ResponseScope {
   return { tenant: ctx.request.tenant?.id, locale: ctx.request.locale };
-}
-
-/** The `Age` a response arrived with, for one passed on from another server. */
-function ageOf(headers: Headers): number {
-  const age = headers.get('age') ?? '';
-  return /^\d{1,10}$/.test(age) ? Number(age) : 0;
 }
 
 /** Says once that the cache runs before the tenant or the locale is known. */

@@ -15,6 +15,7 @@ import { CacheStoreNotRegisteredError } from '../errors.ts';
 import type { CachedResponsePayload } from '../interfaces/index.ts';
 import type { StoredResponse, VariantIndex } from '../utils/cache-payload.ts';
 import { readIndex, readResponse } from '../utils/cache-payload.ts';
+import type { CacheServiceInternals, FollowedTransaction } from './cache-service.ts';
 import { cacheServiceInternals, DEFAULT_JOIN_TIMEOUT_MS } from './cache-service.ts';
 import type { LoadOutcome, LoadWaiting, WriteTicket } from './load-registry.ts';
 import { releaseTicket, shareLoad, takeTicket } from './load-registry.ts';
@@ -59,6 +60,8 @@ export interface Placement {
   readonly headers: Headers;
   /** The rights to write; each must still be current. */
   readonly tickets: readonly WriteTicket[];
+  /** The transaction the handler began in; see {@linkcode ResponseStore.followTransaction}. */
+  readonly transaction: FollowedTransaction | undefined;
 }
 
 /** Where a response belongs. */
@@ -82,6 +85,8 @@ export class ResponseStore {
   readonly #waiting: LoadWaiting;
   readonly #write: (key: string, value: unknown, ttlSeconds: number) => Promise<void>;
   readonly #attempt: (work: () => Promise<unknown>) => Promise<boolean>;
+  readonly #afterCommit: CacheServiceInternals['afterCommit'] | undefined;
+  readonly #followTransaction: CacheServiceInternals['followTransaction'] | undefined;
 
   /**
    * @param ctx - The request
@@ -101,6 +106,8 @@ export class ResponseStore {
       this.#waiting = internals.waiting;
       this.#write = internals.write;
       this.#attempt = internals.attempt;
+      this.#afterCommit = internals.afterCommit;
+      this.#followTransaction = internals.followTransaction;
       return;
     }
     const attempts = attemptsByStore.get(store) ?? new WriteAttempts();
@@ -161,6 +168,14 @@ export class ResponseStore {
     return shareLoad(this.#identity, `${this.#prefix}${at}`, work, this.#waiting);
   }
 
+  /**
+   * Follows the transaction a handler is about to run in, for {@linkcode Placement.transaction}: a
+   * handler may end after it.
+   */
+  followTransaction(): FollowedTransaction | undefined {
+    return this.#followTransaction?.();
+  }
+
   /** Runs work with the right to write a key, which a `delete` of the key ends. */
   async withTicket<T>(key: string, work: (ticket: WriteTicket) => Promise<T>): Promise<T> {
     const prefixed = `${this.#prefix}${key}`;
@@ -176,12 +191,29 @@ export class ResponseStore {
    * Stores a response. A failure is logged and does not reach the request.
    *
    * It is not stored when it varies on too much, when its key was deleted since the request began,
-   * or when another request has changed the names in force since.
+   * or when another request has changed the names in force since. Inside a database transaction it is
+   * stored after the commit, and no other request gets it before: it may show uncommitted rows. After a
+   * rollback nobody gets it, also when the handler ended later than the transaction. A store that is no
+   * `CacheService` does not know about transactions and is written at once.
    *
    * @returns Where it belongs, stored or not, for the requests waiting for it; `undefined` when no
    *   other request can be told to match
    */
   async place(placement: Placement): Promise<Placed | undefined> {
+    const { transaction } = placement;
+    // Also while the commit or the rollback still runs: nobody knows yet how it ends.
+    const mayBeUndone = (): boolean => transaction !== undefined && transaction.committed !== true;
+    const isCurrent = placement.tickets.every((ticket) => ticket.current);
+    const later = async (ticket: WriteTicket): Promise<void> => {
+      const freshSeconds = (placement.payload.expiresAt - this.now()) / 1000;
+      if (!isCurrent || freshSeconds <= 0 || mayBeUndone()) return;
+      await this.#placeNow({ ...placement, freshSeconds, tickets: [ticket] });
+    };
+    if (this.#afterCommit?.(placement.key, later) === true || mayBeUndone()) return undefined;
+    return await this.#placeNow(placement);
+  }
+
+  async #placeNow(placement: Placement): Promise<Placed | undefined> {
     const { key, known, payload, freshSeconds, headers, tickets } = placement;
     const own = varyNames(payload.vary, placement.localeInKey);
     // What holds while the store cannot be read: nobody else can be told to match a variant.

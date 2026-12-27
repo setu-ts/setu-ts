@@ -57,6 +57,88 @@ describe('disconnect()', () => {
     expect(connection.lostAcks).toBe(0);
   });
 
+  it('refuses a subscription that opens meanwhile, and leaves no consumer of it', async () => {
+    const broker = create();
+    await broker.connect();
+    const handler = Promise.withResolvers<void>();
+    await broker.subscribe('t', () => handler.promise, { queue: 'q' });
+    const channel = connection.channels[0]!;
+    void channel.deliver('1', {}, 'q', { exchange: 'messaging', routingKey: 't' });
+    const opening = Promise.withResolvers<void>();
+    const declare = channel.assertQueue.bind(channel);
+    vi.spyOn(channel, 'assertQueue').mockImplementationOnce(async (...args) => {
+      await opening.promise;
+      return await declare(...args);
+    });
+    const consume = channel.consume.bind(channel);
+    vi.spyOn(channel, 'consume').mockImplementationOnce(async (...args) => {
+      const started = await consume(...args);
+      // The first message arrives together with the server's answer.
+      void channel.deliver('2', {}, 'late', { exchange: 'messaging', routingKey: 't' });
+      return started;
+    });
+    const late = vi.fn();
+    const subscribing = broker.subscribe('t', late, { queue: 'late' });
+    const refused = expect(subscribing).rejects.toThrow('disconnected while subscribing');
+    await flushCloud();
+    const closing = broker.disconnect();
+    await flushCloud();
+    opening.resolve();
+    await refused;
+    const [consumed, cancelled] = ['consume', 'cancel'].map((name) =>
+      channel.calls.filter(({ method }) => method === name),
+    );
+    expect([consumed!.length, cancelled!.length]).toEqual([2, 2]);
+    expect(late).not.toHaveBeenCalled();
+    handler.resolve();
+    await clock.finish(closing);
+    expect(connection.lostAcks).toBe(0);
+  });
+
+  it('refuses a subscription made after it began, and declares nothing for it', async () => {
+    const broker = create();
+    await broker.connect();
+    const handler = Promise.withResolvers<void>();
+    await broker.subscribe('t', () => handler.promise, { queue: 'q' });
+    const channel = connection.channels[0]!;
+    void channel.deliver('1', {}, 'q', { exchange: 'messaging', routingKey: 't' });
+    await flushCloud();
+    const closing = broker.disconnect();
+    await flushCloud();
+    await expect(broker.subscribe('t', () => {}, { queue: 'late' })).rejects.toThrow(
+      'disconnected while subscribing',
+    );
+    expect(JSON.stringify(channel.calls)).not.toContain('late');
+    handler.resolve();
+    await clock.finish(closing);
+  });
+
+  it('lets a running handler open the reply inbox it asked for just before', async () => {
+    const broker = create();
+    await broker.connect();
+    const handler = Promise.withResolvers<void>();
+    await broker.subscribe('t', () => handler.promise, { queue: 'q' });
+    const channel = connection.channels[0]!;
+    void channel.deliver('1', {}, 'q', { exchange: 'messaging', routingKey: 't' });
+    const opening = Promise.withResolvers<void>();
+    const declare = channel.assertQueue.bind(channel);
+    vi.spyOn(channel, 'assertQueue').mockImplementationOnce(async (...args) => {
+      await opening.promise;
+      return await declare(...args);
+    });
+    const requesting = broker.request('ask', {}, { timeoutMs: 50 });
+    const timedOut = expect(requesting).rejects.toThrow(/timed out/i);
+    await flushCloud();
+    const closing = broker.disconnect();
+    await flushCloud();
+    opening.resolve();
+    await flushCloud();
+    await clock.advance(60);
+    await timedOut;
+    handler.resolve();
+    await clock.finish(closing);
+  });
+
   it('closes its channel on a connection of the application, which stays open', async () => {
     const broker = create({ client: connection });
     await broker.connect();

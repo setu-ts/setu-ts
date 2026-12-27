@@ -245,13 +245,10 @@ describe('CustomStore (custom store arm)', () => {
       await cache.get('user:1');
       await cache.has('user:1');
       await cache.delete('user:1');
-      expect(rec.calls.map((call) => call.args[0])).toEqual([
-        'app:user:1',
-        'app:user:1',
-        'app:user:1',
-        'app:user:1',
-        'app:user:1',
-      ]);
+      // `has` reads the value, and asks no further when there is one.
+      const methods = rec.calls.map((call) => call.method);
+      expect(methods).toEqual(['set', 'get', 'get', 'delete']);
+      expect(new Set(rec.calls.map((call) => call.args[0]))).toEqual(new Set(['app:user:1']));
     } finally {
       await app.stop();
     }

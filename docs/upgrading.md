@@ -142,7 +142,8 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
   never be stored under steady traffic.
 - A value kept by `staleSeconds` is returned past its TTL only to `getOrSet` calls that pass
   `staleSeconds`.
-- Inside `db.transaction()`, other requests see a value from `cache.set()` only after the commit.
+- With `CachePlugin`, inside `db.transaction()`, other requests see a value from `cache.set()`, and
+  a response of `cacheMiddleware`, only after the commit.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
 
 ### `start:dev` restarts on server edits

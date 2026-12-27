@@ -191,7 +191,12 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     do {
       const remaining = timeoutMs - (this.#runtime.hrtime() - started);
       left = await this.#running.wait('rest', remaining);
-    } while (left === 0 && timeoutMs > 0 && this.#flushBatches());
+      // A batch that was waiting may have begun when the one before it ended.
+    } while (
+      left === 0 &&
+      timeoutMs > 0 &&
+      (this.#flushBatches() || this.#running.running('rest') > 0)
+    );
     return left;
   }
 

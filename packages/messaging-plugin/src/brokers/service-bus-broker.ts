@@ -381,7 +381,9 @@ export interface IServiceBusSubscription {
   close(): Promise<void>;
   /**
    * Takes no further message. The receiver stays open, so that running
-   * handlers can still settle theirs; `close()` follows.
+   * handlers can still settle theirs; `close()` follows. Without this method,
+   * messages that arrive meanwhile are given back, and Service Bus counts each
+   * of those deliveries.
    * @returns Resolves when no further message arrives
    * @since 0.15.0
    */
@@ -2056,6 +2058,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       if (ended || generation !== this.#generation)
         throw new Error('ServiceBusBroker disconnected while subscribing');
       await openReceiver(receiverGeneration);
+      // The stop came while the receiver opened: it takes no message any more.
+      if (stopped) throw new Error('ServiceBusBroker disconnected while subscribing');
     } catch (error) {
       // `created` is also false once a disconnect has deleted the subscription.
       if (independent && !created && active() && !(error instanceof SubscriptionNameExistsError))

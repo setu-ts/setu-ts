@@ -10,7 +10,7 @@
  */
 export { requestCredential } from './caller.ts';
 export type { RequestCredential, RequestCredentialInput } from './caller.ts';
-export { ageSeconds, freshnessSeconds } from './freshness.ts';
+export { ageSeconds, freshnessSeconds, initialAgeSeconds } from './freshness.ts';
 export { headerDifference, mergeStoredHeaders, SINGLE_RESPONSE_HEADERS } from './headers.ts';
 export type { StoredHeader } from './headers.ts';
 export { isResponseCacheKey, responseCacheKey, variantKey, varyNames } from './keys.ts';

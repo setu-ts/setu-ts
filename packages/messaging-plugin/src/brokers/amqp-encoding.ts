@@ -10,12 +10,18 @@ const byteLength = (text: string): number => encoder.encode(text).length;
 /** How far a value may go into tables and lists. */
 const MAX_DEPTH = 100;
 
-/** The size and the range of the types with a fixed size. */
+/** The largest finite number of a 4-byte float. */
+const MAX_FLOAT = (2 - 2 ** -23) * 2 ** 127;
+
+/**
+ * The size and the range of the types with a fixed size. Numbers that are not
+ * finite are not valid here.
+ */
 const FIXED: Readonly<Record<string, readonly [bytes: number, min: number, max: number]>> = {
   __proto__: null as never,
-  double: [8, -Infinity, Infinity],
-  float64: [8, -Infinity, Infinity],
-  float: [4, -Infinity, Infinity],
+  double: [8, -Number.MAX_VALUE, Number.MAX_VALUE],
+  float64: [8, -Number.MAX_VALUE, Number.MAX_VALUE],
+  float: [4, -MAX_FLOAT, MAX_FLOAT],
   byte: [1, -(2 ** 7), 2 ** 7 - 1],
   int8: [1, -(2 ** 7), 2 ** 7 - 1],
   unsignedbyte: [1, 0, 2 ** 8 - 1],
@@ -34,7 +40,7 @@ const FIXED: Readonly<Record<string, readonly [bytes: number, min: number, max: 
   timestamp: [8, 0, 2 ** 64],
 };
 
-/** The type amqplib gives a plain number. */
+/** The type a plain number is written as; see {@linkcode valueSize} for the rest. */
 function typeOfNumber(value: number): string {
   if (value >= 2 ** 63 || (Math.abs(value) < 2 ** 50 && !Number.isInteger(value))) return 'double';
   if (value >= -(2 ** 7) && value < 2 ** 7) return 'byte';
@@ -43,13 +49,14 @@ function typeOfNumber(value: number): string {
   return 'long';
 }
 
-/** The size of a number written as a type, or `Infinity` when that would throw. */
+/** The size of a number written as a type, or `Infinity` when it is not to be sent. */
 function fixedSize(type: unknown, value: unknown): number {
   const known = typeof type === 'string' ? FIXED[type] : undefined;
   if (known === undefined || typeof value !== 'number') return Infinity;
   const [bytes, min, max] = known;
   if (!(value >= min && value <= max)) return Infinity;
-  return bytes === 8 && Number.isFinite(min) && !Number.isInteger(value) ? Infinity : 1 + bytes;
+  const isWhole = bytes === 8 && max !== Number.MAX_VALUE;
+  return isWhole && !Number.isInteger(value) ? Infinity : 1 + bytes;
 }
 
 /** The size of a value with its type spelled out: `{ '!': type, value }`. */
@@ -62,7 +69,10 @@ function typedSize({ '!': type, value }: { '!'?: unknown; value?: unknown }): nu
   return fixedSize('uint8', places) + fixedSize('uint32', digits) - 1;
 }
 
-/** The size of one value, or `Infinity` when a version of amqplib would throw. */
+/**
+ * The size of one value, or `Infinity` when it is not to be sent. The rules fit
+ * every supported version of amqplib, 0.10 on a connection of the application included.
+ */
 function valueSize(value: unknown, depth: number): number {
   if (typeof value === 'string') return 5 + byteLength(value);
   if (typeof value === 'number') return fixedSize(typeOfNumber(value), value);
@@ -139,10 +149,10 @@ export function isWritableProperty([name, value]: readonly [string, unknown]): b
 }
 
 /**
- * Whether amqplib can write a header, however large.
+ * Whether a header can be sent, however large.
  *
  * @param entry - Its name and value
- * @returns `false` for a name or a value it refuses
+ * @returns `false` when its name or its value cannot be sent
  */
 export function isWritableHeader([name, value]: readonly [string, unknown]): boolean {
   return amqpTableSize({ [name]: value }) !== Infinity;

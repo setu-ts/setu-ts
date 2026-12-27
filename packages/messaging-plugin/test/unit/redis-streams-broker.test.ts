@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/common';
 import { RedisStreamsBroker, validateClient } from '../../src/brokers/redis-streams-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { FakeRedisStreamsClient, ownedByReceiver } from '../fixtures/fake-ioredis-client.ts';
 import type { IRedisStreamsClient } from '../../src/interfaces/index.ts';
@@ -144,6 +145,22 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
     await broker.connect();
     await expect(broker.disconnect()).rejects.toThrow('Command timed out');
     expect(client.listenerCount('error')).toBe(0);
+  });
+
+  it('ends a client that does not answer QUIT', async () => {
+    const client = ownedByReceiver(failingPublishClient(new Error('unused'), 'ready'));
+    client.quit = (): Promise<void> => new Promise(() => {});
+    const disconnect = vi.fn();
+    Object.assign(client, { disconnect });
+    const clock = clockRuntime();
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), { client });
+    await broker.connect();
+    const closing = expect(clock.finish(broker.disconnect())).rejects.toThrow(
+      'did not answer QUIT',
+    );
+    await closing;
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(broker.isReady()).toBe(false);
   });
 
   it('is closed and can connect and subscribe again after a rejected QUIT', async () => {

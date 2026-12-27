@@ -42,8 +42,8 @@ All notable changes to this project are documented here. The format follows
   a hand-written client must accept
   ([upgrade step](docs/upgrading.md#update-a-hand-written-iredislockclient)).
 - **BREAKING — messaging, queue** (PR pending) — RabbitMQ needs `amqplib` 2.4.5 or a later 2.x,
-  which takes in that library's published security fixes; 0.10 is no longer accepted
-  ([upgrade step](docs/upgrading.md#raise-amqplib-to-245-or-a-later-2x)).
+  which takes in that library's published security fixes. A connection of 0.10 has to be passed in
+  as `client` ([upgrade step](docs/upgrading.md#raise-amqplib-to-245-or-a-later-2x)).
 - **BREAKING — messaging, scheduler** (PR pending) — A stop waits up to 5 seconds each for running
   message handlers and scheduled jobs. Manifests generated earlier may end the process before that
   ([upgrade step](docs/upgrading.md#give-the-process-more-time-to-stop-draintimeoutms)).
@@ -60,7 +60,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
 - **BREAKING — cache-plugin** (PR pending) — `getOrSet` passes a failed load on to every caller that
   waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
-  TTL, and `set` inside a database transaction writes after the commit
+  TTL, and what a database transaction stores is written after the commit
   ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
@@ -95,7 +95,7 @@ All notable changes to this project are documented here. The format follows
 - **common** (PR pending) — The same module has the keys, headers and times of a response cache:
   `responseCacheKey` (`ResponseCacheKeyInput`), `isResponseCacheKey`, `variantKey`, `varyNames`,
   `headerDifference`, `mergeStoredHeaders`, `StoredHeader`, `SINGLE_RESPONSE_HEADERS`,
-  `freshnessSeconds` and `ageSeconds`.
+  `freshnessSeconds`, `initialAgeSeconds` and `ageSeconds`.
 - **common** (PR pending) — `accessWasDecided` reads what `markAccessDecided` set;
   `parseCacheControl` (`CacheControlDirective`) reads a `Cache-Control` value with its arguments,
   and `ifNoneMatchMatches` compares entity tags.
@@ -251,6 +251,8 @@ All notable changes to this project are documented here. The format follows
   count, or cannot be written again, is dead-lettered after its first attempt, without those
   headers. Publishing headers over 64 KiB or the connection's frame size is refused (`RangeError`).
   So is a message over the server's `max_message_size`, once the first one has closed the channel.
+- **messaging-plugin** (PR pending) — A stop waits at most 5 seconds for Redis to answer `QUIT`,
+  then closes the connection.
 - **messaging-plugin** (PR pending) — A stop while RabbitMQ is still connecting closes that
   connection, and `connect()` rejects.
 - **messaging-plugin** (PR pending) — A Kafka publish that ends in a connection error or a request

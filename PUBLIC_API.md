@@ -460,9 +460,9 @@ symbols.
 window's capped ceiling. Attempts are unbounded.
 
 Call `start()` to attach listeners, `fault()` to mark an outage and start drive-mode retries,
-`recovered()` to clear a fault, and `stop()` to cancel scheduled attempts and dispose listeners.
-`faulted` reports the current fault window. A stopped supervisor is terminal; construct a new
-instance to start another lifecycle.
+`recovered()` to clear a fault (it does nothing while a drive-mode attempt runs), and `stop()` to
+cancel scheduled attempts and dispose listeners. `faulted` reports the current fault window. A
+stopped supervisor is terminal; construct a new instance to start another lifecycle.
 
 ## Typed capability registry (`@setu-ts/common`)
 
@@ -5614,9 +5614,11 @@ otherwise).
 **Transactions.** Inside `db.transaction()` a `set` removes the stored entry now and writes the
 value after the commit; the transaction itself reads the new value. `delete` and `clear` run now and
 again when the transaction ends. `getOrSet` runs its loader in the transaction, does not share it,
-and stores the value after the commit. A rollback writes nothing. The transaction is found through
-`CAPABILITIES.TRANSACTION_SCOPE`, or through `CachePlugin({ transactionScope })` when every database
-instance is named; a configured token is a startup dependency.
+and stores the value after the commit. `cacheMiddleware` stores a response after the commit too, and
+no other request gets it before (an `ICacheStore` that `CachePlugin` did not register is written at
+once). A rollback writes nothing. The transaction is found through `CAPABILITIES.TRANSACTION_SCOPE`,
+or through `CachePlugin({ transactionScope })` when every database instance is named; a configured
+token is a startup dependency.
 
 **TTL.** Zero or less stores nothing and removes the entry. Without a TTL and without `defaultTtl`
 an entry has no end. `NaN`, an infinite value and one above 8,640,000,000,000 seconds throw
@@ -8480,11 +8482,11 @@ All counts are positive safe integers; all new millisecond options are positive 
 ≤2147483647. Empty/decreasing delay arrays and invalid numeric values throw `RangeError` at
 construction. No `consumerRetry: false` arm exists. Injected `IRedisStreamsClient` facades require
 `xpending(...args)` returning `[id, owner, idleMs, deliveries][]`, `xclaim(...args)` returning
-`([id, fields] | null)[]`, and `xinfo(...args)` returning consumer field/value arrays, plus `xgroup`
-accepting `DELCONSUMER` and returning a number for that command. Redis 6.2 null claims of trimmed
-entries are acknowledged; Redis 7 removes them server-side. Empty race-loser claims are never
-acknowledged. When a stream or its group disappears, the group is created again (since 0.15.0).
-Since 0.15.0 each subscription reads on its own connection, made with the optional
+`([id, fields] | null)[]`, and `xinfo('STREAM' | 'CONSUMERS' | 'GROUPS', ...)` returning field/value
+arrays, plus `xgroup` accepting `DELCONSUMER` and returning a number for that command. Redis 6.2
+null claims of trimmed entries are acknowledged; Redis 7 removes them server-side. Empty race-loser
+claims are never acknowledged. When a stream or its group disappears, the group is created again
+(since 0.15.0). Since 0.15.0 each subscription reads on its own connection, made with the optional
 `IRedisStreamsClient.duplicate?(): IRedisStreamsClient`; a client without it is read without
 blocking on each `pollIntervalMs`, with one warning
 ([connection count](./docs/messaging-brokers.md#redis-streams-connections)). See the
@@ -16897,8 +16899,8 @@ client the receiving component creates and therefore closes.
 `openGivenRedisClient(client: object): Promise<void>` calls `connect()` only while the client's
 `status` is `'wait'`, or when it has a `connect` method and no `status`.
 `closeOwnedRedisClient(client, opened?: boolean): Promise<void>` closes a client that belongs to the
-component: with QUIT, or with `disconnect()` when the client is not open yet or refuses QUIT.
-Without `opened`, the client's `status` tells whether it is. Use all three in a plugin that takes a
+component: with QUIT, or with `disconnect()` when the client was never opened (`opened: false`), is
+connecting or reconnecting by its `status`, or refuses QUIT. Use all three in a plugin that takes a
 Redis client.
 
 `NodeRedisClientFactory` (`() => NodeRedisClientLike | Promise<NodeRedisClientLike>`) may be passed
@@ -16991,20 +16993,20 @@ common imports. Its runtime imports use the dependency-free `@setu-ts/common/bre
 The rules `cacheMiddleware` and `cacheApiMiddleware` share, for a response cache over another store.
 Pure functions: no store, no timer, no clock.
 
-| Export                                                                              | What it does                                                                                                                                                                    |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requestCredential(input: RequestCredentialInput): RequestCredential`               | Whether a request identifies its caller, and how                                                                                                                                |
-| `judgeResponse(headers, cookieDependent?): ResponseJudgement`                       | The complete `vary` and `cacheControl` a decision is made on                                                                                                                    |
-| `servableTo(judgement, credential, credentialHeaders?): boolean`                    | Whether a stored response may answer a request with that credential                                                                                                             |
-| `assessStorable(input: StorableInput): readonly ResponseStoreRefusal[]`             | Every reason not to store a response; empty when it may be stored. `ResponseScope` holds the tenant and locale before and after the handler                                     |
-| `responseCacheKey(input: ResponseCacheKeyInput): string`                            | The key for a method, tenant, locale and URL                                                                                                                                    |
-| `isResponseCacheKey(key): boolean`                                                  | Whether a key is one of these                                                                                                                                                   |
-| `varyNames(vary, localeInKey?)`                                                     | The header names in `Vary`, in lower case and sorted, or `'*'`                                                                                                                  |
-| `variantKey(key, generation, names, headers, subtle): Promise<string \| undefined>` | The key of one `Vary` variant; `undefined` when a header value is too long                                                                                                      |
-| `headerDifference(before, after): readonly StoredHeader[]`                          | The headers to store: what the handler and the middleware below the cache changed                                                                                               |
-| `mergeStoredHeaders(current, stored)`                                               | The headers to set when a stored response is replayed                                                                                                                           |
-| `SINGLE_RESPONSE_HEADERS`                                                           | Headers that belong to one response and are never stored                                                                                                                        |
-| `freshnessSeconds`, `ageSeconds`                                                    | `freshnessSeconds(headers, ttlSeconds, now)`: how long a response may be used, from its headers and the TTL. `ageSeconds(storedAt, now, storedAge?)`: the `Age` to send with it |
+| Export                                                                              | What it does                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requestCredential(input: RequestCredentialInput): RequestCredential`               | Whether a request identifies its caller, and how                                                                                                                                                                                                               |
+| `judgeResponse(headers, cookieDependent?): ResponseJudgement`                       | The complete `vary` and `cacheControl` a decision is made on                                                                                                                                                                                                   |
+| `servableTo(judgement, credential, credentialHeaders?): boolean`                    | Whether a stored response may answer a request with that credential                                                                                                                                                                                            |
+| `assessStorable(input: StorableInput): readonly ResponseStoreRefusal[]`             | Every reason not to store a response; empty when it may be stored. `ResponseScope` holds the tenant and locale before and after the handler                                                                                                                    |
+| `responseCacheKey(input: ResponseCacheKeyInput): string`                            | The key for a method, tenant, locale and URL                                                                                                                                                                                                                   |
+| `isResponseCacheKey(key): boolean`                                                  | Whether a key is one of these                                                                                                                                                                                                                                  |
+| `varyNames(vary, localeInKey?)`                                                     | The header names in `Vary`, in lower case and sorted, or `'*'`                                                                                                                                                                                                 |
+| `variantKey(key, generation, names, headers, subtle): Promise<string \| undefined>` | The key of one `Vary` variant; `undefined` when a header value is too long                                                                                                                                                                                     |
+| `headerDifference(before, after): readonly StoredHeader[]`                          | The headers to store: what the handler and the middleware below the cache changed                                                                                                                                                                              |
+| `mergeStoredHeaders(current, stored)`                                               | The headers to set when a stored response is replayed                                                                                                                                                                                                          |
+| `SINGLE_RESPONSE_HEADERS`                                                           | Headers that belong to one response and are never stored                                                                                                                                                                                                       |
+| `freshnessSeconds`, `ageSeconds`, `initialAgeSeconds`                               | `freshnessSeconds(headers, ttlSeconds, now)`: how long a response may be used, from its headers and the TTL. `initialAgeSeconds(headers, now)`: how old it already was, by `Age` or `Date`. `ageSeconds(storedAt, now, storedAge?)`: the `Age` to send with it |
 
 ### Redaction
 

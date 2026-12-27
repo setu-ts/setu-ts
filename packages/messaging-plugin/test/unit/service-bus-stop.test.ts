@@ -91,6 +91,23 @@ it('stops receiving first, waits for running handlers, and closes the receiver l
   expect(stops.at(-1)).toBe('close');
 });
 
+it('refuses a subscription whose receiver opens after the stop, and closes the receiver', async () => {
+  await start();
+  const gate = Promise.withResolvers<void>();
+  const open = fake.transport.open;
+  fake.transport.open = async (...args: Parameters<typeof open>) => {
+    await gate.promise;
+    return await open(...args);
+  };
+  const subscribing = broker.subscribe('t', () => {});
+  const refused = expect(subscribing).rejects.toThrow('disconnected while subscribing');
+  await flushCloud();
+  await clock.finish(broker.drainHandlers('shared', 5_000));
+  gate.resolve();
+  await clock.finish(refused);
+  expect(stops.at(-1)).toBe('close');
+});
+
 it('gives back a message that waits for its next attempt', async () => {
   await start({ consumerRetry: { delaysMs: [60_000] } });
   await broker.subscribe('t', () => Promise.reject(new Error('later')));

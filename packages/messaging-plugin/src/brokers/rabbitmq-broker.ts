@@ -701,7 +701,14 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #ready = false;
   /** How often this broker was disconnected: a connection still opening then is not kept. */
   #stops = 0;
+  /** How many `disconnect()` calls are running. */
+  #disconnecting = 0;
   readonly #activeConsumers = new Map<string, ActiveConsumer>();
+  /**
+   * Subscriptions still being opened. `disconnect()` marks them, except the reply inbox, so
+   * none of them handles a message afterwards.
+   */
+  readonly #opening = new Set<ActiveConsumer>();
   readonly #registry = new SubscriptionRegistry();
   readonly #running: HandlerDrain;
   /** Phases a stop has already given up waiting for. */
@@ -880,9 +887,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     // Without a listener, a connection that breaks while this waits would end the
     // process: stopping the supervisor removes its own.
     const listenAgain = ignoreErrors(this.#connection);
+    this.#disconnecting++;
     try {
       await this.#disconnect();
     } finally {
+      this.#disconnecting--;
       listenAgain();
     }
   }
@@ -890,6 +899,10 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   async #disconnect(): Promise<void> {
     this.#stops++;
     this.#supervisor.stop();
+    // A running handler may still open the reply inbox, the one without a phase.
+    for (const consumer of this.#opening) {
+      if (consumer.phase !== null) consumer.stopped = true;
+    }
     // Marked as stopped before the first await: a replay still opening a
     // replacement checks that once it is open, and retires it.
     await Promise.all(
@@ -1424,6 +1437,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @throws {TypeError} When the topic is not a non-empty string or has a `>`
    *   segment, or the handler is not a function
    * @throws {RangeError} When the topic or the queue name does not fit AMQP
+   * @throws {Error} When the broker is not connected, or `disconnect()` began meanwhile
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
    *   without `queue` and `fanOut`
@@ -1493,6 +1507,10 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     if (!this.#channel) {
       throw new Error('RabbitMqBroker is not connected');
     }
+    // Refused before anything is declared: a durable queue would stay on the server.
+    if (role !== null && this.#disconnecting > 0) {
+      throw new Error('RabbitMqBroker disconnected while subscribing');
+    }
 
     const isPrivate = options?.queue === undefined;
     // X10-1: a caller-supplied queue name is a consumer GROUP — durable, so it
@@ -1532,14 +1550,22 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       stopped: false,
       reportedBinding: false,
     };
+    const stops = this.#stops;
+    const channel = this.#channel;
     let opened: OpenedConsumer;
+    this.#opening.add(consumer);
     try {
       opened = await this.#openConsumer(consumer);
     } catch (error) {
       if (!this.#exchangeLost && isRefusal(error)) throw error;
       throw new BackendUnavailableError(SUBSCRIBE_SOURCE, { cause: error });
+    } finally {
+      this.#opening.delete(consumer);
     }
-    if (this.#channel === null) {
+    // The reply inbox stays usable for as long as its channel does.
+    const isLate = consumer.stopped || (stops !== this.#stops && this.#channel !== channel);
+    if (this.#channel === null || isLate) {
+      consumer.stopped = true;
       await this.#retireConsumer(opened);
       throw new Error('RabbitMqBroker disconnected while subscribing');
     }

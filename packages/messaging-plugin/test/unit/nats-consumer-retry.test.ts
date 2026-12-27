@@ -298,6 +298,22 @@ describe('a stream that does not keep dead letters', () => {
     expect(lines('error')[0]).toMatch(/could not be dead-lettered.*again in 2000 ms.*boom/);
   });
 
+  it.each([
+    ['*.*.*.>', 'orders.a.b.c', 'nak', 1],
+    ['*.*.eu', 'orders.new.eu', 'term', 0],
+    // The copy of a message is `_setu_dead.MESSAGING.<subject>.workers`.
+    ['*.*.eu.>', 'orders.new.eu.x', 'term', 0],
+    ['*.*.eu.>', 'eu.new.eu.x', 'nak', 0],
+  ])('on a work-queue stream, %s answers %s with %s', async (topic, subject, answer, warnings) => {
+    const config = { subjects: ['>'], retention: 'workqueue' };
+    await start({ consumerRetry: { maxAttempts: 1, delaysMs: [100] } }, config);
+    await broker!.subscribe(topic, () => Promise.reject(new Error('boom')), queue);
+    server.store(subject, '1');
+    await clock.advance(50);
+    expect(answers()).toEqual([[answer, 0, ...(answer === 'nak' ? [100] : [])]]);
+    expect(lines('warn').length).toBe(warnings);
+  });
+
   it('keeps the message when storing the copy fails, until it succeeds', async () => {
     await start({ consumerRetry: { maxAttempts: 1, delaysMs: [100] } });
     await broker!.subscribe('orders.eu', () => Promise.reject(new Error('boom')), queue);

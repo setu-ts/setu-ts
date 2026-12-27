@@ -127,6 +127,19 @@ export interface CacheServiceInternals {
   readonly write: (key: string, value: unknown, ttlSeconds: number) => Promise<void>;
   /** Runs a write whose failure must not reach the caller; `true` when it succeeded. */
   readonly attempt: (work: () => Promise<unknown>) => Promise<boolean>;
+  /**
+   * Keeps the write of a loaded value for the commit of the caller's transaction; `false` when
+   * none is open. The write does not run after a rollback, or when the key was changed meanwhile.
+   */
+  readonly afterCommit: (key: string, write: (ticket: WriteTicket) => Promise<unknown>) => boolean;
+  /** Follows the transactions the caller is in; `undefined` when none is open. */
+  readonly followTransaction: () => FollowedTransaction | undefined;
+}
+
+/** The transactions that were open when some work began. */
+export interface FollowedTransaction {
+  /** `undefined` until all have ended, then whether every one committed. */
+  readonly committed: boolean | undefined;
 }
 
 /** Writes a service's private collector slot; bound in the class's static block. */
@@ -190,6 +203,14 @@ export class CacheService implements ICacheService {
       write: (key, value, ttlSeconds) =>
         service.#writeStored(`${service.#prefix}${key}`, value, ttlSeconds),
       attempt: (work) => service.#attempt('set', work),
+      afterCommit: (key, write) => service.#afterCommit(`${service.#prefix}${key}`, write),
+      followTransaction: () => {
+        const followed: { committed: boolean | undefined } = { committed: undefined };
+        const waits = service.#runtime?.onSettled?.((committed) => {
+          followed.committed = committed;
+        });
+        return waits === true ? followed : undefined;
+      },
     });
   }
 
@@ -397,9 +418,10 @@ export class CacheService implements ICacheService {
     const prefixed = `${this.#prefix}${key}`;
     if (this.#pendingSet(prefixed) !== undefined) return true;
     return await this.#observed('has', async () => {
-      if (!(await this.#backend.has(prefixed))) return false;
       const stored = await this.#backend.get<unknown>(prefixed);
-      return !isStaleEnvelope(stored) || freshValue(stored, this.#runtime?.now) !== null;
+      if (isStaleEnvelope(stored)) return freshValue(stored, this.#runtime?.now) !== null;
+      // A read cannot tell a stored `null` from no entry.
+      return stored !== null || (await this.#backend.has(prefixed));
     });
   }
 
@@ -477,6 +499,21 @@ export class CacheService implements ICacheService {
       this.#pendingSets.set(transaction, sets.set(prefixed, pending));
     }
     return true;
+  }
+
+  /** Keeps the write of a loaded value for the commit; `false` when no transaction is open. */
+  #afterCommit(prefixed: string, write: (ticket: WriteTicket) => Promise<unknown>): boolean {
+    const ticket = takeTicket(this.#backend, prefixed);
+    const release = (): void => releaseTicket(this.#backend, prefixed, ticket);
+    const waits = this.#runtime?.onSettled?.((committed) => {
+      if (!committed) return release();
+      this.#afterTransaction.add(async () => {
+        if (ticket.current) await write(ticket);
+        release();
+      });
+    });
+    if (waits !== true) release();
+    return waits === true;
   }
 
   /** The value the caller's own transaction has `set`, if any. */

@@ -62,6 +62,8 @@ import { isReplyOutage } from './reply-outage.ts';
 const PAYLOAD_FIELD = 'payload';
 /** What is left to do for a subscription once its handlers have ended. */
 const CLEANUP_MS = 1000;
+/** Bound on the `QUIT` of the broker's client, which goes behind the commands already sent. */
+const QUIT_MS = 5000;
 /** A stream is trimmed at most this often. */
 const TRIM_INTERVAL_MS = 60_000;
 
@@ -428,7 +430,14 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#watch = undefined;
     const client = this.#client;
     if (client && (this.#injectedClient === undefined || closesGivenRedisClient(client))) {
-      await closeOwnedRedisClient(client, this.#ready).catch(note);
+      await withDeadline(() => closeOwnedRedisClient(client, this.#ready), {
+        timeoutMs: QUIT_MS,
+        onTimeout: () => {
+          forceClose(client);
+          return new Error(`Redis did not answer QUIT within ${QUIT_MS} ms`);
+        },
+        timing: resolveProbeTiming(this.#runtime),
+      }).catch(note);
     }
     this.#client = null;
     this.#ready = false;
@@ -687,6 +696,10 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       );
     }
 
+    const position = created ? undefined : await this.#groupPosition(client, topic, groupId);
+    if (this.#disconnecting || generation !== this.#generation)
+      throw new Error('RedisStreamsBroker disconnected while subscribing');
+
     const group = new StreamGroup({
       runtime: this.#runtime,
       client,
@@ -696,7 +709,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       phase,
       count: rules.count,
       batch: rules.batch,
-      startId: stream.lastId,
+      startId: position ?? stream.lastId,
       policy: this.#retry,
       deadLetterMaxLen: this.#deadLetterMaxLen,
       consumerIdleSweepMs: this.#consumerIdleSweepMs,
@@ -714,6 +727,29 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
           this.#activeSubscriptions.delete(group);
         }),
     };
+  }
+
+  /**
+   * Reads how far a group that already exists has read.
+   *
+   * @returns The id, or `undefined` when Redis does not say
+   */
+  async #groupPosition(
+    client: IRedisStreamsClient,
+    topic: string,
+    groupId: string,
+  ): Promise<string | undefined> {
+    const groups = await client.xinfo('GROUPS', topic).catch(() => undefined);
+    for (const fields of Array.isArray(groups) ? (groups as unknown[]) : []) {
+      if (!Array.isArray(fields)) continue;
+      // Names and values take turns, and a group may be named like a field.
+      const valueOf = (name: string): unknown =>
+        fields.find((_, index) => index % 2 === 1 && fields[index - 1] === name);
+      if (valueOf('name') !== groupId) continue;
+      const id = valueOf('last-delivered-id');
+      return typeof id === 'string' ? id : undefined;
+    }
+    return undefined;
   }
 
   /**

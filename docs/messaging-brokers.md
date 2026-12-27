@@ -118,8 +118,9 @@ process; elsewhere they wait at the broker.
 
 ### Stopping
 
-When the application stops, running handlers finish first. `drainTimeoutMs` on `MessagingPlugin`
-(default 5000, `0` does not wait) bounds the wait:
+When the application stops, running handlers finish first. On an external broker, a `subscribe` that
+is not done when the broker disconnects is rejected. `drainTimeoutMs` on `MessagingPlugin` (default
+5000, `0` does not wait) bounds the wait:
 
 1. While the application still serves requests, subscriptions without `fanOut` stop taking messages.
    Another process can take their messages over.
@@ -169,9 +170,8 @@ exchange is back, they cannot tell that their bindings are gone. On an injected 
 confirm channels those lost publishes report no error. The broker does not reopen a connection you
 inject: when it is lost, restart the application.
 
-Give each plugin its own RabbitMQ connection. With `url`, every plugin opens one. Two plugins that
-share one through `client` can lose it together: when RabbitMQ refuses a message of one plugin for
-its size while the other opens a channel, it can close the whole connection.
+Give each plugin its own RabbitMQ connection; with `url`, each opens one. Two plugins that share one
+through `client` can both lose it when RabbitMQ refuses a message that is too large.
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -258,15 +258,16 @@ RabbitMQ answers a message over its `max_message_size` by closing the channel. T
 limit from the first one and refuses the next with a `RangeError` before it is sent, until it loses
 the connection.
 
-If publishers you do not trust can reach a queue, limit who may publish to it, and let RabbitMQ give
-up on a message that keeps coming back: give the virtual host the default queue type `quorum` before
-its queues are created. Queues that exist stay classic, and subscribing to them then fails with
-`PRECONDITION_FAILED`: drain and delete the group and `.dead` queues first, or use a new virtual
-host. The queues of `@setu-ts/queue-plugin` need the classic type, so give messaging a virtual host
-of its own when you use both. From RabbitMQ 4.0 a quorum queue removes a message that has come back
-more than 20 times because its channel or connection closed. Other messages not yet acknowledged on
-that channel count as returned too. To keep what is removed, set a `dead-letter-exchange` with a
-policy and bind a queue to that exchange; otherwise it is dropped.
+If publishers you do not trust can reach a queue:
+
+- Limit who may publish to it.
+- Set the virtual host's default queue type to `quorum` before its queues are created. From RabbitMQ
+  4.0, a quorum queue removes a message that has come back more than 20 times because its channel or
+  connection closed. To keep removed messages, set a `dead-letter-exchange` with a policy and bind a
+  queue to it.
+- Existing queues stay classic, and subscribing to them then fails with `PRECONDITION_FAILED`. Drain
+  and delete them first, or use a new virtual host.
+- `@setu-ts/queue-plugin` needs classic queues, so give messaging a virtual host of its own.
 
 Error descriptions and payloads may contain sensitive data: grant queue and diagnostic-log access
 only to readers trusted with that data, and apply retention policy. Dead-letter log lines normalize
@@ -389,13 +390,14 @@ zero. Pending consumers survive shutdown for another replica to reclaim. Redis 6
 `idle` for the sweep; Redis 7.2+ uses `inactive` (falling back to `idle` for consumers that have
 never delivered).
 
-Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` as well as the
-existing methods, and support `xgroup('DELCONSUMER', ...)`.
+Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` (`STREAM`,
+`CONSUMERS` and `GROUPS`) as well as the existing methods, and support `xgroup('DELCONSUMER', ...)`.
 
 **A lost group.** When the stream or its group disappears (`FLUSHALL`, a failover that lost it), the
 broker creates the group again and logs it. It then reads from the oldest message this process was
-still working on, or else after the last one it had received. Messages already handled can therefore
-be delivered once more, most of all when a replica that had received little creates the group first.
+still working on, or else after the last one it had received. A process that had received nothing
+reads from where the group stood when it subscribed. Messages already handled can therefore be
+delivered once more, most of all when a replica that had received little creates the group first.
 What only a stopped process was working on may not be delivered again.
 
 **How long messages stay.** A stream keeps handled messages until something removes them. The broker
@@ -470,6 +472,8 @@ Until then the message is delivered again at the last delay, and one warning say
   which keeps telling NATS that it is working on them. A message waiting for a retry counts toward
   the consumer's `max_ack_pending`.
 - Topics that start with `_setu_sched.` or `_setu_dead.` are refused with a `TypeError`.
+- On a stream with work-queue retention, do not begin a topic with a wildcard. `*.*.eu.>` also
+  matches the copies under `_setu_dead.`, and can remove those of another subscription.
 
 Give `<stream>` your `streamName`. The copies hold your message data, so limit who can read the
 subject.
@@ -857,12 +861,10 @@ they make it too large), and the partition goes on.
   the first such message: one error names the topic and the group, and the broker reports
   unreachable until that subscription is unsubscribed. Or set the topic's `compression.type` to
   `gzip` or `uncompressed`: Kafka then stores new messages that way, whatever the producer used.
-- If publishers you do not trust can write to a topic, limit who may, and set its
-  `max.message.bytes` no larger than your producers' batches need. The limit counts a whole batch,
-  as compressed; with `compression.type=uncompressed` it counts the unpacked batch, which costs disk
-  space and network traffic. On Kafka 4.2 and later, `max.decompressed.message.bytes` limits the
-  unpacked size of one message. kafkajs reads a whole batch before the framework or a handler sees
-  it; a smaller limit bounds that work in part.
+- If publishers you do not trust can write to a topic, limit who may, and keep its
+  `max.message.bytes` as small as your producers allow. It limits the compressed batch, and kafkajs
+  reads a whole batch before your handler sees it. On Kafka 4.2 and later,
+  `max.decompressed.message.bytes` also limits the unpacked size of one message.
 - While every partition of a consumer waits, kafkajs looks for work only every 5 seconds, so a retry
   can start that much late.
 - A handler may run longer than the session timeout: the broker keeps the group membership alive.

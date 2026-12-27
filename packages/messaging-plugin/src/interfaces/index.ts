@@ -95,6 +95,8 @@ export interface IRedisStreamsClient {
   xinfo(command: 'CONSUMERS', name: string, group: string): Promise<unknown>;
   /** What a stream holds, as one alternating field/value array. */
   xinfo(command: 'STREAM', name: string): Promise<unknown>;
+  /** The groups of a stream, as alternating field/value arrays. */
+  xinfo(command: 'GROUPS', name: string): Promise<unknown>;
   /**
    * Optional ioredis command surface, used to remove idle consumers, to trim
    * handled messages and to expire reply streams. Without it none of the three

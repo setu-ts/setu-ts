@@ -139,6 +139,7 @@ export class KafkaDelivery {
   readonly #positioned = new Set<number>();
   #current: Promise<unknown> | null = null;
   #stopping = false;
+  #abandoned = false;
 
   /** @param options - The subscription this handles */
   constructor(options: KafkaDeliveryOptions) {
@@ -237,6 +238,14 @@ export class KafkaDelivery {
     for (const [partition, held] of [...this.#held]) this.#release(partition, held);
   }
 
+  /**
+   * Sends no more heartbeats for the handler that is running: nobody waits for
+   * it any longer, and the group can give its partition to another member.
+   */
+  abandon(): void {
+    this.#abandoned = true;
+  }
+
   #requireWanted(): void {
     if (!this.#options.isWanted()) {
       throw new Error('KafkaBroker released this consumer; the record is left uncommitted');
@@ -289,6 +298,7 @@ export class KafkaDelivery {
     let stopped = false;
     const schedule = (): void => {
       handle = clock.setTimeout(() => {
+        if (this.#abandoned) return;
         heartbeat().then(() => {
           if (!stopped) schedule();
         }, onLost);

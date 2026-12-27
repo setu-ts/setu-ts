@@ -279,6 +279,12 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
       const lastId = stream.at(-1)?.[0] ?? '0-0';
       return ['length', stream.length, 'last-generated-id', lastId] as unknown as unknown[][];
     }
+    if (what === 'GROUPS') {
+      return [...(this.#groups.get(topic!) ?? [])].map(([name, { delivered }]) => {
+        const read = [...delivered].sort((a, b) => (numericId(a) < numericId(b) ? -1 : 1));
+        return ['name', name, 'last-delivered-id', read.at(-1) ?? '0-0'];
+      });
+    }
     const state = this.#group(topic, group);
     return [...state.consumers].map(([name, times]) => [
       'name',
@@ -291,7 +297,7 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
       times.activeAt < 0 ? -1 : this.#now() - times.activeAt,
     ]);
   }
-  // eslint-disable-next-line require-await
+
   async call(command: string, ...args: string[]): Promise<unknown> {
     this.#record('call', [command, ...args]);
     if (command === 'DEL') return this.drop(args[0]!) ? 1 : 0;
@@ -300,6 +306,14 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
     // Which entries the trim script removes is proven on a real Redis.
     if (args[0]!.includes('XTRIM')) return this.#options.trimAnswer?.() ?? '';
     if (args[0]!.includes('SETID')) return this.#moveBack(args[2]!, args[3]!, args[4]!);
+    if (args[0]!.includes('XCLAIM')) {
+      const [, , stream, name, owner, id, idle, count] = args as [string, ...string[]];
+      const own = await this.xpending(stream!, name!, id!, id!, '1', owner!);
+      if (own.length === 0) return 0;
+      const state = ['IDLE', idle!, 'RETRYCOUNT', count!, 'JUSTID'];
+      await this.xclaim(stream!, name!, owner!, '0', id!, ...state);
+      return 1;
+    }
     const [, , topic, group, self, threshold] = args;
     const state = this.#group(topic, group);
     let removed = 0;

@@ -65,6 +65,14 @@ for _, fields in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
 end
 return 0`;
 
+// One script, so an entry another consumer has taken over stays with it.
+const GIVE_BACK = `
+local own = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1, ARGV[2])
+if #own == 0 then return 0 end
+redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3],
+  'IDLE', ARGV[4], 'RETRYCOUNT', ARGV[5], 'JUSTID')
+return 1`;
+
 /** What one group subscription needs from its broker. */
 export interface StreamGroupDeps {
   readonly runtime: IRuntimeServices;
@@ -81,7 +89,7 @@ export interface StreamGroupDeps {
    */
   readonly count: number;
   readonly batch: boolean;
-  /** The stream's last id when the subscription was opened. */
+  /** Where the group stood when the subscription was opened: the stream's end for a new group. */
   readonly startId: string;
   readonly policy: ResolvedConsumerRetry;
   readonly deadLetterMaxLen: number;
@@ -503,6 +511,7 @@ export class StreamGroup {
   /**
    * Returns entries that will not be handled here to the group: another
    * consumer takes them at its next reclaim, and the delivery is not counted.
+   * One that another consumer has taken over already is left to it.
    */
   async #giveBack(deliveries: readonly Delivery[]): Promise<void> {
     const { client, topic, groupId, consumerId, policy } = this.#deps;
@@ -510,8 +519,13 @@ export class StreamGroup {
       if (this.#abandoned) return;
       const before = attempt - 1;
       const due = String(retryDelay(policy, Math.max(1, before)));
-      const state = ['IDLE', due, 'RETRYCOUNT', String(before), 'JUSTID'];
-      await client.xclaim(topic, groupId, consumerId, '0', id, ...state);
+      const count = String(before);
+      if (client.call !== undefined) {
+        await client.call('EVAL', GIVE_BACK, '1', topic, groupId, consumerId, id, due, count);
+      } else if ((await client.xpending(topic, groupId, id, id, '1', consumerId)).length > 0) {
+        const state = ['IDLE', due, 'RETRYCOUNT', count, 'JUSTID'];
+        await client.xclaim(topic, groupId, consumerId, '0', id, ...state);
+      }
       this.#unsettled.delete(id);
     }
   }

@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/common';
 
 import { PublishTimeoutError } from '../../../src/errors.ts';
@@ -109,7 +109,10 @@ describe('isBrokerOutage', () => {
 
   it.each([0, -5])('answers outage without asking when %i ms are left', async (boundMs) => {
     const clock = outboxClock();
-    expect(await isBrokerOutage(unknown, false, neverAsk, clock.runtime, boundMs)).toBe(true);
+    // A rejection counts as an outage too, so only the call itself shows it.
+    const ask = vi.fn(neverAsk);
+    expect(await isBrokerOutage(unknown, false, ask, clock.runtime, boundMs)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('waits a whole number of milliseconds', async () => {

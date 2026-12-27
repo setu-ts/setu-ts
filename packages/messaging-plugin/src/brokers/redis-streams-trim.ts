@@ -50,15 +50,16 @@ local holder = ''
 for _, fields in ipairs(groups) do
   local group = {}
   for i = 1, #fields, 2 do group[fields[i]] = fields[i+1] end
-  local first = nil
-  if group.pending > 0 then first = redis.call('XPENDING', KEYS[1], group.name)[2] end
-  if not first then
-    local next = redis.call('XRANGE', KEYS[1], '(' .. group['last-delivered-id'], '+', 'COUNT', 1)
-    if next[1] then first = next[1][1] end
-  end
-  if first and before(first, limit) then
-    limit = first
-    holder = before(first, late) and group.name or ''
+  local open = {}
+  if group.pending > 0 then table.insert(open, redis.call('XPENDING', KEYS[1], group.name)[2]) end
+  -- Also with entries pending: a group moved back has older ones to read again.
+  local next = redis.call('XRANGE', KEYS[1], '(' .. group['last-delivered-id'], '+', 'COUNT', 1)
+  if next[1] then table.insert(open, next[1][1]) end
+  for _, first in ipairs(open) do
+    if before(first, limit) then
+      limit = first
+      holder = before(first, late) and group.name or ''
+    end
   end
 end
 redis.call('XTRIM', KEYS[1], 'MINID', '~', limit)

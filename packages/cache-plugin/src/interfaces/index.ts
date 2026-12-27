@@ -297,6 +297,6 @@ export interface CachedResponsePayload {
   storedAt: number;
   /** When it ends, wall clock in milliseconds. @since 0.15.0 */
   expiresAt: number;
-  /** The `Age` in seconds it had when it was stored. @since 0.15.0 */
+  /** How old it was when it was stored, in seconds, by its `Age` or `Date`. @since 0.15.0 */
   age: number;
 }

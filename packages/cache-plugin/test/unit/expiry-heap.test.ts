@@ -14,9 +14,7 @@ describe('ExpiryHeap', () => {
     for (let next = heap.popExpired(500); next !== undefined; next = heap.popExpired(500)) {
       out.push(next.expiresAt);
     }
-    const due = ends.filter((end) => out.includes(end)).sort((a, b) => a - b);
-    expect(out).toEqual(due);
-    expect(out.every((end) => end <= 500)).toBe(true);
+    expect(out).toEqual(ends.filter((end) => end < 500).sort((a, b) => a - b));
     expect(heap.size).toBe(200 - out.length);
     expect(heap.popExpired(499)).toBeUndefined();
   });

@@ -60,13 +60,16 @@ describe('closeOwnedRedisClient', () => {
     ['connecting', false],
     ['connect', false],
     ['ready', true],
-    ['reconnecting', true],
+    ['reconnecting', false],
     [undefined, true],
   ])('reads from the status %s whether the client is open: %s', async (status, open) => {
     const client = { status, quit: vi.fn(answered), disconnect: vi.fn() };
-    await closeOwnedRedisClient(client);
-    expect(client.quit).toHaveBeenCalledTimes(open ? 1 : 0);
-    expect(client.disconnect).toHaveBeenCalledTimes(open ? 0 : 1);
+    for (const opened of [undefined, true]) {
+      vi.clearAllMocks();
+      await closeOwnedRedisClient(client, opened);
+      expect(client.quit).toHaveBeenCalledTimes(open ? 1 : 0);
+      expect(client.disconnect).toHaveBeenCalledTimes(open ? 0 : 1);
+    }
   });
 
   it.each([true, false])('sends QUIT when there is no disconnect(), opened: %s', async (opened) => {

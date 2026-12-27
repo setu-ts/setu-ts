@@ -54,8 +54,8 @@ export interface NatsDeliveriesOptions {
   readonly topic: string;
   /** `null` logs a failed message and skips it: `fanOut` and the reply inbox. */
   readonly policy: ResolvedConsumerRetry | null;
-  /** Whether the stream keeps the copy of a spent message. */
-  readonly keepsCopies: boolean;
+  /** Whether the stream keeps the copy of a spent message published to `subject`. */
+  readonly keepsCopy: (subject: string) => boolean;
   /** Handlers running at once. */
   readonly concurrency: number;
   /** The consumer's acknowledgement wait. */
@@ -253,8 +253,8 @@ export class NatsDeliveries {
   ): Promise<void> {
     const attempts = attemptOf(delivery);
     const { logger } = this.#options;
-    let reason = 'the stream does not capture its dead-letter subject';
-    if (this.#options.keepsCopies) {
+    let reason = 'the stream would not keep the copy';
+    if (this.#options.keepsCopy(delivery.subject)) {
       try {
         const about = deadLetterHeaders(delivery.subject, attempts, error);
         const remark = await storeDeadLetter(this.#options.copiesOf(delivery, about));

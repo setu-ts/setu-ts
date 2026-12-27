@@ -76,6 +76,7 @@ describe('stored responses in a store of the application', () => {
         freshSeconds: 60,
         headers,
         tickets: [],
+        transaction: undefined,
       });
     const placed = await place(new Headers({ accept: 'text/html' }));
     expect(placed?.variants?.names).toEqual(['accept']);

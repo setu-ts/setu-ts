@@ -135,6 +135,7 @@ describe('every envelope the producer accepts is accepted by the consumer', () =
     ['an empty string payload', '', undefined],
     ['an array payload', [1, 'a', null], undefined],
     ['a payload whose toJSON returns an object', { toJSON: () => ({ orderId: 'o-1' }) }, undefined],
+    ['a function with a toJSON', Object.assign(() => {}, { toJSON: () => 'o-1' }), undefined],
     ['a Date payload, whose toJSON returns its ISO instant', new Date(FIXED_MS), undefined],
     ['an empty correlationId', { orderId: 'o-1' }, { correlationId: '' }],
     ['an empty causationId', { orderId: 'o-1' }, { causationId: '' }],

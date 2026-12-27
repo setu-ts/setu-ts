@@ -181,6 +181,44 @@ describe('a consumer group that disappears', () => {
     await broker.disconnect();
   });
 
+  it.each(['g', 'last-delivered-id'])(
+    'group %s: that existed before is read from where it had got to',
+    async (name) => {
+      const { clock, client, broker, add } = await setup();
+      await client.xgroup('CREATE', 't', name, '$', 'MKSTREAM');
+      await add('1-1', 'read');
+      await client.xreadgroup('GROUP', name, 'c', 'STREAMS', 't', '>');
+      await add('2-1', 'waiting');
+      const seen: unknown[] = [];
+      await broker.subscribe('t', (message) => void seen.push(message), { queue: name });
+      await client.xgroup('DELETE', 't', name);
+      await clock.advance(20);
+      expect(seen).toEqual(['waiting']);
+      await broker.disconnect();
+    },
+  );
+
+  it.each([
+    ['refuses to say', () => Promise.reject(new Error('NOPERM'))],
+    ['does not list the group', () => Promise.resolve([['name', 'h'], 'g'])],
+    ['leaves the position out', () => Promise.resolve([['name', 'g']])],
+  ])('starts at new messages when Redis %s where it was', async (_label, answer) => {
+    const { clock, client, broker, add } = await setup();
+    await client.xgroup('CREATE', 't', 'g', '$', 'MKSTREAM');
+    await add('1-1', 'old');
+    const info = client.xinfo.bind(client);
+    vi.spyOn(client, 'xinfo').mockImplementation((...args) =>
+      args[0] === 'GROUPS' ? (answer() as never) : info(...args),
+    );
+    const seen: unknown[] = [];
+    await broker.subscribe('t', (message) => void seen.push(message), { queue: 'g' });
+    await client.xgroup('DELETE', 't', 'g');
+    await add('2-1', 'new');
+    await clock.advance(20);
+    expect(seen).toEqual(['new']);
+    await broker.disconnect();
+  });
+
   it('shows in reachability until it exists again, and is reported once', async () => {
     const { clock, client, broker, log } = await setup();
     Object.assign(client, { ping: () => Promise.resolve('PONG') });
@@ -247,6 +285,36 @@ describe('stopping', () => {
       // Due at once, and counted as if it had never been delivered.
       expect(await pending()).toEqual([['1-1', 21, 0]]);
       await clock.finish(broker.disconnect());
+    },
+  );
+
+  it.each([true, false])(
+    'leaves a message another process has taken over to it (client has call: %s)',
+    async (hasCall) => {
+      const { clock, client, broker, add } = await setup();
+      if (!hasCall) Object.assign(client, { call: undefined });
+      const gate = Promise.withResolvers<void>();
+      let waits = false;
+      await broker.subscribeBatch(
+        't',
+        () => (waits ? gate.promise : Promise.reject(new Error('not yet'))),
+        { queue: 'g', maxSize: 1 },
+      );
+      for (const id of ['1-1', '2-1', '3-1']) await add(id, id);
+      await clock.advance(5);
+      waits = true;
+      // Claimed together, and handled one after the other.
+      await clock.advance(30);
+      await client.xclaim('t', 'g', 'other', '0', '2-1');
+      const stopped = broker.disconnect();
+      gate.resolve();
+      await clock.finish(stopped);
+      const left = await client.xpending('t', 'g', '-', '+', '10');
+      expect(left.map(([id, owner]) => [id, owner === 'other'])).toEqual([
+        ['2-1', true],
+        ['3-1', false],
+      ]);
+      expect(left.map(([, , , count]) => count)).toEqual([3, 1]);
     },
   );
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageSeconds, freshnessSeconds } from '@setu-ts/common/response-cache';
+import { ageSeconds, freshnessSeconds, initialAgeSeconds } from '@setu-ts/common/response-cache';
 import { cacheControlDirectives, parseCacheControl } from '../../../src/index.ts';
 
 const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -18,6 +18,9 @@ describe('how long a response stays fresh', () => {
     ['s-maxage longer than max-age', cc('max-age=10, s-maxage=60'), undefined, 60],
     ['s-maxage beside a repeated max-age', cc('s-maxage=5, max-age=1, max-age=2'), undefined, 5],
     ['a quoted number', cc('max-age="60"'), undefined, 60],
+    ['spaces around a quoted number', cc('max-age = "60" , public'), undefined, 60],
+    ['spaces inside the quotes', cc('max-age=" 60 "'), 30, 0],
+    ['a space inside the number', cc('max-age=6 0'), 30, 0],
     ['max-age=0', cc('max-age=0'), 30, 0],
     ['a repeated directive', cc('max-age=60, max-age=60'), 30, 0],
     ['no number', cc('max-age'), 30, 0],
@@ -30,7 +33,9 @@ describe('how long a response stays fresh', () => {
     ['an unreadable value', cc('max-age=60, x="'), 30, 0],
     ['max-age before Expires', { ...cc('max-age=60'), expires: at(5) }, undefined, 60],
     ['Expires minus now', { expires: at(45) }, undefined, 45],
-    ['Expires minus Date', { expires: at(45), date: at(15) }, undefined, 30],
+    ['Expires minus a later Date', { expires: at(45), date: at(15) }, undefined, 30],
+    ['Expires with an earlier Date', { expires: at(45), date: at(-15) }, undefined, 45],
+    ['a Date in the past', { ...cc('max-age=60'), date: at(-20) }, undefined, 40],
     ['Expires with another directive', { ...cc('public'), expires: at(45) }, undefined, 45],
     ['Expires in the past', { expires: at(-1) }, 30, 0],
     ['Expires: 0', { expires: '0' }, 30, 0],
@@ -41,6 +46,18 @@ describe('how long a response stays fresh', () => {
     ['an unreadable Age', { ...cc('max-age=60'), age: 'old' }, undefined, 60],
   ])('%s', (_label, headers, ttlSeconds, expected) => {
     expect(freshnessSeconds(new Headers(headers), ttlSeconds, NOW)).toBe(expected);
+  });
+
+  it.each([
+    [{}, 0],
+    [{ age: '20' }, 20],
+    [{ date: at(-20) }, 20],
+    [{ age: '30', date: at(-20) }, 30],
+    [{ age: '10', date: at(-20) }, 20],
+    [{ date: at(20) }, 0],
+    [{ age: 'old', date: 'today' }, 0],
+  ])('a response that arrives with %j is %d seconds old', (headers, expected) => {
+    expect(initialAgeSeconds(new Headers(headers as Record<string, string>), NOW)).toBe(expected);
   });
 
   it.each([
@@ -65,6 +82,15 @@ describe('reading Cache-Control', () => {
       [{ name: 'max-age', value: '60' }, { name: 'x', value: 'a,"b=c' }, { name: 'private' }],
     ],
     ['a=b=c', [{ name: 'a', value: 'b=c' }]],
+    ['a= b c ,d', [{ name: 'a', value: 'b c' }, { name: 'd' }]],
+    ['a= " b" c ', [{ name: 'a', value: ' b c' }]],
+    [
+      'a="" 5,b=',
+      [
+        { name: 'a', value: ' 5' },
+        { name: 'b', value: '' },
+      ],
+    ],
     ['"quoted"no-store', [{ name: 'no-store' }]],
     ['x="a', undefined],
     ['x="a\\"', undefined],

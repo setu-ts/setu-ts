@@ -137,6 +137,8 @@ export function fullJitterDelay(
  */
 export class ReconnectSupervisor {
   #faulted = false;
+  /** Whether a drive-mode attempt is under way. */
+  #attempting = false;
   #running = false;
   #stopping = false;
   #pending: TimerHandle | null = null;
@@ -206,10 +208,11 @@ export class ReconnectSupervisor {
 
   /**
    * Reports recovery (reconnect/connect event). Clears the fault and any
-   * pending drive-mode attempt.
+   * pending drive-mode attempt. While an attempt runs it does nothing: that
+   * attempt still has to replay, and reports the recovery when it is done.
    */
   recovered(): void {
-    if (this.#stopping) {
+    if (this.#stopping || this.#attempting) {
       return;
     }
     const wasFaulted = this.#faulted;
@@ -288,6 +291,7 @@ export class ReconnectSupervisor {
     if (this.#stopping) {
       return;
     }
+    this.#attempting = true;
     try {
       await this.#options.reconnect?.();
       if (this.#options.reassert) {
@@ -298,10 +302,12 @@ export class ReconnectSupervisor {
       // owner is closing, and report nothing.
       if (this.#stopping) return;
       // Success: clear the fault and re-attach listeners to the new connection.
+      this.#attempting = false;
       this.#faulted = false;
       this.#reattachListeners();
       this.#notify(this.#options.onRestored);
     } catch {
+      this.#attempting = false;
       // Failure: retry with backoff. Unbounded — a long outage must still
       // self-repair, and the health signal reports `down` throughout.
       this.#scheduleAttempt(attempt + 1);

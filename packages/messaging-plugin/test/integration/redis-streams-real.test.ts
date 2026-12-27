@@ -106,6 +106,54 @@ describe('Redis Streams on a real server', { skip: url === undefined }, () => {
     expect(await admin.xrange(topic, ids[1000]!, '+')).toHaveLength(300);
   });
 
+  it('keeps what a group that was moved back has to read again', async () => {
+    const old = Date.now() - 2 * DAY;
+    const pipeline = admin.pipeline();
+    for (let n = 0; n < 1000; n++) pipeline.xadd(topic, `${old + n}-0`, 'payload', '1');
+    await pipeline.exec();
+    await admin.xgroup('CREATE', topic, 'back', `${old + 899}-0`);
+    await admin.xreadgroup('GROUP', 'back', 'c', 'COUNT', 1, 'STREAMS', topic, '>');
+    await admin.xgroup('SETID', topic, 'back', `${old + 299}-0`);
+    const broker = await connect();
+    await broker.subscribe(topic, () => {}, { queue: 'done' });
+    await untilReal(async () => (await admin.xlen(topic)) < 1000);
+    expect(await admin.xrange(topic, `${old + 300}-0`, '+')).toHaveLength(700);
+  });
+
+  it('gives back only what no other process has taken over', async () => {
+    const broker = await connect({ consumerRetry: { maxAttempts: 9, delaysMs: [200] } });
+    const gate = Promise.withResolvers<void>();
+    let waiting = 0;
+    let waits = false;
+    await broker.subscribeBatch(
+      topic,
+      () => {
+        if (!waits) return Promise.reject(new Error('not yet'));
+        waiting++;
+        return gate.promise;
+      },
+      { queue: 'g', maxSize: 1 },
+    );
+    const ids = await Promise.all(
+      [1, 2, 3].map(async (n) => (await admin.xadd(topic, '*', 'payload', `${n}`))!),
+    );
+    const pending = async () =>
+      (await admin.xpending(topic, 'g', '-', '+', 10)) as [string, string, number, number][];
+    await untilReal(async () => (await pending()).length === 3);
+    waits = true;
+    await untilReal(async () => waiting === 1 && (await pending()).every(([, , , n]) => n > 1));
+    await admin.xclaim(topic, 'g', 'other', 0, ids[1]!, 'JUSTID');
+    const stopped = broker.drainHandlers('shared', 5_000);
+    gate.resolve();
+    await expect(stopped).resolves.toBe(0);
+    await untilReal(async () => (await pending()).length === 2);
+    const left = await pending();
+    expect(left.map(([id, owner]) => [id, owner === 'other'])).toEqual([
+      [ids[1], true],
+      [ids[2], false],
+    ]);
+  });
+
   it('keeps a stream near maxStreamLength', async () => {
     const broker = await connect({ maxStreamLength: 100 });
     await Promise.all(Array.from({ length: 1000 }, (_, n) => broker.publish(topic, n)));

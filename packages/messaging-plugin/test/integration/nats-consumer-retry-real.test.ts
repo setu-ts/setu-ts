@@ -84,7 +84,7 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
     // The client neither reads nor writes a header name with a space, so another one must send it.
     const headers = 'NATS/1.0\r\nx b: 1\r\n\r\n';
     const { hostname, port } = new URL(url!);
-    const socket = createConnection(Number(port), hostname);
+    const socket = createConnection(Number(port || 4222), hostname);
     socket.resume();
     socket.end(
       'CONNECT {"verbose":false,"headers":true}\r\n' +
@@ -167,18 +167,21 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
   it('hands waiting messages to another process at once when it stops', async () => {
     const first = await start({ concurrency: 1 });
     const seen: string[] = [];
+    const gate = Promise.withResolvers<void>();
     await first.subscribe(
       `${scope}.a`,
       async (n) => {
         seen.push(`first ${n}`);
-        await sleep(500);
+        await gate.promise;
       },
       { queue: 'workers' },
     );
     for (const n of [1, 2, 3]) await first.publish(`${scope}.a`, n);
     await untilReal(() => seen.length === 1);
     const second = await start();
-    await expect(first.drainHandlers('shared', 5_000)).resolves.toBe(0);
+    const drained = first.drainHandlers('shared', 5_000);
+    gate.resolve();
+    await expect(drained).resolves.toBe(0);
     await second.subscribe(`${scope}.a`, (n) => void seen.push(`second ${n}`), {
       queue: 'workers',
     });

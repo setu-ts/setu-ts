@@ -50,10 +50,12 @@ const NUMBERS = [
   ...[31, 32, 53, 62, 63].flatMap((bits) => [2 ** bits, 2 ** bits - 1, -(2 ** bits)]),
   2 ** 64,
   1.5,
-  1e300,
-  Infinity,
+  1e30,
 ];
-const REFUSED_NUMBERS = [-(2 ** 64), 2 ** 50 + 0.5, -1e300, -Infinity];
+// Not every supported version of amqplib takes these.
+const REFUSED_NUMBERS = [-(2 ** 64), 2 ** 50 + 0.5, -1e30];
+// Numbers that are not finite are not valid here.
+const NOT_FINITE = [Infinity, -Infinity, NaN];
 const TYPES = [
   'double',
   'float64',
@@ -139,9 +141,15 @@ describe('the size of a header table', () => {
     }
   });
 
-  // RabbitMQ closes the channel for one, though amqplib writes it.
-  it.each(['double', 'float', 'int'])('is endless for a %s that is no number', (type) => {
-    expect(amqpTableSize({ name: typed(type, NaN) })).toBe(Infinity);
+  it.each(['double', 'float', 'int'])('is endless for a %s that is not finite', (type) => {
+    for (const value of NOT_FINITE) {
+      expect(amqpTableSize({ name: typed(type, value) })).toBe(Infinity);
+      expect(amqpTableSize({ name: value })).toBe(Infinity);
+    }
+  });
+
+  it('is endless for a number that a float cannot hold', () => {
+    expect(amqpTableSize({ name: typed('float', 1e300) })).toBe(Infinity);
   });
 
   it('is endless for a value that holds itself', () => {
@@ -184,7 +192,7 @@ it.each<Record<string, unknown>>([
   );
 });
 
-it('knows whether amqplib can write a header', () => {
+it('knows whether a header can be sent', () => {
   expect(isWritableHeader(['a', { b: ['x'.repeat(100_000)] }])).toBe(true);
   expect(isWritableHeader(['a', { b: [-1e300] }])).toBe(false);
 });

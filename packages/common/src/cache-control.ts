@@ -36,14 +36,17 @@ export function parseCacheControl(
   const directives: CacheControlDirective[] = [];
   let name = '';
   let value: string | undefined;
+  // Whitespace around an argument is dropped, whitespace inside its quotes is part of it.
+  let begun = false;
+  let gap = '';
   let quoted = false;
   const finish = (): void => {
     const directive = name.trim().toLowerCase();
-    directives.push(
-      value === undefined ? { name: directive } : { name: directive, value: value.trim() },
-    );
+    directives.push(value === undefined ? { name: directive } : { name: directive, value });
     name = '';
     value = undefined;
+    begun = false;
+    gap = '';
   };
   for (let i = 0; i < cacheControl.length; i++) {
     const char = cacheControl[i]!;
@@ -57,12 +60,22 @@ export function parseCacheControl(
       }
     } else if (char === '"') {
       quoted = true;
+      if (value !== undefined) value += gap;
+      begun = true;
+      gap = '';
     } else if (char === ',') {
       finish();
     } else if (value !== undefined) {
-      value += char;
+      if (char.trim() === '') {
+        if (begun) gap += char;
+      } else {
+        value += gap + char;
+        begun = true;
+        gap = '';
+      }
     } else if (char === '=') {
       value = '';
+      begun = false;
     } else {
       name += char;
     }

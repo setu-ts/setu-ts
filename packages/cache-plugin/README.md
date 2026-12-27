@@ -172,6 +172,9 @@ With `@setu-ts/database-plugin`, the cache knows whether the calling code runs i
   after the commit, unless something changed the key since; a `delete` of the key earlier in the
   same transaction counts, because it runs again at the end. A refresh of a stale value starts after
   the transaction.
+- **`cacheMiddleware`** stores the response after the commit too, when the transaction was opened
+  around it. Until then no other request gets that response. This needs a cache of this plugin: any
+  other `ICacheStore`, such as `KvCacheStore`, is written at once.
 - A write after the commit that fails is logged and does not reach the caller.
 
 A session store that uses this cache follows the same rule: a session saved inside a transaction is
@@ -307,8 +310,9 @@ method runs the route untouched.
 (the response of an equal request that was running). A stored response also carries `Age`. When the
 request's `If-None-Match` matches its `ETag`, the answer is a `304`.
 
-**How long.** The response's own `s-maxage`, `max-age` or `Expires` counts, less the `Age` it came
-with; the shorter of that and `ttlSeconds` wins. A response that is stale at once is not stored.
+**How long.** The response's own `s-maxage`, `max-age` or `Expires` counts, less the age it came
+with (`Age`, or the time since `Date` when that is longer); the shorter of that and `ttlSeconds`
+wins. A response that is stale at once is not stored.
 
 **Where to put it.** Register it after the middleware that sets the tenant (40) and the locale (45),
 and on a protected route after the guard: a `HIT` runs nothing behind the cache. When the tenant or

@@ -354,6 +354,8 @@ export class NatsBroker implements MessageBrokerAdapter {
   #deadLetters: DeadLetterSupport = { keeps: undefined, workQueue: false };
   #warnedDeadLetters = false;
   #generation = 0;
+  /** How many `disconnect()` calls are running. */
+  #disconnecting = 0;
   /**
    * Whether the stream allows scheduled delivery (M149 D7, R7): `supported`
    * only when the config of the stream the SERVER created — read from the
@@ -644,6 +646,15 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @since 0.1.0
    */
   async disconnect(): Promise<void> {
+    this.#disconnecting++;
+    try {
+      await this.#disconnect();
+    } finally {
+      this.#disconnecting--;
+    }
+  }
+
+  async #disconnect(): Promise<void> {
     this.#generation++;
     this.#supervisor.stop();
     if (this.#sweepActive) this.#sweepActive.active = false;
@@ -1038,6 +1049,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     refuseReservedSubject(topic);
     refuseWhiteSpace(topic);
     if (!this.#connection) throw new Error('NatsBroker is not connected');
+    if (this.#disconnecting > 0) throw new Error('NatsBroker disconnected while subscribing');
   }
 
   /**
@@ -1130,12 +1142,13 @@ export class NatsBroker implements MessageBrokerAdapter {
     const { phase } = rules;
     const policy = consumer.transient ? null : this.#consumerRetry;
     const { keeps, workQueue } = this.#deadLetters;
-    // A subscription wide enough to receive the copies would remove them from
-    // a work-queue stream.
-    const removesCopies =
-      workQueue && subjectCovers(topic, deadSubjects(this.#streamName).wildcard);
-    const keepsCopies = keeps !== false && !removesCopies;
-    if (policy?.retry && !keepsCopies && !this.#warnedDeadLetters) {
+    // A subscription wide enough to receive its own copies would remove them
+    // from a work-queue stream. One like `*.*.eu.>` receives only some of them.
+    const copyOf = (subject: string): string =>
+      deadSubjects(this.#streamName).subject(subject, consumer.name);
+    const keepsCopy = (subject: string): boolean =>
+      keeps !== false && !(workQueue && subjectCovers(topic, copyOf(shortenSubject(subject))));
+    if (policy?.retry && !keepsCopy(topic) && !this.#warnedDeadLetters) {
       this.#warnedDeadLetters = true;
       this.#logger?.warn(
         `NATS stream ${JSON.stringify(this.#streamName)} does not keep dead letters: a message that keeps failing ` +
@@ -1146,7 +1159,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     return new NatsDeliveries({
       topic,
       policy,
-      keepsCopies,
+      keepsCopy,
       concurrency: this.#concurrency,
       ackWaitMs: consumer.ackWaitMs,
       clock: {

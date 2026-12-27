@@ -490,7 +490,9 @@ describe('ReconnectSupervisor notifications', () => {
       sup.fault();
       clock.advance(1);
       await flush();
+      sup.recovered();
       expect(events).toEqual(['lost', 'replay']);
+      expect(sup.faulted).toBe(true);
       if (stopDuringReplay) sup.stop();
       replay.resolve();
       await flush();

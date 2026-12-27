@@ -80,13 +80,11 @@ export const ENVELOPE_TEXT_FIELDS = ['correlationId', 'causationId', 'aggregateI
  * @returns Whether the value survives serialization as a `data` field
  */
 function hasJsonForm(payload: unknown): boolean {
-  if (payload === undefined || typeof payload === 'function' || typeof payload === 'symbol') {
-    return false;
+  let json = payload;
+  if ((typeof payload === 'object' && payload !== null) || typeof payload === 'function') {
+    const toJSON = (payload as { readonly toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') json = toJSON.call(payload, 'data') as unknown;
   }
-  if (typeof payload !== 'object' || payload === null) return true;
-  const toJSON = (payload as { readonly toJSON?: unknown }).toJSON;
-  if (typeof toJSON !== 'function') return true;
-  const json = (toJSON as (key: string) => unknown).call(payload, 'data');
   return json !== undefined && typeof json !== 'function' && typeof json !== 'symbol';
 }
 
