@@ -2783,21 +2783,23 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   foreign keys, an object of a model the client does not show counts as 100.
   `PrismaAdapterOptions.relationMode` states the mode. An object inside a JSON field counts as five,
   and where a name can be read in two ways, the higher count holds. An object with a `toJSON()` is
-  not counted, nor is what it returns. With a model of 16 columns, one write takes about 380 new
-  related records of four fields or 430 `connect` ids, and with `relationMode = "prisma"` about 95
-  of either, nine simple `deleteMany` conditions, eight nested updates that change an id, or seven
-  that each delete a record. Split a larger write into several in one transaction. To delete many
-  related records, list the ids with `in` in one `deleteMany`, or give one `delete` the list of ids.
-  In the data of a write, a time that would not be read back is refused the same way: on MySQL one
-  before the year 0100, and one that a column with fewer than three decimals would round to the year
-  10000 or, for `@db.Time` and `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year
-  does not matter to a `@db.Time` column, and a `@db.Date` column takes every time. The column is
-  read from the schema the client carries; without it, only the rule for MySQL applies, to every
-  column. The columns of a related record are not looked at for this, so neither rule holds for its
-  data: validate such times first. What is inside a JSON value of the model itself is not counted,
-  and each member of a `Json[]` list counts as one; a `Date` there is not checked, so pass it as
-  text. The lists and dates inside JSON of a related record are checked too. An object in the data
-  of a write through Prisma may not have a reserved name at any depth; it is refused with
+  not counted, nor is what it returns, and neither is `Prisma.skip` or `Prisma.DbNull` and its like.
+  With a model of 16 columns, one write takes about 380 new related records of four fields or 430
+  `connect` ids, and with `relationMode = "prisma"` about 95 of either, nine simple `deleteMany`
+  conditions, eight nested updates that write an id, or seven that each delete a record. Split a
+  larger write into several in one transaction. To delete many related records, list the ids with
+  `in` in one `deleteMany`, or give one `delete` the list of ids. An `update` writes an id also when
+  the value is the one stored: leave an id that stays the same out of the data. In the data of a
+  write, a time that would not be read back is refused the same way: on MySQL one before the year
+  0100, and one that a column with fewer than three decimals would round to the year 10000 or, for
+  `@db.Time` and `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not matter
+  to a `@db.Time` column, and a `@db.Date` column takes every time. The column is read from the
+  schema the client carries; without it, only the rule for MySQL applies, to every column. The
+  columns of a related record are not looked at for this, so neither rule holds for its data:
+  validate such times first. What is inside a JSON value of the model itself is not counted, and
+  each member of a `Json[]` list counts as one; a `Date` there is not checked, so pass it as text.
+  The lists and dates inside JSON of a related record are checked too. An object in the data of a
+  write through Prisma may not have a reserved name at any depth; it is refused with
   `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its column: a
   number, bigint or boolean is sent as text to a text column, and a number column refuses a `Date`
   and text that is not a number (a whole number for an integer column) with `InvalidFieldValueError`
@@ -3108,18 +3110,18 @@ same way, with or without a `warn` sink, unless `PrismaAdapterOptions.relationMo
 `'foreignKeys'` (since 0.14.0; `createPrismaDataSource` takes it as an optional sixth argument,
 `{ relationMode: 'foreignKeys' }`, and `DatabasePlugin` carries it). The assertion speaks only for
 an unread mode: it lifts that refusal, and an object in related data then counts by the columns of
-its model. A schema read as `"prisma"` stays refused and counts as before. On a `mongodb` connector
-the writes are always refused, and the message names Setu's native MongoDB backend
-(`DatabasePlugin({ type: 'mongodb', … })`) as the way out. The message names the mode, the hazard
-and the ways out: `relationMode = "foreignKeys"`, or wait for the upstream fix and a Setu release
-that accepts it; for an unread mode it says to add `relationMode: 'foreignKeys'` once the schema is
-confirmed to use that mode, or to use a `relationMode = "foreignKeys"` schema the adapter can read.
-`postgresql` / `postgres` are not refused: Prisma keeps the predicate there (it reads, runs the
-emulated `onUpdate` actions, then updates with the predicate), but a conditional write that changes
-a field another model references with `onUpdate: Cascade` and loses a race can still have updated
-the child rows. `PrismaAdapter`, `DrizzleAdapter`, `DynamoAdapter` and `BigtableAdapter` take an
-optional `warn` callback as their last constructor parameter; the plugin passes its logger, and an
-adapter built directly without one logs nothing.
+its model. A schema read as `"prisma"` stays refused, and its objects count as at least 100 or
+1,000. On a `mongodb` connector the writes are always refused, and the message names Setu's native
+MongoDB backend (`DatabasePlugin({ type: 'mongodb', … })`) as the way out. The message names the
+mode, the hazard and the ways out: `relationMode = "foreignKeys"`, or wait for the upstream fix and
+a Setu release that accepts it; for an unread mode it says to add `relationMode: 'foreignKeys'` once
+the schema is confirmed to use that mode, or to use a `relationMode = "foreignKeys"` schema the
+adapter can read. `postgresql` / `postgres` are not refused: Prisma keeps the predicate there (it
+reads, runs the emulated `onUpdate` actions, then updates with the predicate), but a conditional
+write that changes a field another model references with `onUpdate: Cascade` and loses a race can
+still have updated the child rows. `PrismaAdapter`, `DrizzleAdapter`, `DynamoAdapter` and
+`BigtableAdapter` take an optional `warn` callback as their last constructor parameter; the plugin
+passes its logger, and an adapter built directly without one logs nothing.
 
 <!-- version:history -->
 

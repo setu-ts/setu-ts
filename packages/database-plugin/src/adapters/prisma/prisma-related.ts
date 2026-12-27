@@ -165,7 +165,6 @@ const UNLISTED_EMULATED: IRelatedPlace = {
 const UNLISTED_ACTION: IRelatedPlace = {
   members: EMULATED_ACTION_MEMBERS,
   under: UNLISTED_EMULATED.under,
-  heavy: isDelete,
 };
 
 /** The place of an object that can be read in several ways: it counts as the most of them. */

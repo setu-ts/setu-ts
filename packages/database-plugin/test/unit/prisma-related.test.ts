@@ -125,7 +125,7 @@ describe('an object in the data of a related record', () => {
         },
       },
     };
-    expect(membersAt(`update${'.update.data'.repeat(2_500)}`, false, own, 'Node')).toBe(6);
+    expect(membersAt(`update${'.data.data.update'.repeat(1_700)}`, false, own, 'Node')).toBe(6);
   });
 
   it('counts as at least 100 where Prisma emulates relations', () => {

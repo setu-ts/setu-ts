@@ -243,7 +243,7 @@ after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
 write hold at most 10,000 members together, where inside the data of a related record each object
 counts as five plus the columns of its model (with `relationMode = "prisma"`, or when the client
 does not show the mode, at least 100, and 1,000 for each `deleteMany` condition, each `delete` and
-each `update` that changes an id or another field a relation refers to) and each name as one more,
+each `update` that writes an id or another field a relation refers to) and each name as one more,
 and what is inside a JSON value of the model itself is not counted; a time that would not be read
 back is refused, see
 [What a refused query returns to the client](https://setu-ts.dev/docs/database-errors-health/#what-a-refused-query-returns-to-the-client).

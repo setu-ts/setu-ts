@@ -52,11 +52,6 @@ describe('the fields a relation refers to', () => {
       ['id'],
     ],
     [
-      'a field with another name in the database',
-      line('card Card @relation(fields: [cardId], references: [mapped])'),
-      ['mapped'],
-    ],
-    [
       'a comment and a text that name a reference',
       line(
         '// card Card @relation(fields: [cardId], references: [id])',
@@ -85,6 +80,21 @@ describe('the fields a relation refers to', () => {
     ]) {
       expect(referred(schema)).toEqual(fields);
     }
+  });
+
+  it('reads a field by its name in the schema, not in the database', () => {
+    const mapped = card('serial Int @unique @map("id")', '@@map("Line")');
+    const other = line('card Card @relation(fields: [cardId], references: [serial])');
+    expect(referred(mapped + other)).toEqual(['serial']);
+    expect(referred(mapped + other, 'Line')).toEqual([]);
+  });
+
+  it.each([
+    ['after a comment', 'text String // text\r  card Card'],
+    ['between two fields', 'text String\r  card Card'],
+  ])('reads a line that ends with a carriage return: %s', (_label, start) => {
+    const other = line(`${start} @relation(fields: [cardId], references: [id])`);
+    expect(referred(card() + other)).toEqual(['id']);
   });
 
   it('reads a relation to the same model and to a view', () => {

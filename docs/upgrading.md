@@ -146,15 +146,16 @@ Split longer lists, or use your own Prisma client. Keep other times in a text or
 ### Keep the related records of a Prisma `create` or `update` within its 10,000 members
 
 **Who:** applications on Prisma that write hundreds of related records at once, or, with
-`relationMode = "prisma"`, about a hundred, or eight that delete one or change its id.
+`relationMode = "prisma"`, about a hundred, or eight updates that delete one or write its id.
 
 Each object in related data counts as five plus the columns of its model, and each name and list
 member as one: with 16 columns, about 380 new records of four fields fit. With
-`relationMode = "prisma"`, about 95 fit; each `deleteMany` condition, each `delete` and each
-`update` that changes an id counts as 1,000. More answers `InvalidFieldValueError` (400).
+`relationMode = "prisma"`, about 95 fit; each `deleteMany` condition, `delete` and `update` that
+writes an id counts as 1,000. More answers `InvalidFieldValueError` (400).
 
-A client that does not show its mode counts like `"prisma"`: set `relationMode: 'foreignKeys'` if
-you use that. Otherwise use several writes in one transaction. To delete many records, list the ids:
+A client that hides its mode counts like `"prisma"`: set `relationMode: 'foreignKeys'` if that
+holds. Otherwise leave out unchanged ids, or split the write in one transaction. To delete many,
+list ids:
 
 ```typescript
 await orders.update(orderId, { lines: { deleteMany: { id: { in: lineIds } } } });

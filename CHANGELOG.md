@@ -33,7 +33,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **BREAKING — database-plugin** (PR pending) — An object in the related records of a Prisma write
   counts as five plus the columns of its model toward the 10,000 members, or, with
-  `relationMode = "prisma"` or an unknown mode, as at least 100, and 1,000 for a delete or a changed
+  `relationMode = "prisma"` or an unknown mode, as at least 100, and 1,000 for a delete or a written
   id; more answers `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#keep-the-related-records-of-a-prisma-create-or-update-within-its-10000-members)).
 - **BREAKING — database-plugin** (PR pending) — A time that a Prisma `DateTime` column would not
