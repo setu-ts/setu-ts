@@ -648,6 +648,19 @@ describe('two regenerations of one id, the later one replacing the link of the e
     },
   );
 
+  it('keeps the link of a first one that has moved on since', async () => {
+    const race = await overlapping(undefined);
+    const { ctx, response } = makeContext({ headers: { cookie: race.first() } });
+    const again = await race.service.load(ctx);
+    again.regenerate();
+    expect(await race.service.commit(ctx, again)).toBe('written');
+    const moved = cookieOf(response.setCookies());
+    expect(await race.finishLate()).toBe('written');
+    expect(await userOf(race.service, moved)).toBe('u1');
+    await race.signOut(race.first());
+    expect(await userOf(race.service, moved)).toBeUndefined();
+  });
+
   it.each(ORDERS)('both stay signed in without one when the first %s', async (_name, reaches) => {
     const race = await overlapping(reaches);
     expect(await race.finishLate()).toBe('written');
