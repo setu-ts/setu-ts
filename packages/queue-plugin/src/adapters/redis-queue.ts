@@ -291,8 +291,8 @@ const DISCONNECTED_STATUSES: ReadonlySet<string> = new Set(['reconnecting', 'clo
  * - `queue:<name>:claims` / `stalls` - HASH (delivery tokens / abandoned attempts)
  * - `queue:<name>:claimseq` - persistent INCR sequence shared across replicas
  * - `queue:<name>:dead` - ZSET (score = deadLetterAtMs, member = jobId)
+ * - `queue:<name>:dead-jobs` - HASH (dead payloads; only when a TTL is configured)
  * - `queue:<name>:jobs` - HASH (field = jobId, value = JSON job)
- * - `queue:<name>:dead:jobs` - HASH (dead payloads; only when a TTL is configured)
  * - `queue:<name>:record:<id>` - HASH (the job's stored record; records need eval)
  * - `queue:<name>:rate` / `rate:config` - the shared start-rate window (eval only)
  *
@@ -821,7 +821,7 @@ export class RedisQueue implements QueueAdapter {
         processingKey,
         deadKey,
         this.#key(name, 'jobs'),
-        this.#key(name, 'dead', 'jobs'),
+        this.#key(name, 'dead-jobs'),
         this.#key(name, 'claims'),
         this.#key(name, 'stalls'),
         this.#recordPrefix(name),
@@ -890,7 +890,7 @@ export class RedisQueue implements QueueAdapter {
   /**
    * Moves a dead job's payload out of the LIVE jobs hash, when a TTL is set.
    *
-   * The payload goes into a dedicated `queue:<name>:dead:jobs`, and the expiry
+   * The payload goes into a dedicated `queue:<name>:dead-jobs`, and the expiry
    * {@link RedisQueue.#sweepDeadLetters} applies lands on that key and the dead
    * set — never on `queue:<name>:jobs`. That hash holds the payload of every
    * job for this name, not only dead ones, so expiring it destroys work that is
@@ -924,7 +924,7 @@ export class RedisQueue implements QueueAdapter {
     }
     const { client } = retention;
     const jobsKey = this.#key(name, 'jobs');
-    const deadJobsKey = this.#key(name, 'dead', 'jobs');
+    const deadJobsKey = this.#key(name, 'dead-jobs');
 
     // Move the payload out of the LIVE hash: that key holds every queued job's
     // payload for this name, so it can carry no expiry of its own.
@@ -972,7 +972,7 @@ export class RedisQueue implements QueueAdapter {
     }
     const { client, ttlMs } = retention;
     const deadKey = this.#key(name, 'dead');
-    const deadJobsKey = this.#key(name, 'dead', 'jobs');
+    const deadJobsKey = this.#key(name, 'dead-jobs');
 
     // Sweep whatever has now outlived the retention.
     const expired = await client.zrangebyscore(deadKey, 0, nowMs - ttlMs);
@@ -1047,6 +1047,10 @@ export class RedisQueue implements QueueAdapter {
    * with one script, so a concurrent settle or expiry cannot return
    * a torn half-record.
    *
+   * An id that carries a `:` answers `null` without asking Redis: the id
+   * completes the record key, and could carry it into another name's key
+   * space.
+   *
    * @param name - Job name
    * @param id - Job id
    * @returns The record, or `null` when none exists
@@ -1063,6 +1067,10 @@ export class RedisQueue implements QueueAdapter {
     }
     const evaluate = client.eval;
     this.getJobRecord = async (name: string, id: string): Promise<JobStateRecord | null> => {
+      // The id completes the record key, so an id that carries a `:` can make
+      // the key land inside another name's key space. Such a read is refused
+      // here, without asking Redis.
+      if (id.includes(':')) return null;
       const flat = (await evaluate.call(
         client,
         GET_RECORD_SCRIPT,

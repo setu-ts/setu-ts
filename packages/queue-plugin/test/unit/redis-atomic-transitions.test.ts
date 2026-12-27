@@ -193,7 +193,7 @@ describe('RedisQueue atomic transitions (eval present)', () => {
 
     expect(client.evals.at(-1)!.at(-5)).toEqual('1');
     expect(await client.hget('queue:email:jobs', 'j1')).toBeNull();
-    expect(await client.hget('queue:email:dead:jobs', 'j1')).not.toBeNull();
+    expect(await client.hget('queue:email:dead-jobs', 'j1')).not.toBeNull();
     expect(client.calls.some((c) => c.method === 'expire')).toBe(true);
     await queue.disconnect();
   });

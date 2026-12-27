@@ -77,7 +77,7 @@ describe('Redis key prefix', () => {
             'email:processing',
             'email:jobs',
             'email:dead',
-            'email:dead:jobs',
+            'email:dead-jobs',
             'recurring:due',
             'recurring:jobs',
           ]

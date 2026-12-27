@@ -125,7 +125,7 @@ describe('RedisQueue dead-letter retention (X8-4)', () => {
 
     expect(expireCalls(client)).toEqual([
       ['queue:thumbnail:dead', 90],
-      ['queue:thumbnail:dead:jobs', 90],
+      ['queue:thumbnail:dead-jobs', 90],
     ]);
     expect(expireCalls(client).map(([key]) => key)).not.toContain('queue:thumbnail:jobs');
   });
@@ -140,7 +140,7 @@ describe('RedisQueue dead-letter retention (X8-4)', () => {
 
     await queue.deadLetter('thumbnail', 'job-1', 0, 'job-1');
 
-    expect(await client.hget('queue:thumbnail:dead:jobs', 'job-1')).not.toBeNull();
+    expect(await client.hget('queue:thumbnail:dead-jobs', 'job-1')).not.toBeNull();
     expect(await client.hget('queue:thumbnail:jobs', 'job-1')).toBeNull();
   });
 
@@ -306,8 +306,8 @@ describe('RedisQueue dead-letter retention is enforced per payload', () => {
     // Well past the retention, and the queue is still failing.
     await queue.deadLetter('thumbnail', 'recent', t0 + 120_000, 'recent');
 
-    expect(await client.hget('queue:thumbnail:dead:jobs', 'old')).toBeNull();
-    expect(await client.hget('queue:thumbnail:dead:jobs', 'recent')).not.toBeNull();
+    expect(await client.hget('queue:thumbnail:dead-jobs', 'old')).toBeNull();
+    expect(await client.hget('queue:thumbnail:dead-jobs', 'recent')).not.toBeNull();
     expect(await client.zcard('queue:thumbnail:dead')).toBe(1);
   });
 
@@ -323,7 +323,7 @@ describe('RedisQueue dead-letter retention is enforced per payload', () => {
     await queue.deadLetter('thumbnail', 'first', t0, 'first');
     await queue.deadLetter('thumbnail', 'second', t0 + 30_000, 'second');
 
-    expect(await client.hget('queue:thumbnail:dead:jobs', 'first')).not.toBeNull();
+    expect(await client.hget('queue:thumbnail:dead-jobs', 'first')).not.toBeNull();
     expect(await client.zcard('queue:thumbnail:dead')).toBe(2);
   });
 
@@ -351,7 +351,7 @@ describe('RedisQueue dead-letter retention is enforced per payload', () => {
     // One millisecond inside `old`'s window, so the sweep spares it.
     await queue.deadLetter('thumbnail', 'recent', t0 + 59_999, 'recent');
 
-    expect(await client.hget('queue:thumbnail:dead:jobs', 'old')).not.toBeNull();
+    expect(await client.hget('queue:thumbnail:dead-jobs', 'old')).not.toBeNull();
 
     // Every EXPIRE is a full TTL, including the one issued alongside `recent` —
     // so `old`'s payload now outlives its own deadline by nearly another TTL if
@@ -359,9 +359,9 @@ describe('RedisQueue dead-letter retention is enforced per payload', () => {
     // documented ceiling checkable rather than a claim about what "may" happen.
     expect(expireCalls(client)).toEqual([
       ['queue:thumbnail:dead', 60],
-      ['queue:thumbnail:dead:jobs', 60],
+      ['queue:thumbnail:dead-jobs', 60],
       ['queue:thumbnail:dead', 60],
-      ['queue:thumbnail:dead:jobs', 60],
+      ['queue:thumbnail:dead-jobs', 60],
     ]);
   });
   /**
@@ -369,7 +369,7 @@ describe('RedisQueue dead-letter retention is enforced per payload', () => {
    * load-bearing rather than incidental: none of these commands is atomic with
    * the next, so a concurrent `deadLetter` whose sweep reaches a member before
    * its payload has been written deletes the member and strands the payload in
-   * `dead:jobs` — where no later sweep can find it, because a sweep reads the
+   * `dead-jobs` — where no later sweep can find it, because a sweep reads the
    * dead set. The key-level backstop is renewed by every dead-letter, so on a
    * queue that keeps failing that payload is retained indefinitely: the
    * unbounded growth this option exists to stop.
@@ -404,7 +404,7 @@ describe('RedisQueue dead-letter retention is enforced per payload', () => {
 
     // The payload survives WITH its dead-set member, so the next sweep can
     // still collect it. Payload present but member gone is the leak.
-    expect(await client.hget('queue:thumbnail:dead:jobs', 'stalled')).not.toBeNull();
+    expect(await client.hget('queue:thumbnail:dead-jobs', 'stalled')).not.toBeNull();
     expect(await client.zrangebyscore('queue:thumbnail:dead', 0, t0 + 10_000)).toContain('stalled');
   });
 });

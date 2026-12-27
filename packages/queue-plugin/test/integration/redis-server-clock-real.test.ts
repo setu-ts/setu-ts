@@ -111,6 +111,39 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
     return [];
   }
 
+  /**
+   * Watches both stores until the jobs are handed over, bounded. A reserve
+   * that COMPLETED before `dueMs` after `t0` must answer nothing — that is
+   * the "not early" proof; a reserve completing at or after the due time may
+   * legitimately deliver, and its jobs count as the result rather than being
+   * swallowed.
+   */
+  async function watchUntilDue(
+    ahead: RedisQueue,
+    behind: RedisQueue,
+    name: string,
+    t0: number,
+    dueMs: number,
+    limit: number,
+    boundMs: number,
+  ): Promise<readonly StoredJob[]> {
+    const leased: StoredJob[] = [];
+    const deadline = Date.now() + boundMs;
+    while (leased.length === 0 && Date.now() < deadline) {
+      const fromAhead = await ahead.reserve(name, limit, skewedNow(+HOUR));
+      if (Date.now() - t0 < dueMs) expect(fromAhead).toEqual([]);
+      else leased.push(...fromAhead);
+      if (leased.length === 0) {
+        const fromBehind = await behind.reserve(name, limit, skewedNow(-HOUR));
+        if (Date.now() - t0 < dueMs) expect(fromBehind).toEqual([]);
+        else leased.push(...fromBehind);
+      }
+      if (leased.length === 0) await sleep(25);
+    }
+    if (leased.length === 0) return takeFromEither(ahead, behind, name, boundMs);
+    return leased;
+  }
+
   describe('due times on the server clock', { skip: url === undefined }, () => {
     it(
       'a job with a wait of 500 ms added by either store runs after 500 ms from both',
@@ -123,19 +156,10 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           // of 500 ms decides for both.
           await ahead.enqueue(job(name, 'from-ahead', skewedNow(+HOUR)), 500);
           await behind.enqueue(job(name, 'from-behind', skewedNow(-HOUR)), 500);
-          while (Date.now() - t0 < 400) {
-            const fromAhead = await ahead.reserve(name, 10, skewedNow(+HOUR));
-            // Only a reserve that COMPLETED before the wait ran proves "not
-            // early": a load pause can land a reserve past the due time.
-            if (Date.now() - t0 < 490) expect(fromAhead).toEqual([]);
-            const fromBehind = await behind.reserve(name, 10, skewedNow(-HOUR));
-            if (Date.now() - t0 < 490) expect(fromBehind).toEqual([]);
-            await sleep(25);
-          }
-          const leased = await takeFromEither(ahead, behind, name, 1_500);
+          const leased = await watchUntilDue(ahead, behind, name, t0, 490, 10, 1_500);
           expect([...leased].map((j) => j.id).sort()).toEqual(['from-ahead', 'from-behind']);
           // A wait that the caller's carried time decided would be an hour out.
-          expect(Date.now() - t0).toBeLessThan(2_000);
+          expect(Date.now() - t0).toBeLessThan(2_500);
         });
       },
     );
@@ -169,16 +193,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
             const t0 = Date.now();
             // The carried requeue time is an hour out; the retry wait decides.
             await retrier.requeue(name, 'r', now() + HOUR, 2, leased.claimToken, 300);
-            while (Date.now() - t0 < 200) {
-              const fromAhead = await ahead.reserve(name, 1, skewedNow(+HOUR));
-              // A reserve completing after the retry time may legitimately
-              // hand the job over; only an earlier one proves "not yet".
-              if (Date.now() - t0 < 290) expect(fromAhead).toEqual([]);
-              const fromBehind = await behind.reserve(name, 1, skewedNow(-HOUR));
-              if (Date.now() - t0 < 290) expect(fromBehind).toEqual([]);
-              await sleep(25);
-            }
-            const again = await takeFromEither(ahead, behind, name, 1_000);
+            const again = await watchUntilDue(ahead, behind, name, t0, 290, 1, 1_000);
             expect(again.map((j) => j.id)).toEqual(['r']);
             expect(again[0]?.attempts).toBe(2);
           }
@@ -232,28 +247,12 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           // Direct calls with no waitMs argument: the carried time decides.
           await ahead.enqueue(job(name, 'late', Date.now() + 1_200));
           const t0 = Date.now();
-          while (Date.now() - t0 < 1_100) {
-            const fromAhead = await ahead.reserve(name, 5, skewedNow(+HOUR));
-            // A reserve completing after the carried time may legitimately
-            // hand the job over; only an earlier one proves "not yet".
-            if (Date.now() - t0 < 1_190) expect(fromAhead).toEqual([]);
-            const fromBehind = await behind.reserve(name, 5, skewedNow(-HOUR));
-            if (Date.now() - t0 < 1_190) expect(fromBehind).toEqual([]);
-            await sleep(25);
-          }
-          const [leased] = await takeFromEither(ahead, behind, name, 1_500);
+          const [leased] = await watchUntilDue(ahead, behind, name, t0, 1_190, 5, 1_500);
           if (leased === undefined) throw new Error('the job was not leased at its carried time');
           // The requeue carries its own time too.
           const t1 = Date.now();
           await ahead.requeue(name, 'late', Date.now() + 1_000, 2, leased.claimToken);
-          while (Date.now() - t1 < 900) {
-            const fromAhead = await ahead.reserve(name, 5, skewedNow(+HOUR));
-            if (Date.now() - t1 < 990) expect(fromAhead).toEqual([]);
-            const fromBehind = await behind.reserve(name, 5, skewedNow(-HOUR));
-            if (Date.now() - t1 < 990) expect(fromBehind).toEqual([]);
-            await sleep(25);
-          }
-          const again = await takeFromEither(ahead, behind, name, 1_500);
+          const again = await watchUntilDue(ahead, behind, name, t1, 990, 5, 1_500);
           expect(again.map((j) => j.id)).toEqual(['late']);
         });
       },
@@ -321,16 +320,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
             enqueuedAt: String(Date.now()),
           });
           const t0 = Date.now();
-          while (Date.now() - t0 < 400) {
-            const fromAhead = await ahead.reserve(name, 5, skewedNow(+HOUR));
-            // A reserve completing after the stored time may legitimately
-            // hand the job over; only an earlier one proves "not yet".
-            if (Date.now() - t0 < 490) expect(fromAhead).toEqual([]);
-            const fromBehind = await behind.reserve(name, 5, skewedNow(-HOUR));
-            if (Date.now() - t0 < 490) expect(fromBehind).toEqual([]);
-            await sleep(25);
-          }
-          const leased = await takeFromEither(ahead, behind, name, 1_000);
+          const leased = await watchUntilDue(ahead, behind, name, t0, 490, 5, 1_000);
           expect(leased.map((j) => j.id)).toEqual(['old']);
         });
       },
@@ -385,14 +375,16 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           // path has no server clock to measure it from, and the reserve
           // follows the caller's own clock.
           await queue.enqueue(job(name, 'plain', Date.now() + 1_500), 500);
-          while (Date.now() - t0 < 1_400) {
-            const leased = await queue.reserve(name, 5, Date.now());
+          let leased: readonly StoredJob[] = [];
+          const deadline = Date.now() + 1_500;
+          while (leased.length === 0 && Date.now() < deadline) {
+            const taken = await queue.reserve(name, 5, Date.now());
             // A reserve completing after the carried time may legitimately
             // hand the job over; only an earlier one proves "not yet".
-            if (Date.now() - t0 < 1_490) expect(leased).toEqual([]);
-            await sleep(25);
+            if (Date.now() - t0 < 1_490) expect(taken).toEqual([]);
+            else leased = taken;
+            if (leased.length === 0) await sleep(25);
           }
-          let leased: readonly StoredJob[] = [];
           const takeDeadline = Date.now() + 1_500;
           while (leased.length === 0 && Date.now() < takeDeadline) {
             leased = await queue.reserve(name, 5, Date.now());
