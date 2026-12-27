@@ -1274,7 +1274,7 @@ that lose a worker or its connection (`queue-plugin`).
 
 - Every worker declares the `<prefix>.delay.*` exchanges and queues before its first poll, also when
   nothing is delayed: give the user configure, write and read rights on `<prefix>.*`, and write on
-  `amq.default`. RabbitMQ must be 3.10 or later.
+  `amq.default`. RabbitMQ must be 3.10 or later, with its `stream_queue` feature flag enabled.
 - Delays move in 100 ms steps; more than about 310 days refuses `add()` with a `RangeError`. A job
   name keeps at most 199 bytes, with `%`, `.`, `*` and `#` counting three.
 - Delete the old `<prefix>.<name>.delay` queues once they are empty.
@@ -1297,8 +1297,8 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 
 - `IQueue` requires `removeRecurring(id)` and `listRecurring()`; implement both.
 - `ScheduledJob` requires `signal`, the attempt's `AbortSignal`.
-- An injected RabbitMQ connection must provide the new channel methods (`assertExchange`,
-  `bindQueue`, `checkQueue` and the rest); a missing one is refused when the adapter connects.
+- The channels of an injected RabbitMQ connection must also provide `assertExchange`, `bindQueue`,
+  `bindExchange`, `checkQueue`, `nack` and `on`; a missing one is refused when the adapter connects.
 
 ## 0.14.1
 

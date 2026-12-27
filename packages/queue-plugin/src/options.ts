@@ -59,8 +59,10 @@ export function checkJobName(name: unknown, option = 'name'): asserts name is st
  */
 export function checkJobData(data: unknown): void {
   const toJson = (data as { readonly toJSON?: unknown } | null | undefined)?.toJSON;
-  // Only a value's own `toJSON` can turn an object into nothing.
-  const written = typeof toJson === 'function' ? JSON.stringify(data) : data;
+  // Only a value's own `toJSON` can turn an object into nothing. It is given the
+  // name of its property, which is `data` in every stored job.
+  let written = data;
+  if (typeof toJson === 'function') written = JSON.stringify({ data }) === '{}' ? undefined : null;
   if (written !== undefined && typeof written !== 'function' && typeof written !== 'symbol') return;
   throw new TypeError(
     `queue-plugin: 'data' must be a value JSON can write; received ${describeValueKind(data)}. ` +

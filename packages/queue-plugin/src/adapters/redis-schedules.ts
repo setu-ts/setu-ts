@@ -506,14 +506,16 @@ export class RedisSchedules {
     } else {
       const oldTime = await this.#command(client, 'ZSCORE', due, id);
       if (!active()) return null;
-      await this.#command(client, 'HSET', jobs, id, raw);
-      if (
+      const moves =
         oldTime === null ||
         !isScheduleTime(score(oldTime)) ||
-        readRecurring(id, prior)?.cron !== cron
-      ) {
-        await this.#command(client, 'ZADD', due, next, id);
-      }
+        readRecurring(id, prior)?.cron !== cron;
+      // A replacement writes its time first: when one of the two fails, the old
+      // text still shows the next try that the time has to move. A new schedule
+      // writes its text first, so that no time is without one.
+      if (moves && prior !== null) await this.#command(client, 'ZADD', due, next, id);
+      await this.#command(client, 'HSET', jobs, id, raw);
+      if (moves && prior === null) await this.#command(client, 'ZADD', due, next, id);
     }
     if (!active()) return null;
     return text(await this.#command(client, 'GET', epochKey));

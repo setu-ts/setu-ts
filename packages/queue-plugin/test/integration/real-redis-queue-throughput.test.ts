@@ -99,7 +99,9 @@ describe.each(REDIS_CLIENTS)('a %s backlog', { skip: url === undefined }, (varia
         later = await queue.reserve(name, 1, nowMs);
       }
       expect(later).toHaveLength(1);
-      expect(await serverNow()).toBeGreaterThanOrEqual(dueMs);
+      // The lease of 30 seconds starts at the server's time of the reservation.
+      const leasedUntil = Number(await inspect.zscore(`queue:${name}:processing`, 'later'));
+      expect(leasedUntil - 30_000).toBeGreaterThanOrEqual(dueMs);
     } finally {
       const keys = await inspect.keys(`queue:${name}:*`);
       if (keys.length > 0) await inspect.del(...keys);

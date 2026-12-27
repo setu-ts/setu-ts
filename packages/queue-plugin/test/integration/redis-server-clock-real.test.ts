@@ -247,8 +247,8 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
         await withStores(async (ahead, behind, _inspect, makeName) => {
           const name = makeName('carried');
           // Direct calls with no waitMs argument: the carried time decides.
-          await ahead.enqueue(job(name, 'late', Date.now() + 1_200));
           const t0 = Date.now();
+          await ahead.enqueue(job(name, 'late', t0 + 1_200));
           const [leased] = await watchUntilDue(ahead, behind, name, t0, 1_190, 5, 1_500);
           if (leased === undefined) throw new Error('the job was not leased at its carried time');
           // The requeue carries its own time too.
@@ -309,7 +309,8 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
       async () => {
         await withStores(async (ahead, behind, inspect, makeName) => {
           const name = makeName('legacy');
-          const dueMs = Date.now() + 500;
+          const t0 = Date.now();
+          const dueMs = t0 + 500;
           // Exactly what the store wrote before waits existed: the payload,
           // the ready score, and the record hash.
           await inspect.hset(`queue:${name}:jobs`, 'old', JSON.stringify(job(name, 'old', dueMs)));
@@ -321,7 +322,6 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
             attempts: '0',
             enqueuedAt: String(Date.now()),
           });
-          const t0 = Date.now();
           const leased = await watchUntilDue(ahead, behind, name, t0, 490, 5, 1_000);
           expect(leased.map((j) => j.id)).toEqual(['old']);
         });

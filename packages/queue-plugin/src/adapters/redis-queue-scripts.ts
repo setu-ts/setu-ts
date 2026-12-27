@@ -214,6 +214,7 @@ if budget > 0 then
         redis.call('ZREM', KEYS[11], id)
         redis.call('HDEL', KEYS[13], id)
         redis.call('HDEL', KEYS[14], id)
+        if gone >= 1000 then break end
       end
     end
    end

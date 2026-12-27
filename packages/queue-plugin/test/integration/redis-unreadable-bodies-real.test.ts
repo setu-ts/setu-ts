@@ -211,10 +211,15 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
               // processor and nothing lost it.
               await until(() => delivered >= 1, 5_000);
               expect(delivered, row.label).toBeGreaterThanOrEqual(1);
-              const inFlight =
-                (await inspect.zcard(`${prefix}${rowName}:processing`)) +
-                (await inspect.zcard(`${prefix}${rowName}:ready`));
-              expect(inFlight + delivered, row.label).toBeGreaterThanOrEqual(1);
+              // A retry can move the job between the two reads, so they repeat.
+              let held = 0;
+              await until(async () => {
+                held =
+                  (await inspect.zcard(`${prefix}${rowName}:processing`)) +
+                  (await inspect.zcard(`${prefix}${rowName}:ready`));
+                return held === 1;
+              }, 5_000);
+              expect(held, row.label).toBe(1);
               expect(await inspect.zcard(`${prefix}${rowName}:dead`), row.label).toBe(0);
             }
           } finally {
@@ -639,7 +644,8 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           await queue.connect();
           for (const field of ['priority', 'attempts'] as const) {
             for (const shape of shapes) {
-              const raw = JSON.stringify(base).replace('}', `,${field}:${shape}}`);
+              const raw = JSON.stringify(base).replace(/\}$/, `,"${field}":${shape}}`);
+              expect(() => JSON.parse(raw)).not.toThrow();
               // Due: the reserve reads `attempts` from the body.
               await inspect.hset(`${prefix}${NAME}:jobs`, 'v1', raw);
               await inspect.zadd(`${prefix}${NAME}:ready`, Date.now() - 1_000, 'v1');

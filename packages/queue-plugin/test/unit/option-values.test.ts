@@ -364,8 +364,11 @@ describe('job arguments', () => {
       );
     }
     expect(stored).toEqual([]);
-    for (const data of [null, 0, '', false, [], new Date(0)]) await queue.add('jobs', data);
-    expect(stored).toHaveLength(6);
+    // `toJSON` is told that it is written as `data`.
+    const keyed = { toJSON: (key: string) => (key === 'data' ? 1 : undefined) };
+    for (const data of [null, 0, '', false, [], new Date(0), keyed, Object.assign(() => 1, keyed)])
+      await queue.add('jobs', data);
+    expect(stored).toHaveLength(8);
   });
 
   it('refuses options and attempts that are out of range, and stores nothing', async () => {

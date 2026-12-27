@@ -584,3 +584,30 @@ it.each(
     expect([rest.length, rest[0]!.id]).toEqual([how === 'fired into the past' ? 100 : 60, 's100']);
   }
 });
+
+it.each(['ZADD', 'HSET'])(
+  'a replacement without eval whose %s failed takes its new time at the next try',
+  async (failing) => {
+    const fake = new FakeRedisClient();
+    await fake.connect();
+    const store = new RedisSchedules('q:', () => {});
+    await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+    const dueMs = async () => (await store.due(fake, () => 'e', active)).due[0]?.nextRunAtMs;
+    fake.serverNowMs = 60_000;
+    expect(await dueMs()).toBe(60_000);
+    const hourly = '0 * * * *';
+    const raw = body('a').replace(everyMinute, hourly);
+    const call = fake.call.bind(fake);
+    const fail = vi.spyOn(fake, 'call').mockImplementation((command, ...args) => {
+      if (command !== failing) return call(command, ...args);
+      fail.mockRestore();
+      return Promise.reject(new Error('lost'));
+    });
+    await expect(store.store(fake, 'a', hourly, raw, 'e', active)).rejects.toThrow('lost');
+    await store.store(fake, 'a', hourly, raw, 'e', active);
+    expect(await dueMs()).toBeUndefined();
+    fake.serverNowMs = 3_600_000;
+    expect(await dueMs()).toBe(3_600_000);
+    expect(await fake.hget(KEYS[0], 'a')).toBe(raw);
+  },
+);

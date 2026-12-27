@@ -134,9 +134,12 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
     const shared = `u4s:${crypto.randomUUID()}:`;
     afterAll(async () => {
       const inspect = new Redis(url!);
-      const keys = await inspect.keys(`${shared}*`);
-      if (keys.length > 0) await inspect.del(...keys);
-      inspect.disconnect();
+      try {
+        const keys = await inspect.keys(`${shared}*`);
+        if (keys.length > 0) await inspect.del(...keys);
+      } finally {
+        inspect.disconnect();
+      }
     });
 
     it(
@@ -144,47 +147,57 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
       { timeout: 60_000 },
       async () => {
         const inspect = new Redis(url!);
-        for (const seq of JOB_STATE_SEQUENCES) {
-          // Every sequence starts on a fresh clock: the table's times begin
-          // at 1000, the memory store's clock begins there, and the Redis
-          // side puts the sequence's times onto the server's clock as it
-          // stands when the sequence starts. An `advance` becomes the real
-          // wait between the two moments.
-          const memory = await memoryRun();
-          const [seconds, micros] = await inspect.time();
-          const offset = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) - 1000;
-          const memoryAnswers = await runSequence(seq, memory);
-          await memory.disconnect();
+        try {
+          for (const seq of JOB_STATE_SEQUENCES) {
+            // Every sequence starts on a fresh clock: the table's times begin
+            // at 1000, the memory store's clock begins there, and the Redis
+            // side puts the sequence's times onto the server's clock as it
+            // stands when the sequence starts. An `advance` becomes the real
+            // wait between the two moments.
+            const memory = await memoryRun();
+            const [seconds, micros] = await inspect.time();
+            const offset = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) - 1000;
+            const memoryAnswers = await runSequence(seq, memory);
+            await memory.disconnect();
 
-          const expected = seq.steps
-            .filter((step) => step.expect !== null)
-            .map((step) => step.expect);
-          expect(memoryAnswers, seq.name).toEqual(expected);
+            const expected = seq.steps
+              .filter((step) => step.expect !== null)
+              .map((step) => step.expect);
+            expect(memoryAnswers, seq.name).toEqual(expected);
 
-          const queue = new RedisQueue({ ...redisOptions(redisVariant, url!), keyPrefix: shared });
-          await queue.connect();
-          const redisRun: StoreRun = {
-            enqueue: (job) => queue.enqueue({ ...job, availableAtMs: job.availableAtMs + offset }),
-            reserve: async (name) => (await queue.reserve(name, 1, Date.now()))[0],
-            requeue: (name, id, availableAtMs, attempts, token, waitMs) =>
-              queue.requeue(name, id, availableAtMs + offset, attempts, token, waitMs),
-            deadLetter: (name, id, token) => queue.deadLetter(name, id, Date.now(), token),
-            ack: (name, id, token) => queue.ack(name, id, token),
-            advance: async (toMs) => {
-              const waitMs = toMs + offset - Date.now();
-              if (waitMs > 0) await sleep(Math.min(waitMs + 25, 2_000));
-            },
-            read: (name, id) => {
-              const recordOf = queue.getJobRecord;
-              if (recordOf === undefined) throw new Error('records are kept on this client');
-              return recordOf(name, id);
-            },
-          };
-          const answers = await runSequence(seq, redisRun);
-          expect(answers, `${seq.name} on ${redisVariant}`).toEqual(memoryAnswers);
-          await queue.disconnect().catch(() => undefined);
+            const queue = new RedisQueue({
+              ...redisOptions(redisVariant, url!),
+              keyPrefix: shared,
+            });
+            try {
+              await queue.connect();
+              const redisRun: StoreRun = {
+                enqueue: (job) =>
+                  queue.enqueue({ ...job, availableAtMs: job.availableAtMs + offset }),
+                reserve: async (name) => (await queue.reserve(name, 1, Date.now()))[0],
+                requeue: (name, id, availableAtMs, attempts, token, waitMs) =>
+                  queue.requeue(name, id, availableAtMs + offset, attempts, token, waitMs),
+                deadLetter: (name, id, token) => queue.deadLetter(name, id, Date.now(), token),
+                ack: (name, id, token) => queue.ack(name, id, token),
+                advance: async (toMs) => {
+                  const waitMs = toMs + offset - Date.now();
+                  if (waitMs > 0) await sleep(Math.min(waitMs + 25, 2_000));
+                },
+                read: (name, id) => {
+                  const recordOf = queue.getJobRecord;
+                  if (recordOf === undefined) throw new Error('records are kept on this client');
+                  return recordOf(name, id);
+                },
+              };
+              const answers = await runSequence(seq, redisRun);
+              expect(answers, `${seq.name} on ${redisVariant}`).toEqual(memoryAnswers);
+            } finally {
+              await queue.disconnect().catch(() => undefined);
+            }
+          }
+        } finally {
+          inspect.disconnect();
         }
-        inspect.disconnect();
       },
     );
 

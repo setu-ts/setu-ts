@@ -64,7 +64,8 @@ app.register(
 
 **Before you start:**
 
-- Use RabbitMQ 3.10 or later.
+- Use RabbitMQ 3.10 or later, with its `stream_queue` feature flag enabled. A cluster first created
+  before 3.9 may still have it off; `rabbitmqctl enable_feature_flag stream_queue` turns it on.
 - Give the connection's user configure, write and read permission on names that begin with
   `<prefix>.`, and write permission on `amq.default`.
 - Use a virtual host whose default queue type is classic. The ready queues need it.

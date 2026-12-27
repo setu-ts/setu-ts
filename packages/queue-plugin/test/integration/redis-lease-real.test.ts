@@ -49,6 +49,21 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
   }
 
   describe('Redis delivery lease against real Redis', { skip: url === undefined }, () => {
+    it('drops at most 1000 ids without a payload in one reservation, whatever its limit', async () => {
+      await fixture(async (queue, _other, inspect, prefix) => {
+        const ready = `${prefix}email:ready`;
+        await inspect.zadd(
+          ready,
+          ...Array.from({ length: 1500 }, (_, i) => [0, `gone-${i}`]).flat(),
+        );
+        expect(await queue.reserve('email', 2000, 0)).toEqual([]);
+        expect(await inspect.zcard(ready)).toBe(500);
+        await queue.enqueue(job);
+        expect((await queue.reserve('email', 2000, 0)).map(({ id }) => id)).toEqual(['j']);
+        expect(await inspect.zcard(ready)).toBe(0);
+      });
+    });
+
     it('reclaims a dead worker using TIME despite a skewed client clock, preserves bytes and removes orphans', async () => {
       await fixture(async (queue, other, inspect, prefix) => {
         await queue.enqueue(job);
