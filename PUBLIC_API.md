@@ -2905,10 +2905,10 @@ adapter cannot determine the connector it throws the same error naming the `prov
 `MemoryAdapter` is the default and is never given a schema, which fixes what it can enforce. An
 unknown `select` or `orderBy` field in `findAll` or `findOne` — one that **no stored row carries** —
 is refused with `UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column; a
-field present on at least one row counts as known, and an entity holding no rows accepts anything,
-since there is nothing to observe and nothing to return. An unknown `where` or `filter` field is
-**not** refused: without a schema the adapter cannot tell an unknown column from one absent on every
-row, and matching nothing is a defensible answer.
+field present on at least one row counts as known, and an entity holding no rows refuses no unknown
+field, since there is nothing to observe and nothing to return. An unknown `where` or `filter` field
+is **not** refused: without a schema the adapter cannot tell an unknown column from one absent on
+every row, and matching nothing is a defensible answer.
 
 A `create` whose caller-supplied primary key is already stored is **refused** — the key is the one
 constraint this adapter knows, and a duplicate would leave a row no lookup by id can address; for

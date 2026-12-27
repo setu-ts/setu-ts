@@ -606,7 +606,8 @@ row carries** is refused with `UnknownPayloadFieldError` (400), as Drizzle refus
 column. The message names the field and the error's `cause` lists the observed columns; the response
 shows neither. Two consequences of measuring rather than declaring are worth knowing: a field
 carried by at least one row counts as known (so a sparse optional column works), and an entity
-holding no rows at all accepts anything, because there is nothing to observe and nothing to return.
+holding no rows at all refuses no unknown field, because there is nothing to observe and nothing to
+return.
 
 The field names of `where` and `filter` are deliberately **not** checked. Without a schema this
 adapter cannot tell an unknown column from one that is absent on every row, and returning no rows is

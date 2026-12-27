@@ -248,7 +248,7 @@ its column is refused with `InvalidCursorError` (400).
 
 On Drizzle, `select` and `orderBy` take the columns of the table; another name is refused with
 `UnknownPayloadFieldError` (400). The memory adapter's `findAll` and `findOne` refuse a name that no
-stored row carries.
+stored row carries, once the entity holds a row.
 
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
 field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
