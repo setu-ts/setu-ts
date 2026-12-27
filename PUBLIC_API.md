@@ -1120,7 +1120,11 @@ too.
 
 `onSignal` registers a process-termination handler so an application can run `app.stop()` — its
 shutdown hooks, discovery deregistration, and broker disconnects — before the process dies. Handlers
-are additive and are never removed: a process that received a termination signal is ending.
+are additive and are kept until `exit()`: a process that received a termination signal is ending. On
+Deno, `exit()` after a `SIGHUP` ends the process with that signal, so a shell reports 129 whatever
+code you pass, and `deno run --watch` ends too. `unload` listeners do not run then, and a `SIGHUP`
+listener of your own on `Deno` keeps the plain exit. Before Deno 2.9, ending with the signal needs
+`--allow-run`; without it, your code is used.
 
 It is the one member absent for **two unrelated reasons**, and a caller must treat both the same way
 (`runtime.onSignal?.(...)`). Cloudflare Workers omits it because an isolate is evicted rather than
@@ -14521,8 +14525,8 @@ without replacing existing entries or changing `check`. See
 `setu credentials init [--file <path>] [--key-name <name>] [--dir <path>] [--dry-run]` creates the
 encrypted credentials file `SecretsPlugin({ provider: 'credentials-file' })` reads and writes its
 key into the project's dotenv file (printing it once, only when the project loads none but
-`.env.test`, or names it in a form the CLI cannot read), with the `SecretsPlugin` registration line;
-an existing file is refused and never overwritten. See
+`.env.test`, or the CLI finds it cannot read `envFilePath`), with the `SecretsPlugin` registration
+line; an existing file is refused and never overwritten. See
 [encrypted credentials](docs/cli-build.md#encrypted-credentials-setu-credentials-init).
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring and bundles one Node project or workspace
@@ -15259,11 +15263,12 @@ setu adopt --port 4000     # my-service becomes a workspace holding apps/my-serv
 It moves the files that belong to the service, from a fixed list rather than a directory walk:
 manifests, entries, `setu.config.ts`, tool settings, `src/`, `app/`, `test/`, `docker/`,
 `Dockerfile`, `.dockerignore`, `.env.test`, `main.dev.ts`, `public/`, the Drizzle and Prisma config
-and folders, `components.json`, the configured dotenv pair and the encrypted credentials file. A
-workspace has one lockfile and one history, both at the top, so `.git`, CI configuration,
-`deno.lock` and `node_modules` stay at the root. Anything else stays too, and the run lists it. A
-credentials file configured in a `.git`, `.setu-ts` or `node_modules` folder is not moved, unless a
-folder around it moves; nor is a configured path that is itself a folder.
+and folders, `components.json`, the dotenv pair when `envFilePath` names one file the CLI can read,
+and the encrypted credentials file. A workspace has one lockfile and one history, both at the top,
+so `.git`, CI configuration, `deno.lock` and `node_modules` stay at the root. Anything else stays
+too, and the run lists it. A credentials file configured in a `.git`, `.setu-ts` or `node_modules`
+folder is not moved, unless a folder around it moves; nor is a configured path that is itself a
+folder.
 
 The workspace records the broker the project's `MessagingPlugin` (or, without messaging,
 `QueuePlugin`) names, or `memory` with the reason. A broker address that is more than a host, port

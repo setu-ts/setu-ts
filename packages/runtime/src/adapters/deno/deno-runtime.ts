@@ -56,6 +56,14 @@ export interface DenoHost {
    * {@linkcode DenoHost.build} rather than calling this unconditionally.
    */
   addSignalListener(signal: RuntimeSignal, handler: () => void): void;
+  /** Removes a signal listener; optional for legacy injected hosts. @since 0.15.0 */
+  removeSignalListener?(signal: RuntimeSignal, handler: () => void): void;
+  /** This process's id; optional for legacy injected hosts. @since 0.15.0 */
+  pid?: number;
+  /** Sends a signal to a process; optional for legacy injected hosts. @since 0.15.0 */
+  kill?(pid: number, signal: RuntimeSignal): void;
+  /** Reads a permission without asking; optional for legacy injected hosts. @since 0.15.0 */
+  permissions?: { querySync(descriptor: { name: 'run' }): { readonly state: string } };
   /** Read file as bytes. */
   readFile(path: string): Promise<Uint8Array>;
   /** Resolve a path to its canonical absolute form, following symlinks. */
@@ -103,6 +111,19 @@ export interface DenoFileInfo {
 /** Directory entry returned by DenoHost.readdir(). */
 export interface DenoDirEntry {
   name: string;
+}
+
+/** How long an exit after SIGHUP waits for the signal to end the process. */
+const HANG_UP_WAIT_MS = 250;
+
+/**
+ * Whether a process may signal itself without Deno asking the user first. Before
+ * Deno 2.9 that needed `--allow-run`, and the question would hold up the exit.
+ */
+function signalsItself(host: DenoHost): boolean {
+  const [major = 0, minor = 0] = host.version.deno.split('.').map(Number);
+  if (major > 2 || (major === 2 && minor >= 9)) return true;
+  return host.permissions?.querySync({ name: 'run' }).state === 'granted';
 }
 
 /**
@@ -261,14 +282,50 @@ export function createDenoRuntimeServices(
   // reading `runtime.onSignal?.(…)` degrades instead of crashing at startup.
   // Callers must not read the presence of this key as "signals are supported":
   // read it as "this runtime can register one".
+  const hangUpListeners: (() => void)[] = [];
+  let hungUp = false;
   const signals =
     host.build.os === 'windows'
       ? {}
       : {
           onSignal: (signal: RuntimeSignal, handler: () => void): void => {
+            if (signal === 'SIGHUP') {
+              if (hangUpListeners.length === 0) {
+                const markHungUp = (): void => {
+                  hungUp = true;
+                };
+                host.addSignalListener(signal, markHungUp);
+                hangUpListeners.push(markHungUp);
+              }
+              hangUpListeners.push(handler);
+            }
             host.addSignalListener(signal, handler);
           },
         };
+
+  // `deno run --watch` runs the program in the watcher's own process, and an
+  // exit there only means "wait for the next edit": after the terminal closed,
+  // the watcher stayed behind. With no listener left, SIGHUP ends the process
+  // itself. SIGTERM cannot be passed on the same way, because the watcher sends
+  // SIGTERM before each restart, so the first edit would end it.
+  const exit = (code?: number): never => {
+    if (hungUp && host.kill !== undefined && host.pid !== undefined) {
+      try {
+        if (signalsItself(host)) {
+          for (const listener of hangUpListeners.splice(0)) {
+            host.removeSignalListener?.('SIGHUP', listener);
+          }
+          host.kill(host.pid, 'SIGHUP');
+          // The signal reaches another thread first. Without this wait the exit below
+          // sometimes won, and the exit status differed from run to run.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HANG_UP_WAIT_MS);
+        }
+      } catch {
+        // The plain exit below still ends a program that is not watched.
+      }
+    }
+    return host.exit(code);
+  };
 
   const fatal =
     globalEvents !== null && typeof globalEvents.addEventListener === 'function'
@@ -288,7 +345,7 @@ export function createDenoRuntimeServices(
     version: () => host.version.deno,
     hostname: () => host.hostname(),
     env: host.env.toObject() as Readonly<Record<string, string | undefined>>,
-    exit: (code?: number) => host.exit(code),
+    exit,
     fs,
     workers,
     dns,

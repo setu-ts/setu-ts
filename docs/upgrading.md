@@ -605,16 +605,58 @@ Workers projects get neither: the platform compresses the files and there is no 
 **Who:** projects on Node, Bun or Deno that have, or later add, `@setu-ts/database-plugin` with
 Drizzle or Prisma.
 
-Run `setu add database --type <type>` (again). It names a test database in `.env.test`, makes the
-test scripts load that file, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
-which Deno prints instead. `test/support/server.ts` and `app.ts` then refuse a `DATABASE_URL` that
-is not the address in `.env.test`. It keeps files you edited and prints what to add to them. Then
-run `db:migrate:test`, and again after each new migration.
+Run `setu add database --type <type>` (again). It names a test database in `.env.test`, loads that
+file in the test scripts, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
+which Deno prints instead. `test/support/server.ts` and `app.ts` then stop unless `DATABASE_URL` is
+the address in `.env.test`, written in full. It keeps edited files and prints what to add. Then run
+`db:migrate:test`, and again after each new migration.
 
 `setu g module` also adds the check to `test/support/server.ts`. In a project without
 `test/support/migrate.ts`, it acts once `.env.test` names a `DATABASE_URL`.
 
 Tests that relied on development records now start with an empty database.
+
+### When plugin commands and `setu commands` load no dotenv file
+
+**Who:** projects whose `setu.config.ts` takes `createApp`, its options, a plugin list or
+`ConfigPlugin`'s options from another file, even in part, builds them with code instead of writing
+them out, loads a module with `import()`, or has two calls that do not name the same dotenv file.
+
+Run `setu commands`. If it prints `Cannot read the envFilePath declaration`, plugin commands,
+`setu commands` and `setu client` load no dotenv file for this project.
+
+Write the application, its plugin list and all of `ConfigPlugin`'s options out in `setu.config.ts`,
+with the same plain `envFilePath` in every call, or export the variables in the shell. Import
+`ConfigPlugin` and the starters normally; with any other `import()`, writing `envFilePath` is
+enough.
+
+### Keep a member's SQLite files out of its image with `deploy.dockerignore`
+
+**Who:** Bun and Deno workspace members with `@setu-ts/database-plugin` on SQLite.
+
+With Drizzle, run `setu add database --type drizzle --dialect sqlite` in the member again. It lists
+the database files in the root `.dockerignore`, so the member's image no longer copies them.
+
+With Prisma, add each database file, by its path in the member, and its `-*` companions to the
+member's `deploy.dockerignore` in `setu.workspace.json`, then run `setu sync` at the workspace root.
+
+### Full-stack Workers `test` and `test:e2e` run one file at a time
+
+**Who:** full-stack projects on Cloudflare Workers with more than one test file.
+
+Add `--test-concurrency=1` before the quoted pattern in the `test` and `test:e2e` scripts of
+`package.json`. Each test file that starts the Worker builds the project, and one build deletes what
+another file reads.
+
+### A Deno application ends with `SIGHUP` after its terminal closes
+
+**Who:** Deno applications whose supervisor reads the exit status after sending `SIGHUP`.
+
+After a `SIGHUP`, `runtime.exit()` now ends the process with that signal, whatever code you pass: a
+shell reports 129 for a clean stop (was 0) and for a failed one (was 1). Accept 129 and read the log
+to tell them apart, or send `SIGTERM`, which keeps the exit code. `unload` listeners no longer run
+on this path. A `SIGHUP` listener you add on `Deno` yourself keeps the plain exit code. Before Deno
+2.9, ending with the signal needs `--allow-run`; without it, your code is used.
 
 ### `serverBuild` and `serverBuildPath` are checked at start
 
