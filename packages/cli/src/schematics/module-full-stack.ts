@@ -750,7 +750,10 @@ import { getSession } from '@setu-ts/session-plugin';
  * This mirrors the page guard \`requireUser\`, which reads the same session
  * through React Router's context; a page without a session is redirected to
  * \`/login\`, while an API caller gets a Problem Details 401. It is also where a
- * bearer check goes once the application configures an auth arm.
+ * bearer check goes once the application configures an auth arm. When that check
+ * finds no user and \`authenticationFailureInit(ctx)\` returns a value, send it with
+ * \`respondWithError(ctx, value)\` and return, instead of the 401: the check itself
+ * failed, which is a 503 or a 500. Both are in \`@setu-ts/common\`.
  */
 export const requireSignedIn: MiddlewareFunction = async (ctx, next) => {
   const email = getSession(ctx).get<string>('userEmail');

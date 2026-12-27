@@ -254,6 +254,7 @@ describe('generateModule in a full-stack project', () => {
     // It mirrors the page guard and names where a bearer check goes.
     expect(contents).toContain('mirrors the page guard `requireUser`');
     expect(contents).toContain('bearer check');
+    expect(contents).toContain('`authenticationFailureInit(ctx)`');
   });
 
   it('answers an anonymous request 401 without running the pipeline below the middleware', async () => {
