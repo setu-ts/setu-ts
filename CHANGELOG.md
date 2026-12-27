@@ -74,7 +74,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common** (PR pending) — `CursorValue` also covers `null`, an exact time and a missing
   field; `keysetPredicate` refuses those with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
-- **BREAKING — react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a
+- **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
@@ -102,28 +102,28 @@ All notable changes to this project are documented here. The format follows
 - **common** (PR pending) — `keysetAfter`, `assertCursorKinds`, `KeysetClause`, `CursorExactTime`
   and `CursorMissing` let a backend page through null sort values, missing fields and times finer
   than a millisecond.
-- **cli** (#PENDING) — `setu g module --page` refuses a page name whose first path segment a plugin
+- **cli** (#660) — `setu g module --page` refuses a page name whose first path segment a plugin
   serves, or one the project's starter can register, such as `health` or `graphql`, instead of
   generating a page that never opens.
-- **cli** (#PENDING) — `setu check` reports a route file under `app/routes/` that `app/routes.ts`
-  does not read, as `setu.W010`, instead of leaving it silently unrouted.
-- **cli** (#PENDING) — Generated full-stack forms use styled labels and inputs and a shared
-  `Button`; while a submission is pending the button is disabled and shows a pending label, and the
-  generated page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
-- **cli** (#PENDING) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
+- **cli** (#660) — `setu check` reports a route file under `app/routes/` that `app/routes.ts` does
+  not read, as `setu.W010`, instead of leaving it silently unrouted.
+- **cli** (#660) — Generated full-stack forms use styled labels and inputs and a shared `Button`;
+  while a submission is pending the button is disabled and shows a pending label, and the generated
+  page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
+- **cli** (#660) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
   `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
   application against another database. Not breaking: a project keeps its files until it runs the
   command again, or `setu g module`, which adds the check to `test/support/server.ts`
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
-- **cli** (#PENDING) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
+- **cli** (#660) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
   full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
   matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include). Not breaking: an
   existing project keeps its files
   ([upgrade step](docs/upgrading.md#react-router-typegen-runs-before-check-and-build)).
-- **cli** (#PENDING) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each
-  text file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not
-  Workers), which the server sends in place of the larger file. Not breaking: an existing project
-  keeps its files
+- **cli** (#660) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each text
+  file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not Workers),
+  which the server sends in place of the larger file. Not breaking: an existing project keeps its
+  files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
 - **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
   default bearer header document guarded routes as `bearerAuth` automatically when the app and its
@@ -213,21 +213,21 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — A statement the database cancelled (PostgreSQL `57014`, MySQL
   `3024`) answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
-- **cli** (#PENDING) — `start:dev` restarts the full-stack server on edits under `src/` or
+- **cli** (#660) — `start:dev` restarts the full-stack server on edits under `src/` or
   `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
   `wrangler dev`. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
-- **cli** (#PENDING) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header
-  and sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route
-  errors. Not breaking: an existing project keeps its files
+- **cli** (#660) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header and
+  sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route errors.
+  Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
-- **cli** (#PENDING) — Generated full-stack module unit tests run through `withModuleContext` in
+- **cli** (#660) — Generated full-stack module unit tests run through `withModuleContext` in
   `test/support/context.ts`, which gives each test an empty in-memory database when
   `@setu-ts/database-plugin` is installed.
-- **cli** (#PENDING) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
+- **cli** (#660) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
   `radix-ui` in `optimizeDeps.include`, so the dev server no longer discovers them on the first page
   load and reloads it.
-- **common, static-plugin, react-router-plugin** (#PENDING) — Text file types are sent with
+- **common, static-plugin, react-router-plugin** (#660) — Text file types are sent with
   `charset=utf-8` (`text/*`, JavaScript, `application/json`), so a browser no longer guesses the
   encoding of a served file.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
@@ -308,11 +308,11 @@ All notable changes to this project are documented here. The format follows
   field is null (`IS NULL`); it matched none.
 - **database-plugin** (PR pending) — The memory adapter matches a `Date` by its instant in `where`,
   `eq` and `in`.
-- **cli** (#PENDING) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
+- **cli** (#660) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
   500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
   Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
-- **cli** (#PENDING) — The generated page test looks for the record it created, by a unique value,
+- **cli** (#660) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
 - **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
   options into a plugin call that holds a comment.
