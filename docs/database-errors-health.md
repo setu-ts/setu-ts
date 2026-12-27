@@ -246,7 +246,8 @@ other value with a `TypeError`, a masked 500. A page cursor that holds a value o
 its column is refused with `InvalidCursorError` (400).
 
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
-field, is refused with `UnknownPayloadFieldError` (400).
+field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
+`fields`.
 
 On Prisma the data of a write names the columns of the model; another name, such as a relation, is
 refused with `UnknownPayloadFieldError` (400). A client whose models show no `fields` cannot tell a

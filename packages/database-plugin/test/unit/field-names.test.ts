@@ -308,7 +308,11 @@ describe('a tenant store on Prisma', () => {
       at: new Date(0),
       bytes: new Uint8Array(1),
       n: { d: [1], e: 0, s: 1, toFixed: () => '1' },
-      js: { _getName: () => 'DbNull' },
+      js: new (class {
+        _getName(): string {
+          return 'DbNull';
+        }
+      })(),
       none: null,
       tags: ['x'],
     };

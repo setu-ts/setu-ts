@@ -246,9 +246,9 @@ type DynamoDB, Cosmos DB or Bigtable refuses, such as a number for a text key, a
 **Who:** applications on Prisma whose `select` names a relation or a computed field.
 
 On Prisma, `select` takes the columns of the model. Another name, such as a relation or a computed
-field of a client extension, is refused with `UnknownPayloadFieldError` (400). Read related rows
-through their own repository, or with your Prisma client. Leave `select` out to get the computed
-fields.
+field of a client extension, is refused with `UnknownPayloadFieldError` (400), unless the client's
+models show no `fields`. Read related rows through their own repository, or with your Prisma client.
+Leave `select` out to get the computed fields.
 
 ### Query options of `IRepository` are checked against the entity type
 

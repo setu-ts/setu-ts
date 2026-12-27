@@ -1830,8 +1830,19 @@ function isOneValue(value: object | null): boolean {
     isDate(value) ||
     ArrayBuffer.isView(value) ||
     isDecimal(value) ||
-    typeof (value as { _getName?: unknown })._getName === 'function'
+    isMark(value, '_getName')
   );
+}
+
+/**
+ * Whether `value` is a mark of Prisma, which it knows by a method: `Prisma.skip` by `ifUndefined`,
+ * `Prisma.DbNull` and its like by `_getName`. An object with a field, or a `toJSON()`, is none.
+ */
+function isMark(value: object, method: 'ifUndefined' | '_getName'): boolean {
+  const { [method]: known, toJSON } = value as Record<string, unknown>;
+  if (typeof known !== 'function' || typeof toJSON === 'function') return false;
+  for (const _name in value) return false;
+  return true;
 }
 
 /** Whether `value` has the shape Prisma reads as a decimal. */
@@ -1947,8 +1958,8 @@ function checkOwnColumns(
     const value = data[name];
     if (typeof value === 'function') return true;
     if (typeof value !== 'object' || Array.isArray(value) || isOneValue(value)) return false;
-    // `Prisma.skip` leaves the field out.
-    return typeof (value as { ifUndefined?: unknown }).ifUndefined !== 'function';
+    // `isOneValue` takes `null`.
+    return !isMark(value as object, 'ifUndefined');
   });
   if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
 }

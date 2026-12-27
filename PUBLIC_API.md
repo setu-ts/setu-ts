@@ -2795,7 +2795,7 @@ fixed detail `The query options are not valid.`, before any query runs and on ev
   or `Float` field. The paths of one `filter` hold at most 10,000 names together below their fields.
   `orderBy` takes `'asc'` or `'desc'`; `select` takes field names; on Prisma they are the columns of
   the model, and another name, such as a relation or a computed field, is refused with
-  `UnknownPayloadFieldError` (400).
+  `UnknownPayloadFieldError` (400), unless the client's models show no `fields`.
 - A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
   with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
   may begin with `$`.

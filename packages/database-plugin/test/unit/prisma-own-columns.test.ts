@@ -114,7 +114,12 @@ class Skip {
   }
 }
 const decimal = { s: 1, e: 0, d: [1], toFixed: () => '1' };
-const dbNull = { _getName: () => 'DbNull' };
+class DbNull {
+  _getName(): string {
+    return 'DbNull';
+  }
+}
+const dbNull = new DbNull();
 const skip = new Skip();
 const OWN: readonly { label: string; data: Row; sent?: Row }[] = [
   { label: 'key columns', data: { id: 1, score: 2 } },
@@ -198,6 +203,28 @@ describe('the data of a write through Prisma names columns of the model only', (
     expect(sent).toHaveBeenCalled();
     const all = [...written, ...sent.mock.calls.map(([args]) => args.data)];
     for (const data of all) expect(data['lines']).toBeUndefined();
+  });
+
+  it('takes Prisma.skip and Prisma.DbNull with no field of their own only', async () => {
+    const { written, service } = await database(null);
+    const related = { create: { title: 'x' } };
+    for (const lines of [
+      Object.assign(new Skip(), related),
+      Object.assign(new DbNull(), related),
+      new (class extends Skip {
+        toJSON = () => related;
+      })(),
+      new (class extends DbNull {
+        toJSON(): unknown {
+          return related;
+        }
+      })(),
+    ]) {
+      for (const [way, run] of WRITES({ lines })) {
+        await expect(run(service), way).rejects.toBeInstanceOf(UnknownPayloadFieldError);
+      }
+    }
+    expect(written).toEqual([]);
   });
 
   it('refuses a function from a client that lists no fields', async () => {
