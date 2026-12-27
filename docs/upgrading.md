@@ -111,14 +111,16 @@ Tests that relied on development records now start with an empty database.
 **Who:** full-stack projects on Cloudflare Workers with more than one test file.
 
 Add `--test-concurrency=1` before the quoted pattern in the `test` and `test:e2e` scripts of
-`package.json`. Each test file builds the project, and one build deletes what another file reads.
+`package.json`. Each test file that starts the Worker builds the project, and one build deletes what
+another file reads.
 
 ### A Deno application ends with `SIGHUP` after its terminal closes
 
 **Who:** Deno applications whose supervisor reads the exit status after sending `SIGHUP`.
 
-After `app.stop()`, `runtime.exit(0)` now ends the process with that signal: a shell reports 129.
-Accept 129 for a clean stop, or send `SIGTERM`, which still exits with 0.
+After a `SIGHUP`, `runtime.exit()` now ends the process with that signal, whatever code you pass: a
+shell reports 129 for a clean stop (was 0) and for a failed one (was 1). Accept 129 and read the log
+to tell them apart, or send `SIGTERM`, which keeps the exit code.
 
 ### `serverBuild` and `serverBuildPath` are checked at start
 

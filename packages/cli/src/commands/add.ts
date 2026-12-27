@@ -6378,7 +6378,7 @@ async function addOne(
           edits.push({ path, contents: checked });
         else
           deps.log(
-            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when .env.test names no DATABASE_URL or process.env.DATABASE_URL is another address.`,
+            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when .env.test names no DATABASE_URL, its address contains \${, or process.env.DATABASE_URL is another address.`,
           );
       }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);

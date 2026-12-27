@@ -218,7 +218,8 @@ setu db:migrate -- --verbose --dry
   `ConfigPlugin`, `loadConfig` or a starter's `config` option, imported from its package. It does
   not guess at anything else, such as a computed value (`file()`, `'.env.' + name`), an imported
   one, options it cannot follow, calls that disagree, or a path like `./.env` or one outside the
-  project.
+  project. Only `setu.config.ts` is read: with a plugin imported ready-made from another file, the
+  CLI finds no `envFilePath` and uses `.env` on Node and Bun.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

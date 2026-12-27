@@ -462,6 +462,63 @@ const READINGS: readonly ReadingRow[] = [
     `${CONFIG_ONLY_IMPORT}\nconst a = '.env.local';\nconst b = a;\nlog(a, b);\nConfigPlugin({ envFilePath: b });`,
     PATHS_LOCAL,
   ],
+  ['createApp from another file', `export { createApp } from './src/app.ts';`, UNREADABLE],
+  ['everything exported from another file', `export * from './src/app.ts';`, UNREADABLE],
+  [
+    'a plugin list from another file',
+    `import { plugins } from './src/plugins.ts';\ncreateApplication({ plugins });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list built by another file',
+    `import { makePlugins } from './src/plugins.ts';\ncreateApplication({ plugins: [a(), ...makePlugins()] });`,
+    UNREADABLE,
+  ],
+  [
+    'the package loaded by import()',
+    `const { ConfigPlugin } = await import('@setu-ts/config-plugin');\nConfigPlugin(options);`,
+    UNREADABLE,
+  ],
+  [
+    'the package loaded by require',
+    `import cfg = require('@setu-ts/config-plugin');\ncfg.ConfigPlugin(options);`,
+    UNREADABLE,
+  ],
+  [
+    'options that set their prototype',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ __proto__: options });`,
+    UNREADABLE,
+  ],
+  [
+    'an instance beside another path',
+    `${CONFIG_IMPORT}\nloadConfig(runtime, { envFilePath: '.env.local' });\nConfigPlugin({ instance, envFilePath: '.env' });`,
+    UNREADABLE,
+  ],
+  [
+    "one of the project's own plugins imported",
+    `import { audit } from './src/audit.ts';\ncreateApplication({ plugins: [audit()] });`,
+    ABSENT,
+  ],
+  [
+    'options shared by both calls',
+    `${CONFIG_IMPORT}\nconst options = { envFilePath: '.env.local' };\nconst instance = await loadConfig(runtime, options);\nConfigPlugin({ ...options, instance });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a member and a key named like the import',
+    `${CONFIG_IMPORT}\nhelpers.loadConfig({ loadConfig: 1 });\nConfigPlugin({ envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'an inline npm specifier',
+    `import { ConfigPlugin } from 'npm:@setu-ts/config-plugin@^0.14.0';\nConfigPlugin({ envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'the list of plugins the CLI generates',
+    "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\ncreateApplication({ plugins: [a(), ...GENERATED_PLUGINS] });",
+    ABSENT,
+  ],
 ];
 
 describe('reading envFilePath from the tree', () => {
@@ -670,6 +727,22 @@ describe('the walk ends on hostile shapes', () => {
     lines.push(`ConfigPlugin({ envFilePath: c${4_999} });`);
     // The chain is longer than the follow bound, so the reader refuses.
     expect(await envFileDeclaration(lines.join('\n'))).toEqual(UNREADABLE);
+  });
+
+  it('answers a chain in which each constant spreads the one before it twice', async () => {
+    const lines = [CONFIG_ONLY_IMPORT, 'const c0 = { x: 1 };'];
+    for (let index = 1; index < 60; index++)
+      lines.push(
+        `const c${index} = { ...c${index - 1}, ...c${index - 1} };`,
+        `ConfigPlugin({ envFilePath: '.env.local', ...c${index} });`,
+      );
+    // Two references outside a call make each name unreadable from the start.
+    expect(await envFileDeclaration(lines.join('\n'))).toEqual(UNREADABLE);
+    const inside = '{ ...c0, ...c0 }';
+    let nested = inside;
+    for (let index = 1; index < 14; index++) nested = `{ ...${nested}, ...${nested} }`;
+    const source = [CONFIG_ONLY_IMPORT, 'const c0 = { x: 1 };', `ConfigPlugin(${nested});`];
+    expect(await envFileDeclaration(source.join('\n'))).toEqual(UNREADABLE);
   });
 
   it('answers a chain in which each constant names the one before it twice', async () => {

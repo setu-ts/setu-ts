@@ -31,6 +31,7 @@ import type { AstNode } from './ast.ts';
 import { identifierName, isNode, nodeList, stringValue, unwrapValue } from './ast.ts';
 import { loadConfigParser, parseFile } from './config-ast.ts';
 import { valueImports } from './import-bindings.ts';
+import { GENERATED_PLUGINS_EXPORT } from '../seams/plugins.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 
 /** What a configuration's `envFilePath` property says, read without executing it. */
@@ -62,13 +63,16 @@ const SECOND_ARGUMENT_EXPORTS: ReadonlySet<string> = new Set([
   'createFullStackAppFromConfig',
 ]);
 
-/** The 1-based argument holding the loading options of a recognised factory. */
+/** The zero-based index of the argument holding a recognised factory's loading options. */
 function optionsIndexOf(name: string): number {
   return SECOND_ARGUMENT_EXPORTS.has(name) ? 1 : 0;
 }
 
 /** The follow limit, so chains and cycles end (`const a = b; const b = a`). */
 const FOLLOW_LIMIT = 8;
+
+/** How many spreads one file may make the reader resolve before it refuses. */
+const SPREAD_WORK_LIMIT = 10_000;
 
 /** How deep the spread analysis may follow nested literals before refusing. */
 const SPREAD_DEPTH_LIMIT = 64;
@@ -107,6 +111,7 @@ const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
   'TSEnumBody',
   'TSEnumMember',
   'TSImportEqualsDeclaration',
+  'TSExternalModuleReference',
   'TSExportAssignment',
 ]);
 
@@ -136,8 +141,16 @@ interface WalkFacts {
   readonly declarations: Map<string, NameDeclarations>;
   /** How often each name is referenced in a value position. */
   readonly references: Map<string, number>;
-  /** The recognised factory calls, in source order. */
+  /** The names with a reference that could change the object they hold. */
+  readonly changeable: Set<string>;
+  /** The recognised factory calls. */
   readonly calls: RecognizedCall[];
+  /** The nodes of those calls. */
+  readonly callNodes: Set<AstNode>;
+  /** Spreads resolved so far, held under {@linkcode SPREAD_WORK_LIMIT}. */
+  spreadWork: number;
+  /** A factory, or the plugin list, comes from where the reader cannot look. */
+  delegated: boolean;
   /** A recognised function was used in a way that could alias it. */
   misused: boolean;
   /** Where the name `envFilePath` occurs outside a type: the node holding each use. */
@@ -179,6 +192,8 @@ interface WalkFrame {
   readonly insideImport: boolean;
   /** Whether identifiers in this subtree bind rather than reference. */
   readonly binding: boolean;
+  /** Inside the arguments of a recognised call, which changes no option it is given. */
+  readonly inOptions: boolean;
   /** The declaration kind, held while descending to a declarator's pattern. */
   readonly constKind: string | undefined;
 }
@@ -192,6 +207,7 @@ function rootFrame(program: AstNode): WalkFrame {
     inType: false,
     insideImport: false,
     binding: false,
+    inOptions: false,
     constKind: undefined,
   };
 }
@@ -304,17 +320,23 @@ function isCalleeOf(parent: AstNode | undefined, key: string | undefined): boole
  * @param program - The parsed program
  * @param functionLocals - Recognised named imports, by local binding
  * @param namespaceLocals - Recognised namespace imports, by local binding
+ * @param relativeLocals - Names imported from the project's own files
  * @returns The collected facts
  */
 function collectFacts(
   program: AstNode,
   functionLocals: ReadonlyMap<string, { readonly specifier: string; readonly name: string }>,
   namespaceLocals: ReadonlyMap<string, string>,
+  relativeLocals: ReadonlySet<string>,
 ): WalkFacts {
   const facts: WalkFacts = {
     declarations: new Map(),
     references: new Map(),
+    changeable: new Set(),
     calls: [],
+    callNodes: new Set(),
+    spreadWork: 0,
+    delegated: false,
     misused: false,
     nameUses: new Set(),
     answered: new Set(),
@@ -330,6 +352,7 @@ function collectFacts(
       const call = recognizeCall(node, functionLocals, namespaceLocals);
       if (call !== undefined) {
         facts.calls.push(call);
+        facts.callNodes.add(node);
       } else {
         const namespace = identifierName(node.callee);
         if (namespace !== undefined && namespaceLocals.has(namespace)) {
@@ -366,6 +389,8 @@ function collectFacts(
       inspectText(frame, facts);
     }
 
+    if (isDelegation(frame, relativeLocals)) facts.delegated = true;
+
     const subtreeInType = frame.inType || isTypeOnlyNode(node);
     for (const [field, value] of Object.entries(node)) {
       if (META_FIELDS.has(field)) continue;
@@ -375,6 +400,7 @@ function collectFacts(
         inType: subtreeInType,
         insideImport: frame.insideImport || node.type === 'ImportDeclaration',
         binding: childBinding(node, field, frame.binding),
+        inOptions: frame.inOptions || (field === 'arguments' && facts.callNodes.has(node)),
         constKind:
           node.type === 'VariableDeclaration' && typeof node.kind === 'string'
             ? node.kind
@@ -388,6 +414,59 @@ function collectFacts(
     }
   }
   return facts;
+}
+
+/** The name an expression starts from: `a` in `a.b()`. */
+function rootName(value: unknown): string | undefined {
+  let node = isNode(value) ? unwrapValue(value) : undefined;
+  while (node !== undefined) {
+    const next = node.object ?? node.callee ?? node.argument;
+    if (!isNode(next)) return identifierName(node);
+    node = unwrapValue(next);
+  }
+  return undefined;
+}
+
+/**
+ * Whether a node hands the configuration to code this reader does not see: a
+ * recognised package loaded by `import()` or `require()`, `createApp`
+ * re-exported from another file, or a `plugins` list that comes, or is spread,
+ * from one. A single imported plugin is not reported, because a project's own
+ * plugins are imported that way too.
+ */
+function isDelegation(frame: WalkFrame, relativeLocals: ReadonlySet<string>): boolean {
+  const { node, parent } = frame;
+  if (node.type === 'StringLiteral')
+    return (
+      RECOGNIZED_EXPORTS.has(packageOf(stringValue(node) ?? '')) &&
+      parent?.type !== 'ImportDeclaration' &&
+      parent?.type !== 'ExportNamedDeclaration'
+    );
+  if (node.type === 'ExportAllDeclaration') return isRelative(stringValue(node.source));
+  if (node.type === 'ExportNamedDeclaration')
+    return (
+      isRelative(stringValue(node.source)) &&
+      nodeList(node.specifiers).some((entry) =>
+        [identifierName(entry.exported), stringValue(entry.exported)].includes('createApp'),
+      )
+    );
+  if (node.type !== 'ObjectProperty' || memberKey(node).name !== 'plugins') return false;
+  const value = unwrapValue(propertyValue(node));
+  const sources =
+    value?.type === 'ArrayExpression'
+      ? nodeList(value.elements).filter((entry) => entry.type === 'SpreadElement')
+      : [value];
+  return sources.some((source) => relativeLocals.has(rootName(source) ?? ''));
+}
+
+/** Whether a specifier names a file of the project. */
+function isRelative(specifier: string | undefined): boolean {
+  return specifier?.startsWith('.') === true;
+}
+
+/** The package a specifier names, without Deno's inline `npm:`/`jsr:` prefix and version. */
+function packageOf(specifier: string): string {
+  return specifier.replace(/^(?:npm|jsr):\/?(@[^/]+\/[^@/]+)(?:@[^/]*)?$/, '$1');
 }
 
 /**
@@ -425,7 +504,13 @@ function inspectIdentifier(
     ((parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression') &&
       key === 'property' &&
       parent.computed !== true);
-  if (!isKeyish) reference(facts, name);
+  if (isKeyish) return;
+  // A recognised call, and a copy made for one, leave the object as it is.
+  const unchanged =
+    frame.inOptions &&
+    (parent?.type === 'SpreadElement' || (parent !== undefined && facts.callNodes.has(parent)));
+  reference(facts, name);
+  if (!unchanged) facts.changeable.add(name);
   if (functionLocals.has(name) && !isCalleeOf(parent, key)) {
     // The recognised factory appears as a value: it can be bound to another
     // name, so no call of that name can be trusted either.
@@ -454,9 +539,8 @@ function inspectText(frame: WalkFrame, facts: WalkFacts): void {
  * Follows a name to its value: exactly one `const` declaration with a plain
  * name, anywhere in the file, followed at most a bounded number of steps, so
  * a cycle (`const a = b, b = a`) ends. Unless the value is a constant that
- * cannot change, every name on the way may be referenced only once besides its
- * declaration: any other reference could change it. That also keeps the work
- * bounded, since each such value is then reached along one path.
+ * cannot change, a name on the way that is referenced more than once may only
+ * be given to recognised calls: any other reference could change it.
  */
 function followName(name: string, steps: number, facts: WalkFacts): FollowedValue {
   if (name === 'undefined' && !facts.declarations.has('undefined')) return { kind: 'undefined' };
@@ -466,7 +550,9 @@ function followName(name: string, steps: number, facts: WalkFacts): FollowedValu
     return { kind: 'unknown' };
   const value = followValue(entry.init, steps + 1, facts);
   if (value.kind !== 'node' || CONSTANT_LITERALS.has(value.node.type)) return value;
-  return (facts.references.get(name) ?? 0) > 1 ? { kind: 'unknown' } : value;
+  return (facts.references.get(name) ?? 0) > 1 && facts.changeable.has(name)
+    ? { kind: 'unknown' }
+    : value;
 }
 
 /** The values nothing can change after their declaration. */
@@ -562,6 +648,8 @@ function memberKey(entry: AstNode): { readonly name?: string; readonly constant:
   const key = isNode(entry.key) ? entry.key : entry;
   if (entry.computed !== true) {
     const name = identifierName(key) ?? stringValue(key);
+    // It sets the object the missing properties are read from.
+    if (name === '__proto__' && entry.shorthand !== true) return { constant: false };
     return name === undefined ? { constant: true } : { name, constant: true };
   }
   const inner = unwrapValue(key);
@@ -594,9 +682,12 @@ function isUndefinedValue(entry: AstNode): boolean {
  * declaration rules. Anything else is an unknown shape; `undefined`, `null`
  * and `false` spread nothing. Depth-bounded, so a hostile tree ends.
  */
-function spreadableValues(argument: AstNode, facts: WalkFacts, depth: number): readonly AstNode[] {
-  const inner = unwrapValue(argument);
-  if (inner === undefined || depth > SPREAD_DEPTH_LIMIT) return [argument];
+function spreadableValues(node: AstNode, facts: WalkFacts, depth: number): readonly AstNode[] {
+  const inner = unwrapValue(node);
+  // Names can be spread more than once, so the depth alone does not bound the work.
+  facts.spreadWork += 1;
+  if (inner === undefined || depth > SPREAD_DEPTH_LIMIT || facts.spreadWork > SPREAD_WORK_LIMIT)
+    return [node];
   if (inner.type === 'ObjectExpression') return [inner];
   if (inner.type === 'ConditionalExpression') {
     const consequent = isNode(inner.consequent)
@@ -744,7 +835,7 @@ type CallAnswer =
   | { readonly kind: 'paths'; readonly paths: readonly string[] }
   | { readonly kind: 'absent' }
   | { readonly kind: 'unreadable' }
-  | { readonly kind: 'instance' };
+  | { readonly kind: 'instance'; readonly beside: CallAnswer };
 
 /** Turns a property reading into the call's answer. */
 function answerOfProp(reading: ObjectReading['prop'], facts: WalkFacts): CallAnswer {
@@ -757,7 +848,12 @@ function answerOfProp(reading: ObjectReading['prop'], facts: WalkFacts): CallAns
 /** The answer of one object of loading options. */
 function answerOfOptions(literal: AstNode, facts: WalkFacts): CallAnswer {
   const reading = readObject(literal, 'envFilePath', facts, 0);
-  if (reading.instance === 'set') return { kind: 'instance' };
+  if (reading.instance === 'set')
+    return {
+      kind: 'instance',
+      beside:
+        reading.prop.kind === 'value' ? answerOfProp(reading.prop, facts) : { kind: 'absent' },
+    };
   // It loads `envFilePath`, or ignores it for an instance: no telling which.
   if (reading.instance === 'maybe') return { kind: 'unreadable' };
   return answerOfProp(reading.prop, facts);
@@ -819,8 +915,10 @@ function sameDeclaration(
  *   factory's `config` arm from the starter packages — or by several such
  *   calls that agree. ConfigPlugin loads them in order and an earlier file
  *   overrides a later one.
- * - `absent`: it is certain that the configuration sets no `envFilePath` —
- *   no recognised call sets one, or one sets it explicitly to `undefined`.
+ * - `absent`: this file sets no `envFilePath` — it holds no recognised call,
+ *   its calls set none, or one sets it explicitly to `undefined`. Only this
+ *   file is read: a call in another file goes unseen unless `createApp` or the
+ *   `plugins` list visibly comes from there, which is `unreadable`.
  * - `unreadable`: anything else. A value the reader cannot prove (a
  *   computed string, a name it cannot follow, a spread it cannot bound), a
  *   call used through another name, calls that disagree, a set `instance`
@@ -840,7 +938,9 @@ function sameDeclaration(
  * @example Reading what a generated project loads
  * ```typescript
  * const declaration = await envFileDeclaration(configText);
- * if (declaration.kind === 'paths') writeSecret(declaration.paths.at(-1));
+ * // Never `.env.test`, which is committed.
+ * const file = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
+ * if (file !== undefined) writeSecret(file);
  * ```
  */
 export async function envFileDeclaration(configSource: string): Promise<EnvFileDeclaration> {
@@ -849,14 +949,19 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   if (parsed === undefined) return { kind: 'unreadable' };
   const functionLocals = new Map<string, { readonly specifier: string; readonly name: string }>();
   const namespaceLocals = new Map<string, string>();
+  const relativeLocals = new Set<string>();
   for (const binding of valueImports(parsed.program)) {
-    const names = RECOGNIZED_EXPORTS.get(binding.specifier);
+    // The list `setu generate plugin` keeps holds the project's own plugins only.
+    if (isRelative(binding.specifier) && binding.imported !== GENERATED_PLUGINS_EXPORT)
+      relativeLocals.add(binding.local);
+    const specifier = packageOf(binding.specifier);
+    const names = RECOGNIZED_EXPORTS.get(specifier);
     if (names === undefined) continue;
-    if (binding.imported === undefined) namespaceLocals.set(binding.local, binding.specifier);
+    if (binding.imported === undefined) namespaceLocals.set(binding.local, specifier);
     else if (names.includes(binding.imported))
-      functionLocals.set(binding.local, { specifier: binding.specifier, name: binding.imported });
+      functionLocals.set(binding.local, { specifier, name: binding.imported });
   }
-  const facts = collectFacts(parsed.program, functionLocals, namespaceLocals);
+  const facts = collectFacts(parsed.program, functionLocals, namespaceLocals, relativeLocals);
   // A second declaration can shadow the import, so a call may be another function's.
   const shadowed = [...functionLocals.keys(), ...namespaceLocals.keys()].some(
     (local) => facts.declarations.get(local)?.count !== 1,
@@ -885,6 +990,19 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
         : { kind: 'absent' }
       : { kind: 'unreadable' };
   }
+  // An instance that is undefined when the application runs leaves the path
+  // written beside it in force, so that path must be the same one.
+  if (
+    result.kind === 'paths' &&
+    answers.some(
+      (answer) =>
+        answer.kind === 'instance' &&
+        answer.beside.kind !== 'absent' &&
+        !(answer.beside.kind === 'paths' && sameDeclaration(answer.beside, result)),
+    )
+  )
+    return { kind: 'unreadable' };
+  if (answers.length === 0 && facts.delegated) return { kind: 'unreadable' };
   // Another use of the name could change what the application loads, so it
   // forbids `absent` — only a certain `paths` answer may ignore it.
   if (result.kind !== 'paths' && [...facts.nameUses].some((use) => !facts.answered.has(use)))

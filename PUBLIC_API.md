@@ -1112,7 +1112,10 @@ too.
 
 `onSignal` registers a process-termination handler so an application can run `app.stop()` — its
 shutdown hooks, discovery deregistration, and broker disconnects — before the process dies. Handlers
-are additive and are never removed: a process that received a termination signal is ending.
+are additive and are kept until `exit()`: a process that received a termination signal is ending. On
+Deno, `exit()` after a `SIGHUP` ends the process with that signal, so a shell reports 129 whatever
+code you pass, and `deno run --watch` ends too. `unload` listeners do not run then, and a `SIGHUP`
+listener of your own on `Deno` keeps the plain exit.
 
 It is the one member absent for **two unrelated reasons**, and a caller must treat both the same way
 (`runtime.onSignal?.(...)`). Cloudflare Workers omits it because an isolate is evicted rather than

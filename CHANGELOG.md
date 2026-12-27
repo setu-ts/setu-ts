@@ -13,8 +13,8 @@ All notable changes to this project are documented here. The format follows
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **BREAKING — runtime** (#PENDING) — On Deno, an application that stops on `SIGHUP` ends with that
-  signal, so its exit status is 129 instead of 0, and `deno run --watch` no longer keeps running
-  after its terminal closes
+  signal, so its exit status is 129 whatever code it exits with, and `deno run --watch` no longer
+  keeps running after its terminal closes
   ([upgrade step](docs/upgrading.md#a-deno-application-ends-with-sighup-after-its-terminal-closes)).
 
 ### Added

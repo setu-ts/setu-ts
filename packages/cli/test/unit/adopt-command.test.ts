@@ -1217,6 +1217,25 @@ describe('runAdoptCommand', () => {
       expect(h.out.text()).toContain('move it into apps/svc/config/.env by hand');
     });
 
+    it.each([
+      ["'app.' + 'env'", 'names its dotenv file in a form the CLI cannot read'],
+      ["['.env.local', '.env']", 'names several dotenv files'],
+    ])('moves no dotenv file for envFilePath: %s, and prints the step', async (value, reason) => {
+      const h = harness({
+        ...PROJECT,
+        '/work/svc/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          `export const config = ConfigPlugin({ envFilePath: ${value} });\n`,
+        '/work/svc/.env': 'SECRET=1\n',
+      });
+
+      expect(await h.run([])).toBe(0);
+
+      expect(h.fs.read('/work/svc/.env')).toBe('SECRET=1\n');
+      expect(h.out.text()).toContain(`setu.config.ts ${reason}, so none was moved`);
+      expect(h.out.text()).toContain('into apps/svc by hand');
+    });
+
     it('prints the by-hand note only after the conversion succeeds', async () => {
       const h = withEnv('config/.env', {
         '/work/svc/config/.env': 'SECRET=1\n',

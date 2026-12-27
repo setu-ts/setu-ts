@@ -361,9 +361,9 @@ setu devtool enable                     # a standalone project that already exis
   printed when it lacks the service.
 - The connection variable is appended to the dotenv file (with its local default) and its `.example`
   (empty) only where the file exists and does not already assign it. The file is the `envFilePath`
-  `setu.config.ts` declares (the last entry of an array). When none is declared, or it cannot be
-  read (a variable, a template literal), nothing is written and the command says where to set it.
-  Changing an existing value is a manual edit.
+  `setu.config.ts` declares (the last entry of an array). When none is declared, or the CLI cannot
+  read it (a computed value such as `'.env.' + name`, or an imported one), nothing is written and
+  the command says where to set it. Changing an existing value is a manual edit.
 
 ### The Redis client
 
@@ -421,7 +421,7 @@ setu devtool enable                     # a standalone project that already exis
   a `dev` script it will not keep, diagnostics in production dependencies, a stale `scripts/dev.mjs`
   or `scripts/dev.ts` without the handoff (delete it and re-run), Bun and Workers, starter-composed
   templates, and known legacy factories. Each refusal names its remedy.
-- When `envFilePath` is not literal paths, a `dev` script of `setu`'s shape whose
+- When the CLI cannot read `envFilePath`, a `dev` script of `setu`'s shape whose
   `--env-file-if-exists` values pass the literal-path rule is kept as written. Otherwise the refusal
   names the `package.json`, the configuration and the line to write (with a `{file}` placeholder).
 - A legacy factory must widen its signature and pass the composition through to `createApplication`:

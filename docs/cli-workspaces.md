@@ -326,8 +326,8 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` inside
   a folder that moves, such as `src/`, goes with it, and the member's `.gitignore` names it; remove
   that line when you commit the file on purpose. Any other is left in place and the step to move it
-  by hand is printed. So is one in a `.git`, `.setu-ts` or `node_modules` folder, or with such a
-  name, and the run says so.
+  by hand is printed, as it is when `envFilePath` lists several files or the CLI cannot read it. So
+  is one in a `.git`, `.setu-ts` or `node_modules` folder, or with such a name, and the run says so.
 - Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
   planned write that would overwrite a file the conversion is about to move. It lists every
   collision first, exits 1, writing nothing, names the project's source file and its destination and

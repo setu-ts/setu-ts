@@ -29,7 +29,7 @@ import type { IFileSystem, StatResult } from '@setu-ts/common';
 import { CONFIG_MODULE } from '../constants.ts';
 import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
 import { isCoveredDotenvName } from '../templates/env-file.ts';
-import { configuredEnvFilePath } from '../diagnostics/env-declaration.ts';
+import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
 import {
   configNamesEnvTest,
   ENV_TEST_FILE,
@@ -375,7 +375,17 @@ export async function planAdoption(
   let envFilePath: string | undefined;
   const creates: AdoptCreatedFile[] = [];
   const ignoreRules: string[] = [];
-  const configuredPath = await configuredEnvFilePath(source);
+  const declaration = await envFileDeclaration(source);
+  const configuredPath =
+    declaration.kind === 'paths' && declaration.paths.length === 1
+      ? declaration.paths[0]
+      : undefined;
+  if (configuredPath === undefined && declaration.kind !== 'absent')
+    notes.push(
+      `${CONFIG_MODULE} ${declaration.kind === 'paths' ? 'names several dotenv files' : 'names its dotenv file in a form the CLI cannot read'}, ` +
+        `so none was moved: move each one the application loads into ${memberRoot} by hand and list it in ` +
+        `${joinPath(memberRoot, '.gitignore')}.`,
+    );
   // Inside a folder that moves, the file goes with it and its path still holds.
   const movesWithFolder =
     configuredPath?.includes('/') === true &&
