@@ -4,6 +4,7 @@
  * @module
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createConnectionErrorReporter } from '@setu-ts/common';
 import { RedisQuotaStore } from '../../src/quota/redis-quota-store.ts';
 import { RedisRateLimitStore } from '../../src/stores/redis-rate-limit-store.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -64,5 +65,30 @@ describe.each(STORES)('%s', (_name, open) => {
     )();
     expect(client.quit).not.toHaveBeenCalled();
     expect(client.disconnect).toHaveBeenCalledOnce();
+  });
+});
+
+describe('RedisRateLimitStore while it closes', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('opens no client again for a request that arrives meanwhile', async () => {
+    const client = { ...silentClient(), on: vi.fn(), off: vi.fn() };
+    const store = new RedisRateLimitStore({
+      client,
+      runtime: createFakeRuntime(),
+      connectionErrorReporter: createConnectionErrorReporter({
+        source: 'test',
+        logger: () => undefined,
+      }),
+    });
+    await store.increment('k', 1_000);
+    const attached = client.on.mock.calls.length;
+    const outcome = expect(store.disconnect()).rejects.toThrow('did not answer QUIT');
+    await store.increment('k', 1_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await outcome;
+    expect(client.on).toHaveBeenCalledTimes(attached);
+    expect(attached).toBeGreaterThan(0);
   });
 });

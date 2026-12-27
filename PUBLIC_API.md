@@ -6045,11 +6045,11 @@ Only requests of the first kind share a run of the handler.
 `Set-Cookie`; `Cache-Control` with `private`, `no-store` or `no-cache`, or one that cannot be read;
 `Vary: *`; a response that is stale at once; one that varies on more than ten headers or on a value
 longer than 1,024 characters; one whose tenant or locale changed after the lookup; one to a request
-with `AUTHENTICATION_FAILURE_STATE_KEY` set (its authentication failed); and one captured after a
-component set `PER_VISITOR_RESPONSE_STATE_KEY`. The session plugin sets that key at a request's
-first write, at a CSRF token read, and at a read of a restored session holding application data. A
-response captured after `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` was set is treated as varying on
-`Cookie`.
+with `AUTHENTICATION_FAILURE_STATE_KEY` set (its authentication could not be checked, or gave an
+unusable user); and one captured after a component set `PER_VISITOR_RESPONSE_STATE_KEY`. The session
+plugin sets that key at a request's first write, at a CSRF token read, and at a read of a restored
+session holding application data. A response captured after `COOKIE_DEPENDENT_RESPONSE_STATE_KEY`
+was set is treated as varying on `Cookie`.
 
 **`Vary`.** One entry is kept for each combination of the values of the named request headers. When
 `ctx.request.locale` is set it is part of the key, and `Accept-Language` alone makes no further
@@ -6991,8 +6991,8 @@ instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
   and a regeneration `superseded:<old id>` before deleting the row; every commit to a restored id
   checks them after its write and deletes its own write when one is present (a `'refused'` outcome,
   no `Set-Cookie`, one `debug` line with no id). It holds on a linearizable store that does not
-  evict live keys. Since 0.15.0 a commit or regeneration whose row is gone is refused even when the
-  store lost the marker, except a regeneration that another one overtook. `restoreRevocationCheck`
+  evict live keys. Since 0.15.0 a commit or regeneration whose row is gone is refused also without a
+  marker, except a regeneration whose id another regeneration has replaced. `restoreRevocationCheck`
   closes the one-round-trip window for a request that starts during a racing commit. Markers expire
   one second after `maxAge`, and a commit whose request loaded the session `maxAge` or more ago is
   refused (a regeneration or a `clear()` sign-out refused that way still revokes the old id); a
@@ -17291,7 +17291,7 @@ Pure functions: no store, no timer, no clock.
 | `responseCacheKey(input: ResponseCacheKeyInput): string`                            | The key for a method, tenant, locale and URL                                                                                                                                                                                                                   |
 | `isResponseCacheKey(key): boolean`                                                  | Whether a key is one of these                                                                                                                                                                                                                                  |
 | `varyNames(vary, localeInKey?)`                                                     | The header names in `Vary`, in lower case and sorted, or `'*'`                                                                                                                                                                                                 |
-| `variantKey(key, generation, names, headers, subtle): Promise<string \| undefined>` | The key of one `Vary` variant; `undefined` when a header value is too long                                                                                                                                                                                     |
+| `variantKey(key, generation, names, headers, subtle): Promise<string \| undefined>` | The key of one `Vary` variant; `undefined` for an invalid header name or a value that is too long                                                                                                                                                              |
 | `headerDifference(before, after): readonly StoredHeader[]`                          | The headers to store: what the handler and the middleware below the cache changed                                                                                                                                                                              |
 | `mergeStoredHeaders(current, stored)`                                               | The headers to set when a stored response is replayed                                                                                                                                                                                                          |
 | `SINGLE_RESPONSE_HEADERS`                                                           | Headers that belong to one response and are never stored                                                                                                                                                                                                       |
@@ -21156,8 +21156,9 @@ validates its binding too, where the adapter is built.
   checked on read and on write because the key cannot carry `Vary`; see
   [Cache Middleware](#cache-middleware) for who counts as credentialed. The options
   `credentialCookies` and `credentialHeaders` (since 0.15.0) are the same. A response is not stored
-  when its tenant or locale changed after the lookup; one warning says so. `ttlSeconds` writes
-  `max-age=N` on the stored copy only, never `public`.
+  when the caller's authentication could not be checked, or when its tenant or locale changed after
+  the lookup; one warning says so. `ttlSeconds` writes `max-age=N` on the stored copy only, never
+  `public`.
 - **Eviction (0.14.0).** `cacheApiKey({ url, tenant?, locale? }): string | undefined` returns the
   default key text (the middleware's default key calls it).
   `purgeCacheApi({ url, tenant?, locales? }, { cache? }): Promise<number>` deletes the entry for

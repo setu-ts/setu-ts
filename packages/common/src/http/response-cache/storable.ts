@@ -86,7 +86,7 @@ export type ResponseStoreRefusal =
   | 'set-cookie'
   /** A component marked the response as one visitor's. */
   | 'per-visitor'
-  /** The check of who the caller is failed, so the response may be an answer to that failure. */
+  /** The caller could not be checked, so the response may be an answer to that failure. */
   | 'authentication-failed'
   /** `Vary: *`: no request can be known to match. */
   | 'vary-star'
@@ -126,7 +126,7 @@ export interface StorableInput {
   /** Whether a component marked the response as one visitor's. */
   readonly perVisitor: boolean;
   /**
-   * Whether the check of who the caller is failed (`AUTHENTICATION_FAILURE_STATE_KEY` is set).
+   * Whether the caller could not be checked (`AUTHENTICATION_FAILURE_STATE_KEY` is set).
    * Such a response is stored for nobody.
    */
   readonly authenticationFailed: boolean;

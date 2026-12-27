@@ -264,8 +264,9 @@ export class RedisRateLimitStore implements RateLimitStore {
   }
 
   /**
-   * Closes the client this store has used, a given one too. It gets QUIT, and is ended with its
-   * `disconnect()` when it refuses that, does not answer within 5 seconds, or is not connected.
+   * Closes the client this store has used, a given one too. An open client gets QUIT, and is ended
+   * with its `disconnect()` when it refuses that or does not answer within 5 seconds. One that is
+   * not connected is ended at once.
    *
    * @throws What QUIT rejected with, or an error naming the 5 seconds
    */
@@ -277,10 +278,11 @@ export class RedisRateLimitStore implements RateLimitStore {
     const watch = this.#watch;
     const client = this.#client;
     this.#watch = undefined;
-    this.#client = null;
     try {
       if (client !== null) await closeOwnedRedisClient(client);
     } finally {
+      // Kept until here: a request during the close would otherwise open a client nobody closes.
+      this.#client = null;
       watch?.detach();
     }
   }

@@ -175,7 +175,7 @@ With `@setu-ts/database-plugin`, the cache knows whether the calling code runs i
 - **`cacheMiddleware`** stores the response after the commit too, when the transaction was opened
   around it. Until then no other request gets that response. This needs a cache of this plugin: any
   other `ICacheStore`, such as `KvCacheStore`, is written at once.
-- **Await your own work.** A `set` made after the transaction ended, or while it rolls back, is
+- **Await your own work.** A `set` made while the transaction commits or rolls back, or after it, is
   written at once. A transaction that a handler opens and does not await may still be open when
   `cacheMiddleware` stores the response.
 - A write after the commit that fails is logged and does not reach the caller.
@@ -372,8 +372,9 @@ variants of it were stored before; the same holds in this process on a cache tha
 A request is **credentialed** when it carries `Authorization`, `X-API-Key`, a header named in
 `credentialHeaders` or a credential cookie, when it has a signed-in principal, or when a guard of
 `@setu-ts/auth-plugin` or an authorization decorator decided about it. This is checked at the lookup
-and again after the handler. A response to a request whose authentication failed, for example
-because the user store was down, is stored for nobody.
+and again after the handler. A response to a request whose authentication could not be checked, or
+gave an unusable user, is stored for nobody. A refused credential is no such case: the rules for a
+request with a credential apply to it.
 
 | The request carries                              | It gets a stored response, and its own is stored, when        |
 | ------------------------------------------------ | ------------------------------------------------------------- |

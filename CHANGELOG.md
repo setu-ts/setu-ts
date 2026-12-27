@@ -453,7 +453,7 @@ All notable changes to this project are documented here. The format follows
 - **session-plugin** (PR pending) — A commit whose session row is gone is refused also with
   `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` replaced the row.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
-  store no response to a request whose authentication failed.
+  store no response to a request whose authentication could not be checked.
 - **common, cache, queue, scheduler, idempotency, auth** (PR pending) — Closing a Redis client waits
   at most 5 seconds for the answer to QUIT and then disconnects it, so a stop no longer hangs on a
   server that does not answer.

@@ -268,7 +268,7 @@ Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ c
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and
 `quit()`; node-redis can use common's `fromNodeRedis` adapter. The namespace must be non-empty and
 well-formed UTF-16. Redis passes caller data through KEYS/ARGV, uses atomic scripts and absolute
-expiry, and wraps failures with their original cause. `close()` quits the injected client, so
+expiry, and wraps failures with their original cause. `close()` ends the injected client, so
 dedicate that client to the store. The application owns the injected client's `'error'` listener;
 the store attaches none.
 

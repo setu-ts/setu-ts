@@ -363,10 +363,12 @@ export class SessionService implements ISessionService {
           store.read(source),
         ]);
         if (revoked) return this.#refused(ctx);
-        // Another regeneration may have replaced the row. It writes its marker before it deletes
-        // the row, so the marker is read after the row.
-        if (row === null && !(await this.#hasMarker(source, ['superseded']))) {
-          return await this.#refusedWithoutRow(ctx, session, source);
+        // Another regeneration may have replaced the row. It writes its link before it deletes the
+        // row, so the link is read after the row. A `superseded` marker alone does not show that:
+        // a regeneration that failed writes one too.
+        if (row === null && (await this.#successorOf(source)) === undefined) {
+          await this.revokeSuperseded(session);
+          return this.#refused(ctx);
         }
       } else if (this.#config.storeCommit === 'snapshot' && (await store.read(source)) === null) {
         return await this.#refusedWithoutRow(ctx, session, source);
@@ -683,15 +685,18 @@ export class SessionService implements ISessionService {
   }
 
   /**
-   * Refuses a commit whose row is gone. A request that cleared every application key is a sign-out
-   * even so, and also ends the session a regeneration moved the row to meanwhile.
+   * Refuses a commit whose row is gone. A request that called `clear()` and left no application key
+   * is a sign-out even so, and also ends the session a regeneration moved the row to meanwhile. One
+   * that deleted its last key is not: it may only have used up a one-time value.
    */
   async #refusedWithoutRow(
     ctx: IRequestContext,
     session: Session,
     source: string,
   ): Promise<SessionCommitOutcome> {
-    if (isCookieHeld(session.snapshot().data)) await this.#revoke(source, 'revoked');
+    if (session.wasCleared && isCookieHeld(session.snapshot().data)) {
+      await this.#revoke(source, 'revoked');
+    }
     return this.#refused(ctx);
   }
 

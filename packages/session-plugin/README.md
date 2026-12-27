@@ -124,11 +124,10 @@ before it) and must not evict a live key:
 | Cloudflare `KvSessionStore` (Workers KV)            | No: KV is eventually consistent, so a marker may be invisible elsewhere for seconds                            |
 | Your own `ISessionStore`                            | When it is linearizable and does not evict                                                                     |
 
-When a store loses a marker, a commit whose row is gone is still refused (since 0.15.0). Two cases
-stay open: a sign-out that lands, and loses its marker, between one commit's read of the row and its
-marker check; and on Workers KV, a location that still returns the deleted row. Your own store sees
-ids of the form `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids,
-holding the payload `{ "__setu_marker": "revoked" }` (or `"superseded"`), or
+Since 0.15.0 a commit whose row is gone is refused in most cases even when the store lost the
+marker, but only the stores marked Yes give the full guarantee. Your own store sees ids of the form
+`revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids, holding the payload
+`{ "__setu_marker": "revoked" }` (or `"superseded"`), or
 `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. The cookie strategy has no row to
 revoke; `signIn.sessionStamp` (above) is its answer.
 

@@ -177,8 +177,8 @@ describe('revocation markers', () => {
     expect(await service.commit(c.ctx, s)).toBe('written');
     expect(store.rows.get(`successor:${id}`)).toEqual({ __setu_marker: 'successor', next: s.id });
     expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded' });
-    // After the pre-check: the link, then the marker.
-    expect(store.calls.slice(1, 3)).toEqual([`write:successor:${id}`, `write:superseded:${id}`]);
+    // After the two reads: the link, then the marker.
+    expect(store.calls.slice(2, 4)).toEqual([`write:successor:${id}`, `write:superseded:${id}`]);
   });
 
   it('a failed link write still marks and deletes the old id, then rethrows', async () => {
@@ -378,6 +378,7 @@ describe('revocation markers', () => {
     expect(await service.commit(c.ctx, s)).toBe('written');
     expect(store.calls).toEqual([
       `read:revoked:${id}`,
+      `read:${id}`,
       `write:successor:${id}`,
       `write:superseded:${id}`,
       `destroy:${id}`,
@@ -456,7 +457,7 @@ describe('the commit fence', () => {
     store.calls.length = 0;
     s.regenerate();
     expect(await service.commit(c.ctx, s)).toBe('refused');
-    expect(store.calls).toEqual([`read:revoked:${id}`]);
+    expect(store.calls).toEqual([`read:revoked:${id}`, `read:${id}`]);
   });
 
   it('logs one debug line on refusal, carrying no id', async () => {

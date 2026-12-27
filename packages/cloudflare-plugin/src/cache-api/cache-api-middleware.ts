@@ -161,7 +161,7 @@ function defaultKey(ctx: IRequestContext): string | undefined {
  *   must not be reused, or its `Vary` names a request header that neither the key nor the rule for
  *   credentials covers;
  * - the response belongs to one visitor, or the tenant or the locale changed after the lookup;
- * - the check of who the caller is failed on this request.
+ * - the caller's authentication could not be checked on this request.
  *
  * Two platform properties are worth knowing before relying on this:
  * `caches.default` is **per-datacenter**, so it is a latency optimisation and

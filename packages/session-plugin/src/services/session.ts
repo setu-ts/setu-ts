@@ -192,6 +192,11 @@ export class Session implements ISession {
     return this.#destroyed;
   }
 
+  /** Whether {@linkcode Session.clear} was called. */
+  get wasCleared(): boolean {
+    return this.#cleared;
+  }
+
   /** Whether the id changed: `regenerate()`, or the commit-time rotation of a lifetime choice. */
   get wasRegenerated(): boolean {
     return this.#regenerated;

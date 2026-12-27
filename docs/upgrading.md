@@ -2515,8 +2515,8 @@ below 10 (or 125) if it must run first.
 
 **Who:** applications on the session store strategy (`@setu-ts/session-plugin`).
 
-- A commit writes this request's changes onto the current row, and a commit whose row is gone is
-  refused; set `storeCommit: 'snapshot'` to keep writing the whole payload.
+- A commit writes this request's changes onto the current row; set `storeCommit: 'snapshot'` to keep
+  writing the whole payload. A commit whose row is gone is refused.
 - A sign-out or regeneration writes a `revoked:<id>` or `superseded:<id>` marker beside the session
   rows, so a custom `ISessionStore` sees those ids; a commit finding its session revoked is refused
   and sends no cookie.
