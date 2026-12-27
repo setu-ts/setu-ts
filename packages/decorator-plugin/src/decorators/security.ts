@@ -125,6 +125,10 @@ function assertNonEmptyRestriction(
   if (names.length === 0) {
     throw new Error(`@${decorator}() requires at least one ${kind}.`);
   }
+  // No principal can hold a blank name, so it would refuse everybody.
+  if (names.some((name: unknown) => typeof name !== 'string' || name.trim() === '')) {
+    throw new Error(`@${decorator}() needs non-empty ${kind} names.`);
+  }
 }
 
 /**

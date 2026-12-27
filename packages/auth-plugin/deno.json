@@ -22,6 +22,7 @@
   "imports": {
     "@node-saml/node-saml": "npm:@node-saml/node-saml@^5",
     "@simplewebauthn/server": "npm:@simplewebauthn/server@14.0.3",
+    "@simplewebauthn/server/helpers": "npm:@simplewebauthn/server@14.0.3/helpers",
     "ioredis": "npm:ioredis@5.x",
     "redis": "npm:redis@6.x",
     "vitest": "npm:vitest@5.0.3",

@@ -90,14 +90,14 @@ describe('M131b 3.13 sessionStampMatches', () => {
         PRINCIPAL,
         digest('v1'),
       ),
-    ).toBe('match');
+    ).toBe(true);
     expect(
       await sessionStampMatches(
         check(() => 'v2'),
         PRINCIPAL,
         digest('v1'),
       ),
-    ).toBe('mismatch');
+    ).toBe(false);
     expect(compares.calls).toEqual([
       [digest('v1'), digest('v1')],
       [digest('v2'), digest('v1')],
@@ -111,24 +111,24 @@ describe('M131b 3.13 sessionStampMatches', () => {
         PRINCIPAL,
         null,
       ),
-    ).toBe('match');
+    ).toBe(true);
     expect(
       await sessionStampMatches(
         check(() => null),
         PRINCIPAL,
         digest('v1'),
       ),
-    ).toBe('mismatch');
+    ).toBe(false);
     expect(
       await sessionStampMatches(
         check(() => 'v1'),
         PRINCIPAL,
         null,
       ),
-    ).toBe('mismatch');
+    ).toBe(false);
   });
 
-  it('fails closed when the reader throws, rejects or returns a malformed value', async () => {
+  it('throws when the reader throws, rejects or returns a malformed value: nobody can tell', async () => {
     const readers: SessionStampCheck['read'][] = [
       () => {
         throw new Error('store down');
@@ -137,8 +137,8 @@ describe('M131b 3.13 sessionStampMatches', () => {
       () => 7 as unknown as string,
     ];
     for (const read of readers) {
-      expect(await sessionStampMatches(check(read), PRINCIPAL, digest('v1'))).toBe('reader-fault');
-      expect(await sessionStampMatches(check(read), PRINCIPAL, null)).toBe('reader-fault');
+      await expect(sessionStampMatches(check(read), PRINCIPAL, digest('v1'))).rejects.toThrow();
+      await expect(sessionStampMatches(check(read), PRINCIPAL, null)).rejects.toThrow();
     }
   });
 

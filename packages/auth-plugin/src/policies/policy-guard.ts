@@ -8,6 +8,7 @@ import {
   CAPABILITIES,
   respondWithError,
   respondWithAuthorizationFailure,
+  usablePrincipal,
   withSecurityMetadata,
 } from '@setu-ts/common';
 import type {
@@ -177,7 +178,7 @@ export function requirePolicy<A extends string, T>(
       respondWithAuthorizationFailure(ctx, 'not-configured');
       return;
     }
-    const user = ctx.request.user ?? null;
+    const user = usablePrincipal(ctx.request.user) ?? null;
     const service = ctx.services.get<IAuthorizationPolicyService>(
       CAPABILITIES.AUTHORIZATION_POLICIES,
     );

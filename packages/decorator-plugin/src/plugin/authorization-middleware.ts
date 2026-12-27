@@ -25,18 +25,22 @@ import type {
 import {
   CAPABILITIES,
   respondWithAuthorizationFailure,
+  usablePrincipal,
   withSecurityMetadata,
 } from '@setu-ts/common';
 
 /**
  * Brand carried by every appended middleware, so M57's `deriveSecurity` sees
  * a decorated route's enforcement the same way it sees a guard's. Every one
- * can answer `403`, so it also carries `forbids` (M137b §3.1).
+ * can answer `403`, so it also carries `forbids` (M137b §3.1). The role or
+ * permission names are carried too, so `@setu-ts/auth-plugin` can warn at
+ * start-up when a decorated route names one that nothing defines.
  */
-const AUTHENTICATED_FORBIDS: RouteSecurityMetadata = Object.freeze({
-  authenticated: true,
-  forbids: true,
-});
+function securityBrand(
+  names: { readonly roles: readonly string[] } | { readonly permissions: readonly string[] },
+): RouteSecurityMetadata {
+  return Object.freeze({ authenticated: true, forbids: true, ...names });
+}
 
 /**
  * Builds one enforcing middleware for one restriction kind: `401` without a
@@ -45,9 +49,10 @@ const AUTHENTICATED_FORBIDS: RouteSecurityMetadata = Object.freeze({
  */
 function authorizationMiddleware(
   holds: (authorization: IAuthorizationService, principal: IPrincipal) => boolean,
+  brand: RouteSecurityMetadata,
 ): MiddlewareFunction {
   const middleware = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;
@@ -68,7 +73,7 @@ function authorizationMiddleware(
 
     await next();
   };
-  return withSecurityMetadata(middleware, AUTHENTICATED_FORBIDS);
+  return withSecurityMetadata(middleware, brand);
 }
 
 /**
@@ -79,7 +84,10 @@ function authorizationMiddleware(
  * @returns The branded middleware
  */
 export function createRolesMiddleware(roles: readonly string[]): MiddlewareFunction {
-  return authorizationMiddleware((authorization, user) => authorization.hasAnyRole(user, roles));
+  return authorizationMiddleware(
+    (authorization, user) => authorization.hasAnyRole(user, roles),
+    securityBrand({ roles: Object.freeze([...roles]) }),
+  );
 }
 
 /**
@@ -94,7 +102,8 @@ export function createRolesMiddleware(roles: readonly string[]): MiddlewareFunct
  * @returns The branded middleware
  */
 export function createPermissionsMiddleware(permissions: readonly string[]): MiddlewareFunction {
-  return authorizationMiddleware((authorization, user) =>
-    permissions.some((p) => authorization.hasPermission(user, p)),
+  return authorizationMiddleware(
+    (authorization, user) => permissions.some((p) => authorization.hasPermission(user, p)),
+    securityBrand({ permissions: Object.freeze([...permissions]) }),
   );
 }

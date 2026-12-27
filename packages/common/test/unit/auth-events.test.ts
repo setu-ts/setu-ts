@@ -65,6 +65,7 @@ describe('CAPABILITIES — authentication events', () => {
       'state-invalid',
       'exchange-failed',
       'profile-unavailable',
+      'provider-unavailable',
       'assertion-invalid',
       'principal-refused',
       'invalid-credentials',

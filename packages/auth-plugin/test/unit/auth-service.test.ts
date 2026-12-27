@@ -7,6 +7,7 @@ import { AuthService, LocalStrategy } from '../../src/services/auth-service.ts';
 import type { IAuthStrategy, IPrincipal, IRequest } from '@setu-ts/common';
 import { ApiKeyStrategy } from '../../src/strategies/api-key-strategy.ts';
 import { AuthenticationUnavailableError } from '../../src/errors.ts';
+import { AuthCheckError } from '../../src/utils/auth-check.ts';
 
 function createRequest(): IRequest {
   return {
@@ -38,6 +39,21 @@ describe('AuthService', () => {
       expect((error as AuthenticationUnavailableError).cause).toBe(cause);
     }
   });
+  it('goes on without a user when a credential cannot be checked, with or without a log', async () => {
+    const down: IAuthStrategy = {
+      name: 'down',
+      authenticate: () => Promise.reject(new AuthCheckError('the store', new Error('x'))),
+    };
+    const local = new LocalStrategy(() => Promise.resolve(null));
+    expect(await new AuthService([down], local).authenticateWithSource(createRequest())).toBeNull();
+    const reported: string[] = [];
+    const service = new AuthService([down], local, undefined, undefined, (source) => {
+      reported.push(source);
+    });
+    expect(await service.authenticateWithSource(createRequest())).toBeNull();
+    expect(reported).toEqual(['the store']);
+  });
+
   describe('authenticateWithSource', () => {
     it('returns the first match with the header credential of a header strategy', async () => {
       const principal: IPrincipal = { id: 'p1' };

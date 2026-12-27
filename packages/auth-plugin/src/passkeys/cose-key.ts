@@ -10,6 +10,7 @@
  * @module
  */
 
+import { MIN_RSA_BITS, modulusBits } from '../utils/rsa-size.ts';
 import type { CborValue } from './cbor.ts';
 import { encodeBase64Url } from '../utils/base64url.ts';
 
@@ -157,10 +158,8 @@ export function coseKeyToJwk(cose: CborValue, algorithm: PasskeyAlgorithm): Json
     }
     const n = entry(cose, N);
     const e = entry(cose, E);
-    // A modulus under 2048 bits would be refused by the runtime's own import
-    // anyway; the length floor here keeps a truncated key from reaching it as
-    // a confusing platform error rather than a refusal of ours.
-    if (!(n instanceof Uint8Array) || n.length < 256) {
+    // Counted in bits without leading zeros, so padding cannot hide a small key.
+    if (!(n instanceof Uint8Array) || modulusBits(n) < MIN_RSA_BITS) {
       return null;
     }
     if (!(e instanceof Uint8Array) || e.length === 0) {

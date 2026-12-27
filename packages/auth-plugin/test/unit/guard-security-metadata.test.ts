@@ -74,11 +74,66 @@ describe('guard security metadata', () => {
     // Each of these rejects an anonymous caller with 401 before it ever
     // reaches its role/permission check, and a caller lacking the grant with
     // 403 — so each carries `forbids` (M137b §3.1).
-    const forbidding = { authenticated: true, forbids: true };
-    expect(securityMetadataOf(requireRole('admin'))).toEqual(forbidding);
-    expect(securityMetadataOf(requirePermission('users:create'))).toEqual(forbidding);
-    expect(securityMetadataOf(requireAnyRole(['admin']))).toEqual(forbidding);
-    expect(securityMetadataOf(requireAllPermissions(['a', 'b']))).toEqual(forbidding);
+    for (const guard of [
+      requireRole('admin'),
+      requirePermission('users:create'),
+      requireAnyRole(['admin']),
+      requireAllPermissions(['a', 'b']),
+    ]) {
+      expect(securityMetadataOf(guard)).toMatchObject({ authenticated: true, forbids: true });
+    }
+  });
+
+  it('carries the role or permission names a guard checks, for the start-up check', () => {
+    expect(securityMetadataOf(requireRole('admin'))).toEqual({
+      authenticated: true,
+      forbids: true,
+      roles: ['admin'],
+    });
+    expect(securityMetadataOf(requirePermission('users:create'))).toEqual({
+      authenticated: true,
+      forbids: true,
+      permissions: ['users:create'],
+    });
+    expect(securityMetadataOf(requireAnyRole(['admin', 'manager']))).toEqual({
+      authenticated: true,
+      forbids: true,
+      roles: ['admin', 'manager'],
+    });
+    expect(securityMetadataOf(requireAllPermissions(['a', 'b']))).toEqual({
+      authenticated: true,
+      forbids: true,
+      permissions: ['a', 'b'],
+    });
+  });
+
+  it('carries the strategy names requireAuth accepts, beside the brand it already had', () => {
+    expect(securityMetadataOf(requireAuth({ strategies: ['api-key', 'jwt'] }))).toEqual({
+      authenticated: true,
+      strategies: ['api-key', 'jwt'],
+    });
+    expect(
+      securityMetadataOf(requireAuth({ strategies: ['api-key'], delegation: 'forbid' })),
+    ).toEqual({ authenticated: true, strategies: ['api-key'], forbids: true });
+    expect(
+      securityMetadataOf(requireAuth({ strategies: ['api-key'], signInPage: '/login' })),
+    ).toEqual({
+      authenticated: true,
+      strategies: ['api-key'],
+    });
+  });
+
+  it('freezes the names it carries, so a later change to the guard cannot hide behind the brand', () => {
+    for (const metadata of [
+      securityMetadataOf(requireAnyRole(['admin'])),
+      securityMetadataOf(requireAllPermissions(['a'])),
+      securityMetadataOf(requireAuth({ strategies: ['api-key'] })),
+    ]) {
+      expect(metadata).toBeDefined();
+      expect(Object.isFrozen(metadata)).toBe(true);
+      const names = metadata?.roles ?? metadata?.permissions ?? metadata?.strategies;
+      expect(Object.isFrozen(names)).toBe(true);
+    }
   });
 
   // The brand of every auth-plugin guard factory call, as data (M137b §3.1):
@@ -132,14 +187,13 @@ describe('guard security metadata', () => {
     expect(securityMetadataOf(publicRoute())).toEqual({ authenticated: false });
   });
 
-  it('should NOT carry the role or permission a guard checks', () => {
-    // An OpenAPI security requirement names a scheme, not a role, and no
-    // declared scheme can be inferred from the string 'admin'. Carrying it
-    // would be a field nothing reads.
+  it('carries only the names the guard checks, nothing a document could mistake for a scheme', () => {
+    // An OpenAPI security requirement names a scheme, not a role; the names are
+    // carried for the start-up check and live under their own members.
     const metadata = securityMetadataOf(requireRole('admin'));
 
-    expect(metadata).toEqual({ authenticated: true, forbids: true });
-    expect(Object.keys(metadata as object)).toEqual(['authenticated', 'forbids']);
+    expect(Object.keys(metadata as object)).toEqual(['authenticated', 'forbids', 'roles']);
+    expect(securityMetadataOf(requireMfa())).toEqual({ authenticated: true, forbids: true });
   });
 
   it('should leave requireAuth rejecting an anonymous caller with 401', async () => {
@@ -193,6 +247,8 @@ describe('guard security metadata', () => {
     expect(securityMetadataOf(requireAnyRoleAlias(['x']))).toEqual({
       authenticated: true,
       forbids: true,
+      roles: ['x'],
     });
+    expect(requireAnyRoleAlias).toBe(requireAnyRole);
   });
 });

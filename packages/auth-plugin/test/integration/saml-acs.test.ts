@@ -7,9 +7,10 @@
  *
  * @module
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
+  ACS_URL,
   assertionXml,
   buildSamlApp,
   encode,
@@ -24,6 +25,10 @@ import {
   validFields,
 } from '../fixtures/saml-idp.ts';
 import type { SamlHarness, TestSigningKey } from '../fixtures/saml-idp.ts';
+import { CAPABILITIES } from '@setu-ts/common';
+import { MemorySamlRequestStore } from '../../src/index.ts';
+import type { SamlProfile } from '../../src/index.ts';
+import { recordingLogger } from '../fixtures/scoped.ts';
 import { SAML_BINDING_COOKIE } from '../../src/saml/binding-cookie.ts';
 
 let key: TestSigningKey;
@@ -94,15 +99,165 @@ describe('SAML ACS (real node-saml)', () => {
       nameID: 'alice',
       nameIDFormat: 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified',
       sessionIndex: 'session-1',
-      attributes: { email: 'a@x', groups: ['g1', 'g2'] },
+      attributes: { email: ['a@x'], groups: ['g1', 'g2'] },
     });
     expect(Object.isFrozen(seen)).toBe(true);
+    const { attributes } = seen as SamlProfile;
+    expect(Object.isFrozen(attributes)).toBe(true);
+    expect(Object.isFrozen(attributes.groups)).toBe(true);
+  });
+
+  it('adds up attributes with one name and leaves out values that are not text', async () => {
+    let seen: SamlProfile | undefined;
+    harness = await buildSamlApp(key, {
+      provider: {
+        toPrincipal: (profile) => {
+          seen = profile;
+          return { id: profile.nameID, roles: profile.attributes.groups ?? [] };
+        },
+      },
+    });
+    const jar = new MultiCookieJar();
+    const requestId = await startLogin(harness, jar);
+    const fields = validFields(requestId, { attributes: { groups: 'g1' } });
+    const value = (inner: string) => `<saml:AttributeValue>${inner}</saml:AttributeValue>`;
+    const attribute = (name: string, inner: string) =>
+      `<saml:Attribute Name="${name}">${inner}</saml:Attribute>`;
+    const xml = assertionXml(fields).replace(
+      '</saml:AttributeStatement>',
+      attribute('groups', value('g2') + value('g3')) +
+        attribute('nested', value('<saml:NameID>x</saml:NameID>') + value('')) +
+        attribute('mixed', value('admin<saml:NameID>x</saml:NameID>') + value('plain')) +
+        attribute('typed', '<saml:AttributeValue Lang="en">text</saml:AttributeValue>') +
+        attribute('none', '') +
+        attribute('__proto__', value('odd')) +
+        '</saml:AttributeStatement>',
+    );
+    const response = await postAcs(
+      harness,
+      jar,
+      encode(responseXml(signElement(xml, fields.id, key), requestId)),
+    );
+    expect(response.status).toBe(302);
+    expect(Object.entries(seen?.attributes ?? {})).toEqual([
+      ['groups', ['g1', 'g2', 'g3']],
+      ['nested', []],
+      ['mixed', ['plain']],
+      ['typed', ['text']],
+      ['none', []],
+      ['__proto__', ['odd']],
+    ]);
+    expect(await signedInUser(jar)).toMatchObject({ roles: ['g1', 'g2', 'g3'] });
+  });
+
+  /** A signed response whose assertion carries exactly the given confirmations. */
+  function withConfirmations(
+    requestId: string,
+    ...confirmations: ReadonlyArray<{
+      readonly method?: string;
+      readonly data?: Readonly<Record<string, string>>;
+      readonly copies?: number;
+    }>
+  ): string {
+    const fields = validFields(requestId);
+    const xml = confirmations.map(({ method = 'bearer', data = {}, copies = 1 }) => {
+      const attributes = Object.entries({
+        InResponseTo: requestId,
+        Recipient: ACS_URL,
+        NotOnOrAfter: new Date(fields.notOnOrAfter).toISOString(),
+        ...data,
+      })
+        .map(([name, value]) => ` ${name}="${value}"`)
+        .join('');
+      return (
+        `<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:${method}">` +
+        `<saml:SubjectConfirmationData${attributes}/>`.repeat(copies) +
+        '</saml:SubjectConfirmation>'
+      );
+    });
+    const assertion = assertionXml(fields).replace(
+      /<saml:SubjectConfirmation .*<\/saml:SubjectConfirmation>/,
+      xml.join(''),
+    );
+    return encode(responseXml(signElement(assertion, fields.id, key), requestId));
+  }
+
+  const past = new Date(Date.now() - 3_600_000).toISOString();
+  const elsewhere = 'https://other-sp.test/acs';
+
+  it('signs in when one confirmation of several meets every condition', async () => {
+    harness = await buildSamlApp(key);
+    const jar = new MultiCookieJar();
+    const requestId = await startLogin(harness, jar);
+    const response = await postAcs(
+      harness,
+      jar,
+      withConfirmations(
+        requestId,
+        { method: 'sender-vouches' },
+        { data: { Recipient: elsewhere } },
+        {},
+      ),
+    );
+    expect(response.status).toBe(302);
+    expect(await signedInUser(jar)).toMatchObject({ id: 'corp:alice' });
   });
 
   const refusals: ReadonlyArray<{
     readonly name: string;
     readonly build: (requestId: string) => string;
   }> = [
+    {
+      name: 'an RSA with SHA-1 signature',
+      build: (id) => {
+        const fields = validFields(id);
+        const signature = 'http://www.w3.org/2000/09/xmldsig#rsa-sha1';
+        return encode(
+          responseXml(signElement(assertionXml(fields), fields.id, key, { signature }), id),
+        );
+      },
+    },
+    {
+      name: 'a SHA-1 digest',
+      build: (id) => {
+        const fields = validFields(id);
+        const digest = 'http://www.w3.org/2000/09/xmldsig#sha1';
+        return encode(
+          responseXml(signElement(assertionXml(fields), fields.id, key, { digest }), id),
+        );
+      },
+    },
+    {
+      name: 'a document type declaration',
+      build: (id) => encode(`<!DOCTYPE r>${atob(signedResponse(key, id))}`),
+    },
+    { name: 'no confirmation', build: (id) => withConfirmations(id) },
+    {
+      name: 'a confirmation that is not bearer',
+      build: (id) => withConfirmations(id, { method: 'sender-vouches' }),
+    },
+    {
+      name: 'an expired bearer confirmation beside a valid one of another method',
+      build: (id) =>
+        withConfirmations(id, { data: { NotOnOrAfter: past } }, { method: 'holder-of-key' }),
+    },
+    {
+      name: 'two confirmations that are each half right',
+      build: (id) =>
+        withConfirmations(
+          id,
+          { data: { Recipient: elsewhere } },
+          { data: { NotOnOrAfter: 'not-a-date' } },
+        ),
+    },
+    {
+      name: 'a bearer confirmation with a NotBefore',
+      build: (id) => withConfirmations(id, { data: { NotBefore: past } }),
+    },
+    {
+      name: 'a bearer confirmation with two data elements',
+      build: (id) => withConfirmations(id, { copies: 2 }),
+    },
     {
       name: 'a tampered NameID',
       build: (id) => {
@@ -182,6 +337,10 @@ describe('SAML ACS (real node-saml)', () => {
         const fields = validFields(id, { inResponseTo: '_some-other-request' });
         return encode(responseXml(signElement(assertionXml(fields), fields.id, key), id));
       },
+    },
+    {
+      name: 'a NameID with a child element',
+      build: (id) => signedResponse(key, id, { nameID: 'ali<saml:Issuer>x</saml:Issuer>ce' }),
     },
     {
       // node-saml copies every attribute onto its profile, so without reading
@@ -352,24 +511,111 @@ describe('SAML ACS (real node-saml)', () => {
     expect(response.headers.get('location')).toBe('/login?from=saml&error=assertion-invalid');
   });
 
-  it('answers 403 when toPrincipal refuses or throws', async () => {
-    for (const toPrincipal of [
-      () => null,
-      () => {
-        throw new Error('quoting a claim');
-      },
-    ]) {
+  it('answers 503, never a refusal, when the request store fails', async () => {
+    const methods = ['saveRequest', 'peekRequest', 'consumeRequest', 'claimAssertionId'] as const;
+    for (const failing of methods) {
+      const store = new MemorySamlRequestStore();
+      const logger = recordingLogger();
+      harness = await buildSamlApp(key, {
+        provider: { store },
+        before: [
+          {
+            name: 'test-logger',
+            version: '1.0.0',
+            register: (ctx) => ctx.services.register(CAPABILITIES.LOGGER, logger),
+          },
+        ],
+      });
+      const jar = new MultiCookieJar();
+      const fail = () => Promise.reject(new Error('redis canary-77 down'));
+      let response: Response;
+      if (failing === 'saveRequest') {
+        store.saveRequest = fail;
+        response = await jar.fetch(harness.app, `/auth/${PROVIDER}/login`);
+      } else {
+        const requestId = await startLogin(harness, jar);
+        store[failing] = fail;
+        response = await postAcs(harness, jar, signedResponse(key, requestId));
+      }
+      expect([failing, response.status]).toEqual([failing, 503]);
+      const body = await response.text();
+      expect(body).toContain('provider-unavailable');
+      expect(body).not.toContain('canary');
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+      expect(
+        logger.records.filter(({ level }) => level === 'warn').map(({ message }) => message),
+      ).toEqual([expect.stringContaining(`signIn['${PROVIDER}'].store failed (Error)`)]);
+      await harness.app.stop();
+      harness = undefined;
+    }
+  });
+
+  it.each([{ rowCount: 0 }, 1, undefined])(
+    'answers 500 and signs nobody in when claimAssertionId answers %o',
+    async (answer) => {
+      const store = new MemorySamlRequestStore();
+      harness = await buildSamlApp(key, { provider: { store } });
+      const jar = new MultiCookieJar();
+      const response = signedResponse(key, await startLogin(harness, jar));
+      vi.spyOn(store, 'claimAssertionId').mockResolvedValue(answer as unknown as boolean);
+      expect((await postAcs(harness, jar, response)).status).toBe(500);
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+    },
+  );
+
+  it.each([['peekRequest'], ['consumeRequest']] as const)(
+    'keeps the login when %s fails once, so the browser can send the answer again',
+    async (failing) => {
+      const store = new MemorySamlRequestStore();
+      harness = await buildSamlApp(key, { provider: { store } });
+      const jar = new MultiCookieJar();
+      const response = signedResponse(key, await startLogin(harness, jar));
+      vi.spyOn(store, failing).mockRejectedValueOnce(new Error('down'));
+      expect((await postAcs(harness, jar, response)).status).toBe(503);
+      expect((await postAcs(harness, jar, response)).status).toBe(302);
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(200);
+    },
+  );
+
+  it('answers 403 when toPrincipal refuses, and 503 when it throws', async () => {
+    const mappers: readonly [() => null, number, string][] = [
+      [() => null, 403, 'principal-refused'],
+      [
+        () => {
+          throw new Error('quoting a claim');
+        },
+        503,
+        'provider-unavailable',
+      ],
+    ];
+    for (const [toPrincipal, status, code] of mappers) {
       harness = await buildSamlApp(key, { provider: { toPrincipal } });
       const jar = new MultiCookieJar();
       const requestId = await startLogin(harness, jar);
       const response = await postAcs(harness, jar, signedResponse(key, requestId));
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(status);
       const body = await response.text();
-      expect(body).toContain('principal-refused');
+      expect(body).toContain(code);
       expect(body).not.toContain('quoting');
       await harness.app.stop();
       harness = undefined;
     }
+  });
+
+  it('sends the browser to failureRedirect when the second-factor rule fails', async () => {
+    harness = await buildSamlApp(key, {
+      provider: { failureRedirect: '/login' },
+      mfa: { required: () => Promise.reject(new Error('policy store down')) },
+    });
+    const jar = new MultiCookieJar();
+    const response = await postAcs(
+      harness,
+      jar,
+      signedResponse(key, await startLogin(harness, jar)),
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('/login?error=provider-unavailable');
+    expect(await signedInUser(jar)).toBeNull();
   });
 
   it('holds the sign-in for a second factor and redirects to the challenge path', async () => {

@@ -137,7 +137,7 @@ describe('auth-session strategy', () => {
     expect(me.user).toEqual({ id: 'alice', email: 'alice@example.test', claims: { amr: ['pwd'] } });
   });
 
-  it('is anonymous, not a 500, when a re-read getter throws', async () => {
+  it('answers 503, not a 500, when a re-read getter throws', async () => {
     class Unloaded {
       get id(): string {
         throw new Error('relation not loaded');
@@ -146,7 +146,7 @@ describe('auth-session strategy', () => {
     await passwordLogin({
       signIn: { refreshPrincipal: () => new Unloaded() as unknown as IPrincipal },
     });
-    expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+    expect((await jar.fetch(harness.app, '/me')).status).toBe(503);
   });
 
   it('reads a re-read id once, so a getter cannot switch the user after the check', async () => {
@@ -184,7 +184,7 @@ describe('auth-session strategy', () => {
     ).toBeUndefined();
   });
 
-  it('fails closed — anonymous, never the stale snapshot — when refreshPrincipal throws', async () => {
+  it('answers 503, never the stale snapshot, when refreshPrincipal throws', async () => {
     await passwordLogin({
       signIn: {
         refreshPrincipal: () => {
@@ -192,7 +192,7 @@ describe('auth-session strategy', () => {
         },
       },
     });
-    expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+    expect((await jar.fetch(harness.app, '/me')).status).toBe(503);
   });
 
   it('re-checks a password-only sign-in with no provider (V10-65)', async () => {
@@ -252,7 +252,7 @@ describe('auth-session strategy', () => {
       expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
     });
 
-    it('fails closed when the reader throws or returns a non-string', async () => {
+    it('answers 503 and keeps the session when the reader throws or returns a non-string', async () => {
       let mode: 'ok' | 'throw' | 'number' = 'ok';
       await passwordLogin({
         signIn: {
@@ -267,9 +267,9 @@ describe('auth-session strategy', () => {
       });
       expect((await jar.fetch(harness.app, '/me')).status).toBe(200);
       mode = 'throw';
-      expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(503);
       mode = 'number';
-      expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(503);
       mode = 'ok';
       expect((await jar.fetch(harness.app, '/me')).status).toBe(200);
     });

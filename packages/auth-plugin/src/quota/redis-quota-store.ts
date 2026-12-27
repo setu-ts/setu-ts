@@ -26,6 +26,9 @@ return {1, next}
 `;
 
 const ADJUST_SCRIPT = `
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
 local next = redis.call('INCRBY', KEYS[1], ARGV[1])
 if next < 0 then
   redis.call('SET', KEYS[1], '0')
@@ -33,14 +36,26 @@ elseif next > 9007199254740991 then
   redis.call('SET', KEYS[1], '9007199254740991')
 end
 redis.call('PEXPIREAT', KEYS[1], ARGV[2])
+redis.call('SET', KEYS[2], '1', 'PX', 3600000)
 return 1
 `;
 
 const READ_SCRIPT = "return redis.call('GET', KEYS[1]) or '0'";
 
 /**
+ * The cluster hash tag shared by every key of one window: the braces keep the counter and
+ * its adjustment markers in one cluster slot, so a script may name both.
+ */
+function windowTag(namespace: string, key: string, windowId: string): string {
+  return `{${quotaStoreKey(namespace, key, windowId)}}`;
+}
+
+/**
  * Redis quota counters, with one atomic script per operation.
  * The injected client must bound commands; this store never times out a call itself.
+ *
+ * A window's counter is `{<key>}:used`, and each applied adjustment leaves
+ * `{<key>}:adj:<adjustmentId>` for an hour, so a repeated settlement changes nothing.
  * @since 0.12.0
  */
 export class RedisQuotaStore implements IQuotaStore {
@@ -76,7 +91,7 @@ export class RedisQuotaStore implements IQuotaStore {
       const reply = await this.#client.eval(
         READ_SCRIPT,
         1,
-        quotaStoreKey(this.#namespace, key, windowId),
+        `${windowTag(this.#namespace, key, windowId)}:used`,
       );
       if (
         (typeof reply !== 'string' && typeof reply !== 'number') ||
@@ -104,7 +119,7 @@ export class RedisQuotaStore implements IQuotaStore {
       const reply = await this.#client.eval(
         RESERVE_SCRIPT,
         1,
-        quotaStoreKey(this.#namespace, key, windowId),
+        `${windowTag(this.#namespace, key, windowId)}:used`,
         amount,
         limit ?? '',
         expireAt,
@@ -124,12 +139,20 @@ export class RedisQuotaStore implements IQuotaStore {
   }
 
   /** @inheritdoc */
-  async adjust(key: string, windowId: string, delta: number, expireAt: number): Promise<void> {
+  async adjust(
+    key: string,
+    windowId: string,
+    delta: number,
+    expireAt: number,
+    adjustmentId: string,
+  ): Promise<void> {
     try {
+      const tag = windowTag(this.#namespace, key, windowId);
       await this.#client.eval(
         ADJUST_SCRIPT,
-        1,
-        quotaStoreKey(this.#namespace, key, windowId),
+        2,
+        `${tag}:used`,
+        `${tag}:adj:${adjustmentId}`,
         delta,
         expireAt,
       );

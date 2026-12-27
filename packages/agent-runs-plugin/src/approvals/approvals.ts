@@ -1,4 +1,10 @@
-import { AgentRunApprovalError, AgentRunLeaseLostError } from '@setu-ts/common';
+import {
+  AgentRunApprovalError,
+  AgentRunLeaseLostError,
+  authenticationFailureInit,
+  usablePrincipal,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
   AgentRunEntryRow,
@@ -55,6 +61,40 @@ export async function prepareApprovals(
 }
 /** Longest decision reason accepted; it is stored, streamed and shown to the model. @internal */
 export const MAX_REASON_LENGTH = 1024;
+/**
+ * The refusal for a request whose caller nobody could identify, with its `503` or
+ * `500` hint; `undefined` when the request has a user or simply has no credential.
+ * @internal
+ */
+export function unidentifiedCaller(ctx: IRequestContext): Error | undefined {
+  if (ctx.request.user !== undefined && ctx.request.user !== null) return undefined;
+  const failure = authenticationFailureInit(ctx);
+  if (failure === undefined) return undefined;
+  return withHttpStatusHint(
+    new Error('agent-runs-plugin: the caller could not be authenticated.'),
+    failure,
+  );
+}
+/**
+ * The id a run or a decision is recorded for: the user's, or `null` without one.
+ * @throws {TypeError} For a user without a usable id: recorded as `null`, the run
+ *   would be readable by the whole tenant
+ * @throws {Error} With a `503` or `500` hint when nobody could tell who the caller
+ *   is, for the same reason
+ * @internal
+ */
+export function principalIdOf(ctx: IRequestContext): string | null {
+  const unidentified = unidentifiedCaller(ctx);
+  if (unidentified !== undefined) throw unidentified;
+  const user = ctx.request.user;
+  if (user === undefined || user === null) return null;
+  const usable = usablePrincipal(user);
+  if (usable === undefined)
+    throw new TypeError(
+      "agent-runs-plugin: ctx.request.user has no usable 'id'; it must be a non-empty string.",
+    );
+  return usable.id;
+}
 /** Whether the request's principal may decide this run's approvals. @internal */
 export function mayDecide(
   definition: AgentRunDefinition,
@@ -77,6 +117,7 @@ export async function decideApproval(
   decision: { approved: boolean; reason?: string },
   now: number,
 ): Promise<AgentRunApprovalRow> {
+  const decidedBy = principalIdOf(ctx);
   if (!mayDecide(definition, run, context, ctx)) throw new AgentRunApprovalError(403);
   const row = (await store.approvals(run.id)).find((row) => row.id === id);
   if (
@@ -90,7 +131,7 @@ export async function decideApproval(
     throw new AgentRunApprovalError();
   const decided = await store.decide(id, {
     status: decision.approved ? 'approved' : 'denied',
-    decidedBy: ctx.request.user?.id ?? null,
+    decidedBy,
     decidedAt: now,
     reason: decision.reason ?? null,
   });

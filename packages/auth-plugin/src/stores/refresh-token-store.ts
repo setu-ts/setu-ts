@@ -36,9 +36,17 @@ export interface RefreshTokenRecord {
   revoked: boolean;
   /** Family identifier shared by a rotated refresh-token lineage. */
   readonly familyId?: string;
-  /** Identifier of the paired access token, when issued by the current service. */
+  /**
+   * Identifier of the paired access token, when issued by the current service.
+   * With an access-token revocation store it must be non-empty text when present.
+   */
   readonly accessTokenJti?: string;
-  /** Absolute expiry timestamp for the paired access token. */
+  /**
+   * Absolute expiry timestamp for the paired access token (ms since epoch).
+   * With an access-token revocation store, a value that is not a finite number
+   * makes `refresh()` and `revoke()` reject; without a value, the access token
+   * stays valid until it expires.
+   */
   readonly accessTokenExpiresAt?: number;
   /**
    * The session-stamp digest recorded at issue when

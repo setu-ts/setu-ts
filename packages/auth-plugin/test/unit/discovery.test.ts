@@ -4,7 +4,7 @@ import { compileIssuers, discoveryUrlFor } from '../../src/issuers/trusted-issue
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createFakeHttp } from '../fixtures/issuer-tokens.ts';
 
-const KEY = { kty: 'RSA', kid: 'k1', n: 'n', e: 'AQAB' };
+const KEY = { kty: 'RSA', kid: 'k1', n: `${'_'.repeat(341)}w`, e: 'AQAB' };
 
 function setup(issuerValue: string, document: () => { status?: number; body: unknown }) {
   const runtime = createFakeRuntime();
@@ -27,6 +27,7 @@ function setup(issuerValue: string, document: () => { status?: number; body: unk
   const keySet = new IssuerKeySet(compiled, runtime, fake.http, {
     failed: (_n, r) => failures.push(r),
     recovered: () => {},
+    weakKeys: () => {},
   });
   return { runtime, keySet, calls: fake.calls, failures };
 }
@@ -83,7 +84,8 @@ describe('discovery', () => {
       expect(await t.keySet.discovery()).toBeNull();
     }
     expect(t.calls.length).toBe(1);
-    expect(t.failures.at(-1)).toBe('discovery-cooldown');
+    // The refusals asked nobody, so they are neither attempts nor new failures.
+    expect(t.failures).toEqual(['http-status']);
     t.runtime.setHrtime(100);
     expect(await t.keySet.discovery()).toBeNull();
     expect(t.calls.length).toBe(2);

@@ -6,6 +6,57 @@ import { describe, expect, it } from 'vitest';
 import { MalformedPasswordHashError, PasswordHasher } from '../../src/services/password-hasher.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
+/** A 16-byte salt and a 32-byte hash, base64url. */
+const SALT = 'c2FsdDEyMzRzYWx0MTIzNA';
+const HASH = 'A'.repeat(43);
+
+/** Values a form or a JSON body can put where a password belongs. */
+const NOT_TEXT: readonly (readonly [string, unknown])[] = [
+  ['undefined', undefined],
+  ['null', null],
+  ['a number', 42],
+  ['a list', ['pw']],
+  ['an object', {}],
+];
+
+/** The fake runtime, recording the iteration count of every derivation. */
+function countingRuntime(): {
+  readonly runtime: ReturnType<typeof createFakeRuntime>;
+  readonly derived: number[];
+} {
+  const runtime = createFakeRuntime();
+  const derived: number[] = [];
+  const subtle = new Proxy(runtime.subtle, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]): unknown => {
+        if (prop === 'deriveBits') derived.push((args[0] as Pbkdf2Params).iterations);
+        return value.apply(target, args) as unknown;
+      };
+    },
+  });
+  return { runtime: { ...runtime, subtle }, derived };
+}
+
+/** A stored value for `secret`, written without the class. */
+async function derive(secret: string, iterations: number): Promise<string> {
+  const salt = Buffer.from(SALT, 'base64url');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
+    key,
+    256,
+  );
+  return `pbkdf2$${iterations}$${SALT}$${Buffer.from(bits).toString('base64url')}`;
+}
+
 describe('PasswordHasher', () => {
   describe('iteration bounds (PR #183 review)', () => {
     it('rejects a digit run that saturates parseInt to Infinity', async () => {
@@ -23,10 +74,10 @@ describe('PasswordHasher', () => {
       );
     });
 
-    it('accepts a real work factor at the cap', async () => {
+    it('accepts a real work factor at the cap', () => {
       const hasher = new PasswordHasher(createFakeRuntime());
-      // Not a valid hash, but it must fail on the HASH, never on the bound.
-      await expect(hasher.verify('pbkdf2$10000000$c2FsdA$aGFzaA', 'pw')).resolves.toBe(false);
+      // needsRehash reads the string alone, without deriving at this count.
+      expect(hasher.needsRehash(`pbkdf2$10000000$${SALT}$${HASH}`)).toBe(false);
     });
   });
   it('hashes and verifies a password round-trip', async () => {
@@ -152,12 +203,43 @@ describe('PasswordHasher', () => {
     expect(await hasher.verify(stored, password)).toBe(true);
   });
 
-  it('handles empty password', async () => {
-    const hasher = new PasswordHasher(createFakeRuntime());
-    const stored = await hasher.hash('');
-    expect(stored.startsWith('pbkdf2$')).toBe(true);
-    expect(await hasher.verify(stored, '')).toBe(true);
-    expect(await hasher.verify(stored, 'nonempty')).toBe(false);
+  it.each([['an empty string', ''] as const, ...NOT_TEXT])(
+    'hash refuses %s',
+    async (_label, secret) => {
+      const hasher = new PasswordHasher(createFakeRuntime(), { iterations: 100_000 });
+      await expect(hasher.hash(secret as string)).rejects.toThrow(TypeError);
+    },
+  );
+
+  it('verify answers false for a secret that is empty or not text, after the same work', async () => {
+    const { runtime, derived } = countingRuntime();
+    const hasher = new PasswordHasher(runtime, { iterations: 100_000 });
+    // The hash an earlier release made of an empty password.
+    const ofEmpty = await derive('', 100_000);
+    for (const secret of ['', ...NOT_TEXT.map(([, value]) => value)]) {
+      expect(await hasher.verify(ofEmpty, secret as string)).toBe(false);
+    }
+    expect(derived).toEqual(Array.from({ length: NOT_TEXT.length + 1 }, () => 100_000));
+  });
+
+  it.each([[null], [undefined]])(
+    'verify answers false for the stored value %s, working at the configured count',
+    async (stored) => {
+      const { runtime, derived } = countingRuntime();
+      const hasher = new PasswordHasher(runtime, { iterations: 120_000 });
+      expect(await hasher.verify(stored, 'pw')).toBe(false);
+      expect(derived).toEqual([120_000]);
+    },
+  );
+
+  it('treats the composed and the decomposed form of a password as the same', async () => {
+    const hasher = new PasswordHasher(createFakeRuntime(), { iterations: 100_000 });
+    const composed = 'caf\u00e9';
+    const decomposed = 'cafe\u0301';
+    expect(composed).not.toBe(decomposed);
+    expect(await hasher.verify(await hasher.hash(composed), decomposed)).toBe(true);
+    expect(await hasher.verify(await hasher.hash(decomposed), composed)).toBe(true);
+    expect(await hasher.verify(await hasher.hash(composed), 'cafe')).toBe(false);
   });
 
   it('handles unicode passwords', async () => {
@@ -176,13 +258,20 @@ describe('PasswordHasher', () => {
     );
   });
 
-  it('returns false when derived hash length differs from stored', async () => {
+  it.each<[string, unknown]>([
+    ['a hash cut short', `pbkdf2$100000$${SALT}$${HASH.slice(0, 40)}`],
+    ['a hash that is too long', `pbkdf2$100000$${SALT}$${HASH}AAAA`],
+    ['an empty hash', `pbkdf2$100000$${SALT}$`],
+    ['a salt cut short', `pbkdf2$100000$${SALT.slice(0, 12)}$${HASH}`],
+    ['a number', 42],
+    ['an object', {}],
+    ['an empty string', ''],
+  ])('refuses %s as a stored value', async (_label, stored) => {
     const hasher = new PasswordHasher(createFakeRuntime());
-    // Valid format but hash is only a few bytes (mismatched length triggers
-    // constantTimeCompare length-check branch)
-    const shortHash = btoa('ab').replace(/=/g, '');
-    const salt = btoa('salt1234salt1234').replace(/=/g, '');
-    expect(await hasher.verify(`pbkdf2$100000$${salt}$${shortHash}`, 'password')).toBe(false);
+    await expect(hasher.verify(stored as string, 'password')).rejects.toThrow(
+      MalformedPasswordHashError,
+    );
+    expect(() => hasher.needsRehash(stored as string)).toThrow(MalformedPasswordHashError);
   });
 
   describe('work factor (M113e, V9-50)', () => {
