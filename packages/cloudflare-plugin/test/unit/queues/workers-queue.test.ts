@@ -20,7 +20,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IJob, IQueue } from '@setu-ts/common';
 import type { QueueTimers } from '../../../src/queues/workers-queue.ts';
 import type { TimerHandle } from '@setu-ts/common';
-import { JobPriorityUnsupportedError, QueueRateLimitUnsupportedError } from '@setu-ts/common';
+import {
+  DuplicateProcessorError,
+  JobPriorityUnsupportedError,
+  QueueRateLimitUnsupportedError,
+} from '@setu-ts/common';
 
 import { CloudflareUnsupportedError } from '../../../src/errors.ts';
 import { WorkersQueue } from '../../../src/queues/workers-queue.ts';
@@ -209,19 +213,22 @@ describe('WorkersQueue.addRecurring', () => {
 });
 
 describe('WorkersQueue.process', () => {
-  it('replaces an earlier registration for the same name, matching QueueService', async () => {
+  it('refuses a second registration under one name, and the first still runs', async () => {
     const { queue } = build();
     const ran: string[] = [];
 
     queue.process('j', () => {
       ran.push('first');
     });
-    queue.process('j', () => {
-      ran.push('second');
-    });
+    expect(() =>
+      queue.process('j', () => {
+        ran.push('second');
+      }),
+    ).toThrow(DuplicateProcessorError);
+    expect(() => queue.process('j', () => {})).toThrow(/"j"/);
 
     await queue.dispatch(new FakeQueueBatch('q', [delivered('j', {})]));
-    expect(ran).toEqual(['second']);
+    expect(ran).toEqual(['first']);
   });
 });
 

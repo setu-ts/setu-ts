@@ -99,7 +99,8 @@ export function encodeJobProgress(progress: JobProgress): string {
     }
     return JSON.stringify(progress);
   }
-  if (!isJsonObject(progress)) {
+  // `null` and `undefined` have no prototype to read.
+  if (progress === null || progress === undefined || !isJsonObject(progress)) {
     throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
   }
   let json: string;

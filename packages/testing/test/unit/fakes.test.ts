@@ -1,3 +1,4 @@
+import { DuplicateProcessorError } from '@setu-ts/common';
 import type { IJob } from '@setu-ts/common';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeMailer } from '../../src/fakes/mailer.ts';
@@ -436,5 +437,58 @@ describe('fakeQueue', () => {
     );
     expect(onProgress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id }), 42);
     expect(await queue.getJob('progress', id)).toMatchObject({ state: 'completed', progress: 42 });
+  });
+});
+
+describe('fakeQueue processor registration', () => {
+  it('refuses a second processor under one name, and the first still runs', async () => {
+    const queue = fakeQueue();
+    const ran: string[] = [];
+    queue.process('work', () => {
+      ran.push('first');
+    });
+    expect(() =>
+      queue.process('work', () => {
+        ran.push('second');
+      }),
+    ).toThrow(DuplicateProcessorError);
+    expect(() => queue.process('work', () => {})).toThrow(/"work"/);
+    await queue.add('work', {});
+    await queue.runAll();
+    expect(ran).toEqual(['first']);
+  });
+
+  it('keeps two different names apart, and registrations survive clear()', async () => {
+    const queue = fakeQueue();
+    const ran: string[] = [];
+    queue.process('work', () => {
+      ran.push('work');
+    });
+    queue.process('mail', () => {
+      ran.push('mail');
+    });
+    queue.clear();
+    await queue.add('work', {});
+    await queue.add('mail', {});
+    await queue.runAll();
+    expect(ran.sort()).toEqual(['mail', 'work']);
+  });
+
+  it('refuses a progress value that is no number and no object with a RangeError', async () => {
+    const queue = fakeQueue();
+    const errors: unknown[] = [];
+    queue.process('work', async (job) => {
+      for (const value of [null, undefined, 'half', true]) {
+        try {
+          await job.updateProgress(value as never);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+    });
+    await queue.add('work', {});
+    await queue.runAll();
+    expect(errors).toHaveLength(4);
+    for (const error of errors) expect(error).toBeInstanceOf(RangeError);
   });
 });

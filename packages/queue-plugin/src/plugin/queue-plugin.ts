@@ -421,7 +421,8 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
       // factories. A behavior factory holds dispatch on chainReady until onInit,
       // so registration never runs work through a partial behavior chain.
       // With processor factories, register the WHOLE array in onInit in declared
-      // order: process() is last-wins, including mixed factories and instances.
+      // order, so a factory entry is never overtaken by a later-declared
+      // instance; a second registration under one job name refuses there.
       if (processorFactories.length === 0) {
         try {
           await Promise.all(

@@ -212,8 +212,10 @@ export interface ProcessOptions {
    *
    * At the deadline the queue aborts {@linkcode IJob.signal} and settles the
    * attempt as failed with a `JobTimeoutError` (retried, or dead-lettered on
-   * the last attempt). The concurrency slot stays held until the processor
-   * returns, so a processor that ignores the signal cannot multiply.
+   * the last attempt). The concurrency slot of an attempt whose processor
+   * ignored the signal stays taken in this process until that processor
+   * ends; its retry does not wait for it, and starts on a free slot here or
+   * on another replica.
    *
    * @since 0.14.0
    */
@@ -303,12 +305,17 @@ export interface IQueue {
    */
   add<T>(name: string, data: T, options?: AddJobOptions): Promise<string>;
   /**
-   * Registers a processor for a job name.
+   * Registers a processor for a job name. One job name holds one processor:
+   * a second registration under a name that has one throws, and the first
+   * registration stands.
    *
    * @typeParam T - The payload type
    * @param name - Job name
    * @param processor - Invoked per job
    * @param options - Concurrency
+   * @throws {DuplicateProcessorError} When a processor is already registered
+   *   under this name
+   * @since 0.1.0
    */
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void;
   /**
@@ -331,6 +338,8 @@ export interface IQueue {
    * @throws {JobStateUnavailableError} On an adapter that keeps no job records
    *   (RabbitMQ, SQS, Cloudflare Queues), with `results: false`, or on a Redis
    *   client without `eval`
+   * @throws {Error} After the queue stopped; records are read while the
+   *   queue is running
    * @since 0.14.0
    */
   getJob(name: string, id: string): Promise<JobStateRecord | null>;

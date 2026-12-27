@@ -1,3 +1,4 @@
+import { DuplicateProcessorError } from '@setu-ts/common';
 import type {
   AddJobOptions,
   IJob,
@@ -134,6 +135,10 @@ function snapshotProgress(progress: JobProgress): JobProgress {
     if (Number.isFinite(progress) && progress >= 0 && progress <= 100) return progress;
     throw new RangeError('queue job progress must be a number from 0 to 100');
   }
+  // `null` and `undefined` have no prototype to read.
+  if (progress === null || progress === undefined) {
+    throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
+  }
   const prototype: unknown = Object.getPrototypeOf(progress);
   if (prototype !== Object.prototype && prototype !== null) {
     throw new RangeError('queue job progress must be a JSON object');
@@ -251,6 +256,7 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
     },
     process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions) {
       // The caller binds the payload type to the job name, as in IQueue.process.
+      if (processors.has(name)) throw new DuplicateProcessorError(name);
       processors.set(name, { processor: processor as JobProcessor, options });
     },
     getJob(name, id) {

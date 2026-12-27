@@ -67,6 +67,37 @@ export class QueueShutdownError extends Error {
 }
 
 /**
+ * A processor was registered under a job name that already has one. The
+ * first registration stands; the second `process()` call throws, and two
+ * declared processors under one name stop the start.
+ *
+ * @example
+ * ```typescript
+ * import { DuplicateProcessorError } from '@setu-ts/common';
+ *
+ * const error = new DuplicateProcessorError('send-email');
+ * // error.message → 'A processor for the job "send-email" is already registered'
+ * ```
+ * @since 0.15.0
+ */
+export class DuplicateProcessorError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'DuplicateProcessorError';
+
+  /** The job name that was registered twice. */
+  readonly jobName: string;
+
+  /** @param jobName - The job name that was registered twice */
+  constructor(jobName: string) {
+    super(
+      `A processor for the job ${JSON.stringify(jobName)} is already registered; ` +
+        'register each job name once',
+    );
+    this.jobName = jobName;
+  }
+}
+
+/**
  * Base text shared by the three refusals an adapter without a feature
  * answers with, so each names the adapter and the feature the same way.
  */

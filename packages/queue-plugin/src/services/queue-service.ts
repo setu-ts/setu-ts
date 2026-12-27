@@ -12,6 +12,7 @@ import {
   createCachedProbe,
   BackendUnavailableError,
   describeError,
+  DuplicateProcessorError,
   toBackendFault,
   type HealthCheckResult,
   type HealthIndicatorFn,
@@ -311,6 +312,8 @@ export class QueueService implements IQueue {
    * stop's drain bound never holds the next connection's drain.
    */
   #recurringTicks = new Set<Promise<void>>();
+  /** Set once the store has closed, so `getJob` refuses instead of reading nothing. */
+  #stopped = false;
   /** Set once the intake stops (the drain or the disconnect); nothing enqueues after. */
   #intakeStopped = false;
   /** Set once a drain aborted the running jobs; a job that starts later starts aborted. */
@@ -510,6 +513,8 @@ export class QueueService implements IQueue {
     }
     await this.#adapter.connect();
     this.#connected = true;
+    // The queue serves again, so its job records are readable again.
+    this.#stopped = false;
     // Intake restarts: the stopping flag and the memoised drain reset so the
     // next stop drains again, and the loops restart below.
     this.#intakeStopped = false;
@@ -527,6 +532,8 @@ export class QueueService implements IQueue {
     await this.drain();
     this.#generation++;
     this.#connected = false;
+    // The store closes below, so its job records are gone; reads refuse.
+    this.#stopped = true;
     // Failure episodes end with the connection, so the first failure after the
     // next `connect()` warns again whether or not the backend came back.
     this.#loopFailing.clear();
@@ -753,6 +760,12 @@ export class QueueService implements IQueue {
   // eslint-disable-next-line require-await -- IQueue.getJob is async by contract
   async getJob(name: string, id: string): Promise<JobStateRecord | null> {
     if (this.#results === false) throw new JobStateUnavailableError(this.#adapterLabel());
+    if (this.#stopped) {
+      throw new Error(
+        'queue-plugin: the queue has stopped, so getJob cannot read its job records; ' +
+          'read records while the queue is running',
+      );
+    }
     const read = this.#adapter.getJobRecord;
     if (read === undefined) throw new JobStateUnavailableError(this.#adapterLabel());
     return read.call(this.#adapter, name, id);
@@ -804,6 +817,11 @@ export class QueueService implements IQueue {
     if (limiter !== undefined && this.#adapter.supportsRateLimit === false) {
       throw new QueueRateLimitUnsupportedError(this.#adapterLabel());
     }
+
+    // One job name holds one processor: the second registration refuses, and
+    // the first stands. Checked LAST, so a registration refused above does
+    // not consume the name.
+    if (this.#processors.has(name)) throw new DuplicateProcessorError(name);
 
     this.#processors.set(name, {
       processor: processor as JobProcessor<unknown>,
@@ -1489,8 +1507,8 @@ export class QueueService implements IQueue {
     void task.finally(() => running.delete(task));
     // Plan M149 D1: the concurrency slot is held until the job's settlement
     // AND — when the timeout abandoned a still-running processor — until that
-    // processor's promise settles too, so a processor that ignores the signal
-    // cannot multiply.
+    // processor's promise settles too. Its slot stays taken in this process
+    // until it ends; its retry does not wait, and starts on a free slot.
     void task.then(async () => {
       if (abandonedProcessor !== undefined) {
         await abandonedProcessor.catch(() => undefined);

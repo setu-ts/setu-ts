@@ -98,6 +98,8 @@ export interface MemoryRecord {
   readonly id: string;
   readonly name: string;
   state: JobState;
+  /** The stored time the job becomes available; a `delayed` record reads `waiting` once it has come. */
+  availableAtMs: number;
   attempts: number;
   progressJson: string | undefined;
   resultJson: string | undefined;
@@ -139,6 +141,7 @@ export class JobRecords {
       id: job.id,
       name: job.name,
       state: job.availableAtMs > nowMs ? 'delayed' : 'waiting',
+      availableAtMs: job.availableAtMs,
       attempts: 0,
       progressJson: undefined,
       resultJson: undefined,

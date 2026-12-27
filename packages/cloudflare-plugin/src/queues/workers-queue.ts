@@ -32,6 +32,7 @@ import type {
 } from '../bindings/facades.ts';
 import {
   describeError,
+  DuplicateProcessorError,
   JobPriorityUnsupportedError,
   JobStateUnavailableError,
   JobTimeoutError,
@@ -488,9 +489,10 @@ export class WorkersQueue implements IQueue {
   /**
    * Registers a processor for a job name.
    *
-   * Registering twice under one name replaces the earlier processor, matching
-   * `QueueService.process` in `queue-plugin` so the committed port behaves the
-   * same way on every backend.
+   * One job name holds one processor: a second registration under a name
+   * that has one refuses with a `DuplicateProcessorError` and the first
+   * registration stands, matching `QueueService.process` in `queue-plugin`
+   * so the committed port behaves the same way on every backend.
    *
    * @typeParam T - The payload type
    * @param name - Job name
@@ -502,6 +504,8 @@ export class WorkersQueue implements IQueue {
    * reported progress value; `timeoutMs` bounds every attempt, aborting
    * `job.signal` with a `JobTimeoutError` and settling the attempt as failed
    * at the deadline
+   * @throws {DuplicateProcessorError} When a processor is already registered
+   *   under this name
    * @throws {CloudflareUnsupportedError} When the queue has no dead-letter
    * producer and no `deadLetterQueue: false`
    * @throws {TypeError} When the name is not non-blank text without control
@@ -549,6 +553,8 @@ export class WorkersQueue implements IQueue {
           'or drop the timeoutMs.',
       );
     }
+    // Checked LAST, so a registration refused above does not consume the name.
+    if (this.#processors.has(name)) throw new DuplicateProcessorError(name);
     this.#processors.set(name, {
       processor: run as JobProcessor<unknown>,
       concurrency,
@@ -791,10 +797,9 @@ export class WorkersQueue implements IQueue {
         });
         if (job !== undefined) await this.#notifyFailed(registration, job, error);
         await this.#settleExhausted(registration.deadLetter, queue, message, arrived, error);
-        // M3: the concurrency slot is held until the attempt settles — the
-        // abandoned processor's promise is awaited before this delivery
-        // returns and frees the slot, so a processor that ignores the signal
-        // cannot multiply.
+        // M3: the concurrency slot of an attempt whose processor ignored the
+        // signal stays taken in this process until that processor ends; its
+        // retry does not wait, and starts on a free slot.
         await running?.catch(() => undefined);
         return;
       }

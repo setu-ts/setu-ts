@@ -1048,6 +1048,7 @@ export { isAbortRejection } from './abort-rejection.ts';
 // Background work and app services (M149): named refusals shared by the queue,
 // messaging and storage implementations
 export {
+  DuplicateProcessorError,
   JobPriorityUnsupportedError,
   JobStateUnavailableError,
   JobTimeoutError,

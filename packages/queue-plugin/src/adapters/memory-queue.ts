@@ -159,7 +159,9 @@ export class MemoryQueue implements QueueAdapter {
       const record = this.#records.get(name)?.get(job.id);
       if (record === undefined) continue;
       record.state = 'active';
-      record.attempts = Math.max(record.attempts, 1);
+      // The record counts the attempts that have STARTED: the attempt this
+      // delivery begins is the stored attempt count, at least the first.
+      record.attempts = Math.max(record.attempts, job.attempts, 1);
     }
     return delivered;
   }
@@ -203,15 +205,19 @@ export class MemoryQueue implements QueueAdapter {
 
     processing.delete(id);
     const record = this.#records.get(name)?.get(id);
+    const updated: StoredJob = { ...this.#parseJob(job), availableAtMs, attempts };
+    const waiting = this.#waitingUntil(updated, waitMs);
     if (record !== undefined) {
       record.state = 'delayed';
-      record.attempts = attempts;
+      // `attempts` is the number of the attempt that comes next, so one less
+      // have counted: 0 for a job that was put back before its first run.
+      record.attempts = Math.max(0, attempts - 1);
+      record.availableAtMs = waiting.availableAtMs;
     }
 
     // Re-serialize with the new attempt count and availability, as RedisQueue
     // does, so the stored text never goes stale; the payload text is unchanged.
-    const updated: StoredJob = { ...this.#parseJob(job), availableAtMs, attempts };
-    this.#getOrCreateReady(name).add(this.#asText(this.#waitingUntil(updated, waitMs)));
+    this.#getOrCreateReady(name).add(this.#asText(waiting));
   }
 
   // eslint-disable-next-line require-await
@@ -281,10 +287,17 @@ export class MemoryQueue implements QueueAdapter {
   async getJobRecord(name: string, id: string): Promise<JobStateRecord | null> {
     const record = this.#records.get(name)?.get(id);
     if (record === undefined) return null;
+    // A record written as `delayed` reads `waiting` once its time has come,
+    // without anybody taking it.
+    const nowMs = this.#now?.();
+    const state =
+      record.state === 'delayed' && nowMs !== undefined && record.availableAtMs <= nowMs
+        ? 'waiting'
+        : record.state;
     return {
       id: record.id,
       name: record.name,
-      state: record.state,
+      state,
       attempts: record.attempts,
       ...(record.progressJson === undefined
         ? {}
@@ -401,10 +414,10 @@ export class MemoryQueue implements QueueAdapter {
 
   /**
    * The job as it waits: when a wait was given, `waitMs` from this store's own
-   * clock, so the stored time no longer depends on the caller's clock. Left
-   * out — the exported class can be called directly — the job keeps the time
-   * it carries. A store built without a clock has no "now" to measure a wait
-   * from, and keeps the carried time there too.
+   * clock, so the stored time comes from this clock and not the caller's.
+   * Left out — the exported class can be called directly — the job keeps the
+   * time it carries. A store built without a clock has no "now" to measure a
+   * wait from, and keeps the carried time there too.
    *
    * @typeParam T - The job payload type
    * @param job - The job as received

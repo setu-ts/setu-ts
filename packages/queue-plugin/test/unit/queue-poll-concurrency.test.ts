@@ -81,3 +81,48 @@ describe('Queue per-name polling', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+describe('a handler that ignores its signal, beside concurrency 2', () => {
+  it('starts its retry while it still runs, and keeps its slot taken until it ends', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      retryDelayMs: 1,
+    });
+    // The handler never settles on its own: neither the deadline abort nor
+    // anything else stops it. Every attempt's promise is kept for the test.
+    const pending: PromiseWithResolvers<void>[] = [];
+    const processor = vi.fn(() => {
+      const held = Promise.withResolvers<void>();
+      pending.push(held);
+      return held.promise;
+    });
+    service.process('work', processor, { concurrency: 2, timeoutMs: 500 });
+    await service.connect();
+    await service.add('work', {});
+    // The first attempt starts and runs past its deadline.
+    await runtime.advanceMs(200);
+    expect(pending).toHaveLength(1);
+    // At the deadline the attempt settles as failed, and the retry starts on
+    // the free slot while the first handler still runs.
+    await runtime.advanceMs(700);
+    expect(processor).toHaveBeenCalledTimes(2);
+    expect(pending).toHaveLength(2);
+
+    // Both slots of the name are taken now: another job of the same name
+    // waits until the first handler ends.
+    await service.add('work', {});
+    await runtime.advanceMs(200);
+    expect(processor).toHaveBeenCalledTimes(2);
+
+    // The first handler ends: its slot frees, and the waiting job starts
+    // beside the handler that is still running there.
+    pending[0]?.resolve();
+    await runtime.advanceMs(200);
+    expect(processor).toHaveBeenCalledTimes(3);
+    expect(pending).toHaveLength(3);
+    for (const held of pending) held.resolve();
+    await service.disconnect();
+  });
+});

@@ -27,6 +27,204 @@ export interface StoredJobBodyRow {
   readonly expect: Record<string, unknown> | null;
 }
 
+/** Where a job stands, as a store's record read reports it. */
+export type JobStateName = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed';
+
+/**
+ * One step of a job's life in a store: what the store is asked to do, and —
+ * for a read — the record the job must read as afterwards.
+ *
+ * @since 0.15.0
+ */
+export interface JobStateStep {
+  /** What the step covers. */
+  readonly label: string;
+  readonly action:
+    | { readonly kind: 'add'; readonly availableAtMs: number }
+    | { readonly kind: 'reserve' }
+    | {
+        readonly kind: 'requeue';
+        readonly availableAtMs: number;
+        readonly attempts: number;
+        readonly waitMs?: number;
+      }
+    | { readonly kind: 'deadLetter' }
+    | { readonly kind: 'ack' }
+    | { readonly kind: 'advance'; readonly toMs: number }
+    | { readonly kind: 'read' };
+  /** The record the job must read as after this step, or `null` for the other steps. */
+  readonly expect: { readonly state: JobStateName; readonly attempts: number } | null;
+}
+
+/** One named run of steps over one job in one store. */
+export interface JobStateSequence {
+  /** What the sequence covers. */
+  readonly name: string;
+  readonly steps: readonly JobStateStep[];
+}
+
+/**
+ * The job-state sequences of one job in one store: the attempts and state a
+ * record carries through runs, failures, retries and outcomes; a run a stop
+ * put back that is not counted; and a job whose wait reads `delayed` and then
+ * `waiting` although nobody took it. The store's clock starts at 1000.
+ *
+ * @since 0.15.0
+ */
+export const JOB_STATE_SEQUENCES: readonly JobStateSequence[] = [
+  {
+    name: 'a job that fails to its last attempt',
+    steps: [
+      { label: 'added due now', action: { kind: 'add', availableAtMs: 1000 }, expect: null },
+      {
+        label: 'before the first attempt',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 0 },
+      },
+      { label: 'the first run starts', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'during the first run',
+        action: { kind: 'read' },
+        expect: { state: 'active', attempts: 1 },
+      },
+      {
+        label: 'the first run fails, and the retry waits',
+        action: { kind: 'requeue', availableAtMs: 1200, attempts: 2 },
+        expect: null,
+      },
+      {
+        label: 'between the failure and the retry',
+        action: { kind: 'read' },
+        expect: { state: 'delayed', attempts: 1 },
+      },
+      { label: 'the retry time has come', action: { kind: 'advance', toMs: 1200 }, expect: null },
+      {
+        label: 'due again, nobody has taken it',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 1 },
+      },
+      { label: 'the second run starts', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'during the second run',
+        action: { kind: 'read' },
+        expect: { state: 'active', attempts: 2 },
+      },
+      {
+        label: 'the second run fails, and the last retry waits',
+        action: { kind: 'requeue', availableAtMs: 1300, attempts: 3 },
+        expect: null,
+      },
+      {
+        label: 'the last retry time has come',
+        action: { kind: 'advance', toMs: 1300 },
+        expect: null,
+      },
+      { label: 'the third run starts', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'during the third run',
+        action: { kind: 'read' },
+        expect: { state: 'active', attempts: 3 },
+      },
+      { label: 'the last attempt fails', action: { kind: 'deadLetter' }, expect: null },
+      {
+        label: 'after the last failure',
+        action: { kind: 'read' },
+        expect: { state: 'failed', attempts: 3 },
+      },
+    ],
+  },
+  {
+    name: 'a job that completes',
+    steps: [
+      { label: 'added due now', action: { kind: 'add', availableAtMs: 1000 }, expect: null },
+      {
+        label: 'before the first attempt',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 0 },
+      },
+      { label: 'the run starts', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'during the run',
+        action: { kind: 'read' },
+        expect: { state: 'active', attempts: 1 },
+      },
+      { label: 'the run succeeds', action: { kind: 'ack' }, expect: null },
+      {
+        label: 'after the success',
+        action: { kind: 'read' },
+        expect: { state: 'completed', attempts: 1 },
+      },
+    ],
+  },
+  {
+    name: 'a run a stop put back is not counted',
+    steps: [
+      { label: 'added due now', action: { kind: 'add', availableAtMs: 1000 }, expect: null },
+      {
+        label: 'before the first attempt',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 0 },
+      },
+      { label: 'the first run starts', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'during the first run',
+        action: { kind: 'read' },
+        expect: { state: 'active', attempts: 1 },
+      },
+      {
+        label: 'a stop puts the run back',
+        action: { kind: 'requeue', availableAtMs: 1000, attempts: 1, waitMs: 0 },
+        expect: null,
+      },
+      {
+        label: 'the run is not counted, and the job is due again',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 0 },
+      },
+      { label: 'the run starts again', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'the started run counts',
+        action: { kind: 'read' },
+        expect: { state: 'active', attempts: 1 },
+      },
+    ],
+  },
+  {
+    name: 'a job that was taken and put back before any run',
+    steps: [
+      { label: 'added due now', action: { kind: 'add', availableAtMs: 1000 }, expect: null },
+      { label: 'taken', action: { kind: 'reserve' }, expect: null },
+      {
+        label: 'put back with the stored attempt number',
+        action: { kind: 'requeue', availableAtMs: 1000, attempts: 0, waitMs: 0 },
+        expect: null,
+      },
+      {
+        label: 'no attempt has counted',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 0 },
+      },
+    ],
+  },
+  {
+    name: 'a job added with a delay reads delayed, then waiting',
+    steps: [
+      { label: 'added with a wait', action: { kind: 'add', availableAtMs: 1100 }, expect: null },
+      {
+        label: 'before its time has come',
+        action: { kind: 'read' },
+        expect: { state: 'delayed', attempts: 0 },
+      },
+      { label: 'its time comes', action: { kind: 'advance', toMs: 1100 }, expect: null },
+      {
+        label: 'due, nobody has taken it',
+        action: { kind: 'read' },
+        expect: { state: 'waiting', attempts: 0 },
+      },
+    ],
+  },
+];
+
 /** The fields of the ordinary body every row starts from. */
 const BASE_BODY: Record<string, unknown> = {
   id: 'j1',
