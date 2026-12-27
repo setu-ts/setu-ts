@@ -3,6 +3,11 @@
  * `cronNextMs(expression, fromMs)`, with the same inputs and expected values,
  * now driven through `compileCron` and `cronNextInZone` on the UTC clock.
  */
+import {
+  acceptedCronExpressions,
+  cronRunSequences,
+  refusedCronExpressions,
+} from '../../../common/test/fixtures/cron-expressions.ts';
 import { describe, expect, it } from 'vitest';
 import { compileCron } from '../../src/cron/cron-parser.ts';
 import { ZoneClock } from '../../src/cron/time-zone.ts';
@@ -212,11 +217,6 @@ describe('cron next fire in UTC', () => {
     expect(compileCron('0 * * * *').jobClass).toBe('interval');
   });
 
-  it('refuses a wrong field count and a bad field with the same message', () => {
-    expect(() => compileCron('* * * *')).toThrow('Invalid cron expression: * * * *');
-    expect(() => compileCron('61 * * * *')).toThrow('Invalid cron expression: 61 * * * *');
-  });
-
   it('refuses an expression that never matches, in UTC and in a zone', () => {
     // 30 February never exists, so the search stops at its four-year bound.
     const never = compileCron('0 0 30 2 *');
@@ -225,3 +225,31 @@ describe('cron next fire in UTC', () => {
     expect(() => cronNextInZone(never, new ZoneClock('Europe/Berlin'), base)).toThrow(message);
   });
 });
+
+it.each(acceptedCronExpressions)('accepts every matching minute of %s', (expression, minutes) => {
+  const compiled = compileCron(expression);
+  expect([...compiled.minutes].sort((left, right) => left - right)).toEqual(minutes);
+});
+
+it.each(refusedCronExpressions)('refuses unsupported field forms in %s', (expression, field) => {
+  const expected =
+    field === 'expression'
+      ? /^Cron expression must have five fields: minute, hour, day of month, month, day of week\.$/
+      : new RegExp(
+          `^Cron ${field} must be a comma-separated list of \\*, numbers, ranges, \\*/step or range/step within \\d+–\\d+, with ascending ranges and positive steps\\.$`,
+        );
+  expect(() => cronNextMs(expression, Date.UTC(2026, 0, 1))).toThrow(expected);
+});
+
+it.each(cronRunSequences)('runs %s in clock order after %s', (expression, start, runs) => {
+  let current = Date.parse(start);
+  for (const run of runs) {
+    current = cronNextMs(expression, current);
+    expect(current).toBe(Date.parse(run));
+  }
+});
+
+it.each(['25,*/15 0 * * *', '*/15,25 0 * * *'])(
+  'classifies %s as an interval for either item order',
+  (expression) => expect(compileCron(expression).jobClass).toBe('interval'),
+);

@@ -8,8 +8,13 @@
  *
  * @module
  */
-import { parseAcceptHeader } from '@setu-ts/common';
+import { parseAcceptHeader, optionChecks } from '@setu-ts/common';
 import type { RouteVersionSelector } from '@setu-ts/common';
+
+const checks = optionChecks('kernel');
+
+/** The three strategies `versioning.strategy` may name. */
+const STRATEGIES = ['uri', 'header', 'media-type'] as const;
 
 /**
  * How the application resolves a route's API version.
@@ -94,48 +99,62 @@ export function isVersionId(value: string): boolean {
 /**
  * Validates and normalizes {@linkcode VersioningStrategy}.
  *
+ * White space around a header or parameter name is dropped.
+ *
  * @param strategy - The configured strategy, or `undefined` for `'uri'`
  * @returns The resolved configuration
- * @throws {TypeError} When the strategy is unknown, names an empty header or
- *   parameter, or carries an invalid default version
+ * @throws {TypeError} When `versioning` is not an object, `strategy` is
+ *   not one of `'uri'`, `'header'` and `'media-type'`, `header` or `parameter`
+ *   is missing or blank, a header name is not an RFC 9110 token, or
+ *   `defaultVersion` is not a version id
  * @since 0.14.0
  */
 export function resolveVersioning(strategy: VersioningStrategy | undefined): ResolvedVersioning {
   if (strategy === undefined) return { strategy: 'uri', defaultVersion: undefined };
-  if (strategy.defaultVersion !== undefined && !isVersionId(strategy.defaultVersion)) {
-    throw new TypeError(
-      `versioning.defaultVersion '${strategy.defaultVersion}' is not a valid version id. ` +
-        `Use letters, digits, '.', '_' and '-'.`,
-    );
-  }
+  checks.required.object('versioning', strategy);
+  checks.required.oneOf('versioning.strategy', strategy.strategy, STRATEGIES);
   switch (strategy.strategy) {
     case 'uri':
-      return { strategy: 'uri', defaultVersion: strategy.defaultVersion };
+      return { strategy: 'uri', defaultVersion: defaultVersionOf(strategy) };
     case 'header': {
-      const header = strategy.header.trim();
+      const header = trimmed('versioning.header', strategy.header);
       if (header === '') {
         throw new TypeError(`versioning.header must be a non-empty header name.`);
       }
       if (!HTTP_TOKEN.test(header)) {
         throw new TypeError(
-          `versioning.header '${strategy.header}' is not a valid HTTP header name. ` +
+          `versioning.header '${header}' is not a valid HTTP header name. ` +
             `Use an RFC 9110 token: letters, digits and !#$%&'*+-.^\`|~ only.`,
         );
       }
-      return { strategy: 'header', header, defaultVersion: strategy.defaultVersion };
+      return { strategy: 'header', header, defaultVersion: defaultVersionOf(strategy) };
     }
     case 'media-type': {
-      const parameter = strategy.parameter.trim();
+      const parameter = trimmed('versioning.parameter', strategy.parameter);
       if (parameter === '') {
         throw new TypeError(`versioning.parameter must be a non-empty Accept parameter name.`);
       }
-      return { strategy: 'media-type', parameter, defaultVersion: strategy.defaultVersion };
-    }
-    default: {
-      const unreachable: never = strategy;
-      throw new TypeError(`Unsupported versioning strategy: ${JSON.stringify(unreachable)}.`);
+      return { strategy: 'media-type', parameter, defaultVersion: defaultVersionOf(strategy) };
     }
   }
+}
+
+/** Reads a header or parameter name, dropping white space at its edges. */
+function trimmed(name: string, value: string): string {
+  // A value that is not text has no `trim`; the check then refuses it by name.
+  return typeof value === 'string' ? value.trim() : checks.required.text(name, value);
+}
+
+/** Reads a strategy's optional default version, which must be one version id. */
+function defaultVersionOf(strategy: VersioningStrategy): string | undefined {
+  const defaultVersion = checks.text('versioning.defaultVersion', strategy.defaultVersion);
+  if (defaultVersion !== undefined && !isVersionId(defaultVersion)) {
+    throw new TypeError(
+      `versioning.defaultVersion '${defaultVersion}' is not a valid version id. ` +
+        `Use letters, digits, '.', '_' and '-'.`,
+    );
+  }
+  return defaultVersion;
 }
 
 /**

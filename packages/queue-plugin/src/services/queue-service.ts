@@ -38,6 +38,7 @@ import {
   encodeJobResult,
   type QueueResultsOptions,
 } from '../state/job-record.ts';
+import { checkAddOptions, checkJobData, checkJobName, checkProcessor, checks } from '../options.ts';
 import { SqsDeadLetterTargetMissingError } from '../errors.ts';
 import { toReportableError } from './reportable-error.ts';
 import type { JobOutcome } from '../processors/job-processor.ts';
@@ -65,6 +66,7 @@ const PROBE_TIMEOUT_MS = 2000;
  * Validates shared queue health and retry options at either construction entry.
  * @param options - Queue configuration subset
  * @returns Resolved health cache and timeout
+ * @throws {TypeError} When `health` is no options object
  * @throws {RangeError} For invalid cache, timeout or retry delay
  * @since 0.14.1
  * @internal
@@ -73,8 +75,8 @@ export function resolveQueueServiceOptions(options?: {
   health?: QueuePluginOptions['health'];
   retryDelayMs?: QueuePluginOptions['retryDelayMs'];
 }): { probeCacheMs: number; probeTimeoutMs: number } {
-  const probeCacheMs = options?.health?.probeCacheMs ?? PROBE_TTL_MS;
-  const probeTimeoutMs = options?.health?.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
+  const { probeCacheMs = PROBE_TTL_MS, probeTimeoutMs = PROBE_TIMEOUT_MS } =
+    checks.object('health', options?.health) ?? {};
   for (const [name, value, min] of [
     ['probeCacheMs', probeCacheMs, 0],
     ['probeTimeoutMs', probeTimeoutMs, 1],
@@ -166,16 +168,17 @@ function resolveDelayMs(value: number): number {
  * `process`.
  *
  * @param value - The configured limit
+ * @param option - The option's name, for the refusal text
  * @returns The validated limit
  * @throws {RangeError} For any value outside the range
  * @since 0.14.1
  */
-export function resolveLimiter(value: QueueRateLimit): QueueRateLimit {
+export function resolveLimiter(value: QueueRateLimit, option = 'options.limiter'): QueueRateLimit {
   // `null` (a JavaScript caller) is the caller's fault, refused with the
   // documented RangeError rather than a TypeError from reading `value.max`.
   if (value === null || typeof value !== 'object') {
     throw new RangeError(
-      'queue-plugin: options.limiter must be an object with whole-number `max` and `durationMs`',
+      `queue-plugin: ${option} must be an object with whole-number \`max\` and \`durationMs\``,
     );
   }
   // The values are SNAPSHOTTED once — the registration stores this copy,
@@ -190,9 +193,7 @@ export function resolveLimiter(value: QueueRateLimit): QueueRateLimit {
     ['durationMs', snapshot.durationMs],
   ] as const) {
     if (!Number.isInteger(bound) || bound < 1 || bound > 2147483647) {
-      throw new RangeError(
-        `queue-plugin: options.limiter.${name} must be a whole number of at least 1`,
-      );
+      throw new RangeError(`queue-plugin: ${option}.${name} must be a whole number of at least 1`);
     }
   }
   return Object.freeze(snapshot);
@@ -678,8 +679,10 @@ export class QueueService implements IQueue {
   }
 
   async add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
+    checkJobName(name);
+    checkJobData(data);
+    const { headers, maxAttempts = this.#defaultMaxAttempts } = checkAddOptions(options);
     const id = this.#runtime.uuid();
-    const maxAttempts = options?.maxAttempts ?? this.#defaultMaxAttempts;
     const now = this.#runtime.now();
     const availableAtMs =
       options?.delayMs === undefined ? now : now + resolveDelayMs(options.delayMs);
@@ -703,7 +706,7 @@ export class QueueService implements IQueue {
       // and because absent is a MEANINGFUL state on `IJob.headers`: it says the
       // job carried no channel, which a present-but-undefined own property
       // would contradict for anything testing presence.
-      ...(options?.headers === undefined ? {} : { headers: options.headers }),
+      ...(headers === undefined ? {} : { headers }),
       ...(priority === undefined || priority === 0 ? {} : { priority }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     };
@@ -776,6 +779,7 @@ export class QueueService implements IQueue {
 
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
     this.#refuseUnusableName(name);
+    checkProcessor(processor, options);
     const concurrency = options?.concurrency ?? 1;
     // Whole 1–2147483647, refused at registration (plan M149 D1).
     const timeoutMs =
@@ -849,6 +853,8 @@ export class QueueService implements IQueue {
 
   async addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void> {
     this.#refuseUnusableName(name);
+    checkJobData(data);
+    checks.required.object('options', options);
     const id = this.#runtime.uuid();
     const now = this.#runtime.now();
 
@@ -1036,6 +1042,7 @@ export class QueueService implements IQueue {
    * registration, not as a poll that fails every tick (M106 audit R4-1).
    */
   #refuseUnusableName(name: string): void {
+    checkJobName(name);
     const problem = this.#adapter.jobNameProblem?.(name) ?? null;
     if (problem !== null) throw new RangeError(problem);
   }

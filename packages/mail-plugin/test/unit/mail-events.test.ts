@@ -1431,13 +1431,16 @@ describe('MailService — a recipient entry, sender or subject that is not a str
     },
   );
 
+  it('refuses a configured default sender that is not a string at construction', () => {
+    expect(
+      () =>
+        new MailService(new RecordingMailProvider(), new TemplateEngine(), {
+          defaultFrom: 42 as unknown as string,
+        }),
+    ).toThrow("'defaultFrom' must be a non-empty string");
+  });
+
   it.each([
-    {
-      label: 'a configured default sender that is not a string',
-      defaultFrom: 42 as unknown as string,
-      message: (): unknown => ({ to: 'to@example.com', subject: 's' }),
-      error: new TypeError('Mail from must be a string'),
-    },
     {
       label: 'a from getter that throws',
       defaultFrom: 'noreply@example.com',

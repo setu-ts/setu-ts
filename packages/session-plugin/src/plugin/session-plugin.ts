@@ -12,14 +12,14 @@ import type {
   ISessionService,
   ISessionStore,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, optionChecks, PLUGIN_PRIORITY } from '@setu-ts/common';
 
 import { deriveKeyRing } from '../codec/crypto.ts';
 import { csrfFormMiddleware } from '../middleware/csrf-form-middleware.ts';
 import { sessionMiddleware } from '../middleware/session-middleware.ts';
 import type { SessionPluginOptions } from '../options.ts';
 import { resolveSessionConfig } from '../options.ts';
-import { resolveSecrets } from '../secret/secret-resolver.ts';
+import { prepareSecretResolver } from '../secret/secret-resolver.ts';
 import { SessionService } from '../services/session-service.ts';
 import { CacheSessionStore } from '../stores/cache-session-store.ts';
 import { MemorySessionStore } from '../stores/memory-session-store.ts';
@@ -50,7 +50,7 @@ const MIDDLEWARE_PRIORITY = {
  * @param options - Session configuration
  * @returns The plugin
  * @throws {SessionSecretMissingError} During `register()` when no adequate secret resolves
- * @throws {TypeError} During `register()` when a numeric option is not positive
+ * @throws {TypeError} When an option has an invalid value
  * @example
  * ```typescript
  * const app = createApplication({
@@ -74,9 +74,12 @@ const MIDDLEWARE_PRIORITY = {
  * @since 0.2.0
  */
 export function SessionPlugin(options: SessionPluginOptions = {}): IPlugin {
-  // Validated eagerly so a bad numeric option fails when the plugin is
-  // constructed, not on the first request.
-  const config = resolveSessionConfig(options);
+  const checks = optionChecks('session-plugin');
+  const checked = checks.required.object('options', options);
+  const config = resolveSessionConfig(checked);
+  const resolveSecrets = prepareSecretResolver(checked);
+  const storeOption = readStore(checked.store);
+  const csrf = checked.csrf === undefined ? undefined : csrfFormMiddleware(checked.csrf);
 
   return {
     name: 'session-plugin',
@@ -85,7 +88,12 @@ export function SessionPlugin(options: SessionPluginOptions = {}): IPlugin {
     // Ordered after these so the lookups below see them when present. None
     // is required: config and environment provide secret fallbacks, and the cache store
     // is only consulted when `store: 'cache'` asked for it.
-    optionalDependencies: [CAPABILITIES.SECRETS, CAPABILITIES.CONFIG, CAPABILITIES.CACHE],
+    optionalDependencies: [
+      CAPABILITIES.SECRETS,
+      CAPABILITIES.CONFIG,
+      CAPABILITIES.CACHE,
+      CAPABILITIES.LOGGER,
+    ],
     provides: [CAPABILITIES.SESSION],
     consumes: [CAPABILITIES.RUNTIME],
     priority: PLUGIN_PRIORITY.NORMAL,
@@ -93,16 +101,19 @@ export function SessionPlugin(options: SessionPluginOptions = {}): IPlugin {
     async register(ctx: IPluginContext): Promise<void> {
       const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
 
-      const secrets = await resolveSecrets(options, {
+      const secrets = await resolveSecrets({
         services: ctx.services,
         env: runtime.env,
+        logger: ctx.logger ?? {
+          warn: (msg): void => runtime.reportError?.({ level: 'warn', msg }),
+        },
       });
 
       // Derived once, here, so a runtime whose Web Crypto cannot do HKDF fails
       // at startup with a named error rather than per request.
       const ring = await deriveKeyRing(runtime.subtle, secrets, config.mode);
 
-      const store = createStore(options.store, ctx, runtime);
+      const store = createStore(storeOption, ctx, runtime);
 
       const service = new SessionService(
         config,
@@ -131,8 +142,8 @@ export function SessionPlugin(options: SessionPluginOptions = {}): IPlugin {
         priority: MIDDLEWARE_PRIORITY.SESSION,
       });
 
-      if (options.csrf !== undefined) {
-        ctx.middleware.add(csrfFormMiddleware(options.csrf), {
+      if (csrf !== undefined) {
+        ctx.middleware.add(csrf, {
           priority: MIDDLEWARE_PRIORITY.CSRF_FORM,
         });
       }
@@ -154,6 +165,17 @@ export function SessionPlugin(options: SessionPluginOptions = {}): IPlugin {
       });
     },
   };
+}
+
+function readStore(store: SessionPluginOptions['store']): SessionPluginOptions['store'] {
+  const checks = optionChecks('session-plugin');
+  if (typeof store === 'object' && store !== null) {
+    checks.required.func('store.read', store.read);
+    checks.required.func('store.write', store.write);
+    checks.required.func('store.destroy', store.destroy);
+    return store;
+  }
+  return checks.oneOf('store', store, ['memory', 'cache']);
 }
 
 /**

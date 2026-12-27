@@ -14,7 +14,7 @@
  * @module
  */
 import { rfc9457Formatter } from './rfc9457-formatter.ts';
-import type { ValidationErrorFormatter } from './error-formatter.ts';
+import type { BuiltInErrorFormatter } from './error-formatter.ts';
 
 /**
  * Format validation issues as RFC 7807 Problem Details.
@@ -31,4 +31,4 @@ import type { ValidationErrorFormatter } from './error-formatter.ts';
  * ```
  * @since 0.1.0
  */
-export const rfc7807Formatter: ValidationErrorFormatter = rfc9457Formatter;
+export const rfc7807Formatter: BuiltInErrorFormatter = rfc9457Formatter;

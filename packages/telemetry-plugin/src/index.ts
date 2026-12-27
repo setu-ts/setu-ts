@@ -15,6 +15,7 @@ export type {
   InstrumentationConfig,
   InstrumentationKind,
   InstrumentationsConfig,
+  InstrumentationSwitch,
   SamplingConfig,
   SpanExporterKind,
   BatchSpanProcessorConfig,

@@ -795,6 +795,36 @@ describe('M119e scoped fingerprints', () => {
   });
 });
 
+describe('cursor options', () => {
+  it('requires a list of key columns', () => {
+    const columns = 'id' as unknown as readonly string[];
+    expect(() => resolveKeysetSort({}, columns)).toThrow(/'keyColumns'.*list/);
+    expect(() => keysetPredicate([], [], {}, columns)).toThrow(/'keyColumns'.*list/);
+    expect(() => sortFingerprint({}, { entity: 'items', keyColumns: columns })).toThrow(
+      /'keyColumns'.*list/,
+    );
+    expect(() => mintNextCursor([], {}, columns, 'items', true)).toThrow(/'keyColumns'.*list/);
+    const payload = { orderedValues: [], keyValues: [], sortFingerprint: '' };
+    const nullable = () => false;
+    expect(() => assertCursorKinds(payload, {}, columns, { nullable })).toThrow(
+      /'keyColumns'.*list/,
+    );
+    expect(() => keysetAfter(payload, {}, columns, { nulls: 'lowest', nullable })).toThrow(
+      /'keyColumns'.*list/,
+    );
+  });
+
+  it('refuses unknown sort directions', () => {
+    expect(() => resolveKeysetSort({ id: 'up' as 'asc' }, ['id'])).toThrow(/direction.*asc.*desc/);
+  });
+
+  it('requires a boolean hasMore switch', () => {
+    expect(() => mintNextCursor([], {}, ['id'], 'items', 'false' as unknown as boolean)).toThrow(
+      /'hasMore'.*boolean/,
+    );
+  });
+});
+
 describe('presence and exact time cursors', () => {
   const time = { t: 'X', v: '2026-12-26 10:00:00.000123' } as const;
   const missing = { t: 'U' } as const;

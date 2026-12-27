@@ -5,6 +5,7 @@
  * @since 0.1.0
  */
 
+import { optionChecks } from '@setu-ts/common/checks';
 import type {
   HealthCheckResult,
   IPlugin,
@@ -16,7 +17,12 @@ import type {
 // IRuntimeServices type used via ctx.runtime (non-optional property)
 import { CAPABILITIES, describeError, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { ReactRouterPluginOptions } from '../interfaces/index.ts';
-import { createPublicFileHandler, createStaticAssetHandler } from '../assets/static-assets.ts';
+import {
+  buildPublicFileHandler,
+  buildAssetHandler,
+  readAssetUrlPrefix,
+  readPublicCacheControl,
+} from '../assets/static-assets.ts';
 import { SsrService } from '../services/ssr-service.ts';
 import {
   assertSsrRuntime,
@@ -24,14 +30,11 @@ import {
   refusePrerenderedBuild,
   UnsupportedServerBuildError,
 } from '../handler/server-build.ts';
-import { createPagePolicies } from '../policies/page-policies.ts';
+import { createPagePolicies, readPagePolicies } from '../policies/page-policies.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name. */
 const PLUGIN_NAME = 'react-router-plugin';
-
-/** Default asset URL prefix. */
-const DEFAULT_ASSET_URL_PREFIX = '/assets/';
 
 /** Default basename. */
 const DEFAULT_BASENAME = '/';
@@ -100,6 +103,8 @@ function clientBuildRoot(assetsDir: string): string | undefined {
   return onlyDotSegments ? undefined : parent;
 }
 
+const checks = optionChecks('react-router-plugin');
+
 /**
  * Creates the ReactRouterPlugin.
  *
@@ -121,10 +126,42 @@ function clientBuildRoot(assetsDir: string): string | undefined {
  * @since 0.1.0
  */
 export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
+  options = checks.required.object('options', options);
+  const mode = checks.oneOf('mode', options.mode, ['production', 'development']) ?? DEFAULT_MODE;
+  const getLoadRequestHandler =
+    checks.func('loadRequestHandler', options.loadRequestHandler)?.bind(options) ??
+    loadRequestHandler;
+  const serverBuild = options.serverBuild;
+  const serverBuildPath = checks.text('serverBuildPath', options.serverBuildPath);
+  if (serverBuild !== undefined && serverBuildPath !== undefined) {
+    throw new TypeError('react-router-plugin: supply either serverBuild or serverBuildPath.');
+  }
+  // The loader receives the path or the '<serverBuild>' placeholder with
+  // the module in its third argument for bundled builds.
+  const buildPath =
+    serverBuild === undefined
+      ? checks.required.text('serverBuildPath', serverBuildPath)
+      : '<serverBuild>';
+  const loaderOptions = serverBuild === undefined ? undefined : { serverBuild };
+  const pagePolicies = readPagePolicies(options.pagePolicies);
+  const populateLoadContext = checks
+    .func('populateLoadContext', options.populateLoadContext)
+    ?.bind(options);
+  // An empty basename mounts the app at the root, like '/'.
+  const basename =
+    options.basename === ''
+      ? DEFAULT_BASENAME
+      : (checks.path('basename', options.basename) ?? DEFAULT_BASENAME);
+  const assetsDir = checks.text('assetsDir', options.assetsDir);
+  const assetUrlPrefix = readAssetUrlPrefix(options.assetUrlPrefix);
+  const publicFiles = options.publicFiles;
+  const publicFileOptions =
+    typeof publicFiles === 'boolean' ? undefined : checks.object('publicFiles', publicFiles);
+  const cacheControl = readPublicCacheControl(publicFileOptions?.cacheControl, publicFileOptions);
   return {
     name: PLUGIN_NAME,
     version: VERSION,
-    optionalDependencies: ['runtime'],
+    optionalDependencies: [CAPABILITIES.RUNTIME, CAPABILITIES.LOGGER],
     provides: [CAPABILITIES.SSR],
     priority: PLUGIN_PRIORITY.NORMAL,
 
@@ -132,17 +169,6 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
     async register(ctx: IPluginContext): Promise<void> {
       const runtime = ctx.runtime;
 
-      // Resolve the RR handler and its context-provider factory via the
-      // injectable seam. Both come from one `react-router` module object.
-      const mode = options.mode ?? DEFAULT_MODE;
-      const getLoadRequestHandler = options.loadRequestHandler ?? loadRequestHandler;
-      // M113d §3.10: the build arrives by path (path arm) or as a module
-      // (module arm — a bundled Worker). The seam keeps its signature and is
-      // passed the path, or the `'<serverBuild>'` placeholder on the module
-      // arm; the default loader receives the module through its options.
-      const buildPath = 'serverBuildPath' in options ? options.serverBuildPath : '<serverBuild>';
-      const loaderOptions =
-        'serverBuild' in options ? { serverBuild: options.serverBuild } : undefined;
       // Validated at registration: a seam returning the pre-0.2.0 bare handler
       // would otherwise register cleanly and 500 on every request instead.
       const ssrRuntime = assertSsrRuntime(
@@ -150,7 +176,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       );
       // A custom loader, or a build given as a function, is checked here. A
       // development build writes no pages.
-      const hasPolicies = Object.keys(options.pagePolicies ?? {}).length > 0;
+      const hasPolicies = Object.keys(pagePolicies ?? {}).length > 0;
       let startBuild: unknown;
       if (mode === 'production') {
         const load = async (): Promise<unknown> => await ssrRuntime.pageRoutes?.build();
@@ -164,21 +190,22 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
         });
         refusePrerenderedBuild(startBuild);
       }
-      const { handler, createLoadContext } = ssrRuntime;
+      // Both callbacks come from the same React Router runtime.
+      const handler = ssrRuntime.handler.bind(ssrRuntime);
+      const createLoadContext = ssrRuntime.createLoadContext.bind(ssrRuntime);
       const middlewareGroups = await createPagePolicies(
-        options.pagePolicies,
+        pagePolicies,
         ssrRuntime,
         ctx.logger,
         startBuild,
       );
 
       // Build and register the SSR service.
-      const ssrService = new SsrService(handler, createLoadContext, options.populateLoadContext);
+      const ssrService = new SsrService(handler, createLoadContext, populateLoadContext);
       ctx.services.register<ISsrService>(CAPABILITIES.SSR, ssrService);
 
       // Register the SSR catch-all route for all 7 verbs. The route handler is
       // built once (hoisted) and captures the service — no per-request lookup.
-      const basename = options.basename ?? DEFAULT_BASENAME;
       const catchAllPattern = joinWildcard(basename);
       const renderRoute: RouteHandler = (routeCtx) => ssrService.render(routeCtx);
 
@@ -192,34 +219,32 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       // through to SSR unchanged.
       let getRoute = renderRoute;
       let publicFileStage: MiddlewareFunction | undefined;
-      if (options.publicFiles !== false && options.assetsDir != null && runtime.fs != null) {
+      if (publicFiles !== false && assetsDir !== undefined && runtime.fs != null) {
         // Probe the client-build ROOT, not the assets subdir — `public/`
         // copies land beside `assets/`, not inside them. A root that cannot be
         // derived without widening past the build directory is REFUSED: the
         // handler is not registered and the reason is named, because silently
         // serving the working directory is worse than not serving
         // `/robots.txt`.
-        const publicRoot = clientBuildRoot(options.assetsDir);
+        const publicRoot = clientBuildRoot(assetsDir);
         if (publicRoot === undefined) {
           ctx.logger?.warn(
             'react-router: publicFiles is on but the client-build root cannot be derived from ' +
               'assetsDir without widening the served root to the working directory or the ' +
               'filesystem root; public files are NOT served',
             {
-              assetsDir: options.assetsDir,
+              assetsDir,
               hint:
                 "Point assetsDir at the assets directory INSIDE the build output (e.g. './build/" +
                 "client/assets'), or set publicFiles: false to silence this.",
             },
           );
         } else {
-          const servePublicFile = createPublicFileHandler({
+          const servePublicFile = buildPublicFileHandler({
             fs: runtime.fs,
             assetsDir: publicRoot,
-            cacheControl:
-              typeof options.publicFiles === 'object'
-                ? options.publicFiles.cacheControl
-                : undefined,
+            cacheControl,
+            logger: ctx.logger,
           });
           if (middlewareGroups === undefined) {
             getRoute = async (routeCtx) =>
@@ -275,15 +300,14 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       }
 
       // Register static-asset route (only when assetsDir is provided).
-      if (options.assetsDir != null) {
-        const assetUrlPrefix = options.assetUrlPrefix ?? DEFAULT_ASSET_URL_PREFIX;
-
+      if (assetsDir !== undefined) {
         if (runtime.fs != null) {
           const assetRoutePattern = joinWildcard(assetUrlPrefix);
-          const assetHandler = createStaticAssetHandler({
+          const assetHandler = buildAssetHandler({
             fs: runtime.fs,
-            assetsDir: options.assetsDir,
+            assetsDir,
             assetUrlPrefix,
+            logger: ctx.logger,
           });
           ctx.router.get(assetRoutePattern, assetHandler);
         }
@@ -296,8 +320,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
           status: 'up',
           data: {
             mode,
-            serverBuildPath:
-              'serverBuildPath' in options ? options.serverBuildPath : '<serverBuild>',
+            serverBuildPath: buildPath,
           },
         }),
       );

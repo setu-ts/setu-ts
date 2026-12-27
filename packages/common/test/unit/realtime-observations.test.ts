@@ -320,6 +320,23 @@ describe('createRealtimeObservationCollector', () => {
       expect(snapshot.gauges).toEqual({ state: 'available', openConnections: 1, groups: 2 });
     });
 
+    it('uses a clock and a gauge reader declared on a class', () => {
+      class Init {
+        readonly kind = 'websocket';
+        readonly alias = 'rt';
+        readonly now = 1_000;
+        clock(): number {
+          return this.now;
+        }
+        gauges(): RealtimeGaugeReading {
+          return { openConnections: this.now, groups: 1 };
+        }
+      }
+      expect(createRealtimeObservationCollector(new Init()).snapshot()).toMatchObject({
+        gauges: { state: 'available', openConnections: 1_000, groups: 1 },
+      });
+    });
+
     it('latches collection-failed when the gauge reader throws, and never calls it again', () => {
       let calls = 0;
       const ws = collector('websocket', {
@@ -617,4 +634,14 @@ describe('createRealtimeObservationCollector', () => {
     expect(bump(Number.MAX_SAFE_INTEGER - 1)).toEqual(Number.MAX_SAFE_INTEGER);
     expect(bump(Number.MAX_SAFE_INTEGER)).toEqual(Number.MAX_SAFE_INTEGER);
   });
+});
+
+it('requires a known realtime collector kind', () => {
+  expect(() =>
+    createRealtimeObservationCollector({
+      alias: null,
+      kind: 'unknown' as 'backplane',
+      clock: () => 0,
+    }),
+  ).toThrow(/'kind'.*websocket.*sse.*backplane/);
 });

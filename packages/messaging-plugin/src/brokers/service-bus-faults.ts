@@ -104,7 +104,7 @@ export function serviceBusPublishCause(error: unknown): unknown {
  * @since 0.14.1
  */
 export function resolveServiceBusConcurrency(value: number | undefined): number {
-  const concurrency = value ?? 1;
+  const concurrency = value === undefined ? 1 : value;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 1000)
     throw new RangeError('Service Bus maxConcurrentCalls must be an integer between 1 and 1000');
   return concurrency;

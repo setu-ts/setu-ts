@@ -116,8 +116,11 @@ describe('subdomain resolver', () => {
       expect(extractSubdomainTenant(':8080')).toBe(null);
     });
 
-    it('treats an empty baseDomain as unconfigured', () => {
-      expect(extractSubdomainTenant('acme.example.com', '')).toEqual('acme');
+    it('refuses an empty baseDomain as an option, and an absent one leaves resolution unconstrained', () => {
+      expect(() => new SubdomainResolver({ baseDomain: '' })).toThrow(TypeError);
+      expect(() => new SubdomainResolver({ baseDomain: '' })).toThrow("'subdomain.baseDomain'");
+      expect(extractSubdomainTenant('acme.example.com')).toEqual('acme');
+      expect(extractSubdomainTenant('acme.example.com', 'example.com')).toEqual('acme');
     });
 
     it('returns null when the label before the base domain is empty', () => {

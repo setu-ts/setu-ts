@@ -5,6 +5,9 @@
  */
 
 import type { GraphqlFormattedError } from '@setu-ts/common';
+import { observeCallback } from '@setu-ts/common/checks';
+import type { GraphqlLogger } from '../interfaces/options.ts';
+import type { CallbackAnswers } from '@setu-ts/common/checks';
 import { httpStatusHintOf, maskUrlUserinfo } from '@setu-ts/common';
 import type { HttpStatusHint } from '@setu-ts/common';
 
@@ -211,11 +214,10 @@ export function maskErrors(
   result: { data?: unknown | null; errors?: readonly unknown[] },
   options: {
     maskInternalErrors: boolean;
-    formatError?: (error: unknown) => unknown;
     logger?: { error(message: string, error?: unknown): void };
   },
 ): { data?: unknown | null; errors?: GraphqlFormattedError[] } {
-  const { maskInternalErrors, logger, formatError } = options;
+  const { maskInternalErrors, logger } = options;
 
   if (!result.errors || result.errors.length === 0) {
     return { data: result.data };
@@ -309,13 +311,7 @@ export function maskErrors(
       };
     }
 
-    // B7: Apply formatError after masking (for both masked and exposed errors)
-    if (formatError) {
-      const customFormatted = formatError(formatted) as GraphqlFormattedError;
-      maskedErrors.push(customFormatted);
-    } else {
-      maskedErrors.push(formatted);
-    }
+    maskedErrors.push(formatted);
   }
 
   const output: { data?: unknown | null; errors?: GraphqlFormattedError[] } = {
@@ -323,4 +319,50 @@ export function maskErrors(
     errors: maskedErrors,
   };
   return output;
+}
+
+/**
+ * Applies a formatter to masked errors in order. An error whose formatter fails
+ * is answered as an internal error with its `path`, and the failure is logged.
+ *
+ * @since 0.15.0
+ */
+export async function formatMaskedErrors(
+  result: ReturnType<typeof maskErrors>,
+  format: (error: GraphqlFormattedError) => unknown | Promise<unknown>,
+  answers: CallbackAnswers,
+  logger?: GraphqlLogger,
+): Promise<ReturnType<typeof maskErrors>> {
+  if (result.errors === undefined) return result;
+  const errors: GraphqlFormattedError[] = [];
+  for (const masked of result.errors) {
+    try {
+      const answer = answers.sync(
+        await format({
+          ...masked,
+          ...(masked.extensions === undefined ? {} : { extensions: { ...masked.extensions } }),
+          ...(masked.path === undefined ? {} : { path: [...masked.path] }),
+          ...(masked.locations === undefined
+            ? {}
+            : { locations: masked.locations.map((location) => ({ ...location })) }),
+        }),
+      );
+      if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) {
+        throw new TypeError('formatError must return an object.');
+      }
+      errors.push(answer as GraphqlFormattedError);
+    } catch (error) {
+      observeCallback(
+        () => logger?.error('GraphQL error could not be formatted', error),
+        () => {},
+      );
+      // The formatter may be what keeps a detail private, so its input is not sent.
+      errors.push({
+        message: 'Internal server error',
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        ...(masked.path === undefined ? {} : { path: masked.path }),
+      });
+    }
+  }
+  return { ...result, errors };
 }

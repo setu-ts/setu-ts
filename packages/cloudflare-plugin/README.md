@@ -70,6 +70,8 @@ longer; only `waitUntil` needs the newer date.
 
 ## Options
 
+Options are checked when `CloudflarePlugin` is created.
+
 | Option                           | Type                     | Default      | Description                                                                                                                                                                                                                                                                 |
 | -------------------------------- | ------------------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `env`                            | `Record<string,unknown>` | —            | Required. The Worker's `env`.                                                                                                                                                                                                                                               |
@@ -78,13 +80,13 @@ longer; only `waitUntil` needs the newer date.
 | `cache.binding`                  | `string`                 | —            | KV namespace serving `CAPABILITIES.CACHE`.                                                                                                                                                                                                                                  |
 | `cache.name`                     | `string`                 | `'default'`  | Derives `cache.<name>` when not `'default'`.                                                                                                                                                                                                                                |
 | `cache.prefix`                   | `string`                 | —            | Key prefix. **Required to call `clear()`.**                                                                                                                                                                                                                                 |
-| `cache.defaultTtlSeconds`        | `number`                 | —            | TTL applied when `set` omits one. Must be a finite number of seconds; `register()` refuses anything else.                                                                                                                                                                   |
+| `cache.defaultTtlSeconds`        | `number`                 | —            | TTL applied when `set` omits one. Must be a finite number of seconds, or `CloudflarePlugin` refuses it when it is created.                                                                                                                                                  |
 | `storage.binding`                | `string`                 | —            | R2 bucket serving `CAPABILITIES.STORAGE`.                                                                                                                                                                                                                                   |
 | `storage.name`                   | `string`                 | `'default'`  | Derives `storage.<name>` when not `'default'`.                                                                                                                                                                                                                              |
 | `storage.prefix`                 | `string`                 | —            | Object-key prefix.                                                                                                                                                                                                                                                          |
 | `queue.binding`                  | `string`                 | —            | Queues producer binding serving `CAPABILITIES.QUEUE`.                                                                                                                                                                                                                       |
 | `queue.name`                     | `string`                 | `'default'`  | Derives `queue.<name>` when not `'default'`.                                                                                                                                                                                                                                |
-| `queue.maxDelaySeconds`          | `number`                 | `86400`      | A larger `delayMs` throws rather than being truncated, and so does one that is not a finite number. The cap is a number from 0 to 86400, refused at `register()` otherwise.                                                                                                 |
+| `queue.maxDelaySeconds`          | `number`                 | `86400`      | A larger `delayMs` throws rather than being truncated, and so does one that is not a finite number. The cap is a number from 0 to 86400, refused when `CloudflarePlugin` is created otherwise.                                                                              |
 | `messaging.binding`              | `string`                 | —            | Queues producer binding serving `CAPABILITIES.MESSAGING`.                                                                                                                                                                                                                   |
 | `messaging.name`                 | `string`                 | `'default'`  | Derives `messaging.<name>` when not `'default'`.                                                                                                                                                                                                                            |
 | `messaging.rpc.binding`          | `string`                 | —            | DO namespace serving RPC reply inboxes. Absent, RPC throws.                                                                                                                                                                                                                 |
@@ -185,10 +187,10 @@ consumer's `max_retries` or `dead_letter_queue` from the binding, and without a 
 Cloudflare deletes a message that runs out of retries, so the adapter keeps the job itself.
 
 - **`maxRetries` must equal `max_retries` in `wrangler.toml`** (default 3, both sides). It must be a
-  whole number from 1 to 100; anything else throws a `RangeError` when the queue is built. A job's
-  attempt budget is `min(maxAttempts, maxRetries)`. A `maxAttempts` below 1 or not a whole number
-  counts as `max(1, floor(maxAttempts))`, so no job's budget is 0 and a job that fails its last
-  attempt reaches `onFailed`; a non-finite one counts as unset. A larger `maxAttempts` is capped,
+  whole number from 1 to 100; anything else throws a `RangeError` when `CloudflarePlugin` is
+  created. A job's attempt budget is `min(maxAttempts, maxRetries)`. `add` refuses a `maxAttempts`
+  that is not a whole number of at least 1. In a message from another producer it counts as
+  `max(1, floor(maxAttempts))`, and a non-finite one as unset. A larger `maxAttempts` is capped,
   with one warning per job name; raise both settings together to allow more attempts.
 - **`onFailed` runs once, on the final attempt**, with the error the processor threw. Then the job
   is sent to the dead-letter queue unchanged, plus `failedAt`, `attempts` and a bounded `error`
@@ -216,15 +218,15 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
   own reason, `body is not a job envelope` or `no processor registered`, and a retried copy past
   `maxRetries` carries none. A queue with no dead-letter target (one that only produces) keeps
   retrying it for the platform's own `dead_letter_queue`.
-- **`deadLetterQueue` must be another queue.** Naming the queue's own binding fails `app.start()`:
-  each exhausted job would be re-enqueued and run again without end. A second binding to the same
-  queue (`binding = "JOBS_DLQ"` with `queue = "jobs"` beside `JOBS`) cannot be detected, since a
-  binding does not expose its queue's name: point the dead-letter binding at a different queue in
-  `wrangler.toml`.
+- **`deadLetterQueue` must be another queue.** Naming the queue's own binding is refused when
+  `CloudflarePlugin` is created: each exhausted job would be re-enqueued and run again without end.
+  A second binding to the same queue (`binding = "JOBS_DLQ"` with `queue = "jobs"` beside `JOBS`)
+  cannot be detected, since a binding does not expose its queue's name: point the dead-letter
+  binding at a different queue in `wrangler.toml`.
 - **`retryDelaySeconds`** spaces redeliveries: a number of seconds, or a function of the attempt
-  that failed, rounded up to whole seconds and bounded by `maxDelaySeconds`, itself floored to whole
-  seconds. `0` redelivers at once, overriding the queue's `retry_delay`; omitted, the queue's own
-  `retry_delay` applies.
+  that failed. The function may answer with a promise. The answer is rounded up to whole seconds and
+  bounded by `maxDelaySeconds`, itself floored to whole seconds. `0` redelivers at once, overriding
+  the queue's `retry_delay`; omitted, the queue's own `retry_delay` applies.
 
 ### Job timeouts, priorities and rate limits on Workers
 
@@ -300,11 +302,13 @@ be answered together; a batch of one makes every request wait for the one before
 local workerd with a 250 ms responder: 50 concurrent requests were all answered in 1.6 s at 10 and
 took 13 s at 1, well past the default 5 s reply budget.
 
-Five things to know before you rely on it:
+Know these before you rely on it:
 
 - **`publish` reaches one consumer Worker, not every subscriber in the cluster.** Cloudflare allows
   exactly one active consumer per queue. Fan-out happens across the handlers registered inside that
   consumer; cross-service fan-out means one queue per consuming service.
+- **Arguments are checked first.** A topic and a subscription's `queue` are non-blank text, `fanOut`
+  is `true` or left out, and `timeoutMs` of `request` a whole number from 1 to 2147483647.
 - **`subscribe` registers, it does not start receiving.** Delivery begins when the Worker exports
   the handler above and the queue is declared under `[[queues.consumers]]`.
 - **A publish nobody subscribed to is acked, not retried.** Retrying ordinary pub/sub would burn the
@@ -375,6 +379,8 @@ DatabasePlugin({
   }),
 });
 ```
+
+A `tables` mapping's `table` is text.
 
 **D1 has no interactive transaction.** It rejects `BEGIN TRANSACTION`, and `batch()` is its only
 unit of atomicity. `db.transaction(...)` therefore buffers every write and flushes it as one
@@ -713,6 +719,7 @@ app.router.get('/invoices/:id', {
 - **A read never deletes a key the store does not own**, and a deliberately cached `null` survives a
   read — negative caching works. `get` still answers `null` for it, because `ICacheStore` has no way
   to distinguish a cached absence from a miss, but `has` and `delete` report it as present.
+- **A key is text that is not blank.** The KV store refuses any other with a `TypeError`.
 - **`clear()` needs a prefix and costs one delete per key.** The binding has no bulk delete, so the
   sweep pages `list` (1000 keys at a time) and deletes each one. Without a prefix it would delete
   keys the store does not own, so it throws instead.
@@ -803,6 +810,12 @@ app.router.get('/invoices/:id', {
   `Cache-Control: private=Set-Cookie` to cache a response that sets a cookie; here that response is
   not stored (any `private` refuses it), and the middleware warns once naming the header. Drop
   `Set-Cookie` from cacheable responses instead.
+- **`cacheApiMiddleware` checks its options and answers.** An option of the wrong type is refused
+  with a `TypeError` that names it when the middleware is made, a status outside 100 to 599 or a
+  `ttlSeconds` that is not finite with a `RangeError`. A `cache` you pass needs `match`, `put` and
+  `delete`. `key` and `bypass` may be asynchronous. `key` returns text that is not blank, or
+  `undefined` to skip the cache; any other answer fails the request. For `bypass`, an answer that is
+  no boolean skips the cache, and is logged once.
 - **Evicting after a write.** `purgeCacheApi({ url, tenant?, locales? })` deletes the entries the
   default key stored for a URL (each listed locale; the no-locale entry when none is listed) and
   returns how many it deleted. `cacheApiKey` gives the same key text. Eviction is local to the data

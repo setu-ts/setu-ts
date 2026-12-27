@@ -1260,7 +1260,10 @@ function isRouteResponseMetadata(value: unknown): value is RouteResponseMetadata
 export interface RouteDefinition {
   /** The route handler. */
   readonly handler: RouteHandler;
-  /** Route-level middleware, executed before the handler. */
+  /**
+   * Route-level middleware, executed before the handler. The list is copied at
+   * registration; a later change to it has no effect.
+   */
   readonly middleware?: readonly MiddlewareFunction[];
   /**
    * Middleware selected after the static chain. A custom dispatcher must run

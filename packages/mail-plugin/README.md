@@ -49,6 +49,8 @@ await mailer.sendTemplate('welcome', { to: 'ada@example.com', subject: 'Welcome'
 });
 ```
 
+A message needs at least one address in `to`.
+
 ## Attachments
 
 `attachments` takes in-memory files. `content` is a `Uint8Array`, or a string sent as UTF-8 text. A
@@ -131,8 +133,8 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   usually answer `504`.
 
 - `ses` takes `options.endpoint` (a private endpoint, or a local stand-in); without it the SDK
-  addresses AWS. Its readiness probe is SES v2 `GetAccount` and reads reachable when SES answers
-  below `500`.
+  addresses AWS. `options.accessKeyId` and `options.secretAccessKey` are given together. Its
+  readiness probe is SES v2 `GetAccount` and reads reachable when SES answers below `500`.
 - A SendGrid refusal's message carries SendGrid's own first error text after the status, for the
   log. For a status the table above answers `503` or `504`, that error is the thrown error's
   `cause`; any other refusal is thrown as it is and answers a masked `500`.
@@ -201,8 +203,8 @@ A template is one of two arms, and the two never mix in one template (a template
 `view` and `html` is a compile error).
 
 **String templates** render named `{{ variable }}` placeholders. The `html` body is
-**HTML-escaped**; a missing variable or an unknown template **throws** rather than rendering an
-empty string.
+**HTML-escaped**; a variable that is absent, `undefined` or `null`, or an unknown template,
+**throws** rather than rendering an empty string.
 
 **Component templates** (`{ view, text? }`) render through the view engine registered under
 `CAPABILITIES.VIEW` — a JSX component, an `html` tagged template, or a plain `(props) => string`

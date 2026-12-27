@@ -3,10 +3,11 @@
 Optional decorators as syntactic sugar over the kernel's programmatic API.
 
 Decorators capture metadata in a plain `MetadataStore` — **no `reflect-metadata`, no reflection
-polyfill**. `DecoratorPlugin` reads that store at registration time and registers routes, services,
-and middleware with the kernel. The metadata decorators are inert unless the plugin is registered;
-the four data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`) are not —
-on an instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before
+polyfill**. Decorator factories check the types of their arguments when the class is defined.
+`DecoratorPlugin` reads that store at registration time and registers routes, services, and
+middleware with the kernel. The metadata decorators are inert unless the plugin is registered; the
+four data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`) are not — on
+an instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before
 the method body runs.
 
 The store itself is registered under `CAPABILITIES.METADATA_STORE` (`'metadata-store'`).
@@ -558,13 +559,13 @@ builder BEFORE the handler runs, so `ctx.response.status(202).json(...)` answers
 `@HttpCode(201)`, and the same ordering is why `@Render` composes with a declared status.
 **`@Redirect` does not skip the handler** — a decorator cannot decline to call the method, so the
 body still runs and a plain return is still serialised alongside `Location`. **Every argument is
-refused at `register()`, never per request**: `@HttpCode` takes an integer in `[200, 599]`,
-`@Redirect` one in `[300, 399]` plus a non-blank target with no control character (any other target
-is sent percent-encoded, so `@Redirect('/中')` sends `/%E4%B8%AD`), a header pair must be one the
-runtime accepts, a name may not be declared twice, and one handler may not carry both `@HttpCode`
-and `@Redirect`. Each refusal names the controller, the method and the value — the alternative is a
-`RangeError` thrown inside the HTTP adapter after the pipeline has finished, or a `TypeError` while
-headers are written, answering `500` on every request.
+checked when the class is defined or at `register()`, never per request**: `@HttpCode` takes an
+integer in `[200, 599]`, `@Redirect` one in `[300, 399]` plus a non-blank target with no control
+character (any other target is sent percent-encoded, so `@Redirect('/中')` sends `/%E4%B8%AD`), a
+header pair must be one the runtime accepts, a name may not be declared twice, and one handler may
+not carry both `@HttpCode` and `@Redirect`. Each refusal names the controller, the method and the
+value — the alternative is a `RangeError` thrown inside the HTTP adapter after the pipeline has
+finished, or a `TypeError` while headers are written, answering `500` on every request.
 
 `@HttpCode(204)` serves a bodiless response, which is what a `DELETE` handler wants.
 

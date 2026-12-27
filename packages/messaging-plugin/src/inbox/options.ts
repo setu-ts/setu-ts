@@ -9,6 +9,7 @@
  * @module
  */
 import type { InboxOptions, InboxStoreEntry } from '../interfaces/index.ts';
+import { checks } from '../options.ts';
 
 /** The largest delay a runtime timer accepts. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -51,11 +52,12 @@ function integer(name: string, value: unknown, fallback: number, min: number, ma
  * @throws {TypeError} When the store or `purge.schedule` is malformed
  */
 export function resolveInboxOptions(options: InboxOptions): ResolvedInboxOptions {
+  checks.required.object('inbox', options);
   const store: unknown = options.store;
   if (typeof store !== 'function' && (typeof store !== 'object' || store === null)) {
     throw new TypeError('inbox: store must be an IInboxStore or a registry factory');
   }
-  const purge = options.purge ?? {};
+  const purge = checks.object('inbox.purge', options.purge) ?? {};
   if (purge.schedule !== undefined && typeof purge.schedule !== 'boolean') {
     throw new TypeError('inbox: purge.schedule must be a boolean');
   }

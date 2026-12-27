@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { checks } from '../option-values.ts';
 import { TenantSchemaNameRefusedError } from '../errors.ts';
 
 /**
@@ -48,11 +49,18 @@ export class SchemaPerTenant {
 
   /**
    * @param prefix - The schema-name prefix: empty, or a shape that can start
-   *   a valid schema name
-   * @throws {TypeError} When the prefix cannot start a valid schema name
+   *   a valid schema name; refused unless it is text
+   * @throws {TypeError} When the prefix is not text, or cannot start a valid schema name
    */
   constructor(prefix?: string) {
-    const value = prefix ?? 'tenant_';
+    // Only an absent option takes the default: `null` reaches the text check.
+    // The empty prefix is allowed: the tenant id then starts the name itself.
+    const value =
+      prefix === undefined
+        ? 'tenant_'
+        : prefix === ''
+          ? ''
+          : checks.required.text('prefix', prefix);
     if (value !== '' && (!PREFIX_SHAPE.test(value) || value.length > 62)) {
       throw new TypeError(
         `SchemaPerTenant: the schema prefix '${value}' cannot start a valid schema name; the prefix must be empty or match /^[a-z_][a-z0-9_]*$/ and be at most 62 characters, leaving room for a tenant id to complete a name matching /^[a-z_][a-z0-9_]{0,62}$/.`,

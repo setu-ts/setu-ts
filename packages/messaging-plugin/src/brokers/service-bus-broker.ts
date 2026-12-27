@@ -39,6 +39,7 @@ import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ServiceBusRetryOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkServiceBusOptions, checkTransport } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { normalizeTransportHeaders, type TransportHeaderValue } from './header-normalize.ts';
 import {
@@ -48,7 +49,7 @@ import {
 } from './publish-options.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
-import { isFinalFailure, retryDelay, UnreadableMessageError } from './failure-policy.ts';
+import { retryDelay, sharedVerdict, UnreadableMessageError } from './failure-policy.ts';
 import type { ReplyInbox } from './inbox.ts';
 import {
   type DrainPhase,
@@ -1145,6 +1146,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #evidence: { at: number; reachable: boolean } | null = null;
 
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: ServiceBusOptions) {
+    checkServiceBusOptions(options);
     this.#retry = resolveServiceBusRetry(options?.consumerRetry);
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#maxConcurrentCalls = resolveServiceBusConcurrency(options?.maxConcurrentCalls);
@@ -1276,8 +1278,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
     assertNotCloudflareWorkers(this.#runtime, 'Azure Service Bus', '@azure/service-bus');
 
-    this.#generation++;
     if (this.#injectedClient !== undefined) {
+      checkTransport(this.#injectedClient, 'send');
+      this.#generation++;
       this.#transport = this.#injectedClient;
     } else {
       if (this.#connectionString === '') {
@@ -1788,7 +1791,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         // class-based delivery's `deadLetter` may read `this`.
         deadLetter: deadLetterOf(msg),
         deliveryCount: msg.deliveryCount,
-        failure,
+        verdict: this.#verdictOn(failure),
         receivedAt,
         isLive: live,
         isStopping: () => stopped,
@@ -2185,6 +2188,13 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     return budget;
   }
 
+  /** Whether a failure is final; `isRetryable` is asked once. */
+  #verdictOn(failure: unknown): () => Promise<boolean> {
+    return sharedVerdict(failure, this.#retry, () =>
+      this.#write('Service Bus retry classifier failed', 'error'),
+    );
+  }
+
   /**
    * Settles one FAILED delivery with the single decision the per-message path
    * makes, shared by `subscribe` and `subscribeBatch` (M149 D8 defect 3):
@@ -2207,8 +2217,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     readonly deadLetter: ((reason: string) => Promise<void>) | undefined;
     /** Prior deliveries, when the transport reported one. */
     readonly deliveryCount: number | undefined;
-    /** The handler failure driving the decision. */
-    readonly failure: unknown;
+    /** Whether the failure is final, as {@linkcode ServiceBusBroker.#verdictOn} gives it. */
+    readonly verdict: () => Promise<boolean>;
     /** Monotonic receipt time the lock-renewal budget is measured from. */
     readonly receivedAt: number;
     /** Whether the delivery's subscription is still live. */
@@ -2226,7 +2236,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       abandon,
       deadLetter,
       deliveryCount: count,
-      failure,
+      verdict,
       receivedAt,
       isLive,
       isStopping,
@@ -2247,9 +2257,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       );
       return abandon();
     }
-    const final = isFinalFailure(failure, this.#retry, () =>
-      this.#write('Service Bus retry classifier failed', 'error'),
-    );
+    const final = await verdict();
+    if (!isLive()) return;
     const attempt = count + 1;
     if (final || attempt >= budget)
       return deadLetter(final ? 'setu-not-retryable' : 'setu-attempts-exhausted');
@@ -2457,7 +2466,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
      */
     const failMessage = (
       msg: IServiceBusBatchMessage,
-      failure: unknown,
+      verdict: () => Promise<boolean>,
       receivedAt: number,
     ): void | Promise<void> => {
       if (ended) return;
@@ -2465,7 +2474,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         abandon: () => msg.abandon(),
         deadLetter: deadLetterOf(msg),
         deliveryCount: msg.deliveryCount,
-        failure,
+        verdict,
         receivedAt,
         isLive: () => !ended,
         isStopping: () => stopped,
@@ -2527,7 +2536,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
           });
           decodable.push(msg);
         } catch (error) {
-          undecodable.push(guarded(() => failMessage(msg, error, receivedAt)));
+          undecodable.push(guarded(() => failMessage(msg, this.#verdictOn(error), receivedAt)));
         }
       }
       if (batch.length === 0) {
@@ -2554,9 +2563,10 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         return;
       }
       this.#write('Service Bus batch handler failed', 'error');
+      const verdict = this.#verdictOn(failure);
       await Promise.all([
         ...undecodable,
-        ...decodable.map((msg) => guarded(() => failMessage(msg, failure, receivedAt))),
+        ...decodable.map((msg) => guarded(() => failMessage(msg, verdict, receivedAt))),
       ]);
     };
 

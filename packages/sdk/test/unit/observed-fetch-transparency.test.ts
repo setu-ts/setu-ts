@@ -98,7 +98,7 @@ describe('createObservedFetch — receiver rule', () => {
     expect(receivers).toEqual([undefined]);
   });
 
-  it('forwards any other receiver unchanged, including the SDK client', async () => {
+  it('forwards any other receiver unchanged; the SDK client calls it without one', async () => {
     const receivers: unknown[] = [];
     const observed = createObservedFetch({ alias: 'a', fetch: receiverRecorder(receivers) });
     const other = { marker: true };
@@ -108,8 +108,7 @@ describe('createObservedFetch — receiver rule', () => {
     await client.request({ method: 'GET', path: 'x' });
     expect(receivers[0]).toBe(other);
     expect(receivers[1]).toBe(undefined);
-    expect(receivers[2]).not.toBe(undefined);
-    expect(receivers[2]).not.toBe(observed);
+    expect(receivers[2]).toBe(undefined);
   });
 
   it('is not constructible, like fetch, and differs from it only in length', () => {

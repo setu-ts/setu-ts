@@ -212,22 +212,30 @@ export class NatsDeliveries {
   }
 
   /** Decides per message between another attempt, a stored copy, and skipping. */
-  async #fail(deliveries: readonly NatsDelivery[], error: unknown): Promise<void> {
+  async #fail(failed: readonly NatsDelivery[], error: unknown): Promise<void> {
     const { policy, logger } = this.#options;
     if (policy === null) {
-      logger?.error(`${this.#failed(deliveries)}; skipped: ${describeError(error)}`);
-      for (const delivery of deliveries) delivery.term();
+      logger?.error(`${this.#failed(failed)}; skipped: ${describeError(error)}`);
+      for (const delivery of failed) delivery.term();
       return;
     }
     const final =
       policy.retry &&
-      isFinalFailure(error, policy, (described) =>
+      (await isFinalFailure(error, policy, (described) =>
         logger?.error(
           describeLogText(
             `NATS retry classifier failed for topic ${this.#options.topic}: ${described}`,
           ),
         ),
+      ));
+    // Those forgotten while `isRetryable` was answering come again by themselves.
+    const deliveries = failed.filter((delivery) => this.#held.has(delivery));
+    if (deliveries.length < failed.length) {
+      const forgotten = failed.filter((delivery) => !deliveries.includes(delivery));
+      logger?.warn(
+        `${this.#failed(forgotten)}; the server delivers it again: ${describeError(error)}`,
       );
+    }
     const again: NatsDelivery[] = [];
     const spent: NatsDelivery[] = [];
     for (const delivery of deliveries) {

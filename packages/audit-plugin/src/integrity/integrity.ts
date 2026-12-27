@@ -9,6 +9,7 @@
  * @module
  * @since 0.14.0
  */
+import { optionChecks } from '@setu-ts/common';
 import type { AuditIntegrityOptions, StoredAuditEntry } from '../interfaces/index.ts';
 
 const encoder = new TextEncoder();
@@ -42,8 +43,14 @@ const HEX = /^[0-9a-fA-F]+$/;
  *   `Uint8Array` of at least 32 bytes, or `current` names no key
  * @since 0.14.0
  */
-export function validateIntegrityOptions(integrity: AuditIntegrityOptions): void {
-  const entries = Object.entries(integrity.keys);
+export function validateIntegrityOptions(integrity: AuditIntegrityOptions): AuditIntegrityOptions {
+  const checks = optionChecks('audit-plugin', {
+    error: (message) => new RangeError(message),
+  }).required;
+  const checked = checks.object('integrity', integrity);
+  const keys = checks.record('integrity.keys', checked.keys);
+  const current = checks.text('integrity.current', checked.current);
+  const entries = Object.entries(keys);
   if (entries.length === 0) {
     throw new RangeError('AuditPlugin integrity requires at least one key');
   }
@@ -63,11 +70,17 @@ export function validateIntegrityOptions(integrity: AuditIntegrityOptions): void
       );
     }
   }
-  if (!Object.hasOwn(integrity.keys, integrity.current)) {
+  if (!Object.hasOwn(keys, current)) {
     throw new RangeError(
-      `AuditPlugin integrity current key '${integrity.current}' is not one of the configured keys`,
+      `AuditPlugin integrity current key '${current}' is not one of the configured keys`,
     );
   }
+  return {
+    current,
+    keys: Object.fromEntries(
+      entries.map(([id, key]) => [id, typeof key === 'string' ? key : new Uint8Array(key)]),
+    ),
+  };
 }
 
 /**

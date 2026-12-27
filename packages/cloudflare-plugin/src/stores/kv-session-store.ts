@@ -6,6 +6,7 @@
  * @module
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type { ISessionStore, SessionData } from '@setu-ts/common';
 import type { IKvNamespace } from '../bindings/facades.ts';
 import type { CacheClock } from './kv-cache-store.ts';
@@ -67,9 +68,12 @@ export class KvSessionStore implements ISessionStore {
    * @param options - Key prefix
    */
   constructor(kv: IKvNamespace, clock: CacheClock, options?: KvSessionStoreOptions) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.object('options', options);
     this.#kv = kv;
     this.#clock = clock;
-    this.#prefix = options?.prefix ?? DEFAULT_PREFIX;
+    this.#prefix =
+      config?.prefix === '' ? '' : (checks.text('prefix', config?.prefix) ?? DEFAULT_PREFIX);
   }
 
   async read(id: string): Promise<SessionData | null> {

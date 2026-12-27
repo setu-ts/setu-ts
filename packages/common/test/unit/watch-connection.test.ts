@@ -58,3 +58,23 @@ describe('watchConnection', () => {
     expect(sink.recovered).not.toHaveBeenCalled();
   });
 });
+
+it('observes a rejecting reporter while the watch is attached', async () => {
+  const client = new EventEmitter();
+  const calls: string[] = [];
+  const watch = watchConnection(client, {
+    report: () => {
+      calls.push('error');
+      return Promise.reject(new Error('report failed'));
+    },
+    recovered: () => {
+      calls.push('ready');
+      return Promise.reject(new Error('recovery failed'));
+    },
+  });
+  client.emit('error', new Error('lost'));
+  client.emit('ready');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(calls).toEqual(['error', 'ready']);
+  watch.detach();
+});

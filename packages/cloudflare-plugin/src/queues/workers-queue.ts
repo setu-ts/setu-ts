@@ -35,10 +35,13 @@ import {
   JobPriorityUnsupportedError,
   JobStateUnavailableError,
   JobTimeoutError,
+  optionChecks,
   QueueRateLimitUnsupportedError,
 } from '@setu-ts/common';
+import { isQueueProducer } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from './bounded-map.ts';
+import { checkJob, checkJobName } from './job-checks.ts';
 import type { JobEnvelope } from './job-envelope.ts';
 import { encodeJobEnvelope, isJobEnvelope, readEnvelopeHeaders } from './job-envelope.ts';
 
@@ -117,7 +120,7 @@ const MAX_RETRIES_LIMIT = 100;
  * just failed (1 on the first delivery).
  * @since 0.14.0
  */
-export type RetryDelaySeconds = number | ((attempts: number) => number);
+export type RetryDelaySeconds = number | ((attempts: number) => number | Promise<number>);
 
 /**
  * The timer port the per-attempt timeout needs, so no timer API outside
@@ -162,6 +165,51 @@ export interface JobIdSource {
   uuid(): string;
 }
 
+const queueChecks = optionChecks('cloudflare-plugin', {
+  error: (message) => new RangeError(message),
+});
+
+const processChecks = optionChecks('cloudflare-plugin');
+
+/**
+ * Reads the delivery settings shared by the plugin's `queue` arm and the class.
+ *
+ * @param options - The options as given
+ * @param path - What precedes each option's name in a message
+ * @returns The settings with their defaults
+ * @throws {RangeError} When a setting is not usable
+ * @since 0.15.0
+ * @internal
+ */
+export function readQueueDeliveryOptions(
+  options: Pick<WorkersQueueOptions, 'maxDelaySeconds' | 'maxRetries' | 'retryDelaySeconds'>,
+  path = '',
+): {
+  readonly maxDelaySeconds: number;
+  readonly maxRetries: number;
+  readonly retryDelaySeconds: RetryDelaySeconds | undefined;
+} {
+  const delay = options.retryDelaySeconds;
+  const retryDelaySeconds =
+    typeof delay === 'function'
+      ? queueChecks.func(`${path}retryDelaySeconds`, delay)?.bind(options)
+      : queueChecks.number(`${path}retryDelaySeconds`, delay, { min: 0 });
+  return {
+    maxDelaySeconds:
+      queueChecks.number(`${path}maxDelaySeconds`, options.maxDelaySeconds, {
+        min: 0,
+        max: PLATFORM_MAX_DELAY_SECONDS,
+      }) ?? PLATFORM_MAX_DELAY_SECONDS,
+    maxRetries:
+      queueChecks.number(`${path}maxRetries`, options.maxRetries, {
+        min: 1,
+        max: MAX_RETRIES_LIMIT,
+        integer: true,
+      }) ?? DEFAULT_MAX_RETRIES,
+    retryDelaySeconds,
+  };
+}
+
 /**
  * Options for {@linkcode WorkersQueue}.
  *
@@ -195,8 +243,9 @@ export interface WorkersQueueOptions {
    * The consumer's `max_retries` from `wrangler.toml`, which the binding does
    * not expose: a whole number from 1 to 100, default 3 (the platform's
    * default). The two must match. A job's attempt budget is
-   * `min(maxAttempts, maxRetries)` (a `maxAttempts` below 1 or not whole
-   * counts as `max(1, floor(maxAttempts))`), which keeps the platform's last delivery
+   * `min(maxAttempts, maxRetries)` (`add` refuses a `maxAttempts` that is not
+   * a whole number of at least 1; in another producer's message it counts as
+   * `max(1, floor(maxAttempts))`), which keeps the platform's last delivery
    * (`maxRetries + 1`) in reserve for a dead-letter send that failed; 0 is
    * refused because it leaves no such reserve.
    * @since 0.14.0
@@ -336,53 +385,37 @@ export class WorkersQueue implements IQueue {
    *   platform keeps no job records
    */
   constructor(producer: IQueueProducer, ids: JobIdSource, options?: WorkersQueueOptions) {
+    const config = queueChecks.object('options', options) ?? {};
     this.#producer = producer;
     this.#ids = ids;
-    this.#logger = options?.logger;
-    this.#timers = options?.timers;
-    if (options?.results !== undefined) {
+    this.#logger = queueChecks.func('logger', config.logger)?.bind(config);
+    this.#timers = config.timers;
+    if (config.results !== undefined) {
       throw new CloudflareUnsupportedError(
         'WorkersQueue: results is not supported — Cloudflare Queues keeps no job records, so ' +
           "IQueue.getJob always rejects. Keep results from an onCompleted handler instead, or use QueuePlugin's memory or redis adapter.",
       );
     }
-    const maxDelaySeconds = options?.maxDelaySeconds ?? PLATFORM_MAX_DELAY_SECONDS;
     // A fraction is allowed and floored where it caps a retry; a value outside
     // the platform's range would reach `retry()` or `send()` as one it refuses.
-    if (
-      !Number.isFinite(maxDelaySeconds) ||
-      maxDelaySeconds < 0 ||
-      maxDelaySeconds > PLATFORM_MAX_DELAY_SECONDS
-    ) {
-      throw new RangeError(
-        `WorkersQueue: maxDelaySeconds must be a number from 0 to ${PLATFORM_MAX_DELAY_SECONDS}, ` +
-          `got ${String(maxDelaySeconds)}`,
-      );
-    }
-    this.#maxDelaySeconds = maxDelaySeconds;
-    const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
-    if (!Number.isInteger(maxRetries) || maxRetries < 1 || maxRetries > MAX_RETRIES_LIMIT) {
-      throw new RangeError(
-        `WorkersQueue: maxRetries must be a whole number from 1 to ${MAX_RETRIES_LIMIT} ` +
-          `(the consumer's max_retries in wrangler.toml), got ${String(maxRetries)}`,
-      );
-    }
-    const delay = options?.retryDelaySeconds;
-    if (typeof delay === 'number' && (!Number.isFinite(delay) || delay < 0)) {
-      throw new RangeError(
-        `WorkersQueue: retryDelaySeconds must be a finite number of seconds from 0, got ${String(delay)}`,
-      );
-    }
-    if (options?.deadLetter === producer) {
+    const delivery = readQueueDeliveryOptions(config);
+    this.#maxDelaySeconds = delivery.maxDelaySeconds;
+    this.#maxRetries = delivery.maxRetries;
+    const deadLetter = config.deadLetter;
+    if (deadLetter === producer) {
       throw new CloudflareUnsupportedError(
         'WorkersQueue: deadLetter is the producer of the queue it serves; an exhausted job would ' +
           'be re-enqueued and run again without end. Bind a separate dead-letter queue.',
       );
     }
-    this.#maxRetries = maxRetries;
-    this.#deadLetter = options?.deadLetter;
-    this.#retryDelay = delay;
-    this.#now = options?.now;
+    if (deadLetter !== undefined && deadLetter !== false && !isQueueProducer(deadLetter)) {
+      throw new CloudflareUnsupportedError(
+        "WorkersQueue: 'deadLetter' must be a Queues producer or false.",
+      );
+    }
+    this.#deadLetter = deadLetter;
+    this.#retryDelay = delivery.retryDelaySeconds;
+    this.#now = queueChecks.func('now', config.now)?.bind(config);
   }
 
   /**
@@ -403,12 +436,17 @@ export class WorkersQueue implements IQueue {
    * @returns The job id
    * @throws {CloudflareUnsupportedError} When `delayMs` exceeds the configured
    * cap
-   * @throws {RangeError} When `delayMs` is not finite, `timeoutMs` is not a whole number from 1 to
+   * @throws {TypeError} When the name is not non-blank text without control
+   * characters, the payload is `undefined`, a function, a symbol or an object
+   * whose `toJSON` gives none, or the options or a header has the wrong type
+   * @throws {RangeError} When `maxAttempts` is not a whole number of at least
+   * 1, `delayMs` is not finite, `timeoutMs` is not a whole number from 1 to
    * 2147483647, or `priority` is not a whole number from 0 to 9
    * @throws {JobPriorityUnsupportedError} When `priority` is above 0 — the
    * platform has no message priority; use one job name per priority
    */
   async add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
+    const { maxAttempts, headers } = checkJob(name, data, options);
     // Validated before an id is minted, so a refused send does not consume one
     // and a retrying caller sees a clean sequence.
     const sendOptions = this.#sendOptions(name, options?.delayMs);
@@ -441,14 +479,7 @@ export class WorkersQueue implements IQueue {
     }
 
     const id = this.#ids.uuid();
-    const envelope = encodeJobEnvelope(
-      name,
-      id,
-      data,
-      options?.maxAttempts,
-      options?.headers,
-      timeoutMs,
-    );
+    const envelope = encodeJobEnvelope(name, id, data, maxAttempts, headers, timeoutMs);
 
     await this.#producer.send(envelope, sendOptions);
     return id;
@@ -473,6 +504,8 @@ export class WorkersQueue implements IQueue {
    * at the deadline
    * @throws {CloudflareUnsupportedError} When the queue has no dead-letter
    * producer and no `deadLetterQueue: false`
+   * @throws {TypeError} When the name is not non-blank text without control
+   * characters
    * @throws {QueueRateLimitUnsupportedError} When `options.limiter` is
    * supplied — the platform has no shared window; bound throughput with
    * concurrency times the instance count
@@ -481,6 +514,12 @@ export class WorkersQueue implements IQueue {
    * without timers
    */
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
+    checkJobName(name);
+    const config = processChecks.object('options', options);
+    const concurrency =
+      processChecks.number('concurrency', config?.concurrency, { min: 1, integer: true }) ??
+      DEFAULT_CONCURRENCY;
+    const run = processChecks.required.func('processor', processor);
     const deadLetter = this.#deadLetter;
     if (deadLetter === undefined) {
       throw new CloudflareUnsupportedError(
@@ -491,10 +530,10 @@ export class WorkersQueue implements IQueue {
           'false to discard exhausted jobs.',
       );
     }
-    if (options?.limiter !== undefined) {
+    if (config?.limiter !== undefined) {
       throw new QueueRateLimitUnsupportedError('cloudflare-queues');
     }
-    const timeoutMs = options?.timeoutMs;
+    const timeoutMs = config?.timeoutMs;
     if (
       timeoutMs !== undefined &&
       (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)
@@ -511,11 +550,11 @@ export class WorkersQueue implements IQueue {
       );
     }
     this.#processors.set(name, {
-      processor: processor as JobProcessor<unknown>,
-      concurrency: options?.concurrency ?? DEFAULT_CONCURRENCY,
-      onFailed: options?.onFailed,
-      onCompleted: options?.onCompleted,
-      onProgress: options?.onProgress,
+      processor: run as JobProcessor<unknown>,
+      concurrency,
+      onFailed: processChecks.func('onFailed', config?.onFailed)?.bind(config),
+      onCompleted: processChecks.func('onCompleted', config?.onCompleted)?.bind(config),
+      onProgress: processChecks.func('onProgress', config?.onProgress)?.bind(config),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       deadLetter,
     });
@@ -610,7 +649,7 @@ export class WorkersQueue implements IQueue {
             envelope === undefined ? 'body is not a job envelope' : 'no processor registered';
           pending.push(this.#settleExhausted(target, batch.queue, message, envelope, reason));
         } else {
-          this.#retry(message);
+          pending.push(this.#retry(message));
         }
         continue;
       }
@@ -766,7 +805,7 @@ export class WorkersQueue implements IQueue {
         attempts: message.attempts,
         error: failureText(error),
       });
-      this.#retry(message);
+      await this.#retry(message);
       await running?.catch(() => undefined);
       return;
     }
@@ -815,8 +854,8 @@ export class WorkersQueue implements IQueue {
    */
   #budget(name: string, envelope: JobEnvelope): number {
     const given = envelope.maxAttempts;
-    // Another producer can send any number through structured clone, and
-    // `add` writes the caller's: one that is not finite (NaN would disable
+    // `add` checks its caller's number, but another producer can send any through
+    // structured clone: one that is not finite (NaN would disable
     // both budget checks) counts as unset, and any other is a whole number of
     // at least 1, so no budget is 0 and a failed last attempt reaches onFailed.
     if (given === undefined || !Number.isFinite(given)) return this.#maxRetries;
@@ -926,7 +965,7 @@ export class WorkersQueue implements IQueue {
         );
         return;
       }
-      this.#retry(message);
+      await this.#retry(message);
       this.#reportQuietly(
         'error',
         lastChance
@@ -978,7 +1017,7 @@ export class WorkersQueue implements IQueue {
   }
 
   /** Retries a message with the configured spacing, or the queue's own `retry_delay`. */
-  #retry(message: IQueueMessage): void {
+  async #retry(message: IQueueMessage): Promise<void> {
     const delay = this.#retryDelay;
     if (delay === undefined) {
       message.retry();
@@ -986,7 +1025,7 @@ export class WorkersQueue implements IQueue {
     }
     let seconds: number;
     try {
-      seconds = typeof delay === 'number' ? delay : delay(message.attempts);
+      seconds = typeof delay === 'number' ? delay : await delay(message.attempts);
     } catch {
       seconds = Number.NaN;
     }

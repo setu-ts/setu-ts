@@ -43,6 +43,8 @@ export function registerCheckoutRoutes(router: IRouterApi): void {
   matching `users` entry overrides even `enabled: false`.
 - Partial percentage rollouts need `userId`; the bucket is deterministic for flag plus user.
   `percentage: 100` needs no user id.
+- `enabled` is `true` or `false`; a malformed database row is off and logged. `refreshIntervalMs` is
+  a whole number from 1 to 2147483647 (default 30000).
 - Evaluate with `isEnabled` or `isEnabledAsync` when supported. `FlagContext` from @setu-ts/common
   takes userId, tenantId and attributes. The guard derives IDs unless context overrides them.
   Disabled redirects to fallback or returns statusCode (404 by default).

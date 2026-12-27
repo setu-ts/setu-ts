@@ -1,6 +1,7 @@
 import type { IPrincipal, IServiceRegistry } from '@setu-ts/common';
-import { AgentRunDefinitionError } from '@setu-ts/common';
+import { AgentRunDefinitionError, describeValueKind } from '@setu-ts/common';
 import type { LanguageModel, ToolSet } from 'ai';
+import { definitionChecks } from '../option-checks.ts';
 
 /** Server-owned identity supplied on every model and tool call. @since 0.12.0 */
 export interface AgentRunContext {
@@ -34,8 +35,11 @@ export interface AgentRunApprovalOptions {
   >;
   /** Approval deadline duration; defaults to one day. */
   readonly timeoutMs?: number;
-  /** Custom authorization predicate for an approval decision. */
-  readonly canDecide?: (principal: IPrincipal | undefined, run: AgentRunContext) => boolean;
+  /** Custom authorization predicate for an approval decision; only `true` allows. */
+  readonly canDecide?: (
+    principal: IPrincipal | undefined,
+    run: AgentRunContext,
+  ) => boolean | Promise<boolean>;
 }
 /** Immutable application definition for new and recovered runs. @since 0.12.0 */
 export interface AgentRunDefinition {
@@ -46,13 +50,16 @@ export interface AgentRunDefinition {
   /** Older definition versions this release can resume. */
   readonly compatibleVersions?: readonly string[];
   /** Factory evaluated for every model call with persisted run identity. */
-  readonly model: (run: AgentRunContext) => LanguageModel;
+  readonly model: (run: AgentRunContext) => LanguageModel | Promise<LanguageModel>;
   /** Optional system prompt supplied on each model call. */
   readonly system?: string;
   /** SDK tool definitions, each with an `execute`. */
   readonly tools?: ToolSet;
   /** Builds context keyed by tool name from server identity and transaction scope. */
-  readonly toolsContext?: (run: AgentRunContext, call: AgentRunToolCall) => Record<string, unknown>;
+  readonly toolsContext?: (
+    run: AgentRunContext,
+    call: AgentRunToolCall,
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** Maximum model calls; defaults to twenty. */
   readonly maxSteps?: number;
   /** Required output-token bound supplied to the model. */
@@ -64,7 +71,10 @@ export interface AgentRunDefinition {
    * started it; a run started without a principal is open to its tenant.
    * A refusal is the same 404 as a missing run.
    */
-  readonly canAccess?: (principal: IPrincipal | undefined, run: AgentRunContext) => boolean;
+  readonly canAccess?: (
+    principal: IPrincipal | undefined,
+    run: AgentRunContext,
+  ) => boolean | Promise<boolean>;
   /** Per-call deadlines and tool timeout recovery bounds. */
   readonly timeouts?: {
     /** Model deadline in milliseconds; a timeout fails the run. */
@@ -75,12 +85,10 @@ export interface AgentRunDefinition {
     readonly toolAttempts?: number;
   };
 }
-/** Validate a finite positive integer bound. @internal */
-export function integer(value: number, name: string, min = 1, max = 2_147_483_647): number {
-  if (!Number.isSafeInteger(value) || value < min || value > max)
-    throw new TypeError(`Agent runs: invalid ${name}.`);
-  return value;
-}
+
+const TIMEOUT_KEYS: readonly string[] = ['modelMs', 'toolMs', 'toolAttempts'];
+const MAX_COUNT = 2_147_483_647;
+
 /**
  * Validate and freeze a run definition, including its nested configuration.
  * @param definition - Application model, tools, approval policy and version
@@ -89,76 +97,126 @@ export function integer(value: number, name: string, min = 1, max = 2_147_483_64
  * @since 0.12.0
  */
 export function defineAgentRun(definition: AgentRunDefinition): AgentRunDefinition {
-  try {
-    if (
-      !definition ||
-      !definition.name?.trim() ||
-      !definition.version?.trim() ||
-      typeof definition.model !== 'function'
-    )
-      throw new TypeError();
-    integer(definition.maxOutputTokens, 'maxOutputTokens');
-    integer(definition.maxSteps ?? 20, 'maxSteps', 1, 1000);
-    if (definition.compatibleVersions?.some((v) => typeof v !== 'string' || !v.trim()))
-      throw new TypeError();
-    if (definition.system !== undefined && typeof definition.system !== 'string')
-      throw new TypeError();
-    for (const [name, value] of Object.entries(definition.timeouts ?? {}))
-      integer(value, `timeouts.${name}`);
-    if (definition.toolsContext !== undefined && typeof definition.toolsContext !== 'function')
-      throw new TypeError();
-    if (definition.canAccess !== undefined && typeof definition.canAccess !== 'function')
-      throw new TypeError();
-    for (const tool of Object.values(definition.tools ?? {}))
-      if (!tool || !tool.inputSchema || typeof tool.execute !== 'function') throw new TypeError();
-    if (definition.approval) {
-      integer(definition.approval.timeoutMs ?? 86_400_000, 'approval.timeoutMs', 1, 2_592_000_000);
-      if (
-        !definition.approval.tools ||
-        (definition.approval.canDecide !== undefined &&
-          typeof definition.approval.canDecide !== 'function')
-      )
-        throw new TypeError();
-      for (const [name, policy] of Object.entries(definition.approval.tools))
-        if (
-          !Object.hasOwn(definition.tools ?? {}, name) ||
-          (policy !== true && typeof policy !== 'function')
-        )
-          throw new TypeError();
-    }
-  } catch (cause) {
+  const required = definitionChecks.required;
+  const input = required.object('definition', definition);
+  const system: unknown = input.system;
+  // A prompt may be empty or end in a line break, so only its type is checked.
+  if (system !== undefined && typeof system !== 'string')
     throw new AgentRunDefinitionError(
-      cause instanceof Error
-        ? cause.message || 'Invalid agent run definition.'
-        : 'Invalid agent run definition.',
+      `agent-runs-plugin: 'system' must be a string; received ${describeValueKind(system)}.`,
     );
-  }
+  const compatibleVersions = definitionChecks.textList(
+    'compatibleVersions',
+    input.compatibleVersions,
+  );
+  const model = required.func('model', input.model);
+  const toolsContext = definitionChecks.func('toolsContext', input.toolsContext);
+  const canAccess = definitionChecks.func('canAccess', input.canAccess);
+  const tools = readTools(input.tools);
+  const timeouts = readTimeouts(input.timeouts);
+  const approval = readApproval(input.approval, tools);
+
   return Object.freeze({
-    ...definition,
-    maxSteps: definition.maxSteps ?? 20,
-    ...(definition.tools
-      ? {
-          tools: Object.freeze(
-            Object.fromEntries(
-              Object.entries(definition.tools).map(([name, tool]) => [
-                name,
-                Object.freeze({ ...tool }),
-              ]),
-            ),
-          ),
-        }
-      : {}),
-    ...(definition.compatibleVersions
-      ? { compatibleVersions: Object.freeze([...definition.compatibleVersions]) }
-      : {}),
-    ...(definition.timeouts ? { timeouts: Object.freeze({ ...definition.timeouts }) } : {}),
-    ...(definition.approval
-      ? {
-          approval: Object.freeze({
-            ...definition.approval,
-            tools: Object.freeze({ ...definition.approval.tools }),
-          }),
-        }
-      : {}),
+    name: required.text('name', input.name),
+    version: required.text('version', input.version),
+    // Bound to the object that declares them: a class instance keeps its methods.
+    model: model.bind(input),
+    maxOutputTokens: required.number('maxOutputTokens', input.maxOutputTokens, {
+      min: 1,
+      max: MAX_COUNT,
+      integer: true,
+    }),
+    maxSteps:
+      definitionChecks.number('maxSteps', input.maxSteps, { min: 1, max: 1000, integer: true }) ??
+      20,
+    ...(system === undefined ? {} : { system }),
+    ...(toolsContext === undefined ? {} : { toolsContext: toolsContext.bind(input) }),
+    ...(canAccess === undefined ? {} : { canAccess: canAccess.bind(input) }),
+    ...(compatibleVersions === undefined ? {} : { compatibleVersions }),
+    ...(tools === undefined ? {} : { tools }),
+    ...(timeouts === undefined ? {} : { timeouts }),
+    ...(approval === undefined ? {} : { approval }),
+  });
+}
+
+function readTools(value: ToolSet | undefined): ToolSet | undefined {
+  const tools = definitionChecks.object('tools', value);
+  if (tools === undefined) return undefined;
+  const copy = Object.entries(tools).map(([name, entry]) => {
+    const tool = definitionChecks.required.object(`tools.${name}`, entry);
+    const schema: unknown = tool.inputSchema;
+    if (!schema || (typeof schema !== 'object' && typeof schema !== 'function'))
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'tools.${name}.inputSchema' must be a schema; received ${describeValueKind(schema)}.`,
+      );
+    const execute = definitionChecks.required.func(`tools.${name}.execute`, tool.execute);
+    // Read by name: a class may declare them as getters, which a spread leaves out.
+    const { description, contextSchema } = tool;
+    return [
+      name,
+      Object.freeze({
+        ...tool,
+        inputSchema: schema,
+        execute: execute.bind(tool),
+        ...(description === undefined ? {} : { description }),
+        ...(contextSchema === undefined ? {} : { contextSchema }),
+      }),
+    ];
+  });
+  return Object.freeze(Object.fromEntries(copy)) as ToolSet;
+}
+
+function readTimeouts(value: AgentRunDefinition['timeouts']): AgentRunDefinition['timeouts'] {
+  const timeouts = definitionChecks.object('timeouts', value);
+  if (timeouts === undefined) return undefined;
+  for (const key of Object.keys(timeouts))
+    if (!TIMEOUT_KEYS.includes(key))
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'timeouts.${key}' is not a known timeout; use modelMs, toolMs or toolAttempts.`,
+      );
+  const modelMs = definitionChecks.timerMs('timeouts.modelMs', timeouts.modelMs);
+  const toolMs = definitionChecks.timerMs('timeouts.toolMs', timeouts.toolMs);
+  const toolAttempts = definitionChecks.number('timeouts.toolAttempts', timeouts.toolAttempts, {
+    min: 1,
+    max: MAX_COUNT,
+    integer: true,
+  });
+  return Object.freeze({
+    ...(modelMs === undefined ? {} : { modelMs }),
+    ...(toolMs === undefined ? {} : { toolMs }),
+    ...(toolAttempts === undefined ? {} : { toolAttempts }),
+  });
+}
+
+function readApproval(
+  value: AgentRunApprovalOptions | undefined,
+  tools: ToolSet | undefined,
+): AgentRunApprovalOptions | undefined {
+  const approval = definitionChecks.object('approval', value);
+  if (approval === undefined) return undefined;
+  const policies: AgentRunApprovalOptions['tools'] = definitionChecks.required.record(
+    'approval.tools',
+    approval.tools,
+  );
+  for (const [name, policy] of Object.entries(policies)) {
+    if (!tools || !Object.hasOwn(tools, name))
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'approval.tools.${name}' names a tool that 'tools' does not define.`,
+      );
+    if (policy !== true && typeof policy !== 'function')
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'approval.tools.${name}' must be true or a function; received ${describeValueKind(policy)}.`,
+      );
+  }
+  const timeoutMs = definitionChecks.number('approval.timeoutMs', approval.timeoutMs, {
+    min: 1,
+    max: 2_592_000_000,
+    integer: true,
+  });
+  const canDecide = definitionChecks.func('approval.canDecide', approval.canDecide);
+  return Object.freeze({
+    tools: policies,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(canDecide === undefined ? {} : { canDecide: canDecide.bind(approval) }),
   });
 }

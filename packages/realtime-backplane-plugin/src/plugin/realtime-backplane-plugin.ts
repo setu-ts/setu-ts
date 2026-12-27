@@ -14,6 +14,7 @@ import type {
   IRealtimeDiagnosticsSource,
 } from '@setu-ts/common';
 import {
+  callbackAnswers,
   CAPABILITIES,
   compileRealtimeDiagnosticsAlias,
   createConnectionErrorReporter,
@@ -28,6 +29,7 @@ import {
   detachRealtimeObserver,
 } from '../diagnostics/realtime-observations.ts';
 import type { RealtimeBackplanePluginOptions } from '../interfaces/index.ts';
+import { checkBackplaneOptions } from '../options.ts';
 import { createBackplane } from '../transports/backplane-factory.ts';
 import { VERSION } from '../version.ts';
 
@@ -58,11 +60,16 @@ const PLUGIN_NAME = 'realtime-backplane-plugin';
  * @param options - Transport configuration; defaults to the in-process
  * `'memory'` transport
  * @returns The plugin instance
+ * @throws {TypeError} When an option has the wrong type, the transport is unknown, or a
+ *   custom `instance` or a Redis client lacks a method
+ * @throws {RangeError} When a time is out of its range
+ * @throws {Error} When the Redis options name no usable connection
  * @since 0.2.0
  */
 export function RealtimeBackplanePlugin(
   options: RealtimeBackplanePluginOptions = { transport: 'memory' },
 ): IPlugin {
+  checkBackplaneOptions(options);
   // M98l: validated here, before any application exists. The `'custom'` arm
   // carries no `diagnostics` option: its transport is never observed.
   const diagnosticsOption = options.transport === 'custom' ? undefined : options.diagnostics;
@@ -158,8 +165,13 @@ export function RealtimeBackplanePlugin(
         { multi: true },
       );
 
+      const healthAnswers = callbackAnswers(PLUGIN_NAME, 'isHealthy', () => ctx.logger);
       const probe = createCachedProbe<boolean | 'unknown'>({
-        probe: () => backplane.isHealthy?.() ?? Promise.resolve('unknown'),
+        // A custom transport may answer anything; no answer means unknown.
+        probe: async () => {
+          const answer: unknown = await backplane.isHealthy?.();
+          return answer === undefined ? 'unknown' : healthAnswers.yesNo(answer, false);
+        },
         fallback: 'unknown',
         ttlMs: 5000,
         timeoutMs: 2000,

@@ -21,3 +21,21 @@ export function recipientRefusal(recipient: unknown, method: string): TypeError 
   if (typeof recipient === 'string' && recipient !== '') return undefined;
   return new TypeError(`${method}: recipient must be a non-empty string`);
 }
+
+/**
+ * The refusal for an `ids` value that is not a list of strings, checked
+ * after the recipient and before the ids reach a store. An empty list is
+ * legal. The refusal does not repeat the value.
+ *
+ * @param ids - The ids the caller passed
+ * @param method - The refusing method, named in the message
+ * @returns The `TypeError` to reject with, or `undefined` when `ids` is a
+ *   list of strings
+ * @since 0.15.0
+ */
+export function idsRefusal(ids: unknown, method: string): TypeError | undefined {
+  if (Array.isArray(ids) && Array.from<unknown>(ids).every((id) => typeof id === 'string')) {
+    return undefined;
+  }
+  return new TypeError(`${method}: ids must be a list of strings`);
+}

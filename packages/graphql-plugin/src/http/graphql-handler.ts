@@ -6,7 +6,6 @@
 
 import type {
   GraphqlExecutionOutcome,
-  GraphqlRequestParams,
   HandlerResult,
   IRequestContext,
   IResponse,
@@ -23,7 +22,7 @@ import {
   negotiateGraphqlMediaType,
 } from './media-type.ts';
 import type { ParseError } from './request-parser.ts';
-import { parseGetQuery } from './request-parser.ts';
+import { parseGetQuery, parseRequestMembers } from './request-parser.ts';
 import { graphiqlPageParts, nonceAttribute } from '../ui/graphiql.ts';
 
 /** Handler options shared by both verbs. */
@@ -238,9 +237,16 @@ async function handleGraphqlPost(
         }
         const obj = item as Record<string, unknown>;
 
-        // B1: Resolve APQ per-element before parsing
+        let members;
+        try {
+          members = parseRequestMembers(obj);
+        } catch (error) {
+          const { message, code } = error as ParseError;
+          return { result: { errors: [{ message, extensions: { code } }] } };
+        }
+        // Resolve APQ per element.
         let query = obj.query;
-        const extensions = obj.extensions;
+        const { extensions } = members;
         if (apqResolver !== null) {
           const apqParams: { query?: string; extensions?: Record<string, unknown> } = {};
           if (typeof query === 'string') apqParams.query = query;
@@ -258,21 +264,10 @@ async function handleGraphqlPost(
           query = apqResult.query;
         }
 
-        const params: GraphqlRequestParams = { query: query as string };
-        if (typeof obj.operationName === 'string') {
-          params.operationName = obj.operationName;
+        if (typeof query !== 'string') {
+          return { result: { errors: [{ message: 'Query parameter is required' }] } };
         }
-        if (
-          typeof obj.variables === 'object' &&
-          obj.variables !== null &&
-          !Array.isArray(obj.variables)
-        ) {
-          params.variables = obj.variables as Record<string, unknown>;
-        }
-        if (typeof obj.extensions === 'object' && obj.extensions !== null) {
-          params.extensions = obj.extensions as Record<string, unknown>;
-        }
-        return await graphqlService.execute(params, ctx, 'POST');
+        return await graphqlService.execute({ query, ...members }, ctx, 'POST');
       }),
     );
 
@@ -298,9 +293,18 @@ async function handleGraphqlPost(
 
   const obj = body as Record<string, unknown>;
 
-  // B1 + B2: Resolve APQ BEFORE parsePostBody, allowing hash-only requests
+  let members;
+  try {
+    members = parseRequestMembers(obj);
+  } catch (error) {
+    const { message, code } = error as ParseError;
+    logger?.error(message);
+    return sendGraphqlError(response, 400, { message, extensions: { code } }, mediaType);
+  }
+
+  // Resolve APQ before requiring query text, allowing hash-only requests.
   let query = obj.query;
-  const extensions = obj.extensions;
+  const { extensions } = members;
   if (apqResolver != null) {
     const apqParams: { query?: string; extensions?: Record<string, unknown> } = {};
     if (typeof query === 'string') apqParams.query = query;
@@ -337,38 +341,7 @@ async function handleGraphqlPost(
     );
   }
 
-  const params: GraphqlRequestParams = { query };
-  if (typeof obj.operationName === 'string') {
-    params.operationName = obj.operationName;
-  }
-  // Variables must be a JSON object (not array) — matches GET behavior
-  if (obj.variables !== undefined) {
-    if (
-      obj.variables !== null &&
-      (typeof obj.variables !== 'object' || Array.isArray(obj.variables))
-    ) {
-      if (logger) {
-        logger.error('Variables must be a JSON object');
-      }
-      return sendGraphqlError(
-        response,
-        400,
-        {
-          message: 'Variables must be a JSON object',
-          extensions: { code: 'INVALID_VARIABLES' },
-        },
-        mediaType,
-      );
-    }
-    if (obj.variables !== null) {
-      params.variables = obj.variables as Record<string, unknown>;
-    }
-  }
-  if (typeof obj.extensions === 'object' && obj.extensions !== null) {
-    params.extensions = obj.extensions as Record<string, unknown>;
-  }
-
-  const outcome = await graphqlService.execute(params, ctx, 'POST');
+  const outcome = await graphqlService.execute({ query, ...members }, ctx, 'POST');
 
   return sendGraphqlResult(response, outcome, mediaType);
 }

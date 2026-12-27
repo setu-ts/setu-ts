@@ -6,6 +6,7 @@
 import type { IRequest, ITenant, ITenantResolver } from '@setu-ts/common';
 import { none, type Option, some } from '@setu-ts/common';
 import type { PathResolverOptions } from '../interfaces/index.ts';
+import { readPathOptions } from '../option-values.ts';
 
 /**
  * Extracts the tenant id from the given path segments at the specified index.
@@ -28,8 +29,12 @@ export function extractPathTenant(segments: string[], index: number): string | n
 export class PathResolver implements ITenantResolver {
   private readonly segmentIndex: number;
 
+  /**
+   * @param options - The segment index; refused unless it is a whole number of at least 0
+   * @throws {RangeError} When the segment index is not a whole number of at least 0
+   */
   constructor(options?: PathResolverOptions) {
-    this.segmentIndex = options?.segment ?? 0;
+    this.segmentIndex = readPathOptions(options).segment ?? 0;
   }
 
   /**

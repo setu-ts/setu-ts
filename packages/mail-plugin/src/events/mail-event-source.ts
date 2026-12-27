@@ -61,9 +61,10 @@ export function resolveMailEventOptions(
 ): Required<MailEventOptions> {
   const { maxPending, listenerTimeoutMs, drainTimeoutMs } = DEFAULT_MAIL_EVENT_OPTIONS;
   const resolved = {
-    maxPending: options.maxPending ?? maxPending,
-    listenerTimeoutMs: options.listenerTimeoutMs ?? listenerTimeoutMs,
-    drainTimeoutMs: options.drainTimeoutMs ?? drainTimeoutMs,
+    maxPending: options.maxPending === undefined ? maxPending : options.maxPending,
+    listenerTimeoutMs:
+      options.listenerTimeoutMs === undefined ? listenerTimeoutMs : options.listenerTimeoutMs,
+    drainTimeoutMs: options.drainTimeoutMs === undefined ? drainTimeoutMs : options.drainTimeoutMs,
   };
   if (!Number.isSafeInteger(resolved.maxPending) || resolved.maxPending < 1) {
     throw new RangeError(

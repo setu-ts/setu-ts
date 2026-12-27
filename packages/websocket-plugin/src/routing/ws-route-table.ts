@@ -14,11 +14,15 @@
  * @since 0.1.0
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type {
   WebSocketEventHandler,
   WebSocketHandlers,
   WebSocketRouteOptions,
+  WebSocketUpgradeGuard,
 } from '@setu-ts/common';
+
+const checks = optionChecks('websocket-plugin');
 
 /**
  * One registered WebSocket route.
@@ -49,6 +53,72 @@ export interface WsRoute {
    * @since 0.14.0
    */
   readonly events: ReadonlyMap<string, WebSocketEventHandler>;
+}
+
+/**
+ * A route's path, handlers and options after their checks.
+ *
+ * @since 0.15.0
+ */
+export interface ResolvedRoute {
+  /** The exact path this route serves. */
+  readonly path: string;
+  /** The application's lifecycle callbacks, as given. */
+  readonly handlers: WebSocketHandlers;
+  /** Subprotocols this route accepts, empty when none are configured. */
+  readonly protocols: readonly string[];
+  /** Whether this route participates in the shared heartbeat sweep. */
+  readonly heartbeat: boolean;
+  /** The route's upgrade guards; `undefined` when the option was left out. */
+  readonly guards: readonly WebSocketUpgradeGuard[] | undefined;
+}
+
+/**
+ * Checks a route's path, handlers and options, and returns the values to
+ * register. The service and {@linkcode WsRouteTable} both read a route
+ * through here, so the two refuse the same values.
+ *
+ * `path` is a path starting with `/`. Each of `handlers.onOpen`, `onMessage`,
+ * `onClose` and `onError` is a function when given. `handlers.events` is a
+ * plain record of functions under non-blank names. `options.protocols` is a
+ * list of names, `options.heartbeat` a boolean, and `options.guards` a list of
+ * functions whenever the member is present.
+ *
+ * @param path - The exact path to serve
+ * @param handlers - The lifecycle callbacks
+ * @param options - Per-route configuration
+ * @param where - Where the route was declared, for the refusal messages
+ * @returns The checked route
+ * @throws {TypeError} When a path, handler or option is not of its documented type
+ * @since 0.15.0
+ */
+export function resolveRoute(
+  path: string,
+  handlers: WebSocketHandlers,
+  options?: WebSocketRouteOptions,
+  where = '',
+): ResolvedRoute {
+  const at = (name: string): string => (where === '' ? name : `${where}.${name}`);
+  const route = checks.required.path(at('path'), path);
+  handlers = checks.required.object(at('handlers'), handlers);
+  options = checks.object(at('options'), options);
+  checks.func(at('handlers.onOpen'), handlers.onOpen);
+  checks.func(at('handlers.onMessage'), handlers.onMessage);
+  checks.func(at('handlers.onClose'), handlers.onClose);
+  checks.func(at('handlers.onError'), handlers.onError);
+  const events = checks.record(at('handlers.events'), handlers.events);
+  for (const [event, handler] of Object.entries(events ?? {})) {
+    checks.required.func(`${at('handlers.events')}.${event}`, handler);
+  }
+  const protocols = checks.textList(at('options.protocols'), options?.protocols) ?? [];
+  const heartbeat = checks.boolean(at('options.heartbeat'), options?.heartbeat) ?? true;
+  // A `guards` member that is present must hold the list: one left as
+  // `undefined` by a mis-built configuration would otherwise drop the guards.
+  const guards =
+    options !== undefined && 'guards' in options
+      ? checks.required.functionList<WebSocketUpgradeGuard>(at('options.guards'), options.guards)
+      : undefined;
+  return { path: route, handlers, protocols, heartbeat, guards };
 }
 
 /**
@@ -121,28 +191,31 @@ export class WsRouteTable {
    * @param handlers - The lifecycle callbacks
    * @param options - Per-route configuration
    * @throws {Error} If the path is already registered
-   * @throws {Error} If a declared event name is empty — no frame can address
-   *   it, because the parser refuses an empty `event` member
+   * @throws {TypeError} If the path, a handler or an option is not of its
+   *   documented type; see {@linkcode resolveRoute}
    */
   add(path: string, handlers: WebSocketHandlers, options?: WebSocketRouteOptions): void {
-    if (this.#routes.has(path)) {
-      throw new Error(`A WebSocket route is already registered for path "${path}"`);
+    const route = resolveRoute(path, handlers, options);
+    if (this.#routes.has(route.path)) {
+      throw new Error(`A WebSocket route is already registered for path "${route.path}"`);
     }
-    if (handlers.events !== undefined && '' in handlers.events) {
-      throw new Error(
-        `WebSocket route "${path}" declares an event with an empty name; ` +
-          'every event needs a non-empty name, or no frame can ever address it.',
-      );
-    }
-    this.#routes.set(path, {
-      path,
+    const events = handlers.events ?? {};
+    this.#routes.set(route.path, {
+      path: route.path,
       handlers,
-      protocols: options?.protocols ?? [],
-      heartbeat: options?.heartbeat ?? true,
+      protocols: route.protocols,
+      heartbeat: route.heartbeat,
       // Copied into a `Map` here, once, so no frame-time lookup can reach an
       // inherited member — see `WsRoute.events`. `Object.entries` reads only
-      // own enumerable keys, so nothing inherited enters the map either.
-      events: new Map(Object.entries(handlers.events ?? {})),
+      // own enumerable keys, so nothing inherited enters the map either. Each
+      // handler is bound to the record it was declared on, so a method that
+      // reads `this` keeps working.
+      events: new Map(
+        Object.entries(events).map(([name, handler]): [string, WebSocketEventHandler] => [
+          name,
+          handler.bind(events),
+        ]),
+      ),
     });
   }
 

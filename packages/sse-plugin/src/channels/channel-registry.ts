@@ -11,6 +11,23 @@
 import type { ISseConnection, SseChannel, SseMessage } from '@setu-ts/common';
 import { encodeSseMessage } from '../utils/sse-frame.ts';
 
+/** Refusal for a channel name that is not a non-blank string. It never repeats the name. */
+export const CHANNEL_NAME_REQUIRED = 'sse-plugin: a channel name must be a non-blank string.';
+
+/**
+ * Requires a channel name that is a non-blank string.
+ *
+ * @param name - The name a caller passed
+ * @returns The name
+ * @throws {TypeError} When the name is blank or not a string
+ */
+export function requireChannelName(name: string): string {
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new TypeError(CHANNEL_NAME_REQUIRED);
+  }
+  return name;
+}
+
 /** Membership resolver used by registry-backed handles. */
 interface IChannelMembership {
   members(): ReadonlySet<ISseConnection> | undefined;
@@ -163,6 +180,7 @@ export class ChannelRegistry {
    * @since 0.1.0
    */
   get(name: string): SseChannelImpl {
+    requireChannelName(name);
     const existing = this.#channels.get(name);
     if (existing !== undefined) return existing.channel;
     const channel = new SseChannelImpl(name, this.#publish, {
@@ -182,6 +200,7 @@ export class ChannelRegistry {
    * @since 0.4.0
    */
   peek(name: string): SseChannelImpl | undefined {
+    requireChannelName(name);
     return this.#channels.get(name)?.channel;
   }
 

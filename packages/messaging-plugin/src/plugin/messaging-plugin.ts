@@ -2,6 +2,7 @@ import {
   resolveKafkaRetry,
   resolveNatsRetry,
   resolvePubSubRetry,
+  resolveRedisRetry,
   resolveServiceBusRetry,
 } from '../brokers/consumer-retry.ts';
 import { routedPublishAvailable } from '../brokers/publish-options.ts';
@@ -23,7 +24,6 @@ import type {
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
-  checkMessageHandler,
   createCachedProbe,
   createCapabilityToken,
   createConnectionErrorReporter,
@@ -43,7 +43,7 @@ import {
 import { resolvePublishTimeoutMs } from '../brokers/publish-timeout.ts';
 import { resolveConcurrency } from '../brokers/concurrency.ts';
 import { NatsBroker, resolveNatsReconnect } from '../brokers/nats-broker.ts';
-import { KafkaBroker } from '../brokers/kafka-broker.ts';
+import { KafkaBroker, resolveSubscribeRetry } from '../brokers/kafka-broker.ts';
 import { GcpPubSubBroker } from '../brokers/pubsub-broker.ts';
 import { ServiceBusBroker } from '../brokers/service-bus-broker.ts';
 import { resolveServiceBusConcurrency } from '../brokers/service-bus-faults.ts';
@@ -66,12 +66,14 @@ import type { ResolvedInboxOptions } from '../inbox/options.ts';
 import { resolveInboxOptions } from '../inbox/options.ts';
 import type {
   IInbox,
+  CustomMessagingOptions,
   ICustomMessageBroker,
   IKafkaFactory,
   INatsConnection,
   IOutbox,
   IRedisStreamsClient,
   KafkaOptions,
+  MessagingBrokerType,
   MessagingPluginOptions,
   NatsOptions,
   OutboxStoreEntry,
@@ -81,6 +83,15 @@ import type {
   SubscriptionDefinition,
   SubscriptionEntry,
 } from '../interfaces/index.ts';
+import {
+  BROKER_TYPES,
+  checkBehavior,
+  checkBrokerOptions,
+  checkCustomBroker,
+  checks,
+  checkSubscription,
+  readList,
+} from '../options.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -171,10 +182,17 @@ function assertChainReadyTimeoutMs(value: number): number {
  * }));
  * ```
  *
+ * @throws {TypeError} When an option has the wrong type, `broker` is none of its words, or a custom
+ *   `instance` lacks a method
+ * @throws {RangeError} When a number is out of its range or a list needs an entry
+ * @throws {Error} When a field of Kafka's `retry` is wrong
+ * @throws {CustomBrokerMissingError} When `broker` is `'custom'` without an `instance`
  * @since 0.1.0
  */
 export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
-  const brokerType: string = (options as { broker?: string }).broker ?? 'memory';
+  checks.required.object('options', options);
+  const brokerType: MessagingBrokerType =
+    checks.oneOf('broker', options.broker, BROKER_TYPES) ?? 'memory';
   let rabbitConsumerOptions: ReturnType<typeof resolveConsumerOptions> | undefined;
   // Refused HERE, before any application exists, like every other bound
   // (the M90a/M101a rule) — not at `start()`, where a typo would surface as a
@@ -195,6 +213,9 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
   ) {
     throw new CustomBrokerMissingError();
   }
+  if (brokerType === 'custom') checkCustomBroker((options as CustomMessagingOptions).instance);
+  checkBrokerOptions(brokerType, options);
+  checks.boolean('tracing', options.tracing);
   const drainTimeoutMs = resolveDrainTimeoutMs(options.drainTimeoutMs);
   if (brokerType === 'pubsub') {
     const pubSub = options as import('../brokers/pubsub-broker.ts').PubSubOptions;
@@ -202,14 +223,18 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
     resolveConcurrency(pubSub.concurrency, 'GcpPubSubBroker');
   }
   if (brokerType === 'service-bus') {
-    resolveServiceBusConcurrency(
-      (options as import('../brokers/service-bus-broker.ts').ServiceBusOptions).maxConcurrentCalls,
-    );
-    resolveServiceBusRetry(
-      (options as import('../brokers/service-bus-broker.ts').ServiceBusOptions).consumerRetry,
-    );
+    const serviceBus = options as import('../brokers/service-bus-broker.ts').ServiceBusOptions;
+    resolveServiceBusConcurrency(serviceBus.maxConcurrentCalls);
+    resolveServiceBusRetry(serviceBus.consumerRetry);
   }
-  if (brokerType === 'kafka') resolveKafkaRetry((options as KafkaOptions).consumerRetry);
+  if (brokerType === 'redis-streams') {
+    resolveRedisRetry((options as RedisStreamsOptions).consumerRetry);
+  }
+  if (brokerType === 'kafka') {
+    const kafka = options as KafkaOptions;
+    resolveSubscribeRetry(kafka.retry);
+    resolveKafkaRetry(kafka.consumerRetry);
+  }
   if (brokerType === 'nats') {
     const nats = options as NatsOptions;
     resolveNatsReconnect(nats);
@@ -219,14 +244,14 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
   if (brokerType === 'rabbitmq') {
     const rabbit = options as RabbitMqMessagingOptions;
     rabbitConsumerOptions = resolveConsumerOptions(rabbit);
-    if (rabbit.persistentMessages !== undefined && typeof rabbit.persistentMessages !== 'boolean') {
-      throw new TypeError('messaging-plugin: persistentMessages must be a boolean');
-    }
   }
-  const instanceName = (options as { name?: string }).name;
-  const serializer =
-    (options as { serializer?: import('../serializers/serializer.ts').ISerializer }).serializer ??
-    new JsonSerializer();
+  const instanceName = checks.text('name', options.name);
+  const givenSerializer = checks.object('serializer', options.serializer);
+  if (givenSerializer !== undefined) {
+    checks.required.func('serializer.serialize', givenSerializer.serialize);
+    checks.required.func('serializer.deserialize', givenSerializer.deserialize);
+  }
+  const serializer = givenSerializer ?? new JsonSerializer();
 
   // Determine the token based on whether this is a named instance
   const token = instanceName ? createNamedToken(instanceName) : CAPABILITIES.MESSAGING;
@@ -262,9 +287,20 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
   // the only thing the error label has to point a developer at the failing
   // entry, and filtering first made it name a different — working — entry
   // whenever the two arms were mixed.
-  const subscriptions: readonly SubscriptionEntry[] = options.subscriptions ?? [];
-  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] =
-    options.behaviors ?? [];
+  const subscriptions: readonly SubscriptionEntry[] = readList(
+    'subscriptions',
+    options.subscriptions,
+  );
+  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] = readList(
+    'behaviors',
+    options.behaviors,
+  );
+  for (const [index, entry] of subscriptions.entries()) {
+    if (typeof entry !== 'function') checkSubscription(entry, index);
+  }
+  for (const [index, entry] of behaviors.entries()) {
+    if (typeof entry !== 'function') checkBehavior(entry, index);
+  }
   const subscriptionInstances = subscriptions.filter(
     (entry): entry is SubscriptionDefinition => typeof entry !== 'function',
   );
@@ -339,10 +375,9 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
     async register(ctx: IPluginContext): Promise<void> {
       // Validate before constructing or connecting a broker. If this option is
       // invalid, registration must leave an externally backed broker untouched.
-      // No factory means no gate, so the documented ignored-option behavior is
-      // preserved for that arm.
+      // Checked without a behavior factory too, where nothing uses the value.
       const chainReadyTimeoutMs =
-        behaviorFactories.length > 0 && options.chainReadyTimeoutMs !== undefined
+        options.chainReadyTimeoutMs !== undefined
           ? assertChainReadyTimeoutMs(options.chainReadyTimeoutMs)
           : undefined;
 
@@ -579,11 +614,9 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         }
         if (logger !== undefined) serviceBusOptions.logger = logger;
         broker = new ServiceBusBroker(ctx.runtime, serializer, serviceBusOptions);
-      } else if (brokerType === 'custom') {
+      } else {
         const opts = options as { instance: ICustomMessageBroker };
         broker = asBrokerAdapter(opts.instance, warn, ctx.runtime);
-      } else {
-        throw new Error(`Unknown broker type: ${brokerType}`);
       }
 
       // M107 §3.8: the outbox drain is registered BEFORE the broker's close
@@ -774,20 +807,26 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
               behaviorChain.length,
               ...behaviors.map((entry, index) =>
                 typeof entry === 'function'
-                  ? resolveRegistryEntry(
-                      entry,
-                      ctx.services,
-                      `MessagingPlugin({ behaviors })[${index}]`,
+                  ? checkBehavior(
+                      resolveRegistryEntry(
+                        entry,
+                        ctx.services,
+                        `MessagingPlugin({ behaviors })[${index}]`,
+                      ),
+                      index,
                     )
                   : entry,
               ),
             );
 
             for (const slot of subscriptionFactories) {
-              const definition = resolveRegistryEntry(
-                slot.entry,
-                ctx.services,
-                `MessagingPlugin({ subscriptions })[${slot.index}]`,
+              const definition = checkSubscription(
+                resolveRegistryEntry(
+                  slot.entry,
+                  ctx.services,
+                  `MessagingPlugin({ subscriptions })[${slot.index}]`,
+                ),
+                slot.index,
               );
               await subscribeDefinition(broker, definition, warn);
             }
@@ -824,8 +863,6 @@ async function subscribeDefinition(
   definition: SubscriptionDefinition,
   warn: (message: string) => void,
 ): Promise<void> {
-  // Checked here: the closure below would hide a missing handler.
-  checkMessageHandler(definition.handler);
   const subscription = await broker.subscribe(
     definition.topic,
     (message, metadata) => definition.handler(message, metadata),

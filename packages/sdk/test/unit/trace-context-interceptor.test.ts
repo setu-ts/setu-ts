@@ -108,3 +108,22 @@ describe('caller-owned traceparent suppresses baggage', () => {
     expect(ctx.headers.has('baggage')).toBe(false);
   });
 });
+
+it('calls span and baggage providers on their original object', async () => {
+  const calls: string[] = [];
+  class Source {
+    readonly #calls = calls;
+    activeSpanContext() {
+      this.#calls.push('span');
+      return { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: '01' };
+    }
+    activeBaggage() {
+      this.#calls.push('baggage');
+      return { tenant: 'example' };
+    }
+  }
+  const context = { url: new URL('https://example.test'), headers: new Headers() };
+  await createTraceContextInterceptor(new Source())(context);
+  expect(calls).toEqual(['span', 'baggage']);
+  expect(context.headers.get('baggage')).toBe('tenant=example');
+});

@@ -12,11 +12,14 @@
  */
 import type { IRuntimeServices, ParsedPublishOptions, PublishOptions } from '@setu-ts/common';
 
+import { callbackAnswers } from '@setu-ts/common';
 import { validatePublishOptions } from '../brokers/publish-options.ts';
 import type { IntegrationEventDefinition } from './definition.ts';
 import type { IntegrationEventEnvelope } from './envelope.ts';
 import { createEnvelope } from './envelope.ts';
 import type { IntegrationEventMetadata } from './publish.ts';
+
+const orderingKeyAnswer = callbackAnswers('defineIntegrationEvent', 'orderingKey');
 
 /**
  * An envelope and the effective options it is published with.
@@ -65,7 +68,8 @@ export async function prepareIntegrationPublish<T>(
 ): Promise<PreparedIntegrationPublish<T>> {
   const validated = await validatePublishOptions(options);
   const envelope = createEnvelope(runtime, definition, payload, metadata);
-  const orderingKey = validated.orderingKey ?? definition.orderingKey?.(envelope);
+  const orderingKey =
+    validated.orderingKey ?? orderingKeyAnswer.sync(definition.orderingKey?.(envelope));
   const effective = await validatePublishOptions({
     ...(orderingKey !== undefined ? { orderingKey } : {}),
     deduplicationId: validated.deduplicationId ?? envelope.id,

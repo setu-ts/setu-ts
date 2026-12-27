@@ -25,6 +25,7 @@ import {
   tenantBindingMismatch,
 } from '@setu-ts/common';
 import { REGISTRY_UNAVAILABLE_DETAIL, REGISTRY_UNAVAILABLE_TITLE } from '../errors.ts';
+import { checks, readCacheOptions, readStatus } from '../option-values.ts';
 
 /**
  * The tenant check the middleware consults for every resolved id — the
@@ -155,6 +156,11 @@ function varyNamesByChainLength(
  * and neither body names the id. On a hit the REGISTRY's tenant replaces the
  * resolved one, and the session binding compare and the cache prefix use its
  * canonical id.
+ *
+ * @throws {TypeError} When `required` or `cache.prefix` is not a boolean, or
+ *   `cache.separator` is not clean text or starts with a digit
+ * @throws {RangeError} When `rejectionStatus` or `unknownTenantStatus` is not a
+ *   whole number from 400 to 499
  */
 export function tenantMiddleware({
   service,
@@ -163,17 +169,22 @@ export function tenantMiddleware({
   logger,
   check,
 }: TenantMiddlewareOptions): MiddlewareFunction {
-  const required = options?.required ?? false;
-  const rejectionStatus = options?.rejectionStatus ?? 400;
-  const unknownTenantStatus = options?.unknownTenantStatus ?? 404;
-  const cacheConfig = options?.cache;
+  // Only an absent options object is empty: `null` reaches the member checks.
+  const given: MiddlewareOptionsPartial = options === undefined ? {} : options;
+  const required = checks.boolean('required', given.required) ?? false;
+  const rejectionStatus = readStatus('rejectionStatus', given.rejectionStatus) ?? 400;
+  const unknownTenantStatus = readStatus('unknownTenantStatus', given.unknownTenantStatus) ?? 404;
+  const cacheConfig = readCacheOptions(given.cache);
 
   // The exemption list is resolved and PARTITIONED once at registration:
   // omitted → the six operational defaults; `[]` → nothing exempt; otherwise
   // the caller's list. `createPathMatcher` replaces the per-request `typeof`
   // loop this middleware used to run, and owns the `lastIndex` reset a
   // `g`/`y`-flagged pattern needs (see `@setu-ts/common`).
-  const isExcluded = createPathMatcher(options?.exclude ?? DEFAULT_EXCLUDED_PATHS);
+  const isExcluded = createPathMatcher(
+    given.exclude === undefined ? DEFAULT_EXCLUDED_PATHS : given.exclude,
+    'exclude',
+  );
   const declarations = resolvers.map((resolver) => resolver.varyHeaders);
   const varyByConsulted = varyNamesByChainLength(declarations);
 

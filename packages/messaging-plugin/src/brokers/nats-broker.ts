@@ -29,6 +29,7 @@ import {
 } from '../errors.ts';
 import type { INatsConnection, INatsHeaders, NatsOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkNatsOptions } from '../options.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { resolveConcurrency } from './concurrency.ts';
 import { resolveNatsRetry } from './consumer-retry.ts';
@@ -244,8 +245,8 @@ export function resolveNatsReconnect(options: NatsOptions = {}): {
   if (options.client !== undefined && options.reconnect !== undefined) {
     throw new TypeError('NatsBroker: reconnect has no effect with an injected client');
   }
-  const maxReconnectAttempts = options.reconnect?.maxAttempts ?? -1;
-  const reconnectTimeWait = options.reconnect?.waitMs ?? 2000;
+  const { maxAttempts: maxReconnectAttempts = -1, waitMs: reconnectTimeWait = 2000 } =
+    options.reconnect ?? {};
   if (!Number.isInteger(maxReconnectAttempts) || maxReconnectAttempts < -1) {
     throw new RangeError('NatsBroker: reconnect.maxAttempts must be an integer >= -1');
   }
@@ -379,6 +380,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    *   `concurrency` is invalid
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: NatsOptions) {
+    checkNatsOptions(options);
     this.#reconnect = resolveNatsReconnect(options);
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
@@ -815,7 +817,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    *   available, so nothing was stored (503)
    * @throws {BackendOutcomeUnknownError} When the connection ended before the
    *   acknowledgement, so the message may be stored (504)
-   * @throws {TypeError} When the topic is not a non-empty string, has white space
+   * @throws {TypeError} When the topic is not non-blank text, has white space
    *   or starts with `_setu_sched.` or `_setu_dead.`
    * @throws {ScheduledDeliveryUnsupportedError} When `delayMs` is above 0 and
    *   the stream does not both capture `_setu_sched.<stream>.>` and allow message schedules
@@ -1015,7 +1017,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param options - Optional subscription options (queue for durable consumer name,
    *   encoded through `toJetStreamConsumerName`)
    * @returns The subscription handle
-   * @throws {TypeError} When the topic is not a non-empty string or starts with
+   * @throws {TypeError} When the topic is not non-blank text or starts with
    *   `_setu_sched.` or `_setu_dead.`, has a `#` segment or white space, or the
    *   handler is not a function
    * @throws {QueueTopicConflictError} When `queue` already serves another topic

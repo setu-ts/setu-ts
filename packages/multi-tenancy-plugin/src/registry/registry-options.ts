@@ -117,7 +117,9 @@ export function parseRegistryOptions(options: MultiTenancyPluginOptions): Parsed
     return { registry: { kind: 'none' }, unknownTenantStatus: DEFAULT_UNKNOWN_TENANT_STATUS };
   }
 
-  const status = unknownTenantStatus ?? DEFAULT_UNKNOWN_TENANT_STATUS;
+  // Only an absent option takes the default: `null` reaches the check below.
+  const status =
+    unknownTenantStatus === undefined ? DEFAULT_UNKNOWN_TENANT_STATUS : unknownTenantStatus;
   if (typeof status !== 'number' || !Number.isInteger(status) || status < 400 || status > 499) {
     throw new Error('MultiTenancyPlugin: unknownTenantStatus must be an integer in 400-499.');
   }

@@ -287,3 +287,10 @@ describe('composeBehaviorChain (M86 §3.4)', () => {
     expect(terminalCalls).toBe(0);
   });
 });
+
+it('rejects text given as the behavior list before invoking the terminal', async () => {
+  const terminal = () => Promise.reject(new Error('terminal ran'));
+  await expect(composeBehaviorChain(queueEnvelope, '' as unknown as [], terminal)).rejects.toThrow(
+    /'behaviors'.*list/,
+  );
+});

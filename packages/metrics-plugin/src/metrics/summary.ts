@@ -5,6 +5,7 @@
  */
 import type { MetricConfig } from '@setu-ts/common';
 import { MetricBase } from './base-metric.ts';
+import { checks, QUANTILE_RANGE, readAmount } from './option-checks.ts';
 
 /**
  * Default summary quantiles.
@@ -38,8 +39,13 @@ export class Summary extends MetricBase {
    *
    * @param name - Metric name
    * @param config - The metric configuration
-   * @param quantiles - Quantiles to compute (defaults to [0.5, 0.9, 0.99])
-   * @param maxSamples - Maximum samples to retain (defaults to 512)
+   * @param quantiles - Quantiles to compute (defaults to [0.5, 0.9, 0.99]):
+   *   finite numbers from 0 to 1
+   * @param maxSamples - Maximum samples to retain (defaults to 512): a whole
+   *   number of at least 1
+   * @throws {TypeError} When a quantile or the sample limit is of the wrong kind
+   * @throws {RangeError} When a quantile is outside 0–1, or the sample limit
+   *   is below 1 or not whole
    */
   constructor(
     name: string,
@@ -48,15 +54,14 @@ export class Summary extends MetricBase {
     maxSamples?: number,
   ) {
     super(name, config);
-    this.#quantiles = quantiles ?? DEFAULT_QUANTILES;
-    this.#maxSamples = maxSamples ?? DEFAULT_MAX_SAMPLES;
-
-    // Validate quantiles
-    for (const q of this.#quantiles) {
-      if (q < 0 || q > 1) {
-        throw new Error(`Summary "${this.name}" has invalid quantile ${q} (must be 0-1)`);
-      }
-    }
+    this.#quantiles = checks.required.numberList(
+      `${name}.quantiles`,
+      quantiles ?? DEFAULT_QUANTILES,
+      QUANTILE_RANGE,
+    );
+    this.#maxSamples =
+      checks.number(`${name}.maxSamples`, maxSamples, { min: 1, integer: true }) ??
+      DEFAULT_MAX_SAMPLES;
   }
 
   /**
@@ -69,10 +74,12 @@ export class Summary extends MetricBase {
   /**
    * Records an observation.
    *
-   * @param value - The observed value
+   * @param value - The observed value: a finite number
    * @param labels - Label values keyed by label name
+   * @throws {TypeError | RangeError} When the value is not a finite number
    */
   observe(value: number, labels?: Readonly<Record<string, string>>): void {
+    const sample = readAmount(this.name, 'observe', value);
     const snapshot = this.snapshotLabels(labels);
     const key = this.seriesKey(snapshot);
 
@@ -91,13 +98,13 @@ export class Summary extends MetricBase {
     let count = data.count;
 
     // Add sample to window (bounded)
-    samples.push(value);
+    samples.push(sample);
     if (samples.length > this.#maxSamples) {
       samples.shift(); // Remove oldest sample
     }
 
     // Update sum and count
-    sum += value;
+    sum += sample;
     count++;
 
     data.sum = sum;

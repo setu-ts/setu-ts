@@ -11,6 +11,7 @@ import {
   MIN_WITHIN_TTL_MS,
 } from '../constants.ts';
 import { parseKeyValue } from '../core/key.ts';
+import { checks } from '../option-checks.ts';
 import { IdempotencyConfigurationError, IdempotencyWithinError } from '../errors.ts';
 
 /** A validated, default-applied `within` option set. */
@@ -25,11 +26,6 @@ export interface ResolvedWithinOptions {
   readonly fingerprint: unknown;
   /** Milliseconds the record is retained from its commit. */
   readonly ttlMs: number;
-}
-
-/** True for a finite integer within `[min, max]`. */
-function isIntInRange(value: unknown, min: number, max: number): boolean {
-  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
 /** True for a string of `min`–`max` characters, each in `0x20`–`0x7E`. */
@@ -50,30 +46,27 @@ function isPrintable(value: unknown, min: number, max: number): value is string 
  * @throws {IdempotencyConfigurationError} When `namespace`, `scope` or `ttlMs` is invalid
  */
 export function validateWithinOptionShape(options: IdempotentWithinOptions): void {
-  if (typeof options !== 'object' || options === null) {
-    throw new IdempotencyConfigurationError(
-      'within',
-      'idempotency: within requires an options object',
-    );
-  }
-  if (!isPrintable(options.namespace, 1, MAX_WITHIN_NAMESPACE_CHARS)) {
+  const input = checks.required.object<IdempotentWithinOptions>(
+    'within',
+    options as IdempotentWithinOptions | null | undefined,
+  );
+  if (!isPrintable(input.namespace, 1, MAX_WITHIN_NAMESPACE_CHARS)) {
     throw new IdempotencyConfigurationError(
       'within.namespace',
       'idempotency: within namespace must be 1 to 256 printable characters',
     );
   }
-  if (!isPrintable(options.scope, 0, MAX_WITHIN_SCOPE_CHARS)) {
+  if (!isPrintable(input.scope, 0, MAX_WITHIN_SCOPE_CHARS)) {
     throw new IdempotencyConfigurationError(
       'within.scope',
       'idempotency: within scope must be 0 to 512 printable characters',
     );
   }
-  if (options.ttlMs !== undefined && !isIntInRange(options.ttlMs, MIN_WITHIN_TTL_MS, MAX_TTL_MS)) {
-    throw new IdempotencyConfigurationError(
-      'within.ttlMs',
-      'idempotency: within ttlMs is out of range',
-    );
-  }
+  checks.number('within.ttlMs', input.ttlMs, {
+    min: MIN_WITHIN_TTL_MS,
+    max: MAX_TTL_MS,
+    integer: true,
+  });
 }
 
 /**

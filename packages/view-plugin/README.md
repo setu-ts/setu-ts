@@ -129,6 +129,9 @@ error rather than a startup throw:
 | `engine` | `'custom'`    | —            | Requires `view`; the supplied engine is registered verbatim                               |
 | `view`   | `IViewEngine` | —            | `'custom'` arm only — the application's own engine                                        |
 
+`engine` is one of `'hono-jsx'`, `'hono-html'` or `'custom'`; another value is refused when
+`ViewPlugin()` is called. With `'custom'`, `view.render` must be a function.
+
 Both values name the **authoring mode** — which import your components use — not a rendering
 strategy. One engine serves both, because escaping belongs to the rendering runtime; the selected
 mode is reported by the `view` health indicator.

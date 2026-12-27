@@ -13,7 +13,7 @@ import type {
   IIdempotencyStore,
   IRuntimeServices,
 } from '@setu-ts/common';
-import { resolveProbeTiming, withDeadline } from '@setu-ts/common';
+import { optionChecks, resolveProbeTiming, withDeadline } from '@setu-ts/common';
 
 import type { IDurableObjectNamespace } from '../bindings/facades.ts';
 import { isDurableObjectNamespace } from '../bindings/facades.ts';
@@ -100,6 +100,7 @@ export class DurableObjectIdempotencyStore implements IIdempotencyStore {
    * @throws {TypeError | RangeError} When an option is invalid
    */
   constructor(namespaceBinding: unknown, options: DurableObjectIdempotencyStoreOptions) {
+    options = optionChecks('cloudflare-plugin').required.object('options', options);
     if (!isDurableObjectNamespace(namespaceBinding)) {
       throw new CloudflareBindingMissingError(
         `Durable Object binding '${

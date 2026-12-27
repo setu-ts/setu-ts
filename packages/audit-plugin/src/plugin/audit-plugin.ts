@@ -17,6 +17,8 @@ import type {
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
+  observeCallback,
+  optionChecks,
   createCachedProbe,
   createCapabilityToken,
   createRedactionService,
@@ -47,6 +49,7 @@ import { MemoryAuditStorage } from '../storage/memory-audit.ts';
 import { LogAuditStorage } from '../storage/log-audit.ts';
 import { DatabaseAuditStorage } from '../storage/database-audit.ts';
 import { FileAuditStorage } from '../storage/file-audit.ts';
+import { checks, readAuditLevel, readAuditPath, readAuditTable } from '../options.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -57,6 +60,8 @@ const DEFAULT_STORAGE: AuditStorageType = 'memory';
 
 /** The database storage's default table, mirrored here so the audit storage's own writes are not recorded. */
 const DEFAULT_AUDIT_TABLE = 'audit_logs';
+
+const LOG_PRIORITY = { trace: 0, debug: 1, info: 2, warn: 3, error: 4, fatal: 5 } as const;
 
 /**
  * Builds an {@linkcode IAuditStorage} for the configured backend.
@@ -77,23 +82,27 @@ export function createStorage(
       return new MemoryAuditStorage();
 
     case 'log': {
-      const storage = new LogAuditStorage();
-      if (options.logger) {
-        storage.setContextLogger(options.logger);
-      } else if (ctx.services.has(CAPABILITIES.LOGGER)) {
-        // The registered logger itself: `ctx.logger` hides a logger's failure,
-        // and here that is a lost audit record the caller has to hear about.
-        storage.setContextLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
-      }
-      if (!storage.isReady()) {
+      const registered =
+        options.logger === undefined && ctx.services.has(CAPABILITIES.LOGGER)
+          ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+          : undefined;
+      const logger = options.logger ?? registered;
+      if (logger === undefined) {
         throw new Error(
           'LogAuditStorage requires the logger capability; register LoggerPlugin or choose another storage',
         );
       }
-      if (options.level) {
-        storage.setLogLevel(options.level);
+      const level = options.level ?? 'info';
+      const threshold = registered?.level;
+      if (
+        logger === registered &&
+        threshold !== undefined &&
+        LOG_PRIORITY[threshold] > LOG_PRIORITY[level]
+      ) {
+        const message = `audit-plugin: logger level '${threshold}' must include audit level '${level}' to record entries.`;
+        warnAtStart(ctx, message);
       }
-      return storage;
+      return new LogAuditStorage({ logger, level });
     }
 
     case 'database': {
@@ -114,6 +123,12 @@ export function createStorage(
       if (!fs) {
         throw new Error('FileAuditStorage requires runtime.fs which is absent on edge platforms');
       }
+      if (fs.appendFile === undefined) {
+        warnAtStart(
+          ctx,
+          'audit-plugin: file storage uses read and rewrite when runtime.fs.appendFile is unavailable.',
+        );
+      }
       const fileOpts: { fs: typeof fs; path?: string } = {
         fs,
       };
@@ -126,6 +141,21 @@ export function createStorage(
     default:
       throw new Error(`Unknown audit storage type: ${type}`);
   }
+}
+
+/** Warns through the registered logger, or `reportError` when it drops warnings or is absent. */
+function warnAtStart(ctx: IPluginContext, msg: string): void {
+  observeCallback(
+    () => {
+      const logger = ctx.logger;
+      const dropped = logger?.level !== undefined && LOG_PRIORITY[logger.level] > LOG_PRIORITY.warn;
+      if (logger === undefined || (dropped && ctx.runtime.reportError !== undefined)) {
+        return ctx.runtime.reportError?.({ level: 'warn', msg });
+      }
+      return logger.warn(msg);
+    },
+    () => undefined,
+  );
 }
 
 /**
@@ -164,23 +194,39 @@ export function createStorage(
  * @returns The plugin instance
  */
 export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
-  const storageType = options?.storage ?? DEFAULT_STORAGE;
-  const backendOptions: AuditStorageOptions = options?.options ?? {};
-  const redaction = resolveRedaction(options?.redaction);
+  const checked = checks.object('options', options);
+  const storageType =
+    checks.oneOf('storage', checked?.storage, ['memory', 'log', 'database', 'file']) ??
+    DEFAULT_STORAGE;
+  const given = checks.object('options', checked?.options);
+  const level = readAuditLevel(given?.level);
+  const table = readAuditTable(given?.table);
+  const path = readAuditPath(given?.path);
+  const logger = given?.logger;
+  const client = given?.client;
+  const backendOptions: AuditStorageOptions = {
+    ...(level === undefined ? {} : { level }),
+    ...(table === undefined ? {} : { table }),
+    ...(path === undefined ? {} : { path }),
+    ...(logger === undefined ? {} : { logger }),
+    ...(client === undefined ? {} : { client }),
+  };
+  const redaction = resolveRedaction(checked?.redaction);
   // Both validated WHEN THE FACTORY IS CALLED, so a malformed key set or
   // entity list fails construction and never a request. The integrity
   // snapshot is the plugin's OWN frozen copy of the caller's entries: named
   // entries are resolved at start, literal ones are ready here.
-  const integrity = validatePluginIntegrity(options?.integrity);
+  const integrity = validatePluginIntegrity(checked?.integrity);
   // At least one entry names a secret: the SECRETS and CONFIG edges below
   // order those sources before this plugin, and `register` resolves the
   // names before the audit service exists.
   const namedKeys = integrity?.kind === 'named';
-  const dataChanges = validateRecordDataChanges(options?.record);
+  const record = checks.object('record', checked?.record);
+  const dataChanges = validateRecordDataChanges(record);
   // The authentication family is a boolean arm, validated WHEN THE
   // FACTORY IS CALLED too: the declared type is `true`, so any other present
   // value is a JavaScript caller's mistake refused here, not silently ignored.
-  const authentication = validateRecordAuthentication(options?.record);
+  const authentication = validateRecordAuthentication(record);
   // The source the subscription reads — the bare capability for
   // no connection (or the default instance), the derived `data-changes.<name>`
   // for a named one, derived exactly the way DatabasePlugin derives it.
@@ -300,7 +346,9 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       // registered, so no entry is ever written unsigned or with a placeholder
       // key. The value is read once here — a rotation needs a restart. A
       // refusal (a secret not set, a key under the floor) rejects the start.
-      return resolveIntegrityKeys(integrity.integrity, ctx.services, runtime).then(complete);
+      return resolveIntegrityKeys(integrity.integrity, ctx.services, runtime, {
+        warn: (message) => warnAtStart(ctx, message),
+      }).then(complete);
     },
   };
 }
@@ -380,6 +428,8 @@ type PluginIntegrity =
  */
 const NAMED_KEY_STAND_IN = 'setu-audit-integrity-named-key-stand-in';
 
+const integrityChecks = optionChecks(PLUGIN_NAME, { error: (message) => new RangeError(message) });
+
 /**
  * Validates the integrity options when the factory is called, and copies the
  * entries into the plugin's OWN frozen record — the caller's record is never
@@ -408,7 +458,9 @@ function validatePluginIntegrity(
   integrity: AuditPluginIntegrityOptions | undefined,
 ): PluginIntegrity | undefined {
   if (integrity === undefined) return undefined;
-  const entries = Object.entries(integrity.keys);
+  const checked = integrityChecks.required.object('integrity', integrity);
+  const entries = Object.entries(integrityChecks.required.record('integrity.keys', checked.keys));
+  const current = integrityChecks.required.text('integrity.current', checked.current);
   if (entries.length === 0) {
     throw new RangeError('AuditPlugin integrity requires at least one key');
   }
@@ -432,12 +484,14 @@ function validatePluginIntegrity(
       continue;
     }
     if (isSecretKeyRef(candidate)) {
-      const secretName: unknown = (candidate as { readonly secretName: unknown }).secretName;
-      if (typeof secretName !== 'string' || secretName === '') {
-        throw new RangeError(
-          `AuditPlugin integrity key '${keyId}' names a secret, but its secretName is not a non-empty string`,
-        );
-      }
+      const ref = integrityChecks.required.object(
+        `integrity.keys '${keyId}' secretName`,
+        candidate as AuditSecretKey,
+      );
+      const secretName = integrityChecks.required.text(
+        `integrity.keys '${keyId}' secretName`,
+        ref.secretName,
+      );
       keys[keyId] = { secretName };
       measured[keyId] = NAMED_KEY_STAND_IN;
       named = true;
@@ -454,15 +508,15 @@ function validatePluginIntegrity(
   }
   // The ONE validation over the copy: every literal key's length, `current`
   // naming a key of the set, the set non-empty.
-  validateIntegrityOptions({ keys: measured, current: integrity.current });
+  validateIntegrityOptions({ keys: measured, current });
   return named
     ? {
         kind: 'named',
-        integrity: Object.freeze({ keys: Object.freeze(keys), current: integrity.current }),
+        integrity: Object.freeze({ keys: Object.freeze(keys), current }),
       }
     : {
         kind: 'literal',
-        integrity: Object.freeze({ keys: Object.freeze(measured), current: integrity.current }),
+        integrity: Object.freeze({ keys: Object.freeze(measured), current }),
       };
 }
 
@@ -483,35 +537,23 @@ function validatePluginIntegrity(
 function validateRecordDataChanges(
   record: AuditRecordOptions | undefined,
 ): AuditRecordOptions['dataChanges'] {
-  const dataChanges = record?.dataChanges;
+  const dataChanges = checks.object('record.dataChanges', record?.dataChanges);
   if (dataChanges === undefined) return undefined;
-  const entities: unknown = dataChanges.entities;
-  if (!Array.isArray(entities) || entities.length === 0) {
+  const entities = checks.required.textList('record.dataChanges.entities', dataChanges.entities);
+  if (entities.length === 0) {
     throw new TypeError('AuditPlugin record.dataChanges.entities must list at least one entity');
   }
-  for (const entity of entities) {
-    if (typeof entity !== 'string' || entity === '') {
-      throw new TypeError('AuditPlugin record.dataChanges.entities must hold non-empty strings');
-    }
-  }
-  // The connection names a `DatabasePlugin` instance. The
-  // declared type is `string | undefined`; a JavaScript caller can still hand
-  // over anything, so the shape is re-checked here — the grammar itself is
-  // checked by `dataChangesSourceToken`, at the same construction call.
-  const connection: unknown = dataChanges.connection;
-  if (connection !== undefined && (typeof connection !== 'string' || connection === '')) {
-    throw new TypeError(
-      'AuditPlugin record.dataChanges.connection must be a non-empty string naming a database plugin instance',
-    );
-  }
-  // The attribution hook is the same story: a JavaScript caller can hand
-  // over anything, and a non-function would only explode at the first
-  // recorded write — refused HERE, when the factory is called.
-  const attribute: unknown = dataChanges.attribute;
-  if (attribute !== undefined && typeof attribute !== 'function') {
-    throw new TypeError('AuditPlugin record.dataChanges.attribute must be a function when set');
-  }
-  return dataChanges;
+  const connection = checks.text('record.dataChanges.connection', dataChanges.connection);
+  const attribute = checks
+    .func('record.dataChanges.attribute', dataChanges.attribute)
+    ?.bind(dataChanges);
+  const before = checks.boolean('record.dataChanges.before', dataChanges.before);
+  return {
+    entities,
+    ...(connection === undefined ? {} : { connection }),
+    ...(attribute === undefined ? {} : { attribute }),
+    ...(before === undefined ? {} : { before }),
+  };
 }
 
 /**
@@ -560,11 +602,46 @@ function dataChangesSourceToken(
 function resolveRedaction(
   redaction: RedactionPolicy | IRedactionService | undefined,
 ): IRedactionService | undefined {
-  return redaction === undefined
-    ? undefined
-    : 'redactRecord' in redaction
-      ? redaction
-      : createRedactionService(redaction);
+  if (redaction === undefined) return undefined;
+  if (typeof redaction === 'object' && redaction !== null && 'redactRecord' in redaction)
+    return redaction;
+  const policy = checks.required.object('redaction', redaction);
+  const fields = Object.fromEntries(
+    Object.entries(checks.required.record('redaction.fields', policy.fields)).map(
+      ([key, field]) => {
+        if (typeof field === 'string')
+          return [key, checks.required.text('redaction.fields', field)];
+        const definition = checks.required.object('redaction.fields', field);
+        const classification = checks.required.text(
+          'redaction.fields.classification',
+          definition.classification,
+        );
+        const redactor = checks
+          .func('redaction.fields.redactor', definition.redactor)
+          ?.bind(definition);
+        return [key, { classification, ...(redactor === undefined ? {} : { redactor }) }];
+      },
+    ),
+  );
+  const configuredRedactors = policy.redactors;
+  const redactors = checks.record('redaction.redactors', configuredRedactors);
+  const defaultRedactor = checks
+    .func('redaction.defaultRedactor', policy.defaultRedactor)
+    ?.bind(policy);
+  return createRedactionService({
+    fields,
+    ...(redactors === undefined
+      ? {}
+      : {
+          redactors: Object.fromEntries(
+            Object.entries(redactors).map(([key, fn]) => [
+              key,
+              checks.required.func('redaction.redactors', fn).bind(configuredRedactors),
+            ]),
+          ),
+        }),
+    ...(defaultRedactor === undefined ? {} : { defaultRedactor }),
+  });
 }
 
 /**

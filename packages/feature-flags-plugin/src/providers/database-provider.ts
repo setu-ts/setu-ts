@@ -11,7 +11,10 @@ import type {
   FlagProviderStatus,
   IFlagStore,
 } from '../interfaces/index.ts';
-import { evaluateFlag } from '../evaluation/flag-evaluator.ts';
+import { observeCallback } from '@setu-ts/common';
+import { evaluateFlag, ownFlag } from '../evaluation/flag-evaluator.ts';
+import { readFlagMap } from '../evaluation/flag-rows.ts';
+import { checks } from '../option-values.ts';
 
 interface PollTimer {
   readonly handle: unknown;
@@ -20,9 +23,15 @@ interface PollTimer {
 /**
  * Database-backed flag provider that polls an injected `IFlagStore`.
  *
- * Loads initial state via `store.loadFlags()` on `start()`, then polls at
- * a configurable interval. On poll failure, keeps the last good snapshot,
+ * Loads initial state via `store.loadFlags()` on `start()`, then polls at a
+ * configurable interval. On poll failure, keeps the last good snapshot,
  * logs via the injected logger, and exposes unhealthy `status()`.
+ *
+ * A loaded flag map is read once per load. A definition that is not of its
+ * documented form is off for everyone and logged once per flag and load,
+ * naming the flag and the member. An answer that is not a plain object is a
+ * failed load: the first one stops `start()`, a later one keeps the last
+ * good snapshot.
  *
  * @example
  * ```typescript
@@ -47,15 +56,24 @@ export class DatabaseProvider implements FlagProvider {
   private _lastError: string | undefined;
   private _timer: PollTimer | undefined;
 
+  /**
+   * @param options - The store and the refresh interval; the interval is a
+   *   whole number of milliseconds from 1 to 2147483647
+   * @param runtime - The runtime's timer services
+   * @param logger - Receives each malformed definition and each failed poll
+   * @throws {RangeError} When `refreshIntervalMs` is not a whole number from 1 to 2147483647
+   */
   constructor(
     options: { readonly store: IFlagStore; readonly refreshIntervalMs?: number },
     runtime: IRuntimeServices,
     logger?: ILogger,
   ) {
+    checks.required.object('options', options);
     this._store = options.store;
     this._runtime = runtime;
     this._logger = logger;
-    this._refreshIntervalMs = options.refreshIntervalMs ?? 30000;
+    this._refreshIntervalMs =
+      checks.timerMs('options.refreshIntervalMs', options.refreshIntervalMs) ?? 30_000;
   }
 
   /**
@@ -66,16 +84,17 @@ export class DatabaseProvider implements FlagProvider {
    * @returns Whether the flag is enabled.
    */
   isEnabled(flag: string, context?: FlagContext): boolean {
-    const def = this._snapshot[flag];
-    return evaluateFlag(flag, def, context);
+    return evaluateFlag(flag, ownFlag(this._snapshot, flag), context);
   }
 
   /**
    * Loads initial state ONCE and arms the poll interval ONCE.
+   *
+   * @throws {TypeError} When the store's first answer is not a plain object
    */
   async start(): Promise<void> {
     // Initial synchronous load from the injected store
-    this._snapshot = await this._store.loadFlags();
+    this._snapshot = await this.load();
     this._lastError = undefined;
 
     // Arm the repeating interval exactly once (never inside _poll).
@@ -109,6 +128,22 @@ export class DatabaseProvider implements FlagProvider {
   }
 
   /**
+   * Reads one answer of the store. The answer that is not a plain object is a
+   * failed load; each malformed definition it holds is left out and logged
+   * once, naming the flag and the member.
+   */
+  private async load(): Promise<Readonly<Record<string, FlagDefinition>>> {
+    const answer: unknown = await this._store.loadFlags();
+    return readFlagMap('store.loadFlags()', answer, (problem) => {
+      // A failing logger must not keep the checked definitions from being used.
+      observeCallback(
+        () => this._logger?.warn(problem),
+        () => undefined,
+      );
+    });
+  }
+
+  /**
    * Poll callback — called by the single interval armed in start().
    *
    * Loads flags into the snapshot; on failure records the error via
@@ -118,7 +153,7 @@ export class DatabaseProvider implements FlagProvider {
    */
   private _poll = async (): Promise<void> => {
     try {
-      this._snapshot = await this._store.loadFlags();
+      this._snapshot = await this.load();
       this._lastError = undefined;
     } catch (err) {
       this._lastError = err instanceof Error ? err.message : String(err);

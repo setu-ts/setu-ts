@@ -9,6 +9,7 @@
 import type { DeadlineOptions, IDnsResolver } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError, withDeadline } from '@setu-ts/common';
 import type { ISmtpTransport, MailProvider, OutgoingMail } from '../interfaces/index.ts';
+import { readSmtpOptions } from '../option-checks.ts';
 import { hasMethods } from './shape.ts';
 import { toBase64 } from './encoding.ts';
 import { toSmtpError } from './bounded-send.ts';
@@ -204,9 +205,6 @@ export function buildTransportConfig(
   return config;
 }
 
-/** The largest delay a runtime timer accepts. */
-const MAX_TIMER_MS = 2_147_483_647;
-
 /** The refusal for a call on a provider that is not connected. */
 function notConnected(): Error {
   return new Error('SmtpProvider is not connected');
@@ -309,27 +307,11 @@ export class SmtpProvider implements MailProvider {
    *   timeout option is not a whole number of milliseconds in `1`–`2147483647`
    */
   constructor(options?: SmtpProviderOptions, runtime?: SmtpRuntime) {
+    if (options !== undefined) readSmtpOptions(options);
     this.#options = options ?? {};
     this.#runtime = runtime;
-    for (const name of ['connectionTimeoutMs', 'greetingTimeoutMs', 'socketTimeoutMs'] as const) {
-      const value = this.#options[name];
-      // nodemailer passes these to `socket.setTimeout`, which throws inside a
-      // socket callback for a negative or infinite value — a process crash —
-      // and silently uses its default for 0 or NaN.
-      if (
-        value !== undefined &&
-        (!Number.isSafeInteger(value) || value < 1 || value > MAX_TIMER_MS)
-      ) {
-        throw new RangeError(
-          `SmtpProvider options.${name} must be a whole number of milliseconds between 1 and ${MAX_TIMER_MS}`,
-        );
-      }
-    }
     const ttl = this.#options.dnsTtlMs;
     if (ttl !== undefined) {
-      if (!Number.isFinite(ttl) || ttl < 0) {
-        throw new RangeError('SmtpProvider options.dnsTtlMs must be a finite number >= 0');
-      }
       if (this.#options.host === undefined) {
         throw new Error('SmtpProvider options.dnsTtlMs needs options.host to resolve');
       }

@@ -34,7 +34,8 @@ export function isFifo(target: string): boolean {
  * @param queues - Job name to queue URL
  * @param deadLetterQueues - Job name to target URL, or `false`; an unset one
  *   (an environment variable that is missing) is as if it were left out
- * @throws {TypeError} When a name has no queue URL
+ * @throws {TypeError} When a name has no queue URL, or a target is neither a URL
+ *   nor `false`
  * @throws {RangeError} When two names share a URL, or a URL names a FIFO queue
  */
 export function assertSqsLayout(
@@ -43,7 +44,7 @@ export function assertSqsLayout(
 ): void {
   const owners = new Map<string, string>();
   for (const [name, url] of Object.entries(queues)) {
-    if (typeof url !== 'string') {
+    if (typeof url !== 'string' || url.trim() === '') {
       throw new TypeError(`SQS queues[${JSON.stringify(name)}] is not a queue URL`);
     }
     refuseFifo('queues', name, url);
@@ -58,7 +59,13 @@ export function assertSqsLayout(
     owners.set(url, name);
   }
   for (const [name, url] of Object.entries(deadLetterQueues)) {
-    if (typeof url === 'string') refuseFifo('deadLetterQueues', name, url);
+    if (url === undefined || url === false) continue;
+    if (typeof url !== 'string' || url.trim() === '') {
+      throw new TypeError(
+        `SQS deadLetterQueues[${JSON.stringify(name)}] is not a queue URL or false`,
+      );
+    }
+    refuseFifo('deadLetterQueues', name, url);
   }
 }
 

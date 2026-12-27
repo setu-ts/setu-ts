@@ -8,7 +8,10 @@
  * @module
  * @since 0.15.0
  */
+import { optionChecks } from './checks.ts';
 import { RequestBodyReadError, RequestBodyTooLargeError } from './errors/request-body.ts';
+
+const checks = optionChecks('common');
 
 /**
  * How {@linkcode boundedBodyStream} bounds and closes its source.
@@ -75,7 +78,9 @@ export function boundedBodyStream(
   source: ReadableStream<Uint8Array> | Promise<Uint8Array> | null,
   options: BodyStreamOptions = {},
 ): ReadableStream<Uint8Array> {
-  const { maxBytes = Infinity, limitName, release = false, onEnd } = options;
+  const { maxBytes = Infinity, limitName } = options;
+  const release = checks.boolean('release', options.release) ?? false;
+  const onEnd = checks.func('onEnd', options.onEnd);
   if (options.maxBytes !== undefined && !(Number.isSafeInteger(maxBytes) && maxBytes >= 0)) {
     throw new RangeError(`maxBytes must be a whole number of bytes from 0, got ${maxBytes}.`);
   }
@@ -107,8 +112,8 @@ export function boundedBodyStream(
           return;
         }
         if (next.done) {
-          onEnd?.();
-          controller.close();
+          if (onEnd !== undefined) await onEnd();
+          if (!stopped) controller.close();
         } else {
           controller.enqueue(next.value);
         }

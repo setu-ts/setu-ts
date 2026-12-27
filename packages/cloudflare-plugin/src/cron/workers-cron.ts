@@ -24,7 +24,7 @@
  */
 
 import type { ILogger } from '@setu-ts/common';
-import { describeError } from '@setu-ts/common';
+import { describeError, optionChecks } from '@setu-ts/common';
 import type { IScheduledController } from '../bindings/facades.ts';
 
 /**
@@ -85,7 +85,9 @@ export class WorkersCron {
    * @param options - Logger for the unmatched-trigger and handler-failure paths
    */
   constructor(options?: WorkersCronOptions) {
-    this.#logger = options?.logger;
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.object('options', options);
+    this.#logger = checks.object('logger', config?.logger);
   }
 
   /**
@@ -99,8 +101,12 @@ export class WorkersCron {
    * @param expression - The cron expression, exactly as configured
    * @param handler - Invoked when that trigger fires
    * @returns This registry, for chaining
+   * @throws {TypeError} When the expression is not text or the handler is not a function
    */
   on(expression: string, handler: CronHandler): this {
+    const checks = optionChecks('cloudflare-plugin');
+    checks.required.text('expression', expression);
+    checks.required.func('handler', handler);
     const existing = this.#handlers.get(expression);
     if (existing === undefined) this.#handlers.set(expression, [handler]);
     else existing.push(handler);

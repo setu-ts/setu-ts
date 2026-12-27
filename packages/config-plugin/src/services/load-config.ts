@@ -24,6 +24,7 @@ import { validateConfigSections } from '../sections/validate-sections.ts';
 import { ConfigService } from './config-service.ts';
 import type { EnvLoaderOptions } from './env-loader.ts';
 import { loadEnvWithProvenance } from './env-loader.ts';
+import { readConfigOptions } from './read-options.ts';
 import { expandVariables as expandConfigVariables } from './variable-expander.ts';
 import { validateConfig } from '../validators/config-validator.ts';
 
@@ -52,6 +53,7 @@ import { validateConfig } from '../validators/config-validator.ts';
  * @param runtime - Runtime services providing `env` and, for files, `fs`
  * @param options - Loading, expansion, validation, and instance options
  * @returns The configuration snapshot
+ * @throws {TypeError} When an option has the wrong type
  * @throws {Error} If `envFilePath` is set and the runtime has no filesystem,
  * if a configured file cannot be read, or if validation rejects the result.
  * Setting `envFileOptional` narrows the middle case: an ABSENT path is then
@@ -62,29 +64,30 @@ export async function loadConfig(
   runtime: IRuntimeServices,
   options?: ConfigPluginOptions,
 ): Promise<IConfig> {
+  const given = readConfigOptions(options);
   // An injected snapshot is authoritative: nothing is read, so the caller's
   // configuration and the application's are the same object by construction.
-  const instance = options?.instance;
+  const instance = given.instance;
   if (instance !== undefined) {
-    validateConfigSections(instance, options?.sections ?? []);
+    validateConfigSections(instance, given.sections ?? []);
     return instance;
   }
 
   // Compile the provenance policy once, before anything is read: an invalid
   // diagnostics option refuses before any source is touched.
-  const diagnosticsOptions = options?.diagnostics;
+  const diagnosticsOptions = given.diagnostics;
   const policy =
     diagnosticsOptions === undefined ? null : compileConfigDiagnosticsPolicy(diagnosticsOptions);
 
-  const envFilePath = options?.envFilePath;
+  const envFilePath = given.envFilePath;
   const loaderOptions: EnvLoaderOptions =
     envFilePath === undefined
       ? {}
       : {
           envFilePath,
-          ...(options?.envFileOptional === undefined
+          ...(given.envFileOptional === undefined
             ? {}
-            : { envFileOptional: options.envFileOptional }),
+            : { envFileOptional: given.envFileOptional }),
         };
 
   // Load raw string values from environment and files — the ONE pass, with
@@ -101,7 +104,7 @@ export async function loadConfig(
   // no raw key name outlives the expansion step.
   const expansions = new Map<string, readonly string[]>();
   const raw =
-    (options?.expandVariables ?? true)
+    (given.expandVariables ?? true)
       ? expandConfigVariables(
           loaded,
           policy === null
@@ -116,7 +119,7 @@ export async function loadConfig(
       : loaded;
 
   // If a validation schema is provided, validate and coerce.
-  const validationSchema = options?.validationSchema;
+  const validationSchema = given.validationSchema;
   const data: Record<string, unknown> = validationSchema
     ? validateConfig(raw, validationSchema)
     : raw;
@@ -141,6 +144,6 @@ export async function loadConfig(
       ),
     );
   }
-  validateConfigSections(config, options?.sections ?? []);
+  validateConfigSections(config, given.sections ?? []);
   return config;
 }

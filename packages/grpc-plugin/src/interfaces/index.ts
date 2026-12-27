@@ -11,11 +11,16 @@ import type { ConnectRuntime } from './connect-runtime.ts';
 /**
  * Options for the gRPC plugin.
  *
+ * Every member is optional, and left out means its default. A member that is
+ * present must be of its documented type: `null`, and a text spelling of a
+ * boolean (`'false'`), are refused when `GrpcPlugin()` is called.
+ *
  * @since 0.3.0
  */
 export interface GrpcPluginOptions {
   /**
-   * Base path under which gRPC/Connect services are served.
+   * Base path under which gRPC/Connect services are served, as text. A missing
+   * leading `/` is added.
    * Defaults to the root (`'/'`, M70i). A gRPC-family client derives its path
    * from the fully-qualified method name alone and has no prefix option, so a
    * prefixed default puts every procedure at an address no such client asks
@@ -29,20 +34,20 @@ export interface GrpcPluginOptions {
   basePath?: string;
 
   /**
-   * Whether to enable server reflection (v1).
+   * A boolean: whether to enable server reflection (v1).
    * Defaults to `true`.
    */
   reflection?: boolean;
 
   /**
-   * Whether to enable the gRPC Health v1 service (bridged to M20 health plugin).
+   * A boolean: whether to enable the gRPC Health v1 service (bridged to M20 health plugin).
    * Defaults to `true`.
    */
   health?: boolean;
 
   /**
-   * Initial services to register. Each entry contains a service definition
-   * and an optional implementation object.
+   * A list of initial services to register. Each entry contains a service
+   * definition and an optional implementation object.
    */
   services?: Array<{
     definition: unknown;
@@ -56,8 +61,8 @@ export interface GrpcPluginOptions {
   connectModule?: ConnectRuntime;
 
   /**
-   * Application-supplied Connect interceptors, threaded into
-   * `createConnectRouter({ interceptors })` (M70f §3.7). The plugin's built-in
+   * A list of functions: application-supplied Connect interceptors, threaded
+   * into `createConnectRouter({ interceptors })` (M70f §3.7). The plugin's built-in
    * handler-error logging wraps each application service's implementation
    * (innermost), so a handler throw is logged before an application interceptor
    * observes it. Absent: no application interceptors are installed.
@@ -109,7 +114,8 @@ export interface GrpcPluginOptions {
   serve?: boolean;
 
   /**
-   * Per-target client defaults (M139b §3.12), keyed by the `target` passed to
+   * A plain record of per-target client defaults (M139b §3.12), keyed by the
+   * `target` passed to
    * `grpcClient()` or `IGrpcService.client()`: a service name or a URL.
    * Per-call options override an entry; an entry overrides the defaults.
    *

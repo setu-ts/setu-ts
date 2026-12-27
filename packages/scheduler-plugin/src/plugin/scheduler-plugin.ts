@@ -24,6 +24,7 @@ import {
   createConnectionErrorReporter,
   resolveRegistryEntry,
 } from '@setu-ts/common';
+import { checkJob, checkLockOptions, checks, isJobName } from '../options.ts';
 import { SchedulerOptionRenamedError, SchedulerUnavailableError } from '../errors.ts';
 import { assertTimeZone, DEFAULT_TIME_ZONE } from '../cron/time-zone.ts';
 import type {
@@ -50,10 +51,38 @@ import {
 import { VERSION } from '../version.ts';
 
 /**
+ * Reads `jobs` or `behaviors`, which are lists; left out is an empty list.
+ *
+ * @param name - The option
+ * @param value - The option as given
+ * @returns The list
+ * @throws {TypeError} When the value is not a list
+ */
+function readList<T>(name: 'jobs' | 'behaviors', value: readonly T[] | undefined): readonly T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new TypeError(`scheduler-plugin: '${name}' must be a list`);
+  }
+  return value;
+}
+
+/** Refuses a behavior that has no `handle` to call. */
+function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
+  checks.required.object(`behaviors[${index}]`, behavior);
+  checks.required.func(`behaviors[${index}].handle`, behavior.handle);
+  return behavior;
+}
+
+/**
  * Creates a scheduler plugin.
  *
  * @param options - Plugin configuration
  * @returns A plugin that registers an IScheduler under `'scheduler'`
+ * @throws {TypeError} When an option has the wrong type, or the
+ *   `distributedLock` options contradict each other
+ * @throws {RangeError} When `timeZone` is not an IANA zone name, or a time
+ *   option is out of its range
+ * @throws {Error} When the given lock client lacks a method the lock uses
  *
  * @example
  * ```typescript
@@ -70,8 +99,8 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
   // The option was `timezone` before 0.14.0. A caller that still passes it —
   // from JavaScript or built configuration, where the type cannot catch it —
   // is refused rather than silently given UTC.
-  // `null` options (from JavaScript) keep their old meaning: every default.
-  if (options != null && Object.hasOwn(options, 'timezone')) {
+  checks.object('options', options);
+  if (options !== undefined && Object.hasOwn(options, 'timezone')) {
     throw new SchedulerOptionRenamedError('timezone', 'timeZone', '0.14.0');
   }
   // Only an absent zone means UTC; `null` is refused like any other bad value.
@@ -83,7 +112,8 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
 
   // M101a V8-24: both lock bounds are refused here, before any application
   // exists, rather than at `start()`.
-  const { acquireTimeoutMs } = resolveLockTimeouts(options?.distributedLock);
+  const lockOptions = checkLockOptions(options?.distributedLock);
+  const { acquireTimeoutMs } = resolveLockTimeouts(lockOptions);
   // The drain bound is refused here for the same reason.
   const drainTimeoutMs = resolveDrainTimeoutMs(options?.drainTimeoutMs);
 
@@ -96,9 +126,14 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
   // only thing the error label has to point a developer at the failing entry,
   // and filtering first made it name a different — working — entry whenever
   // the two arms were mixed.
-  const jobs: readonly SchedulerJobEntry[] = options?.jobs ?? [];
-  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] =
-    options?.behaviors ?? [];
+  const jobs: readonly SchedulerJobEntry[] = readList('jobs', options?.jobs);
+  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] = readList(
+    'behaviors',
+    options?.behaviors,
+  );
+  for (const [index, entry] of behaviors.entries()) {
+    if (typeof entry !== 'function') checkBehavior(entry, index);
+  }
   const jobInstances = jobs
     .map((entry, index) => ({ entry, index }))
     .filter(
@@ -205,9 +240,9 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
 
       // Connect Redis lock if needed
       if (
-        options?.distributedLock?.enabled &&
-        options.distributedLock.storage === 'redis' &&
-        options.distributedLock.lock === undefined
+        lockOptions?.enabled === true &&
+        lockOptions.storage === 'redis' &&
+        lockOptions.lock === undefined
       ) {
         // RedisLock needs to be connected — use ILifecyclableLock seam
         const lifecycleLock = lock as ILifecyclableLock;
@@ -224,7 +259,7 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
       // behaviour chain.
       const serviceOptions = {
         logger: ctx.logger,
-        ttlMs: options?.distributedLock?.ttlMs,
+        ttlMs: lockOptions?.ttlMs,
         acquireTimeoutMs,
         defaultTimeZone,
         drainTimeoutMs,
@@ -312,10 +347,13 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
               behaviorChain.length,
               ...behaviors.map((entry, index) =>
                 typeof entry === 'function'
-                  ? resolveRegistryEntry(
-                      entry,
-                      ctx.services,
-                      `SchedulerPlugin({ behaviors })[${index}]`,
+                  ? checkBehavior(
+                      resolveRegistryEntry(
+                        entry,
+                        ctx.services,
+                        `SchedulerPlugin({ behaviors })[${index}]`,
+                      ),
+                      index,
                     )
                   : entry,
               ),
@@ -396,6 +434,8 @@ class BehaviorChainSchedulerService extends SchedulerService {
     handler: SchedulerJobHandler<T>,
     options?: CronScheduleOptions<T>,
   ): Promise<void> {
+    // The wrapper is always a function, so the given handler is checked first.
+    checkJob(name, handler, options);
     await super.cron(
       name,
       expression,
@@ -419,6 +459,8 @@ class BehaviorChainSchedulerService extends SchedulerService {
     handler: SchedulerJobHandler<T>,
     options?: ScheduleOptions<T>,
   ): Promise<void> {
+    // The wrapper is always a function, so the given handler is checked first.
+    checkJob(name, handler, options);
     await super.every(
       name,
       intervalMs,
@@ -442,6 +484,8 @@ class BehaviorChainSchedulerService extends SchedulerService {
     handler: SchedulerJobHandler<T>,
     options?: ScheduleOptions<T>,
   ): Promise<void> {
+    // The wrapper is always a function, so the given handler is checked first.
+    checkJob(name, handler, options);
     await super.delay(
       name,
       delayMs,
@@ -465,7 +509,8 @@ class BehaviorChainSchedulerService extends SchedulerService {
  *   entries of its own kind — the only thing that points at the failing entry
  * @returns Resolves when the registration call completes
  * @throws {Error} If the definition is refused; the message names the option,
- * the declared index and the job's own `name`, with the refusal as `cause`
+ * the declared index and the job's own `name` when it has a usable one, with
+ * the refusal as `cause`
  * @since 0.6.0
  */
 async function scheduleDeclaredJob(
@@ -476,15 +521,15 @@ async function scheduleDeclaredJob(
   try {
     await scheduleDefinition(service, definition);
   } catch (cause) {
-    // X23-1: the underlying refusal names only what was wrong — `Invalid cron
-    // expression: not a cron` — and an application declaring several jobs is
-    // then told an expression is bad with nothing saying WHICH entry produced
-    // it. The plugin holds both the declared index and the job's own name, so
+    // X23-1: the underlying refusal names only what was wrong with one cron
+    // field, and an application declaring several jobs is then told an
+    // expression is bad with nothing saying WHICH entry produced it. The plugin holds both the declared index and the job's own name, so
     // it says them. This matches the label the factory arm already builds for
     // a throwing factory, so both arms of `jobs` fail the same way.
+    const name: unknown = (definition as SchedulerJobDefinition | null | undefined)?.name;
     throw new Error(
-      `Failed to schedule SchedulerPlugin({ jobs })[${index}] ` +
-        `(name '${definition.name}'): ${causeMessage(cause)}`,
+      `Failed to schedule SchedulerPlugin({ jobs })[${index}]` +
+        `${isJobName(name) ? ` (name '${name}')` : ''}: ${causeMessage(cause)}`,
       { cause },
     );
   }
@@ -498,11 +543,13 @@ async function scheduleDeclaredJob(
  * @param service - The connected scheduler service
  * @param definition - The definition to register
  * @returns Resolves when the registration call completes
+ * @throws {TypeError} When the definition is no object or its `trigger` is unknown
  */
 async function scheduleDefinition(
   service: IScheduler,
   definition: SchedulerJobDefinition,
 ): Promise<void> {
+  checks.required.object('job', definition);
   const options: ScheduleOptions = {
     ...(definition.data !== undefined ? { data: definition.data } : {}),
     ...(definition.retry !== undefined ? { retry: definition.retry } : {}),
@@ -520,5 +567,12 @@ async function scheduleDefinition(
     case 'delay':
       await service.delay(definition.name, definition.delayMs, definition.handler, options);
       return;
+    default:
+      // Only a JavaScript or cast caller gets here: the refusal names the words.
+      checks.required.oneOf('trigger', (definition as { readonly trigger?: unknown }).trigger, [
+        'cron',
+        'every',
+        'delay',
+      ]);
   }
 }

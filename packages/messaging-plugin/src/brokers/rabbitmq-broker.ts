@@ -33,16 +33,17 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkRabbitMqOptions } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import {
   deadLetterReason,
   isFailureHeader,
-  isFinalFailure,
   isTooLarge,
   storeDeadLetter,
   UnreadableMessageError,
+  sharedVerdict,
 } from './failure-policy.ts';
 import { PublishTimeoutError } from '../errors.ts';
 import {
@@ -128,7 +129,7 @@ interface ConsumerOptions {
   readonly retry: boolean;
   readonly maxAttempts: number;
   readonly delaysMs: readonly number[];
-  readonly isRetryable: ((error: unknown) => boolean) | undefined;
+  readonly isRetryable: ((error: unknown) => boolean | Promise<boolean>) | undefined;
   readonly deadLetterMaxLength: number;
   readonly prefetch: number;
 }
@@ -145,8 +146,7 @@ export function resolveConsumerOptions(options: RabbitMqOptions = {}): ConsumerO
     'RabbitMqBroker',
     { defaults: [5000, 30000, 120000, 600000] },
   );
-  const deadLetterMaxLength = options.deadLetterMaxLength ?? 10000;
-  const prefetch = options.prefetch ?? 32;
+  const { deadLetterMaxLength = 10000, prefetch = 32 } = options;
   const positive = (name: string, value: number, max = Number.MAX_SAFE_INTEGER): void => {
     if (!Number.isSafeInteger(value) || value < 1 || value > max) {
       throw new RangeError(`RabbitMqBroker ${name} must be a positive integer within its bound`);
@@ -623,6 +623,8 @@ interface DeliveryDisposition {
   readonly failure?: unknown;
   /** Whether no further attempt may follow, whatever the failure is. */
   readonly final?: boolean;
+  /** The answer the messages of one failed batch share. */
+  readonly verdict?: () => Promise<boolean>;
   /** Whether the failure has been logged already, for a whole batch or binding. */
   readonly reported?: boolean;
 }
@@ -756,6 +758,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param options - RabbitMQ connection and configuration options
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RabbitMqOptions) {
+    checkRabbitMqOptions(options);
     this.#runtime = runtime;
     this.#serializer = serializer;
     this.#url = options?.url ?? 'amqp://localhost:5672';
@@ -1183,7 +1186,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param message - The message payload
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when published
-   * @throws {TypeError} When the topic is not a non-empty string, or the message is not serializable
+   * @throws {TypeError} When the topic is not non-blank text, or the message is not serializable
    * @throws {RangeError} When the topic exceeds 255 bytes, the headers exceed 64 KiB or the
    *   connection's frame size, or the message exceeds the `max_message_size` the server has reported
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
@@ -1205,7 +1208,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param headers - Framework-owned transport headers
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when the transport acknowledges the publish
-   * @throws {TypeError} When the topic is not a non-empty string, or the message is not serializable
+   * @throws {TypeError} When the topic is not non-blank text, or the message is not serializable
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
    * @throws {BackendUnavailableError} When nothing was sent — the broker had closed the channel or
    *   the connection, or the subscriptions are not open again after the exchange was deleted — so a
@@ -1434,7 +1437,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param handler - The handler to invoke for each message
    * @param options - Optional subscription options (queue for consumer group)
    * @returns The subscription handle
-   * @throws {TypeError} When the topic is not a non-empty string or has a `>`
+   * @throws {TypeError} When the topic is not non-blank text or has a `>`
    *   segment, or the handler is not a function
    * @throws {RangeError} When the topic or the queue name does not fit AMQP
    * @throws {Error} When the broker is not connected, or `disconnect()` began meanwhile
@@ -1983,6 +1986,13 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     await this.#disposeDelivery(channel, consumer, message, disposition);
   }
 
+  /** Whether a failure is final; `isRetryable` is asked once. */
+  #verdictOn(failure: unknown): () => Promise<boolean> {
+    return sharedVerdict(failure, this.#consumerOptions, (described) =>
+      this.#reportFailure(`RabbitMQ retry classifier failed: ${described}`),
+    );
+  }
+
   /** Reads one delivery. @throws {UnreadableMessageError} When the serializer cannot */
   #read(consumer: ActiveConsumer, message: DeliveredMessage): BatchMessage<unknown> {
     let payload: unknown;
@@ -2056,7 +2066,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     message: DeliveredMessage,
     disposition: DeliveryDisposition,
   ): Promise<void> {
-    const { failed, failure, final, reported } = disposition;
+    const { failed, failure, final, reported, verdict } = disposition;
     const queueName = consumer.queue;
     const properties = message.properties ?? {};
     const policy = this.#consumerOptions;
@@ -2085,9 +2095,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       let dead =
         final === true ||
         !validAttempt ||
-        isFinalFailure(failure, policy, (described) =>
-          this.#reportFailure(`RabbitMQ retry classifier failed: ${described}`),
-        ) ||
+        (await (verdict ?? this.#verdictOn(failure))()) ||
         attempt >= policy.maxAttempts;
       const delay = policy.delaysMs[Math.min(attempt - 1, policy.delaysMs.length - 1)]!;
       // Every failure is reported where it happened, as the Redis Streams and
@@ -2224,7 +2232,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     try {
       await handler(batch);
     } catch (failure) {
-      disposition = { failed: true, failure, reported: true };
+      const verdict = this.#verdictOn(failure);
+      disposition = { failed: true, failure, reported: true, verdict };
       // Reported ONCE, with the message count: a failed batch of 100 must not
       // write 100 identical lines. The dead-letter line stays per message,
       // where each message's own attempt is known.

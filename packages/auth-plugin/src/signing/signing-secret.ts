@@ -5,9 +5,11 @@
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IServiceRegistry } from '@setu-ts/common';
+import type { ILogger, IServiceRegistry } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import type { SignedValuesOptions } from '../interfaces/index.ts';
+import { readManagedSecret, reportLocalSecret } from '../secret/managed-secret.ts';
+import type { LocalSecretSource } from '../secret/managed-secret.ts';
 
 /** The default name the secret is looked up under. */
 export const DEFAULT_SIGNING_SECRET_NAME = 'SIGNING_SECRET';
@@ -57,20 +59,25 @@ function validate(
 }
 
 /**
- * Resolves the signing secrets at registration.
+ * Resolves the signing secrets at registration. With a secrets manager
+ * registered, configuration and the environment are used only when it reports
+ * that the secret does not exist, with one warning.
  *
  * @param options - The `signedValues` option
  * @param services - The service registry (secrets manager, configuration)
  * @param env - The runtime environment
  * @param jwtSecret - The resolved JWT secret, which the signing secret must differ from
+ * @param logger - Receives the warning when a local source replaces a missing managed secret
  * @returns The rotation list, or a promise of it when a secrets manager is read
  * @throws {AuthPluginConfigurationError} When no secret is found, or one is short or equals the JWT secret
+ * @throws {Error} When the secrets manager fails for another reason than a missing secret
  */
 export function resolveSigningSecrets(
   options: SignedValuesOptions,
   services: IServiceRegistry,
   env: Readonly<Record<string, string | undefined>>,
   jwtSecret: string | Uint8Array | undefined,
+  logger?: Pick<ILogger, 'warn'>,
 ): readonly string[] | Promise<readonly string[]> {
   const name = options.secretName === undefined ? DEFAULT_SIGNING_SECRET_NAME : options.secretName;
   if (typeof name !== 'string' || name === '') {
@@ -87,28 +94,23 @@ export function resolveSigningSecrets(
     const list = typeof options.secret === 'string' ? [options.secret] : [...options.secret];
     return validate(list, 'signedValues.secret', jwtSecret);
   }
-  const local = (): readonly string[] => {
+  const local = (used?: (source: LocalSecretSource) => void): readonly string[] => {
     const configured = services.has(CAPABILITIES.CONFIG)
       ? services.get(CAPABILITIES.CONFIG).get<unknown>(name)
       : undefined;
-    const value = typeof configured === 'string' && configured !== '' ? configured : env[name];
-    return validate(splitList(value ?? ''), name, jwtSecret);
+    const fromConfig = typeof configured === 'string' && configured !== '';
+    const secrets = validate(
+      splitList((fromConfig ? configured : env[name]) ?? ''),
+      name,
+      jwtSecret,
+    );
+    used?.(fromConfig ? 'configuration' : 'the environment');
+    return secrets;
   };
   if (!services.has(CAPABILITIES.SECRETS)) return local();
-  return readManaged(services, name).then((value) =>
-    value !== undefined ? validate(splitList(value), name, jwtSecret) : local(),
+  return readManagedSecret(services, name).then((value) =>
+    value !== undefined
+      ? validate(splitList(value), name, jwtSecret)
+      : local((source) => reportLocalSecret(logger, name, source)),
   );
-}
-
-/**
- * Reads the managed secret; a missing or unreadable one (a rejection or a synchronous throw)
- * falls back to local configuration, as JWT_SECRET does.
- */
-async function readManaged(services: IServiceRegistry, name: string): Promise<string | undefined> {
-  try {
-    const value = await services.get(CAPABILITIES.SECRETS).get(name);
-    return typeof value === 'string' && value !== '' ? value : undefined;
-  } catch {
-    return undefined;
-  }
 }

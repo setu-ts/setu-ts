@@ -106,6 +106,19 @@ a cache call waits forever; with it the call rejects and the diagnostics count i
 `ping()` probe has a fixed 2-second bound.) It is not applied to an injected `client`, and a value
 outside `0`–`2147483647` throws `RangeError` when `CachePlugin(...)` is called.
 
+### Values that are refused
+
+Options are checked in `CachePlugin(...)` and `cacheMiddleware(...)`, and by the exported stores
+when you construct them yourself. A value of the wrong type is a `TypeError`, a number out of its
+range a `RangeError`; for some numbers a wrong type is a `RangeError` too. Both name the option; a
+time to live is named `cache TTL`. `maxSize` is a whole number from 1, or `Infinity` for no limit. A
+custom `store` needs `get`, `set`, `delete`, `has` and `clear`, and an injected Redis `client` every
+method the store calls. When a custom store has `isHealthy()`, `true` is reported as reachable and
+any other answer as not reachable, with one `warn` for an answer that is no boolean.
+
+A key is text that is not blank: `get`, `set`, `delete`, `has` and `getOrSet` refuse any other with
+a `TypeError`. The loader of `getOrSet` is a function.
+
 A `name` other than `'default'` derives the capability token as `cache.<name>`, so several caches
 can coexist in one application.
 
@@ -309,13 +322,18 @@ method runs the route untouched.
 | `vary(ctx)`         | —                    | Values that tell responses apart when no header does.                           |
 | `bypass(ctx)`       | —                    | `true` runs the handler without the cache.                                      |
 | `store`             | `CAPABILITIES.CACHE` | The token of another cache, such as `cache.pages`.                              |
-| `cacheableStatuses` | `[200]`              | The statuses that may be stored.                                                |
+| `cacheableStatuses` | `[200]`              | The statuses that may be stored, whole numbers from 100 to 599.                 |
 | `credentialCookies` | every cookie         | The cookies that identify a visitor.                                            |
 | `credentialHeaders` | —                    | Request headers that identify a caller, beside `Authorization` and `X-API-Key`. |
 
 `X-Cache` tells what happened: `MISS` (the handler ran), `HIT` (a stored response) or `COALESCED`
 (the response of an equal request that was running). A stored response also carries `Age`. When the
 request's `If-None-Match` matches its `ETag`, the answer is a `304`.
+
+**Callbacks.** `key`, `vary` and `bypass` may be asynchronous. `key` returns text that is not blank,
+or `undefined` for the URL. `vary` returns a list of text, numbers, booleans or `undefined`, and `1`
+and `'1'` are different values. Any other answer fails the request with a `TypeError`. For `bypass`,
+an answer that is no boolean runs the handler without the cache, and is logged once.
 
 **How long.** The response's own `s-maxage`, `max-age` or `Expires` counts, less the age it came
 with (`Age`, or the time since `Date` when that is longer); the shorter of that and `ttlSeconds`

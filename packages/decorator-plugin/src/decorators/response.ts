@@ -20,8 +20,11 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import { methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuMethodDecorator } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /** The status `@Redirect` uses when none is given, matching `IResponse.redirect`. */
 const DEFAULT_REDIRECT_STATUS = 302;
@@ -59,6 +62,7 @@ const DEFAULT_REDIRECT_STATUS = 302;
  *
  * @param status - The success status, an integer in `[200, 599]`
  * @returns A standard method decorator
+ * @throws {TypeError} When the class is defined, when `status` is `undefined`
  * @throws {Error} At `register()`, when `status` is not a serveable status, or
  *   when the same handler also carries `@Redirect`
  * @example
@@ -76,6 +80,8 @@ const DEFAULT_REDIRECT_STATUS = 302;
  * @since 0.7.0
  */
 export function HttpCode(status: number): SetuMethodDecorator {
+  // An absent status would leave the route's own; any other is checked at startup.
+  if (status === undefined) checks.required.number('status', status);
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       // Replace-scalar, like every other scalar metadata field. Decorators
@@ -114,6 +120,7 @@ export function HttpCode(status: number): SetuMethodDecorator {
  * @param name - The header name
  * @param value - The header value
  * @returns A standard method decorator
+ * @throws {TypeError} When the class is defined, when `value` is not a string
  * @throws {Error} At `register()`, when the runtime refuses the pair, when the
  *   same name is declared twice, or when `Location` is declared alongside
  *   `@Redirect`
@@ -132,6 +139,13 @@ export function HttpCode(status: number): SetuMethodDecorator {
  * @since 0.7.0
  */
 export function ResponseHeader(name: string, value: string): SetuMethodDecorator {
+  // The pair is checked at startup; `Headers` would turn any other value into
+  // text there, so the type of the value is checked here.
+  if (typeof value !== 'string') {
+    throw new TypeError(
+      `decorator-plugin: 'value' must be a string; received ${describeValueKind(value)}.`,
+    );
+  }
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       const headers = meta.responseHeaders ?? [];

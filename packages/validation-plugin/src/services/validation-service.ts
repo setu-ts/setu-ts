@@ -10,6 +10,7 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { Result } from '@setu-ts/common';
 import type {
   IValidationService,
@@ -24,6 +25,8 @@ import { registerServiceMiddleware } from '../middleware/validator-reader.ts';
 import { buildValidationMiddleware } from '../middleware/validation-middleware.ts';
 import { parseSync, toValidationResult, validateSchemaAsync } from './schema-parse.ts';
 
+const checks = optionChecks('validation-plugin');
+
 // ---------------------------------------------------------------------------
 // ValidationService
 // ---------------------------------------------------------------------------
@@ -37,10 +40,15 @@ import { parseSync, toValidationResult, validateSchemaAsync } from './schema-par
  * @since 0.1.0
  */
 export class ValidationService implements IValidationService {
+  private readonly schemaPolicy: SchemaPolicy;
+
   constructor(
     private readonly formatter: ValidationErrorFormatter,
-    private readonly schemaPolicy: SchemaPolicy = {},
+    schemaPolicy: SchemaPolicy = {},
   ) {
+    // The same check the plugin runs, so a service built directly refuses the
+    // policy values the plugin refuses.
+    this.schemaPolicy = resolveSchemaPolicy(schemaPolicy);
     if (this.middleware === ValidationService.prototype.middleware) {
       registerServiceMiddleware(this, (schema, target, token, options) =>
         this.buildMiddleware(schema, target, token, options),
@@ -130,13 +138,33 @@ export class ValidationService implements IValidationService {
  * Unknown-property policy resolved from the plugin's `whitelist` /
  * `forbidNonWhitelisted` options.
  *
+ * Both members are booleans, and left out means `false`.
+ *
  * @since 0.1.0
  */
 export interface SchemaPolicy {
-  /** Strip properties the schema does not declare. */
+  /** A boolean: strip properties the schema does not declare. */
   readonly whitelist?: boolean;
-  /** Reject payloads carrying properties the schema does not declare. */
+  /** A boolean: reject payloads carrying properties the schema does not declare. */
   readonly forbidNonWhitelisted?: boolean;
+}
+
+/**
+ * Checks the unknown-property policy and returns it with only the members
+ * that were given. The plugin and {@linkcode ValidationService} both read the
+ * policy through here, so the two refuse the same values.
+ *
+ * @param policy - The policy as the caller gave it
+ * @returns The checked policy
+ * @throws {TypeError} When `whitelist` or `forbidNonWhitelisted` is not a boolean
+ */
+export function resolveSchemaPolicy(policy: SchemaPolicy): SchemaPolicy {
+  const whitelist = checks.boolean('whitelist', policy.whitelist);
+  const forbidNonWhitelisted = checks.boolean('forbidNonWhitelisted', policy.forbidNonWhitelisted);
+  return {
+    ...(whitelist === undefined ? {} : { whitelist }),
+    ...(forbidNonWhitelisted === undefined ? {} : { forbidNonWhitelisted }),
+  };
 }
 
 /**

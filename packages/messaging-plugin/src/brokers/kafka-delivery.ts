@@ -378,9 +378,9 @@ export class KafkaDelivery {
     const { error } = failure;
     const spent =
       policy.retry &&
-      (isFinalFailure(error, policy, (described) =>
+      ((await isFinalFailure(error, policy, (described) =>
         logger?.error(`Kafka retry classifier failed for topic ${this.#topic}: ${described}`),
-      ) ||
+      )) ||
         held.attempts >= policy.maxAttempts);
     if (spent) {
       held.copies = chunk.map((record) => ({ record, error: unreadable.get(record) ?? error }));

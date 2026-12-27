@@ -18,6 +18,15 @@ import type {
   SelfRegistrationCheck,
   StaticServiceDefinition,
 } from './interfaces/index.ts';
+import {
+  STRATEGIES,
+  checks,
+  readConsulOptions,
+  readCustomOptions,
+  readDnsOptions,
+  readKubernetesOptions,
+  readStaticServices,
+} from './option-checks.ts';
 
 /** Options every arm shares. */
 interface CommonDiscoveryOptions {
@@ -113,7 +122,12 @@ export interface KubernetesDiscoveryOptions extends CommonDiscoveryOptions {
    * token instead, re-reading it periodically because Kubernetes rotates it.
    */
   readonly token?: string;
-  /** Selects the `ports[]` entry by name when a service exposes several. */
+  /**
+   * Selects the `ports[]` entry by name when a service exposes several.
+   * Slices without that port are skipped while another slice has it; when no
+   * slice has it but some slice declares a port, resolving throws a
+   * `DiscoveryUnavailableError` listing the port names found.
+   */
   readonly portName?: string;
   /** Whether resolved instances speak TLS. */
   readonly secure?: boolean;
@@ -283,6 +297,37 @@ function validateDnsServers(servers: readonly string[]): void {
 }
 
 /**
+ * Reads ejection tuning over its defaults, keeping a left-out member at the
+ * default rather than overwriting it with `undefined`.
+ *
+ * @param ejection - The `ejection` option, when it is not `false`
+ * @returns Ejection tuning with every member filled in
+ * @throws {TypeError | RangeError} If a member is malformed
+ */
+function readEjection(ejection: EjectionOptions | undefined): Required<EjectionOptions> {
+  const input = checks.object('ejection', ejection);
+  if (input === undefined) return { ...DEFAULT_EJECTION };
+  return {
+    failureThreshold:
+      checks.number('ejection.failureThreshold', input.failureThreshold, {
+        min: 1,
+        integer: true,
+      }) ?? DEFAULT_EJECTION.failureThreshold,
+    windowMs:
+      checks.timerMs('ejection.windowMs', input.windowMs, { zero: false }) ??
+      DEFAULT_EJECTION.windowMs,
+    durationMs:
+      checks.timerMs('ejection.durationMs', input.durationMs, { zero: false }) ??
+      DEFAULT_EJECTION.durationMs,
+    maxEjectionPercent:
+      checks.number('ejection.maxEjectionPercent', input.maxEjectionPercent, {
+        min: 0,
+        max: 100,
+      }) ?? DEFAULT_EJECTION.maxEjectionPercent,
+  };
+}
+
+/**
  * Applies every documented default exactly once.
  *
  * Written with explicit `!== undefined` checks rather than `??` where `0` and
@@ -295,10 +340,36 @@ function validateDnsServers(servers: readonly string[]): void {
  * @since 0.2.0
  */
 export function resolveOptions(options: ServiceDiscoveryPluginOptions): ResolvedDiscoveryOptions {
-  if (options.provider === 'dns' && options.servers !== undefined)
-    validateDnsServers(options.servers);
-  const resolveTimeoutMs = options.resolveTimeoutMs ?? 2000;
-  const emptyAnswerGraceMs = options.emptyAnswerGraceMs ?? 30_000;
+  checks.required.object('options', options);
+  checks.required.oneOf('provider', options.provider, [
+    'static',
+    'consul',
+    'kubernetes',
+    'dns',
+    'custom',
+  ] as const);
+  const strategy: LoadBalanceStrategy =
+    checks.oneOf('strategy', options.strategy, STRATEGIES) ?? 'round-robin';
+
+  const ejection: Required<EjectionOptions> | false =
+    options.ejection === false ? false : readEjection(options.ejection);
+
+  const watchIntervalMs =
+    options.provider === 'static' || options.provider === 'dns'
+      ? (checks.timerMs('watchIntervalMs', options.watchIntervalMs, { zero: false }) ?? 30_000)
+      : 30_000;
+
+  const waitSeconds =
+    options.provider === 'consul'
+      ? Math.min(
+          checks.number('waitSeconds', options.waitSeconds, { min: 1 }) ?? 30,
+          MAX_WAIT_SECONDS,
+        )
+      : 30;
+
+  const resolveTimeoutMs = options.resolveTimeoutMs === undefined ? 2000 : options.resolveTimeoutMs;
+  const emptyAnswerGraceMs =
+    options.emptyAnswerGraceMs === undefined ? 30_000 : options.emptyAnswerGraceMs;
   const cacheTtlMs = options.cacheTtlMs !== undefined ? options.cacheTtlMs : 30_000;
   // `cacheTtlMs` is refused like the two bounds: a `NaN` (an unset variable
   // through `Number()`) would make `age >= cacheTtlMs` always false, so a warm
@@ -315,39 +386,88 @@ export function resolveOptions(options: ServiceDiscoveryPluginOptions): Resolved
       `cacheTtlMs must be a finite number from 0 to ${MAX_CACHE_TTL_MS} (0 refreshes on every warm call).`,
     );
   }
-  const watchIntervalMs =
-    'watchIntervalMs' in options && options.watchIntervalMs !== undefined
-      ? options.watchIntervalMs
-      : 30_000;
-
-  const waitSeconds =
-    options.provider === 'consul' && options.waitSeconds !== undefined
-      ? Math.min(options.waitSeconds, MAX_WAIT_SECONDS)
-      : 30;
-
-  const ejection: Required<EjectionOptions> | false =
-    options.ejection === false ? false : { ...DEFAULT_EJECTION, ...(options.ejection ?? {}) };
+  if (options.provider === 'dns' && options.servers !== undefined) {
+    validateDnsServers(options.servers);
+  }
 
   const base = {
     resolveTimeoutMs,
     emptyAnswerGraceMs,
     cacheTtlMs,
-    strategy: options.strategy ?? ('round-robin' as const),
+    strategy,
     ejection,
     watchIntervalMs,
     waitSeconds,
   };
 
-  if (options.selfRegistration === undefined) {
-    return base;
+  let selfRegistration: ResolvedDiscoveryOptions['selfRegistration'];
+  const registration = checks.object('selfRegistration', options.selfRegistration);
+  if (registration !== undefined) {
+    const serviceName = checks.required.text(
+      'selfRegistration.serviceName',
+      registration.serviceName,
+    );
+    const address = checks.required.text('selfRegistration.address', registration.address);
+    const id = checks.text('selfRegistration.id', registration.id);
+    const port = checks.required.number('selfRegistration.port', registration.port, {
+      min: 1,
+      max: 65535,
+      integer: true,
+    });
+    const tags = checks.textList('selfRegistration.tags', registration.tags);
+    const metadata = checks.record<string>('selfRegistration.metadata', registration.metadata);
+    const drainDelayMs =
+      checks.timerMs('selfRegistration.drainDelayMs', registration.drainDelayMs, {
+        zero: true,
+      }) ?? 0;
+    let check: SelfRegistrationCheck;
+    const checkInput = checks.object('selfRegistration.check', registration.check);
+    if (checkInput === undefined) {
+      check = { ...DEFAULT_CHECK };
+    } else {
+      check = {
+        httpPath: checks.required.path('selfRegistration.check.httpPath', checkInput.httpPath),
+        intervalSeconds: checks.required.number(
+          'selfRegistration.check.intervalSeconds',
+          checkInput.intervalSeconds,
+          { min: 0.001 },
+        ),
+        deregisterAfterSeconds: checks.required.number(
+          'selfRegistration.check.deregisterAfterSeconds',
+          checkInput.deregisterAfterSeconds,
+          { min: 0.001 },
+        ),
+      };
+    }
+    selfRegistration = {
+      serviceName,
+      ...(id === undefined ? {} : { id }),
+      address,
+      port,
+      ...(tags === undefined ? {} : { tags }),
+      ...(metadata === undefined ? {} : { metadata }),
+      check,
+      drainDelayMs,
+    };
   }
 
-  return {
-    ...base,
-    selfRegistration: {
-      ...options.selfRegistration,
-      check: options.selfRegistration.check ?? DEFAULT_CHECK,
-      drainDelayMs: options.selfRegistration.drainDelayMs ?? 0,
-    },
-  };
+  switch (options.provider) {
+    case 'static':
+      readStaticServices(options.services);
+      break;
+    case 'consul':
+      readConsulOptions(options);
+      break;
+    case 'kubernetes':
+      readKubernetesOptions(options);
+      break;
+    case 'dns':
+      readDnsOptions(options);
+      break;
+    case 'custom':
+      readCustomOptions(options);
+      break;
+  }
+
+  return selfRegistration === undefined ? base : { ...base, selfRegistration };
 }

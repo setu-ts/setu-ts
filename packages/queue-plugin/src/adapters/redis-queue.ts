@@ -32,13 +32,11 @@ import {
   RESERVE_SCRIPT,
   UPDATE_PROGRESS_SCRIPT,
 } from './redis-queue-scripts.ts';
+import { checks } from '../options.ts';
 import {
-  DEFAULT_MAX_RECORDS,
-  DEFAULT_RESULT_MAX_BYTES,
-  DEFAULT_RETAIN_COMPLETED_MS,
-  DEFAULT_RETAIN_FAILED_MS,
   decodeJobRecord,
   type QueueResultsOptions,
+  resolveAdapterResults,
 } from '../state/job-record.ts';
 import type {
   IRedisQueueClient,
@@ -97,7 +95,7 @@ const MAX_REDIS_COMMAND_TIMEOUT_MS = 2_147_483_647;
  * @throws {RangeError} If the value is not a number from `0` to `2147483647`
  */
 export function resolveCommandTimeoutMs(value: number | undefined): number {
-  const resolved = value ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
+  const resolved = value === undefined ? DEFAULT_REDIS_COMMAND_TIMEOUT_MS : value;
   if (
     typeof resolved !== 'number' ||
     !Number.isFinite(resolved) ||
@@ -209,6 +207,38 @@ export function validateClient(client: unknown): client is IRedisQueueClient {
   return true;
 }
 
+/** The longest dead-letter retention: the span of a JavaScript date, in milliseconds. */
+const MAX_DEAD_LETTER_TTL_MS = 8_640_000_000_000_000;
+
+/**
+ * Checks the Redis options, for `QueuePlugin` and for `RedisQueue` itself.
+ * `results` has its own check, `resolveResultsOptions`.
+ *
+ * @param options - The options as given
+ * @returns Nothing
+ * @throws {TypeError} When an option has the wrong type
+ * @throws {RangeError} When a number or the key prefix is out of its range
+ * @throws {Error} When the given client lacks a command the queue uses
+ * @internal
+ */
+export function checkRedisQueueOptions(options: RedisQueueOptions | undefined): void {
+  const given = checks.object('options', options);
+  if (given === undefined) return;
+  resolveKeyPrefix(given.keyPrefix);
+  resolveVisibilityTimeoutMs(given.visibilityTimeoutMs);
+  resolveCommandTimeoutMs(given.commandTimeoutMs);
+  checks.text('url', given.url);
+  if (given.client !== undefined && !validateClient(given.client)) {
+    throw new Error(
+      'Injected Redis client does not match the required structural shape ' +
+        '(needs: zadd, zrangebyscore, zrem, hset, hget, hdel, del, quit)',
+    );
+  }
+  checks.number('deadLetterTtlMs', given.deadLetterTtlMs, { min: 1, max: MAX_DEAD_LETTER_TTL_MS });
+  checks.object('connectionErrorReporter', given.connectionErrorReporter);
+  checks.func('reportWarning', given.reportWarning);
+}
+
 /**
  * Resolve the Redis client: prefer injected `options.client`, then lazy-load
  * ioredis from npm.
@@ -231,12 +261,6 @@ async function resolveClient(
   commandTimeoutMs: number,
 ): Promise<{ readonly client: IRedisQueueClient; readonly watch: ConnectionWatch }> {
   if (injectedClient !== undefined) {
-    if (!validateClient(injectedClient)) {
-      throw new Error(
-        'Injected Redis client does not match the required structural shape ' +
-          '(needs: zadd, zrangebyscore, zrem, hset, hget, hdel, del, quit)',
-      );
-    }
     return { client: injectedClient, watch: watchConnection(injectedClient, reporter) };
   }
   const RedisCtor = await loadIoredis();
@@ -331,6 +355,7 @@ export class RedisQueue implements QueueAdapter {
    *   a duration outside the finite timer range (`0` disables only commandTimeoutMs)
    */
   constructor(options?: RedisQueueOptions) {
+    checkRedisQueueOptions(options);
     this.#keyPrefix = resolveKeyPrefix(options?.keyPrefix);
     this.#visibilityTimeoutMs = resolveVisibilityTimeoutMs(options?.visibilityTimeoutMs);
     this.#commandTimeoutMs = resolveCommandTimeoutMs(options?.commandTimeoutMs);
@@ -339,16 +364,7 @@ export class RedisQueue implements QueueAdapter {
     this.#deadLetterTtlMs = options?.deadLetterTtlMs;
     this.#reporter = options?.connectionErrorReporter;
     this.#reportWarning = options?.reportWarning;
-    const results = options?.results;
-    this.#results =
-      results === false
-        ? false
-        : {
-            maxBytes: results?.maxBytes ?? DEFAULT_RESULT_MAX_BYTES,
-            retainCompletedMs: results?.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS,
-            retainFailedMs: results?.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS,
-            maxRecords: results?.maxRecords ?? DEFAULT_MAX_RECORDS,
-          };
+    this.#results = resolveAdapterResults(options?.results);
   }
 
   #key(...parts: readonly string[]): string {

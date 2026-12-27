@@ -128,6 +128,10 @@ export function validateClient(client: unknown): client is IRedisLockClient {
   return true;
 }
 
+/** What a given client that lacks a method is refused with. */
+export const LOCK_CLIENT_REFUSAL: string =
+  'Injected Redis client does not match the required structural shape (needs: set, quit, eval)';
+
 /**
  * Resolve the Redis client: prefer injected `options.client`, then lazy-load
  * ioredis from npm.
@@ -151,10 +155,7 @@ async function resolveClient(
 ): Promise<IRedisLockClient> {
   if (injectedClient !== undefined) {
     if (!validateClient(injectedClient)) {
-      throw new Error(
-        'Injected Redis client does not match the required structural shape ' +
-          '(needs: set, quit, eval)',
-      );
+      throw new Error(LOCK_CLIENT_REFUSAL);
     }
     // Detached on disconnect: an injected client outlives this plugin.
     onWatch(watchConnection(injectedClient, reporter));

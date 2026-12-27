@@ -15,6 +15,7 @@
  */
 
 import type { JobProgress, JobState, JobStateRecord } from '@setu-ts/common';
+import { checks } from '../options.ts';
 
 /**
  * The `failure.name` stored beside a `completed` job whose resolved value was
@@ -252,12 +253,13 @@ export const DEFAULT_RETAIN_FAILED_MS: number = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_MAX_RECORDS: number = 1000;
 
 /**
- * Validates the `results` option at the plugin's construction entry, before
- * any application exists.
+ * Validates the `results` option of the plugin and of the exported adapters that
+ * keep job records.
  *
  * @param results - The configured bounds, `false`, or `undefined`
  * @returns The resolved bounds, `false` when records are disabled, or
  *   `undefined` when the option was not supplied
+ * @throws {TypeError} When the value is neither `false` nor an options object
  * @throws {RangeError} For any supplied value outside its declared range
  * @since 0.14.1
  */
@@ -265,10 +267,12 @@ export function resolveResultsOptions(
   results: QueueResultsOptions | false | undefined,
 ): Required<QueueResultsOptions> | false | undefined {
   if (results === undefined || results === false) return results;
-  const maxBytes = results.maxBytes ?? DEFAULT_RESULT_MAX_BYTES;
-  const retainCompletedMs = results.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS;
-  const retainFailedMs = results.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS;
-  const maxRecords = results.maxRecords ?? DEFAULT_MAX_RECORDS;
+  const {
+    maxBytes = DEFAULT_RESULT_MAX_BYTES,
+    retainCompletedMs = DEFAULT_RETAIN_COMPLETED_MS,
+    retainFailedMs = DEFAULT_RETAIN_FAILED_MS,
+    maxRecords = DEFAULT_MAX_RECORDS,
+  } = checks.required.object('results', results);
   for (const [name, value] of [
     ['maxBytes', maxBytes],
     ['retainCompletedMs', retainCompletedMs],
@@ -282,4 +286,19 @@ export function resolveResultsOptions(
     }
   }
   return { maxBytes, retainCompletedMs, retainFailedMs, maxRecords };
+}
+
+/**
+ * The bounds an adapter that keeps job records applies: the defaults when the
+ * option was left out.
+ *
+ * @param results - The configured bounds, `false`, or `undefined`
+ * @returns The resolved bounds, or `false` when records are disabled
+ * @throws {TypeError} When the value is neither `false` nor an options object
+ * @throws {RangeError} For any supplied value outside its declared range
+ */
+export function resolveAdapterResults(
+  results: QueueResultsOptions | false = {},
+): Required<QueueResultsOptions> | false {
+  return resolveResultsOptions(results) as Required<QueueResultsOptions> | false;
 }

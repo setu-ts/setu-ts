@@ -17,10 +17,12 @@ import {
   checkMessageTopic,
   parseBatchSubscribeOptions,
   refuseTopicWildcard,
+  observeCallback,
 } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { InMemoryBrokerOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkInMemoryOptions, checkSubscribeOptions } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { writeLogLine } from './broker-logger.ts';
 import { createTopicInbox, isTopicInboxAddress } from './inbox.ts';
@@ -101,6 +103,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @param options - Optional behaviour, currently the dispatch-error reporter
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: InMemoryBrokerOptions) {
+    checkInMemoryOptions(options);
     this.#runtime = runtime;
     this.#serializer = serializer;
     this.#options = options;
@@ -501,14 +504,10 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * further only moves the hole.
    */
   #reportDispatchError(error: unknown, metadata: MessageMetadata): void {
-    const reporter = this.#options?.onDispatchError;
-    if (reporter !== undefined) {
-      try {
-        void Promise.resolve(reporter(error, metadata)).catch(() => {});
-      } catch {
-        // Swallowed deliberately — see the doc comment above.
-      }
-    }
+    observeCallback(
+      () => this.#options?.onDispatchError?.(error, metadata),
+      () => {},
+    );
   }
 
   /**
@@ -738,6 +737,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     checkMessageHandler(handler);
     refuseTopicWildcard('InMemoryBroker', topic);
     this.#requireConnected();
+    checkSubscribeOptions(options);
     return await this.#registry.open(
       { topic: requestChannel(topic), kind: 'respond', options },
       () =>

@@ -1,5 +1,6 @@
 /* eslint-disable require-await -- Fakes preserve asynchronous provider and tool contracts. */
 import { describe, it, expect, vi } from 'vitest';
+import { callbackAnswers } from '@setu-ts/common';
 import { jsonSchema } from 'ai';
 import { harness, definition, fakeAi, row } from '../fixtures/harness.ts';
 import { changeRun, live, parked } from '../../src/approvals/approvals.ts';
@@ -73,12 +74,24 @@ describe('durable approvals', () => {
         services: h.deps.services,
         signal: lease.controller.signal,
       };
-      const first = await prepareApprovals(lease, log, d, context, e);
-      await prepareApprovals(lease, log, d, context, e);
-      await prepareApprovals(lease, log, d, context, e);
+      const approvalAnswers = callbackAnswers('agent-runs-plugin', 'needsApproval');
+      const decideAnswers = callbackAnswers('agent-runs-plugin', 'canDecide');
+      const first = await prepareApprovals(lease, log, d, context, e, approvalAnswers);
+      await prepareApprovals(lease, log, d, context, e, approvalAnswers);
+      await prepareApprovals(lease, log, d, context, e, approvalAnswers);
       expect(policy).toHaveBeenCalledTimes(1);
       await expect(
-        decideApproval(h.store, lease.row, d, context, h.ctx(), 'missing', { approved: true }, 0),
+        decideApproval(
+          h.store,
+          lease.row,
+          d,
+          context,
+          h.ctx(),
+          'missing',
+          { approved: true },
+          () => 0,
+          decideAnswers,
+        ),
       ).rejects.toThrow();
       await expect(
         decideApproval(
@@ -89,7 +102,8 @@ describe('durable approvals', () => {
           h.ctx(),
           first[0]!.id,
           { approved: 'yes' } as never,
-          0,
+          () => 0,
+          decideAnswers,
         ),
       ).rejects.toThrow();
       const spy = vi.spyOn(h.store, 'decide').mockResolvedValueOnce(null);
@@ -102,7 +116,8 @@ describe('durable approvals', () => {
           h.ctx(),
           first[0]!.id,
           { approved: true },
-          0,
+          () => 0,
+          decideAnswers,
         ),
       ).rejects.toThrow();
       spy.mockRestore();
@@ -114,7 +129,8 @@ describe('durable approvals', () => {
         h.ctx('tenant', ''),
         first[0]!.id,
         { approved: true },
-        0,
+        () => 0,
+        decideAnswers,
       );
       await expect(
         decideApproval(
@@ -125,7 +141,8 @@ describe('durable approvals', () => {
           h.ctx(),
           first[0]!.id,
           { approved: true },
-          0,
+          () => 0,
+          decideAnswers,
         ),
       ).rejects.toThrow();
       log.closeTimer();

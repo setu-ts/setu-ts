@@ -62,11 +62,10 @@ describe('SchedulerPlugin', () => {
     );
   });
 
-  it('reads null options (from JavaScript) as every default', () => {
+  it('refuses options that are no object', () => {
     const untyped = null as unknown as SchedulerPluginOptions;
-    const plugin: IPlugin = SchedulerPlugin(untyped);
-    expect(plugin.name).toBe('scheduler-plugin');
-    expect(plugin.provides).toEqual(['scheduler']);
+    expect(() => SchedulerPlugin(untyped)).toThrow(TypeError);
+    expect(() => SchedulerPlugin(untyped)).toThrow("'options'");
   });
 
   it('register() wires service under "scheduler" token', async () => {

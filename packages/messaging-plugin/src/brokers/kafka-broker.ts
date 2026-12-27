@@ -32,6 +32,7 @@ import type { IKafkaStartModule, KafkaStartOffsets } from './kafka-start-offsets
 import type { PartitionAssigner } from 'kafkajs';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkKafkaOptions } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { normalizeTransportHeaders } from './header-normalize.ts';
 import {
@@ -138,6 +139,27 @@ export function validateClient(client: unknown): client is IKafkaFactory {
 }
 
 /**
+ * The `retry` part of the kafkajs client options. A field given as `undefined`
+ * is left out, because kafkajs would use it in place of its own default.
+ *
+ * @param retry - The configured policy
+ * @returns The options to spread, empty without a policy
+ */
+export function kafkaClientRetry(retry: KafkaOptions['retry']): {
+  retry?: NonNullable<KafkaOptions['retry']>;
+} {
+  if (retry === undefined) return {};
+  // Read by name: a class instance may inherit them through a getter.
+  const { maxRetryTime, initialRetryTime, factor, multiplier, retries } = retry;
+  const fields = { maxRetryTime, initialRetryTime, factor, multiplier, retries } satisfies Record<
+    keyof NonNullable<KafkaOptions['retry']>,
+    unknown
+  >;
+  const set = Object.entries(fields).filter(([, value]) => value !== undefined);
+  return { retry: Object.fromEntries(set) };
+}
+
+/**
  * Resolve the Kafka factory: prefer injected client, then lazy-load kafkajs.
  *
  * @param brokers - Kafka bootstrap brokers
@@ -176,12 +198,12 @@ async function resolveClient(
     };
   }
   const kafkajs = await loadKafkajs();
-  // M101b: `retry` is forwarded verbatim — kafkajs owns the metadata retry,
+  // M101b: `retry` is forwarded — kafkajs owns the metadata retry,
   // so the broker adds no loop of its own.
   const kafka = new kafkajs.Kafka({
     clientId,
     brokers: brokers as string[],
-    ...(retry !== undefined ? { retry } : {}),
+    ...kafkaClientRetry(retry),
     ...(logger !== undefined
       ? { logLevel: kafkajs.logLevel.WARN, logCreator: kafkaLogCreator(logger) }
       : {}),
@@ -356,8 +378,14 @@ interface SubscribeRetryBudget {
  * @returns The budget with kafkajs's defaults filled in
  * @throws {Error} When a field is out of range
  */
-function resolveSubscribeRetry(retry: KafkaOptions['retry']): SubscribeRetryBudget {
-  const budget: SubscribeRetryBudget = { ...DEFAULT_SUBSCRIBE_RETRY, ...retry };
+export function resolveSubscribeRetry(retry: KafkaOptions['retry']): SubscribeRetryBudget {
+  const {
+    retries = DEFAULT_SUBSCRIBE_RETRY.retries,
+    initialRetryTime = DEFAULT_SUBSCRIBE_RETRY.initialRetryTime,
+    multiplier = DEFAULT_SUBSCRIBE_RETRY.multiplier,
+    maxRetryTime = DEFAULT_SUBSCRIBE_RETRY.maxRetryTime,
+  } = retry ?? {};
+  const budget: SubscribeRetryBudget = { retries, initialRetryTime, multiplier, maxRetryTime };
   const refuse = (field: string, rule: string): never => {
     throw new Error(`KafkaOptions.retry.${field} must be ${rule}.`);
   };
@@ -573,6 +601,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @param options - Kafka connection and configuration options
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: KafkaOptions) {
+    checkKafkaOptions(options);
     this.#runtime = runtime;
     this.#serializer = serializer;
     this.#brokers = options?.brokers ?? ['localhost:9092'];

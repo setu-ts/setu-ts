@@ -7,6 +7,7 @@
 import type { NotificationDeadline } from '../http/bounded-http.ts';
 import { boundedExchange, resolveNotificationDeadline } from '../http/bounded-http.ts';
 import { createDefaultNotificationHttp } from '../http/default-http.ts';
+import { readSlackOptions } from '../option-checks.ts';
 import type { INotificationHttp } from '../interfaces/index.ts';
 import type { SlackMessage, SlackProviderOptions, SlackTransport } from '../interfaces/index.ts';
 
@@ -26,12 +27,13 @@ export class SlackProvider implements SlackTransport {
    * @param options - Provider configuration
    * @param timing - The runtime timer surface for the bound (ambient timers when absent)
    * @throws {Error} If `webhookUrl` is missing
-   * @throws {RangeError} When `requestTimeoutMs` is out of range
+   * @throws {TypeError | RangeError} If an option is malformed
    */
   constructor(options: SlackProviderOptions, timing?: NotificationDeadline['timing']) {
     if (!options.webhookUrl) {
       throw new Error('SlackProvider requires "webhookUrl"');
     }
+    readSlackOptions(options, '');
     this.webhookUrl = options.webhookUrl;
     this.http = options.http ?? createDefaultNotificationHttp();
     this.deadline = resolveNotificationDeadline(options.requestTimeoutMs, timing);

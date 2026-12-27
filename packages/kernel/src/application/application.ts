@@ -10,11 +10,13 @@ import {
   CAPABILITIES,
   createRedactionService,
   describeError,
+  describeValueKind,
   ERROR_RESPONDER_STATE_KEY,
   ERROR_TYPE_BASE,
   errorResponderOf,
   isPromiseLike,
   isWebSocketUpgradeRequest,
+  optionChecks,
   requestOriginOf,
   respondWithError,
   fallbackErrorHint,
@@ -94,6 +96,88 @@ import type {
 } from '@setu-ts/common';
 
 export type { KernelDiagnosticsLabelOptions, KernelDiagnosticsOptions };
+
+const checks = optionChecks('kernel');
+
+/** The largest port a listener can bind. */
+const MAX_PORT = 65_535;
+
+/** The metric kinds `ctx.metrics.register` accepts. */
+const METRIC_TYPES = ['counter', 'gauge', 'histogram', 'summary'] as const;
+
+/** The start options as `start()` accepted them. */
+interface ResolvedStartOptions {
+  readonly port?: number;
+  readonly hostname?: string;
+  readonly drainTimeoutMs: number;
+}
+
+/**
+ * Reads the start options once. Each is checked before any plugin runs, so a
+ * wrong value is refused by name and a retry with a corrected value works.
+ *
+ * @param options - The options given to `start()`
+ * @returns The port and hostname to listen on, when given, and the drain bound
+ * @throws {TypeError} When a member has the wrong type
+ * @throws {RangeError} When `port` or `drainTimeoutMs` is outside its range
+ */
+function resolveStartOptions(options?: StartOptions): ResolvedStartOptions {
+  checks.object('options', options);
+  const port = checks.number('port', options?.port, {
+    min: 0,
+    max: MAX_PORT,
+    integer: true,
+  });
+  const hostname = checks.text('hostname', options?.hostname);
+  return {
+    ...(port === undefined ? {} : { port }),
+    ...(hostname === undefined ? {} : { hostname }),
+    drainTimeoutMs: resolveDrainTimeout(options?.drainTimeoutMs),
+  };
+}
+
+/**
+ * Reads a specification's `default`: a string is taken as written, an empty
+ * one included; a number must be finite and a boolean must be a boolean.
+ *
+ * @param key - The variable's name, for the messages
+ * @param value - The default as declared
+ * @returns The checked default
+ * @throws {TypeError} When the default is none of the three
+ * @throws {RangeError} When a numeric default is not finite
+ */
+function envDefault(key: string, value: unknown): string | number | boolean | undefined {
+  if (value === undefined || typeof value === 'string') return value;
+  if (typeof value === 'boolean') return checks.required.boolean(`${key}.default`, value);
+  if (typeof value === 'number') return checks.required.number(`${key}.default`, value);
+  throw new TypeError(
+    `kernel: '${key}.default' must be a string, a number or a boolean; received ` +
+      `${describeValueKind(value)}.`,
+  );
+}
+
+/**
+ * Reads one environment variable specification: `required` is a boolean,
+ * `type` one of the three listed words, and `default` a string (an empty one
+ * included), a finite number or a boolean.
+ *
+ * @param key - The variable's name, for the messages
+ * @param spec - The specification as declared
+ * @returns The checked specification
+ * @throws {TypeError} When a member has the wrong type
+ * @throws {RangeError} When a numeric `default` is not finite
+ */
+function resolveEnvSpec(key: string, spec: EnvVarSpec): EnvVarSpec {
+  checks.required.object(key, spec);
+  const required = checks.boolean(`${key}.required`, spec.required);
+  const type = checks.oneOf(`${key}.type`, spec.type, ['string', 'number', 'boolean']);
+  const defaultValue = envDefault(key, spec.default);
+  return {
+    ...(required === undefined ? {} : { required }),
+    ...(type === undefined ? {} : { type }),
+    ...(defaultValue === undefined ? {} : { default: defaultValue }),
+  };
+}
 
 /**
  * Kernel-internal handle on an application's diagnostics collector.
@@ -539,6 +623,10 @@ class Application implements IKernelApplication {
     if (this.#started) {
       throw new Error('Cannot register plugins after the application has started.');
     }
+    // Checked here, where the plugin is received, so `options.plugins` and
+    // later `register()` calls refuse the same values before anything is kept.
+    checks.required.object('plugin', plugin);
+    checks.number('priority', plugin.priority);
     this.#plugins.push(plugin);
     return this;
   }
@@ -644,7 +732,8 @@ class Application implements IKernelApplication {
       );
     }
     // Refused before any plugin runs, so a wrong value is retryable.
-    this.#drainTimeoutMs = resolveDrainTimeout(options?.drainTimeoutMs);
+    const startOptions = resolveStartOptions(options);
+    this.#drainTimeoutMs = startOptions.drainTimeoutMs;
     // Mark as started up-front so plugins cannot register more plugins during
     // startup, but roll it back if any startup step throws (see the catch
     // below) so a start that failed before any plugin registered can be
@@ -660,12 +749,12 @@ class Application implements IKernelApplication {
     this.#startCancelled.catch(() => undefined);
     // Tracked before any plugin code runs: a plugin that calls `stop()`
     // synchronously from `register()` must find a start to cancel.
-    const starting = Promise.resolve().then(() => this.#start(options));
+    const starting = Promise.resolve().then(() => this.#start(startOptions));
     this.#startPromise = starting;
     await starting;
   }
 
-  async #start(options?: StartOptions): Promise<void> {
+  async #start(options: ResolvedStartOptions): Promise<void> {
     try {
       await this.#runStartup(options);
       // Startup fully completed (including listen): the application serves.
@@ -805,7 +894,7 @@ class Application implements IKernelApplication {
     }
   }
 
-  async #runStartup(options?: StartOptions): Promise<void> {
+  async #runStartup(options: ResolvedStartOptions): Promise<void> {
     this.#collector?.markStarting();
     // 1. Resolve plugin order — throws without runtime provider
     const resolveOperation = this.#collector?.beginOperation();
@@ -852,12 +941,14 @@ class Application implements IKernelApplication {
           indicator: HealthIndicatorFn,
           options?: HealthIndicatorOptions,
         ): void {
+          checks.object('options', options);
+          const readiness = checks.boolean('readiness', options?.readiness);
           registry.register(
             CAPABILITIES.HEALTH_INDICATOR,
             {
-              name,
-              check: indicator,
-              ...(options?.readiness !== undefined && { readiness: options.readiness }),
+              name: checks.required.text('name', name),
+              check: checks.required.func('indicator', indicator),
+              ...(readiness === undefined ? {} : { readiness }),
             },
             { multi: true },
           );
@@ -865,31 +956,67 @@ class Application implements IKernelApplication {
       },
       metrics: {
         register(name: string, config: MetricConfig): void {
-          registry.register(CAPABILITIES.METRIC_REGISTRATION, { name, config }, { multi: true });
+          checks.required.object('config', config);
+          checks.required.oneOf('config.type', config.type, METRIC_TYPES);
+          checks.textList('config.labels', config.labels);
+          checks.numberList('config.buckets', config.buckets, { min: 0, infinity: true });
+          registry.register(
+            CAPABILITIES.METRIC_REGISTRATION,
+            { name: checks.required.text('name', name), config },
+            { multi: true },
+          );
         },
       },
       openapi: {
         addSchema(name: string, schema: unknown): void {
-          registry.register(CAPABILITIES.OPENAPI_SCHEMA, { name, schema }, { multi: true });
+          registry.register(
+            CAPABILITIES.OPENAPI_SCHEMA,
+            { name: checks.required.text('name', name), schema },
+            { multi: true },
+          );
         },
       },
       decorators: {
         register(name: string, handler: DecoratorHandler): void {
-          registry.register(CAPABILITIES.DECORATOR_HANDLER, { name, handler }, { multi: true });
+          registry.register(
+            CAPABILITIES.DECORATOR_HANDLER,
+            {
+              name: checks.required.text('name', name),
+              handler: checks.required.func('handler', handler),
+            },
+            { multi: true },
+          );
         },
       },
       cli: {
         register(name: string, handler: CliCommandHandler): void {
-          registry.register(CAPABILITIES.CLI_COMMAND, { name, handler }, { multi: true });
+          registry.register(
+            CAPABILITIES.CLI_COMMAND,
+            {
+              name: checks.required.text('name', name),
+              handler: checks.required.func('handler', handler),
+            },
+            { multi: true },
+          );
         },
       },
       environment: {
         validate(spec: Readonly<Record<string, EnvVarSpec>>): void {
+          // Each specification is checked as it is declared, before it is kept.
           // Attribute the declaration to the plugin currently registering, so a
           // violation message names the plugin that asked for the variable. One
           // context object is shared by every plugin, so the declaring plugin is
           // read from the registration cursor rather than captured per context.
-          envSpecs.push({ name: registrationOwner() ?? 'the application', spec });
+          const given = checks.required.record('spec', spec);
+          // Without a prototype, every name is a plain key.
+          const checked: Record<string, EnvVarSpec> = Object.create(null);
+          for (const key of Object.keys(given)) {
+            checked[key] = resolveEnvSpec(key, given[key]);
+          }
+          envSpecs.push({
+            name: registrationOwner() ?? 'the application',
+            spec: Object.freeze(checked),
+          });
         },
       },
       app: this,
@@ -1958,7 +2085,7 @@ class Application implements IKernelApplication {
     }
 
     // Install matched params via the internal setter (no readonly cast)
-    const { definition, params, entry } = routeResult;
+    const { params, entry } = routeResult;
     handle.setParams(params);
     handle.setRoute(entry.pattern);
     // The route's response shaper was compiled once at start (never per
@@ -1970,11 +2097,12 @@ class Application implements IKernelApplication {
     // and the handler does not run. Defense-in-depth in executeChain also
     // stops stages after the response is ended. Positions follow the route's
     // own middleware array; the terminal observes the handler itself.
-    const routeMiddleware = definition.middleware;
-    if (definition.middlewareGroups !== undefined) {
-      return this.#dispatchRouteGroups(ctx, handle, entry, definition, definition.middlewareGroups);
+    // The lists are the ones checked at registration, never the caller's own.
+    const routeMiddleware = entry.middleware;
+    if (entry.middlewareGroups !== undefined) {
+      return this.#dispatchRouteGroups(ctx, handle, entry, entry.middlewareGroups);
     }
-    if (routeMiddleware !== undefined && routeMiddleware.length > 0) {
+    if (routeMiddleware.length > 0) {
       return executeChain(
         routeMiddleware,
         ctx,
@@ -2008,16 +2136,20 @@ class Application implements IKernelApplication {
     ctx: IRequestContext,
     handle: RequestContextHandle,
     entry: RouteEntry,
-    definition: RouteDefinition,
     middlewareGroups: RouteMiddlewareGroups,
   ): Promise<void> {
     // A route stage can answer while next() keeps selector or handler work running.
     // Keep deferred cleanup and shutdown tied to that work on the fast path too.
     handle.trackHandler = true;
-    const staticMiddleware = definition.middleware ?? [];
+    const staticMiddleware = entry.middleware;
     const selectAndRun = async (): Promise<void> => {
       if ((ctx.response as ResponseBuilder).ended) return;
-      const keys = await middlewareGroups.select(ctx);
+      // The selector is called on the object that declares it; its answer must
+      // be a list of group names.
+      const keys = checks.required.textList(
+        'middlewareGroups.select',
+        await middlewareGroups.select(ctx),
+      );
       const selected: MiddlewareFunction[] = [];
       // Validate the complete selection before any selected stage executes.
       for (const key of keys) {
@@ -3207,6 +3339,14 @@ class Application implements IKernelApplication {
 
     for (const [key, declarations] of declarationsByKey) {
       const presentValue = runtime.env[key];
+      // An absent variable is missing. One that is present as blank text is
+      // missing too when a declaration requires it: its default then applies,
+      // and without one it is the missing violation.
+      const missing =
+        presentValue === undefined ||
+        (typeof presentValue === 'string' &&
+          presentValue.trim() === '' &&
+          declarations.some(({ rules }) => rules.required === true));
       const defaults = declarations
         .filter(({ rules }) => rules.default !== undefined)
         .map(({ name, rules }) => ({ name, value: String(rules.default) }));
@@ -3216,11 +3356,7 @@ class Application implements IKernelApplication {
           ? undefined
           : defaults.find(({ value }) => value !== firstDefault.value);
 
-      if (
-        presentValue === undefined &&
-        conflictingDefault !== undefined &&
-        firstDefault !== undefined
-      ) {
+      if (missing && conflictingDefault !== undefined && firstDefault !== undefined) {
         violations.push(
           `Environment variable '${key}' has conflicting defaults: ${firstDefault.value} ` +
             `(declared by ${firstDefault.name}) and ${conflictingDefault.value} ` +
@@ -3228,17 +3364,22 @@ class Application implements IKernelApplication {
         );
       }
 
-      if (presentValue === undefined && firstDefault === undefined) {
+      if (missing && firstDefault === undefined) {
         const required = declarations.find(({ rules }) => rules.required === true);
         if (required !== undefined) {
           violations.push(
             `Required environment variable '${key}' is missing (declared by ${required.name}).`,
           );
+          // No value is present to check against a declared type.
+          continue;
         }
       }
 
-      const value =
-        presentValue ?? (conflictingDefault === undefined ? firstDefault?.value : undefined);
+      const value = missing
+        ? conflictingDefault === undefined
+          ? firstDefault?.value
+          : undefined
+        : presentValue;
       if (value !== undefined) {
         for (const { name, rules } of declarations) {
           // `Number('')`, `Number('   ')`, and other blank strings coerce to
@@ -3260,11 +3401,7 @@ class Application implements IKernelApplication {
         }
       }
 
-      if (
-        presentValue === undefined &&
-        firstDefault !== undefined &&
-        conflictingDefault === undefined
-      ) {
+      if (missing && firstDefault !== undefined && conflictingDefault === undefined) {
         defaultsToWrite.push({ key, value: firstDefault.value, name: firstDefault.name });
       }
     }
@@ -3276,12 +3413,12 @@ class Application implements IKernelApplication {
       );
     }
 
-    const attemptedKeys: string[] = [];
+    const attempted: { readonly key: string; readonly before: string | undefined }[] = [];
     for (const { key, value, name } of defaultsToWrite) {
-      attemptedKeys.push(key);
       let written: boolean;
       let observedValue: string | undefined;
       try {
+        attempted.push({ key, before: runtime.env[key] });
         written = Reflect.set(runtime.env, key, value);
         observedValue = runtime.env[key];
       } catch {
@@ -3289,11 +3426,12 @@ class Application implements IKernelApplication {
       }
       if (written && observedValue === value) continue;
 
-      for (const attemptedKey of attemptedKeys) {
+      for (const { key: attemptedKey, before } of attempted) {
         try {
-          Reflect.deleteProperty(runtime.env, attemptedKey);
+          if (before === undefined) Reflect.deleteProperty(runtime.env, attemptedKey);
+          else Reflect.set(runtime.env, attemptedKey, before);
         } catch {
-          // Roll back every successful write even if a custom environment refuses deletion.
+          // Roll back every successful write even if a custom environment refuses one.
         }
       }
       violations.push(
@@ -3374,11 +3512,16 @@ class Application implements IKernelApplication {
  * @since 0.1.0
  */
 export function createApplication(options?: ApplicationOptions): IKernelApplication {
+  checks.object('options', options);
+  const plugins = options?.plugins;
+  if (plugins !== undefined && !Array.isArray(plugins)) {
+    throw new TypeError(
+      `kernel: 'plugins' must be a list of plugins; received ${describeValueKind(plugins)}.`,
+    );
+  }
   const app = new Application(options);
-  if (options?.plugins) {
-    for (const plugin of options.plugins) {
-      app.register(plugin);
-    }
+  for (const plugin of plugins ?? []) {
+    app.register(plugin);
   }
   return app;
 }

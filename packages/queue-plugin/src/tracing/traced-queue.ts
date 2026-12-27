@@ -25,6 +25,7 @@ import {
   TRACEPARENT_HEADER,
   traceHeaders,
 } from '@setu-ts/common';
+import { checkAddOptions, checkProcessor } from '../options.ts';
 
 /**
  * Wraps an {@linkcode IQueue} with producer and consumer tracing.
@@ -90,8 +91,18 @@ export class TracedQueue implements IQueue {
    * @param options - Delay, attempt cap and caller-supplied headers
    * @returns The queue-assigned job ID
    */
-  add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
-    return this.#telemetry.withSpan(
+  async add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
+    // Read once, and by name: a class instance may inherit them through a getter.
+    const fields = {
+      ...checkAddOptions(options),
+      delayMs: options?.delayMs,
+      timeoutMs: options?.timeoutMs,
+      priority: options?.priority,
+    } satisfies Record<keyof AddJobOptions, unknown>;
+    const given: AddJobOptions = Object.fromEntries(
+      Object.entries(fields).filter(([, value]) => value !== undefined),
+    );
+    return await this.#telemetry.withSpan(
       `enqueue ${name}`,
       (span) => {
         // A noop or unsampled span reports empty identifiers, and the codec
@@ -103,11 +114,11 @@ export class TracedQueue implements IQueue {
         // `baggage` — never hand-built here.
         const propagation = traceHeaders(span.spanContext(), this.#activeBaggage());
         if (propagation[TRACEPARENT_HEADER] === undefined) {
-          return this.#queue.add(name, data, options);
+          return this.#queue.add(name, data, options === undefined ? undefined : given);
         }
         return this.#queue.add(name, data, {
-          ...options,
-          headers: { ...options?.headers, ...propagation },
+          ...given,
+          headers: { ...given.headers, ...propagation },
         });
       },
       { kind: 'producer', attributes: attributesFor(name, 'enqueue') },
@@ -128,6 +139,8 @@ export class TracedQueue implements IQueue {
    * @param options - Concurrency and failure callback, passed through
    */
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
+    // The wrapper is always a function, so the given processor is checked first.
+    checkProcessor(processor, options);
     this.#queue.process<T>(
       name,
       (job: IJob<T>) =>

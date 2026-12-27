@@ -6,6 +6,11 @@
  */
 import type { ILogger, LogMetadata } from '@setu-ts/common';
 import type { LogLevel } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
+
+import { LOG_LEVELS } from './levels.ts';
+
+const checks = optionChecks('logger-plugin');
 
 /**
  * Options for constructing a {@linkcode NoopLogger}. Currently unused but
@@ -39,9 +44,12 @@ export class NoopLogger implements ILogger {
 
   /**
    * @param options - Optional level and bindings; level is stored for introspection.
+   * @throws {TypeError} When an option is not of its documented kind
    */
   constructor(options?: NoopLoggerOptions) {
-    this.level = options?.level ?? 'trace';
+    const config = checks.object('options', options);
+    checks.record('bindings', config?.bindings);
+    this.level = checks.oneOf('level', config?.level, LOG_LEVELS) ?? 'trace';
   }
 
   /** @inheritdoc */

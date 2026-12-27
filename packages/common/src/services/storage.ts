@@ -11,7 +11,10 @@
  * @since 0.1.0
  */
 export interface SignedUrlOptions {
-  /** URL validity in seconds. */
+  /**
+   * URL validity in seconds: a whole number, at least 1 and on S3 and B2 at
+   * most 604800 (seven days); anything else rejects with a `RangeError`.
+   */
   readonly expiresIn: number;
 }
 
@@ -52,7 +55,10 @@ export interface PutObjectOptions {
  * @since 0.14.0
  */
 export interface SignedUploadUrlOptions {
-  /** URL validity in seconds, within the same bounds as {@linkcode SignedUrlOptions.expiresIn}. */
+  /**
+   * URL validity in seconds: a whole number from 1 to 604800 on S3, B2 and
+   * GCS, and a whole number of at least 1 on Azure.
+   */
   readonly expiresIn: number;
   /**
    * The only `Content-Type` the upload may carry. Signed into the URL and

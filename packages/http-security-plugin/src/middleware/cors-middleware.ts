@@ -6,10 +6,25 @@
  *
  * @module
  */
-import type { HandlerResult, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
-import { appendVary } from '@setu-ts/common';
+import type {
+  CallbackAnswers,
+  HandlerResult,
+  IRequestContext,
+  MiddlewareFunction,
+} from '@setu-ts/common';
+import { appendVary, CAPABILITIES, callbackAnswers } from '@setu-ts/common';
+import type { ILogger } from '@setu-ts/common';
+import type { CorsOrigin } from './option-values.ts';
+import { readCorsOptions } from './option-values.ts';
 
-/** Origin matcher function for dynamic CORS decisions. */
+/**
+ * Origin matcher function for dynamic CORS decisions.
+ *
+ * `true` reflects the request origin and a non-empty text is the origin to
+ * allow; `false`, an absent answer or another kind of value denies the
+ * cross-origin request. The matcher is called on the options object it
+ * belongs to, so a method may use `this`.
+ */
 export type CorsOriginMatcher = (
   origin: string,
   ctx: IRequestContext,
@@ -23,8 +38,8 @@ export interface CorsOptions {
    * Origin configuration:
    * - `true` — reflect the request Origin header
    * - `false` — deny all cross-origin
-   * - `string` — single allowed origin
-   * - `readonly string[]` — allowlist of origins
+   * - `string` — single allowed origin, without `*` or `,`
+   * - `readonly string[]` — allowlist of origins, each without `*` or `,`
    * - `CorsOriginMatcher` — dynamic matcher
    * Default: empty allowlist (deny all cross-origin).
    */
@@ -54,7 +69,7 @@ export interface CorsOptions {
   readonly allowedHeaders?: readonly string[];
   /** Exposed response headers for `Access-Control-Expose-Headers`. */
   readonly exposedHeaders?: readonly string[];
-  /** Max age (seconds) for preflight cache. */
+  /** Max age (seconds) for preflight cache: a whole number of at least 0, or -1 to switch the cache off. */
   readonly maxAge?: number;
 }
 
@@ -63,37 +78,28 @@ export interface CorsOptions {
  *
  * @param options - CORS configuration
  * @returns A middleware function implementing CORS
+ * @throws {TypeError} When an option is not of its documented form, including
+ *   an `origin` text or list entry that holds `*` or a comma
+ * @throws {RangeError} When `maxAge` is not a whole number of at least -1
  */
 export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
-  const enabled = options.enabled ?? true;
+  const settings = readCorsOptions(options);
 
-  if (!enabled) {
+  if (!settings.enabled) {
     return (_ctx, next) => next();
   }
 
-  const origin = options.origin ?? [];
-  const credentials = options.credentials ?? false;
+  const { origin, credentials, methods, allowedHeaders, exposedHeaders, maxAge } = settings;
 
-  // `origin: true` reflects whatever Origin the request carries. Combined with
-  // credentials that is the classic CORS hole: every site the user visits can
-  // read credentialed responses, because a reflected concrete origin bypasses
-  // the browser's `*`-with-credentials prohibition. Fail at registration rather
-  // than serving it — this package promises to be secure-by-default when
-  // enabled. Name the origins, or use a matcher, when credentials are needed.
-  if (origin === true && credentials) {
-    throw new TypeError(
-      'corsMiddleware: `origin: true` (reflect any origin) cannot be combined with ' +
-        '`credentials: true` — every site could then read credentialed responses. ' +
-        'List the allowed origins explicitly, or pass a CorsOriginMatcher.',
-    );
-  }
-  const methods = options.methods ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
-  // `undefined` and `[]` are DIFFERENT here: omitting the option opts into
-  // echoing, while an explicit empty list keeps the strict deny-everything
-  // behaviour a caller asked for.
-  const allowedHeaders = options.allowedHeaders;
-  const exposedHeaders = options.exposedHeaders ?? [];
-  const maxAge = options.maxAge;
+  // The logger is read from the first request's registry and kept, so the
+  // matcher's warning line is written once per middleware.
+  let logger: ILogger | undefined;
+  let loggerRead = false;
+  const answers: CallbackAnswers = callbackAnswers(
+    'http-security-plugin',
+    'cors.origin',
+    () => logger,
+  );
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void | HandlerResult> => {
     const requestOrigin = ctx.request.headers.get('Origin');
@@ -110,7 +116,13 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
     }
 
     // Determine if the origin is allowed
-    const allowedOrigin = await resolveOrigin(origin, requestOrigin, ctx);
+    if (typeof origin === 'function' && !loggerRead) {
+      loggerRead = true;
+      logger = ctx.services.has(CAPABILITIES.LOGGER)
+        ? ctx.services.get(CAPABILITIES.LOGGER)
+        : undefined;
+    }
+    const allowedOrigin = await resolveOrigin(origin, options, requestOrigin, ctx, answers);
     if (!allowedOrigin) {
       // Disallowed origin
       // Check if this is a preflight request
@@ -140,6 +152,9 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
       }
       ctx.response.header('Access-Control-Allow-Methods', methods.join(', '));
 
+      // `undefined` and `[]` are DIFFERENT here: omitting the option opts into
+      // echoing, while an explicit empty list keeps the strict deny-everything
+      // behaviour a caller asked for.
       if (allowedHeaders !== undefined) {
         if (allowedHeaders.length > 0) {
           ctx.response.header('Access-Control-Allow-Headers', allowedHeaders.join(', '));
@@ -179,14 +194,18 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
  * Resolves the origin configuration against a request origin.
  *
  * @param config - The origin configuration
+ * @param owner - The options object the configuration belongs to; a matcher is called on it
  * @param requestOrigin - The Origin header value from the request
  * @param ctx - The request context (for matcher functions)
+ * @param answers - Reads a matcher's answer
  * @returns The allowed origin string, or `null` if not allowed
  */
 async function resolveOrigin(
-  config: CorsOptions['origin'],
+  config: CorsOrigin,
+  owner: CorsOptions,
   requestOrigin: string,
   ctx: IRequestContext,
+  answers: CallbackAnswers,
 ): Promise<string | null> {
   if (config === true) {
     // Reflect the request origin
@@ -200,20 +219,15 @@ async function resolveOrigin(
     // Single origin
     return config === requestOrigin ? config : null;
   }
-  if (Array.isArray(config)) {
-    // Allowlist
-    return config.includes(requestOrigin) ? requestOrigin : null;
+  if (typeof config === 'function') {
+    // Dynamic matcher function, awaited and called on its options object
+    const result: unknown = await config.call(owner, requestOrigin, ctx);
+    if (typeof result === 'string') {
+      return result === '' ? null : result;
+    }
+    // An answer that is not a boolean is denied and logged once per middleware.
+    return answers.yesNo(result, false, false) ? requestOrigin : null;
   }
-  // Dynamic matcher function
-  if (typeof config !== 'function') {
-    return null;
-  }
-  const result = await config(requestOrigin, ctx);
-  if (result === true) {
-    return requestOrigin;
-  }
-  if (typeof result === 'string') {
-    return result;
-  }
-  return null;
+  // Allowlist
+  return config.includes(requestOrigin) ? requestOrigin : null;
 }

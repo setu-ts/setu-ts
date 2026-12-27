@@ -77,7 +77,7 @@ function makeFs(
   const stat = (p: string): Promise<StatResult> => {
     counters.stats++;
     const entry = entries[p];
-    if (!entry) return Promise.reject(new Error(`ENOENT: ${p}`));
+    if (!entry) return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
     return Promise.resolve({
       isFile: !entry.isDirectory,
       isDirectory: entry.isDirectory === true,
@@ -114,8 +114,8 @@ function makeFs(
   return fs;
 }
 
-describe('review regression — HEAD must not open a body stream', () => {
-  it('opens no stream for a HEAD on a file above maxBufferBytes', async () => {
+describe('HEAD filesystem reads', () => {
+  it('cancels the HEAD stream after verifying a file above maxBufferBytes', async () => {
     const counters = { opened: 0, cancelled: 0, stats: 0 };
     const handler = createStaticHandler({
       fs: makeFs({ '/srv/big.bin': { size: 10_000_000 } }, counters),
@@ -128,15 +128,14 @@ describe('review regression — HEAD must not open a body stream', () => {
     const { ctx, captured } = makeCtx('HEAD', '/big.bin');
     await handler(ctx);
 
-    // Without the fix the stream is opened and then dropped unread: one leaked
-    // descriptor per HEAD request.
-    expect(counters.opened).toBe(0);
+    expect(counters.opened).toBe(1);
+    expect(counters.cancelled).toBe(1);
     expect(captured.status).toBe(200);
     expect(captured.streamed).toBe(false);
     expect(captured.headers.get('Content-Length')).toBe('10000000');
   });
 
-  it('opens no stream for a HEAD carrying a Range', async () => {
+  it('cancels the HEAD stream for a request carrying a Range', async () => {
     const counters = { opened: 0, cancelled: 0, stats: 0 };
     const handler = createStaticHandler({
       fs: makeFs({ '/srv/big.bin': { size: 10_000_000 } }, counters),
@@ -151,7 +150,8 @@ describe('review regression — HEAD must not open a body stream', () => {
 
     // A Range on HEAD is ignored (RFC 9110 §14.2): the full file's headers,
     // and still no stream opened.
-    expect(counters.opened).toBe(0);
+    expect(counters.opened).toBe(1);
+    expect(counters.cancelled).toBe(1);
     expect(captured.status).toBe(200);
     expect(captured.headers.get('Content-Range')).toBeNull();
   });

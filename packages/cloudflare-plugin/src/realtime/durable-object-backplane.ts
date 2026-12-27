@@ -18,6 +18,7 @@ import {
   createRealtimeHandlerErrorReporter,
   describeError,
   dispatchRealtimeFrame,
+  optionChecks,
   withDeadline,
 } from '@setu-ts/common';
 
@@ -80,7 +81,7 @@ export interface DurableObjectBackplaneOptions {
   readonly logger?: () => ILogger | undefined;
   /**
    * Receives every subscriber throw or rejection instead of default logging.
-   * Hook failures are swallowed.
+   * The hook may be async; what it throws or rejects with is swallowed.
    * @since 0.11.0
    */
   readonly onHandlerError?: (error: unknown, frame: RealtimeFrame) => void;
@@ -172,13 +173,25 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
    * @param options - Identity, topic, and the logger thunk
    */
   constructor(namespace: IDurableObjectNamespace, options: DurableObjectBackplaneOptions) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
+    const logger = checks.func('logger', config.logger)?.bind(config);
+    const waitUntil = checks.func('waitUntil', config.waitUntil)?.bind(config);
+    const onHandlerError = checks.func('onHandlerError', config.onHandlerError)?.bind(config);
     this.#namespace = namespace;
-    this.#options = options;
-    this.origin = options.origin;
+    this.origin = checks.required.text('origin', config.origin);
+    this.#options = {
+      origin: this.origin,
+      binding: checks.required.text('binding', config.binding),
+      topic: checks.required.text('topic', config.topic),
+      ...(logger === undefined ? {} : { logger }),
+      ...(waitUntil === undefined ? {} : { waitUntil }),
+      ...(config.timers === undefined ? {} : { timers: config.timers }),
+    };
     this.#handlerReporter = createRealtimeHandlerErrorReporter({
       source: 'cloudflare: backplane',
-      logger: () => options.logger?.(),
-      ...(options.onHandlerError === undefined ? {} : { onHandlerError: options.onHandlerError }),
+      logger: () => logger?.(),
+      ...(onHandlerError === undefined ? {} : { onHandlerError }),
     });
   }
 

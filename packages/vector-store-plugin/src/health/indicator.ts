@@ -61,11 +61,15 @@ export function createVectorStoreIndicator(
       Promise.resolve()
         .then(() => isHealthy!.call(adapter))
         .then(
-          (value) =>
+          (answer: unknown) => {
+            // An application's adapter can answer anything: only `true` is
+            // reachable, and only `undefined` means it could not tell.
+            const value = answer === undefined ? undefined : answer === true;
             finish(value, () => {
               if (value === false) reporter?.report(new Error('reported unreachable'));
               else if (value === true) reporter?.recovered();
-            }),
+            });
+          },
           (error: unknown) => finish(false, () => reporter?.report(error)),
         );
     });

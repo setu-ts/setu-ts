@@ -15,6 +15,7 @@ import type {
   ICacheStore,
   IPlugin,
   IPluginContext,
+  ILogger,
   IRuntimeServices,
   ITransactionScope,
 } from '@setu-ts/common';
@@ -26,14 +27,15 @@ import {
   PLUGIN_PRIORITY,
   resolveProbeTiming,
 } from '@setu-ts/common';
-import type { CachePluginOptions, CacheStoreOptions } from '../interfaces/index.ts';
+import type { CachePluginOptions, CacheStoreOptions, CacheStoreType } from '../interfaces/index.ts';
 import type { CacheStore } from '../stores/cache-store.ts';
 import type { MemoryStoreTimers } from '../stores/memory-store.ts';
-import { MemoryStore, resolveMaxBytes } from '../stores/memory-store.ts';
-import { RedisStore, resolveCommandTimeoutMs } from '../stores/redis-store.ts';
+import { MemoryStore, resolveMaxBytes, resolveMaxSize } from '../stores/memory-store.ts';
+import { checkRedisOptions, RedisStore } from '../stores/redis-store.ts';
 import { NoopStore } from '../stores/noop-store.ts';
 import { CustomStore } from '../stores/custom-store.ts';
 import { CacheStoreNotRegisteredError } from '../errors.ts';
+import { anyText, checks } from '../utils/option-checks.ts';
 import { missingStoreTokens } from '../middleware/cache-middleware.ts';
 import type { CacheSwrRuntime } from '../services/cache-service.ts';
 import type { LoadFrame } from '../services/load-registry.ts';
@@ -87,18 +89,26 @@ const MAX_TIMER_MS = 2_147_483_647;
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
+ * @throws {TypeError} When an option has the wrong type, `store` is none of its words, or a custom
+ *   store lacks a method
+ * @throws {RangeError} When a number is out of its range
+ * @throws {Error} When a Redis `client` lacks a method the store calls
  * @since 0.1.0
  */
 export function CachePlugin(options?: CachePluginOptions): IPlugin {
-  const storeType = options?.store ?? DEFAULT_STORE;
-  const instanceName = options?.name ?? 'default';
-  const storeOptions = buildStoreOptions(options?.options);
+  checks.object('options', options);
+  const storeType =
+    checks.oneOf('store', options?.store, ['memory', 'redis', 'noop', 'custom']) ?? DEFAULT_STORE;
+  const instanceName = checks.text('name', options?.name) ?? 'default';
+  const storeOptions = buildStoreOptions(checks.object('options.options', options?.options));
   // M101a V8-5: refused here, before any application exists, rather than at
   // `start()` where the store is built.
-  if (storeType === 'redis') resolveCommandTimeoutMs(storeOptions.commandTimeoutMs);
+  if (storeType === 'redis') checkRedisOptions(storeOptions);
   // V13-294: a non-finite default TTL is refused before any application exists.
   classifyTtl(storeOptions.defaultTtl);
+  resolveMaxSize(storeOptions.maxSize);
   resolveMaxBytes(storeOptions.maxBytes);
+  anyText('options.prefix', storeOptions.prefix);
   const joinTimeoutMs = resolveJoinTimeoutMs(options?.joinTimeoutMs);
   // The 'custom' arm wraps an application-built store — required
   // on it, refused on every other arm — checked here, before any application
@@ -119,9 +129,9 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   // checks above: a malformed name throws TypeError from
   // `createCapabilityToken` rather than at the first cache call.
   const transactionScopeToken: CapabilityToken =
-    options?.transactionScope === undefined
+    checks.text('transactionScope', options?.transactionScope) === undefined
       ? CAPABILITIES.TRANSACTION_SCOPE
-      : createCapabilityToken(options.transactionScope);
+      : createCapabilityToken(options!.transactionScope!);
 
   // Derive token: default → 'cache', named → 'cache.<name>'
   const token =
@@ -156,6 +166,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
       const backend = createBackend(storeType, prefix, storeOptions, {
         clock,
         timers: ctx.runtime,
+        logger: () => ctx.logger,
         // A built ioredis client's connection errors go to the logger — read
         // at call time, so one registered later is honoured — instead of
         // ioredis printing each reconnect failure to the console.
@@ -267,15 +278,15 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
  * @param prefix - Key prefix for scoping clear() operations
  * @param options - Store-specific options
  * @returns The instantiated backend
- * @throws {Error} If the store type is unsupported
  */
 function createBackend(
-  storeType: string,
+  storeType: CacheStoreType,
   prefix: string,
   options: CacheStoreOptions,
   extra?: {
     clock?: (() => number) | undefined;
     timers?: MemoryStoreTimers | undefined;
+    logger?: (() => ILogger | undefined) | undefined;
     connectionErrorReporter?: ConnectionErrorReporter | undefined;
   },
 ): CacheStore {
@@ -290,9 +301,8 @@ function createBackend(
     case 'noop':
       return new NoopStore(prefix);
     case 'custom':
-      return new CustomStore(customStoreOf(options));
+      return new CustomStore(customStoreOf(options), extra?.logger);
     case 'memory':
-    default:
       return new MemoryStore(prefix, {
         maxSize: options.maxSize,
         maxBytes: options.maxBytes,
@@ -309,7 +319,7 @@ function createBackend(
  *
  * @param options - The normalized store options
  * @returns The application-built store to wrap
- * @throws {TypeError} When `options.store` is absent
+ * @throws {TypeError} When `options.store` is absent, or lacks a method of `ICacheStore`
  */
 function customStoreOf(options: CacheStoreOptions): ICacheStore {
   const store = options.store;
@@ -318,6 +328,15 @@ function customStoreOf(options: CacheStoreOptions): ICacheStore {
       "CachePlugin({ store: 'custom' }) requires options.store: the application-built ICacheStore to wrap",
     );
   }
+  checks.object('options.store', store);
+  for (const method of ['get', 'set', 'delete', 'has', 'clear'] as const) {
+    checks.required.func(`options.store.${method}`, store[method]);
+  }
+  checks.func(
+    'options.store.isHealthy',
+    (store as { readonly isHealthy?: () => unknown }).isHealthy,
+  );
+  checks.func('options.store.setNow', store.setNow);
   return store;
 }
 

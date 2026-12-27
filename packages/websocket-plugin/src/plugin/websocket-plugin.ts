@@ -22,6 +22,7 @@ import {
   compileRealtimeDiagnosticsAlias,
   createRealtimeObservationCollector,
   hasConnectionLinks,
+  optionChecks,
   PLUGIN_PRIORITY,
   resolveRegistryEntry,
 } from '@setu-ts/common';
@@ -29,16 +30,31 @@ import {
   attachRealtimeObserver,
   detachRealtimeObserver,
 } from '../diagnostics/realtime-observations.ts';
-import type {
-  WebSocketPluginOptions,
-  WebSocketRouteDefinition,
-  WebSocketRouteEntry,
-} from '../interfaces/index.ts';
+import type { WebSocketPluginOptions, WebSocketRouteDefinition } from '../interfaces/index.ts';
+import { resolveRoute } from '../routing/ws-route-table.ts';
 import { resolveOptions, WebSocketService } from '../services/websocket-service.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name. */
 const PLUGIN_NAME = 'websocket-plugin';
+
+const checks = optionChecks('websocket-plugin');
+
+/**
+ * Reads `routes` or `behaviors`, which are lists; left out is an empty list.
+ *
+ * @param name - The option
+ * @param value - The option as given
+ * @returns The list
+ * @throws {TypeError} When the value is not a list
+ */
+function readList<T>(name: 'routes' | 'behaviors', value: readonly T[] | undefined): readonly T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new TypeError(`websocket-plugin: '${name}' must be a list.`);
+  }
+  return value;
+}
 
 /**
  * Creates the WebSocketPlugin.
@@ -67,23 +83,40 @@ const PLUGIN_NAME = 'websocket-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
- * @throws {Error} If `heartbeatMs` or `idleTimeoutMs` is negative, infinite or
- *   `NaN`, `heartbeatMs` is above 2^31-1, `idleTimeoutMs` is set without a
- *   `heartbeatMs` to sweep on,
- *   `allowedOrigins` holds an entry that is not an absolute http(s) origin, or
- *   `checkOrigin` is not a boolean, or `maxMessageBytes` is not a whole number
- *   from 0 to 2^31-1; refused when `WebSocketPlugin()` is called
+ * @throws {Error} When `checkOrigin` is not a boolean, or `allowedOrigins` is
+ *   not a list of absolute http(s) origins
+ * @throws {TypeError} When `scalingNotice` is not a boolean,
+ *   `heartbeatPayload` is not text, a number option is not a number, `routes`
+ *   or `behaviors` is not a list, or a declared route's path, handlers or
+ *   options are not of their documented type
+ * @throws {RangeError} When `maxConnections` or `maxMessageBytes` is not a
+ *   whole number from 0 to 2^31-1, `heartbeatMs` or `idleTimeoutMs` is
+ *   negative or not finite, or `heartbeatMs` is above 2^31-1
+ * @throws {Error} When `idleTimeoutMs` is set without a `heartbeatMs` to
+ *   sweep on. Every refusal happens when `WebSocketPlugin()` is called.
  * @since 0.1.0
  */
 export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
-  // Resolved eagerly so a contradictory configuration fails at construction,
-  // not at the first upgrade.
+  // Read once here, so a contradictory configuration fails at construction,
+  // not at the first upgrade; the registration below uses only what the
+  // checks returned.
   const resolved = resolveOptions(options);
+  const scalingNotice = checks.boolean('scalingNotice', options?.scalingNotice) ?? true;
   // M98l: validated here too, before any application exists.
   const diagnosticsAlias =
     options?.diagnostics === undefined
       ? null
       : compileRealtimeDiagnosticsAlias(options.diagnostics);
+  const routes = readList('routes', options?.routes);
+  for (const [index, entry] of routes.entries()) {
+    // A factory is resolved at `onInit`; a definition is checked here, the way
+    // `route()` checks a route.
+    if (typeof entry === 'function') continue;
+    const where = `routes[${index}]`;
+    const definition = checks.required.object(where, entry);
+    resolveRoute(definition.path, definition.handlers, definition.options, where);
+  }
+  const behaviors = readList('behaviors', options?.behaviors);
 
   // The registration arms are split ONCE, here at plugin construction, so
   // `register` and the `onInit` hook each read a single list (the M70d arm
@@ -94,9 +127,6 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
   // only thing the error label has to point a developer at the failing entry,
   // and filtering first made it name a different — working — entry whenever
   // the two arms were mixed.
-  const routes: readonly WebSocketRouteEntry[] = options?.routes ?? [];
-  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] =
-    options?.behaviors ?? [];
   const routeInstances = routes.filter(
     (entry): entry is WebSocketRouteDefinition => typeof entry !== 'function',
   );
@@ -137,7 +167,7 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
       if (
         ctx.runtime.platform() === 'cloudflare-workers' &&
         (backplane === undefined || !hasConnectionLinks(backplane)) &&
-        options?.scalingNotice !== false
+        scalingNotice
       ) {
         // On Workers a client socket belongs to the request that accepted it,
         // so rooms need the Durable Object backplane's per-connection links;
@@ -148,7 +178,7 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
             '@setu-ts/cloudflare-plugin; without it ws.room() throws and single-socket routes ' +
             'still work.',
         );
-      } else if (backplane === undefined && options?.scalingNotice !== false) {
+      } else if (backplane === undefined && scalingNotice) {
         // Said once at startup because the alternative is silent: behind more
         // than one replica a room broadcast reaches only the clients on this
         // process, which looks like partial delivery rather than an error.

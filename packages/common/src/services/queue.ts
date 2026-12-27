@@ -162,7 +162,7 @@ export interface AddJobOptions {
    * queue refuses a value that is not a finite number with a `RangeError`.
    */
   readonly delayMs?: number;
-  /** Maximum attempts before the job is dead-lettered. */
+  /** Maximum attempts before the job is dead-lettered: a whole number of at least 1. */
   readonly maxAttempts?: number;
   /**
    * Time limit for each attempt of this job, in milliseconds; overrides
@@ -200,7 +200,7 @@ export interface AddJobOptions {
  * @since 0.1.0
  */
 export interface ProcessOptions {
-  /** Jobs processed concurrently by this worker (default 1). */
+  /** Jobs processed concurrently by this worker: a whole number of at least 1 (default 1). */
   readonly concurrency?: number;
   /**
    * Default time limit for each attempt of this name's jobs, in milliseconds;
@@ -293,8 +293,8 @@ export interface IQueue {
    * Enqueues a job.
    *
    * @typeParam T - The payload type
-   * @param name - Job name
-   * @param data - Job payload
+   * @param name - Job name: non-blank text without control characters
+   * @param data - Job payload, a value JSON can write; `null` for a job without data
    * @param options - Delay and retry behavior
    * @returns The queue-assigned job ID
    */
@@ -313,7 +313,7 @@ export interface IQueue {
    *
    * @typeParam T - The payload type
    * @param name - Job name
-   * @param data - Payload delivered on each occurrence
+   * @param data - Payload delivered on each occurrence; `null` for none
    * @param options - Cron schedule
    */
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void>;

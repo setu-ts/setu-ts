@@ -6,6 +6,7 @@
  * @module
  */
 
+import { describeValueKind } from '../checks.ts';
 import { hasForbiddenAliasCharacter } from '../diagnostics/alias.ts';
 
 /**
@@ -486,7 +487,7 @@ export interface RequestOptions {
    * `request` rejects. The built-in `@setu-ts/messaging-plugin` brokers count it from
    * the `request` call, so it also covers opening the reply inbox and
    * publishing; other implementations may start it once their inbox is open.
-   * Defaults to `5000` when omitted.
+   * A whole number from 1 to 2147483647; `5000` when omitted.
    */
   readonly timeoutMs?: number;
 }
@@ -653,6 +654,11 @@ export function parseBatchSubscribeOptions(
 export function chunkBatch<T>(items: readonly T[], maxSize: number): T[][] {
   if (!Number.isSafeInteger(maxSize) || maxSize < 1) {
     throw new RangeError('chunkBatch maxSize must be a whole number of at least 1');
+  }
+  if (!Array.isArray(items as unknown)) {
+    throw new TypeError(
+      `common: 'items' must be a list; received ${describeValueKind(items)}. For one entry, use [value].`,
+    );
   }
   const chunks: T[][] = [];
   for (let index = 0; index < items.length; index += maxSize) {

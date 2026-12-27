@@ -346,6 +346,21 @@ describe('ConnectionLink', () => {
     expect(calls).toBe(2);
   });
 
+  it('keeps delivering when a delivery callback rejects', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const got: string[] = [];
+    link(namespace, async (f) => {
+      got.push(f.data);
+      await Promise.reject(new Error('boom'));
+    });
+    await setImmediate();
+    namespace.clients[0]?.receive(JSON.stringify(frame('a')));
+    namespace.clients[0]?.receive(JSON.stringify(frame('b')));
+    // A rejection nobody handled would fail the run here.
+    await setImmediate();
+    expect(got).toEqual(['a', 'b']);
+  });
+
   it('answers false for a socket that throws (another request owns it), so the caller falls back', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const a = link(namespace, () => {});

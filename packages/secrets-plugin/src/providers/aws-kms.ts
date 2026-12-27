@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { readAwsOptions } from './options.ts';
 import type { DeadlineOptions } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { IAwsSecretsClient, SecretProvider } from '../interfaces/index.ts';
@@ -115,7 +116,10 @@ export function adaptAwsModule(
     async getSecretValue(secretId: string): Promise<string | null> {
       try {
         const res = await send(new mod.GetSecretValueCommand({ SecretId: secretId }));
-        return res.SecretString ?? null;
+        if (typeof res?.SecretString !== 'string') {
+          throw new TypeError('Secrets Manager read must return a SecretString.');
+        }
+        return res.SecretString;
       } catch (error) {
         if (error instanceof Error && error.name === NOT_FOUND) {
           return null;
@@ -200,7 +204,7 @@ export class AwsKmsProvider implements SecretProvider {
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
   constructor(options?: AwsKmsProviderOptions) {
-    this.#options = options ?? {};
+    this.#options = readAwsOptions(options);
     this.#deadline = resolveSecretsDeadline(this.#options.requestTimeoutMs, this.#options.timing);
   }
 

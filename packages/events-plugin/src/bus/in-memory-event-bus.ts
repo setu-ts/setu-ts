@@ -3,9 +3,26 @@
  *
  * @module
  */
-import type { EventHandler, IDomainEvent, IEventBus } from '@setu-ts/common';
-import type { EventDispatchOptions } from '../interfaces/index.ts';
+import type { EventHandler, IDomainEvent, IEventBus, ILogger } from '@setu-ts/common';
+import { observeCallback, optionChecks, serializeError } from '@setu-ts/common';
+import type { EventsPluginOptions, EventDispatchOptions } from '../interfaces/index.ts';
 import type { EventObservationCollector } from '../diagnostics/event-observations.ts';
+
+const checks = optionChecks('events-plugin');
+
+/**
+ * Captures dispatch settings and keeps the caller's receiver for its error handler.
+ * @internal
+ * @since 0.15.0
+ */
+export function readEventDispatch(
+  options: Pick<EventsPluginOptions, 'async' | 'errorHandler'> | undefined,
+): { async: boolean; errorHandler: EventsPluginOptions['errorHandler'] } {
+  return {
+    async: checks.boolean('async', options?.async) ?? false,
+    errorHandler: checks.func('errorHandler', options?.errorHandler)?.bind(options),
+  };
+}
 
 /**
  * The per-bus observation attachment (M98j). The plugin attaches its
@@ -20,9 +37,8 @@ const OBSERVERS = new WeakMap<InMemoryEventBus, EventObservationCollector>();
 
 /**
  * Attaches (or detaches, with `null`) the observation collector for one bus
- * instance. Internal — never a barrel export. Existing constructor signatures
- * are unchanged: a bus an application constructs itself has no collector and
- * is never observed.
+ * instance. Internal — never a barrel export. A bus an application constructs
+ * itself has no collector and is never observed.
  *
  * @param bus - The bus to attach to
  * @param collector - The collector, or `null` to detach
@@ -65,8 +81,7 @@ interface Subscription {
  *
  * M98j: when the plugin attached an observation collector, publish entry and
  * each existing handler await are instrumented WITHOUT changing dispatch —
- * no extra subscription, no reordering, no second handler evaluation. A
- * thrown `errorHandler` keeps its existing propagation behavior.
+ * no extra subscription, no reordering, no second handler evaluation.
  *
  * @since 0.1.0
  */
@@ -76,10 +91,23 @@ export class InMemoryEventBus implements IEventBus {
   private readonly errorHandler: (error: unknown, event: IDomainEvent) => void;
   private readonly pending: Set<Promise<void>>;
 
-  constructor(options: EventDispatchOptions) {
+  /**
+   * @param options - Dispatch configuration
+   * @param logger - Optional logger for failures in the error handler
+   * @throws {TypeError} When an option has the wrong type
+   */
+  constructor(options: EventDispatchOptions, logger?: ILogger) {
+    const dispatch = readEventDispatch(checks.required.object('options', options));
+    const errorHandler = dispatch.errorHandler;
     this.handlers = new Map();
-    this.async = options.async;
-    this.errorHandler = options.errorHandler;
+    this.async = dispatch.async;
+    this.errorHandler = (error, event) => {
+      if (errorHandler === undefined) return;
+      observeCallback(
+        () => errorHandler(error, event),
+        (failure) => logger?.error('Event errorHandler failed', { error: serializeError(failure) }),
+      );
+    };
     this.pending = new Set();
   }
 
@@ -137,8 +165,7 @@ export class InMemoryEventBus implements IEventBus {
   /**
    * The observed dispatch: instruments publish entry and each EXISTING
    * handler await. Handler failures count on the handler record and the
-   * thrown value still reaches the unchanged `errorHandler`; a thrown
-   * `errorHandler` counts a failed publish and keeps its propagation.
+   * thrown value reaches `errorHandler` before dispatch continues.
    * Async publication resolves before the handlers settle, exactly as the
    * unobserved bus; its publish record settles when the dispatch settles.
    *
@@ -181,30 +208,15 @@ export class InMemoryEventBus implements IEventBus {
     };
 
     if (this.async) {
-      // Same settlement shape as the unobserved bus: the fulfilled branch
-      // deletes the pending entry; a rejection (a thrown errorHandler) is
-      // RETHROWN, so `p` still rejects — it stays unhandled and `whenIdle()`
-      // still rejects, exactly as without diagnostics.
-      const p = dispatch().then(
-        () => {
-          this.pending.delete(p);
-          observer.end(alias, 'publish', publishStartedAt, true, false, last);
-        },
-        (err: unknown) => {
-          observer.end(alias, 'publish', publishStartedAt, false, false, last);
-          throw err;
-        },
-      );
+      const p = dispatch().then(() => {
+        this.pending.delete(p);
+        observer.end(alias, 'publish', publishStartedAt, true, false, last);
+      });
       this.pending.add(p);
       return;
     }
 
-    try {
-      await dispatch();
-    } catch (err) {
-      observer.end(alias, 'publish', publishStartedAt, false, false, last);
-      throw err;
-    }
+    await dispatch();
     observer.end(alias, 'publish', publishStartedAt, true, false, last);
   }
 
@@ -232,12 +244,14 @@ export class InMemoryEventBus implements IEventBus {
    * @returns Call to remove the subscription — removes only this subscription, and does nothing after the first call
    */
   subscribe<T>(type: string, handler: EventHandler<T>): () => void {
+    const eventType = checks.required.text('type', type);
+    const callback = checks.required.func('handler', handler);
     // Every subscription gets a fresh entry object, so an unsubscribe closure
     // filters by identity: calling the same unsubscribe twice, or calling a
     // kept unsubscribe after clear(), can never touch a later registration.
-    const entry: Subscription = { handler: handler as EventHandler };
-    const existing = this.handlers.get(type) ?? [];
-    this.handlers.set(type, [...existing, entry]);
+    const entry: Subscription = { handler: callback as EventHandler };
+    const existing = this.handlers.get(eventType) ?? [];
+    this.handlers.set(eventType, [...existing, entry]);
 
     let active = true;
     return () => {
@@ -245,11 +259,11 @@ export class InMemoryEventBus implements IEventBus {
       active = false;
       // Read the CURRENT array: a later publish may have captured the old
       // one, and this must not resurrect or replace it.
-      const current = this.handlers.get(type);
+      const current = this.handlers.get(eventType);
       if (current === undefined) return;
       if (!current.includes(entry)) return;
       this.handlers.set(
-        type,
+        eventType,
         current.filter((s) => s !== entry),
       );
     };

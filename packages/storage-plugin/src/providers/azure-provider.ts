@@ -7,13 +7,15 @@
  * @module
  */
 import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
-import {
-  OptionalDependencyUnavailableError,
-  StorageOperationUnsupportedError,
-} from '@setu-ts/common';
 import type { IAzureBlobClient, StorageProvider } from '../interfaces/index.ts';
 import { createEagerIterableStream } from './provider-stream.ts';
-import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
+import {
+  OptionalDependencyUnavailableError,
+  optionChecks,
+  storageKeyRefusal,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
+import { signedUploadKeyRefusal } from '../services/storage-key.ts';
 import { hasMethods } from './shape.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
 import {
@@ -23,7 +25,12 @@ import {
   runBounded,
   toStorageError,
 } from './fault.ts';
-import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
+import {
+  assertStreamOptions,
+  assertUploadSigningOptions,
+  readSignedExpiry,
+  signedExpiryDate,
+} from './upload-options.ts';
 import { idleUploadBody, uploadFailure } from './upload-stream.ts';
 import type { BlockBlobClient } from '@azure/storage-blob';
 
@@ -159,6 +166,33 @@ export interface AzureBlobProviderOptions {
    * SDK import.
    */
   client?: IAzureBlobClient | undefined;
+}
+
+const checks = optionChecks('storage-plugin');
+
+/**
+ * Reads the Azure provider's options once.
+ *
+ * @param options - The options as given
+ * @returns The checked options
+ * @throws {TypeError | RangeError} When an option is not usable
+ * @since 0.15.0
+ * @internal
+ */
+export function readAzureBlobProviderOptions(
+  options: AzureBlobProviderOptions,
+): AzureBlobProviderOptions {
+  const config = checks.required.object('options', options);
+
+  return {
+    containerName: checks.required.text('containerName', config.containerName),
+    connectionString: checks.text('connectionString', config.connectionString),
+    accountName: checks.text('accountName', config.accountName),
+    accountKey: checks.text('accountKey', config.accountKey),
+    endpoint: checks.text('endpoint', config.endpoint),
+    requestTimeoutMs: resolveRequestTimeout(config.requestTimeoutMs),
+    client: checks.object('client', config.client),
+  };
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
@@ -424,8 +458,9 @@ export class AzureBlobProvider implements StorageProvider {
     now?: () => number,
     timing?: StorageDeadline['timing'],
   ) {
-    this.#options = options ?? { containerName: '' };
-    this.#now = now;
+    this.#options =
+      options === undefined ? { containerName: '' } : readAzureBlobProviderOptions(options);
+    this.#now = checks.func('now', now);
     this.#deadline = {
       timeoutMs: resolveRequestTimeout(this.#options.requestTimeoutMs),
       ...(timing !== undefined && { timing }),
@@ -648,37 +683,38 @@ export class AzureBlobProvider implements StorageProvider {
    * @throws {Error} (as a rejection) When the provider is not connected, has no
    *   clock for the SDK signing path (a client with its own `getSignedUrl` needs
    *   none), or its client holds no account key to sign with
+   * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1
    */
-  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
     // Checked here too: the provider is exported and can be used directly, and
     // the SDK resolves a '..' segment before it sends or signs.
     const refusal = storageKeyRefusal(path);
-    if (refusal !== undefined) return Promise.reject(refusal);
+    if (refusal !== undefined) throw refusal;
+    const expiresIn = readSignedExpiry(options);
     if (this.#client === null) {
-      return Promise.reject(new Error('AzureBlobProvider is not connected. Call connect() first.'));
+      throw new Error('AzureBlobProvider is not connected. Call connect() first.');
     }
     const now = this.#now;
     // A client with its own signer computes its own expiry, so only the SDK
     // signing path needs the clock.
     if (now === undefined && this.#client.getSignedUrl === undefined) {
-      return Promise.reject(
-        new Error(
-          'AzureBlobProvider.getSignedUrl needs a clock: pass now to the constructor, or ' +
-            'register the provider through StoragePlugin',
-        ),
+      throw new Error(
+        'AzureBlobProvider.getSignedUrl needs a clock: pass now to the constructor, or ' +
+          'register the provider through StoragePlugin',
       );
     }
-    return this.#call('getSignedUrl', async () => {
+    const expiresOn = now === undefined ? undefined : signedExpiryDate(now(), expiresIn);
+    return await this.#call('getSignedUrl', async () => {
       const client = this.#client!;
       if (client.getSignedUrl !== undefined) {
-        return client.getSignedUrl(path, options.expiresIn);
+        return client.getSignedUrl(path, expiresIn);
       }
       const blob = this.#getBlockBlob(path);
       if (typeof blob.generateSasUrl !== 'function') throw signingRefusal();
       try {
         return await blob.generateSasUrl({
           permissions: 'r',
-          expiresOn: new Date(now!() + options.expiresIn * 1000),
+          expiresOn: expiresOn!,
         });
       } catch (error) {
         // The SDK refuses with a RangeError naming the shared key when the
@@ -743,12 +779,7 @@ export class AzureBlobProvider implements StorageProvider {
     const now = this.#now;
     if (now === undefined)
       throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl');
-    const expiresOn = new Date(now() + options.expiresIn * 1000);
-    // A whole number of seconds can still name a time past the last one a
-    // `Date` holds, which the SDK would fail on as an unclassified error.
-    if (Number.isNaN(expiresOn.getTime())) {
-      throw new RangeError('expiresIn names an expiry past the latest time a Date can hold');
-    }
+    const expiresOn = signedExpiryDate(now(), options.expiresIn);
     const blob = this.#uploadBlob(path, 'getSignedUploadUrl');
     if (typeof blob.generateSasUrl !== 'function') {
       throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl');

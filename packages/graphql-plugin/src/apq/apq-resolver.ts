@@ -8,6 +8,8 @@
  * @since 0.3.0
  */
 
+import { checks } from '../interfaces/option-checks.ts';
+import type { GraphqlApqOptions } from '../interfaces/options.ts';
 import type { ICacheStore, ILogger } from '@setu-ts/common';
 import { extractPersistedQuery, persistedQueryHash } from './persisted-query.ts';
 
@@ -114,6 +116,41 @@ export interface IApqResolver {
   }): Promise<ApqResolveResult> | ApqResolveResult;
 }
 
+/** Reads optional APQ settings.
+ * @since 0.15.0
+ */
+export function readApqOptions(
+  options: GraphqlApqOptions | undefined,
+): GraphqlApqOptions | undefined {
+  options = checks.object('apq', options);
+  if (options === undefined) return undefined;
+  // Validate the TTL even when the in-memory fallback does not use it.
+  const ttlSeconds = options.ttlSeconds;
+  if (
+    ttlSeconds !== undefined &&
+    (typeof ttlSeconds !== 'number' || !Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
+  ) {
+    throw new RangeError(
+      `GraphQL APQ: ttlSeconds must be a finite number of seconds above 0, received ` +
+        `${describeOption(ttlSeconds)}. Omit it for the 300-second default.`,
+    );
+  }
+  // The in-memory fallback evicts only when its size reaches the bound, so a
+  // `NaN` or `Infinity` bound never evicts and any client could grow it
+  // without limit by sending distinct document-and-hash pairs.
+  const maxEntries = options.maxEntries;
+  if (maxEntries !== undefined && (!Number.isInteger(maxEntries) || (maxEntries as number) < 1)) {
+    throw new RangeError(
+      `GraphQL APQ: maxEntries must be a whole number of at least 1, received ` +
+        `${describeOption(maxEntries)}. Omit it for the 1000-entry default.`,
+    );
+  }
+  return {
+    ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+    ...(maxEntries === undefined ? {} : { maxEntries: maxEntries as number }),
+  };
+}
+
 /**
  * APQ resolver that verifies hashes before caching.
  *
@@ -146,33 +183,7 @@ export class ApqResolver implements IApqResolver {
       logger?: Pick<ILogger, 'warn'>;
     },
   ) {
-    // Checked here so both entry points are guarded: `GraphqlPlugin({ apq })`
-    // builds this resolver at registration, and the class is barrel-exported.
-    // The memory and Redis stores throw for a non-finite TTL on every write and
-    // keep nothing for one at or below 0, so `NaN` (an unset
-    // `Number(env.APQ_TTL)`) failed each request that registered a document and
-    // `0` never cached one. Refused even without a cache store, where the LRU
-    // fallback ignores the TTL, so a value is not valid on one deployment only.
-    const ttlSeconds = options.ttlSeconds;
-    if (
-      ttlSeconds !== undefined &&
-      (typeof ttlSeconds !== 'number' || !Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
-    ) {
-      throw new RangeError(
-        `GraphQL APQ: ttlSeconds must be a finite number of seconds above 0, received ` +
-          `${describeOption(ttlSeconds)}. Omit it for the 300-second default.`,
-      );
-    }
-    // The in-memory fallback evicts only when its size reaches the bound, so a
-    // `NaN` or `Infinity` bound never evicts and any client could grow it
-    // without limit by sending distinct document-and-hash pairs.
-    const maxEntries = options.maxEntries;
-    if (maxEntries !== undefined && (!Number.isInteger(maxEntries) || maxEntries < 1)) {
-      throw new RangeError(
-        `GraphQL APQ: maxEntries must be a whole number of at least 1, received ` +
-          `${describeOption(maxEntries)}. Omit it for the 1000-entry default.`,
-      );
-    }
+    const { ttlSeconds, maxEntries } = readApqOptions(options) ?? {};
     if (store !== null) {
       this.#store = store;
     } else {

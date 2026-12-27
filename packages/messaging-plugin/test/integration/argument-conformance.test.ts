@@ -8,7 +8,7 @@ import { TracedBroker } from '../../src/tracing/traced-broker.ts';
 import { FAN_OUT_ARMS, fanOutPair } from '../fixtures/fan-out-backends.ts';
 import { recordingTelemetry } from '../fixtures/outbox.ts';
 
-const TOPIC = 'A message topic must be a non-empty string';
+const TOPIC = 'A message topic must be non-blank text';
 const HANDLER = 'A message handler must be a function';
 const handler = (): void => {};
 /** Segments a broker does not read as a wildcard, and so refuses to subscribe to. */

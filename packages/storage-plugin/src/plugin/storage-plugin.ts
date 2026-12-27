@@ -16,6 +16,7 @@ import {
   CAPABILITIES,
   createCachedProbe,
   PLUGIN_PRIORITY,
+  optionChecks,
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type { StoragePluginOptions, StorageProviderType } from '../interfaces/index.ts';
@@ -31,10 +32,10 @@ import {
   StorageObservationCollector,
 } from '../diagnostics/storage-observations.ts';
 import { MemoryProvider } from '../providers/memory-provider.ts';
-import { LocalStorageProvider } from '../providers/local-provider.ts';
-import { S3Provider } from '../providers/s3-provider.ts';
-import { GcsProvider } from '../providers/gcs-provider.ts';
-import { AzureBlobProvider } from '../providers/azure-provider.ts';
+import { LocalStorageProvider, readLocalRoot } from '../providers/local-provider.ts';
+import { S3Provider, readS3ProviderOptions } from '../providers/s3-provider.ts';
+import { GcsProvider, readGcsProviderOptions } from '../providers/gcs-provider.ts';
+import { AzureBlobProvider, readAzureBlobProviderOptions } from '../providers/azure-provider.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -49,20 +50,63 @@ const PROBE_TTL_MS = 5000;
 /** Bound on one reachability probe, in milliseconds. */
 const PROBE_TIMEOUT_MS = 2000;
 
+const checks = optionChecks(PLUGIN_NAME);
+const providers = ['memory', 'local', 's3', 'b2', 'gcs', 'azure'] as const;
+
+/** Checks the chosen provider's options once, before any application exists. */
+function readProviderOptions(options: StoragePluginOptions | undefined): StoragePluginOptions {
+  const config: StoragePluginOptions = checks.object('options', options) ?? {};
+  checks.oneOf('provider', config.provider, providers);
+  switch (config.provider) {
+    case 'local':
+      return { provider: 'local', options: { rootDir: readLocalRoot(config.options) } };
+    case 's3':
+      return { provider: 's3', options: readS3ProviderOptions(config.options) };
+    case 'b2': {
+      const b2 = readS3ProviderOptions(config.options);
+      // Backblaze regions are named like `us-west-004`; there is no default
+      // that is a real Backblaze host, so one of the two (or an injected client) must be given.
+      if (b2.region === undefined && b2.endpoint === undefined && b2.client === undefined) {
+        throw new Error(
+          "storage-plugin: the 'b2' provider needs options.region (a Backblaze region such as " +
+            "'us-west-004') or options.endpoint",
+        );
+      }
+      // A Backblaze endpoint names its region (`s3.<region>.backblazeb2.com`),
+      // which SigV4 signs with; any other endpoint signs with `us-east-1`, as
+      // an S3-compatible server expects.
+      const region = b2.region ?? b2RegionFromEndpoint(b2.endpoint) ?? 'us-east-1';
+      const endpoint = b2.endpoint ?? `https://s3.${region}.backblazeb2.com`;
+      return { provider: 'b2', options: { ...b2, region, endpoint } };
+    }
+    case 'gcs':
+      return { provider: 'gcs', options: readGcsProviderOptions(config.options) };
+    case 'azure':
+      return { provider: 'azure', options: readAzureBlobProviderOptions(config.options) };
+    default:
+      return { provider: 'memory' };
+  }
+}
+
 /**
  * Builds the provider adapter for the configured backend.
  *
- * Takes the whole discriminated {@linkcode StoragePluginOptions} rather than a
- * loose `(type, options)` pair, so each arm reads its own option shape directly
- * — the five `options as XProviderOptions` casts this used to carry existed
- * only because the union could not be narrowed.
+ * The options are checked here too, for a caller that skips the plugin.
  *
  * @param config - The plugin configuration, narrowed per arm
  * @param runtime - The runtime environment services (for `LocalStorageProvider`)
  * @returns The provider adapter
- * @throws {Error} If the provider type is unsupported
+ * @throws {TypeError | RangeError} If the provider or one of its options is not usable
  */
 export function createProvider(
+  config: StoragePluginOptions,
+  runtime: IRuntimeServices,
+): StorageProvider {
+  return createCheckedProvider(readProviderOptions(config), runtime);
+}
+
+/** Builds the provider for options {@linkcode readProviderOptions} has checked. */
+function createCheckedProvider(
   config: StoragePluginOptions,
   runtime: IRuntimeServices,
 ): StorageProvider {
@@ -74,101 +118,23 @@ export function createProvider(
   const timing = (): ReturnType<typeof resolveProbeTiming> => resolveProbeTiming(runtime);
 
   switch (config.provider) {
-    case undefined:
-    case 'memory':
-      return new MemoryProvider(now);
-
     case 'local':
       // `platform` is threaded in so a write-probe failure can name the Deno
       // flag that fixes it (X8-9) without this provider reaching a runtime API.
       return new LocalStorageProvider(runtime.fs, config.options, () => runtime.platform());
 
-    case 's3': {
-      const s3Opts = config.options;
-      return new S3Provider(
-        {
-          region: s3Opts.region,
-          bucket: s3Opts.bucket,
-          accessKeyId: s3Opts.accessKeyId,
-          secretAccessKey: s3Opts.secretAccessKey,
-          endpoint: s3Opts.endpoint,
-          requestTimeoutMs: s3Opts.requestTimeoutMs,
-          client: s3Opts.client,
-        },
-        { name: 's3', timing: timing() },
-      );
-    }
-
-    case 'b2': {
-      // Backblaze B2: first-class S3-compatible preset.
-      // Backblaze regions are named like `us-west-004`; there is no default
-      // that is a real Backblaze host, so one of the two (or an injected client) must be given.
-      const b2Opts = config.options;
-      if (
-        b2Opts.region === undefined &&
-        b2Opts.endpoint === undefined &&
-        b2Opts.client === undefined
-      ) {
-        throw new Error(
-          "storage-plugin: the 'b2' provider needs options.region (a Backblaze region such as " +
-            "'us-west-004') or options.endpoint",
-        );
-      }
-      // A Backblaze endpoint names its region (`s3.<region>.backblazeb2.com`),
-      // which SigV4 signs with; any other endpoint signs with `us-east-1`, as
-      // an S3-compatible server expects.
-      const region = b2Opts.region ?? b2RegionFromEndpoint(b2Opts.endpoint) ?? 'us-east-1';
-      const endpoint = b2Opts.endpoint ?? `https://s3.${region}.backblazeb2.com`;
-      return new S3Provider(
-        {
-          region,
-          bucket: b2Opts.bucket,
-          accessKeyId: b2Opts.accessKeyId,
-          secretAccessKey: b2Opts.secretAccessKey,
-          endpoint,
-          requestTimeoutMs: b2Opts.requestTimeoutMs,
-          client: b2Opts.client,
-        },
-        { name: 'b2', timing: timing() },
-      );
-    }
+    case 's3':
+    case 'b2':
+      return new S3Provider(config.options, { name: config.provider, timing: timing() });
 
     case 'gcs':
-      return new GcsProvider(
-        {
-          projectId: config.options.projectId,
-          bucket: config.options.bucket,
-          endpoint: config.options.endpoint,
-          endpointAuth: config.options.endpointAuth,
-          requestTimeoutMs: config.options.requestTimeoutMs,
-          client: config.options.client,
-        },
-        now,
-        timing(),
-        runtime.env,
-      );
+      return new GcsProvider(config.options, now, timing(), runtime.env);
 
     case 'azure':
-      return new AzureBlobProvider(
-        {
-          connectionString: config.options.connectionString,
-          accountName: config.options.accountName,
-          accountKey: config.options.accountKey,
-          containerName: config.options.containerName,
-          endpoint: config.options.endpoint,
-          requestTimeoutMs: config.options.requestTimeoutMs,
-          client: config.options.client,
-        },
-        now,
-        timing(),
-      );
+      return new AzureBlobProvider(config.options, now, timing());
 
-    default: {
-      // Unreachable through the typed surface; reached only when a JavaScript
-      // caller passes a provider name the union does not carry.
-      const unknownProvider: string = (config as { provider: string }).provider;
-      throw new Error(`Unsupported storage provider: ${unknownProvider}`);
-    }
+    default:
+      return new MemoryProvider(now);
   }
 }
 
@@ -214,11 +180,11 @@ export function b2RegionFromEndpoint(endpoint: string | undefined): string | und
  * @returns The plugin instance
  */
 export function StoragePlugin(options?: StoragePluginOptions): IPlugin {
-  const config: StoragePluginOptions = options ?? {};
+  const config = readProviderOptions(options);
   const providerType = config.provider ?? DEFAULT_PROVIDER;
   // M98m: validated here, before any application exists.
   const diagnosticsAlias =
-    config.diagnostics === undefined ? null : compileStorageDiagnosticsAlias(config.diagnostics);
+    options?.diagnostics === undefined ? null : compileStorageDiagnosticsAlias(options.diagnostics);
 
   return {
     name: PLUGIN_NAME,
@@ -228,7 +194,7 @@ export function StoragePlugin(options?: StoragePluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
-      const provider = createProvider(config, ctx.runtime);
+      const provider = createCheckedProvider(config, ctx.runtime);
       await provider.connect();
 
       const service = new StorageService(provider);

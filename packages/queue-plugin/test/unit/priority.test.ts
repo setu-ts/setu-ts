@@ -237,6 +237,7 @@ describe('the SQS priority refusal (plan M149 D4)', () => {
         send: async () => ({}),
         receive: async () => ({ messages: [] }),
         delete: async () => ({}),
+        changeVisibility: async () => ({}),
         close: async () => {},
       } as never,
     });
@@ -272,6 +273,7 @@ describe('the SQS priority refusal (plan M149 D4)', () => {
         send: async () => ({}),
         receive: async () => ({ messages: [] }),
         delete: async () => ({}),
+        changeVisibility: async () => ({}),
         close: async () => {},
       } as never,
     });

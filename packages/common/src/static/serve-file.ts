@@ -10,6 +10,7 @@
  * @module
  */
 
+import { callbackAnswers, optionChecks } from '../checks.ts';
 import type { HandlerResult, IRequestContext } from '../http.ts';
 import type { IFileSystem, StatResult } from '../runtime.ts';
 import { resolveCacheControl } from './cache-control.ts';
@@ -26,6 +27,8 @@ import {
   parseRange,
   shouldHonourRange,
 } from './range.ts';
+
+const checks = optionChecks('common');
 
 /**
  * Options for {@linkcode sendStaticFile}.
@@ -49,7 +52,7 @@ export interface SendStaticFileOptions {
    * `Cache-Control`: a fixed value, a per-path callback, or (absent) the
    * default — `immutable` for a content-hashed name, `must-revalidate` otherwise.
    */
-  readonly cacheControl?: string | ((requestPath: string) => string) | undefined;
+  readonly cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
   /**
    * Send `ETag` and answer `If-None-Match`/`If-Modified-Since` with 304 (default `true`). Only a
    * stat with an `mtime` yields validators: without one no `ETag` is sent, and only
@@ -94,8 +97,29 @@ export function sendStaticFile(
   ctx: IRequestContext,
   options: SendStaticFileOptions,
 ): Promise<HandlerResult> {
+  return sendFile(ctx, options, false);
+}
+
+/** Sends the selected file with the caller's filesystem policy.
+ * @since 0.15.0
+ */
+export function sendFile(
+  ctx: IRequestContext,
+  options: SendStaticFileOptions,
+  route: boolean,
+): Promise<HandlerResult> {
   const { fs, path, stat, contains, ...rest } = options;
+  const policy = rest.cacheControl;
+  let cacheControl = policy;
+  if (!route && typeof policy === 'function') {
+    const answers = callbackAnswers('common', 'cacheControl');
+    cacheControl = async (requestPath) => {
+      const answer = answers.sync(await policy.call(options, requestPath));
+      return typeof answer === 'string' ? answer : answers.text(answer);
+    };
+  }
   if (
+    !route &&
     rest.maxBufferBytes !== undefined &&
     (!Number.isFinite(rest.maxBufferBytes) || rest.maxBufferBytes < 0)
   ) {
@@ -104,7 +128,16 @@ export function sendStaticFile(
       new RangeError('sendStaticFile maxBufferBytes must be a finite, non-negative number'),
     );
   }
-  return serveFile(ctx, fs, path, stat, { ...rest, contains });
+  return serveFile(ctx, fs, path, stat, { ...rest, cacheControl, contains }, route);
+}
+
+async function cacheControlFor(
+  requestPath: string,
+  policy: SendStaticFileOptions['cacheControl'],
+): Promise<string> {
+  return typeof policy === 'function'
+    ? await policy(requestPath)
+    : resolveCacheControl(requestPath, { cacheControl: policy });
 }
 
 /**
@@ -124,7 +157,7 @@ async function serveFile(
   fullPath: string,
   stat: StatResult,
   options: {
-    cacheControl?: string | ((requestPath: string) => string) | undefined;
+    cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
     /**
      * The request path of the ORIGINAL resource — drives Cache-Control. Never
      * the `.br`/`.gz` sidecar's path, so a hashed asset keeps its policy
@@ -137,16 +170,14 @@ async function serveFile(
     maxBufferBytes?: number | undefined;
     contains?: ((path: string) => Promise<boolean>) | undefined;
   },
+  route: boolean,
 ): Promise<HandlerResult> {
-  const {
-    cacheControl,
-    requestPath,
-    etag = true,
-    ranges = true,
-    compressed = true,
-    maxBufferBytes = 1_048_576,
-    contains,
-  } = options;
+  const { cacheControl, requestPath, maxBufferBytes = 1_048_576, contains } = options;
+
+  const etag = (route ? options.etag : checks.boolean('etag', options.etag)) ?? true;
+  const ranges = (route ? options.ranges : checks.boolean('ranges', options.ranges)) ?? true;
+  const compressed =
+    (route ? options.compressed : checks.boolean('compressed', options.compressed)) ?? true;
 
   let selected = {
     path: fullPath,
@@ -158,16 +189,19 @@ async function serveFile(
   // validators to be compared with the selected representation, not its source.
   if (compressed) {
     const acceptEncoding = ctx.request.headers.get('Accept-Encoding') ?? undefined;
-    const sidecar = await findPrecompressedSidecar({
-      fs,
-      originalPath: fullPath,
-      originalStat: stat,
-      acceptEncoding,
-    });
+    const sidecar = await findPrecompressedSidecar(
+      {
+        fs,
+        originalPath: fullPath,
+        originalStat: stat,
+        acceptEncoding,
+      },
+      route,
+    );
 
     // A sidecar is a path the caller never resolved: a symlinked `app.js.br`
     // pointing outside the served root must not be served in place of the file.
-    if (sidecar && (contains === undefined || (await contains(sidecar.path)))) {
+    if (sidecar && (contains === undefined || (await contains(sidecar.path)) === true)) {
       // `findPrecompressedSidecar` already stat'ed it; re-statting would cost a
       // second filesystem round trip per compressed request.
       selected = {
@@ -187,7 +221,7 @@ async function serveFile(
   ) {
     const response = ctx.response
       .status(304)
-      .header('Cache-Control', resolveCacheControl(requestPath, { cacheControl }))
+      .header('Cache-Control', await cacheControlFor(requestPath, cacheControl))
       .appendHeader('Vary', 'Accept-Encoding');
     if (selected.contentEncoding) {
       response.header('Content-Encoding', selected.contentEncoding);
@@ -205,7 +239,7 @@ async function serveFile(
     if (shouldReturn304({ etag: true, stat: selected.stat, ifNoneMatch, ifModifiedSince })) {
       const response = ctx.response
         .status(304)
-        .header('Cache-Control', resolveCacheControl(requestPath, { cacheControl }))
+        .header('Cache-Control', await cacheControlFor(requestPath, cacheControl))
         .appendHeader('Vary', 'Accept-Encoding');
       const etagValue = computeETag(selected.stat);
       response.header('ETag', etagValue);
@@ -217,16 +251,24 @@ async function serveFile(
     }
   }
 
-  return serveCompressedFile(ctx, fs, selected.path, selected.stat, selected.contentEncoding, {
-    cacheControl,
-    // The ORIGINAL path, so a hashed asset keeps `immutable` when a sidecar is
-    // negotiated. The sidecar path never matches the content-hash pattern.
-    requestPath,
-    etag,
-    ranges,
-    maxBufferBytes,
-    contentType: selected.contentEncoding ? getOriginalContentType(fullPath) : undefined,
-  });
+  return serveCompressedFile(
+    ctx,
+    fs,
+    selected.path,
+    selected.stat,
+    selected.contentEncoding,
+    {
+      cacheControl,
+      // The ORIGINAL path, so a hashed asset keeps `immutable` when a sidecar is
+      // negotiated. The sidecar path never matches the content-hash pattern.
+      requestPath,
+      etag,
+      ranges,
+      maxBufferBytes,
+      contentType: selected.contentEncoding ? getOriginalContentType(fullPath) : undefined,
+    },
+    route,
+  );
 }
 
 /**
@@ -248,7 +290,7 @@ async function serveCompressedFile(
   stat: StatResult,
   contentEncoding: string | undefined,
   options: {
-    cacheControl?: string | ((requestPath: string) => string) | undefined;
+    cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
     /**
      * The request path of the ORIGINAL resource — drives Cache-Control. Never
      * the `.br`/`.gz` sidecar's path, so a hashed asset keeps its policy
@@ -260,6 +302,7 @@ async function serveCompressedFile(
     maxBufferBytes?: number | undefined;
     contentType?: string | undefined;
   },
+  route: boolean,
 ): Promise<HandlerResult> {
   const {
     cacheControl,
@@ -271,7 +314,7 @@ async function serveCompressedFile(
   } = options;
 
   const fileContentType = contentType ?? contentTypeFor(fullPath);
-  const cacheControlValue = resolveCacheControl(requestPath, { cacheControl });
+  const cacheControlValue = await cacheControlFor(requestPath, cacheControl);
   const etagValue = etag && stat.mtime !== undefined ? computeETag(stat) : undefined;
 
   // Range applies to GET only (RFC 9110 §14.2): a HEAD with a Range gets the
@@ -351,18 +394,18 @@ async function serveCompressedFile(
     }
   }
 
-  // Full file response. As on the range path above, a HEAD carries no body, so
-  // nothing is opened for it — otherwise every HEAD on a file larger than
-  // `maxBufferBytes` would leak the descriptor the stream holds.
+  // A file route checks readability on HEAD and closes the stream before responding.
   const isHead = ctx.request.method === 'HEAD';
   let body: Uint8Array | ReadableStream<Uint8Array> | undefined;
-  if (!isHead) {
+  if (!isHead || route) {
     if (fs.readStream && stat.size > maxBufferBytes) {
       body = await fs.readStream(fullPath);
     } else {
       body = await fs.readFile(fullPath);
     }
   }
+
+  if (isHead && body instanceof ReadableStream) await body.cancel();
 
   const response = ctx.response
     .status(200)

@@ -120,7 +120,9 @@ describe('static-plugin containment of second paths', () => {
   it('answers 404 for a file whose real path cannot be resolved', async () => {
     const fs = {
       realPath: (path: string) =>
-        path === root ? Promise.resolve(root) : Promise.reject(new Error('ENAMETOOLONG')),
+        path === root
+          ? Promise.resolve(root)
+          : Promise.reject(Object.assign(new Error('name too long'), { code: 'ENAMETOOLONG' })),
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 6 }),
       readFile: () => Promise.resolve(new TextEncoder().encode('SECRET')),
     };

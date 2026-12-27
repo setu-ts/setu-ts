@@ -42,7 +42,7 @@ describe('Redis Streams redelivery', () => {
           consumerRetry: {
             maxAttempts: retryable ? 2 : 1,
             delaysMs: [20],
-            isRetryable: () => retryable,
+            isRetryable: () => Promise.resolve(retryable),
           },
         });
         let failedCalls = 0;

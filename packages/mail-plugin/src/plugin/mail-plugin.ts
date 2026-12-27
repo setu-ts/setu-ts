@@ -28,6 +28,14 @@ import { SmtpProvider } from '../providers/smtp-provider.ts';
 import { SesProvider } from '../providers/ses-provider.ts';
 import { SendGridProvider } from '../providers/sendgrid-provider.ts';
 import type { MailPluginOptions } from '../interfaces/index.ts';
+import {
+  checks,
+  readLogOptions,
+  readSendGridOptions,
+  readSesOptions,
+  readSmtpOptions,
+  readTemplates,
+} from '../option-checks.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -155,12 +163,39 @@ function validateInterceptors(value: unknown): readonly MailInterceptor[] | unde
  * @since 0.1.0
  */
 export function MailPlugin(options?: MailPluginOptions): IPlugin {
-  const providerType = options?.provider ?? DEFAULT_PROVIDER;
-  const providerOptions = options?.options ?? {};
+  const checked = checks.object('options', options);
+  const providerType =
+    checks.oneOf('provider', checked?.provider, ['log', 'smtp', 'ses', 'sendgrid'] as const) ??
+    DEFAULT_PROVIDER;
+  const providerOptions = checks.object('options.options', checked?.options);
+  if (providerOptions !== undefined) {
+    switch (providerType) {
+      case 'smtp':
+        readSmtpOptions(providerOptions);
+        break;
+      case 'ses':
+        readSesOptions(providerOptions);
+        break;
+      case 'sendgrid':
+        readSendGridOptions(providerOptions);
+        break;
+      case 'log':
+        readLogOptions(providerOptions);
+        break;
+    }
+  }
+  const defaults = checks.object('defaults', checked?.defaults);
+  if (defaults !== undefined) {
+    checks.text('defaults.from', defaults.from);
+  }
+  const templates = readTemplates(
+    checked?.templates as Readonly<Record<string, unknown>> | undefined,
+  );
+  const events = checks.object('events', checked?.events);
+  const eventOptions = resolveMailEventOptions(events ?? {});
   // Refused at creation, before the plugin can be registered: a malformed
   // interceptor list is a configuration error, not a first-send surprise.
-  const interceptors = validateInterceptors(options?.interceptors);
-  const eventOptions = resolveMailEventOptions(options?.events);
+  const interceptors = validateInterceptors(checked?.interceptors);
 
   return {
     name: PLUGIN_NAME,
@@ -179,12 +214,9 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
       // be the error the developer sees — not masked by, or paid for after,
       // the provider's lazy SDK import. Resolved once, here, so it fails at
       // startup naming both remedies rather than on the first `sendTemplate`.
-      const templates = new TemplateEngine(
-        options?.templates,
-        resolveViewEngine(ctx, options?.templates),
-      );
+      const engine = new TemplateEngine(templates, resolveViewEngine(ctx, templates));
 
-      const provider = createProvider(providerType, providerOptions, ctx);
+      const provider = createProvider(providerType, providerOptions ?? {}, ctx);
       await provider.connect();
       // The event source is created before the mailer and handed to it as the
       // `onEvent` sink, so every lifecycle event a send produces is dispatched
@@ -202,8 +234,8 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
       // reachability probe is cached and bounded: this indicator and every
       // email channel in `notification-plugin` ask the same question, and the
       // cache has to sit where they meet or each caller hits the transport.
-      const service = new MailService(provider, templates, {
-        ...buildServiceOptions(options),
+      const service = new MailService(provider, engine, {
+        ...buildServiceOptions(defaults),
         ...(interceptors === undefined ? {} : { interceptors }),
         onEvent: (event) => eventSource.dispatch(event),
         probeTiming: resolveProbeTiming(ctx.runtime),
@@ -291,9 +323,9 @@ function buildLogOptions(options: MailProviderOptions, ctx: IPluginContext): Log
 }
 
 /** Builds {@linkcode MailService} options without assigning `undefined`. */
-function buildServiceOptions(options?: MailPluginOptions): { defaultFrom?: string } {
+function buildServiceOptions(defaults?: { from?: string }): { defaultFrom?: string } {
   const result: { defaultFrom?: string } = {};
-  const from = options?.defaults?.from;
+  const from = defaults?.from;
   if (from !== undefined) {
     result.defaultFrom = from;
   }

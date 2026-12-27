@@ -65,10 +65,15 @@ export interface LocaleMiddlewareOptions {
   /**
    * A tenant's default locale, consulted after `Accept-Language` when the
    * request carries a resolved tenant (the tenancy middleware runs at 40,
-   * before this one at 45). Its answer is matched like any candidate. A throw
-   * propagates: this is application code, not client input.
+   * before this one at 45). It may answer with a promise. A non-blank string
+   * answer is matched like any candidate; `null` and `undefined` mean no
+   * tenant default. Any other answer means no tenant default and is warned
+   * about once. A throw or a rejection propagates: this is application code,
+   * not client input.
    */
-  readonly tenantLocale?: (tenant: ITenant) => string | undefined;
+  readonly tenantLocale?: (
+    tenant: ITenant,
+  ) => string | null | undefined | Promise<string | null | undefined>;
 }
 
 /**
@@ -100,7 +105,9 @@ export type LocalizationPluginOptions = {
    */
   readonly timeZone?: string;
   /** A tenant's default locale; see {@linkcode LocaleMiddlewareOptions.tenantLocale}. */
-  readonly tenantLocale?: (tenant: ITenant) => string | undefined;
+  readonly tenantLocale?: (
+    tenant: ITenant,
+  ) => string | null | undefined | Promise<string | null | undefined>;
   /** How the global resolution middleware is registered. */
   readonly middleware?: {
     /** Register the global middleware. Default `true`. */

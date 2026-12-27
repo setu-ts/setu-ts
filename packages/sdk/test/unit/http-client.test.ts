@@ -586,7 +586,7 @@ describe('HttpClient', () => {
     expect(res.data).toBeUndefined();
   });
 
-  it('rejects an absolute URL path so per-origin policy cannot be bypassed', async () => {
+  it('accepts only relative request paths', async () => {
     const { client, calls } = buildClient();
     for (const path of ['https://evil.example.com/steal', 'http://evil.example.com/x']) {
       await expect(client.request({ method: 'GET', path })).rejects.toThrow(/must be relative/);

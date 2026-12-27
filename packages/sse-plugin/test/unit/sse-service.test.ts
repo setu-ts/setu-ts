@@ -32,8 +32,10 @@ describe('SseService', () => {
   it.each([Number.NaN, -1, 2.5, Infinity, 2 ** 31])(
     'refuses a heartbeat that would become a 1 ms timer (%s)',
     (heartbeatMs) => {
-      expect(() => new SseService({ heartbeatMs }, createFakeRuntime())).toThrow(
-        'heartbeatMs must be a whole number of milliseconds',
+      const build = (): void => void new SseService({ heartbeatMs }, createFakeRuntime());
+      expect(build).toThrow(RangeError);
+      expect(build).toThrow(
+        /^sse-plugin: 'heartbeatMs' must be a whole number at least 0 at most 2147483647 \(finite\); received /,
       );
     },
   );
@@ -41,8 +43,10 @@ describe('SseService', () => {
   it.each([-1, 1.5, Number.NaN, 2_147_483_648])(
     'refuses a retryMs that is not a whole number from 0 to 2147483647 (%s)',
     (retryMs) => {
-      expect(() => new SseService({ retryMs }, createFakeRuntime())).toThrow(
-        'SsePlugin: retryMs must be a whole number of milliseconds from 0 to 2147483647.',
+      const build = (): void => void new SseService({ retryMs }, createFakeRuntime());
+      expect(build).toThrow(RangeError);
+      expect(build).toThrow(
+        /^sse-plugin: 'retryMs' must be a whole number at least 0 at most 2147483647 \(finite\); received /,
       );
     },
   );

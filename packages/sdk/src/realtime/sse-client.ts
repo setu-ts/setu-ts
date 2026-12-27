@@ -1,5 +1,13 @@
 /** Fetch-based SSE client with resume and reconnect support. */
 
+import { observeCallback } from '@setu-ts/common/checks';
+import {
+  checks,
+  endpoint,
+  reconnectOptions,
+  readHeaders,
+  suppliedFetch,
+} from '../http/client-checks.ts';
 import type { IClientTiming } from '../http/contracts.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
 import type {
@@ -9,7 +17,6 @@ import type {
   SseClientState,
   SseEvent,
   SseEventMap,
-  SseReconnectOptions,
 } from './sse-contracts.ts';
 import { SseFrameParser } from './sse-frame-parser.ts';
 import { STABLE_CONNECTION_MS } from './websocket-contracts.ts';
@@ -21,12 +28,16 @@ const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
 export function createSseClient<TEvents extends SseEventMap>(
   options: SseClientOptions<TEvents>,
 ): ISseClient {
-  return new SseClient(options, options.timing ?? createDefaultClientTiming());
+  return new SseClient(options, options?.timing ?? createDefaultClientTiming());
 }
 
 /** Internal implementation retained behind the public interface. */
 class SseClient<TEvents extends SseEventMap> implements ISseClient {
-  readonly #options: SseClientOptions<TEvents>;
+  readonly #options: Pick<SseClientOptions<TEvents>, 'url' | 'onEvent'> & {
+    [
+      K in 'parse' | 'onError' | 'onStateChange' | 'reconnect' | 'headers' | 'fetch'
+    ]: SseClientOptions<TEvents>[K];
+  };
   readonly #timing: IClientTiming;
   readonly #controller = new AbortController();
   #state: SseClientState = 'connecting';
@@ -35,8 +46,17 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
   #openedAt: number | undefined;
 
   constructor(options: SseClientOptions<TEvents>, timing: IClientTiming) {
-    this.#validate(options.reconnect);
-    this.#options = options;
+    options = checks.required.object('options', options);
+    this.#options = {
+      url: endpoint('url', options.url, ['http:', 'https:'], globalThis.location?.href).address,
+      reconnect: reconnectOptions(options.reconnect),
+      parse: checks.func('parse', options.parse)?.bind(options),
+      onError: checks.func('onError', options.onError)?.bind(options),
+      onStateChange: checks.func('onStateChange', options.onStateChange)?.bind(options),
+      headers: readHeaders(options.headers),
+      fetch: suppliedFetch(options.fetch),
+      onEvent: checks.required.func('onEvent', options.onEvent).bind(options),
+    };
     this.#timing = timing;
     if (options.signal?.aborted) {
       this.#setState('closed');
@@ -80,7 +100,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
         // A server retry hint can exceed native timer bounds. Apply the configured ceiling.
         delay = Math.min(this.#serverRetryMs ?? baseDelay, maxDelay);
       }
-      if (failed) this.#options.onError?.(failure);
+      if (failed) this.#reportError(failure);
 
       if (this.#isClosed() || !this.#canReconnect(attempts)) {
         this.close();
@@ -149,6 +169,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
     readonly data?: string;
     readonly retry?: number;
   }): Promise<void> {
+    if (this.#isClosed()) return;
     if (frame.retry !== undefined) this.#serverRetryMs = frame.retry;
     if (frame.id !== undefined) this.#lastEventId = frame.id;
     if (frame.data === undefined) return;
@@ -157,8 +178,14 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
       data: frame.data,
       ...(frame.id === undefined ? {} : { id: frame.id }),
     };
+    // A failure of either callback ends this connection: it is reported and the
+    // client reconnects from the id above, with the usual delay and limit.
     const parsed =
-      this.#options.parse === undefined ? JSON.parse(raw.data) : this.#options.parse(raw);
+      this.#options.parse === undefined
+        ? (JSON.parse(raw.data) as TEvents[keyof TEvents])
+        : await this.#options.parse(raw);
+    // The caller may have closed the client while `parse` was pending.
+    if (this.#isClosed()) return;
     const event: SseEvent<keyof TEvents & string, TEvents[keyof TEvents]> = {
       event: raw.event as keyof TEvents & string,
       data: parsed,
@@ -179,22 +206,17 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
   #setState(next: SseClientState): void {
     if (this.#state === next) return;
     this.#state = next;
-    this.#options.onStateChange?.(next);
+    observeCallback(
+      () => this.#options.onStateChange?.(next),
+      (error) => this.#reportError(error),
+    );
   }
 
-  #validate(reconnect: SseReconnectOptions | undefined): void {
-    if (
-      reconnect?.maxAttempts !== undefined &&
-      (!Number.isInteger(reconnect.maxAttempts) || reconnect.maxAttempts < 0)
-    ) {
-      throw new Error('reconnect.maxAttempts must be a non-negative integer.');
-    }
-    if (!isNonNegativeFinite(reconnect?.delayMs)) {
-      throw new Error('reconnect.delayMs must be a finite non-negative number.');
-    }
-    if (!isNonNegativeFinite(reconnect?.maxDelayMs)) {
-      throw new Error('reconnect.maxDelayMs must be a finite non-negative number.');
-    }
+  #reportError(error: unknown): void {
+    observeCallback(
+      () => this.#options.onError?.(error),
+      () => {},
+    );
   }
 }
 
@@ -208,9 +230,4 @@ function isAbortError(error: unknown): boolean {
   return (
     typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
   );
-}
-
-/** Rejects timer values that native platforms would coerce into a hot loop. */
-function isNonNegativeFinite(value: number | undefined): boolean {
-  return value === undefined || (Number.isFinite(value) && value >= 0);
 }

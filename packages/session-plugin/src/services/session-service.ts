@@ -8,6 +8,8 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
+import { checkResolvedSessionConfig } from '../options.ts';
 import type {
   ILogger,
   IRequestContext,
@@ -154,9 +156,16 @@ export class SessionService implements ISessionService {
     deps: SessionServiceDeps,
     store?: ISessionStore,
   ) {
-    this.#config = config;
+    this.#config = checkResolvedSessionConfig(config);
     this.#ring = ring;
-    this.#deps = deps;
+    const checks = optionChecks('session-plugin').required;
+    const source = checks.object('deps', deps);
+    this.#deps = {
+      subtle: source.subtle,
+      randomBytes: checks.func('randomBytes', source.randomBytes).bind(source),
+      now: checks.func('now', source.now).bind(source),
+      uuid: checks.func('uuid', source.uuid).bind(source),
+    };
     this.#store = store;
   }
 

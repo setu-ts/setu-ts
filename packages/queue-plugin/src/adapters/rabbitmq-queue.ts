@@ -34,6 +34,7 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import { checks } from '../options.ts';
 
 /**
  * Lazily load amqplib at runtime.
@@ -86,12 +87,6 @@ async function resolveClient(
   runtime: IRuntimeServices,
 ): Promise<IAmqpQueueConnection> {
   if (injectedClient !== undefined) {
-    if (!validateClient(injectedClient)) {
-      throw new Error(
-        'Injected AMQP client does not match the required structural shape ' +
-          '(needs: createChannel, close)',
-      );
-    }
     return injectedClient;
   }
   const amqplib = await loadAmqplib();
@@ -266,12 +261,50 @@ export const DEFAULT_PUBLISH_TIMEOUT_MS = 15_000;
  * @throws {RangeError} When the value is outside `0`–`2147483647` or not finite
  */
 export function resolvePublishTimeoutMs(value: number | undefined): number {
-  const resolved = value ?? DEFAULT_PUBLISH_TIMEOUT_MS;
+  const resolved = value === undefined ? DEFAULT_PUBLISH_TIMEOUT_MS : value;
   const refusal = deadlineRangeError('queue-plugin: options.publishTimeoutMs', resolved);
   if (refusal !== null) {
     throw refusal;
   }
   return resolved;
+}
+
+const DEFAULT_PREFIX = 'he.queue';
+
+/**
+ * Checks the RabbitMQ options, for `QueuePlugin` and for `RabbitMqQueue` itself.
+ *
+ * @param options - The options as given
+ * @returns Nothing
+ * @throws {TypeError} When an option has the wrong type
+ * @throws {RangeError} When `publishTimeoutMs` is out of its range, or `prefix`
+ *   leaves no room for a job name
+ * @throws {Error} When the given connection lacks a method the queue uses
+ * @internal
+ */
+export function checkRabbitMqQueueOptions(options: RabbitMqQueueOptions | undefined): void {
+  const given = checks.object('options', options);
+  if (given === undefined) return;
+  resolvePublishTimeoutMs(given.publishTimeoutMs);
+  if (given.persistentMessages !== undefined && typeof given.persistentMessages !== 'boolean') {
+    throw new TypeError('queue-plugin: options.persistentMessages must be a boolean');
+  }
+  checks.text('url', given.url);
+  if (given.client !== undefined && !validateClient(given.client)) {
+    throw new Error(
+      'Injected AMQP client does not match the required structural shape ' +
+        '(needs: createChannel, close)',
+    );
+  }
+  const prefix = checks.text('prefix', given.prefix) ?? DEFAULT_PREFIX;
+  // Refused here rather than at the first queue declaration, which would
+  // leave the channel waiting for a reply forever (see fitsAmqpShortString).
+  if (!fitsAmqpShortString(`${prefix}.x.ready`)) {
+    throw new RangeError(
+      "RabbitMqQueue: prefix leaves no room for a job name within AMQP's 255 UTF-8 bytes",
+    );
+  }
+  checks.func('reportWarning', given.reportWarning);
 }
 
 /**
@@ -486,17 +519,11 @@ export class RabbitMqQueue implements QueueAdapter {
    * @param options - RabbitMQ connection and configuration options
    */
   constructor(runtime: IRuntimeServices, options?: RabbitMqQueueOptions) {
+    checkRabbitMqQueueOptions(options);
     this.#runtime = runtime;
     this.#url = options?.url ?? 'amqp://localhost:5672';
     this.#injectedClient = options?.client;
-    this.#prefix = options?.prefix ?? 'he.queue';
-    // Refused here rather than at the first queue declaration, which would
-    // leave the channel waiting for a reply forever (see fitsAmqpShortString).
-    if (!fitsAmqpShortString(`${this.#prefix}.x.ready`)) {
-      throw new RangeError(
-        "RabbitMqQueue: prefix leaves no room for a job name within AMQP's 255 UTF-8 bytes",
-      );
-    }
+    this.#prefix = options?.prefix ?? DEFAULT_PREFIX;
     this.#persistentMessages = options?.persistentMessages ?? true;
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#reportWarning = options?.reportWarning;

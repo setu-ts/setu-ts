@@ -11,10 +11,6 @@
  * @module
  */
 import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
-import {
-  OptionalDependencyUnavailableError,
-  StorageOperationUnsupportedError,
-} from '@setu-ts/common';
 import type { IS3Backend, StorageProvider } from '../interfaces/index.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
 import {
@@ -26,9 +22,20 @@ import {
 } from './fault.ts';
 import { createBoundedNodeStream, looksLikeNodeReadable } from './provider-stream.ts';
 import { hasMethods } from './shape.ts';
-import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
+import {
+  OptionalDependencyUnavailableError,
+  optionChecks,
+  storageKeyRefusal,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
+import { signedUploadKeyRefusal } from '../services/storage-key.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
-import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
+import {
+  assertStreamOptions,
+  assertUploadSigningOptions,
+  MAX_SIGNED_EXPIRY,
+  readSignedExpiry,
+} from './upload-options.ts';
 import type { S3Client } from '@aws-sdk/client-s3';
 
 // ── SDK module shapes ─────────────────────────────────────────────────────
@@ -106,6 +113,34 @@ export interface S3ProviderOptions {
   requestTimeoutMs?: number | undefined;
   /** Injected client facade; bypasses the lazy SDK import. */
   client?: IS3Backend | undefined;
+}
+
+const checks = optionChecks('storage-plugin');
+
+/**
+ * Reads the S3 provider's options once.
+ *
+ * @param options - The options as given
+ * @returns The checked options
+ * @throws {TypeError | RangeError} When an option is not usable
+ * @since 0.15.0
+ * @internal
+ */
+export function readS3ProviderOptions(options: S3ProviderOptions): S3ProviderOptions {
+  const config = checks.required.object('options', options);
+  const accessKeyId = checks.text('accessKeyId', config.accessKeyId);
+  const secretAccessKey = checks.text('secretAccessKey', config.secretAccessKey);
+  if (accessKeyId !== undefined) checks.required.text('secretAccessKey', secretAccessKey);
+  if (secretAccessKey !== undefined) checks.required.text('accessKeyId', accessKeyId);
+  return {
+    bucket: checks.required.text('bucket', config.bucket),
+    region: checks.text('region', config.region),
+    accessKeyId,
+    secretAccessKey,
+    endpoint: checks.text('endpoint', config.endpoint),
+    requestTimeoutMs: resolveRequestTimeout(config.requestTimeoutMs),
+    client: checks.object('client', config.client),
+  };
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
@@ -390,12 +425,13 @@ export class S3Provider implements StorageProvider {
     options?: S3ProviderOptions,
     internals?: { readonly name?: string; readonly timing?: StorageDeadline['timing'] },
   ) {
-    this.#options = options ?? { bucket: '' };
-    this.#name = internals?.name ?? 's3';
+    this.#options = options === undefined ? { bucket: '' } : readS3ProviderOptions(options);
+    const settings = checks.object('internals', internals);
+    this.#name = checks.text('name', settings?.name) ?? 's3';
     this.providerType = this.#name === 'b2' ? 'b2' : 's3';
     this.#deadline = {
       timeoutMs: resolveRequestTimeout(this.#options.requestTimeoutMs),
-      ...(internals?.timing !== undefined && { timing: internals.timing }),
+      ...(settings?.timing !== undefined && { timing: settings.timing }),
     };
   }
 
@@ -603,13 +639,16 @@ export class S3Provider implements StorageProvider {
    * @param path - Object key
    * @param options - Expiry in seconds
    * @returns The presigned URL
+   * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1,
+   * or is above 604800 (seven days)
    */
-  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
-    if (refusal !== undefined) return Promise.reject(refusal);
+    if (refusal !== undefined) throw refusal;
+    const expiresIn = readSignedExpiry(options, MAX_SIGNED_EXPIRY);
 
-    return this.#call('getSignedUrl', (client) => client.getSignedUrl(path, options.expiresIn));
+    return await this.#call('getSignedUrl', (client) => client.getSignedUrl(path, expiresIn));
   }
 
   /**

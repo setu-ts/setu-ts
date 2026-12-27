@@ -87,7 +87,9 @@ describe('resolveVersioning', () => {
 
   it('refuses an unknown strategy', () => {
     const unknown = { strategy: 'cookie' } as unknown as VersioningStrategy;
-    expect(() => resolveVersioning(unknown)).toThrow(/Unsupported versioning strategy/);
+    expect(() => resolveVersioning(unknown)).toThrow(
+      "kernel: 'versioning.strategy' must be one of 'uri', 'header', 'media-type'; received a string.",
+    );
   });
 });
 

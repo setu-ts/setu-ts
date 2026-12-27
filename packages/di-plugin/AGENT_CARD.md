@@ -46,7 +46,7 @@ function greet(request: IRequestContext): Greeting {
 
 - `DiPlugin({ autoRegister: false })` disables fallback to framework capabilities.
 - A token is a string, a `createToken` token, or a class; `inject` entries may be
-  `{ token, optional: true }`.
+  `{ token, optional }`; only `true` is optional.
 - `register`'s third argument takes `scope` and `dispose`; `dispose` releases what the container
   created.
 - `createContainer` defaults automatic registration to `false`; it stays open until `close`.

@@ -4,9 +4,15 @@
  * @module
  */
 
+import { GraphqlSchemaError } from '../errors/graphql-errors.ts';
+import {
+  checks,
+  schemaChecks,
+  schemaText,
+  subscriptionOptions,
+} from '../interfaces/option-checks.ts';
 import type {
   ICacheStore,
-  ILogger,
   IPlugin,
   IPluginContext,
   IRuntimeServices,
@@ -15,11 +21,12 @@ import type {
 import { CAPABILITIES as CAP, createRedactionService, serializeError } from '@setu-ts/common';
 import type { GraphqlLogger, GraphqlPluginOptions } from '../interfaces/options.ts';
 import { adaptGraphqlModule, loadGraphqlModule } from '../runtime/graphql-loader.ts';
+import { readResolvers } from '../schema/attach-resolvers.ts';
 import { buildSchema } from '../schema/build-schema.ts';
-import { GraphqlService } from '../services/graphql-service.ts';
+import { GraphqlService, readGraphqlServiceOptions } from '../services/graphql-service.ts';
 import { createGraphqlHandler } from '../http/graphql-handler.ts';
 import { GRAPHQL_TRANSPORT_WS } from '../transports/ws/ws-protocol.ts';
-import { ApqResolver } from '../apq/apq-resolver.ts';
+import { ApqResolver, readApqOptions } from '../apq/apq-resolver.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -35,10 +42,12 @@ import { VERSION } from '../version.ts';
  */
 export function createHandlerLogger(logger: NonNullable<IPluginContext['logger']>): {
   info: (msg: string) => void;
+  warn: (msg: string) => void;
   error: (msg: string, err?: unknown) => void;
 } {
   return {
     info: (msg: string) => logger.info(msg),
+    warn: (msg: string) => logger.warn(msg),
     error: (msg: string, err?: unknown) => {
       if (err === undefined) {
         logger.error(msg);
@@ -87,21 +96,64 @@ export function createReportErrorLogger(runtime: IRuntimeServices): GraphqlLogge
  * @returns A GraphQL plugin
  */
 export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
-  const path = options.path ?? '/graphql';
-  const graphiql = options.graphiql ?? true;
-  const introspection = options.introspection ?? true;
-  const maxDepth = options.maxDepth ?? 10;
-  const maxNodes = options.maxNodes ?? 0;
-  const maxTokens = options.maxTokens ?? 15_000;
-  const maxNestingDepth = options.maxNestingDepth ?? 200;
-  const maskInternalErrors = options.maskInternalErrors ?? true;
-  const documentCacheSize = options.documentCacheSize ?? 1000;
-  const formatError = options.formatError ?? ((_e: unknown) => _e);
-  const buildContext = options.buildContext;
-  const rootValue = options.rootValue;
-  const subscriptions = options.subscriptions;
-  const apq = options.apq;
-  const maxBatchSize = options.maxBatchSize ?? 0;
+  options = checks.required.object('options', options);
+  const {
+    path: endpoint = '/graphql',
+    introspection = true,
+    maxDepth = 10,
+    maxNodes = 0,
+    maxTokens = 15_000,
+    maxNestingDepth = 200,
+    maskInternalErrors = true,
+    documentCacheSize = 1000,
+    validationRules,
+    formatError,
+    buildContext,
+    rootValue,
+  } = options;
+  const serviceOptions = readGraphqlServiceOptions(
+    {
+      endpoint,
+      introspection,
+      maxDepth,
+      maxNodes,
+      maxTokens,
+      maxNestingDepth,
+      maskInternalErrors,
+      documentCacheSize,
+      rootValue,
+      ...(validationRules === undefined ? {} : { validationRules }),
+      ...(formatError === undefined ? {} : { formatError }),
+      ...(buildContext === undefined ? {} : { buildContext }),
+    },
+    'path',
+    options,
+  );
+  const path = serviceOptions.endpoint;
+  const graphiql = checks.boolean('graphiql', options.graphiql) ?? true;
+  const subscriptions = subscriptionOptions(options.subscriptions);
+  const apqOption = options.apq;
+  const apq = apqOption === false ? undefined : readApqOptions(apqOption);
+  const maxBatchSize =
+    checks.number('maxBatchSize', options.maxBatchSize, {
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+      integer: true,
+    }) ?? 0;
+  const graphqlModule = options.graphqlModule;
+  const schema = options.schema;
+  const typeDefs = schemaText(options.typeDefs);
+  const resolvers = readResolvers(options.resolvers);
+  if (schema !== undefined && (typeDefs !== undefined || resolvers !== undefined)) {
+    throw new GraphqlSchemaError('Supply either schema or typeDefs and resolvers.');
+  }
+  const schemaOptions =
+    schema === undefined
+      ? {
+          typeDefs: typeDefs ?? schemaChecks.required.text('typeDefs', undefined),
+          resolvers: resolvers ?? schemaChecks.required.record('resolvers', undefined),
+        }
+      : { schema };
 
   let graphqlService: GraphqlService | null = null;
   let wsService: IWebSocketService | null = null;
@@ -135,24 +187,22 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
       }
 
       // Load graphql runtime
-      const runtime = options.graphqlModule
-        ? adaptGraphqlModule(options.graphqlModule)
-        : await loadGraphqlModule();
+      const runtime = graphqlModule ? adaptGraphqlModule(graphqlModule) : await loadGraphqlModule();
 
       // Build schema
       let schema;
       try {
-        schema = buildSchema(options, runtime);
+        schema = buildSchema(schemaOptions, runtime);
       } catch (error) {
         logger?.error('Failed to build GraphQL schema', { error });
         throw error;
       }
 
       // Attach resolvers if schema-first
-      if ('typeDefs' in options && options.typeDefs && options.resolvers) {
+      if (resolvers !== undefined) {
         try {
           const { attachResolvers } = await import('../schema/attach-resolvers.ts');
-          attachResolvers(schema, options.resolvers);
+          attachResolvers(schema, resolvers);
         } catch (error) {
           logger?.error('Failed to attach resolvers', { error });
           throw error;
@@ -167,18 +217,7 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
           ? createReportErrorLogger(ctx.services.get<IRuntimeServices>(CAP.RUNTIME))
           : undefined);
       graphqlService = new GraphqlService(runtime, schema, {
-        endpoint: path,
-        documentCacheSize,
-        ...(options.validationRules && { validationRules: options.validationRules }),
-        maxDepth,
-        maxNodes,
-        maxTokens,
-        maxNestingDepth,
-        introspection,
-        maskInternalErrors,
-        formatError,
-        ...(buildContext && { buildContext }),
-        rootValue,
+        ...serviceOptions,
         ...(serviceLogger && { logger: serviceLogger }),
         serviceRegistry: ctx.services,
       });
@@ -192,17 +231,12 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
         const cacheStore = ctx.services.has(CAP.CACHE)
           ? ctx.services.get<ICacheStore>(CAP.CACHE)
           : null;
-        const apqOpts: {
-          ttlSeconds?: number;
-          maxEntries?: number;
-          logger?: Pick<ILogger, 'warn'>;
-        } = {};
-        if (apq.ttlSeconds !== undefined) apqOpts.ttlSeconds = apq.ttlSeconds;
-        if (apq.maxEntries !== undefined) apqOpts.maxEntries = apq.maxEntries;
         // A persisted query the cache store cannot take is reported through
         // the logger the route handler uses.
-        if (logger !== undefined) apqOpts.logger = logger;
-        apqResolver = new ApqResolver(cacheStore, runtimeServices.subtle, apqOpts);
+        apqResolver = new ApqResolver(cacheStore, runtimeServices.subtle, {
+          ...apq,
+          ...(logger !== undefined && { logger }),
+        });
       }
 
       // Register HTTP routes

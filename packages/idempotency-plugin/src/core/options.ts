@@ -50,6 +50,7 @@ import type {
   TransactionalIdempotencyOptions,
 } from '../interfaces/index.ts';
 import { validateInjectedClient } from '../stores/redis-client.ts';
+import { checks } from '../option-checks.ts';
 
 /** The plugin-level defaults a route or ingress option set resolves against. */
 export interface IdempotencyDefaults {
@@ -82,16 +83,11 @@ export interface ResolvedRouteOptions {
 export interface ResolvedIngressOptions {
   readonly key: IngressIdempotencyKeySource;
   readonly fingerprint: IngressIdempotencyFingerprintSource;
-  readonly scope: ((ctx: IngressContext) => string | undefined) | undefined;
+  readonly scope: ((ctx: IngressContext) => string | Promise<string>) | undefined;
   readonly leaseMs: number;
   readonly ttlMs: number;
   readonly topics: readonly string[];
   readonly jobNames: readonly string[];
-}
-
-/** True for a finite integer within `[min, max]`. */
-function isIntInRange(value: unknown, min: number, max: number): boolean {
-  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
 /** True for a string of `min`–`max` characters, each in `0x21`–`0x7E`. */
@@ -134,28 +130,36 @@ function isRedactionService(value: unknown): value is IRedactionService {
 }
 
 /** Validates a `key` source and names the failing field. */
-function validateRouteKeySource(key: IdempotencyKeySource): void {
-  if (typeof key === 'function') return;
-  if ('header' in key) {
-    if (typeof key.header !== 'string' || !isValidHeaderName(key.header)) {
+function validateRouteKeySource(key: IdempotencyKeySource): IdempotencyKeySource {
+  if (typeof key === 'function') {
+    return checks.required.func('key', key);
+  }
+  const source = checks.required.object<Record<string, unknown>>(
+    'key',
+    key as Record<string, unknown> | null | undefined,
+  );
+  if ('header' in source) {
+    const header = source.header;
+    if (typeof header !== 'string' || !isValidHeaderName(header)) {
       throw new IdempotencyConfigurationError(
         'key.header',
         'idempotency: key.header is not a valid header name',
       );
     }
-    return;
+    return { header };
   }
-  if ('bodyField' in key) {
+  if ('bodyField' in source) {
+    const bodyField = source.bodyField;
     if (
-      typeof key.bodyField !== 'string' ||
-      !isTextWithoutControls(key.bodyField, 1, MAX_BODY_FIELD_CHARS)
+      typeof bodyField !== 'string' ||
+      !isTextWithoutControls(bodyField, 1, MAX_BODY_FIELD_CHARS)
     ) {
       throw new IdempotencyConfigurationError(
         'key.bodyField',
         'idempotency: key.bodyField must be 1 to 256 characters',
       );
     }
-    return;
+    return { bodyField };
   }
   throw new IdempotencyConfigurationError(
     'key',
@@ -164,30 +168,28 @@ function validateRouteKeySource(key: IdempotencyKeySource): void {
 }
 
 /**
- * Validates a route option set's SHAPE, each field alone.
+ * Validates a route option set's SHAPE, each field alone, and returns a copy
+ * carrying the checked values.
  *
  * @param options - The route option set
+ * @returns The checked copy
  * @throws {IdempotencyConfigurationError} When a field is invalid
  */
-export function validateRouteOptionShape(options: IdempotentRouteOptions): void {
-  if (options.key !== undefined) validateRouteKeySource(options.key);
-  if (options.required !== undefined && typeof options.required !== 'boolean') {
-    throw new IdempotencyConfigurationError('required', 'idempotency: required must be a boolean');
-  }
-  if (
-    options.principal !== undefined &&
-    options.principal !== 'required' &&
-    options.principal !== 'optional'
-  ) {
-    throw new IdempotencyConfigurationError(
-      'principal',
-      "idempotency: principal must be 'required' or 'optional'",
-    );
-  }
-  if (options.namespace !== undefined) {
+export function validateRouteOptionShape(options: IdempotentRouteOptions): IdempotentRouteOptions {
+  const input = checks.required.object<IdempotentRouteOptions>(
+    'options',
+    options as IdempotentRouteOptions | null | undefined,
+  );
+  const keySource = input.key;
+  const key = keySource === undefined ? undefined : validateRouteKeySource(keySource);
+  const required = checks.boolean('required', input.required);
+  const principal = checks.oneOf('principal', input.principal, ['required', 'optional'] as const);
+  // Each member is read once: the value checked is the value returned.
+  const namespace: unknown = input.namespace;
+  if (namespace !== undefined) {
     if (
-      typeof options.namespace !== 'string' ||
-      !isTextWithoutControls(options.namespace, 1, MAX_NAMESPACE_CHARS)
+      typeof namespace !== 'string' ||
+      !isTextWithoutControls(namespace, 1, MAX_NAMESPACE_CHARS)
     ) {
       throw new IdempotencyConfigurationError(
         'namespace',
@@ -195,49 +197,47 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): void 
       );
     }
   }
-  if (
-    options.fingerprint !== undefined &&
-    options.fingerprint !== 'request' &&
-    typeof options.fingerprint !== 'function'
-  ) {
-    throw new IdempotencyConfigurationError(
-      'fingerprint',
-      "idempotency: fingerprint must be 'request' or a function",
-    );
+  let fingerprint: IdempotentRouteOptions['fingerprint'];
+  const fingerprintSource = input.fingerprint;
+  if (fingerprintSource !== undefined) {
+    if (typeof fingerprintSource === 'function') {
+      fingerprint = fingerprintSource;
+    } else if (fingerprintSource !== 'request') {
+      throw new IdempotencyConfigurationError(
+        'fingerprint',
+        "idempotency: fingerprint must be 'request' or a function",
+      );
+    } else {
+      fingerprint = 'request';
+    }
   }
-  if (options.leaseMs !== undefined && !isIntInRange(options.leaseMs, 1, MAX_LEASE_MS)) {
-    throw new IdempotencyConfigurationError('leaseMs', 'idempotency: leaseMs is out of range');
-  }
-  if (options.ttlMs !== undefined && !isIntInRange(options.ttlMs, 1, MAX_TTL_MS)) {
-    throw new IdempotencyConfigurationError('ttlMs', 'idempotency: ttlMs is out of range');
-  }
-  if (
-    options.response !== undefined &&
-    options.response !== 'full' &&
-    options.response !== 'status'
-  ) {
-    throw new IdempotencyConfigurationError(
-      'response',
-      "idempotency: response must be 'full' or 'status'",
-    );
-  }
-  if (
-    options.maxResponseBytes !== undefined &&
-    !isIntInRange(options.maxResponseBytes, 0, MAX_RESPONSE_BYTES)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'maxResponseBytes',
-      'idempotency: maxResponseBytes is out of range',
-    );
-  }
-  if (options.replayHeaders !== undefined) {
-    if (!Array.isArray(options.replayHeaders)) {
+  const leaseMs = checks.number('leaseMs', input.leaseMs, {
+    min: 1,
+    max: MAX_LEASE_MS,
+    integer: true,
+  });
+  const ttlMs = checks.number('ttlMs', input.ttlMs, {
+    min: 1,
+    max: MAX_TTL_MS,
+    integer: true,
+  });
+  const response = checks.oneOf('response', input.response, ['full', 'status'] as const);
+  const maxResponseBytes = checks.number('maxResponseBytes', input.maxResponseBytes, {
+    min: 0,
+    max: MAX_RESPONSE_BYTES,
+    integer: true,
+  });
+  const listed: unknown = input.replayHeaders;
+  let replayHeaders: readonly string[] | undefined;
+  if (listed !== undefined) {
+    if (!Array.isArray(listed)) {
       throw new IdempotencyConfigurationError(
         'replayHeaders',
         'idempotency: replayHeaders must be an array',
       );
     }
-    for (const name of options.replayHeaders) {
+    replayHeaders = Object.freeze(Array.from(listed));
+    for (const name of replayHeaders) {
       if (typeof name !== 'string' || !isValidHeaderName(name)) {
         throw new IdempotencyConfigurationError(
           'replayHeaders',
@@ -252,32 +252,50 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): void 
       }
     }
   }
-  if (options.redaction !== undefined && !isRedactionService(options.redaction)) {
-    if (typeof options.redaction !== 'object' || options.redaction === null) {
+  const redaction = input.redaction;
+  if (redaction !== undefined && !isRedactionService(redaction)) {
+    if (typeof redaction !== 'object' || redaction === null) {
       throw new IdempotencyConfigurationError(
         'redaction',
         'idempotency: redaction must be a policy or service',
       );
     }
   }
+  return {
+    ...(namespace === undefined ? {} : { namespace }),
+    ...(replayHeaders === undefined ? {} : { replayHeaders }),
+    ...(redaction === undefined ? {} : { redaction }),
+    ...(key === undefined ? {} : { key }),
+    ...(required === undefined ? {} : { required }),
+    ...(principal === undefined ? {} : { principal }),
+    ...(fingerprint === undefined ? {} : { fingerprint }),
+    ...(leaseMs === undefined ? {} : { leaseMs }),
+    ...(ttlMs === undefined ? {} : { ttlMs }),
+    ...(response === undefined ? {} : { response }),
+    ...(maxResponseBytes === undefined ? {} : { maxResponseBytes }),
+  };
 }
 
-/** Validates the `topics` / `jobNames` allow-list of an ingress option set. */
-function validateIngressTargets(options: IdempotentIngressOptions): void {
-  const topics = options.topics;
-  const jobNames = options.jobNames;
+/** Validates the `topics` / `jobNames` allow-list of an ingress option set and copies the lists. */
+function validateIngressTargets(
+  options: IdempotentIngressOptions,
+): Pick<IdempotentIngressOptions, 'topics' | 'jobNames'> {
+  const topics: unknown = options.topics;
+  const jobNames: unknown = options.jobNames;
   if (topics === undefined && jobNames === undefined) {
     throw new IdempotencyConfigurationError(
       'topics',
       'idempotency: idempotentIngress needs a non-empty topics or jobNames list',
     );
   }
-  for (const [field, list] of [
+  const targets: { topics?: readonly string[]; jobNames?: readonly string[] } = {};
+  for (const [field, given] of [
     ['topics', topics],
     ['jobNames', jobNames],
   ] as const) {
-    if (list === undefined) continue;
-    if (!Array.isArray(list) || list.length === 0) {
+    if (given === undefined) continue;
+    const list: readonly unknown[] = Array.isArray(given) ? Array.from<unknown>(given) : [];
+    if (list.length === 0) {
       throw new IdempotencyConfigurationError(
         field,
         `idempotency: ${field} must be a non-empty array`,
@@ -291,101 +309,136 @@ function validateIngressTargets(options: IdempotentIngressOptions): void {
         throw new IdempotencyConfigurationError(field, `idempotency: a ${field} entry is invalid`);
       }
     }
+    targets[field] = Object.freeze(list) as readonly string[];
   }
+  return targets;
 }
 
 /**
- * Validates an ingress option set's SHAPE, each field alone.
+ * Validates an ingress option set's SHAPE, each field alone, and returns a copy
+ * carrying the checked values.
  *
  * @param options - The ingress option set
+ * @returns The checked copy
  * @throws {IdempotencyConfigurationError} When a field is invalid
  */
-export function validateIngressOptionShape(options: IdempotentIngressOptions): void {
-  validateIngressTargets(options);
-  const key = options.key;
-  if (
-    key !== undefined &&
-    key !== 'auto' &&
-    key !== 'job-id' &&
-    key !== 'deduplication-header' &&
-    typeof key !== 'function'
-  ) {
-    throw new IdempotencyConfigurationError('key', 'idempotency: ingress key source is invalid');
+export function validateIngressOptionShape(
+  options: IdempotentIngressOptions,
+): IdempotentIngressOptions {
+  const input = checks.required.object<IdempotentIngressOptions>(
+    'options',
+    options as IdempotentIngressOptions | null | undefined,
+  );
+  const targets = validateIngressTargets(input);
+  let key: IdempotentIngressOptions['key'];
+  const keySource = input.key;
+  if (keySource !== undefined) {
+    key =
+      typeof keySource === 'function'
+        ? keySource
+        : checks.required.oneOf('key', keySource, [
+            'auto',
+            'job-id',
+            'deduplication-header',
+          ] as const);
   }
-  const fingerprint = options.fingerprint;
-  if (fingerprint !== undefined && fingerprint !== 'payload' && typeof fingerprint !== 'function') {
-    throw new IdempotencyConfigurationError(
-      'fingerprint',
-      "idempotency: fingerprint must be 'payload' or a function",
-    );
+  let fingerprint: IdempotentIngressOptions['fingerprint'];
+  const fingerprintSource = input.fingerprint;
+  if (fingerprintSource !== undefined) {
+    fingerprint =
+      typeof fingerprintSource === 'function'
+        ? fingerprintSource
+        : checks.required.oneOf('fingerprint', fingerprintSource, ['payload'] as const);
   }
-  if (options.scope !== undefined && typeof options.scope !== 'function') {
-    throw new IdempotencyConfigurationError('scope', 'idempotency: scope must be a function');
-  }
-  if (options.leaseMs !== undefined && !isIntInRange(options.leaseMs, 1, MAX_LEASE_MS)) {
-    throw new IdempotencyConfigurationError(
-      'leaseMs',
-      'idempotency: ingress leaseMs is out of range',
-    );
-  }
-  if (options.ttlMs !== undefined && !isIntInRange(options.ttlMs, 1, MAX_TTL_MS)) {
-    throw new IdempotencyConfigurationError('ttlMs', 'idempotency: ttlMs is out of range');
-  }
+  const scope = checks.func('scope', input.scope);
+  const leaseMs = checks.number('leaseMs', input.leaseMs, {
+    min: 1,
+    max: MAX_LEASE_MS,
+    integer: true,
+  });
+  const ttlMs = checks.number('ttlMs', input.ttlMs, {
+    min: 1,
+    max: MAX_TTL_MS,
+    integer: true,
+  });
+  // `validateIngressTargets` refused a set without topics and job names.
+  return {
+    ...targets,
+    ...(key === undefined ? {} : { key }),
+    ...(fingerprint === undefined ? {} : { fingerprint }),
+    ...(scope === undefined ? {} : { scope }),
+    ...(leaseMs === undefined ? {} : { leaseMs }),
+    ...(ttlMs === undefined ? {} : { ttlMs }),
+  } as IdempotentIngressOptions;
 }
 
-/** Validates the `memory` store arm. */
-function validateMemoryConfig(config: Extract<IdempotencyStoreConfig, { type: 'memory' }>): void {
-  const maxEntries = config.maxEntries ?? DEFAULT_MEMORY_MAX_ENTRIES;
-  if (config.maxEntries !== undefined && !isIntInRange(config.maxEntries, 1, MAX_MEMORY_ENTRIES)) {
-    throw new IdempotencyConfigurationError(
-      'store.maxEntries',
-      'idempotency: store.maxEntries is out of range',
-    );
-  }
-  if (
-    config.maxEntriesPerScope !== undefined &&
-    !isIntInRange(config.maxEntriesPerScope, 1, maxEntries)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'store.maxEntriesPerScope',
-      'idempotency: store.maxEntriesPerScope must be 1 to store.maxEntries',
-    );
-  }
-  if (
-    config.maxBytes !== undefined &&
-    !isIntInRange(config.maxBytes, MIN_MEMORY_BYTES, MAX_MEMORY_BYTES)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'store.maxBytes',
-      'idempotency: store.maxBytes is out of range',
-    );
-  }
+/** Validates the `memory` store arm and returns a copy of its checked values. */
+function validateMemoryConfig(
+  config: Extract<IdempotencyStoreConfig, { type: 'memory' }>,
+): IdempotencyStoreConfig {
+  const maxEntries = checks.number('store.maxEntries', config.maxEntries, {
+    min: 1,
+    max: MAX_MEMORY_ENTRIES,
+    integer: true,
+  });
+  const maxEntriesPerScope = checks.number('store.maxEntriesPerScope', config.maxEntriesPerScope, {
+    min: 1,
+    max: maxEntries ?? DEFAULT_MEMORY_MAX_ENTRIES,
+    integer: true,
+  });
+  const maxBytes = checks.number('store.maxBytes', config.maxBytes, {
+    min: MIN_MEMORY_BYTES,
+    max: MAX_MEMORY_BYTES,
+    integer: true,
+  });
+  return {
+    type: 'memory',
+    ...(maxEntries === undefined ? {} : { maxEntries }),
+    ...(maxEntriesPerScope === undefined ? {} : { maxEntriesPerScope }),
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+  };
 }
 
 /** Validates the shared `redis` fields and the `keyPrefix`. */
-function validateRedisCommon(namespace: string, keyPrefix: string | undefined): void {
+function validateRedisCommon(
+  namespace: unknown,
+  keyPrefix: unknown,
+): { readonly namespace: string; readonly keyPrefix?: string } {
   if (typeof namespace !== 'string' || !STORE_NAMESPACE_PATTERN.test(namespace)) {
     throw new IdempotencyConfigurationError(
       'store.namespace',
       'idempotency: store.namespace must match ^[a-z0-9][a-z0-9._-]{0,63}$',
     );
   }
-  if (keyPrefix !== undefined && !isPrintableAscii(keyPrefix, 1, MAX_KEY_PREFIX_CHARS)) {
+  if (
+    keyPrefix !== undefined &&
+    (typeof keyPrefix !== 'string' || !isPrintableAscii(keyPrefix, 1, MAX_KEY_PREFIX_CHARS))
+  ) {
     throw new IdempotencyConfigurationError(
       'store.keyPrefix',
       'idempotency: store.keyPrefix is invalid',
     );
   }
+  return { namespace, ...(keyPrefix === undefined ? {} : { keyPrefix }) };
 }
 
-/** Validates a store configuration, naming the failing option path. */
-function validateStoreConfig(config: IdempotencyStoreConfig): void {
-  if (config.type === 'memory') {
-    validateMemoryConfig(config);
-    return;
+/** Validates a store configuration and returns a copy, naming the failing option path. */
+function validateStoreConfig(config: IdempotencyStoreConfig): IdempotencyStoreConfig {
+  const input = checks.required.object<IdempotencyStoreConfig>(
+    'store',
+    config as IdempotencyStoreConfig | null | undefined,
+  );
+  const type = checks.required.oneOf('store.type', input.type, [
+    'memory',
+    'redis',
+    'custom',
+  ] as const);
+  if (type === 'memory') {
+    return validateMemoryConfig(input as Extract<IdempotencyStoreConfig, { type: 'memory' }>);
   }
-  if (config.type === 'custom') {
-    const store = config.store;
+  if (type === 'custom') {
+    const custom = input as Extract<IdempotencyStoreConfig, { type: 'custom' }>;
+    const store = custom.store;
     if (typeof store !== 'object' || store === null) {
       throw new IdempotencyConfigurationError(
         'store.store',
@@ -407,41 +460,39 @@ function validateStoreConfig(config: IdempotencyStoreConfig): void {
         'idempotency: store.store must be an IIdempotencyStore',
       );
     }
-    return;
+    return { type: 'custom', store };
   }
-  if ('client' in config && config.client !== undefined) {
-    validateRedisCommon(config.namespace, config.keyPrefix);
-    validateInjectedClient(config.client);
-    return;
+  const redis = input as Extract<IdempotencyStoreConfig, { type: 'redis' }>;
+  const common = validateRedisCommon(redis.namespace, redis.keyPrefix);
+  const client = redis.client;
+  if (client !== undefined) {
+    validateInjectedClient(client);
+    return { type: 'redis', ...common, client };
   }
-  const built = config as Extract<IdempotencyStoreConfig, { type: 'redis'; url: string }>;
-  validateRedisCommon(built.namespace, built.keyPrefix);
-  if (typeof built.url !== 'string' || built.url.length === 0) {
-    throw new IdempotencyConfigurationError(
-      'store.url',
-      'idempotency: store.url must be a non-empty string',
-    );
-  }
-  if (
-    built.commandTimeoutMs !== undefined &&
-    !isIntInRange(built.commandTimeoutMs, 0, MAX_TIMEOUT_MS)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'store.commandTimeoutMs',
-      'idempotency: store.commandTimeoutMs is out of range',
-    );
-  }
+  const built = redis as Extract<IdempotencyStoreConfig, { type: 'redis'; url: string }>;
+  const url = checks.required.text('store.url', built.url);
+  const commandTimeoutMs = checks.number('store.commandTimeoutMs', built.commandTimeoutMs, {
+    min: 0,
+    max: MAX_TIMEOUT_MS,
+    integer: true,
+  });
+  return {
+    type: 'redis',
+    ...common,
+    url,
+    ...(commandTimeoutMs === undefined ? {} : { commandTimeoutMs }),
+  };
 }
 
-/** Validates the tier-C `transactional` option set's shape (M109b §3.5, §3.13). */
-function validateTransactionalShape(transactional: TransactionalIdempotencyOptions): void {
-  if (typeof transactional !== 'object' || transactional === null) {
-    throw new IdempotencyConfigurationError(
-      'transactional',
-      'idempotency: transactional must be an options object',
-    );
-  }
-  const entry = transactional.store;
+/** Validates the tier-C `transactional` option set's shape. */
+function validateTransactionalShape(
+  transactional: TransactionalIdempotencyOptions,
+): TransactionalIdempotencyOptions {
+  const input = checks.required.object<TransactionalIdempotencyOptions>(
+    'transactional',
+    transactional as TransactionalIdempotencyOptions | null | undefined,
+  );
+  const entry = input.store;
   if (
     entry === undefined ||
     entry === null ||
@@ -466,102 +517,97 @@ function validateTransactionalShape(transactional: TransactionalIdempotencyOptio
       );
     }
   }
-  if (
-    transactional.ttlMs !== undefined &&
-    !isIntInRange(transactional.ttlMs, MIN_WITHIN_TTL_MS, MAX_TTL_MS)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'transactional.ttlMs',
-      'idempotency: transactional.ttlMs is out of range',
-    );
+  const ttlMs = checks.number('transactional.ttlMs', input.ttlMs, {
+    min: MIN_WITHIN_TTL_MS,
+    max: MAX_TTL_MS,
+    integer: true,
+  });
+  const storeTimeoutMs = checks.number('transactional.storeTimeoutMs', input.storeTimeoutMs, {
+    min: 1,
+    max: MAX_TIMEOUT_MS,
+    integer: true,
+  });
+  const maxResultBytes = checks.number('transactional.maxResultBytes', input.maxResultBytes, {
+    min: 2,
+    max: MAX_RESULT_BYTES,
+    integer: true,
+  });
+  const purge = input.purge;
+  if (purge === undefined) {
+    return {
+      store: entry,
+      ...(ttlMs === undefined ? {} : { ttlMs }),
+      ...(storeTimeoutMs === undefined ? {} : { storeTimeoutMs }),
+      ...(maxResultBytes === undefined ? {} : { maxResultBytes }),
+    };
   }
-  if (
-    transactional.storeTimeoutMs !== undefined &&
-    !isIntInRange(transactional.storeTimeoutMs, 1, MAX_TIMEOUT_MS)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'transactional.storeTimeoutMs',
-      'idempotency: transactional.storeTimeoutMs is out of range',
-    );
-  }
-  if (
-    transactional.maxResultBytes !== undefined &&
-    !isIntInRange(transactional.maxResultBytes, 2, MAX_RESULT_BYTES)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'transactional.maxResultBytes',
-      'idempotency: transactional.maxResultBytes is out of range',
-    );
-  }
-  const purge = transactional.purge;
-  if (purge === undefined) return;
-  if (typeof purge !== 'object' || purge === null) {
-    throw new IdempotencyConfigurationError(
-      'transactional.purge',
-      'idempotency: transactional.purge must be an options object',
-    );
-  }
-  if (purge.schedule !== undefined && typeof purge.schedule !== 'boolean') {
-    throw new IdempotencyConfigurationError(
-      'transactional.purge.schedule',
-      'idempotency: transactional.purge.schedule must be a boolean',
-    );
-  }
-  if (purge.intervalMs !== undefined && !isIntInRange(purge.intervalMs, 1, MAX_TIMEOUT_MS)) {
-    throw new IdempotencyConfigurationError(
-      'transactional.purge.intervalMs',
-      'idempotency: transactional.purge.intervalMs is out of range',
-    );
-  }
-  if (purge.batch !== undefined && !isIntInRange(purge.batch, 1, MAX_PURGE_BATCH)) {
-    throw new IdempotencyConfigurationError(
-      'transactional.purge.batch',
-      'idempotency: transactional.purge.batch is out of range',
-    );
-  }
+  const purgeInput = checks.required.object('transactional.purge', purge);
+  const schedule = checks.boolean('transactional.purge.schedule', purgeInput.schedule);
+  const intervalMs = checks.timerMs('transactional.purge.intervalMs', purgeInput.intervalMs);
+  const batch = checks.number('transactional.purge.batch', purgeInput.batch, {
+    min: 1,
+    max: MAX_PURGE_BATCH,
+    integer: true,
+  });
+  return {
+    store: entry,
+    ...(ttlMs === undefined ? {} : { ttlMs }),
+    ...(storeTimeoutMs === undefined ? {} : { storeTimeoutMs }),
+    ...(maxResultBytes === undefined ? {} : { maxResultBytes }),
+    purge: {
+      ...(schedule === undefined ? {} : { schedule }),
+      ...(intervalMs === undefined ? {} : { intervalMs }),
+      ...(batch === undefined ? {} : { batch }),
+    },
+  };
 }
 
 /**
- * Validates a plugin option set's SHAPE, each field alone.
+ * Validates a plugin option set's SHAPE, each field alone, and returns a copy
+ * carrying the checked values.
  *
  * @param options - The plugin option set
+ * @returns The checked copy
  * @throws {IdempotencyConfigurationError} When a field is invalid
  */
-export function validatePluginOptionShape(options: IdempotencyPluginOptions): void {
-  if (options.leaseMs !== undefined && !isIntInRange(options.leaseMs, 1, MAX_LEASE_MS)) {
-    throw new IdempotencyConfigurationError('leaseMs', 'idempotency: leaseMs is out of range');
-  }
-  if (
-    options.ingressLeaseMs !== undefined &&
-    !isIntInRange(options.ingressLeaseMs, 1, MAX_LEASE_MS)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'ingressLeaseMs',
-      'idempotency: ingressLeaseMs is out of range',
-    );
-  }
-  if (options.ttlMs !== undefined && !isIntInRange(options.ttlMs, 1, MAX_TTL_MS)) {
-    throw new IdempotencyConfigurationError('ttlMs', 'idempotency: ttlMs is out of range');
-  }
-  if (
-    options.maxResponseBytes !== undefined &&
-    !isIntInRange(options.maxResponseBytes, 0, MAX_RESPONSE_BYTES)
-  ) {
-    throw new IdempotencyConfigurationError(
-      'maxResponseBytes',
-      'idempotency: maxResponseBytes is out of range',
-    );
-  }
-  if (options.store !== undefined) {
-    if (typeof options.store !== 'object' || options.store === null) {
-      throw new IdempotencyConfigurationError(
-        'store',
-        'idempotency: store must be a store configuration',
-      );
-    }
-    validateStoreConfig(options.store);
-  }
-  if (options.transactional !== undefined) validateTransactionalShape(options.transactional);
+export function validatePluginOptionShape(
+  options: IdempotencyPluginOptions,
+): IdempotencyPluginOptions {
+  const input = checks.required.object<IdempotencyPluginOptions>(
+    'options',
+    options as IdempotencyPluginOptions | null | undefined,
+  );
+  const leaseMs = checks.number('leaseMs', input.leaseMs, {
+    min: 1,
+    max: MAX_LEASE_MS,
+    integer: true,
+  });
+  const ingressLeaseMs = checks.number('ingressLeaseMs', input.ingressLeaseMs, {
+    min: 1,
+    max: MAX_LEASE_MS,
+    integer: true,
+  });
+  const ttlMs = checks.number('ttlMs', input.ttlMs, {
+    min: 1,
+    max: MAX_TTL_MS,
+    integer: true,
+  });
+  const maxResponseBytes = checks.number('maxResponseBytes', input.maxResponseBytes, {
+    min: 0,
+    max: MAX_RESPONSE_BYTES,
+    integer: true,
+  });
+  const store = input.store === undefined ? undefined : validateStoreConfig(input.store);
+  const transactional =
+    input.transactional === undefined ? undefined : validateTransactionalShape(input.transactional);
+  return {
+    ...(leaseMs === undefined ? {} : { leaseMs }),
+    ...(ingressLeaseMs === undefined ? {} : { ingressLeaseMs }),
+    ...(ttlMs === undefined ? {} : { ttlMs }),
+    ...(maxResponseBytes === undefined ? {} : { maxResponseBytes }),
+    ...(store === undefined ? {} : { store }),
+    ...(transactional === undefined ? {} : { transactional }),
+  };
 }
 
 /** Applies the plugin defaults to a plugin option set. */
@@ -605,8 +651,7 @@ export function resolveRouteOptions(
   options: IdempotentRouteOptions | undefined,
   defaults: IdempotencyDefaults,
 ): ResolvedRouteOptions {
-  const source = options ?? {};
-  validateRouteOptionShape(source);
+  const source = validateRouteOptionShape(options === undefined ? {} : options);
   const leaseMs = source.leaseMs ?? defaults.leaseMs;
   const ttlMs = source.ttlMs ?? defaults.ttlMs;
   if (ttlMs < leaseMs) {
@@ -640,9 +685,9 @@ export function resolveIngressOptions(
   options: IdempotentIngressOptions,
   defaults: IdempotencyDefaults,
 ): ResolvedIngressOptions {
-  validateIngressOptionShape(options);
-  const leaseMs = options.leaseMs ?? defaults.ingressLeaseMs;
-  const ttlMs = options.ttlMs ?? defaults.ttlMs;
+  const checked = validateIngressOptionShape(options);
+  const leaseMs = checked.leaseMs ?? defaults.ingressLeaseMs;
+  const ttlMs = checked.ttlMs ?? defaults.ttlMs;
   if (ttlMs < leaseMs) {
     throw new IdempotencyConfigurationError(
       'ttlMs',
@@ -650,13 +695,13 @@ export function resolveIngressOptions(
     );
   }
   return {
-    key: options.key ?? 'auto',
-    fingerprint: options.fingerprint ?? 'payload',
-    scope: options.scope,
+    key: checked.key ?? 'auto',
+    fingerprint: checked.fingerprint ?? 'payload',
+    scope: checked.scope,
     leaseMs,
     ttlMs,
-    topics: options.topics ?? [],
-    jobNames: options.jobNames ?? [],
+    topics: checked.topics ?? [],
+    jobNames: checked.jobNames ?? [],
   };
 }
 

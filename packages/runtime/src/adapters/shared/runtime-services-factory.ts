@@ -11,13 +11,42 @@
  * @module
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type { IRuntimeServices, RuntimePlatform } from '@setu-ts/common';
 
-import { detectRuntime } from '../../detector/runtime-detector.ts';
 import { createDenoRuntimeServices } from '../deno/deno-runtime.ts';
 import { createNodeRuntimeServices } from '../node/node-runtime.ts';
 import { createBunRuntimeServices } from '../bun/bun-runtime.ts';
 import { createCloudflareRuntimeServices } from '../workers/cf-runtime.ts';
+import { readPlatform, readWorkerEnv, readWorkerWaitUntil } from './worker-options.ts';
+
+const checks = optionChecks('runtime');
+
+/**
+ * Reads the platform → factory map: one function per platform name. A map
+ * that is absent leaves the built-in map in place.
+ *
+ * @param value - The map as given
+ * @returns The checked map, or `undefined` when none was given
+ * @throws {TypeError} When a member is not a function
+ * @since 0.15.0
+ */
+export function readRuntimeAdapterFactories(
+  value: RuntimeAdapterFactories | undefined,
+): RuntimeAdapterFactories | undefined {
+  const given = checks.object('adapters', value);
+  if (given === undefined) return undefined;
+  const deno = checks.func('adapters.deno', given.deno);
+  const node = checks.func('adapters.node', given.node);
+  const bun = checks.func('adapters.bun', given.bun);
+  const workers = checks.func('adapters.cloudflare-workers', given['cloudflare-workers']);
+  return {
+    ...(deno === undefined ? {} : { deno }),
+    ...(node === undefined ? {} : { node }),
+    ...(bun === undefined ? {} : { bun }),
+    ...(workers === undefined ? {} : { 'cloudflare-workers': workers }),
+  };
+}
 
 /**
  * Map of platform → runtime adapter factory.
@@ -145,14 +174,21 @@ function defaultRuntimeAdapters(
  *
  * const config = await loadConfig(createRuntimeServices({ env }));
  * ```
+ * Each option is read before any factory runs, and a wrong value refuses the call.
+ *
  * @param options - Platform override and adapter injection
  * @returns Runtime services for the resolved platform
+ * @throws {TypeError} When an option has the wrong type
  * @throws {Error} If no factory is registered for the resolved platform
  * @since 0.2.0
  */
 export function createRuntimeServices(options?: CreateRuntimeServicesOptions): IRuntimeServices {
-  const platform: RuntimePlatform = options?.platform ?? detectRuntime();
-  const adapters = options?.adapters ?? defaultRuntimeAdapters(options?.env, options?.waitUntil);
+  checks.object('options', options);
+  const platform: RuntimePlatform = readPlatform(options?.platform);
+  const env = readWorkerEnv(options?.env);
+  const waitUntil = readWorkerWaitUntil(options?.waitUntil);
+  const adapters =
+    readRuntimeAdapterFactories(options?.adapters) ?? defaultRuntimeAdapters(env, waitUntil);
 
   const factory = (adapters as Record<string, (() => IRuntimeServices) | undefined>)[platform];
   if (factory === undefined) {

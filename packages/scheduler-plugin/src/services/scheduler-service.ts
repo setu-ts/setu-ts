@@ -13,8 +13,10 @@
  * @module
  */
 import {
+  callbackAnswers,
   createCachedProbe,
   deadlineRangeError,
+  describeValueKind,
   resolveProbeTiming,
   withDeadline,
 } from '@setu-ts/common';
@@ -26,7 +28,6 @@ import type {
   IRuntimeServices,
   IScheduler,
   ProbeTiming,
-  RetryOptions,
   ScheduleOptions,
   SchedulerJobHandler,
 } from '@setu-ts/common';
@@ -44,6 +45,7 @@ import { DEFAULT_ACQUIRE_TIMEOUT_MS } from '../lock/distributed-lock.ts';
 import { JobRegistry } from '../jobs/job-registry.ts';
 import { run } from '../jobs/job-executor.ts';
 import type { RunOutcome } from '../jobs/job-executor.ts';
+import { checkJob } from '../options.ts';
 import { armAt } from '../timers/bounded-timer.ts';
 import type { FireObservation } from '../diagnostics/scheduler-observations.ts';
 import type { SchedulerObservationCollector } from '../diagnostics/scheduler-observations.ts';
@@ -92,6 +94,14 @@ export interface SchedulerServiceOptions {
    * @since 0.15.0
    */
   drainTimeoutMs?: number | undefined;
+}
+
+/** The lock answered an acquire with neither a token nor `null`. */
+class UnusableLockAnswer extends Error {}
+
+/** Whether an acquire's answer proves the lock is held here. */
+function isLockToken(answer: unknown): answer is string {
+  return typeof answer === 'string' && answer !== '';
 }
 
 /** The largest delay a runtime timer accepts (2^31 - 1 ms). */
@@ -164,6 +174,16 @@ export class SchedulerService implements IScheduler {
   #pauseCount = new WeakMap<RegistryEntry<unknown>, number>();
   /** Set once a drain began: nothing arms a timer or starts a fire until the next connect(). */
   #intakeStopped = false;
+  /** Whether the lock's last answer to an acquire was neither a token nor `null`. */
+  #lockAnswerUnusable = false;
+  /** Whether that was already logged at `warn`. */
+  #warnedLockAnswer = false;
+  /** Reads the lock's own health answer. */
+  readonly #lockHealthAnswers = callbackAnswers(
+    'scheduler-plugin',
+    'distributedLock.lock.isHealthy',
+    () => this.#logger,
+  );
   /** The drain in progress or completed since the last connect(); shared by every caller. */
   #draining: Promise<void> | null = null;
 
@@ -233,15 +253,33 @@ export class SchedulerService implements IScheduler {
    * rejection. That continuation is the guarantee for every lock
    * implementation, not only Redis.
    *
+   * An answer that is neither a non-empty string nor `null` is no proof that
+   * this instance holds the lock, so it rejects too and the fire is skipped.
+   *
    * @param key - The lock key
    * @param ttlMs - The lock TTL
    * @param jobName - The job the acquire serves, for the late-release log
-   * @returns The acquire's own outcome, or a rejection when the bound fires
+   * @returns The token, or `null` when another instance holds the lock
+   * @throws {UnusableLockAnswer} When the lock answered with anything else
+   * @throws The acquire's own rejection, or an error when the bound fires
    */
-  #acquire(key: string, ttlMs: number, jobName: string): Promise<string | null> {
-    if (this.#acquireTimeoutMs === 0) {
-      return this.#lock.acquire(key, ttlMs);
+  async #acquire(key: string, ttlMs: number, jobName: string): Promise<string | null> {
+    const answer: unknown =
+      this.#acquireTimeoutMs === 0
+        ? await this.#lock.acquire(key, ttlMs)
+        : await this.#acquireBounded(key, ttlMs, jobName);
+    if (answer === null || isLockToken(answer)) {
+      this.#lockAnswerUnusable = false;
+      return answer;
     }
+    this.#lockAnswerUnusable = true;
+    throw new UnusableLockAnswer(
+      `the lock's acquire must return a non-empty string or null; received ${describeValueKind(answer)}`,
+    );
+  }
+
+  /** The acquire under its bound; {@linkcode #acquire} has the rules. */
+  #acquireBounded(key: string, ttlMs: number, jobName: string): Promise<string | null> {
     let pending: Promise<string | null> | undefined;
     const timeoutMs = this.#acquireTimeoutMs;
     return withDeadline(() => (pending = this.#lock.acquire(key, ttlMs)), {
@@ -250,7 +288,7 @@ export class SchedulerService implements IScheduler {
       onTimeout: () => {
         pending?.then(
           (late) => {
-            if (late !== null) {
+            if (isLockToken(late)) {
               void this.#releaseAbandoned(key, late, jobName);
             }
           },
@@ -259,6 +297,22 @@ export class SchedulerService implements IScheduler {
         return new Error(`lock acquire did not settle within ${timeoutMs} ms`);
       },
     });
+  }
+
+  /**
+   * Logs an acquire that failed. A lock that answers wrongly does so on every
+   * fire, so that is one `warn` and then `debug`; anything else is an `error`.
+   */
+  #reportAcquireFailure(message: string, error: unknown): void {
+    const data = { error: error instanceof Error ? error.message : String(error) };
+    if (!(error instanceof UnusableLockAnswer)) {
+      this.#logger?.error(message, data);
+    } else if (this.#warnedLockAnswer) {
+      this.#logger?.debug(message, data);
+    } else {
+      this.#warnedLockAnswer = true;
+      this.#logger?.warn(message, data);
+    }
   }
 
   /**
@@ -415,7 +469,10 @@ export class SchedulerService implements IScheduler {
    */
   createHealthIndicator(): HealthIndicatorFn {
     const probe = createCachedProbe<boolean | undefined>({
-      probe: async () => this.#lock.isHealthy?.(),
+      probe: async () => {
+        const answer: unknown = await this.#lock.isHealthy?.();
+        return answer === undefined ? undefined : this.#lockHealthAnswers.yesNo(answer, false);
+      },
       fallback: undefined,
       ttlMs: 5000,
       timeoutMs: 2000,
@@ -426,11 +483,12 @@ export class SchedulerService implements IScheduler {
       const reachable = connected ? await probe() : undefined;
       return {
         // A shared lock outage stops job fires, not request serving. Keep
-        // readiness tied to lifecycle and expose reachability for alerting.
+        // readiness tied to lifecycle and expose reachability for alerting. A
+        // lock whose answers cannot be used counts as unreachable.
         status: connected ? 'up' : 'down',
         data: {
           connected,
-          lock: { reachable: reachable ?? 'unknown' },
+          lock: { reachable: this.#lockAnswerUnusable ? false : (reachable ?? 'unknown') },
         },
       };
     };
@@ -441,8 +499,12 @@ export class SchedulerService implements IScheduler {
    * `options.timeZone` or the service's default zone (see `IScheduler.cron`
    * for the daylight-saving rule).
    * Long waits use bounded chunks and never dispatch before the due time.
-   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`, or a
-   * `timeZone` that is not an IANA zone name.
+   * @throws {TypeError} Rejects a name that is blank or holds a control character,
+   * a handler that is no function, options or a `retry` that are no object, a
+   * `retry.limit` that is no number, or an unknown `retry.backoff`.
+   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`, a
+   * `retry.limit` that is not a whole number of at least 1, or a `timeZone` that
+   * is not an IANA zone name.
    */
   async cron<T = unknown>(
     name: string,
@@ -454,7 +516,7 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    this.#validateRetryDelay(name, options?.retry);
+    checkJob(name, handler, options);
 
     const clock = this.#clockFor(
       options?.timeZone === undefined
@@ -494,8 +556,9 @@ export class SchedulerService implements IScheduler {
    * on distributed-lock slot keys (M70l). The period is unchanged; only the
    * phase moves, and never later than `intervalMs` after registration.
    * Long intervals use bounded timer chunks without an upper interval limit.
-   * @throws {RangeError} Rejects a non-finite or non-positive `intervalMs`,
-   * or a non-finite or negative `retry.delay`.
+   * @throws {TypeError} Rejects a bad name, handler or `retry.backoff`, as `cron()` does.
+   * @throws {RangeError} Rejects an `intervalMs` that is not finite or is below 1,
+   * and a bad `retry.delay` or `retry.limit`, as `cron()` does.
    */
   async every<T = unknown>(
     name: string,
@@ -507,10 +570,10 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
-      throw new RangeError(`Job '${name}': intervalMs must be a finite number > 0`);
+    checkJob(name, handler, options);
+    if (!Number.isFinite(intervalMs) || intervalMs < 1) {
+      throw new RangeError(`Job '${name}': intervalMs must be a finite number >= 1`);
     }
-    this.#validateRetryDelay(name, options?.retry);
 
     const now = this.#runtime.now();
     const nextRunAtMs = this.#gridAlignedNextRun(now, intervalMs);
@@ -538,7 +601,9 @@ export class SchedulerService implements IScheduler {
    * Schedule a one-shot delayed job.
    * Long delays use bounded chunks and never dispatch before the due time.
    * Zero is accepted; there is no upper delay limit.
-   * @throws {RangeError} Rejects a non-finite or negative `delayMs` or `retry.delay`.
+   * @throws {TypeError} Rejects a bad name, handler or `retry.backoff`, as `cron()` does.
+   * @throws {RangeError} Rejects a non-finite or negative `delayMs`, and a bad
+   * `retry.delay` or `retry.limit`, as `cron()` does.
    */
   async delay<T = unknown>(
     name: string,
@@ -550,10 +615,10 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
+    checkJob(name, handler, options);
     if (!Number.isFinite(delayMs) || delayMs < 0) {
       throw new RangeError(`Job '${name}': delayMs must be a finite number >= 0`);
     }
-    this.#validateRetryDelay(name, options?.retry);
 
     const now = this.#runtime.now();
     const nextRunAtMs = now + delayMs;
@@ -730,13 +795,6 @@ export class SchedulerService implements IScheduler {
 
   // --- Internal helpers ---
 
-  /** Refuses invalid retry delays before registration; large finite waits are valid. */
-  #validateRetryDelay(name: string, retry: RetryOptions | undefined): void {
-    if (retry !== undefined && (!Number.isFinite(retry.delay) || retry.delay < 0)) {
-      throw new RangeError(`Job '${name}': retry.delay must be a finite number >= 0`);
-    }
-  }
-
   /**
    * Arms bounded chunks to `nextRunAtMs`, checking the due time on every wake.
    * `every` retains its epoch grid alignment. Every re-arm updates the live
@@ -837,9 +895,7 @@ export class SchedulerService implements IScheduler {
     } catch (error) {
       // Lock backend unreachable — treat as not-claimed rather than risk a
       // duplicate run; the schedule is kept, the run is skipped.
-      this.#logger?.error(`Job '${entry.name}': could not claim fire slot`, {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.#reportAcquireFailure(`Job '${entry.name}': could not claim fire slot`, error);
       entry.slotClaim = 'failed';
     }
   }
@@ -909,9 +965,7 @@ export class SchedulerService implements IScheduler {
       token = await this.#acquire(lockKey, this.#ttlMs, entry.name);
     } catch (error) {
       // Lock backend unreachable — skip this fire, keep the schedule.
-      this.#logger?.error(`Job '${entry.name}': could not acquire lock`, {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.#reportAcquireFailure(`Job '${entry.name}': could not acquire lock`, error);
       collector?.fireSettled(fireObs, 'lock-failed', null, null);
       return null;
     }
@@ -1088,9 +1142,7 @@ export class SchedulerService implements IScheduler {
       } catch (error) {
         // Lock backend unreachable — treat as unclaimed-but-unprovable and skip
         // the run rather than risk a duplicate; the schedule still re-arms.
-        this.#logger?.error(`Job '${entry.name}': could not claim fire slot`, {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.#reportAcquireFailure(`Job '${entry.name}': could not claim fire slot`, error);
         slotClaimed = false;
         this.#collector?.fireSettled(fireObs, 'lock-failed', null, null);
       }

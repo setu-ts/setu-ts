@@ -13,19 +13,21 @@ import type {
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
+  describeValueKind,
   PLUGIN_PRIORITY,
   resolveRegistryEntry,
+  optionChecks,
   serializeError,
 } from '@setu-ts/common';
 import type { EventsPluginOptions } from '../interfaces/index.ts';
-import { InMemoryEventBus } from '../bus/in-memory-event-bus.ts';
+import { InMemoryEventBus, readEventDispatch } from '../bus/in-memory-event-bus.ts';
 import { attachEventObserver } from '../bus/in-memory-event-bus.ts';
 import {
   compileEventsDiagnosticsPolicy,
   createDisabledEventSource,
   EventObservationCollector,
 } from '../diagnostics/event-observations.ts';
-import { subscribeHandler } from '../handlers/event-handler.ts';
+import { checkEventHandler, subscribeHandler } from '../handlers/event-handler.ts';
 import type { IEventHandler } from '../handlers/event-handler.ts';
 import type { EventDispatchOptions } from '../interfaces/index.ts';
 import { VERSION } from '../version.ts';
@@ -33,10 +35,7 @@ import { VERSION } from '../version.ts';
 /** Plugin name. */
 const PLUGIN_NAME = 'events-plugin';
 
-/** Default dispatch options. */
-const DEFAULT_OPTIONS: EventsPluginOptions = {
-  async: false,
-};
+const checks = optionChecks(PLUGIN_NAME);
 
 /**
  * Creates the EventsPlugin.
@@ -67,15 +66,36 @@ const DEFAULT_OPTIONS: EventsPluginOptions = {
  * @since 0.1.0
  */
 export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
-  const opts = { ...DEFAULT_OPTIONS, ...options };
-  const handlers = opts.handlers ?? [];
+  const opts = checks.object('options', options);
+  const dispatch = readEventDispatch(opts);
+  const supplied = opts?.handlers;
+  if (supplied !== undefined && !Array.isArray(supplied)) {
+    throw new TypeError(
+      `events-plugin: 'handlers' must be a list of registrations; received ` +
+        `${describeValueKind(supplied)}. For one registration, use [value].`,
+    );
+  }
+  const handlers = Array.from(supplied ?? [], (value, index) => {
+    const name = `handlers[${index}]`;
+    const entry = checks.required.object(name, value);
+    const type = checks.required.text(`${name}.type`, entry.type);
+    const handler = entry.handler;
+    return {
+      type,
+      handler:
+        typeof handler === 'function'
+          ? checks.required.func(`${name}.handler`, handler).bind(entry)
+          : checkEventHandler(`${name}.handler`, handler),
+    };
+  });
 
   // M98j: the observation policy is validated ONCE, here at plugin
   // construction, so an invalid option refuses before any application
   // exists. `null` when `diagnostics` is absent — the inert, disabled source
   // is registered instead, and dispatch stays byte-identical.
+  const diagnostics = opts?.diagnostics;
   const diagnosticsPolicy =
-    opts.diagnostics === undefined ? null : compileEventsDiagnosticsPolicy(opts.diagnostics);
+    diagnostics === undefined ? null : compileEventsDiagnosticsPolicy(diagnostics);
 
   // Split the two arms once, at plugin construction. Instances keep their
   // `register()` timing (byte-identical to the pre-factory behaviour);
@@ -137,22 +157,20 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
       };
 
       // Use custom errorHandler if provided, otherwise use default.
-      const errorHandler = opts.errorHandler ?? defaultErrorHandler;
+      const errorHandler = dispatch.errorHandler ?? defaultErrorHandler;
 
       // Build dispatch options.
-      // Note: opts.async is always defined because DEFAULT_OPTIONS provides the default.
       const dispatchOptions: EventDispatchOptions = {
-        async: opts.async as boolean,
+        async: dispatch.async,
         errorHandler,
       };
 
       // Create the bus.
-      const bus = new InMemoryEventBus(dispatchOptions);
+      const bus = new InMemoryEventBus(dispatchOptions, logger);
 
       // M98j: attach the collector ONLY when observation was opted in, with
       // the runtime's monotonic clock. Attachment goes through the internal
-      // WeakMap helper — the bus constructor signature is unchanged, and an
-      // application-constructed bus is never observed.
+      // WeakMap helper — an application-constructed bus is never observed.
       const collector =
         diagnosticsPolicy === null
           ? null

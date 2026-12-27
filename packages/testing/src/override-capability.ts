@@ -1,5 +1,9 @@
 import type { CapabilityToken, IPlugin, IPluginContext } from '@setu-ts/common';
-import { PLUGIN_PRIORITY } from '@setu-ts/common';
+import { optionChecks, PLUGIN_PRIORITY } from '@setu-ts/common';
+
+import { requireService } from './service-value.ts';
+
+const checks = optionChecks('testing');
 
 /**
  * Creates a plugin that REPLACES an already-provided capability with a test
@@ -93,6 +97,8 @@ import { PLUGIN_PRIORITY } from '@setu-ts/common';
  * @since 0.6.0
  */
 export function overrideCapability(token: CapabilityToken, service: object): IPlugin {
+  checks.required.text('token', token);
+  requireService(service);
   return {
     name: `test-override.${token}`,
     version: '0.6.0',

@@ -7,6 +7,7 @@
  */
 import type { DeadlineOptions } from '@setu-ts/common';
 import type { IMailHttp, MailProvider, OutgoingMail } from '../interfaces/index.ts';
+import { readSendGridOptions } from '../option-checks.ts';
 import { toBase64 } from './encoding.ts';
 import type { MailDeadline } from './bounded-send.ts';
 import { resolveMailDeadline, runMailCall, toAnsweredFault, toMailError } from './bounded-send.ts';
@@ -108,10 +109,15 @@ export class SendGridProvider implements MailProvider {
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
   constructor(options?: SendGridProviderOptions) {
+    if (options !== undefined) readSendGridOptions(options);
     this.#deadline = resolveMailDeadline(options?.requestTimeoutMs, options?.timing);
     this.#endpoint = options?.endpoint ?? DEFAULT_ENDPOINT;
     this.#apiKey = options?.apiKey ?? '';
-    this.#http = options?.http ?? ((url, init): Promise<Response> => fetch(url, init));
+    const supplied = options?.http;
+    this.#http =
+      supplied === undefined
+        ? (url, init): Promise<Response> => fetch(url, init)
+        : (url, init) => supplied(url, init);
     // The scopes endpoint shares the API's origin and version prefix with the
     // send endpoint (…/v3/mail/send → …/v3/scopes).
     this.#scopesUrl = this.#endpoint.replace(/\/mail\/send$/, '/scopes');

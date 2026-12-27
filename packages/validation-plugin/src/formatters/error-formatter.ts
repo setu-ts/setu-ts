@@ -63,12 +63,29 @@ export type ErrorFormat = 'default' | 'rfc9457' | 'rfc7807' | 'nestjs';
 /**
  * A function that formats validation issues into a structured error body.
  *
+ * The answer may be a promise; the validation middleware awaits it.
+ *
  * @param issues - The validation issues to format
  * @param ctx - Optional request context (allows formatters to set dynamic fields like `instance`)
  * @returns The formatted error body
  * @since 0.1.0
  */
 export type ValidationErrorFormatter = (
+  issues: readonly ValidationIssue[],
+  ctx?: IRequestContext,
+) => FormatValidationErrors | Promise<FormatValidationErrors>;
+
+/**
+ * A built-in formatter, which answers at once. Narrower than
+ * {@linkcode ValidationErrorFormatter}, so code that calls a built-in
+ * formatter reads the body without awaiting it.
+ *
+ * @param issues - The validation issues to format
+ * @param ctx - Optional request context
+ * @returns The formatted error body
+ * @since 0.15.0
+ */
+export type BuiltInErrorFormatter = (
   issues: readonly ValidationIssue[],
   ctx?: IRequestContext,
 ) => FormatValidationErrors;

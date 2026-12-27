@@ -20,6 +20,7 @@
  *
  * @since 0.9.0
  */
+import { callbackAnswers } from '../checks.ts';
 import type { TimerHandle } from '../runtime.ts';
 import type { ProbeTiming } from './probe.ts';
 
@@ -144,7 +145,7 @@ export function withDeadline<T>(
       // threw becomes the expiry error instead.
       let error: unknown;
       try {
-        error = options.onTimeout();
+        error = callbackAnswers('common', 'onTimeout').sync(options.onTimeout());
       } catch (thrown) {
         error = thrown;
       }

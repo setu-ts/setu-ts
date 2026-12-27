@@ -52,7 +52,7 @@ console.log(res.data); // User
 
 | Option                 | Type                          | Default                                 | Description                                                             |
 | ---------------------- | ----------------------------- | --------------------------------------- | ----------------------------------------------------------------------- |
-| `baseUrl`              | `string`                      | —                                       | Base URL for every request. Required.                                   |
+| `baseUrl`              | `string`                      | —                                       | Absolute `http:` or `https:` URL without credentials. Required.         |
 | `headers`              | `HeadersInit`                 | —                                       | Headers merged into every request.                                      |
 | `fetch`                | `typeof fetch`                | global `fetch`                          | Injected transport.                                                     |
 | `timing`               | `IClientTiming`               | `performance.now()` + abort-aware sleep | Clock and sleep seam, so tests need no real time.                       |
@@ -69,7 +69,7 @@ shapes and [Authentication](#authentication) for the bundled interceptors.
 
 The `fetch` default needs no browser-specific value: it resolves `globalThis.fetch` **at call
 time**, with the global as its receiver, so the default transport works in a browser unchanged. (An
-injected `fetch` is always used as-is, which is what tests rely on.)
+injected `fetch` is called without a receiver.)
 
 ## HTTP Client
 
@@ -81,7 +81,7 @@ injected `fetch` is always used as-is, which is what tests rely on.)
 | Option                 | Type                          | Description                                                                                            |
 | ---------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `baseUrl`              | `string` (required)           | Base URL for every request                                                                             |
-| `headers`              | `Record<string, string>`      | Default headers cloned into each request                                                               |
+| `headers`              | `HeadersInit`                 | Default headers cloned into each request                                                               |
 | `fetch`                | `Function`                    | Injectable fetch seam (default bound to the global realm)                                              |
 | `timing`               | `IClientTiming`               | Injectable timing seam (defaults to `createDefaultClientTiming()`)                                     |
 | `retry`                | `ClientRetryPolicy`           | Retry policy (transport failures + 408/425/429/5xx on safe methods; any method, and `409`, when keyed) |
@@ -97,8 +97,18 @@ injected `fetch` is always used as-is, which is what tests rely on.)
 interface ClientRequest<TBody = never> {
   method: string;
   path: string;
-  query?: Record<string, string | string[]>;
-  headers?: Record<string, string>;
+  query?: Record<
+    string,
+    | string
+    | number
+    | boolean
+    | bigint
+    | Date
+    | (string | number | boolean | bigint | Date)[]
+    | null
+    | undefined
+  >;
+  headers?: HeadersInit;
   json?: TBody;
   multipart?: object;
   idempotencyKey?: string;
@@ -111,7 +121,8 @@ interface ClientRequest<TBody = never> {
 - `path` must be relative. A leading slash, a scheme-relative `//host/x`, and a fully absolute
   `https://host/x` are all rejected — otherwise a request could leave `baseUrl`'s origin and bypass
   the per-origin circuit breaker and rate limiter.
-- Query values are encoded; arrays repeat the key.
+- Query values are text, numbers, booleans, bigints or dates, or lists of them. `undefined` and
+  `null` entries are left out; arrays repeat the key.
 - `json` is serialized with `JSON.stringify`; `Content-Type: application/json` is set automatically.
 - `multipart` accepts a `FormData`, sent as given, or a plain object of flat fields — any other body
   (`URLSearchParams`, `Map`, a class instance) throws `TypeError`. In a plain object, `undefined` is
@@ -178,8 +189,8 @@ const client = createClient({
 });
 ```
 
-Both factories accept a literal string or an async value provider. The header is only set when the
-request has not already supplied that header.
+Both factories accept a literal string or a value provider that may be asynchronous. The header is
+only set when the request has not already supplied that header.
 
 ## Resilience
 
@@ -231,9 +242,9 @@ request is keyed on EVERY method — whatever `ClientOptions.idempotency` lists 
 header carries the key. The key is, in order: the caller's `idempotencyKey`; else the value of that
 header in the request's own `headers` (validated — a value from the client's static `headers` is
 never the key, and the merged entry under that name is removed); else one from
-`ClientOptions.idempotency.generateKey` or the default generator. A caller key together with the
-request's own key header is refused, and an invalid header name throws a `RangeError` before any
-network call.
+`ClientOptions.idempotency.generateKey` or the default generator. `generateKey` may be asynchronous.
+A caller key together with the request's own key header is refused, and an invalid header name
+throws a `RangeError` before any network call.
 
 Keyed `POST`/`PATCH` retries are safe ONLY when the server de-duplicates on that key, for example
 with `idempotent()` or `within`. Against a server that does not, a retried `POST` can execute twice.
@@ -322,7 +333,8 @@ const client = createClient({
 ```
 
 Per-origin sliding-window limiter. When the window is full, the client waits until the oldest
-retained timestamp expires.
+retained timestamp expires. `maxRequests` is a whole number of at least 1; `windowMs` is a whole
+number from 1 to `2_147_483_647`.
 
 ## Interceptors
 
@@ -345,7 +357,8 @@ const client = createClient({
 ```
 
 Request interceptors receive a mutable `ClientRequestContext` (resolved `URL` and `Headers`) and
-execute once in registration order before the outbound attempt sequence.
+execute once in registration order before the outbound attempt sequence. Request and response
+interceptors may be asynchronous.
 
 Use `createTraceContextInterceptor(telemetry)` to propagate the active span as a W3C `traceparent`.
 It reads `activeSpanContext()` per request, preserves a caller-supplied header, and omits invalid or
@@ -677,7 +690,8 @@ policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
 `createSseClient` consumes an SSE endpoint through `fetch` on every supported runtime. It sends
 configured headers on every reconnect, ignores comment-frame heartbeats, parses JSON events, applies
 server `retry:` delays, and sends `Last-Event-ID` after an identified event. It does not delegate to
-`EventSource`, so bearer authentication works equally in browsers and server runtimes.
+`EventSource`, so bearer authentication works equally in browsers and server runtimes. A relative
+`url` is resolved against the page address; outside a page, `url` must be absolute.
 
 ```typescript
 import { createSseClient } from '@setu-ts/sdk';
@@ -709,14 +723,18 @@ Binary frames reach the application: binary frames — `ArrayBuffer`s, views and
 `'arraybuffer'` when the transport exposes it), and without `onBinary` they are reported through
 `onError` instead of being dropped. An `onBinary` that throws is reported through `onError`, and
 later frames still arrive; a frame of any other type is reported through `onError` too, and so is a
-heartbeat reply whose send fails. Text frames and `onMessage` are unchanged, except that a text
-frame or heartbeat arriving while a Blob frame is read waits for that read, so frames stay in
-arrival order.
+heartbeat reply whose send fails. While a Blob frame is read, or an asynchronous `parse` is pending,
+later messages, pushes and binary frames wait, so they stay in arrival order. A heartbeat and a
+reply to `request` are answered at once.
 
 Both realtime clients reset their reconnect budget after a connection that stays open at least 5
-seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session no
-longer exhausts it, and the next delay returns to the base — for SSE, to the server's `retry:` value
-when one was received, else the configured base.
+seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session does
+not exhaust it, and the next delay returns to the base — for SSE, to the server's `retry:` value
+when one was received, else the configured base. For both clients, `reconnect.maxAttempts` is a
+whole number of at least 0, and `reconnect.delayMs` and `reconnect.maxDelayMs` are numbers from 0 to
+`2_147_483_647`. `parse`, `onMessage`, `onBinary`, `onError`, `onStateChange` and `on` handlers may
+be asynchronous for the realtime client; `parse`, `onEvent`, `onError` and `onStateChange` may be
+asynchronous for the SSE client.
 
 ## Exports
 

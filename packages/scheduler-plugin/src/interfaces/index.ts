@@ -30,7 +30,8 @@ export interface IDistributedLock {
    *
    * @param key - The lock key
    * @param ttlMs - Time-to-live in milliseconds
-   * @returns A unique token if acquired, or `null` if held by another instance
+   * @returns A unique non-empty token if acquired, or `null` if held by another instance. Any
+   *   other answer skips the fire
    */
   acquire(key: string, ttlMs: number): Promise<string | null>;
 
@@ -74,6 +75,7 @@ export interface SchedulerPluginOptions {
    * Distributed lock configuration.
    *
    * When absent or `enabled: false` a `MemoryLock` is used (process-local).
+   * `enabled: true` needs `storage: 'redis'` or a `lock`.
    * When `storage: 'redis'` a `RedisLock` is used for multi-instance safety.
    */
   distributedLock?: DistributedLockOptions;
@@ -245,7 +247,7 @@ export type SchedulerJobDefinition =
       readonly trigger: 'every';
       /** Unique job name (the `every()` name argument). */
       readonly name: string;
-      /** Interval in milliseconds. Required on the `every` arm. */
+      /** Interval in milliseconds, at least `1`. Required on the `every` arm. */
       readonly intervalMs: number;
       /** Invoked on each fire, exactly as the imperative `every()` accepts. */
       readonly handler: SchedulerJobHandler;
@@ -282,10 +284,14 @@ export type SchedulerJobEntry = SchedulerJobDefinition | RegistryFactory<Schedul
  * Options for distributed locking.
  */
 export interface DistributedLockOptions {
-  /** Enable distributed locking. Default `false`. */
+  /**
+   * Whether to use the shared lock. `true` needs `storage: 'redis'` or a `lock`; `false` uses the
+   * process-local lock, a given `lock` included. Must be set when `storage`, `url` or `client` is.
+   * Left out, a given `lock` is used and otherwise the process-local one.
+   */
   enabled?: boolean;
 
-  /** Lock backend. Only `'redis'` is supported when `enabled: true`. */
+  /** Lock backend. Only `'redis'` is supported. */
   storage?: 'redis';
 
   /** Redis connection URL. Default `'redis://localhost:6379'`. */
@@ -302,12 +308,14 @@ export interface DistributedLockOptions {
   client?: IRedisLockClient;
 
   /**
-   * Custom lock implementation. Takes priority over `storage` when present.
+   * Custom lock implementation. Takes priority over `storage` when present, and is not used with
+   * `enabled: false`.
    */
   lock?: IDistributedLock;
 
   /**
-   * Lock TTL in milliseconds. Must exceed the job's worst-case runtime.
+   * Lock TTL in milliseconds, a whole number of at least `1`. Must exceed the job's worst-case
+   * runtime.
    *
    * Bounds TWO distinct guarantees (M70l C3): how long the per-handler
    * OVERLAP mutex lives after a holder dies without releasing, and how long

@@ -5,6 +5,7 @@
  */
 import type { MetricConfig } from '@setu-ts/common';
 import { MetricBase } from './base-metric.ts';
+import { readAmount } from './option-checks.ts';
 
 /**
  * A counter metric — monotonically increasing.
@@ -32,23 +33,23 @@ export class Counter extends MetricBase {
   /**
    * Increments the counter.
    *
-   * @param value - The value to add (default 1)
+   * @param value - The value to add (default 1): a finite number of at least 0
    * @param labels - Label values keyed by label name
+   * @throws {TypeError} When the value is not a number
+   * @throws {RangeError} When the value is negative or not finite
    */
   inc(value: number = 1, labels?: Readonly<Record<string, string>>): void {
-    if (value < 0) {
-      throw new Error(`Counter "${this.name}" cannot be decremented`);
-    }
+    const amount = readAmount(this.name, 'inc', value, 0);
     const snapshot = this.snapshotLabels(labels);
     const key = this.seriesKey(snapshot);
     const current = this.#values.get(key)?.value ?? 0;
-    const entry: CounterValue = { value: current + value };
+    const entry: CounterValue = { value: current + amount };
     if (snapshot) {
       entry.labels = snapshot;
     }
     this.#values.set(key, entry);
     // The latest sampled observation of this series is its exemplar.
-    this.exemplars?.counter(this.name, key, value);
+    this.exemplars?.counter(this.name, key, amount);
   }
 
   /**

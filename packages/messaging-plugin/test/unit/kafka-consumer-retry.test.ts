@@ -220,7 +220,7 @@ describe('a failing message', () => {
 
   it('is dead-lettered at once when no attempt can help', async () => {
     const refused = new Error('refused');
-    await start({ consumerRetry: { isRetryable: (error) => error !== refused } });
+    await start({ consumerRetry: { isRetryable: (error) => Promise.resolve(error !== refused) } });
     const rejected = new IntegrationEventRejectedError({
       topic: 'orders',
       expectedType: 'order',

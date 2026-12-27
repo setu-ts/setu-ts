@@ -40,6 +40,7 @@ import {
 } from '@setu-ts/common';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkPubSubOptions, checkTransport } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
@@ -891,6 +892,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   #probe: (() => Promise<boolean | undefined>) | null = null;
 
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: PubSubOptions) {
+    checkPubSubOptions(options);
     this.#retry = resolvePubSubRetry(options);
     this.#deadLetterTopic = options?.deadLetterTopic;
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
@@ -1002,6 +1004,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
     assertNotCloudflareWorkers(this.#runtime, 'GCP Pub/Sub', '@google-cloud/pubsub');
 
     if (this.#injectedClient !== undefined) {
+      checkTransport(this.#injectedClient, 'publish');
       this.#transport = this.#injectedClient;
     } else {
       if (this.#projectId === '') {
@@ -1143,7 +1146,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
    * @throws {BackendUnavailableError} When Pub/Sub could not be reached and nothing was sent
    * @throws {BackendOutcomeUnknownError} When Pub/Sub was unavailable or did not answer; the
    *   message may be stored
-   * @throws {TypeError} When the topic is not a non-empty string or the message cannot be serialized
+   * @throws {TypeError} When the topic is not non-blank text or the message cannot be serialized
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {

@@ -1345,27 +1345,30 @@ describe('TelemetryPlugin — M98g registration metadata', () => {
   });
 });
 
-it('reports bounded or unknown sampler ratios from the configured provider', async () => {
-  for (const ratio of [undefined, NaN, 'invalid', -1, 2]) {
+it('reports the configured ratio from the built-in provider', async () => {
+  for (const ratio of [undefined, 0, 0.25, 1]) {
     const mock = createMockContext();
     await TelemetryPlugin({
       serviceName: 'sampling',
       exporter: 'console',
-      sampling: { type: 'traceidratio', ...(ratio === undefined ? {} : { ratio }) } as never,
+      sampling: { type: 'traceidratio', ...(ratio === undefined ? {} : { ratio }) },
       diagnostics: { enabled: true, serviceAlias: 'sampling', operations: {} },
     }).register(mock.ctx);
     const batch = mock.ctx.services
       .get<ITraceDiagnosticsSource>(CAPABILITIES.TRACE_DIAGNOSTICS)
       .read('instance', 0);
-    expect(batch.sampler).toEqual(
-      (typeof ratio !== 'number' && ratio !== undefined) || Number.isNaN(ratio)
-        ? { kind: 'unknown' }
-        : {
-            kind: 'traceidratio',
-            ratio: ratio === undefined ? 1 : Math.min(Math.max(ratio as number, 0), 1),
-          },
-    );
+    expect(batch.sampler).toEqual({ kind: 'traceidratio', ratio: ratio ?? 1 });
     await mock.shutdownHooks[0]!();
+  }
+});
+
+it('refuses a sampling ratio outside 0 to 1 when the plugin is created', () => {
+  for (const ratio of [NaN, -1, 2, 'invalid']) {
+    expect(() =>
+      TelemetryPlugin({
+        sampling: { type: 'traceidratio', ratio } as never,
+      }),
+    ).toThrow("telemetry-plugin: 'sampling.ratio'");
   }
 });
 

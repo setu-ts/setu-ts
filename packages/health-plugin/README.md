@@ -36,15 +36,17 @@ await app.start({ port: 3000 });
 
 ## Options
 
-| Option        | Type                       | Default                                                 | Description                                                                               |
-| ------------- | -------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `endpoints`   | `EndpointsOptions`         | `{ health: '/health', live: '/live', ready: '/ready' }` | Probe paths.                                                                              |
-| `indicators`  | `IHealthIndicator[]`       | `[]`                                                    | Indicators registered at startup.                                                         |
-| `diagnostics` | `HealthDiagnosticsOptions` | _(absent — disabled)_                                   | Opt-in minimized health observations (M98d).                                              |
-| `details`     | `boolean`                  | `false`                                                 | Include indicator data and latency in HTTP responses. Non-booleans throw at construction. |
+| Option        | Type                       | Default                                                 | Description                                                                                                            |
+| ------------- | -------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `endpoints`   | `EndpointsOptions`         | `{ health: '/health', live: '/live', ready: '/ready' }` | Probe paths. Each starts with `/`. A member set to `undefined` registers no route; an omitted member uses its default. |
+| `indicators`  | `IHealthIndicator[]`       | `[]`                                                    | Indicators registered at startup.                                                                                      |
+| `diagnostics` | `HealthDiagnosticsOptions` | _(absent — disabled)_                                   | Opt-in minimized health observations (M98d).                                                                           |
+| `details`     | `boolean`                  | `false`                                                 | Include indicator data and latency in HTTP responses. Non-booleans throw at construction.                              |
 
 Indicators passed via `indicators` are registered **before** the `onInit` drain, so they are present
 even when the lifecycle is bypassed.
+
+`createHttpIndicator`'s `timeoutMs` is a whole number from `1` to `2147483647`.
 
 ## Statuses
 

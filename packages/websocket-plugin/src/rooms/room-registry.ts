@@ -8,6 +8,23 @@
 
 import type { IWebSocketConnection, RoomBroadcastOptions, WebSocketRoom } from '@setu-ts/common';
 
+/** Refusal for a room name that is not a non-blank string. It never repeats the name. */
+export const ROOM_NAME_REQUIRED = 'websocket-plugin: a room name must be a non-blank string.';
+
+/**
+ * Requires a room name that is a non-blank string.
+ *
+ * @param name - The name a caller passed
+ * @returns The name
+ * @throws {TypeError} When the name is blank or not a string
+ */
+export function requireRoomName(name: string): string {
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new TypeError(ROOM_NAME_REQUIRED);
+  }
+  return name;
+}
+
 /**
  * Notified whenever a connection joins or leaves a {@linkcode Room}.
  *
@@ -340,10 +357,12 @@ export class RoomRegistry {
   /**
    * Returns the named room, creating it on first use.
    *
-   * @param name - Room name
+   * @param name - Room name: a non-blank string
    * @returns The room
+   * @throws {TypeError} When the name is blank or not a string
    */
   get(name: string): Room {
+    requireRoomName(name);
     const existing = this.#rooms.get(name);
     if (existing !== undefined) {
       return existing;
@@ -418,11 +437,13 @@ export class RoomRegistry {
    * in use as abandoned, and reclaiming from it on a read path would make a
    * lookup that promises to change nothing dispose rooms.
    *
-   * @param name - Room name
+   * @param name - Room name: a non-blank string
    * @returns The room, or `undefined` when no room of that name exists
+   * @throws {TypeError} When the name is blank or not a string
    * @since 0.4.0
    */
   peek(name: string): Room | undefined {
+    requireRoomName(name);
     return this.#rooms.get(name);
   }
 

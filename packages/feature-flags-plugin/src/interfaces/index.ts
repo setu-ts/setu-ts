@@ -15,18 +15,24 @@ import type { ILaunchDarklyClient } from '../providers/launchdarkly-module.ts';
  * @since 0.1.0
  */
 export interface FlagDefinition {
-  /** Whether the flag is enabled by default. */
+  /**
+   * Whether the flag is enabled by default. A boolean; a stored definition
+   * without it is malformed.
+   */
   readonly enabled: boolean;
-  /** Optional percentage rollout (0-100). */
+  /**
+   * Optional percentage rollout (0-100): a finite number. 100 and above is on
+   * for everyone, 0 and below is off.
+   */
   readonly percentage?: number;
-  /** Optional user allowlist — overrides `enabled: false`. */
+  /** Optional user allowlist — overrides `enabled: false`. A list of strings. */
   readonly users?: readonly string[];
   /**
    * Optional tenant restriction. When present and non-empty, the flag is
    * `false` for any context whose `tenantId` is not in this list — including a
    * context with no tenant — and this restriction is evaluated ahead of every
    * other rule (it is not an allowlist: it cannot be overridden by `users`).
-   * When absent, evaluation is unchanged.
+   * When absent, evaluation is unchanged. A list of strings.
    *
    * @since 0.2.0
    */
@@ -64,7 +70,10 @@ export interface FlagProviderStatus {
 export interface FlagProvider {
   /** Provider type identifier. */
   readonly type: FlagProviderType;
-  /** Evaluate whether a flag is enabled. */
+  /**
+   * Evaluate whether a flag is enabled. Only `true` is on: any other answer
+   * is off, and a promise is observed and is off.
+   */
   isEnabled(flag: string, context?: FlagContext): boolean;
   /**
    * Optionally evaluate a flag asynchronously, when the backing source can
@@ -97,7 +106,11 @@ export interface FlagProvider {
  * @since 0.1.0
  */
 export interface IFlagStore {
-  /** Load the current flag definitions from the backing store. */
+  /**
+   * Load the current flag definitions from the backing store. The answer must
+   * be a plain object; a definition in it that is not of its documented form
+   * is off for everyone.
+   */
   loadFlags(): Promise<Readonly<Record<string, FlagDefinition>>>;
 }
 
@@ -126,6 +139,7 @@ export interface DatabaseProviderOptions {
   /** Injected flag store. */
   options: {
     readonly store: IFlagStore;
+    /** Poll interval: a whole number of milliseconds from 1 to 2147483647 (default 30000). */
     readonly refreshIntervalMs?: number;
   };
 }
@@ -141,8 +155,8 @@ export interface DatabaseProviderOptions {
  */
 export interface LaunchDarklyProviderConfig {
   /**
-   * The LaunchDarkly SDK key. Required unless `client` is injected; a missing
-   * key with no client throws during `register()`.
+   * The LaunchDarkly SDK key: clean text. Required unless `client` is
+   * injected; a missing key with no client throws during `register()`.
    */
   readonly sdkKey?: string;
   /**
@@ -158,7 +172,7 @@ export interface LaunchDarklyProviderConfig {
   /**
    * Value returned by the synchronous `isEnabled` for a context whose snapshot
    * has not loaded yet, and used as the SDK default in `isEnabledAsync`.
-   * Defaults to `false`.
+   * Defaults to `false`. A boolean.
    */
   readonly fallbackValue?: boolean;
   /**
@@ -170,7 +184,7 @@ export interface LaunchDarklyProviderConfig {
    * anything else throws `RangeError` when the provider is constructed.
    */
   readonly initTimeoutSeconds?: number;
-  /** Options forwarded verbatim as the SDK `init()` second argument. */
+  /** Options forwarded verbatim as the SDK `init()` second argument: a plain object. */
   readonly ldOptions?: Readonly<Record<string, unknown>>;
 }
 
@@ -216,7 +230,7 @@ export type FeatureFlagsPluginOptions =
  * @since 0.1.0
  */
 export interface FlagGuardOptions {
-  /** Fallback URL for a 302 redirect when the flag is off. */
+  /** Fallback URL for a 302 redirect when the flag is off. Clean text. */
   fallback?: string;
   /**
    * HTTP status code when no fallback is provided (default 404).

@@ -86,3 +86,28 @@ describe('IMMUTABLE_PATTERN date-stamped names (PR #183 review)', () => {
     expect(resolveCacheControl('/assets/entry.client-A9acsx54.js', {})).toBe(DEFAULT_IMMUTABLE);
   });
 });
+
+it('requires the cacheControl option to be text or a function', () => {
+  expect(() => resolveCacheControl('/file', { cacheControl: null as unknown as string })).toThrow(
+    /'cacheControl'/,
+  );
+});
+
+it('requires the cacheControl callback to return a string and permits an empty string', () => {
+  expect(() =>
+    resolveCacheControl('/file', { cacheControl: () => null as unknown as string }),
+  ).toThrow(TypeError);
+  expect(resolveCacheControl('/file', { cacheControl: () => '' })).toBe('');
+});
+
+it('refuses a cacheControl promise and observes its rejection', async () => {
+  const callback = (() => Promise.reject(new Error('callback failed'))) as unknown as () => string;
+  let error: unknown;
+  try {
+    resolveCacheControl('/file', { cacheControl: callback });
+  } catch (cause) {
+    error = cause;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(error).toBeInstanceOf(TypeError);
+});

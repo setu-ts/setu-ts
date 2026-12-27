@@ -41,7 +41,7 @@ export function derivedIdempotencyKey(ctx: IRequestContext): string | undefined 
  * @since 0.9.0
  */
 export function idempotent(options?: IdempotentRouteOptions): MiddlewareFunction {
-  validateRouteOptionShape(options ?? {});
+  const checked = validateRouteOptionShape(options === undefined ? {} : options);
   // Per-call cache: middleware is built once per resolved service, and a
   // resolution error is logged once and cached. Never module-level.
   const cache = new WeakMap<
@@ -63,7 +63,7 @@ export function idempotent(options?: IdempotentRouteOptions): MiddlewareFunction
     let cached = cache.get(service);
     if (cached === undefined) {
       try {
-        cached = service.middleware(options);
+        cached = service.middleware(checked);
       } catch (error) {
         if (error instanceof IdempotencyConfigurationError) {
           cache.set(service, error);
@@ -86,5 +86,5 @@ export function idempotent(options?: IdempotentRouteOptions): MiddlewareFunction
     }
     if (cached instanceof IdempotencyConfigurationError) return Promise.reject(cached);
     return cached(ctx, next);
-  }, routeIdempotencyMetadata(options));
+  }, routeIdempotencyMetadata(checked));
 }

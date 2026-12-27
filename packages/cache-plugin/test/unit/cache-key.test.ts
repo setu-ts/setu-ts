@@ -1,5 +1,5 @@
 import type { IRequestContext } from '@setu-ts/common';
-import { isResponseCacheKey } from '@setu-ts/common/response-cache';
+import { isResponseCacheKey, responseCacheRules } from '@setu-ts/common/response-cache';
 import { createTestContext } from '@setu-ts/testing';
 import { describe, expect, it } from 'vitest';
 
@@ -24,8 +24,10 @@ function request(
 describe('cachedResponseKey', () => {
   const url = 'https://shop.test/products?page=1';
 
-  it('names the entry the middleware uses for the same request', () => {
-    expect(cachedResponseKey(url)).toBe(requestCacheKey(request(url), undefined, undefined));
+  it('names the entry the middleware uses for the same request', async () => {
+    expect(cachedResponseKey(url)).toBe(
+      (await requestCacheKey(request(url), responseCacheRules('test'))).key,
+    );
     expect(
       cachedResponseKey('products', {
         method: 'HEAD',
@@ -34,11 +36,12 @@ describe('cachedResponseKey', () => {
         vary: ['a', 'b'],
       }),
     ).toBe(
-      requestCacheKey(
-        request(url, 'HEAD', { tenant: 'acme', locale: 'de' }),
-        () => 'products',
-        () => ['a', 'b'],
-      ),
+      (
+        await requestCacheKey(
+          request(url, 'HEAD', { tenant: 'acme', locale: 'de' }),
+          responseCacheRules('test', { key: () => 'products', vary: () => ['a', 'b'] }),
+        )
+      ).key,
     );
   });
 
@@ -70,13 +73,15 @@ describe('cachedResponseKey', () => {
       ...new Set(['', 'a', ...between.flatMap((text) => [text, `a${text}`, `a${text}a`])]),
     ];
     const varied = [...texts.map((text) => [text]), ['a', 'a']];
-    const keys = texts.flatMap((key) =>
-      texts.flatMap((tenantId) =>
-        texts.flatMap((locale) =>
-          varied.map((vary) => cachedResponseKey(key, { tenantId, locale, vary })),
+    const keys = texts
+      .filter((text) => text !== '')
+      .flatMap((key) =>
+        texts.flatMap((tenantId) =>
+          texts.flatMap((locale) =>
+            varied.map((vary) => cachedResponseKey(key, { tenantId, locale, vary })),
+          ),
         ),
-      ),
-    );
+      );
     expect(new Set(keys).size).toBe(keys.length);
   });
 });

@@ -17,11 +17,13 @@ import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { WorkerPoolPluginOptions } from '../interfaces/index.ts';
 import {
   budgetLimitOf,
+  settingsOf,
   labelledStatsOf,
   setLabelCollisionReporter,
   setUnsettledErrorReporter,
   WorkerPoolService,
 } from '../services/worker-pool-service.ts';
+import type { SizingSnapshot } from '../services/sizing.ts';
 import { validateSizingOptions } from '../services/sizing.ts';
 import { WorkerPoolCollector } from '../metrics/worker-pool-collector.ts';
 import { VERSION } from '../version.ts';
@@ -45,10 +47,19 @@ const PLUGIN_NAME = 'worker-pool-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
- * @throws {RangeError} When maxWorkers is neither Infinity nor a positive safe integer
+ * @throws {RangeError} When `maxWorkers` is neither `Infinity` nor a positive
+ *   safe integer; when `startupTimeoutMs` or a task timeout is not `0` or a
+ *   positive integer no greater than 2 147 483 647 (`startupTimeoutMs` never
+ *   `0`); when a pool `label` is malformed or shared by two pools; or when
+ *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1, or
+ *   a `maxQueue` is not a whole number of at least 0
+ * @throws {TypeError} When `pools` is not a plain object with text keys, or
+ *   `defaultPoolSize`, a `maxQueue` or a pool `size` is not a number
  * @since 0.1.0
  */
 export function WorkerPoolPlugin(options?: WorkerPoolPluginOptions): IPlugin {
+  // Refused here, before any application exists. The service reads the options
+  // when it is constructed, and `register()` reports what the service took.
   validateSizingOptions(options);
   return {
     name: PLUGIN_NAME,
@@ -96,15 +107,15 @@ export function WorkerPoolPlugin(options?: WorkerPoolPluginOptions): IPlugin {
       });
       ctx.services.register<IWorkerPool>(CAPABILITIES.WORKER_POOL, service);
 
-      const host = options?.host ?? ctx.runtime.workers;
+      const { host, sizing } = settingsOf(service);
       const available = host !== undefined;
       // Whether a dead worker is observable at all on this runtime. Reported so
       // an operator can see it without reading the source: where it is false,
       // a worker that ends itself is settled ONLY by the task timeout (X8-7).
       const exitDetection = host?.reportsExit?.() ?? false;
 
-      warnIfDeathUndetectable(ctx, options, exitDetection, available);
-      warnIfUntimedTasksCanHoldBudget(ctx, options, budgetLimitOf(service), available);
+      warnIfDeathUndetectable(ctx, sizing, exitDetection, available);
+      warnIfUntimedTasksCanHoldBudget(ctx, sizing, budgetLimitOf(service), available);
 
       // Workers deliberately has no thread host. Keep availability in data:
       // determineStatusCode withdraws every non-up replica from /ready.
@@ -165,13 +176,13 @@ const WORKERS_UNSUPPORTED_REASON =
  * operator already watches.
  *
  * @param ctx - The plugin context supplying the logger
- * @param options - The plugin's configuration, if any
+ * @param sizing - The validated configuration
  * @param exitDetection - Whether the resolved host reports worker exits
  * @param available - Whether a worker host exists at all
  */
 function warnIfDeathUndetectable(
   ctx: IPluginContext,
-  options: WorkerPoolPluginOptions | undefined,
+  sizing: SizingSnapshot,
   exitDetection: boolean,
   available: boolean,
 ): void {
@@ -180,7 +191,7 @@ function warnIfDeathUndetectable(
   if (exitDetection || !available) {
     return;
   }
-  const disabled = collectDisabledTimeoutPools(options);
+  const disabled = collectDisabledTimeoutPools(sizing);
   if (disabled.length === 0) {
     return;
   }
@@ -204,20 +215,20 @@ function warnIfDeathUndetectable(
  * task timeout, or `maxWorkers: Infinity` to opt out of the shared bound.
  *
  * @param ctx - The plugin context supplying the logger
- * @param options - The plugin's configuration, if any
+ * @param sizing - The validated configuration
  * @param maxWorkers - The resolved shared bound
  * @param available - Whether a worker host exists at all
  */
 function warnIfUntimedTasksCanHoldBudget(
   ctx: IPluginContext,
-  options: WorkerPoolPluginOptions | undefined,
+  sizing: SizingSnapshot,
   maxWorkers: number,
   available: boolean,
 ): void {
   if (!available || maxWorkers === Infinity) {
     return;
   }
-  const untimed = collectDisabledTimeoutPools(options);
+  const untimed = collectDisabledTimeoutPools(sizing);
   if (untimed.length === 0) {
     return;
   }
@@ -237,17 +248,15 @@ function warnIfUntimedTasksCanHoldBudget(
  * default of `0` matters for every module with no override — so both are
  * reported rather than only the coarser of the two.
  *
- * @param options - The plugin's configuration, if any
+ * @param sizing - The validated configuration
  * @returns The pool identifiers with the timeout disabled
  */
-function collectDisabledTimeoutPools(
-  options: WorkerPoolPluginOptions | undefined,
-): readonly string[] {
+function collectDisabledTimeoutPools(sizing: SizingSnapshot): readonly string[] {
   const disabled: string[] = [];
-  if (options?.taskTimeoutMs === 0) {
+  if (sizing.taskTimeoutMs === 0) {
     disabled.push('*');
   }
-  for (const [specifier, pool] of Object.entries(options?.pools ?? {})) {
+  for (const [specifier, pool] of sizing.pools) {
     if (pool.taskTimeoutMs === 0) {
       disabled.push(specifier);
     }

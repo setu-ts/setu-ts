@@ -164,8 +164,8 @@ gap — records evicted from the ring, or discarded when a start failed. Every r
 deeply frozen. Two fields are deliberately left as the DTO types them — a plain, unranged `number`:
 a middleware `priority` and an event `statusCode`, which the application sets. Either may be any
 finite number (a status is not necessarily a valid HTTP status), so an application's unusual
-priority or status never turns its own diagnostics into a refusal; the kernel omits a non-finite
-value rather than letting it serialize to `null`, and the client refuses `null`.
+priority or status never turns its own diagnostics into a refusal; the kernel refuses a non-finite
+priority at registration and omits a non-finite status, and the client refuses `null`.
 
 Unauthenticated refusals are not signed and use one fixed shape:
 

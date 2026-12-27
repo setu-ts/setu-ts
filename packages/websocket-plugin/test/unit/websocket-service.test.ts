@@ -88,8 +88,10 @@ describe('resolveOptions', () => {
   it.each([Number.NaN, Infinity, -Infinity, -1, 1.5, 2 ** 31])(
     'refuses a frame limit Node ws would coerce to unlimited (%s)',
     (maxMessageBytes) => {
-      expect(() => resolveOptions({ maxMessageBytes })).toThrow(
-        'maxMessageBytes must be a whole number of bytes from 0 (unlimited) to 2147483647',
+      const build = (): void => void resolveOptions({ maxMessageBytes });
+      expect(build).toThrow(RangeError);
+      expect(build).toThrow(
+        /^websocket-plugin: 'maxMessageBytes' must be a whole number at least 0 at most 2147483647 \(finite\); received /,
       );
     },
   );
@@ -101,14 +103,16 @@ describe('resolveOptions', () => {
     ['idleTimeoutMs', Number.NaN],
     ['idleTimeoutMs', -5],
   ] as const)('refuses %s = %s, which would spin or disable the sweep', (name, value) => {
-    expect(() => resolveOptions({ heartbeatMs: 1000, [name]: value })).toThrow(
-      `${name} must be a finite number of milliseconds from 0 (off)`,
-    );
+    const build = (): void => void resolveOptions({ heartbeatMs: 1000, [name]: value });
+    expect(build).toThrow(RangeError);
+    expect(build).toThrow(new RegExp(`^websocket-plugin: '${name}' must be a number at least 0`));
   });
 
   it('refuses a heartbeat setInterval would fire after 1 ms, and accepts 2^31 - 1', () => {
-    expect(() => resolveOptions({ heartbeatMs: 2 ** 31 })).toThrow(
-      'heartbeatMs must be a finite number of milliseconds from 0 (off) to 2147483647',
+    const build = (): void => void resolveOptions({ heartbeatMs: 2 ** 31 });
+    expect(build).toThrow(RangeError);
+    expect(build).toThrow(
+      /^websocket-plugin: 'heartbeatMs' must be a number at least 0 at most 2147483647 \(finite\); received /,
     );
     expect(resolveOptions({ heartbeatMs: 2 ** 31 - 1 }).heartbeatMs).toBe(2 ** 31 - 1);
     expect(resolveOptions({ heartbeatMs: 1000, idleTimeoutMs: 2 ** 31 }).idleTimeoutMs).toBe(

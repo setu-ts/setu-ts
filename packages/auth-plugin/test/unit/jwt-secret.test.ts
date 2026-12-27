@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { AuthPlugin, AuthPluginConfigurationError } from '../../src/index.ts';
 import { jwtAlgorithm, resolveJwtSecret, validateJwtSecret } from '../../src/secret/jwt-secret.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { UNUSABLE_ANSWERS } from '../fixtures/secret-answers.ts';
 
 const LONG = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
@@ -45,22 +46,57 @@ describe('JWT_SECRET resolution', () => {
     },
   );
 
-  it.each(['empty', 'throws'] as const)('falls through an %s manager to config', async (mode) => {
+  const withManager = (get: () => Promise<string>, config?: string) => {
     const services = createApplication().services;
     services.register(CAPABILITIES.SECRETS, {
-      get: () => {
-        if (mode === 'throws') throw new Error('absent');
-        return Promise.resolve('');
-      },
+      get,
       has: () => Promise.resolve(false),
       rotate: async () => {},
     });
-    services.register(CAPABILITIES.CONFIG, {
-      get: <T>() => LONG as T,
-      getOrThrow: <T>() => LONG as T,
-      has: () => true,
-    });
+    if (config !== undefined)
+      services.register(CAPABILITIES.CONFIG, {
+        get: <T>() => config as T,
+        getOrThrow: <T>() => config as T,
+        has: () => true,
+      });
+    return services;
+  };
+  const missing = () => Promise.reject(new SecretNotFoundError('JWT_SECRET'));
+
+  it.each([
+    ['configuration', LONG, {}],
+    ['the environment', undefined, { JWT_SECRET: LONG }],
+  ] as const)('uses %s with one warning for a missing secret', async (source, config, env) => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) };
+    expect(await resolveJwtSecret({}, withManager(missing, config), env, logger)).toBe(LONG);
+    expect(warnings).toEqual([
+      `auth-plugin: the secrets manager has no secret 'JWT_SECRET'. Using ${source}.`,
+    ]);
+  });
+
+  it('needs no logger, and ignores one that throws', async () => {
+    const services = withManager(missing, LONG);
     expect(await resolveJwtSecret({}, services, {})).toBe(LONG);
+    const logger = {
+      warn: () => {
+        throw new Error('closed');
+      },
+    };
+    expect(await resolveJwtSecret({}, services, {}, logger)).toBe(LONG);
+  });
+
+  it.each(UNUSABLE_ANSWERS)('stops for a manager that answers with %s', async (_name, get) => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) };
+    const error = await Promise.resolve(
+      resolveJwtSecret({}, withManager(get, LONG), { JWT_SECRET: LONG }, logger),
+    ).catch((refused: unknown) => refused);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("no usable value for 'JWT_SECRET'"),
+    });
+    expect(error).not.toHaveProperty('cause');
+    expect(warnings).toEqual([]);
   });
 
   it.each(['', 42, undefined])('falls through absent/non-string config %s', async (value) => {

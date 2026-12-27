@@ -24,14 +24,8 @@ import type {
   RealtimeFrameHandler,
 } from '@setu-ts/common';
 import type { IRedisBackplaneClient, RedisBackplaneOptions } from '../interfaces/index.ts';
-import { DEFAULT_REDIS_COMMAND_TIMEOUT_MS } from '../interfaces/index.ts';
+import { checks, resolveRedisOptions } from '../options.ts';
 
-/**
- * The largest timer delay the runtimes honour (2^31 - 1 ms). A longer
- * `commandTimeout` does not mean "wait longer": the timer overflows and is set
- * to 1 ms, so every command would time out almost at once.
- */
-const MAX_REDIS_COMMAND_TIMEOUT_MS = 2_147_483_647;
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 import { createTransportHandlerReporter } from './handler-errors.ts';
 import { isRealtimeFrame } from './messaging-backplane.ts';
@@ -115,6 +109,8 @@ export class RedisBackplane implements IRealtimeBackplane {
    * @since 0.14.0
    * @throws {Error} When exactly one of `client` and `subscriber` is injected,
    * or when neither those nor a `url` is configured
+   * @throws {TypeError} When an option has the wrong type, a client lacks a method, or
+   * `origin` or `topic` is blank
    * @throws {RangeError} When `commandTimeoutMs` is not a number from `0` to
    * `2147483647` (the largest timer delay; beyond it the timer overflows to 1 ms)
    * or maxFrameAgeMs is outside that finite range
@@ -126,40 +122,9 @@ export class RedisBackplane implements IRealtimeBackplane {
     reporter?: BackplaneReporter,
     now?: () => number,
   ) {
-    const hasClient = options.client !== undefined;
-    const hasSubscriber = options.subscriber !== undefined;
-
-    if (hasClient !== hasSubscriber) {
-      throw new Error(
-        'realtime-backplane: the redis transport needs BOTH options.client and ' +
-          'options.subscriber. A Redis connection in subscriber mode refuses every ' +
-          'other command, so one connection cannot both publish and subscribe.',
-      );
-    }
-    if (!hasClient && (options.url === undefined || options.url === '')) {
-      throw new Error(
-        'realtime-backplane: the redis transport requires options.url when no ' +
-          'client/subscriber pair is injected',
-      );
-    }
-
-    const commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
-    // `NaN` (what `Number(env.X)` yields for an unset variable) would otherwise
-    // reach ioredis and silently disable the bound this option exists for.
-    if (
-      typeof commandTimeoutMs !== 'number' ||
-      !Number.isFinite(commandTimeoutMs) ||
-      commandTimeoutMs < 0 ||
-      commandTimeoutMs > MAX_REDIS_COMMAND_TIMEOUT_MS
-    ) {
-      // Fixed and value-free: the refused value is never echoed (it may be a
-      // mis-assigned secret) and never converted, so no caller code runs here.
-      throw new RangeError(
-        'realtime-backplane: options.commandTimeoutMs must be a number from 0 to ' +
-          `${MAX_REDIS_COMMAND_TIMEOUT_MS} (0 disables the bound)`,
-      );
-    }
-
+    const commandTimeoutMs = resolveRedisOptions(options);
+    checks.required.text('origin', origin);
+    checks.required.text('topic', topic);
     this.#options = options;
     this.#commandTimeoutMs = commandTimeoutMs;
     this.origin = origin;

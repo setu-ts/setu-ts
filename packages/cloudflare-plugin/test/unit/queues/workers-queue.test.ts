@@ -16,7 +16,7 @@ afterAll(() => {
  * prevent is a message that is silently discarded.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IJob, IQueue } from '@setu-ts/common';
 import type { QueueTimers } from '../../../src/queues/workers-queue.ts';
 import type { TimerHandle } from '@setu-ts/common';
@@ -616,14 +616,16 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
   });
 
   it.each([0, 101, 1.5, Number.NaN])('refuses maxRetries %s', (maxRetries) => {
-    expect(() => build({ maxRetries })).toThrow(/maxRetries must be a whole number from 1 to 100/);
+    expect(() => build({ maxRetries })).toThrow(
+      /'maxRetries' must be a whole number at least 1 at most 100/,
+    );
   });
 
   it.each([-1, Number.POSITIVE_INFINITY, Number.NaN, 86_401])(
     'refuses maxDelaySeconds %s',
     (maxDelaySeconds) => {
       expect(() => build({ maxDelaySeconds })).toThrow(
-        /maxDelaySeconds must be a number from 0 to 86400/,
+        /'maxDelaySeconds' must be a number at least 0 at most 86400/,
       );
     },
   );
@@ -1102,18 +1104,7 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(dlq.sends).toHaveLength(1);
   });
 
-  describe.each([
-    ['through add', true],
-    ['from another producer', false],
-  ])('a maxAttempts below 1 or not whole, %s', (_label, viaAdd) => {
-    /** The envelope for `j` with `maxAttempts`, as `add` writes it or as given. */
-    async function envelopeFor(maxAttempts: number): Promise<unknown> {
-      if (!viaAdd) return delivered('j', {}, { maxAttempts }).body;
-      const { queue, producer } = build();
-      await queue.add('j', {}, { maxAttempts });
-      return producer.sends[0]?.body;
-    }
-
+  describe('a maxAttempts below 1 or not whole, from another producer', () => {
     it.each([
       [1.5, 1],
       [0, 1],
@@ -1122,7 +1113,7 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     ])(
       '%s runs %i time(s), calling onFailed once on its last attempt',
       async (maxAttempts, runs) => {
-        const body = await envelopeFor(maxAttempts);
+        const { body } = delivered('j', {}, { maxAttempts });
         const { queue, dlq } = build();
         let ran = 0;
         let failed = 0;
@@ -1155,6 +1146,63 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
         expect(dlq.sends).toHaveLength(1);
       },
     );
+  });
+
+  it('add refuses a job that could not run as given, and sends nothing', async () => {
+    const { queue, producer } = build();
+    const nothing = { toJSON: () => undefined };
+    const refused: readonly (readonly [string, () => Promise<unknown>])[] = [
+      ...[undefined, 7, '', ' ', 'a\nb'].map(
+        (name) => ["'name'", () => queue.add(name as string, {})] as const,
+      ),
+      ...[undefined, () => 1, Symbol('x'), nothing].map(
+        (data) => ["'data'", () => queue.add('j', data)] as const,
+      ),
+      ...[0, -1, 1.5, NaN, '3', null].map(
+        (maxAttempts) =>
+          ["'options.maxAttempts'", () => queue.add('j', {}, { maxAttempts } as never)] as const,
+      ),
+      ["'options'", () => queue.add('j', {}, 'x' as never)],
+      ["'options.headers'", () => queue.add('j', {}, { headers: 'x' } as never)],
+      ["'options.headers.trace'", () => queue.add('j', {}, { headers: { trace: 7 } } as never)],
+    ];
+    for (const [member, act] of refused) await expect(act()).rejects.toThrow(member);
+    expect(producer.sends).toEqual([]);
+
+    await queue.add('j', null, { maxAttempts: 1, headers: { trace: 't' } });
+    expect(producer.sends).toHaveLength(1);
+  });
+
+  it('add sends the options it checked', async () => {
+    const { queue, producer } = build();
+    let reads = 0;
+    await queue.add('j', null, {
+      get maxAttempts(): number {
+        return reads++ === 0 ? 2 : 0;
+      },
+    });
+    expect(producer.sends[0]?.body).toMatchObject({ maxAttempts: 2 });
+  });
+
+  it('add leaves no refused promise unread', async () => {
+    const { queue } = build();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const late = () => Promise.reject(new Error('late'));
+      await expect(queue.add(late() as never, {})).rejects.toThrow("'name'");
+      await expect(
+        queue.add('j', {}, { headers: { a: late(), b: late() } } as never),
+      ).rejects.toThrow("'options.headers.a'");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it.each([undefined, '', ' ', 'a\0b'])('process refuses the name %j', (name) => {
+    expect(() => build().queue.process(name as string, always)).toThrow("'name'");
   });
 
   it('forwards the payload as it arrived when the processor changes it on the final attempt', async () => {

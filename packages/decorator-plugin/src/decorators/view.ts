@@ -19,10 +19,13 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { optionChecks } from '@setu-ts/common';
 import type { Component, HandlerResult } from '@setu-ts/common';
 
 import { methodDecorator } from '../metadata/context-bridge.ts';
 import type { MetadataStore } from '../metadata/metadata-store.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /**
  * The decorator `Render(Component)` returns: assignable to a handler whose
@@ -100,6 +103,7 @@ export type RenderDecorator<P> = (
  * @since 0.6.0
  */
 export function Render<P>(component: Component<P>): RenderDecorator<P> {
+  checks.required.func('component', component);
   // `methodDecorator` returns `(value: unknown, context) => void`, which is
   // assignable to `RenderDecorator<P>` with no cast: the narrowed `value`
   // parameter is what adds the props checking `SetuMethodDecorator`'s

@@ -25,6 +25,7 @@
  *
  * @since 0.1.0
  */
+import { optionChecks } from '../checks.ts';
 import type { IRuntimeServices, TimerHandle } from '../runtime.ts';
 
 /**
@@ -135,8 +136,13 @@ export function createCachedProbe<T>(
   options: CachedProbeOptions<T> & { readonly fallback: T },
 ): () => Promise<T>;
 export function createCachedProbe<T = boolean>(options: CachedProbeOptions<T>): () => Promise<T> {
-  const ttlMs = options.ttlMs ?? 5000;
-  const timeoutMs = options.timeoutMs ?? 2000;
+  const checks = optionChecks('common');
+  const ttlMs = checks.number('ttlMs', options.ttlMs, { min: 0 }) ?? 5000;
+  const timeoutMs =
+    checks.number('timeoutMs', options.timeoutMs, {
+      min: Number.MIN_VALUE,
+      max: 2_147_483_647,
+    }) ?? 2000;
   // `false` is the documented default and the only outcome this helper can
   // name without knowing `T`. The cast is confined to this line and the
   // overloads above are what make it sound: a caller may only omit `fallback`

@@ -147,7 +147,7 @@ describe('barrel exports', () => {
     expect(opts.record).toBe(record);
   });
 
-  it('AuditAttribution and AuditAttributionResult types compile', () => {
+  it('AuditAttribution and AuditAttributionResult types compile', async () => {
     // The hook: request context object inside a request, `undefined` outside.
     const attribute: AuditAttribution = (request) => {
       const userId = request?.request.user?.id;
@@ -156,7 +156,7 @@ describe('barrel exports', () => {
         metadata: { requestId: request?.id ?? 'none' },
       };
     };
-    const result: AuditAttributionResult = attribute(undefined);
+    const result: AuditAttributionResult = await attribute(undefined);
     expect(result.userId).toBeUndefined();
     const record: AuditRecordOptions = {
       dataChanges: { entities: ['orders'], attribute },

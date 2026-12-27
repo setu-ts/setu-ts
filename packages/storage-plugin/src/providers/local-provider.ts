@@ -3,11 +3,19 @@
  *
  * @module
  */
+import type { LocalStorageProviderOptions } from '../interfaces/index.ts';
 import type { IFileSystem, PutObjectOptions } from '@setu-ts/common';
-import { StorageOperationUnsupportedError } from '@setu-ts/common';
 import type { StorageProvider } from '../interfaces/index.ts';
-import { storageKeyRefusal } from '../services/storage-key.ts';
+import { optionChecks, storageKeyRefusal, StorageOperationUnsupportedError } from '@setu-ts/common';
 import { assertStreamOptions } from './upload-options.ts';
+
+const checks = optionChecks('storage-plugin');
+
+/** Reads the local provider's root directory. @since 0.15.0 */
+export function readLocalRoot(options?: LocalStorageProviderOptions): string {
+  const config = checks.object('options', options);
+  return checks.text('rootDir', config?.rootDir) ?? '.';
+}
 
 /**
  * Local file-system storage provider.
@@ -43,12 +51,12 @@ export class LocalStorageProvider implements StorageProvider {
    */
   constructor(
     runtimeFs: IFileSystem | undefined,
-    options?: { rootDir?: string },
+    options?: LocalStorageProviderOptions,
     platform?: () => string,
   ) {
     this.#fs = runtimeFs ?? null;
-    this.#root = options?.rootDir ?? '.';
-    this.#platform = platform;
+    this.#root = readLocalRoot(options);
+    this.#platform = checks.func('platform', platform);
   }
 
   /**

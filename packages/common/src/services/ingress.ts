@@ -13,6 +13,7 @@
  *
  * @module
  */
+import { describeValueKind } from '../checks.ts';
 
 /**
  * The ingress path a unit of non-HTTP work arrived on.
@@ -216,6 +217,13 @@ export function composeBehaviorChain<TWork, TResult>(
   behaviors: readonly BehaviorLike<TWork, TResult>[],
   terminal: () => Promise<TResult>,
 ): Promise<TResult> {
+  if (!Array.isArray(behaviors as unknown)) {
+    return Promise.reject(
+      new TypeError(
+        `common: 'behaviors' must be a list; received ${describeValueKind(behaviors)}. For one entry, use [value].`,
+      ),
+    );
+  }
   let next = terminal;
   for (let i = behaviors.length - 1; i >= 0; i--) {
     const behavior = behaviors[i];

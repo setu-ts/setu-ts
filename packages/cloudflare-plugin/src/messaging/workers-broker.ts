@@ -58,7 +58,7 @@ import type {
 } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from '../queues/bounded-map.ts';
-import { chunkBatch } from '@setu-ts/common';
+import { chunkBatch, optionChecks } from '@setu-ts/common';
 import type { PublishEnvelope, QueueEnvelope, RequestEnvelope } from './message-envelope.ts';
 import {
   encodePublishEnvelope,
@@ -76,6 +76,8 @@ import type { ReplyInbox } from './reply-inbox.ts';
 import { openReplyInbox } from './reply-inbox.ts';
 import { DEFAULT_REQUEST_TIMEOUT_MS, RequestCorrelation } from './request-correlation.ts';
 import { SubscriptionTable } from './subscription-table.ts';
+
+const checks = optionChecks('cloudflare-plugin');
 
 /** How many of one topic's handlers run at a time within a delivered batch. */
 const DISPATCH_CONCURRENCY = 10;
@@ -265,6 +267,7 @@ export class WorkersBroker implements IMessageBroker {
     this.#producer = producer;
     this.#runtime = runtime;
     this.#logger = options.logger;
+    checks.timerMs('replyInbox.defaultTimeoutMs', options.replyInbox?.defaultTimeoutMs);
     this.#replyInbox = options.replyInbox;
     this.#telemetry = options.telemetry;
     this.#correlation = new RequestCorrelation({
@@ -324,8 +327,8 @@ export class WorkersBroker implements IMessageBroker {
    * @returns Resolves once the platform has accepted the message
    * @throws {RangeError} As a rejected promise when `delayMs` exceeds the
    *   platform's 24-hour ceiling once rounded up to whole seconds
-   * @throws {TypeError} As a rejected promise when the topic is not a
-   *   non-empty string, or the message has no JSON form
+   * @throws {TypeError} As a rejected promise when the topic is not
+   *   non-blank text, or the message has no JSON form
    */
   async publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
     checkMessageTopic(topic);
@@ -456,7 +459,7 @@ export class WorkersBroker implements IMessageBroker {
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    checkSubscription(topic, handler);
+    checkSubscription(topic, handler, options);
     return this.#register(this.#subscribers, topic, handler as MessageHandler<unknown>, options);
   }
 
@@ -495,7 +498,7 @@ export class WorkersBroker implements IMessageBroker {
     handler: BatchMessageHandler<T>,
     options?: BatchSubscribeOptions,
   ): Promise<ISubscription> {
-    checkSubscription(topic, handler);
+    checkSubscription(topic, handler, options);
     const bounds = parseBatchSubscribeOptions(options);
     return this.#register(
       this.#batchSubscribers,
@@ -520,6 +523,10 @@ export class WorkersBroker implements IMessageBroker {
    */
   async request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {
     checkMessageTopic(topic);
+    const givenTimeoutMs = checks.timerMs(
+      'timeoutMs',
+      checks.object('options', options)?.timeoutMs,
+    );
     const inboxBinding = this.#requireReplyInbox('request');
     const generation = this.#generation;
     const inbox = await this.#openInbox(inboxBinding);
@@ -529,8 +536,7 @@ export class WorkersBroker implements IMessageBroker {
     }
 
     const correlationId = this.#runtime.uuid();
-    const timeoutMs =
-      options?.timeoutMs ?? inboxBinding.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const timeoutMs = givenTimeoutMs ?? inboxBinding.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
     // Registered BEFORE the publish, so a reply that arrives while `send` is
     // still settling finds its pending entry rather than being dropped as late.
@@ -581,7 +587,7 @@ export class WorkersBroker implements IMessageBroker {
     // `=> Promise<ISubscription>`, and a caller writing
     // `broker.respond(...).catch(report)` would not catch a synchronous throw.
     // The same reasoning as `createQueueHandler`'s handler.
-    checkSubscription(topic, handler);
+    checkSubscription(topic, handler, options);
     this.#requireReplyInbox('respond');
     return this.#register(this.#responders, topic, handler as StoredResponder, options);
   }
@@ -978,7 +984,18 @@ export class WorkersBroker implements IMessageBroker {
 }
 
 /** Refuses a topic or handler that could never receive a message. */
-function checkSubscription(topic: string, handler: unknown): void {
+function checkSubscription(topic: string, handler: unknown, options?: SubscribeOptions): void {
+  const given: { readonly queue?: unknown; readonly fanOut?: unknown } | undefined = checks.object(
+    'options',
+    options,
+  );
+  const queue = given?.queue;
+  if (queue !== undefined && (typeof queue !== 'string' || queue.trim() === '')) {
+    throw new TypeError("cloudflare-plugin: 'options.queue' must be a non-blank string.");
+  }
+  if (given?.fanOut !== undefined && given.fanOut !== true) {
+    throw new TypeError("cloudflare-plugin: 'options.fanOut' must be true, or left out.");
+  }
   checkMessageTopic(topic);
   checkMessageHandler(handler);
   refuseTopicWildcard('The Cloudflare message broker', topic);

@@ -57,10 +57,12 @@ export class StaticTenantRegistry implements ITenantRegistry {
       throw new Error(`${OPTION} is an empty list; no request could ever be admitted.`);
     }
     const tenants = new Map<string, ITenant>();
-    entries.forEach((entry, index) => {
+    // Every index is visited, so a hole is read as an entry without an id.
+    for (let index = 0; index < entries.length; index++) {
       // `id` is read ONCE, then validated, and the stored copy is built from
       // that one value, so a getter cannot validate as one id and be stored
       // under (or as) another.
+      const entry: unknown = entries[index];
       const isObject = typeof entry === 'object' && entry !== null;
       const id: unknown = isObject ? (entry as { id?: unknown }).id : entry;
       assertListedId(id, index);
@@ -78,7 +80,7 @@ export class StaticTenantRegistry implements ITenantRegistry {
           ...(metadata !== undefined && { metadata }),
         }),
       );
-    });
+    }
     this.#tenants = tenants;
   }
 

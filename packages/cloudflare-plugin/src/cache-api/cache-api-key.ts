@@ -6,8 +6,9 @@
  * @since 0.14.0
  */
 
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { ICacheApi } from './cache-api.ts';
-import { resolveCacheApi } from './cache-api.ts';
+import { givenCacheApi, resolveCacheApi } from './cache-api.ts';
 
 /**
  * What {@linkcode cacheApiKey} builds a key from.
@@ -157,6 +158,14 @@ function encodeValue(value: string): string | undefined {
   }
 }
 
+/** Refuses a value that is no text; the empty text is fine. */
+function checkString(name: string, value: unknown): void {
+  if (typeof value === 'string') return;
+  throw new TypeError(
+    `cloudflare-plugin: '${name}' must be text; received ${describeValueKind(value)}.`,
+  );
+}
+
 /** Reports whether `url` is exactly its own WHATWG serialization. */
 function isParsedForm(url: string): boolean {
   // `new URL` + `try` rather than `URL.parse`, which is newer than some of the
@@ -197,9 +206,23 @@ export async function purgeCacheApi(
   target: PurgeCacheApiTarget,
   options?: { readonly cache?: ICacheApi },
 ): Promise<number> {
-  const cache = options?.cache ?? resolveCacheApi();
+  const checks = optionChecks('cloudflare-plugin');
+  checks.required.object('target', target);
+  checks.required.text('target.url', target.url);
+  // Any text, as in the key: a tenant id may be one a stricter rule would refuse.
+  if (target.tenant !== undefined) checkString('target.tenant', target.tenant);
+  const given: readonly string[] = target.locales === undefined ? [] : target.locales;
+  if (!Array.isArray(given)) {
+    throw new TypeError(
+      "cloudflare-plugin: 'target.locales' must be a list. For one entry, use [value].",
+    );
+  }
+  for (const [index, locale] of given.entries()) {
+    checkString(`target.locales[${index}]`, locale);
+  }
+  const cache = givenCacheApi(checks.object('options', options)?.cache) ?? resolveCacheApi();
   if (cache === undefined) return 0;
-  const locales: readonly (string | undefined)[] = target.locales ?? [undefined];
+  const locales: readonly (string | undefined)[] = given.length === 0 ? [undefined] : given;
   let deleted = 0;
   for (const locale of locales) {
     const key = cacheApiKey({

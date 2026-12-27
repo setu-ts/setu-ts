@@ -218,6 +218,23 @@ describe('defaultRetryOn through the retry loop', () => {
     },
   );
 
+  it('ends on abort while an asynchronous retryOn has not answered', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller left');
+    const run = runWithRetry(
+      () => Promise.reject(new Error('attempt failed')),
+      {
+        limit: 2,
+        delay: 10,
+        retryOn: (() => new Promise<boolean>(() => {})) as unknown as RetryPolicy['retryOn'] & {},
+      },
+      new FakeRuntime(),
+      controller.signal,
+    );
+    setTimeout(() => controller.abort(reason), 0);
+    await expect(run).rejects.toBe(reason);
+  });
+
   it.each(['limit', 'delay', 'backoff', 'jitter', 'maxDelay', 'retryOn'])(
     'refuses explicit null for %s even when a default is available',
     (field) => {

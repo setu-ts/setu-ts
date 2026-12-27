@@ -36,13 +36,13 @@ describe('createUploadMiddleware upload brand (V13-58)', () => {
 
 describe('createUploadMiddleware refuses options its brand cannot describe', () => {
   for (const [options, message] of [
-    [{ maxSize: 0 }, /maxSize must be a whole number of bytes of at least 1/],
-    [{ maxSize: 1.5 }, /maxSize must be a whole number of bytes of at least 1/],
-    [{ maxFiles: 0 }, /maxFiles must be a whole number of at least 1/],
-    [{ fieldname: '' }, /fieldname must be a non-empty string/],
+    [{ maxSize: 0 }, /'maxSize' must be a whole number at least 1/],
+    [{ maxSize: 1.5 }, /'maxSize' must be a whole number at least 1/],
+    [{ maxFiles: 0 }, /'maxFiles' must be a whole number at least 1/],
+    [{ fieldname: '' }, /'fieldname' must be a non-empty string/],
     [
       { allowedMimeTypes: 'image/png' as unknown as readonly string[] },
-      /allowedMimeTypes must be an array of strings/,
+      /'allowedMimeTypes' must be a list/,
     ],
   ] as const) {
     it(`refuses ${JSON.stringify(options)} naming the rule`, () => {

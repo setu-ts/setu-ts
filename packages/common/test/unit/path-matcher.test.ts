@@ -90,3 +90,10 @@ describe('createPathMatcher', () => {
     expect(isExcluded('/ready')).toBe(false);
   });
 });
+
+it('requires a list of paths or expressions and uses the supplied option name', () => {
+  expect(() => createPathMatcher('/ready' as unknown as readonly string[], 'exclude')).toThrow(
+    /common: 'exclude' must be a list/,
+  );
+  expect(() => createPathMatcher(['relative'])).toThrow(/patterns\[0\]/);
+});

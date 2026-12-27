@@ -13,11 +13,15 @@ import type {
   SignedUrlOptions,
   StorageDiagnosticsOperation,
 } from '@setu-ts/common';
-import { StorageObjectNotFoundError, StorageOperationUnsupportedError } from '@setu-ts/common';
-import { assertStorageKey, signedUploadKeyRefusal } from './storage-key.ts';
+import {
+  assertStorageKey,
+  StorageObjectNotFoundError,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
+import { signedUploadKeyRefusal } from './storage-key.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 import type { StorageObservationCollector } from '../diagnostics/storage-observations.ts';
-import { assertStreamOptions } from '../providers/upload-options.ts';
+import { assertStreamOptions, readSignedExpiry } from '../providers/upload-options.ts';
 
 /**
  * The M98m collector attachment: a module-local WeakMap keyed by the service
@@ -271,19 +275,22 @@ export class StorageService implements IStorage {
    * @param path - Object path/key
    * @param options - URL validity
    * @returns The signed URL
+   * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1,
+   * or is above the provider's own limit
    */
   async getSignedUrl(path: string, options: SignedUrlOptions): Promise<string> {
     assertStorageKey(path);
+    const signingOptions = { expiresIn: readSignedExpiry(options) };
     const collector = collectors.get(this);
     if (collector === undefined) {
-      return this.#provider.getSignedUrl(path, options);
+      return this.#provider.getSignedUrl(path, signingOptions);
     }
     // Outcome and age only: the returned URL is never read, and the record
     // carries no duration.
     return await observeStorageCall(
       collector,
       'getSignedUrl',
-      () => this.#provider.getSignedUrl(path, options),
+      () => this.#provider.getSignedUrl(path, signingOptions),
       null,
     );
   }

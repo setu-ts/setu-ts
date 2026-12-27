@@ -17,6 +17,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import { validateCatalogues, validateSupportedLocales } from '../catalogue/validate.ts';
 import type { LocalizationPluginOptions } from '../interfaces/index.ts';
 import { localeMiddleware } from '../middleware/locale-middleware.ts';
+import { checks, readMiddlewareSettings } from '../options.ts';
 import {
   registerCatalogueRoute,
   validateBasePath,
@@ -59,8 +60,8 @@ function validateTimeZone(timeZone: unknown): string | undefined {
  * @returns The plugin instance
  * @throws {TypeError | RangeError} If an option is malformed: an empty or
  *   invalid `supportedLocales`, both or neither of `catalogues`/`source`, an
- *   unknown `timeZone`, a non-integer `middleware.priority`, or a bad
- *   `exposeCatalogues.basePath`
+ *   unknown `timeZone`, a non-integer `middleware.priority`, a bad
+ *   `exposeCatalogues.basePath`, or any other option checked at construction
  * @example
  * ```typescript
  * import { createApplication } from '@setu-ts/kernel';
@@ -83,27 +84,41 @@ function validateTimeZone(timeZone: unknown): string | undefined {
  * @since 0.9.0
  */
 export function LocalizationPlugin(options: LocalizationPluginOptions): IPlugin {
-  const supported = validateSupportedLocales(options.supportedLocales);
-  const hasCatalogues = options.catalogues !== undefined;
-  const hasSource = options.source !== undefined;
+  const checked = checks.required.object('options', options);
+  const supported = validateSupportedLocales(checked.supportedLocales);
+  const allowPartialCatalogues = checks.boolean(
+    'allowPartialCatalogues',
+    checked.allowPartialCatalogues,
+  );
+  const onMissing = checks.oneOf('onMissing', checked.onMissing, ['key', 'throw']);
+  const tenantLocale = checks.func('tenantLocale', checked.tenantLocale);
+  const catalogues = checked.catalogues;
+  const source = checks.object('source', checked.source);
+  if (source !== undefined) {
+    checks.required.func('source.load', source.load);
+  }
+  const hasCatalogues = catalogues !== undefined;
+  const hasSource = source !== undefined;
   if (hasCatalogues === hasSource) {
     throw new TypeError(
       'localization-plugin: supply exactly one of `catalogues` (static) and `source` ' +
         '(loaded once at register()).',
     );
   }
-  const timeZone = validateTimeZone(options.timeZone);
-  const middleware = options.middleware ?? {};
-  const priority = middleware.priority ?? DEFAULT_PRIORITY;
+  const timeZone = validateTimeZone(checked.timeZone);
+  const middleware = checks.object('middleware', checked.middleware) ?? {};
+  const enabled = checks.boolean('middleware.enabled', middleware.enabled);
+  const settings = readMiddlewareSettings(middleware, 'middleware.');
+  const priority = middleware.priority === undefined ? DEFAULT_PRIORITY : middleware.priority;
   if (!Number.isInteger(priority)) {
     throw new TypeError('localization-plugin: middleware.priority must be an integer.');
   }
+  const exposeCatalogues = checks.object('exposeCatalogues', checked.exposeCatalogues);
   const basePath =
-    options.exposeCatalogues === undefined
-      ? undefined
-      : validateBasePath(options.exposeCatalogues.basePath);
-  const cacheControl = validateCacheControl(options.exposeCatalogues?.cacheControl);
-  const keyPrefixes = validateKeyPrefixes(options.exposeCatalogues?.keyPrefixes);
+    exposeCatalogues === undefined ? undefined : validateBasePath(exposeCatalogues.basePath);
+  const cacheControl = validateCacheControl(exposeCatalogues?.cacheControl);
+  const keyPrefixes = validateKeyPrefixes(exposeCatalogues?.keyPrefixes);
+  const sourceName = source === undefined ? undefined : checks.text('source.name', source.name);
 
   return {
     name: PLUGIN_NAME,
@@ -115,30 +130,27 @@ export function LocalizationPlugin(options: LocalizationPluginOptions): IPlugin 
     // orders, so no tenancy edge is declared.
     optionalDependencies: [CAPABILITIES.LOGGER],
     async register(ctx: IPluginContext): Promise<void> {
-      const raw = options.source === undefined ? options.catalogues : await options.source.load();
-      const store = validateCatalogues(
-        supported,
-        raw,
-        options.allowPartialCatalogues === true,
-        (message) => ctx.logger?.warn(message),
+      const raw = source === undefined ? catalogues : await source.load();
+      const store = validateCatalogues(supported, raw, allowPartialCatalogues === true, (message) =>
+        ctx.logger?.warn(message),
       );
       ctx.services.register(
         CAPABILITIES.LOCALIZATION,
         createLocalizer({
           store,
-          onMissing: options.onMissing ?? 'key',
+          onMissing: onMissing ?? 'key',
           timeZone,
           logger: () => ctx.logger,
         }),
       );
-      if (middleware.enabled !== false) {
+      if (enabled !== false) {
         ctx.middleware.add(
           localeMiddleware({
             supportedLocales: supported,
-            ...(middleware.query === undefined ? {} : { query: middleware.query }),
-            ...(middleware.cookie === undefined ? {} : { cookie: middleware.cookie }),
-            ...(middleware.exclude === undefined ? {} : { exclude: middleware.exclude }),
-            ...(options.tenantLocale === undefined ? {} : { tenantLocale: options.tenantLocale }),
+            ...(settings.query === undefined ? {} : { query: settings.query }),
+            ...(settings.cookie === undefined ? {} : { cookie: settings.cookie }),
+            ...(settings.exclude === undefined ? {} : { exclude: settings.exclude }),
+            ...(tenantLocale === undefined ? {} : { tenantLocale }),
           }),
           { priority, name: 'locale' },
         );
@@ -146,16 +158,16 @@ export function LocalizationPlugin(options: LocalizationPluginOptions): IPlugin 
       if (basePath !== undefined) {
         registerCatalogueRoute(ctx.router, basePath, store, cacheControl, keyPrefixes);
       }
-      const source =
-        options.source === undefined
+      const sourceLabel =
+        source === undefined
           ? 'static'
-          : `injected${options.source.name === undefined ? '' : `:${options.source.name}`}`;
+          : `injected${sourceName === undefined ? '' : `:${sourceName}`}`;
       // No backend remains after `register()`, so `up` is the honest status and
       // the live `data` carries the real facts (the M92 `view` precedent).
       ctx.health.register('localization', () =>
         Promise.resolve({
           status: 'up' as const,
-          data: { locales: supported.length, default: supported[0], source },
+          data: { locales: supported.length, default: supported[0], source: sourceLabel },
         }),
       );
     },

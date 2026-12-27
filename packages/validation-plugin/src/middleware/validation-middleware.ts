@@ -22,6 +22,7 @@ import {
   CAPABILITIES,
   formEncodingOf,
   httpStatusHintOf,
+  optionChecks,
   respondWithError,
   validatedStateKey,
   withValidationMetadata,
@@ -51,6 +52,13 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ValidationErrorFormatter> = new Se
 
 /** The `application/problem+json` media type RFC 9457 §3 requires. */
 const PROBLEM_JSON = 'application/problem+json';
+
+const checks = optionChecks('validation-plugin');
+
+/** Reads the `forms` option; both places a middleware is declared go through here. */
+function readForms(options: ValidationMiddlewareOptions | undefined): boolean | undefined {
+  return checks.boolean('forms', checks.object('options', options)?.forms);
+}
 
 // ---------------------------------------------------------------------------
 // Target extraction
@@ -203,7 +211,9 @@ export function buildValidationMiddleware<S>(
   token: object = {},
   options?: ValidationMiddlewareOptions,
 ): ValidatorMiddleware<ValidatedOutput<S>> {
-  const forms = target === 'body' && options?.forms === true;
+  // A `forms` that is not a boolean is refused here, where the middleware is
+  // built, before any request reaches it.
+  const forms = target === 'body' && readForms(options) === true;
   // Resolved once at registration time: a Problem Details body must be served
   // as `application/problem+json` (RFC 9457 §3), not the `application/json`
   // that `response.json()` sets. Keyed off the RESOLVED formatter rather than
@@ -232,7 +242,7 @@ export function buildValidationMiddleware<S>(
         } catch (e) {
           if (e instanceof BodyParseError) {
             const issues: readonly ValidationIssue[] = [{ path: '', message: e.message }];
-            respond(ctx, formatter(issues, ctx), isProblemJson);
+            respond(ctx, await formatter(issues, ctx), isProblemJson);
             return;
           }
           throw e;
@@ -258,7 +268,7 @@ export function buildValidationMiddleware<S>(
           return;
         }
 
-        respond(ctx, formatter(result.error, ctx), isProblemJson);
+        respond(ctx, await formatter(result.error, ctx), isProblemJson);
         return;
       },
       { target, schema, ...(forms ? { forms: true as const } : {}) },
@@ -313,6 +323,7 @@ function respond(ctx: IRequestContext, body: FormatValidationErrors, isProblemJs
  * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @param options - `forms: true` also validates urlencoded and multipart bodies
  * @returns A middleware function
+ * @throws {TypeError} When `options.forms` is not a boolean
  */
 export function validateBody<S>(
   schema: S,
@@ -392,6 +403,9 @@ function bindHelper<S>(
   schema: S,
   options?: ValidationMiddlewareOptions,
 ): ValidatorMiddleware<ValidatedOutput<S>> {
+  // Refused where the helper is declared. The middleware itself is built on
+  // the first request, from the same service, and checks the option again.
+  readForms(options);
   const token = {};
   const cache = new WeakMap<
     IValidationService,

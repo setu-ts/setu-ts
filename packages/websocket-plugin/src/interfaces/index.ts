@@ -17,7 +17,10 @@ import type {
  * Configuration for {@linkcode WebSocketPlugin}.
  *
  * Every option defaults to the inert value, so `WebSocketPlugin()` with no
- * arguments enables no limits and no timers.
+ * arguments enables no limits and no timers. Every option is optional, and
+ * left out means its default. A member that is present must be of its
+ * documented type: `null`, and a text spelling of a number or boolean
+ * (`'60'`, `'true'`), are refused when `WebSocketPlugin()` is called.
  *
  * @since 0.1.0
  */
@@ -46,17 +49,17 @@ export interface WebSocketPluginOptions {
    */
   readonly checkOrigin?: boolean;
   /**
-   * Maximum number of simultaneously open connections across all routes.
-   * `0` (the default) means unlimited. At the limit, further upgrade requests
-   * are refused with HTTP 503 before any socket is created.
+   * Maximum number of simultaneously open connections across all routes: a
+   * whole number from 0 to 2147483647. `0` (the default) means unlimited. At
+   * the limit, further upgrade requests are refused with HTTP 503 before any
+   * socket is created.
    */
   readonly maxConnections?: number;
   /**
    * Interval in milliseconds at which {@linkcode WebSocketPluginOptions.heartbeatPayload}
-   * is sent to every open connection. `0` (the default) disables the heartbeat
-   * entirely and creates no timer. A negative, infinite or `NaN` value, or one
-   * above 2147483647 (the largest timer delay), makes `WebSocketPlugin()` throw. A
-   * fractional value is accepted.
+   * is sent to every open connection: a number of milliseconds from `0` (the
+   * default, which disables the heartbeat entirely and creates no timer) to
+   * 2147483647 (the largest timer delay). A fractional value is accepted.
    *
    * The heartbeat is an application-level message, not an RFC 6455 ping frame:
    * the web `WebSocket` API exposed by Deno and Cloudflare Workers has no
@@ -65,8 +68,9 @@ export interface WebSocketPluginOptions {
    */
   readonly heartbeatMs?: number;
   /**
-   * The text frame sent on each heartbeat tick. Defaults to `'ping'`. Read only
-   * when {@linkcode WebSocketPluginOptions.heartbeatMs} is above `0`.
+   * The text frame sent on each heartbeat tick: text with clean edges, or `''`.
+   * Defaults to `'ping'`. Read only when
+   * {@linkcode WebSocketPluginOptions.heartbeatMs} is above `0`.
    *
    * An inbound text frame exactly equal to it, on a route that takes part in
    * the heartbeat, is treated as the client's heartbeat reply: it counts as
@@ -76,9 +80,8 @@ export interface WebSocketPluginOptions {
   readonly heartbeatPayload?: string;
   /**
    * Milliseconds of inbound silence after which a connection is closed with
-   * code `1001`. `0` (the default) disables idle closing. A negative, infinite
-   * or `NaN` value makes `WebSocketPlugin()` throw; a fractional one is
-   * accepted.
+   * code `1001`: a number from `0` (the default, which disables idle closing).
+   * A fractional value is accepted.
    *
    * Requires {@linkcode WebSocketPluginOptions.heartbeatMs} above `0`, since the
    * heartbeat tick is what performs the sweep. Configuring an idle timeout
@@ -87,17 +90,17 @@ export interface WebSocketPluginOptions {
    */
   readonly idleTimeoutMs?: number;
   /**
-   * Maximum size in bytes of a single inbound message. Defaults to 1 MiB;
-   * `0` means unlimited. Node and Bun enforce the bound while reading; Deno
-   * enforces it after buffering. A larger message closes with code `1009`
+   * Maximum size in bytes of a single inbound message: a whole number of bytes
+   * from 0 to 2147483647. Defaults to 1 MiB; `0` means unlimited. Node and Bun
+   * enforce the bound while reading; Deno enforces it after buffering. A larger message closes with code `1009`
    * (message too big) and is never delivered to `onMessage`. On Node and Bun
    * `onClose` then gets `1006`.
    */
   readonly maxMessageBytes?: number;
   /**
-   * Whether to log one `info` line at registration when no realtime backplane
-   * is registered, stating that rooms broadcast in-process only. Defaults to
-   * `true`.
+   * A boolean. Whether to log one `info` line at registration when no realtime
+   * backplane is registered, stating that rooms broadcast in-process only.
+   * Defaults to `true`.
    *
    * Set `false` to silence it — appropriate when you have decided single-replica
    * fan-out is correct for this deployment and do not want the line on every
@@ -113,6 +116,11 @@ export interface WebSocketPluginOptions {
    * or `RegistryFactory` — produces one `route()` call, so a route can be
    * declared where the plugin is composed instead of after the application
    * has started.
+   *
+   * A list; left out is empty. A definition's `path` starts with `/`, each of
+   * its `handlers` callbacks is a function, and its `options` are checked the
+   * way {@linkcode IWebSocketService.route} checks them, when
+   * `WebSocketPlugin()` is called.
    *
    * Instance entries register during the plugin's `register()` phase,
    * identical to the imperative timing. Factory entries are resolved in the
@@ -147,6 +155,8 @@ export interface WebSocketPluginOptions {
    * behaviour that defers `next()` delays the wrapped handler. With no
    * behaviours configured, dispatch is byte-identical to the pre-chain
    * behaviour: a direct, synchronous invoke.
+   *
+   * A list; left out is empty.
    *
    * No startup gate is needed here, unlike the queue, scheduler, and
    * messaging arms: a frame cannot arrive before its socket is open, and the
@@ -185,7 +195,7 @@ export interface WebSocketPluginOptions {
  * @since 0.3.0
  */
 export interface WebSocketRouteDefinition {
-  /** The exact URL path to accept upgrades on (e.g. `/ws/chat`). */
+  /** A path starting with `/`: the exact URL path to accept upgrades on (e.g. `/ws/chat`). */
   readonly path: string;
   /** The lifecycle callbacks, exactly as the imperative `route()` accepts. */
   readonly handlers: WebSocketHandlers;

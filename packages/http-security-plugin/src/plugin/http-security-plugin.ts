@@ -8,7 +8,7 @@
  * @module
  */
 import type { IPlugin, IPluginContext } from '@setu-ts/common';
-import { PLUGIN_PRIORITY } from '@setu-ts/common';
+import { optionChecks, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { CorsOptions } from '../middleware/cors-middleware.ts';
 import { corsMiddleware } from '../middleware/cors-middleware.ts';
 import type { SecurityHeadersOptions } from '../middleware/security-headers-middleware.ts';
@@ -20,6 +20,8 @@ import { requestSizeMiddleware } from '../middleware/request-size-middleware.ts'
 import type { IpSecurityOptions } from '../middleware/ip-security-middleware.ts';
 import { ipSecurityMiddleware } from '../middleware/ip-security-middleware.ts';
 import { VERSION } from '../version.ts';
+
+const checks = optionChecks('http-security-plugin');
 
 /**
  * Middleware execution priorities for each concern.
@@ -37,7 +39,11 @@ const MIDDLEWARE_PRIORITY = {
   CSRF: 270,
 } as const;
 
-/** Options for HttpSecurityPlugin. */
+/**
+ * Options for HttpSecurityPlugin. Each block holds the options of one
+ * middleware, checked when the plugin is constructed; see the middleware each
+ * block configures for the values it takes.
+ */
 export interface HttpSecurityPluginOptions {
   /** CORS configuration. Presence enables CORS; absent means inactive. */
   readonly cors?: CorsOptions;
@@ -64,11 +70,17 @@ export interface HttpSecurityPluginOptions {
  * - Request-size (opt-in via `requestSize` option block)
  * - IP security (opt-in via `ipSecurity` option block)
  *
+ * Every middleware is built when the plugin is constructed, so a wrong option
+ * throws before anything is registered.
+ *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
- * @throws {RangeError} Unless `headers.enabled` is `false`: when `headers.contentSecurityPolicy`
- *   sets `nonce` without `scriptSrc`, or `styleNonce` without `nonce` or `styleSrc`, or a header
- *   option contains a control character other than TAB or a character above U+00FF
+ * @throws {TypeError} When an option is not of its documented form
+ * @throws {RangeError} When a whole-number option is out of its range or,
+ *   unless `headers.enabled` is `false`, when `headers.contentSecurityPolicy`
+ *   sets `nonce` without `scriptSrc`, or `styleNonce` without `nonce` or
+ *   `styleSrc`, or a header option contains a control character other than TAB
+ *   or a character above U+00FF
  *
  * @example
  * ```typescript
@@ -79,11 +91,20 @@ export interface HttpSecurityPluginOptions {
  * ```
  */
 export function HttpSecurityPlugin(options: HttpSecurityPluginOptions = {}): IPlugin {
-  // Security headers: ON by default (even when `headers` is omitted). Built
-  // here, not in register(), so a misconfigured CSP (a nonce without
-  // scriptSrc) fails when the plugin is constructed.
-  const headersOptions: SecurityHeadersOptions = options.headers ?? {};
-  const securityHeaders = securityHeadersMiddleware(headersOptions);
+  checks.required.object('options', options);
+  // Security headers: ON by default (even when `headers` is omitted). Every
+  // middleware is built here, not in register(), so a wrong option fails when
+  // the plugin is constructed.
+  const securityHeaders = securityHeadersMiddleware(
+    options.headers === undefined ? {} : options.headers,
+  );
+  const cors = options.cors === undefined ? undefined : corsMiddleware(options.cors);
+  const csrf = options.csrf === undefined ? undefined : csrfMiddleware(options.csrf);
+  const requestSize =
+    options.requestSize === undefined ? undefined : requestSizeMiddleware(options.requestSize);
+  const ipSecurity =
+    options.ipSecurity === undefined ? undefined : ipSecurityMiddleware(options.ipSecurity);
+
   return {
     name: 'http-security-plugin',
     version: VERSION,
@@ -96,32 +117,32 @@ export function HttpSecurityPlugin(options: HttpSecurityPluginOptions = {}): IPl
       });
 
       // CORS: opt-in (only when `cors` option block is present)
-      if (options.cors !== undefined) {
-        ctx.middleware.add(corsMiddleware(options.cors), {
+      if (cors !== undefined) {
+        ctx.middleware.add(cors, {
           priority: MIDDLEWARE_PRIORITY.CORS,
           name: 'CorsMiddleware',
         });
       }
 
       // CSRF: opt-in (only when `csrf` option block is present)
-      if (options.csrf !== undefined) {
-        ctx.middleware.add(csrfMiddleware(options.csrf), {
+      if (csrf !== undefined) {
+        ctx.middleware.add(csrf, {
           priority: MIDDLEWARE_PRIORITY.CSRF,
           name: 'CsrfMiddleware',
         });
       }
 
       // Request-size: opt-in (only when `requestSize` option block is present)
-      if (options.requestSize !== undefined) {
-        ctx.middleware.add(requestSizeMiddleware(options.requestSize), {
+      if (requestSize !== undefined) {
+        ctx.middleware.add(requestSize, {
           priority: MIDDLEWARE_PRIORITY.REQUEST_SIZE,
           name: 'RequestSizeMiddleware',
         });
       }
 
       // IP security: opt-in (only when `ipSecurity` option block is present)
-      if (options.ipSecurity !== undefined) {
-        ctx.middleware.add(ipSecurityMiddleware(options.ipSecurity), {
+      if (ipSecurity !== undefined) {
+        ctx.middleware.add(ipSecurity, {
           priority: MIDDLEWARE_PRIORITY.IP_SECURITY,
           name: 'IpSecurityMiddleware',
         });

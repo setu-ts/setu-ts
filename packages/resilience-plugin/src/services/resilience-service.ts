@@ -11,47 +11,98 @@ import type {
   IResiliencePolicy,
   IResilienceService,
   IRuntimeServices,
+  ILogger,
   ResilientCall,
+  RetryPolicy,
   WrapOptions,
 } from '@setu-ts/common';
+import { breakerPolicyRangeError, callbackAnswers, optionChecks } from '@setu-ts/common';
 import type { ITimers, ResiliencePluginOptions } from '../interfaces/index.ts';
 import { throwIfAborted } from '../patterns/abort.ts';
-import { CircuitBreaker } from '../patterns/circuit-breaker.ts';
-import { Bulkhead } from '../patterns/bulkhead.ts';
+import { CircuitBreaker, snapshotBreakerPolicy } from '../patterns/circuit-breaker.ts';
+import { Bulkhead, validateBulkheadPolicy } from '../patterns/bulkhead.ts';
 import type { ResolvedRetryPolicy } from '../patterns/retry.ts';
 import { runWithRetry, validateRetryPolicy } from '../patterns/retry.ts';
 import { runWithTimeout, validateTimeoutMs } from '../patterns/timeout.ts';
 
+const checks = optionChecks('resilience-plugin');
+
 /**
- * The concrete resilience service registered under `CAPABILITIES.RESILIENCE`.
- * Internal to the plugin — not exported from `src/index.ts`.
+ * Copies and validates a retry policy. Each caller field is read once. Only
+ * the frozen copy is used by the retry loop, and optional fields are carried
+ * only when present. The predicate keeps the receiver that supplied it.
  */
+function resolveRetryPolicy(
+  policy: Partial<RetryPolicy>,
+  entry?: ChainEntry,
+  defaults?: RetryPolicy,
+): ResolvedRetryPolicy {
+  const pick = <K extends keyof ResolvedRetryPolicy>(
+    key: K,
+  ): ResolvedRetryPolicy[K] | undefined => {
+    const field = policy[key];
+    return field === undefined ? defaults?.[key] : field;
+  };
+  const limit = pick('limit');
+  const delay = pick('delay');
+  if (entry !== undefined && (limit === undefined || delay === undefined)) {
+    throw new Error(
+      `${entry}: a retry policy object requires defaultRetry in ResiliencePlugin ` +
+        'options, or must carry limit and delay itself',
+    );
+  }
+  const backoff = pick('backoff');
+  const jitter = pick('jitter');
+  const maxDelay = pick('maxDelay');
+  const predicate = policy.retryOn;
+  const retryOn = predicate === undefined ? defaults?.retryOn : predicate;
+  // Without an entry point these are the plugin's defaults: the check below
+  // refuses a bound that is left out there.
+  const copy = {
+    limit,
+    delay,
+    ...(backoff === undefined ? {} : { backoff }),
+    ...(jitter === undefined ? {} : { jitter }),
+    ...(maxDelay === undefined ? {} : { maxDelay }),
+    ...(retryOn === undefined ? {} : { retryOn }),
+  } as ResolvedRetryPolicy;
+  validateRetryPolicy(
+    copy,
+    entry === undefined ? 'ResiliencePlugin.defaultRetry' : `${entry} retry`,
+  );
+  return Object.freeze(
+    predicate === undefined ? copy : { ...copy, retryOn: predicate.bind(policy) },
+  );
+}
+
 /**
- * Copies a resolved retry policy, then validates the COPY, and the caller
- * uses only the copy. Both orders matter: the retry loop reads the policy on
- * every call, so keeping the caller's object would let an edit made after
- * `wrap` or `policy` bypass the validation done here; and validating the SOURCE before
- * copying would let a getter-backed policy hand validation one `limit` and
- * the copy another. The copy reads every field of the source exactly once,
- * and the validation runs against the frozen plain copy. Optional fields are
- * carried only when present (`exactOptionalPropertyTypes`: a copied key is
- * never written as `undefined`).
- *
- * @param policy - The merged retry policy `wrap()` or `policy()` resolved
- * @param entry - The entry point named in a refusal
- * @returns A validated, frozen copy
+ * Captures the default policies at plugin or service construction.
+ * @internal
+ * @since 0.15.0
  */
-function validatedRetryCopy(policy: ResolvedRetryPolicy, entry: ChainEntry): ResolvedRetryPolicy {
-  const copy: ResolvedRetryPolicy = Object.freeze({
-    limit: policy.limit,
-    delay: policy.delay,
-    ...(policy.backoff === undefined ? {} : { backoff: policy.backoff }),
-    ...(policy.jitter === undefined ? {} : { jitter: policy.jitter }),
-    ...(policy.maxDelay === undefined ? {} : { maxDelay: policy.maxDelay }),
-    ...(policy.retryOn === undefined ? {} : { retryOn: policy.retryOn }),
-  });
-  validateRetryPolicy(copy, `${entry} retry`);
-  return copy;
+export function readResilienceOptions(options?: ResiliencePluginOptions): ResiliencePluginOptions {
+  const opts = checks.object('options', options);
+  const breaker = opts?.defaultCircuitBreaker;
+  const retry = checks.object('defaultRetry', opts?.defaultRetry);
+  const bulkhead = opts?.defaultBulkhead;
+  const defaultCircuitBreaker =
+    breaker === undefined ? undefined : snapshotBreakerPolicy('defaultCircuitBreaker', breaker);
+  if (defaultCircuitBreaker !== undefined) {
+    const refusal = breakerPolicyRangeError(defaultCircuitBreaker);
+    if (refusal !== null) throw refusal;
+  }
+  const resolvedRetry = retry === undefined ? undefined : resolveRetryPolicy(retry);
+  const defaultBulkhead =
+    bulkhead === undefined
+      ? undefined
+      : validateBulkheadPolicy(bulkhead, 'ResiliencePlugin.defaultBulkhead');
+  return {
+    ...(defaultCircuitBreaker === undefined ? {} : { defaultCircuitBreaker }),
+    ...(resolvedRetry === undefined
+      ? {}
+      : { defaultRetry: { ...resolvedRetry, backoff: resolvedRetry.backoff ?? 'fixed' } }),
+    ...(defaultBulkhead === undefined ? {} : { defaultBulkhead }),
+  };
 }
 
 /**
@@ -80,18 +131,25 @@ type ChainEntry = 'resilience.wrap' | 'resilience.policy';
  */
 type PatternChain = <T>(fn: ResilientCall<T>, signal?: AbortSignal) => Promise<T>;
 
+/**
+ * The concrete resilience service registered under `CAPABILITIES.RESILIENCE`.
+ * Internal to the plugin — not exported from `src/index.ts`.
+ */
 export class ResilienceService implements IResilienceService {
   readonly #runtime: IRuntimeServices;
   readonly #options: ResiliencePluginOptions;
   readonly #timers: ITimers;
+  readonly #logger: ILogger | undefined;
 
   /**
    * @param runtime - Runtime services supplying the monotonic clock and timers
    * @param options - Plugin options carrying the default policies
+   * @param logger - Optional logger for retry callback answers
    */
-  constructor(runtime: IRuntimeServices, options: ResiliencePluginOptions = {}) {
+  constructor(runtime: IRuntimeServices, options?: ResiliencePluginOptions, logger?: ILogger) {
     this.#runtime = runtime;
-    this.#options = options;
+    this.#options = readResilienceOptions(options);
+    this.#logger = logger;
     this.#timers = {
       setTimeout: (fn, ms) => runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => runtime.clearTimeout(handle),
@@ -118,8 +176,9 @@ export class ResilienceService implements IResilienceService {
    * with no `defaultRetry` and without `limit` and `delay` of its own
    */
   wrap<T>(fn: ResilientCall<T>, options: WrapOptions = {}): HardenedCall<T> {
+    const call = checks.required.func('wrap function', fn);
     const execute = this.#buildChain(options, 'resilience.wrap');
-    return (signal) => execute(fn, signal);
+    return (signal) => execute(call, signal);
   }
 
   /**
@@ -165,13 +224,14 @@ export class ResilienceService implements IResilienceService {
    * with no `defaultRetry` and without `limit` and `delay` of its own
    */
   #buildChain(options: WrapOptions, entry: ChainEntry): PatternChain {
-    const breakerPolicy = this.#resolveCircuitBreaker(options.circuitBreaker, entry);
-    const retryPolicy = this.#resolveRetry(options.retry, entry);
-    const bulkheadPolicy = this.#resolveBulkhead(options.bulkhead, entry);
+    const opts = checks.required.object(`${entry} options`, options);
+    const breakerPolicy = this.#resolveCircuitBreaker(opts.circuitBreaker, entry);
+    const retryPolicy = this.#resolveRetry(opts.retry, entry);
+    const bulkheadPolicy = this.#resolveBulkhead(opts.bulkhead, entry);
     // Read once, then check that value before any chain is built: a deadline
     // a runtime timer cannot honour would fire at once, and the call must
     // never reach the chain.
-    const timeoutMs = options.timeout;
+    const timeoutMs = opts.timeout;
     if (timeoutMs !== undefined) {
       validateTimeoutMs(timeoutMs, `${entry} timeout`);
     }
@@ -192,7 +252,10 @@ export class ResilienceService implements IResilienceService {
 
     if (retryPolicy !== undefined) {
       const inner = call;
-      call = (fn, signal) => runWithRetry((s) => inner(fn, s), retryPolicy, this.#timers, signal);
+      const logger = this.#logger;
+      const answers = callbackAnswers('resilience-plugin', 'retryOn', () => logger);
+      call = (fn, signal) =>
+        runWithRetry((s) => inner(fn, s), retryPolicy, this.#timers, signal, answers);
     }
 
     if (breakerPolicy !== undefined) {
@@ -242,7 +305,7 @@ export class ResilienceService implements IResilienceService {
       }
       return this.#options.defaultCircuitBreaker;
     }
-    return value;
+    return checks.required.object(`${entry} circuitBreaker`, value);
   }
 
   /**
@@ -261,38 +324,10 @@ export class ResilienceService implements IResilienceService {
       if (this.#options.defaultRetry === undefined) {
         throw new Error(`${entry}: retry: true requires defaultRetry in ResiliencePlugin options`);
       }
-      return validatedRetryCopy(this.#options.defaultRetry, entry);
+      return this.#options.defaultRetry;
     }
-    const defaults = this.#options.defaultRetry;
-    const pick = <K extends keyof ResolvedRetryPolicy>(
-      key: K,
-    ): ResolvedRetryPolicy[K] | undefined => {
-      const field = value[key];
-      return field === undefined ? defaults?.[key] : field;
-    };
-    const limit = pick('limit');
-    const delay = pick('delay');
-    if (limit === undefined || delay === undefined) {
-      throw new Error(
-        `${entry}: a retry policy object requires defaultRetry in ResiliencePlugin ` +
-          'options, or must carry limit and delay itself',
-      );
-    }
-    const backoff = pick('backoff');
-    const jitter = pick('jitter');
-    const maxDelay = pick('maxDelay');
-    const retryOn = pick('retryOn');
-    return validatedRetryCopy(
-      {
-        limit,
-        delay,
-        ...(backoff === undefined ? {} : { backoff }),
-        ...(jitter === undefined ? {} : { jitter }),
-        ...(maxDelay === undefined ? {} : { maxDelay }),
-        ...(retryOn === undefined ? {} : { retryOn }),
-      },
-      entry,
-    );
+    const policy = checks.required.object(`${entry} retry`, value);
+    return resolveRetryPolicy(policy, entry, this.#options.defaultRetry);
   }
 
   /** Resolves the effective bulkhead policy, or `undefined` for none. */
@@ -308,6 +343,6 @@ export class ResilienceService implements IResilienceService {
       }
       return this.#options.defaultBulkhead;
     }
-    return value;
+    return checks.required.object(`${entry} bulkhead`, value);
   }
 }

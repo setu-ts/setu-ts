@@ -1,4 +1,9 @@
+import { optionChecks } from '@setu-ts/common';
 import type { IPlugin, IPluginContext } from '@setu-ts/common';
+
+import { requireService } from './service-value.ts';
+
+const checks = optionChecks('testing');
 
 /**
  * Options for {@linkcode createMockPlugin}.
@@ -62,9 +67,14 @@ export interface MockPluginOptions {
  * @since 0.1.0
  */
 export function createMockPlugin(options: MockPluginOptions): IPlugin {
-  const provides = options.provides ?? options.name;
+  checks.required.object('options', options);
+  const name = checks.required.text('name', options.name);
+  const provides = checks.text('provides', options.provides) ?? name;
+  const priority = checks.number('priority', options.priority);
+  checks.func('register', options.register);
+  requireService(options.service);
   const pluginParts: IPlugin = {
-    name: options.name,
+    name,
     version: '0.1.0',
     provides: [provides],
     async register(ctx: IPluginContext): Promise<void> {
@@ -77,8 +87,8 @@ export function createMockPlugin(options: MockPluginOptions): IPlugin {
 
   // `priority` is set only when supplied: `exactOptionalPropertyTypes` forbids
   // assigning `undefined` to an optional property.
-  if (options.priority !== undefined) {
-    return { ...pluginParts, priority: options.priority };
+  if (priority !== undefined) {
+    return { ...pluginParts, priority };
   }
 
   return pluginParts;

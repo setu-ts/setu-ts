@@ -320,6 +320,9 @@ const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
 await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midnight
 ```
 
+A cron field is a comma-separated list of items. Each item is `*`, a number, a range, `*/step` or
+`range/step`; `1-5,10` is valid. An item with any other character is refused.
+
 ## Options
 
 <!-- version:history -->
@@ -345,8 +348,30 @@ await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midn
 | `behaviors`          | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —                          | Chain around every processor. It sees `kind: 'queue'`, job name, the delivered job, and its attempt count.                                                                                                                                                                                                                            |
 | `diagnostics`        | `QueueDiagnosticsOptions`                                            | — (disabled)               | Opt-in minimized attempt and depth observations for the diagnostics connector (M98f) — see below.                                                                                                                                                                                                                                     |
 
-Two options this table used to list do not exist and never did: `region` (SQS configuration lives
-under `sqs`) and `queues` (RabbitMQ derives its queue names from `prefix`).
+### Values that are refused
+
+Options are checked in `QueuePlugin(...)`, and by the exported adapter and publisher classes when
+you construct them yourself. A value of the wrong type is a `TypeError`, a number out of its range a
+`RangeError`; for some numbers a wrong type is a `RangeError` too. Both name the option. An entry of
+`processors` or `behaviors` is named with its index, and one a factory returns is checked when it is
+resolved, during `start()`. A `client` that lacks a method the adapter uses is refused as well; the
+queue does not connect somewhere else instead.
+
+These arguments are checked before anything is stored:
+
+| Argument                            | Accepted                                     |
+| ----------------------------------- | -------------------------------------------- |
+| `name` of any job                   | non-blank text without control characters    |
+| `data` of `add` and `addRecurring`  | any value JSON can write; `null` for no data |
+| `maxAttempts`, `defaultMaxAttempts` | a whole number of at least 1                 |
+| `headers` of `add`                  | an object whose values are text              |
+| `concurrency` of `process`          | a whole number of at least 1                 |
+| `deadLetterTtlMs`                   | a number from 1 to 8640000000000000          |
+| `pollIntervalMs`                    | a whole number from 1 to 2147483647          |
+| a processor and its callbacks       | functions                                    |
+
+The options table used to list two options that do not exist and never did: `region` (SQS
+configuration lives under `sqs`) and `queues` (RabbitMQ derives its queue names from `prefix`).
 
 `QueueProcessorDefinition<T = unknown>` uses method syntax: `processor(job: IJob<T>): unknown`. Its
 resolved value is the job result. Typed payload processors fit the declarative list, and methods

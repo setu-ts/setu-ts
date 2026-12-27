@@ -317,3 +317,24 @@ describe('attachConnectionErrorReporter', () => {
     expect(attachConnectionErrorReporter({ on: 'not a function' }, reporter)).toBe(false);
   });
 });
+
+it('observes rejecting reporters on client events', async () => {
+  const client = fakeEmitter();
+  const calls: string[] = [];
+  attachConnectionErrorReporter(client, {
+    report: () => {
+      calls.push('error');
+      return Promise.reject(new Error('report failed'));
+    },
+    recovered: () => {
+      calls.push('ready');
+      return Promise.reject(new Error('recovery failed'));
+    },
+  });
+  const unhandled = await unhandledDuring(() => {
+    client.emit('error', new Error('lost'));
+    client.emit('ready');
+  });
+  expect(calls).toEqual(['error', 'ready']);
+  expect(unhandled).toEqual([]);
+});

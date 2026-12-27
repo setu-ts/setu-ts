@@ -17,7 +17,7 @@ import type {
   RealtimeFrame,
   TimerHandle,
 } from '@setu-ts/common';
-import { REALTIME_FRAME_EXCEPT_IDS_LIMIT } from '@setu-ts/common';
+import { observeCallback, optionChecks, REALTIME_FRAME_EXCEPT_IDS_LIMIT } from '@setu-ts/common';
 
 import type { IServiceBinding } from '../bindings/facades.ts';
 import type {
@@ -141,7 +141,22 @@ export class ConnectionLink implements IRealtimeConnectionLink {
    * @param options - Hub, identity, delivery and timers
    */
   constructor(options: ConnectionLinkOptions) {
-    this.#options = options;
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
+    const logger = checks.func('logger', config.logger)?.bind(config);
+    const waitUntil = checks.func('waitUntil', config.waitUntil)?.bind(config);
+    const handToHub = checks.func('handToHub', config.handToHub)?.bind(config);
+    this.#options = {
+      hub: checks.required.func('hub', config.hub).bind(config),
+      binding: checks.required.text('binding', config.binding),
+      topic: checks.required.text('topic', config.topic),
+      connectionId: checks.required.text('connectionId', config.connectionId),
+      deliver: checks.required.func('deliver', config.deliver).bind(config),
+      timers: config.timers,
+      ...(logger === undefined ? {} : { logger }),
+      ...(waitUntil === undefined ? {} : { waitUntil }),
+      ...(handToHub === undefined ? {} : { handToHub }),
+    };
     this.#open();
   }
 
@@ -460,11 +475,11 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       return;
     }
     if (!isRealtimeFrame(parsed)) return;
-    try {
-      this.#options.deliver(parsed);
-    } catch {
-      // A delivery failure belongs to the connection, not to the link.
-    }
+    // A delivery failure belongs to the connection, not to the link.
+    observeCallback(
+      () => this.#options.deliver(parsed),
+      () => {},
+    );
   }
 }
 

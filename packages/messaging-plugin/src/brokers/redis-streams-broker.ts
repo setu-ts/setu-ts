@@ -31,8 +31,9 @@ import type {
 import { PublishTimeoutError } from '../errors.ts';
 import type { IRedisStreamsClient, RedisStreamsOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkRedisStreamsOptions, checkSubscribeOptions } from '../options.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
-import { resolveConsumerRetry } from './consumer-retry.ts';
+import { resolveRedisRetry } from './consumer-retry.ts';
 import type { ResolvedConsumerRetry } from './consumer-retry.ts';
 import { describeError } from './describe-error.ts';
 import { wantsFanOut } from './fan-out.ts';
@@ -248,9 +249,10 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param options - Redis connection and polling options
    * @throws {RangeError} If a retry, reclaim, retention, sweep, stream-length
    *   or publish bound is invalid
-   * @throws {TypeError} If `trimHandled` is not a boolean
+   * @throws {TypeError} If another option has the wrong type
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RedisStreamsOptions) {
+    checkRedisStreamsOptions(options);
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#runtime = runtime;
     this.#serializer = serializer;
@@ -259,30 +261,12 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
     this.#pollIntervalMs = options?.pollIntervalMs ?? 100;
     this.#blockSizeMs = options?.blockSizeMs ?? 100;
-    this.#retry = resolveConsumerRetry(options?.consumerRetry, 'RedisStreamsBroker', {
-      defaults: [30000, 60000, 300000, 600000],
-    });
+    this.#retry = resolveRedisRetry(options?.consumerRetry);
     this.#reclaimIntervalMs = options?.reclaimIntervalMs ?? 5000;
     this.#deadLetterMaxLen = options?.deadLetterMaxLen ?? 10000;
     this.#consumerIdleSweepMs = options?.consumerIdleSweepMs ?? 3600000;
-    const positiveInteger = (name: string, value: number, max = Number.MAX_SAFE_INTEGER): void => {
-      if (!Number.isSafeInteger(value) || value < 1 || value > max) {
-        throw new RangeError(
-          `RedisStreamsBroker ${name} must be a positive integer within its bound`,
-        );
-      }
-    };
-    positiveInteger('deadLetterMaxLen', this.#deadLetterMaxLen);
-    positiveInteger('reclaimIntervalMs', this.#reclaimIntervalMs, 2147483647);
-    positiveInteger('consumerIdleSweepMs', this.#consumerIdleSweepMs, 2147483647);
     this.#maxStreamLength = options?.maxStreamLength;
-    if (this.#maxStreamLength !== undefined) {
-      positiveInteger('maxStreamLength', this.#maxStreamLength);
-    }
     this.#trimHandled = options?.trimHandled ?? true;
-    if (typeof this.#trimHandled !== 'boolean') {
-      throw new TypeError('RedisStreamsBroker trimHandled must be a boolean');
-    }
     this.#logger = guardLogger(options?.logger);
     this.#reporter = options?.connectionErrorReporter;
     this.#running = new HandlerDrain({
@@ -521,7 +505,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when published
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible
-   * @throws {TypeError} When the topic is not a non-empty string
+   * @throws {TypeError} When the topic is not non-blank text
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -616,7 +600,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param handler - The handler to invoke for each message
    * @param options - Optional subscription options (queue for consumer group)
    * @returns The subscription handle
-   * @throws {TypeError} When the topic is not a non-empty string or has a
+   * @throws {TypeError} When the topic is not non-blank text or has a
    *   wildcard segment, or the handler is not a function
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
@@ -1098,6 +1082,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
     this.#checkSubscribe(topic, handler);
+    checkSubscribeOptions(options);
     return await this.#registry.open(
       { topic: requestChannel(topic), kind: 'respond', options },
       () =>

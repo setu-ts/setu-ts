@@ -4,6 +4,10 @@
  * @module
  */
 
+import { optionChecks } from '../checks.ts';
+
+const checks = optionChecks('common');
+
 /**
  * Options for range request handling.
  *
@@ -44,6 +48,11 @@ export type ParsedRange = {
  * @since 0.14.0
  */
 export function parseRange(rangeHeader: string, size: number): ParsedRange | null {
+  const length = checks.required.number('size', size, {
+    min: 0,
+    max: Number.MAX_SAFE_INTEGER,
+    integer: true,
+  });
   // Multi-range headers contain a comma and are ignored per RFC 9110 §7.1.6
   if (rangeHeader.includes(',')) {
     return null;
@@ -68,21 +77,21 @@ export function parseRange(rangeHeader: string, size: number): ParsedRange | nul
     }
     // An empty representation cannot satisfy any suffix range; without this the
     // result would be `{ start: 0, end: -1 }` and emit `Content-Range: bytes 0--1/0`.
-    if (size === 0) {
+    if (length === 0) {
       return null;
     }
-    const start = Math.max(0, size - suffixLength);
-    return { start, end: size - 1 };
+    const start = Math.max(0, length - suffixLength);
+    return { start, end: length - 1 };
   }
 
   const start = parseInt(startStr, 10);
-  if (isNaN(start) || start >= size) {
+  if (isNaN(start) || start >= length) {
     return null;
   }
 
   if (endStr === '') {
     // Open-ended range: bytes=500-
-    return { start, end: size - 1 };
+    return { start, end: length - 1 };
   }
 
   const end = parseInt(endStr, 10);
@@ -91,7 +100,7 @@ export function parseRange(rangeHeader: string, size: number): ParsedRange | nul
   }
 
   // Clamp explicit end beyond EOF when start is satisfiable
-  const clampedEnd = Math.min(end, size - 1);
+  const clampedEnd = Math.min(end, length - 1);
   return { start, end: clampedEnd };
 }
 

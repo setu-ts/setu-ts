@@ -8,14 +8,22 @@ import type { IWorkerHost } from '@setu-ts/common';
 
 /**
  * Per-task-module pool overrides, keyed by task-module specifier in
- * {@linkcode WorkerPoolPluginOptions.pools}.
+ * {@linkcode WorkerPoolPluginOptions.pools}. A `null` entry means "no
+ * overrides".
  *
  * @since 0.1.0
  */
 export interface TaskPoolOptions {
-  /** Workers in this pool; overrides `defaultPoolSize`. */
+  /**
+   * Workers in this pool; overrides `defaultPoolSize`. A whole number of at
+   * least 1, or `Infinity`; anything else throws at construction.
+   */
   readonly size?: number;
-  /** Pending-queue bound for this pool; overrides the plugin `maxQueue`. */
+  /**
+   * Pending-queue bound for this pool; overrides the plugin `maxQueue`. A
+   * whole number of at least 0, or `Infinity`; anything else throws at
+   * construction.
+   */
   readonly maxQueue?: number;
   /**
    * Task timeout in milliseconds for this pool; overrides the plugin
@@ -63,10 +71,14 @@ export interface WorkerPoolPluginOptions {
   readonly startupTimeoutMs?: number;
   /**
    * Default workers per pool. Defaults to the host's
-   * `availableParallelism()`.
+   * `availableParallelism()`. A whole number of at least 1, or `Infinity`;
+   * anything else throws at construction.
    */
   readonly defaultPoolSize?: number;
-  /** Default pending-queue bound per pool. Defaults to 1024. */
+  /**
+   * Default pending-queue bound per pool. Defaults to 1024. A whole number of
+   * at least 0, or `Infinity`; anything else throws at construction.
+   */
   readonly maxQueue?: number;
   /**
    * Default task timeout in milliseconds. Defaults to 30 000; `0` disables.
@@ -77,7 +89,12 @@ export interface WorkerPoolPluginOptions {
    * timeout or firing it at once.
    */
   readonly taskTimeoutMs?: number;
-  /** Per-task-module overrides, keyed by the specifier passed to `run()`. */
+  /**
+   * Per-task-module overrides, keyed by the specifier passed to `run()`. A
+   * plain object whose keys are non-empty text; anything else throws at
+   * construction. Only its own enumerable keys are entries, so a key
+   * inherited through a prototype is not one.
+   */
   readonly pools?: Readonly<Record<string, TaskPoolOptions>>;
   /**
    * Injected worker host, taking precedence over the runtime's

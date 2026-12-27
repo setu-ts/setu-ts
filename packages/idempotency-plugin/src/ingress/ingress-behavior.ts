@@ -28,16 +28,19 @@ function jobId(payload: unknown): string | undefined {
 
 /** A key extraction result, distinguishing missing from invalid. */
 type IngressKeyExtraction =
-  { readonly state: 'value'; readonly value: string } | { readonly state: 'missing' };
+  | { readonly state: 'value'; readonly value: string }
+  | { readonly state: 'missing' }
+  | { readonly state: 'invalid' };
 
 /** Reads the key from the resolved source (step 3). */
-function ingressKey(
+async function ingressKey(
   ctx: IngressContext,
   source: IngressIdempotencyKeySource,
-): IngressKeyExtraction {
+): Promise<IngressKeyExtraction> {
   if (typeof source === 'function') {
-    const value = source(ctx);
-    return value === undefined ? { state: 'missing' } : { state: 'value', value };
+    const value: unknown = await source(ctx);
+    if (value === undefined) return { state: 'missing' };
+    return typeof value === 'string' ? { state: 'value', value } : { state: 'invalid' };
   }
   const kind = ctx.kind;
   if (source === 'auto') {
@@ -156,7 +159,7 @@ export function createIngressBehavior(
       }
 
       // 3. Key.
-      const extracted = ingressKey(ctx, resolved.key);
+      const extracted = await ingressKey(ctx, resolved.key);
       if (extracted.state === 'missing') {
         throw new IdempotencyRefusedError(
           'key-missing',
@@ -165,7 +168,7 @@ export function createIngressBehavior(
           `idempotentIngress: no idempotency key for the listed ${ctx.kind} '${ctx.name}'`,
         );
       }
-      const clientKey = parseKeyValue(extracted.value);
+      const clientKey = extracted.state === 'value' ? parseKeyValue(extracted.value) : undefined;
       if (clientKey === undefined) {
         throw new IdempotencyRefusedError(
           'key-invalid',
@@ -193,7 +196,19 @@ export function createIngressBehavior(
       }
 
       // 5. Derive and claim.
-      const scopeSegment = resolved.scope?.(ctx) ?? '';
+      let scopeSegment = '';
+      if (resolved.scope !== undefined) {
+        const answer: unknown = await resolved.scope(ctx);
+        if (typeof answer !== 'string' || answer.trim() === '') {
+          throw new IdempotencyRefusedError(
+            'key-missing',
+            ctx.kind,
+            ctx.name,
+            `idempotentIngress: the 'scope' callback gave no usable text for the listed ${ctx.kind} '${ctx.name}'`,
+          );
+        }
+        scopeSegment = answer;
+      }
       const key = await deriveHash(deps.runtime.subtle, [
         'ingress',
         ctx.kind,

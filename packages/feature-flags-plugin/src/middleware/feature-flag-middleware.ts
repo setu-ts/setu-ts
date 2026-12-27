@@ -12,6 +12,7 @@ import type {
 } from '@setu-ts/common';
 import { CAPABILITIES, respondWithError } from '@setu-ts/common';
 import type { FlagGuardOptions } from '../interfaces/index.ts';
+import { checks } from '../option-values.ts';
 
 /**
  * Titles for the refusal statuses this guard can serve. Any other status
@@ -70,6 +71,7 @@ function statusTitle(statusCode: number): string {
  * @param options - Guard options (fallback URL, status code, context override).
  * @returns A middleware function.
  * @throws {RangeError} When `options.statusCode` is not an integer from 400 to 599.
+ * @throws {TypeError} When `options.fallback` is not clean text.
  * @throws {Error} If `CAPABILITIES.FEATURE_FLAGS` is not registered.
  * @since 0.1.0
  */
@@ -77,8 +79,9 @@ export function createFlagGuard(flag: string, options?: FlagGuardOptions): Middl
   // Every option is read once, here: the guard's status, fallback and context
   // are fixed when it is created, so a later change to the caller's options
   // object cannot bypass the status check below (M143v review).
+  checks.object('options', options);
   const statusCode = options?.statusCode;
-  const fallback = options?.fallback;
+  const fallback = checks.text('fallback', options?.fallback);
   const contextOverride = options?.context;
   if (statusCode !== undefined) {
     if (!Number.isInteger(statusCode) || statusCode < 400 || statusCode > 599) {
@@ -117,7 +120,8 @@ export function createFlagGuard(flag: string, options?: FlagGuardOptions): Middl
         ? await flags.isEnabledAsync(flag, context)
         : flags.isEnabled(flag, context);
 
-    if (on) {
+    // Only `true` is on; any other answer refuses the route.
+    if (on === true) {
       await next();
       return;
     }

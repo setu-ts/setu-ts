@@ -30,12 +30,22 @@ import type {
   TransactionIsolationLevel,
   TransactionOptions,
 } from '@setu-ts/common';
-import { CAPABILITIES, createCapabilityToken } from '@setu-ts/common';
+import { CAPABILITIES, createCapabilityToken, optionChecks } from '@setu-ts/common';
 
 import { rejectably, requireBinding } from '../metadata/method-binding.ts';
 import type { InterceptingMethodDecorator } from '../metadata/method-binding.ts';
 import { defer } from '../metadata/pending.ts';
 import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
+
+const checks = optionChecks('decorator-plugin');
+
+/** The isolation levels a transaction can name. */
+const ISOLATION_LEVELS = [
+  'read-uncommitted',
+  'read-committed',
+  'repeatable-read',
+  'serializable',
+] as const satisfies readonly TransactionIsolationLevel[];
 
 /**
  * Options for {@linkcode Transactional}.
@@ -102,6 +112,9 @@ export interface TransactionalOptions {
  * @since 0.14.1
  */
 export function Transactional(options: TransactionalOptions = {}): InterceptingMethodDecorator {
+  checks.required.object('options', options);
+  checks.text('database', options.database);
+  checks.oneOf('isolation', options.isolation, ISOLATION_LEVELS);
   const token =
     options.database === undefined
       ? CAPABILITIES.DATABASE

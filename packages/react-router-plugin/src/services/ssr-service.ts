@@ -5,6 +5,7 @@
  * @since 0.1.0
  */
 
+import { callbackAnswers, optionChecks } from '@setu-ts/common/checks';
 import type { HandlerResult, ISsrService } from '@setu-ts/common';
 import type {
   IRequestContext,
@@ -13,6 +14,8 @@ import type {
   SsrRequestHandler,
 } from '../interfaces/index.ts';
 import { bridgeRequestToRR } from '../handler/request-bridge.ts';
+
+const checks = optionChecks('react-router-plugin');
 
 /**
  * Implements {@linkcode ISsrService}.
@@ -40,9 +43,16 @@ export class SsrService implements ISsrService {
     createLoadContext: () => RouterLoadContext,
     populateLoadContext: PopulateLoadContext | undefined,
   ) {
-    this.#handler = handler;
-    this.#createLoadContext = createLoadContext;
-    this.#populateLoadContext = populateLoadContext;
+    this.#handler = checks.required.func('handler', handler);
+    this.#createLoadContext = checks.required.func('createLoadContext', createLoadContext);
+    const populate = checks.func('populateLoadContext', populateLoadContext);
+    const answers = callbackAnswers('react-router-plugin', 'populateLoadContext');
+    this.#populateLoadContext =
+      populate === undefined
+        ? undefined
+        : async (ctx, context) => {
+            answers.sync(await populate(ctx, context));
+          };
   }
 
   /**

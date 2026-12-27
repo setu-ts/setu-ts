@@ -43,7 +43,7 @@ recovery at `info` — instead of `ioredis` printing every reconnect failure to 
 
 These rules hold on every built-in broker, for `subscribe`, `subscribeBatch` and `respond`:
 
-- A topic must be a non-empty string and a handler a function; anything else is refused with a
+- A topic must be non-blank text and a handler a function; anything else is refused with a
   `TypeError` before anything reaches the broker. A message must serialize to text, so publishing
   `undefined` or a function is refused too; `null` is a message.
 - One `queue` serves one topic. A second topic on it is refused with `QueueTopicConflictError`:
@@ -52,7 +52,7 @@ These rules hold on every built-in broker, for `subscribe`, `subscribeBatch` and
   `SharedDefaultQueueError`: give each its own `queue`, or pass `fanOut: true` for its own copy of
   every message. A responder does not count. Several without a `queue` share the requests of a
   topic, except on RabbitMQ and memory, where each one runs every request.
-- `queue` is a name: an empty one is refused with a `TypeError`. Leave it out for the default.
+- `queue` is a name: a blank one is refused with a `TypeError`. Leave it out for the default.
 - A group that is new on the server starts at the messages published after it. An existing group
   goes on where it stopped. A NATS stream with work-queue retention is the exception: a new group
   starts with everything stored, because nobody has handled it yet.
@@ -86,9 +86,11 @@ message is tried again and, once its attempts are used up, kept where you can in
 `consumerRetry` changes the attempts and delays. With it on, a message that cannot be read, or that
 `onIntegrationEvent` refuses, is kept there without another attempt, which could not help. Pub/Sub
 without `deadLetterTopic` has no such place and delivers it again. `isRetryable` is not asked about
-those two. A `fanOut` subscription does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor
-does one without a `queue` on RabbitMQ: the failure is logged and the message skipped. Handlers must
-be idempotent, because every broker except memory can deliver a message twice.
+those two. It is asked once for a failed batch, and when it throws, rejects or answers no boolean,
+that is logged (no boolean: once) and the failure counts as one to retry. A `fanOut` subscription
+does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor does one without a `queue` on
+RabbitMQ: the failure is logged and the message skipped. Handlers must be idempotent, because every
+broker except memory can deliver a message twice.
 
 A message near a size limit of the broker may be too large with the headers about its failure. Its
 copy then lacks headers, and the log line that reports it says so:
@@ -211,7 +213,7 @@ after a confirmed copy but before the original ack can duplicate a message.
 | --------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `consumerRetry.maxAttempts` | `5`                             | Total delivery budget, initial attempt included; positive safe integer                                 |
 | `consumerRetry.delaysMs`    | `[5000, 30000, 120000, 600000]` | Nonempty, nondecreasing positive integer milliseconds ≤2147483647; later attempts reuse the final tier |
-| `consumerRetry.isRetryable` | absent                          | False dead-letters immediately; a throwing classifier is logged and counts as retryable                |
+| `consumerRetry.isRetryable` | absent                          | `false` dead-letters immediately; may be async                                                         |
 | `consumerRetry`             | enabled                         | `false` restores nack with requeue disabled, including any operator DLX policy                         |
 | `deadLetterMaxLength`       | `10000`                         | Positive safe integer; `x-max-length` on `Q.dead`                                                      |
 | `prefetch`                  | `32`                            | Integer 1–65535; maximum unacked deliveries per consumer, re-applied on reconnect                      |
@@ -357,14 +359,14 @@ now retry, including after an application restart. New and reclaimed entries use
 headers, metadata, and acknowledgement path. Reclaim uses `XPENDING IDLE` and atomic `XCLAIM`; it
 reads at most ten pending entries per pass, rotating the cursor so later entries cannot starve.
 
-| Redis option                | Default                          | Behavior                                                                       |
-| --------------------------- | -------------------------------- | ------------------------------------------------------------------------------ |
-| `consumerRetry.maxAttempts` | `5`                              | Total delivery budget, including the initial attempt.                          |
-| `consumerRetry.delaysMs`    | `[30000, 60000, 300000, 600000]` | Delay indexed by deliveries minus one, clamped to the final tier.              |
-| `consumerRetry.isRetryable` | all handler failures retry       | `false` dead-letters immediately; a throwing classifier is logged and retries. |
-| `reclaimIntervalMs`         | `5000`                           | One reclaim pass per subscription per interval.                                |
-| `deadLetterMaxLen`          | `10000`                          | Approximate `MAXLEN ~` retention on each dead-letter stream.                   |
-| `consumerIdleSweepMs`       | `3600000`                        | Sweep inactive foreign consumers only with pending count zero.                 |
+| Redis option                | Default                          | Behavior                                                          |
+| --------------------------- | -------------------------------- | ----------------------------------------------------------------- |
+| `consumerRetry.maxAttempts` | `5`                              | Total delivery budget, including the initial attempt.             |
+| `consumerRetry.delaysMs`    | `[30000, 60000, 300000, 600000]` | Delay indexed by deliveries minus one, clamped to the final tier. |
+| `consumerRetry.isRetryable` | all handler failures retry       | `false` dead-letters immediately; may be async.                   |
+| `reclaimIntervalMs`         | `5000`                           | One reclaim pass per subscription per interval.                   |
+| `deadLetterMaxLen`          | `10000`                          | Approximate `MAXLEN ~` retention on each dead-letter stream.      |
+| `consumerIdleSweepMs`       | `3600000`                        | Sweep inactive foreign consumers only with pending count zero.    |
 
 Counts must be positive safe integers. Millisecond values must be positive integers no greater than
 `2147483647`; delays must be nonempty and nondecreasing. Invalid values, including `NaN`, throw
@@ -1137,13 +1139,14 @@ export function messagingFor(instance: ICustomMessageBroker): IPlugin {
 ```
 
 The instance owns RPC correlation and reply cleanup, and must implement `request` and `respond`. An
-optional `isHealthy()` feeds the wrapper's boolean reachability; without it health is unknown. The
-wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner). An optional
-`drain(timeoutMs)` is called once when the application stops, before `disconnect()`: stop taking
-messages and wait for running handlers in it. `subscribe` receives every option, including `fanOut`:
-return `ISubscription.fanOut: true` only when every subscribing instance receives a copy. The
-wrapper calls `subscribe`, not an internal `subscribeWithHeaders`; it derives health from
-`isHealthy`, not an internal `reachability`.
+optional `isHealthy()` feeds the wrapper's reachability: `true` is reachable, no answer unknown, and
+anything else not reachable, with one `warn` for an answer that is no boolean. Without it health is
+unknown. The wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner).
+An optional `drain(timeoutMs)` is called once when the application stops, before `disconnect()`:
+stop taking messages and wait for running handlers in it. `subscribe` receives every option,
+including `fanOut`: return `ISubscription.fanOut: true` only when every subscribing instance
+receives a copy. The wrapper calls `subscribe`, not an internal `subscribeWithHeaders`; it derives
+health from `isHealthy`, not an internal `reachability`.
 
 ## Health indicator
 

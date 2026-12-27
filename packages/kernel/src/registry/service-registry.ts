@@ -10,6 +10,9 @@ import type {
   RegisterOptions,
   ServiceFactory,
 } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
+
+const checks = optionChecks('kernel');
 
 interface Registration {
   instance?: object;
@@ -173,12 +176,20 @@ export class ServiceRegistry implements IServiceRegistry {
     this.#store(token, { instance: service }, options);
   }
 
+  /**
+   * Registers a factory consulted on the token's first lookup.
+   *
+   * @param token - The capability token
+   * @param factory - Builds the service; takes no arguments
+   * @param options - `override` and `multi`, each effective only when exactly `true`
+   * @throws {TypeError} When the factory is not a function or an option is not a boolean
+   */
   registerFactory<T extends object>(
     token: CapabilityToken,
     factory: ServiceFactory<T>,
     options?: RegisterOptions,
   ): void {
-    this.#store(token, { factory }, options);
+    this.#store(token, { factory: checks.required.func('factory', factory) }, options);
   }
 
   get<T extends object>(token: CapabilityToken): T {
@@ -235,24 +246,29 @@ export class ServiceRegistry implements IServiceRegistry {
   }
 
   #store(token: CapabilityToken, registration: Registration, options?: RegisterOptions): void {
+    // `override` and `multi` take effect only when exactly `true`; another
+    // defined value that is not a boolean is refused before anything is kept.
+    checks.object('options', options);
+    const override = checks.boolean('override', options?.override) === true;
+    const multi = checks.boolean('multi', options?.multi) === true;
     this.#assertMutable(token, 'register');
-    if (options?.multi) {
-      const multi = (this.#multi ??= new Map());
-      const providers = multi.get(token) ?? [];
+    if (multi) {
+      const multiProviders = (this.#multi ??= new Map());
+      const providers = multiProviders.get(token) ?? [];
       providers.push(registration);
-      multi.set(token, providers);
+      multiProviders.set(token, providers);
       this.#diagnosticsSink?.({ kind: 'register-multi', token });
       return;
     }
     // Conflicts are checked against this registry only: a request-scoped
     // child may deliberately shadow an application-scoped service.
     const single = (this.#single ??= new Map());
-    if (single.has(token) && !options?.override) {
+    if (single.has(token) && !override) {
       throw new Error(
         `Capability '${token}' is already registered. Use { override: true } to replace it.`,
       );
     }
-    if (single.has(token) && options?.override) {
+    if (single.has(token) && override) {
       this.#observer?.('override', token);
     }
     single.set(token, registration);

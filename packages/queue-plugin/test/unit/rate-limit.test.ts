@@ -118,6 +118,7 @@ describe('the rate-limit and priority refusals (plan M149 D4, D5, F2)', () => {
         send: async () => ({}),
         receive: async () => ({ messages: [] }),
         delete: async () => ({}),
+        changeVisibility: async () => ({}),
         close: async () => {},
       } as never,
     });

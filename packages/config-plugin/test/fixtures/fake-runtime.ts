@@ -12,6 +12,11 @@ import type {
   TimerHandle,
 } from '@setu-ts/common';
 
+/** The failure a runtime reports for a file that is not there. */
+function missingFile(path: string): Error {
+  return Object.assign(new Error(`File not found: ${path}`), { code: 'ENOENT' });
+}
+
 /** Create a fake IFileSystem backed by an in-memory map. */
 export function createFakeFileSystem(files: Record<string, string> = {}): IFileSystem {
   const storage = new Map<string, Uint8Array>();
@@ -24,7 +29,7 @@ export function createFakeFileSystem(files: Record<string, string> = {}): IFileS
     readFile(path: string): Promise<Uint8Array> {
       const data = storage.get(path);
       if (data === undefined) {
-        return Promise.reject(new Error(`File not found: ${path}`));
+        return Promise.reject(missingFile(path));
       }
       return Promise.resolve(data);
     },
@@ -35,7 +40,7 @@ export function createFakeFileSystem(files: Record<string, string> = {}): IFileS
     stat(path: string): Promise<StatResult> {
       const data = storage.get(path);
       if (data === undefined) {
-        return Promise.reject(new Error(`File not found: ${path}`));
+        return Promise.reject(missingFile(path));
       }
       return Promise.resolve({
         isFile: true,

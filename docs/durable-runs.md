@@ -82,7 +82,8 @@ Definitions accept SDK tools with `execute`. `toolsContext(run, call)` returns a
 tool name, and each tool receives only its own entry, validated by its `contextSchema`. The call
 includes `idempotencyKey` and `unitOfWork`; the run includes the persisted tenant/principal
 identity, services and abort signal. The `model(run)` callback is evaluated per model call, so wrap
-tenant budgeting there using that identity rather than a request that no longer exists.
+tenant budgeting there using that identity rather than a request that no longer exists. Both
+callbacks may be asynchronous, for example to read a tenant's settings first.
 
 ### Budgeting a run
 

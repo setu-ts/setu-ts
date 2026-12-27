@@ -30,3 +30,15 @@ describe('routeMiddlewareOf', () => {
     expect(routeMiddlewareOf({ handler, middleware: [a], middlewareGroups })).toEqual([a, b, c]);
   });
 });
+
+it('requires static and grouped middleware to be lists of callbacks', () => {
+  const handler: RouteDefinition['handler'] = (ctx) => ctx.response.text('ok');
+  const middleware = 'middleware' as unknown as readonly MiddlewareFunction[];
+  expect(() => routeMiddlewareOf({ handler, middleware })).toThrow(/'middleware'.*list/);
+  expect(() =>
+    routeMiddlewareOf({
+      handler,
+      middlewareGroups: { groups: { own: middleware }, select: () => ['own'] },
+    }),
+  ).toThrow(/middlewareGroups.groups\[0\].*list/);
+});

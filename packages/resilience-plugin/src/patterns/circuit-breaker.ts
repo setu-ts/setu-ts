@@ -11,9 +11,32 @@ import type {
   IBreakerWindow,
   ResilientCall,
 } from '@setu-ts/common';
-import { createBreakerWindow } from '@setu-ts/common';
+import { createBreakerWindow, optionChecks } from '@setu-ts/common';
 import { CircuitOpenError } from '../errors.ts';
 import { throwIfAborted } from './abort.ts';
+
+const checks = optionChecks('resilience-plugin');
+
+/**
+ * Captures the breaker fields once for validation and use.
+ * @internal
+ * @since 0.15.0
+ */
+export function snapshotBreakerPolicy(
+  name: string,
+  value: CircuitBreakerPolicy,
+): CircuitBreakerPolicy {
+  const policy = checks.required.object(name, value);
+  // One read of each field: the checked copy is the one used, so a getter
+  // cannot pass the check and then hand the cooldown something else.
+  return {
+    threshold: policy.threshold,
+    failureRateThreshold: policy.failureRateThreshold,
+    minimumCalls: policy.minimumCalls,
+    timeout: policy.timeout,
+    resetTimeout: policy.resetTimeout,
+  } as CircuitBreakerPolicy;
+}
 
 /**
  * A circuit breaker protecting an unreliable dependency.
@@ -41,15 +64,7 @@ export class CircuitBreaker implements ICircuitBreaker {
    * @throws {RangeError} When the policy fails breakerPolicyRangeError
    */
   constructor(policy: CircuitBreakerPolicy, hrtime: () => number) {
-    // One read of each field: the checked copy is the one used, so a getter
-    // cannot pass the check and then hand the cooldown something else.
-    const snapshot = {
-      threshold: policy.threshold,
-      failureRateThreshold: policy.failureRateThreshold,
-      minimumCalls: policy.minimumCalls,
-      timeout: policy.timeout,
-      resetTimeout: policy.resetTimeout,
-    } as CircuitBreakerPolicy;
+    const snapshot = snapshotBreakerPolicy('circuitBreaker', policy);
     this.#window = createBreakerWindow(snapshot, hrtime);
     this.#resetTimeout = snapshot.resetTimeout;
     this.#hrtime = hrtime;

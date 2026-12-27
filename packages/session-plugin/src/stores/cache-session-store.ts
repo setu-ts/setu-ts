@@ -8,6 +8,7 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { ICacheStore, ISessionStore, SessionData } from '@setu-ts/common';
 
 /** Default namespace for session keys inside the shared cache. */
@@ -48,8 +49,14 @@ export class CacheSessionStore implements ISessionStore {
    * @param options - Namespacing options
    */
   constructor(cache: ICacheStore, options: CacheSessionStoreOptions = {}) {
+    const checks = optionChecks('session-plugin');
+    const checked = checks.required.object('options', options);
     this.#cache = cache;
-    this.#prefix = options.keyPrefix ?? DEFAULT_PREFIX;
+    // An empty prefix stores each session under its bare id.
+    this.#prefix =
+      checked.keyPrefix === ''
+        ? ''
+        : (checks.text('keyPrefix', checked.keyPrefix) ?? DEFAULT_PREFIX);
   }
 
   async read(id: string): Promise<SessionData | null> {

@@ -12,6 +12,7 @@ import {
   withHttpStatusHint,
 } from '@setu-ts/common';
 import type { NotificationChannel } from '../interfaces/index.ts';
+import { checks } from '../option-checks.ts';
 
 /**
  * Coerces a rejection reason to an `Error`.
@@ -58,14 +59,16 @@ interface ChannelOutcome {
  *
  * @param channels - The registered channel map
  * @param notification - The notification to fan out
+ * @param channelNames - The checked channel names, in request order
  * @returns One outcome per requested channel, in request order
  */
 async function dispatch(
   channels: Map<string, NotificationChannel>,
   notification: NotificationMessage,
+  channelNames: readonly string[],
 ): Promise<ChannelOutcome[]> {
   const results = await Promise.allSettled(
-    notification.channels.map(async (name) => {
+    channelNames.map(async (name) => {
       const channel = channels.get(name);
       if (!channel) {
         throw new Error(`Unknown notification channel: ${name}`);
@@ -75,7 +78,7 @@ async function dispatch(
   );
 
   return results.map((result, index) => {
-    const name = notification.channels[index]!;
+    const name = channelNames[index]!;
     if (result.status === 'fulfilled') {
       return { channel: name, ok: true } as const;
     }
@@ -150,6 +153,7 @@ export class NotificationService implements INotifier {
    * Dispatches a notification on every requested channel.
    *
    * @param notification - The notification to send
+   * @throws {TypeError} When `channels` is not a list of strings
    * @throws {AggregateError} If one or more channels fail — each member names
    *   its channel (`"channel '<name>' failed"`) and carries the original error
    *   on `cause`, so the failure is attributable without rendering `.errors`.
@@ -158,11 +162,12 @@ export class NotificationService implements INotifier {
    *   notification may have gone out, and otherwise a masked `500`.
    */
   async send(notification: NotificationMessage): Promise<void> {
-    if (notification.channels.length === 0) {
+    const channelNames = checks.required.textList('channels', notification.channels);
+    if (channelNames.length === 0) {
       return;
     }
 
-    const outcomes = await dispatch(this.channels, notification);
+    const outcomes = await dispatch(this.channels, notification, channelNames);
     const errors = outcomes
       .filter((o): o is ChannelOutcome & { ok: false; error: Error } => !o.ok)
       // Wrap each rejection with the channel it came from (X8-12): the member
@@ -179,23 +184,28 @@ export class NotificationService implements INotifier {
 
   /**
    * Dispatches a notification on every requested channel and reports the
-   * settled outcome of each, without throwing.
+   * settled outcome of each, without throwing for a failed channel.
    *
-   * Unlike {@linkcode INotifier.send}, this never rejects: a failed channel is
-   * reported as `{ channel, ok: false, error }` so a caller (typically one
-   * behind a retrying queue) can retry the failing channel alone instead of
-   * re-sending the whole notification. One result per requested channel, in
-   * request order.
+   * Unlike {@linkcode INotifier.send}, a failed channel is reported as
+   * `{ channel, ok: false, error }` instead of thrown, so a caller (typically
+   * one behind a retrying queue) can retry the failing channel alone instead
+   * of re-sending the whole notification. One result per requested channel,
+   * in request order.
+   *
+   * This rejects when `channels` is not a list of strings: the caller's
+   * request is wrong and there is no channel to report on.
    *
    * @param notification - The notification to send
-   * @returns One non-throwing result per requested channel, in request order
+   * @returns One result per requested channel, in request order
+   * @throws {TypeError} When `channels` is not a list of strings
    * @since 0.1.0
    */
   async sendSettled(notification: NotificationMessage): Promise<readonly ChannelSendResult[]> {
-    if (notification.channels.length === 0) {
+    const channelNames = checks.required.textList('channels', notification.channels);
+    if (channelNames.length === 0) {
       return [];
     }
-    const outcomes = await dispatch(this.channels, notification);
+    const outcomes = await dispatch(this.channels, notification, channelNames);
     return outcomes.map((o): ChannelSendResult =>
       o.ok
         ? { channel: o.channel, ok: true }

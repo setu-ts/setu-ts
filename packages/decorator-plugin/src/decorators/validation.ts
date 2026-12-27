@@ -15,10 +15,24 @@
  * @module
  */
 import '../metadata/symbol-metadata.ts';
+
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { ValidationMiddlewareOptions } from '@setu-ts/common';
 
 import { methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuMethodDecorator } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
+
+/** Refuses a validation decorator that names no schema: the route would validate nothing. */
+function requireSchema(decorator: string, schema: unknown): void {
+  if (schema === undefined || schema === null) {
+    throw new TypeError(
+      `decorator-plugin: @${decorator}() requires a schema; received ` +
+        `${describeValueKind(schema)}. Check that the schema is defined before the class that uses it.`,
+    );
+  }
+}
 
 /**
  * Attaches a request body schema to the decorated route handler.
@@ -42,13 +56,16 @@ export function ValidateBody(
   schema: unknown,
   options?: ValidationMiddlewareOptions,
 ): SetuMethodDecorator {
+  requireSchema('ValidateBody', schema);
+  checks.object('options', options);
+  const forms = checks.boolean('forms', options?.forms) === true;
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       if (meta.schema === undefined) {
         meta.schema = {};
       }
       meta.schema.body = schema;
-      if (options?.forms === true) {
+      if (forms) {
         meta.schema.bodyForms = true;
       }
     });
@@ -67,6 +84,7 @@ export function ValidateBody(
  * @since 0.1.0
  */
 export function ValidateQuery(schema: unknown): SetuMethodDecorator {
+  requireSchema('ValidateQuery', schema);
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       if (meta.schema === undefined) {
@@ -89,6 +107,7 @@ export function ValidateQuery(schema: unknown): SetuMethodDecorator {
  * @since 0.1.0
  */
 export function ValidateParams(schema: unknown): SetuMethodDecorator {
+  requireSchema('ValidateParams', schema);
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       if (meta.schema === undefined) {

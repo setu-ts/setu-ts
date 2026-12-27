@@ -13,7 +13,10 @@ describe('the key of a stored response', () => {
   it('is different for every different choice of parts', () => {
     // Values built from the key's own separators, digits, prefixes and segment names.
     const values = [undefined, '', '-', '0:', '1:a', 'a', '|', '|t-', 'l1:a|', 'm3:GET|t-|l-|v0:|'];
-    const lists = [undefined, [''], ['', ''], ['-'], ['a', ''], ['', 'a'], ['1:a'], ['a|', '-']];
+    const lists = [
+      ...[undefined, [''], ['', ''], ['-'], ['a', ''], ['', 'a'], ['1:a'], ['a|', '-']],
+      ...[['1'], [1], ['n1:1'], ['true'], [true], ['b4:true'], ['undefined'], [undefined]],
+    ];
     const seen = new Map<string, string>();
     for (const tenant of values) {
       for (const locale of values) {
@@ -22,7 +25,8 @@ describe('the key of a stored response', () => {
             for (const method of ['GET', 'HEAD']) {
               const choice: ResponseCacheKeyInput = { base, method, tenant, locale, vary };
               const key = responseCacheKey(choice);
-              const label = JSON.stringify([tenant ?? 0, locale ?? 0, vary ?? 0, base, method]);
+              const shown = vary?.map((value) => `${typeof value} ${value}`) ?? 0;
+              const label = JSON.stringify([tenant ?? 0, locale ?? 0, shown, base, method]);
               expect(seen.get(key), `${label} and ${seen.get(key)}`).toBeUndefined();
               seen.set(key, label);
             }

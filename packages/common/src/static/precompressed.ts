@@ -4,6 +4,7 @@
  * @module
  */
 
+import { isUnreachablePathError } from '../errors/missing-file.ts';
 import type { IFileSystem, StatResult } from '../runtime.ts';
 import { contentTypeFor } from './content-types.ts';
 
@@ -76,7 +77,7 @@ export function parseAcceptEncoding(
       const encoding = parts[0].trim().toLowerCase();
       let quality = 1.0;
       for (const part of parts.slice(1)) {
-        const qMatch = /^q\s*=\s*([0-9]*\.?[0-9]+)$/.exec(part.trim());
+        const qMatch = /^q\s*=\s*([0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.exec(part.trim());
         if (qMatch) {
           quality = parseFloat(qMatch[1]);
         }
@@ -95,9 +96,12 @@ export function parseAcceptEncoding(
  * @since 0.14.0
  */
 export function isEncodingAcceptable(acceptEncoding: string, format: string): boolean {
-  const encoding = contentEncodingFor(format);
-  const parsed = parseAcceptEncoding(acceptEncoding);
+  return accepts(parseAcceptEncoding(acceptEncoding), format);
+}
 
+/** Whether a parsed `Accept-Encoding` value takes a compression format. */
+function accepts(parsed: ReturnType<typeof parseAcceptEncoding>, format: string): boolean {
+  const encoding = contentEncodingFor(format);
   // An explicit entry for this encoding always wins over the wildcard, whatever
   // the quality ordering. `br;q=0, *` REJECTS brotli — scanning in quality order
   // would hit the wildcard first and wrongly accept it (RFC 9110 §12.5.3).
@@ -116,11 +120,13 @@ export function isEncodingAcceptable(acceptEncoding: string, format: string): bo
  * first one whose encoding is acceptable per Accept-Encoding.
  *
  * @param options - Precompressed options
+ * @param reportFailure - Rethrow filesystem errors outside unreachable paths
  * @returns The sidecar path and format, or null if none found
  * @since 0.14.0
  */
 export async function findPrecompressedSidecar(
   options: PrecompressedOptions,
+  reportFailure = false,
 ): Promise<{ path: string; format: string; stat: StatResult } | null> {
   const { fs, originalPath, acceptEncoding } = options;
 
@@ -128,16 +134,19 @@ export async function findPrecompressedSidecar(
     return null;
   }
 
+  const accepted = parseAcceptEncoding(acceptEncoding);
   // Try each compression format in preference order
   for (const format of COMPRESSION_FORMATS) {
+    if (!accepts(accepted, format)) continue;
     const sidecarPath = `${originalPath}.${format}`;
 
     try {
       const sidecarStat = await fs.stat(sidecarPath);
-      if (sidecarStat.isFile && isEncodingAcceptable(acceptEncoding, format)) {
+      if (sidecarStat.isFile) {
         return { path: sidecarPath, format, stat: sidecarStat };
       }
-    } catch {
+    } catch (error) {
+      if (reportFailure && !isUnreachablePathError(error)) throw error;
       // Sidecar doesn't exist, try next format
       continue;
     }

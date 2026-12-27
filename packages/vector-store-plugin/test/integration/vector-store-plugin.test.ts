@@ -185,17 +185,11 @@ describe('VectorStorePlugin', () => {
     await app.stop().catch(() => undefined);
   });
 
-  it('serves scopeFor under a fixed scope', async () => {
-    const app = createApplication({
-      plugins: [
-        RuntimePlugin(),
-        VectorStorePlugin({
-          adapter: new MemoryVectorStore(),
-          collections,
-          tenancy: { fixed: 'shared' },
-        }),
-      ],
-    });
+  it('serves scopeFor under the fixed scope it was created with', async () => {
+    const tenancy = { fixed: 'shared' };
+    const plugin = VectorStorePlugin({ adapter: new MemoryVectorStore(), collections, tenancy });
+    tenancy.fixed = 'changed';
+    const app = createApplication({ plugins: [RuntimePlugin(), plugin] });
     await app.start();
     try {
       const store = app.services.get<IVectorStore>(CAPABILITIES.VECTOR_STORE);
@@ -206,7 +200,7 @@ describe('VectorStorePlugin', () => {
   });
 
   it.each([
-    ['no options', undefined, 'options are required'],
+    ['no options', undefined, "'options' must be"],
     ['no collections', { adapter: new MemoryVectorStore(), collections: [] }, 'non-empty array'],
     ['a non-adapter', { adapter: {}, collections }, 'missing open'],
     ['a null adapter', { adapter: null, collections }, 'missing adapter'],

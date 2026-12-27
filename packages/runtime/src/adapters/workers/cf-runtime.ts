@@ -17,8 +17,9 @@
  */
 
 import type { IRuntimeServices } from '@setu-ts/common';
-import { splitWorkerEnv } from '@setu-ts/common';
+import { optionChecks, splitWorkerEnv } from '@setu-ts/common';
 
+import { readWorkerEnv, readWorkerWaitUntil } from '../shared/worker-options.ts';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
 import { createAsyncContext } from '../../services/async-context.ts';
 
@@ -48,16 +49,22 @@ export interface CloudflareRuntimeOptions {
   waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+const checks = optionChecks('runtime');
+
 /**
  * Creates {@linkcode IRuntimeServices} for Cloudflare Workers.
  *
+ * Each option is read before any service is built, and a wrong value refuses the call.
+ *
  * @param options - Optional configuration
  * @returns Complete runtime services for Cloudflare Workers
+ * @throws {TypeError} When an option has the wrong type
  */
 export function createCloudflareRuntimeServices(
   options?: CloudflareRuntimeOptions,
 ): IRuntimeServices {
-  const { vars } = splitWorkerEnv(options?.env ?? {});
+  checks.object('options', options);
+  const { vars } = splitWorkerEnv(readWorkerEnv(options?.env) ?? {});
 
   // `fs`, `workers`, `dns`, `createDnsResolver`, `createGuardedFetch`,
   // `onSignal` and `onFatalError` are all deliberately ABSENT here: a Worker
@@ -70,7 +77,7 @@ export function createCloudflareRuntimeServices(
   // down gracefully. Supplying a no-op instead would be worse than omitting
   // it — a caller checking `runtime.onSignal !== undefined` would conclude
   // its shutdown handler will run, and it never would.
-  const waitUntil = options?.waitUntil;
+  const waitUntil = readWorkerWaitUntil(options?.waitUntil);
   return mergeRuntimeServices({
     ...(waitUntil === undefined ? {} : { waitUntil: (promise) => waitUntil(promise) }),
     platform: () => 'cloudflare-workers',

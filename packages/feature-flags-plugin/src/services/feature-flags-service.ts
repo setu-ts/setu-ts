@@ -4,7 +4,8 @@
  * @module
  */
 
-import type { FlagContext, IFeatureFlags } from '@setu-ts/common';
+import type { CallbackAnswers, FlagContext, IFeatureFlags, ILogger } from '@setu-ts/common';
+import { callbackAnswers } from '@setu-ts/common';
 import type { FlagProvider, FlagProviderStatus } from '../interfaces/index.ts';
 
 /**
@@ -12,6 +13,13 @@ import type { FlagProvider, FlagProviderStatus } from '../interfaces/index.ts';
  *
  * Implements the synchronous `IFeatureFlags` contract; the provider owns a
  * cached snapshot and refreshes it out of band via its own async lifecycle.
+ *
+ * Only `true` is on. The synchronous {@linkcode FeatureFlagService.isEnabled}
+ * answers `true` only for exactly `true`: any other answer is off, and an
+ * answer that is not a boolean is logged once per service. The asynchronous
+ * {@linkcode FeatureFlagService.isEnabledAsync} awaits the provider's answer,
+ * a promise from the synchronous evaluation included, and is on only when it
+ * resolves to `true`.
  *
  * @example
  * ```typescript
@@ -24,9 +32,17 @@ import type { FlagProvider, FlagProviderStatus } from '../interfaces/index.ts';
  */
 export class FeatureFlagService implements IFeatureFlags {
   private readonly _provider: FlagProvider;
+  /** Reads the provider's synchronous answer; one per service, so its line is logged once. */
+  private readonly _answers: CallbackAnswers;
 
-  constructor(provider: FlagProvider) {
+  /**
+   * @param provider - The flag provider
+   * @param logger - Receives the one warning per service about an answer that
+   *   is not a boolean (since 0.15.0)
+   */
+  constructor(provider: FlagProvider, logger?: ILogger) {
     this._provider = provider;
+    this._answers = callbackAnswers('feature-flags-plugin', 'isEnabled', () => logger);
   }
 
   /**
@@ -34,10 +50,12 @@ export class FeatureFlagService implements IFeatureFlags {
    *
    * @param flag - Flag name.
    * @param context - Targeting context.
-   * @returns `true` when the flag is on; unknown flags → `false`.
+   * @returns `true` only when the provider answers exactly `true`; unknown flags → `false`.
    */
   isEnabled(flag: string, context?: FlagContext): boolean {
-    return this._provider.isEnabled(flag, context);
+    const answer: unknown = this._provider.isEnabled(flag, context);
+    // A promise from a synchronous provider is observed and is off.
+    return this._answers.yesNo(answer, false);
   }
 
   /**
@@ -51,15 +69,16 @@ export class FeatureFlagService implements IFeatureFlags {
    *
    * @param flag - Flag name.
    * @param context - Targeting context.
-   * @returns `true` when the flag is on; unknown flags → `false`.
+   * @returns `true` only when the awaited answer is exactly `true`; unknown flags → `false`.
    * @since 0.2.0
    */
-  isEnabledAsync(flag: string, context?: FlagContext): Promise<boolean> {
+  async isEnabledAsync(flag: string, context?: FlagContext): Promise<boolean> {
     const asyncEval = this._provider.isEnabledAsync;
-    if (asyncEval === undefined) {
-      return Promise.resolve(this._provider.isEnabled(flag, context));
-    }
-    return asyncEval.call(this._provider, flag, context);
+    const answer: unknown =
+      asyncEval === undefined
+        ? await this._provider.isEnabled(flag, context)
+        : await asyncEval.call(this._provider, flag, context);
+    return answer === true;
   }
 
   /**

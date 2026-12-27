@@ -138,7 +138,7 @@ export interface IScheduler {
    * Schedule a recurring job that fires every `intervalMs` milliseconds.
    *
    * @param name - Unique job name
-   * @param intervalMs - Interval in milliseconds
+   * @param intervalMs - Interval in milliseconds, at least 1
    * @param handler - Callback to invoke on each fire
    * @param options - Optional payload and retry config
    * @throws {Error} If a job with `name` is already scheduled

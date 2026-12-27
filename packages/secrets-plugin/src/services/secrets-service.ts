@@ -5,12 +5,19 @@
  *
  * @module
  */
+import { callbackAnswers, isSecretNotFound, SecretNotFoundError } from '@setu-ts/common';
+import { checks } from '../providers/options.ts';
 import type { ISecretManager } from '@setu-ts/common';
 import { printableSecretName } from './secret-name.ts';
 import type { SecretProvider } from '../interfaces/index.ts';
 
 /** Default read-cache TTL in seconds. */
 const DEFAULT_CACHE_TTL_SECONDS = 300;
+
+/** Reads the cache lifetime in seconds. @since 0.15.0 */
+export function readCacheTtl(name: string, value: unknown): number | undefined {
+  return checks.number(name, value, { min: 0 });
+}
 
 /** One cached secret entry. */
 interface CacheEntry {
@@ -151,7 +158,7 @@ export class RotationLedger {
  * @since 0.1.0
  */
 export interface SecretsServiceOptions {
-  /** Read-cache TTL in seconds. `0` disables caching. Default `300`. */
+  /** Finite read-cache TTL in seconds, at least zero. `0` disables caching. Default `300`. */
   cacheTtlSeconds?: number;
   /**
    * Monotonic clock in milliseconds (e.g. `runtime.hrtime`). Defaults to
@@ -182,6 +189,7 @@ export class SecretsService implements ISecretManager {
   readonly #provider: SecretProvider;
   readonly #cacheTtlMs: number;
   readonly #clock: () => number;
+  readonly #clockAnswers = callbackAnswers('secrets-plugin', 'clock');
   readonly #cache = new Map<string, CacheEntry>();
   readonly #ledger = new RotationLedger();
 
@@ -190,10 +198,13 @@ export class SecretsService implements ISecretManager {
    * @param options - Cache TTL and clock
    */
   constructor(provider: SecretProvider, options?: SecretsServiceOptions) {
+    options = checks.object('options', options);
     this.#provider = provider;
-    const ttlSeconds = options?.cacheTtlSeconds ?? DEFAULT_CACHE_TTL_SECONDS;
+    const ttlSeconds =
+      readCacheTtl('cacheTtlSeconds', options?.cacheTtlSeconds) ?? DEFAULT_CACHE_TTL_SECONDS;
     this.#cacheTtlMs = ttlSeconds * 1000;
-    this.#clock = options?.clock ?? ((): number => performance.now());
+    this.#clock =
+      checks.func('clock', options?.clock)?.bind(options) ?? ((): number => performance.now());
   }
 
   /**
@@ -206,7 +217,7 @@ export class SecretsService implements ISecretManager {
    *
    * @param name - Secret name (provider-specific path syntax)
    * @returns The secret value
-   * @throws {Error} If the secret does not exist
+   * @throws {SecretNotFoundError} When the provider reports the secret is missing
    */
   async get(name: string): Promise<string> {
     const cached = this.#readCache(name);
@@ -215,9 +226,9 @@ export class SecretsService implements ISecretManager {
     }
     const read = this.#ledger.beginRead(name);
     try {
-      const value = await this.#provider.get(name);
+      const value = await this.#readProvider(name);
       if (value === null) {
-        throw new Error(`Secret not found: ${printableSecretName(name)}`);
+        throw new SecretNotFoundError(printableSecretName(name));
       }
       if (read.mayCache()) {
         this.#writeCache(name, value);
@@ -236,7 +247,7 @@ export class SecretsService implements ISecretManager {
    * while the read was in flight.
    *
    * @param name - Secret name
-   * @returns `true` if the secret exists
+   * @returns `true` if the secret exists, or `false` when the provider reports it missing
    */
   async has(name: string): Promise<boolean> {
     const cached = this.#readCache(name);
@@ -245,7 +256,7 @@ export class SecretsService implements ISecretManager {
     }
     const read = this.#ledger.beginRead(name);
     try {
-      const value = await this.#provider.get(name);
+      const value = await this.#readProvider(name);
       if (value === null) {
         return false;
       }
@@ -253,6 +264,9 @@ export class SecretsService implements ISecretManager {
         this.#writeCache(name, value);
       }
       return true;
+    } catch (error) {
+      if (isSecretNotFound(error)) return false;
+      throw error;
     } finally {
       read.done();
     }
@@ -277,13 +291,29 @@ export class SecretsService implements ISecretManager {
       await this.#provider.set(name, value);
       applied = true;
     } finally {
-      if (applied && rotation.wasSole()) {
-        this.#writeCache(name, value);
-      } else {
+      try {
+        // Dropped first, so a clock that throws leaves no older value cached.
         this.#cache.delete(name);
+        if (applied && rotation.wasSole()) this.#writeCache(name, value);
+      } finally {
+        rotation.done();
       }
-      rotation.done();
     }
+  }
+
+  async #readProvider(name: string): Promise<string | null> {
+    const value = await this.#provider.get(name);
+    if (value === null || typeof value === 'string') return value;
+    throw new TypeError(
+      'secrets-plugin: provider must return a string or report a missing secret.',
+    );
+  }
+
+  #now(): number {
+    const value = this.#clockAnswers.sync(this.#clock());
+    if (!Number.isFinite(value))
+      throw new TypeError('secrets-plugin: clock must return a finite number.');
+    return value;
   }
 
   /** Returns a live cached value, or `null` when missing/expired/disabled. */
@@ -295,7 +325,7 @@ export class SecretsService implements ISecretManager {
     if (entry === undefined) {
       return null;
     }
-    if (this.#clock() >= entry.expiresAt) {
+    if (this.#now() >= entry.expiresAt) {
       this.#cache.delete(name);
       return null;
     }
@@ -307,6 +337,6 @@ export class SecretsService implements ISecretManager {
     if (this.#cacheTtlMs === 0) {
       return;
     }
-    this.#cache.set(name, { value, expiresAt: this.#clock() + this.#cacheTtlMs });
+    this.#cache.set(name, { value, expiresAt: this.#now() + this.#cacheTtlMs });
   }
 }

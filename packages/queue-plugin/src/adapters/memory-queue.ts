@@ -10,12 +10,8 @@ import type { JobProgress, JobStateRecord } from '@setu-ts/common';
 import { JobRecords, ReadyJobs } from './memory-job-store.ts';
 import type { QueueAdapter, QueueDepths, ReserveOptions } from './queue-adapter.ts';
 import type { MemoryQueueOptions, StoredJob, StoredRecurring } from '../interfaces/index.ts';
-import {
-  DEFAULT_MAX_RECORDS,
-  DEFAULT_RETAIN_COMPLETED_MS,
-  DEFAULT_RETAIN_FAILED_MS,
-  type QueueResultsOptions,
-} from '../state/job-record.ts';
+import { checks } from '../options.ts';
+import { type QueueResultsOptions, resolveAdapterResults } from '../state/job-record.ts';
 
 /**
  * In-memory queue adapter implementation.
@@ -63,22 +59,14 @@ export class MemoryQueue implements QueueAdapter {
    * @since 0.14.0
    */
   constructor(options?: MemoryQueueOptions) {
+    checks.object('options', options);
     this.#ready = new Map();
     this.#processing = new Map();
     this.#dead = new Map();
     this.#recurringDue = [];
     this.#recurringJobs = new Map();
-    this.#now = options?.now;
-    const results = options?.results;
-    this.#results =
-      results === false
-        ? false
-        : {
-            maxBytes: results?.maxBytes ?? 65536,
-            retainCompletedMs: results?.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS,
-            retainFailedMs: results?.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS,
-            maxRecords: results?.maxRecords ?? DEFAULT_MAX_RECORDS,
-          };
+    this.#now = checks.func('now', options?.now);
+    this.#results = resolveAdapterResults(options?.results);
   }
 
   // eslint-disable-next-line require-await

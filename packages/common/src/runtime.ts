@@ -67,6 +67,8 @@ export interface StatResult {
 /**
  * Runtime-agnostic file system operations. Absent on runtimes without file
  * system access (edge platforms).
+ * A method that finds no file must reject with an error whose `code` is
+ * `ENOENT`. This also applies to custom implementations.
  *
  * @since 0.1.0
  */
@@ -97,6 +99,13 @@ export interface IFileSystem {
    * @param data - Bytes to write
    */
   writeFile(path: string, data: Uint8Array): Promise<void>;
+  /**
+   * Appends bytes to the end of the file in one call, creating it if absent.
+   * Keeps an existing file's permissions and follows symbolic links.
+   *
+   * @since 0.15.0
+   */
+  appendFile?(path: string, data: Uint8Array): Promise<void>;
   /**
    * Writes a file incrementally without buffering the whole body. If the
    * body fails partway, rejects with the source error and may leave a partial

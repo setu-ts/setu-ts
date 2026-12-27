@@ -91,7 +91,7 @@ export function validateInjectedClient(client: unknown): asserts client is IRedi
   if (!ok) {
     throw new IdempotencyConfigurationError(
       'store.client',
-      'redis idempotency store: the injected client needs eval, ping, quit and call',
+      'idempotency: store.client must be a client with eval, ping, quit and call',
     );
   }
 }

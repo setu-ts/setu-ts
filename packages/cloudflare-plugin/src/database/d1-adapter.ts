@@ -10,6 +10,7 @@
  * @module
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type {
   IAdapterTransaction,
   IDatabaseAdapter,
@@ -172,6 +173,30 @@ export class D1Adapter implements IDatabaseAdapter {
    * {@linkcode isD1Database} exists to prevent.
    */
   constructor(db: ID1Database, options?: D1AdapterOptions) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.object('options', options);
+    const tables = checks.record('tables', config?.tables);
+    this.#tables = Object.fromEntries(
+      Object.entries(tables ?? {}).map(([name, mapping]) => {
+        const value = checks.required.object(`tables.${name}`, mapping);
+        const table = checks.text(`tables.${name}.table`, value.table);
+        const primaryKey = Array.isArray(value.primaryKey)
+          ? checks.required.textList(`tables.${name}.primaryKey`, value.primaryKey)
+          : checks.text(`tables.${name}.primaryKey`, value.primaryKey);
+        if (primaryKey?.length === 0) {
+          throw new TypeError(
+            `cloudflare-plugin: 'tables.${name}.primaryKey' must name at least one column`,
+          );
+        }
+        return [
+          name,
+          {
+            ...(table === undefined ? {} : { table }),
+            ...(primaryKey === undefined ? {} : { primaryKey }),
+          },
+        ];
+      }),
+    );
     if (!isD1Database(db)) {
       throw new CloudflareBindingMissingError(
         `D1Adapter needs a D1 binding exposing prepare() and batch(), but received ${describeBinding(
@@ -181,7 +206,6 @@ export class D1Adapter implements IDatabaseAdapter {
       );
     }
     this.#db = db;
-    this.#tables = options?.tables ?? {};
   }
 
   /**
@@ -220,9 +244,7 @@ export class D1Adapter implements IDatabaseAdapter {
    * table, and a mapped `Post` → `posts` is reached by `posts` and `POSTS`
    * too. Reads the tables option directly, never the ready check
    * `createDataSource` asserts: the key must work before `connect()` and
-   * after `disconnect()`. A mapping entry whose `table` is not a string —
-   * which `createDataSource` refuses — keys the entity to itself, unchanged
-   * and unfolded, so it can never throw from a watched write.
+   * after `disconnect()`.
    *
    * @param entity - The entity name passed to `getRepository()`
    * @returns The key of the table that entity resolves to

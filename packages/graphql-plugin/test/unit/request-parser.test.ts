@@ -75,8 +75,8 @@ describe('request-parser', () => {
       expect(() => parsePostBody({ query: 'q', extensions: [1] } as unknown)).toThrow();
     });
 
-    it('rejects null operationName (null !== undefined)', () => {
-      expect(() => parsePostBody({ query: 'q', operationName: null } as unknown)).toThrow();
+    it('accepts a null operation name as absent', () => {
+      expect(parsePostBody({ query: 'q', operationName: null })).toEqual({ query: 'q' });
     });
 
     it('accepts null variables', () => {

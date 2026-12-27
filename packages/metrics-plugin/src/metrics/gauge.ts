@@ -5,6 +5,7 @@
  */
 import type { MetricConfig } from '@setu-ts/common';
 import { MetricBase } from './base-metric.ts';
+import { readAmount } from './option-checks.ts';
 
 /**
  * A gauge metric — arbitrary values that can go up or down.
@@ -32,13 +33,15 @@ export class Gauge extends MetricBase {
   /**
    * Sets the gauge to a specific value.
    *
-   * @param value - The new value
+   * @param value - The new value: a finite number
    * @param labels - Label values keyed by label name
+   * @throws {TypeError | RangeError} When the value is not a finite number
    */
   set(value: number, labels?: Readonly<Record<string, string>>): void {
+    const amount = readAmount(this.name, 'set', value);
     const snapshot = this.snapshotLabels(labels);
     const key = this.seriesKey(snapshot);
-    const entry: GaugeValue = { value };
+    const entry: GaugeValue = { value: amount };
     if (snapshot) {
       entry.labels = snapshot;
     }
@@ -48,14 +51,16 @@ export class Gauge extends MetricBase {
   /**
    * Increments the gauge.
    *
-   * @param value - The value to add (default 1)
+   * @param value - The value to add (default 1): a finite number
    * @param labels - Label values keyed by label name
+   * @throws {TypeError | RangeError} When the value is not a finite number
    */
   inc(value: number = 1, labels?: Readonly<Record<string, string>>): void {
+    const amount = readAmount(this.name, 'inc', value);
     const snapshot = this.snapshotLabels(labels);
     const key = this.seriesKey(snapshot);
     const current = this.#values.get(key)?.value ?? 0;
-    const entry: GaugeValue = { value: current + value };
+    const entry: GaugeValue = { value: current + amount };
     if (snapshot) {
       entry.labels = snapshot;
     }
@@ -65,14 +70,16 @@ export class Gauge extends MetricBase {
   /**
    * Decrements the gauge.
    *
-   * @param value - The value to subtract (default 1)
+   * @param value - The value to subtract (default 1): a finite number
    * @param labels - Label values keyed by label name
+   * @throws {TypeError | RangeError} When the value is not a finite number
    */
   dec(value: number = 1, labels?: Readonly<Record<string, string>>): void {
+    const amount = readAmount(this.name, 'dec', value);
     const snapshot = this.snapshotLabels(labels);
     const key = this.seriesKey(snapshot);
     const current = this.#values.get(key)?.value ?? 0;
-    const entry: GaugeValue = { value: current - value };
+    const entry: GaugeValue = { value: current - amount };
     if (snapshot) {
       entry.labels = snapshot;
     }
@@ -82,8 +89,9 @@ export class Gauge extends MetricBase {
   /**
    * Records an observation — equivalent to `set()` for gauges.
    *
-   * @param value - The new value
+   * @param value - The new value: a finite number
    * @param labels - Label values keyed by label name
+   * @throws {TypeError | RangeError} When the value is not a finite number
    */
   observe(value: number, labels?: Readonly<Record<string, string>>): void {
     this.set(value, labels);

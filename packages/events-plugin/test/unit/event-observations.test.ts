@@ -1,4 +1,3 @@
-import { NODE_SOURCE_ARGS, run as runProcess } from '../../../../test/node-helpers.ts';
 /**
  * Unit tests for event dispatch observations (M98j): the bounded collector
  * behind `IEventDiagnosticsSource`, the WeakMap attachment on the bus, and
@@ -10,7 +9,7 @@ import { NODE_SOURCE_ARGS, run as runProcess } from '../../../../test/node-helpe
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { IEventDiagnosticsSource, IRuntimeServices } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
@@ -352,7 +351,7 @@ describe('InMemoryEventBus with an attached observer (M98j)', () => {
     expect(records.find((record) => record.operation === 'publish')!.succeeded).toBe(1);
   });
 
-  it('counts a thrown errorHandler as a failed publish and propagates in sync mode', async () => {
+  it('counts a synchronous publish as successful when the errorHandler throws', async () => {
     const clock = new MutableClock();
     const bus = new InMemoryEventBus({
       async: false,
@@ -367,9 +366,9 @@ describe('InMemoryEventBus with an attached observer (M98j)', () => {
     });
     await expect(
       bus.publish({ type: 'user-created', id: 'event-1', occurredOn: new Date(0), data: null }),
-    ).rejects.toThrow('handler-throw');
+    ).resolves.toBeUndefined();
     const records = observer.snapshot().records;
-    expect(records.find((record) => record.operation === 'publish')!.failed).toBe(1);
+    expect(records.find((record) => record.operation === 'publish')!.succeeded).toBe(1);
   });
 
   it('observes a no-subscriber publication with noSubscribers and nothing else', async () => {
@@ -661,49 +660,30 @@ describe('Observation never changes dispatch (M98j review fixes)', () => {
     expect(observer.snapshot().state).toBe('collection-failed');
   });
 
-  it('an async errorHandler throw stays unhandled and rejects whenIdle, observed or not', async () => {
-    const outcome = async (observed: boolean, waitIdle: boolean) => {
-      const output = await runProcess(process.execPath, {
-        args: [
-          ...NODE_SOURCE_ARGS,
-          '--input-type=module',
-          '-e',
-          `
-        import { InMemoryEventBus, attachEventObserver } from ${JSON.stringify(
-          new URL('../../src/bus/in-memory-event-bus.ts', import.meta.url).href,
-        )};
-        import { EventObservationCollector, compileEventsDiagnosticsPolicy } from ${JSON.stringify(
-          new URL('../../src/diagnostics/event-observations.ts', import.meta.url).href,
-        )};
-        const bus = new InMemoryEventBus({ async: true, errorHandler: () => { throw new Error('errorHandler threw'); } });
-        const observer = new EventObservationCollector(compileEventsDiagnosticsPolicy({ enabled: true, alias: 'bus', events: { 'user-created': 'users' } }), { hrtime: () => 1000 });
-        if (${observed}) attachEventObserver(bus, observer);
-        bus.subscribe('user-created', () => { throw new Error('handler'); });
-        let unhandled = 0, idle = 'resolved';
-        process.on('unhandledRejection', () => { unhandled++; });
-        await bus.publish({ type: 'user-created', id: 'e', occurredOn: new Date(0), data: 'SECRET' });
-        if (${waitIdle}) await bus.whenIdle().catch(() => { idle = 'rejected'; });
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        console.log(JSON.stringify({ unhandled, idle, snapshot: observer.snapshot() }));
-      `,
-        ],
+  it.each([false, true])(
+    'settles async dispatch after an errorHandler throw, observed %s',
+    async (observed) => {
+      const bus = new InMemoryEventBus({
+        async: true,
+        errorHandler() {
+          throw new Error('errorHandler threw');
+        },
       });
-      expect(output.code).toBe(0);
-      return JSON.parse(new TextDecoder().decode(output.stdout));
-    };
-    const plain = await outcome(false, true);
-    const observed = await outcome(true, true);
-    expect(observed.idle).toBe(plain.idle);
-    expect(observed.idle).toBe('rejected');
-    const unobservedOnly = await outcome(false, false);
-    const observedOnly = await outcome(true, false);
-    expect(unobservedOnly.unhandled).toBe(1);
-    expect(observedOnly.unhandled).toBe(unobservedOnly.unhandled);
-    const publish = observed.snapshot.records.find(
-      (r: { operation: string }) => r.operation === 'publish',
-    );
-    expect(publish.failed).toBe(1);
-  });
+      const observer = collector(new MutableClock());
+      if (observed) attachEventObserver(bus, observer);
+      bus.subscribe('user-created', () => {
+        throw new Error('handler');
+      });
+      const followUp = vi.fn();
+      bus.subscribe('user-created', followUp);
+      await expect(bus.publish(EVENT)).resolves.toBeUndefined();
+      await expect(bus.whenIdle()).resolves.toBeUndefined();
+      expect(followUp).toHaveBeenCalledOnce();
+      expect(
+        observer.snapshot().records.find((record) => record.operation === 'publish')?.succeeded,
+      ).toBe(observed ? 1 : undefined);
+    },
+  );
 
   it('unsubscribing during dispatch runs the same handlers observed as unobserved', async () => {
     const run = async (observed: boolean) => {

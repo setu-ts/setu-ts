@@ -1,3 +1,4 @@
+import { optionChecks } from '@setu-ts/common/checks';
 import type { ILogger, MiddlewareFunction, RouteMiddlewareGroups } from '@setu-ts/common';
 import type { PagePolicy, SsrRuntime } from '../interfaces/index.ts';
 import { createPageRouteSelector, pageBuildOf } from './page-route-matcher.ts';
@@ -8,6 +9,63 @@ class PagePolicyConfigurationError extends Error {
     super(`react-router pagePolicies: ${problems.join('; ')}`);
     this.name = 'PagePolicyConfigurationError';
   }
+}
+
+const checks = optionChecks('react-router-plugin', {
+  error: (message) => new PagePolicyConfigurationError([message]),
+});
+
+function readPolicy(id: string, value: PagePolicy, problems: string[]): PagePolicy {
+  const name = `pagePolicies.${id}`;
+  let middleware: readonly MiddlewareFunction[] = [];
+  try {
+    middleware = checks.required.functionList(`${name}.middleware`, value?.middleware);
+    if (middleware.length === 0) problems.push(`'${id}' has empty middleware`);
+  } catch (error) {
+    if (!(error instanceof PagePolicyConfigurationError)) throw error;
+    problems.push(`'${id}' has non-function middleware; provide a list of functions`);
+  }
+  let on: PagePolicy['on'];
+  try {
+    on = checks.oneOf(`${name}.on`, value?.on, ['action', 'all']);
+  } catch (error) {
+    if (!(error instanceof PagePolicyConfigurationError)) throw error;
+    problems.push(`'${id}' has invalid on value (expected 'action' or 'all')`);
+  }
+  let intent: readonly string[] | undefined;
+  try {
+    const raw = typeof value?.intent === 'string' ? [value?.intent] : value?.intent;
+    intent = checks.textList(`${name}.intent`, raw);
+  } catch (error) {
+    if (!(error instanceof PagePolicyConfigurationError)) throw error;
+    problems.push(`'${id}' has an intent that is not a string or an array of non-empty strings`);
+  }
+  if (intent !== undefined) {
+    if (on === 'all') problems.push(`'${id}' has an intent list with on 'all'`);
+    if (intent.length === 0) problems.push(`'${id}' has an empty intent list`);
+  }
+  return Object.freeze({
+    middleware,
+    ...(on === undefined ? {} : { on }),
+    ...(intent === undefined ? {} : { intent }),
+  });
+}
+
+/** Reads the page policy declarations before opening the server build.
+ * @since 0.15.0
+ */
+export function readPagePolicies(
+  policies: Readonly<Record<string, PagePolicy>> | undefined,
+): Readonly<Record<string, PagePolicy>> | undefined {
+  const record = checks.record('pagePolicies', policies);
+  if (record === undefined) return undefined;
+  const problems: string[] = [];
+  const entries: Array<[string, PagePolicy]> = [];
+  for (const [id, policy] of Object.entries(record)) {
+    entries.push([id, readPolicy(id, policy, problems)]);
+  }
+  if (problems.length > 0) throw new PagePolicyConfigurationError(problems);
+  return Object.freeze(Object.fromEntries(entries));
 }
 
 /**
@@ -22,7 +80,7 @@ export async function createPagePolicies(
   logger?: ILogger,
   loadedBuild?: unknown,
 ): Promise<RouteMiddlewareGroups | undefined> {
-  const entries = Object.entries(policies ?? {});
+  const entries = Object.entries(checks.record('pagePolicies', policies) ?? {});
   if (entries.length === 0) return undefined;
   const problems: string[] = [];
   const source = runtime.pageRoutes;
@@ -44,52 +102,17 @@ export async function createPagePolicies(
   const groups: Record<string, readonly MiddlewareFunction[]> = Object.create(null);
   const applicability = new Map<string, 'action' | 'all'>();
   const intents = new Map<string, readonly string[]>();
-  for (const [id, policy] of entries) {
+  for (const [id, input] of entries) {
     if (source !== undefined && !knownIds.has(id)) {
       problems.push(`unknown route id '${id}' (known ids: ${known.slice(0, 10).join(', ')})`);
     }
-    if (policy.middleware.length === 0) problems.push(`'${id}' has empty middleware`);
-    if (policy.middleware.some((middleware) => typeof middleware !== 'function')) {
-      problems.push(`'${id}' has non-function middleware`);
-    }
-    const on = policy.on;
-    if (on !== undefined && on !== 'action' && on !== 'all') {
-      problems.push(`'${id}' has invalid on value (expected 'action' or 'all')`);
-    }
+    const policy = readPolicy(id, input, problems);
     if (policy.intent !== undefined) {
-      // The intent must be a string or an array of non-empty strings: a
-      // non-string element could never match a read intent (a policy skipped
-      // for every read string), and a non-string intent would throw in the
-      // matcher's `includes` check on every action that carries an intent.
-      const rawList = typeof policy.intent === 'string' ? [policy.intent] : policy.intent;
-      if (
-        !Array.isArray(rawList) ||
-        rawList.some((value) => typeof value !== 'string' || value === '')
-      ) {
-        problems.push(
-          `'${id}' has an intent that is not a string or an array of non-empty strings`,
-        );
-      } else {
-        if (on === 'all') {
-          problems.push(`'${id}' has an intent list with on 'all'`);
-        }
-        if (rawList.length === 0) {
-          problems.push(`'${id}' has an empty intent list`);
-        }
-        intents.set(id, rawList);
-      }
+      intents.set(id, policy.intent as readonly string[]);
     }
-    // An intent policy with `on` unset runs on actions only; without an intent
-    // list, unset `on` stays the existing 'all' default.
-    const resolvedOn: 'action' | 'all' =
-      on === 'all'
-        ? 'all'
-        : on === 'action'
-          ? 'action'
-          : policy.intent !== undefined
-            ? 'action'
-            : 'all';
-    applicability.set(id, resolvedOn);
+    // An intent policy with on unset runs on actions only. Without an intent
+    // list, unset on defaults to all.
+    applicability.set(id, policy.on ?? (policy.intent === undefined ? 'all' : 'action'));
     groups[id] = policy.middleware;
   }
   if (problems.length > 0) throw new PagePolicyConfigurationError(problems);

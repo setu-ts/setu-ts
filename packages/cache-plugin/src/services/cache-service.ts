@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { isResponseCacheKey } from '@setu-ts/common/response-cache';
+import { checkCacheKey, isResponseCacheKey } from '@setu-ts/common/response-cache';
 import type { GetOrSetOptions, IAsyncContext, ICacheService, TimerHandle } from '@setu-ts/common';
 import {
   type CacheObservationCollector,
@@ -12,6 +12,7 @@ import {
 } from '../diagnostics/cache-observations.ts';
 import { CacheClosedError, RecursiveCacheLoadError } from '../errors.ts';
 import type { CacheStore } from '../stores/cache-store.ts';
+import { checks, requiredText } from '../utils/option-checks.ts';
 import { classifyTtl } from '../utils/ttl.ts';
 import type { LoadFrame, LoadWaiting, WriteTicket } from './load-registry.ts';
 import {
@@ -222,6 +223,7 @@ export class CacheService implements ICacheService {
    * @param runtime - Clock, timers and transaction scope; the plugin builds it from `ctx.runtime`.
    *   Without it `getOrSet` with `staleSeconds` throws, and a wait for another caller's load has no
    *   bound.
+   * @throws {TypeError} When `backend` is no object, or `prefix` is no text
    * @throws {RangeError} When `defaultTtl` is not finite or too large
    */
   constructor(
@@ -230,6 +232,8 @@ export class CacheService implements ICacheService {
     defaultTtl?: number,
     runtime?: CacheSwrRuntime | undefined,
   ) {
+    checks.required.object('backend', backend);
+    requiredText('prefix', prefix);
     classifyTtl(defaultTtl);
     this.#backend = backend;
     this.#prefix = prefix;
@@ -262,6 +266,7 @@ export class CacheService implements ICacheService {
    * @returns The value, or `null` when absent, expired or stale
    */
   async get<T>(key: string): Promise<T | null> {
+    checkCacheKey(key);
     const prefixed = `${this.#prefix}${key}`;
     const pending = this.#pendingSet(prefixed);
     if (pending !== undefined) return JSON.parse(pending.json) as T;
@@ -374,6 +379,7 @@ export class CacheService implements ICacheService {
     ttlOrOptions?: number | GetOrSetOptions,
   ): Promise<T> {
     refuseResponseKey(key);
+    checks.required.func('factory', factory);
     const lifetime = this.#lifetimeOf(ttlOrOptions);
     const prefixed = `${this.#prefix}${key}`;
     const request: LoadRequest<T> = { prefixed, key, factory, lifetime };
@@ -430,10 +436,11 @@ export class CacheService implements ICacheService {
    * @param key - Cache key without the service prefix
    * @returns `true` when an entry was removed, also one kept only for its stale window
    */
-  delete(key: string): Promise<boolean> {
+  async delete(key: string): Promise<boolean> {
+    checkCacheKey(key);
     const prefixed = `${this.#prefix}${key}`;
     this.#repeatAfterTransaction('delete', prefixed, () => this.#deleteStored(prefixed));
-    return this.#change(prefixed, () => this.#deleteStored(prefixed));
+    return await this.#change(prefixed, () => this.#deleteStored(prefixed));
   }
 
   /**
@@ -443,6 +450,7 @@ export class CacheService implements ICacheService {
    * @returns `true` when present and fresh; also for a stored `null`
    */
   async has(key: string): Promise<boolean> {
+    checkCacheKey(key);
     const prefixed = `${this.#prefix}${key}`;
     if (this.#pendingSet(prefixed) !== undefined) return true;
     return await this.#observed('has', async () => {
@@ -677,11 +685,14 @@ export class CacheService implements ICacheService {
 
   /** Checks the lifetime of a `getOrSet` call before anything runs. */
   #lifetimeOf(ttlOrOptions: number | GetOrSetOptions | undefined): Lifetime {
-    const options =
+    const {
+      ttlSeconds: own,
+      staleSeconds,
+    }: { ttlSeconds?: number | undefined; staleSeconds?: number } =
+      // `classifyTtl` refuses what is neither a number nor an object, as it does for `set`.
       typeof ttlOrOptions === 'object' && ttlOrOptions !== null
-        ? ttlOrOptions
+        ? checks.required.object('ttlOrOptions', ttlOrOptions)
         : { ttlSeconds: ttlOrOptions };
-    const { ttlSeconds: own, staleSeconds } = options as GetOrSetOptions;
     const ttlSeconds = own === undefined ? this.defaultTtlSeconds : own;
     classifyTtl(ttlSeconds);
     if (staleSeconds === undefined) return { ttlSeconds, stale: undefined };
@@ -760,6 +771,7 @@ function jsonOf(value: unknown): string {
 
 /** Refuses an application value where a cached response would be read. */
 function refuseResponseKey(key: string): void {
+  checkCacheKey(key);
   if (isResponseCacheKey(key)) {
     throw new TypeError(
       'This key belongs to a cached response. It can be read and deleted, and only cacheMiddleware writes it.',

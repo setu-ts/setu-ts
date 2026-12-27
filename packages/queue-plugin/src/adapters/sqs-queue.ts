@@ -20,7 +20,8 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 import type { ReserveOptions } from './queue-adapter.ts';
-import { resolveSqsRequestTimeout, toSqsFault } from './sqs-faults.ts';
+import { checks } from '../options.ts';
+import { checkAwsClientOptions, resolveSqsRequestTimeout, toSqsFault } from './sqs-faults.ts';
 import { decodeSqsEnvelope, encodeSqsEnvelope } from './sqs-envelope.ts';
 import { assertSqsLayout, withoutUserinfo } from './sqs-layout.ts';
 import { SqsRedrive } from './sqs-redrive.ts';
@@ -389,6 +390,49 @@ export function adaptSqsModule(
   return transport;
 }
 
+/**
+ * Checks and completes the SQS options, for `QueuePlugin` and for `SqsQueue`
+ * itself. The queue maps are copies.
+ *
+ * @param options - The options as given
+ * @returns The queue maps and the three times, with their defaults
+ * @throws {TypeError} When an option has the wrong type, or a name has no queue URL
+ * @throws {RangeError} When a time is out of its range, two names share a queue
+ *   URL, or a queue is a FIFO queue
+ * @internal
+ */
+export function resolveSqsQueueOptions(options: SqsQueueOptions): {
+  readonly requestTimeoutMs: number;
+  readonly waitTimeSeconds: number;
+  readonly visibilityTimeoutSeconds: number;
+  readonly queues: Readonly<Record<string, string>>;
+  readonly deadLetterQueues: Readonly<Record<string, string | false>>;
+} {
+  checks.required.object('sqs', options);
+  const requestTimeoutMs = resolveSqsRequestTimeout(options.requestTimeoutMs);
+  const { waitTimeSeconds = 20, visibilityTimeoutSeconds = DEFAULT_VISIBILITY_TIMEOUT } = options;
+  if (!Number.isInteger(waitTimeSeconds) || waitTimeSeconds < 0 || waitTimeSeconds > 20)
+    throw new RangeError('waitTimeSeconds must be an integer from 0 to 20');
+  const queues = checks.required.record('sqs.queues', options.queues);
+  const deadLetterQueues = checks.record('sqs.deadLetterQueues', options.deadLetterQueues) ?? {};
+  assertSqsLayout(queues, deadLetterQueues);
+  if (
+    !Number.isInteger(visibilityTimeoutSeconds) ||
+    visibilityTimeoutSeconds < 1 ||
+    visibilityTimeoutSeconds > 43_200
+  ) {
+    throw new RangeError('visibilityTimeoutSeconds must be an integer from 1 to 43200');
+  }
+  checkAwsClientOptions('sqs.', options, [
+    'send',
+    'receive',
+    'delete',
+    'changeVisibility',
+    'close',
+  ]);
+  return { requestTimeoutMs, waitTimeSeconds, visibilityTimeoutSeconds, queues, deadLetterQueues };
+}
+
 /** Per-delivery receipt state, fenced against replacement while I/O is pending. */
 interface ReceiptEntry {
   readonly name: string;
@@ -432,8 +476,8 @@ function writeLine(write: () => void): void {
  */
 export class SqsQueue implements QueueAdapter {
   #runtime: IRuntimeServices;
-  #queues: Record<string, string>;
-  #deadLetterQueues: Record<string, string | false>;
+  #queues: Readonly<Record<string, string>>;
+  #deadLetterQueues: Readonly<Record<string, string | false>>;
   #visibilityTimeoutSeconds: number;
   #region: string | undefined;
   #credentials: unknown;
@@ -507,6 +551,7 @@ export class SqsQueue implements QueueAdapter {
    * @param logger - Optional sink; warnings fall back to error when warn is absent
    * @param defaults - Consumer attempt default for externally published work (default 3)
    * @returns The queue adapter
+   * @throws {TypeError} When an option has the wrong type, or a name has no queue URL
    * @throws {RangeError} For an invalid visibilityTimeoutSeconds or maxAttempts default, two
    *   names with one queue URL, or a FIFO queue
    * @since 0.14.0
@@ -519,25 +564,12 @@ export class SqsQueue implements QueueAdapter {
     defaults?: { maxAttempts?: number },
   ) {
     this.#runtime = runtime;
-    this.#requestTimeoutMs = resolveSqsRequestTimeout(options.requestTimeoutMs);
-    this.#waitTimeSeconds = options.waitTimeSeconds ?? 20;
-    if (
-      !Number.isInteger(this.#waitTimeSeconds) ||
-      this.#waitTimeSeconds < 0 ||
-      this.#waitTimeSeconds > 20
-    )
-      throw new RangeError('waitTimeSeconds must be an integer from 0 to 20');
-    this.#queues = options.queues;
-    this.#deadLetterQueues = options.deadLetterQueues ?? {};
-    assertSqsLayout(this.#queues, this.#deadLetterQueues);
-    this.#visibilityTimeoutSeconds = options.visibilityTimeoutSeconds ?? DEFAULT_VISIBILITY_TIMEOUT;
-    if (
-      !Number.isInteger(this.#visibilityTimeoutSeconds) ||
-      this.#visibilityTimeoutSeconds < 1 ||
-      this.#visibilityTimeoutSeconds > 43_200
-    ) {
-      throw new RangeError('visibilityTimeoutSeconds must be an integer from 1 to 43200');
-    }
+    const resolved = resolveSqsQueueOptions(options);
+    this.#requestTimeoutMs = resolved.requestTimeoutMs;
+    this.#waitTimeSeconds = resolved.waitTimeSeconds;
+    this.#queues = resolved.queues;
+    this.#deadLetterQueues = resolved.deadLetterQueues;
+    this.#visibilityTimeoutSeconds = resolved.visibilityTimeoutSeconds;
     this.#defaultMaxAttempts = defaults?.maxAttempts ?? 3;
     if (!Number.isInteger(this.#defaultMaxAttempts) || this.#defaultMaxAttempts < 1) {
       throw new RangeError('maxAttempts must be a positive integer');

@@ -1,8 +1,10 @@
 /** JWT key resolution and the RFC 7518 HS256 key floor. @module */
-import type { IServiceRegistry } from '@setu-ts/common';
+import type { ILogger, IServiceRegistry } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import type { JwtOptions } from '../interfaces/index.ts';
+import { readManagedSecret, reportLocalSecret } from './managed-secret.ts';
+import type { LocalSecretSource } from './managed-secret.ts';
 
 const SECRET_NAME = 'JWT_SECRET';
 
@@ -29,11 +31,16 @@ export function validateJwtSecret(secret: string | Uint8Array | undefined): stri
   return secret!;
 }
 
-/** Resolves option → secrets manager → configuration → environment at registration. */
+/**
+ * Resolves option → secrets manager → configuration → environment at
+ * registration. With a secrets manager registered, the last two are used only
+ * when it reports that the secret does not exist, with one warning.
+ */
 export function resolveJwtSecret(
   options: JwtOptions,
   services: IServiceRegistry,
   env: Readonly<Record<string, string | undefined>>,
+  logger?: Pick<ILogger, 'warn'>,
 ): string | Uint8Array | undefined | Promise<string | Uint8Array> {
   if (jwtAlgorithm(options) === 'RS256') {
     if (!options.privateKey || !options.publicKey) {
@@ -45,33 +52,28 @@ export function resolveJwtSecret(
   }
   if (options.secret !== undefined) return validateJwtSecret(options.secret);
   if (services.has(CAPABILITIES.SECRETS)) {
-    return readManager(services).then((value) =>
-      value !== undefined && value !== ''
+    return readManagedSecret(services, SECRET_NAME).then((value) =>
+      value !== undefined
         ? validateJwtSecret(value)
-        : configuredSecret(services, env),
+        : configuredSecret(services, env, (source) =>
+            reportLocalSecret(logger, SECRET_NAME, source),
+          ),
     );
   }
   return configuredSecret(services, env);
 }
 
-/** A failed manager lookup permits the local configuration fallback. */
-async function readManager(services: IServiceRegistry): Promise<string | undefined> {
-  try {
-    return await services.get(CAPABILITIES.SECRETS).get(SECRET_NAME);
-  } catch {
-    // A missing/inaccessible manager value falls through to local configuration.
-    return undefined;
-  }
-}
-
-/** Resolves the local sources shared by the absent-manager and failed-manager paths. */
+/** Resolves the local sources: configuration, then the environment. */
 function configuredSecret(
   services: IServiceRegistry,
   env: Readonly<Record<string, string | undefined>>,
+  used?: (source: LocalSecretSource) => void,
 ): string | Uint8Array {
   const configured = services.has(CAPABILITIES.CONFIG)
     ? services.get(CAPABILITIES.CONFIG).get<unknown>(SECRET_NAME)
     : undefined;
-  if (typeof configured === 'string' && configured !== '') return validateJwtSecret(configured);
-  return validateJwtSecret(env[SECRET_NAME]);
+  const fromConfig = typeof configured === 'string' && configured !== '';
+  const secret = validateJwtSecret(fromConfig ? configured : env[SECRET_NAME]);
+  used?.(fromConfig ? 'configuration' : 'the environment');
+  return secret;
 }

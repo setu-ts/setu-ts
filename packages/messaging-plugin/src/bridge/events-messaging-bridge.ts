@@ -1,9 +1,11 @@
 import type { IPlugin, IPluginContext } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, callbackAnswers, observeCallback, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { IDomainEvent, IEventBus } from '@setu-ts/common';
 import type { IMessageBroker } from '@setu-ts/common';
 import type { EventsMessagingBridgeOptions } from '../interfaces/index.ts';
 import { writeLogLine } from '../brokers/broker-logger.ts';
+import { describeError } from '../brokers/describe-error.ts';
+import { readBridgeOptions } from '../options.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -18,6 +20,8 @@ import { VERSION } from '../version.ts';
  *
  * @param options - Bridge configuration options
  * @returns A configured IPlugin instance
+ * @throws {TypeError} When an option has the wrong type
+ * @throws {RangeError} When `eventTypes` is empty
  *
  * @example
  * ```typescript
@@ -30,7 +34,9 @@ import { VERSION } from '../version.ts';
  * @since 0.1.0
  */
 export function EventsMessagingBridge(options: EventsMessagingBridgeOptions): IPlugin {
-  const { eventTypes, token, topicMapping, errorHandler } = options;
+  const eventTypes = readBridgeOptions(options);
+  const { token } = options;
+  const topicAnswer = callbackAnswers('EventsMessagingBridge', 'topicMapping');
 
   return {
     name: 'events-messaging-bridge',
@@ -71,19 +77,22 @@ export function EventsMessagingBridge(options: EventsMessagingBridgeOptions): IP
 
       // Build effective error handler
       // Default: log via optional logger, then swallow
-      const effectiveErrorHandler =
-        errorHandler ??
-        ((error: unknown, eventType: string) => {
-          const errorMsg = error instanceof Error ? error.message : String(error);
-          writeLogLine(() =>
-            logger?.error(
-              `EventsMessagingBridge failed to publish event "${eventType}": ${errorMsg}`,
-            ),
+      const reportFailure = (error: unknown, eventType: string): void => {
+        if (options.errorHandler !== undefined) {
+          observeCallback(
+            () => options.errorHandler?.(error, eventType),
+            (failure) =>
+              logger?.error(`EventsMessagingBridge errorHandler failed: ${describeError(failure)}`),
           );
-        });
-
-      // Build topic mapping function
-      const effectiveTopicMapping = topicMapping ?? ((type: string) => type);
+          return;
+        }
+        const errorMsg = error instanceof Error ? error.message : String(error);
+        writeLogLine(() =>
+          logger?.error(
+            `EventsMessagingBridge failed to publish event "${eventType}": ${errorMsg}`,
+          ),
+        );
+      };
 
       // Track subscriptions for cleanup
       const unsubscribeFns: Array<() => Promise<void>> = [];
@@ -92,10 +101,13 @@ export function EventsMessagingBridge(options: EventsMessagingBridgeOptions): IP
       for (const eventType of eventTypes) {
         const unsub = bus.subscribe<IDomainEvent<unknown>>(eventType, async (event) => {
           try {
-            const topic = effectiveTopicMapping(event.type);
+            const topic =
+              options.topicMapping === undefined
+                ? event.type
+                : topicAnswer.text(options.topicMapping(event.type));
             await broker.publish(topic, event.data);
           } catch (error) {
-            effectiveErrorHandler(error, eventType);
+            reportFailure(error, eventType);
           }
         });
 

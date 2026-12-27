@@ -1,4 +1,5 @@
 /** Portable consumer retry validation with transport-specific bounds. @module */
+import { optionChecks } from '@setu-ts/common/checks';
 import type { ConsumerRetryOptions } from '../interfaces/index.ts';
 
 /** Validated retry configuration, owned by one broker. @since 0.14.1 */
@@ -10,7 +11,7 @@ export type ResolvedConsumerRetry = {
   /** Delay sequence, repeated at the last element. @since 0.14.0 */
   readonly delaysMs: readonly number[];
   /** Optional application classifier. @since 0.14.0 */
-  readonly isRetryable: ((error: unknown) => boolean) | undefined;
+  readonly isRetryable: ((error: unknown) => boolean | Promise<boolean>) | undefined;
 };
 
 /**
@@ -34,11 +35,11 @@ export function resolveConsumerRetry(
     readonly maxDelays?: number;
   },
 ): ResolvedConsumerRetry {
-  if (value !== undefined && value !== false && (value === null || typeof value !== 'object')) {
-    throw new RangeError(`${broker} consumerRetry must be false or an options object`);
-  }
-  const configured = value === false ? undefined : value;
-  const maxAttempts = configured?.maxAttempts ?? 5;
+  const checks = optionChecks(broker, {
+    error: () => new RangeError(`${broker} consumerRetry must be false or an options object`),
+  });
+  const configured = value === false ? undefined : checks.object('consumerRetry', value);
+  const maxAttempts = configured?.maxAttempts === undefined ? 5 : configured.maxAttempts;
   const minAttempts = bounds.minAttempts ?? 1;
   const max = bounds.maxAttempts ?? Number.MAX_SAFE_INTEGER;
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts < minAttempts || maxAttempts > max) {
@@ -113,6 +114,19 @@ export function resolveServiceBusRetry(
     defaults: [1000, 5000, 30000, 120000],
     minDelay: 1,
     maxDelay: 239999,
+  });
+}
+
+/**
+ * Resolves Redis Streams policy bounds at both the plugin and direct broker entry points.
+ * @param value - Consumer retry policy
+ * @returns The validated policy snapshot
+ * @throws {RangeError} For an invalid budget, delay sequence or classifier
+ * @since 0.15.0
+ */
+export function resolveRedisRetry(value?: false | ConsumerRetryOptions): ResolvedConsumerRetry {
+  return resolveConsumerRetry(value, 'RedisStreamsBroker', {
+    defaults: [30000, 60000, 300000, 600000],
   });
 }
 

@@ -28,12 +28,15 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { optionChecks } from '@setu-ts/common';
 import type { ContainerToken, IRequestContext } from '@setu-ts/common';
 
 import { defer } from '../metadata/pending.ts';
 import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
 import type { ParameterMetadata } from '../metadata/metadata-store.ts';
 import { CONTEXT_PARAMETER_METADATA } from './security.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /**
  * A declaration of where one handler argument comes from.
@@ -143,6 +146,7 @@ export function Query<T = Readonly<Record<string, string>>>(): ParamSource<T>;
  */
 export function Query<T = string>(name: string): ParamSource<T>;
 export function Query<T>(name?: string): ParamSource<T> {
+  checks.text('name', name);
   return source<T>(name === undefined ? { type: 'query' } : { type: 'query', name });
 }
 
@@ -154,6 +158,7 @@ export function Query<T>(name?: string): ParamSource<T> {
  * @since 0.2.0
  */
 export function Param<T = string>(name: string): ParamSource<T> {
+  checks.required.text('name', name);
   return source<T>({ type: 'param', name });
 }
 
@@ -165,6 +170,7 @@ export function Param<T = string>(name: string): ParamSource<T> {
  * @since 0.2.0
  */
 export function Header(name: string): ParamSource<string | undefined> {
+  checks.required.text('name', name);
   return source<string | undefined>({ type: 'header', name });
 }
 
@@ -176,6 +182,7 @@ export function Header(name: string): ParamSource<string | undefined> {
  * @since 0.2.0
  */
 export function Cookie(name: string): ParamSource<string | undefined> {
+  checks.required.text('name', name);
   return source<string | undefined>({ type: 'cookie', name });
 }
 
@@ -270,6 +277,7 @@ export function Custom<T = unknown>(
   name: string,
   metadata?: Readonly<Record<string, unknown>>,
 ): ParamSource<T> {
+  checks.required.text('name', name);
   return source<T>(
     metadata === undefined
       ? { type: 'custom', customType: name }

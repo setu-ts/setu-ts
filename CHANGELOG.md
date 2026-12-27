@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — common, kernel, runtime, sdk and most plugins** (PR pending) — An option of the wrong
+  type (`null`, or `process.env` text for a number) or outside its documented range is refused with
+  a message that names it, before the application starts. Callback answers are checked too
+  ([upgrade step](docs/upgrading.md#pass-options-of-the-documented-type-not-processenv-text-or-null)).
+- **BREAKING — kernel** (PR pending) — A route keeps the `middleware` and `middlewareGroups` lists
+  it was registered with
+  ([upgrade step](docs/upgrading.md#give-a-route-its-complete-middleware-list-when-you-register-it)).
+- **BREAKING — health-plugin** (PR pending) — `endpoints` keeps the default path of every member you
+  leave out
+  ([upgrade step](docs/upgrading.md#set-the-health-endpoints-you-do-not-want-to-undefined)).
 - **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (#663) — A Redis client you
   pass in stays open when the application stops; the plugins close only the clients they create
   ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).
@@ -23,7 +33,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#pass-the-unit-of-work-to-outboxwrite-and-auditlog)).
 - **BREAKING — messaging-plugin** (#663) — One `queue` serves one topic (`QueueTopicConflictError`),
   one `subscribe` per topic may leave out both `queue` and `fanOut` (`SharedDefaultQueueError`), and
-  an empty `queue` is refused, on every broker
+  a blank `queue` is refused, on every broker
   ([upgrade step](docs/upgrading.md#give-every-subscription-its-own-queue)).
 - **BREAKING — messaging-plugin** (#663) — A new consumer group starts at the messages published
   after it, on Redis Streams and NATS (except a work-queue stream) as on Kafka
@@ -168,6 +178,11 @@ All notable changes to this project are documented here. The format follows
   `responseCacheKey` (`ResponseCacheKeyInput`), `isResponseCacheKey`, `variantKey`, `varyNames`,
   `headerDifference`, `mergeStoredHeaders`, `StoredHeader`, `SINGLE_RESPONSE_HEADERS`,
   `freshnessSeconds`, `initialAgeSeconds` and `ageSeconds`.
+- **common** (PR pending) — `responseCacheRules` (`ResponseCacheOptions`, `ResponseCacheRules`,
+  `ResponseCacheVaryValue`), `checkCacheKey` and `varyValues` check the options, keys and answers of
+  a response cache.
+- **messaging, cache, cloudflare** (PR pending) — `isRetryable` of `consumerRetry` and the `key`,
+  `vary` and `bypass` callbacks of the response caches may be asynchronous.
 - **common** (#663) — `accessWasDecided` reads what `markAccessDecided` set; `parseCacheControl`
   (`CacheControlDirective`) reads a `Cache-Control` value with its arguments, and
   `ifNoneMatchMatches` compares entity tags.
@@ -319,6 +334,28 @@ All notable changes to this project are documented here. The format follows
   for a deleted working directory, which `setu` and `npm create @setu-ts` print instead of a stack
   trace.
 - **website** (M152d) — `llms.txt` lists the example walkthroughs.
+- **common** (PR pending) — `optionChecks(owner)` and `callbackAnswers(…)`, with `observeCallback`,
+  `describeValueKind` and the types `OptionChecks`, `CallbackAnswers` and `NumberRange`, read option
+  values and callback answers the same way in every package. `@setu-ts/common/checks` exports them
+  too.
+- **common** (PR pending) — `SecretNotFoundError` and `isSecretNotFound`: how a secrets manager says
+  that a secret does not exist.
+- **common** (PR pending) — `isMissingFileError`, `isUnreachablePathError`, `assertStorageKey` and
+  `storageKeyRefusal` help custom file systems and storage providers follow the framework's rules.
+- **common** (PR pending) — `createStaticFileRoute(options: StaticFileRouteOptions)` serves one
+  public folder, as `static-plugin` and `react-router-plugin` do.
+- **common, runtime** (PR pending) — `IFileSystem.appendFile`, optional: on Node, Deno and Bun it
+  adds bytes at the end of a file.
+- **telemetry-plugin** (PR pending) — `InstrumentationSwitch`: an instrumentation may be `false`,
+  which leaves it off.
+- **agent-runs-plugin** (PR pending) — A definition's `model` and `toolsContext` may be
+  asynchronous.
+- **idempotency-plugin, common** (PR pending) — The `key` and `scope` functions of
+  `idempotentIngress()` may be asynchronous.
+- **validation-plugin** (PR pending) — `errorFormat` takes an asynchronous formatter;
+  `BuiltInErrorFormatter` types the built-in ones.
+- **queue-plugin, scheduler-plugin** (PR pending) — A cron list may contain ranges and steps:
+  `1-5,10`.
 
 ### Changed
 
@@ -452,6 +489,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, static-plugin, react-router-plugin** (PR pending) — An `Accept-Encoding` quality of `0.`
+  refuses that encoding, as `0` does.
+- **kernel** (PR pending) — An empty path in a group with an empty prefix is listed as `/`.
+- **sdk** (PR pending) — A realtime client answers a heartbeat, and takes the reply to a `request`,
+  while an earlier frame is still being read.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in

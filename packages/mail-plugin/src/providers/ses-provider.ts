@@ -9,6 +9,7 @@
 import type { DeadlineOptions } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ISesClient, MailProvider, OutgoingMail } from '../interfaces/index.ts';
+import { readSesOptions } from '../option-checks.ts';
 import { hasMethods } from './shape.ts';
 import type { MailDeadline } from './bounded-send.ts';
 import { resolveMailDeadline, runMailCall, toMailError } from './bounded-send.ts';
@@ -222,6 +223,7 @@ export class SesProvider implements MailProvider {
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
   constructor(options?: SesProviderOptions) {
+    if (options !== undefined) readSesOptions(options);
     this.#options = options ?? {};
     this.#deadline = resolveMailDeadline(this.#options.requestTimeoutMs, this.#options.timing);
   }

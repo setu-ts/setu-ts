@@ -82,15 +82,15 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
 
 ## Options
 
-| Option             | Type                              | Default                  | Description                                                                                                                                               |
-| ------------------ | --------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxWorkers`       | `number`                          | See sizing below         | Total live worker slots across all modules; `Infinity` disables.                                                                                          |
-| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`. |
-| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool.                                                                                                                                         |
-| `maxQueue`         | `number`                          | `1024`                   | Pending-task bound per pool; exceeding it throws.                                                                                                         |
-| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                |
-| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | Per-module `{ size?, maxQueue?, taskTimeoutMs?, label? }`; `label` names the pool on `/metrics` and `/health`.                                            |
-| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                        |
+| Option             | Type                              | Default                  | Description                                                                                                                                                                                                         |
+| ------------------ | --------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxWorkers`       | `number`                          | See sizing below         | Total live worker slots across all modules; `Infinity` disables.                                                                                                                                                    |
+| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                           |
+| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                      |
+| `maxQueue`         | `number`                          | `1024`                   | Pending-task bound per pool; exceeding it throws. A whole number of at least 0, or `Infinity`.                                                                                                                      |
+| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                          |
+| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` names the pool on `/metrics` and `/health`. |
+| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                  |
 
 ## Semantics
 
@@ -272,10 +272,10 @@ must be `0` (disabled) or a positive integer no greater than 2 147 483 647, the 
 runtime timer honours. Anything else throws `RangeError` at construction, or rejects that `run()`
 call before admission: `NaN` and negative values used to disable the timeout silently, and larger
 values overflowed the timer and timed every task out after about 1 ms. Each option is read once and
-the pools use exactly the validated value; only the own enumerable keys of `pools` are read, so an
-entry inherited through a prototype is ignored. A per-call `signal` that is not an `AbortSignal`
-instance of this realm (a `null`, a signal-shaped object, or a signal another realm such as jsdom
-built) rejects that `run()` call with `TypeError` before admission, uncounted in the metrics.
+the pools use exactly the validated value. `pools` must be a plain object: one with another
+prototype is refused. A per-call `signal` that is not an `AbortSignal` instance of this realm (a
+`null`, a signal-shaped object, or a signal another realm such as jsdom built) rejects that `run()`
+call with `TypeError` before admission, uncounted in the metrics.
 
 **Untimed tasks hold their slot.** With `taskTimeoutMs: 0`, or a per-call `run()` option of
 `timeoutMs: 0`, a task that never settles keeps its worker. Once every slot is held that way, other
@@ -339,9 +339,8 @@ crashing, or a startup crash with nothing queued) is logged as a warning with it
 since it rejects nothing a caller could see. Termination throws/rejections are contained; shutdown
 waits at most 1,000 ms per termination, including already-retired slots. This bounds waiting, not
 physical thread exit: a failing host can leave a worker alive. Module metadata remains retained for
-the service lifetime. `NaN` or `Infinity` legacy default/pool sizes contribute zero to the derived
-budget; their per-pool behavior remains unchanged, while independently valid configured modules
-remain usable.
+the service lifetime. A `NaN` size is refused. An `Infinity` size is unlimited for its pool and
+contributes zero to the derived budget.
 
 ## Errors
 

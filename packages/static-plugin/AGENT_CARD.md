@@ -41,7 +41,10 @@ export const frontend = StaticPlugin({
   catch-all; mount assets at their own prefix.
 - `fallback` is used only for a missing path whose Accept header explicitly names `text/html` with
   positive quality.
-- The `cacheControl` callback receives the full request path, including `urlPrefix`.
+- The `cacheControl` callback receives the full request path, including `urlPrefix`, and may be
+  asynchronous.
+- A missing file answers 404; an unreadable file answers 500 and writes a log line, for GET and
+  HEAD.
 - `etag`, `ranges` and `compressed` default to `true`; compression negotiates `.br`/`.gz` sidecars.
 - `maxBufferBytes` defaults to 1048576 bytes; larger files stream when the filesystem supports it. A
   non-finite or negative value throws a RangeError at start where a filesystem exists.

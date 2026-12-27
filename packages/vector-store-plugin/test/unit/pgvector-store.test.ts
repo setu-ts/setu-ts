@@ -265,7 +265,7 @@ describe('PgVectorStore', () => {
     expect(() => new PgVectorStore(undefined as never)).toThrow('execute() and transaction()');
     expect(() => new PgVectorStore({ db: null as never })).toThrow('execute() and transaction()');
     expect(() => new PgVectorStore({ db: recordingDb().db, ensure: 'migrate' as never })).toThrow(
-      "ensure must be 'create' or 'verify'",
+      "PgVectorStore: 'ensure' must be one of 'create', 'verify'",
     );
   });
 

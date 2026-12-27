@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { checks } from '../option-values.ts';
 
 /**
  * Isolates tenants by assigning each a separate database.
@@ -16,8 +17,13 @@ export class DatabasePerTenant {
 
   private readonly prefix: string;
 
+  /**
+   * @param prefix - The database-name prefix; empty or clean text
+   * @throws {TypeError} When the prefix is not clean text
+   */
   constructor(prefix?: string) {
-    this.prefix = prefix ?? 'tenant_';
+    // The empty prefix is allowed, as it is for a schema: the id is the name.
+    this.prefix = prefix === '' ? '' : (checks.text('prefix', prefix) ?? 'tenant_');
   }
 
   /** Derive the database name for a tenant id. */

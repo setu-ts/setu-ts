@@ -98,7 +98,8 @@ try {
 ```
 
 Defaults: 5 failures inside a 30 s rolling window eject an instance for 30 s; one success clears its
-window and un-ejects it immediately. `ejection: false` disables the mechanism.
+window and un-ejects it immediately. `ejection: false` disables the mechanism. `windowMs` and
+`durationMs` are whole numbers of milliseconds from `1` to `2147483647`.
 
 Two safeguards exist because ejection can otherwise amplify a correlated failure into a total
 outage. `maxEjectionPercent` (default `50`) caps how much of a service may be ejected at once, and
@@ -209,9 +210,10 @@ readable. Set `id` explicitly for another identity.
 
 The health check is **not optional**: it defaults to
 `{ httpPath: '/health', intervalSeconds: 10, deregisterAfterSeconds: 60 }` and cannot be disabled.
-`onBootstrap` runs before the socket is bound, so the instance is advertised a moment before it can
-serve — that window is harmless only because Consul marks a newly registered service critical until
-its first check passes and every read here sends `passing=true`.
+`intervalSeconds` and `deregisterAfterSeconds` are seconds, at least `0.001`. `onBootstrap` runs
+before the socket is bound, so the instance is advertised a moment before it can serve — that window
+is harmless only because Consul marks a newly registered service critical until its first check
+passes and every read here sends `passing=true`.
 
 Configuring `selfRegistration` with static, kubernetes or dns, or with a custom provider that has no
 `registerSelf`, throws `SelfRegistrationNotSupportedError` at `register()` rather than silently
@@ -260,32 +262,32 @@ working while the pod is still healthy.
 
 ## Options
 
-| Option               | Arms               | Default                      | Notes                                                                                                                       |
-| -------------------- | ------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `provider`           | all                | —                            | Discriminant; always explicit                                                                                               |
-| `cacheTtlMs`         | all                | `30_000`                     | Age that starts a background refresh; `0` refreshes every warm call; outside 0–2147483647 or `NaN` is refused               |
-| `resolveTimeoutMs`   | all                | `2000`                       | Read bound, including DNS watch ticks; `0` unbounded; finite 0–2147483647                                                   |
-| `emptyAnswerGraceMs` | all                | `30_000`                     | Hold a warm list on empty answers; `0` immediate; finite 0–2147483647                                                       |
-| `strategy`           | all                | `'round-robin'`              | Overridable per `pick()` call                                                                                               |
-| `ejection`           | all                | see above                    | `false` disables                                                                                                            |
-| `selfRegistration`   | consul (+ custom)  | —                            | Throws on the other arms                                                                                                    |
-| `drainDelayMs`       | consul             | `0`                          | `selfRegistration`'s serve-on after deregistration; see [Self-registration](#self-registration-consul-or-a-custom-provider) |
-| `watchIntervalMs`    | static, dns        | `30_000`                     | Absent from the push-based arms                                                                                             |
-| `services`           | static             | —                            | Unknown name resolves to `[]`                                                                                               |
-| `address`            | consul             | —                            | Agent base URL; one that does not parse or holds credentials is refused at startup, with any `http` transport; use `token`  |
-| `token`              | consul, kubernetes | — / projected token file     | Consul: `X-Consul-Token`; Kubernetes: bearer                                                                                |
-| `datacenter`         | consul             | —                            | Sent as `?dc=`                                                                                                              |
-| `waitSeconds`        | consul             | `30`                         | Clamped to Consul's maximum of `600`                                                                                        |
-| `namespace`          | kubernetes         | —                            | Required                                                                                                                    |
-| `apiServer`          | kubernetes         | in-cluster env               | Required outside a cluster; one that does not parse or holds credentials is refused at startup                              |
-| `portName`           | kubernetes         | —                            | Required when a service exposes several ports                                                                               |
-| `mode`               | dns                | —                            | `'srv'` or `'a'`                                                                                                            |
-| `domainTemplate`     | dns                | `'{service}.service.consul'` | `{service}` is substituted                                                                                                  |
-| `port`               | dns (`'a'` only)   | —                            | Mandatory: address records carry no port                                                                                    |
-| `servers`            | dns                | host resolver                | Nonempty IP literals with optional ports; IPv6 ports need brackets; needs `runtime.createDnsResolver`                       |
-| `secure`             | consul, k8s, dns   | `false`                      | Decides the `https` scheme                                                                                                  |
-| `http`               | consul, kubernetes | `fetch`                      | Injectable transport                                                                                                        |
-| `discovery`          | custom             | —                            | Your `DiscoveryProvider`, used as supplied                                                                                  |
+| Option               | Arms               | Default                      | Notes                                                                                                                                                                                |
+| -------------------- | ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`           | all                | —                            | Discriminant; always explicit                                                                                                                                                        |
+| `cacheTtlMs`         | all                | `30_000`                     | Age that starts a background refresh; `0` refreshes every warm call; outside 0–2147483647 or `NaN` is refused                                                                        |
+| `resolveTimeoutMs`   | all                | `2000`                       | Read bound, including DNS watch ticks; `0` unbounded; finite 0–2147483647                                                                                                            |
+| `emptyAnswerGraceMs` | all                | `30_000`                     | Hold a warm list on empty answers; `0` immediate; finite 0–2147483647                                                                                                                |
+| `strategy`           | all                | `'round-robin'`              | Overridable per `pick()` call                                                                                                                                                        |
+| `ejection`           | all                | see above                    | `false` disables                                                                                                                                                                     |
+| `selfRegistration`   | consul (+ custom)  | —                            | Throws on the other arms                                                                                                                                                             |
+| `drainDelayMs`       | consul             | `0`                          | `selfRegistration`'s serve-on after deregistration; a whole number of milliseconds from `0` to `2147483647`; see [Self-registration](#self-registration-consul-or-a-custom-provider) |
+| `watchIntervalMs`    | static, dns        | `30_000`                     | A whole number of milliseconds from `1` to `2147483647`. Absent from the push-based arms                                                                                             |
+| `services`           | static             | —                            | Unknown name resolves to `[]`                                                                                                                                                        |
+| `address`            | consul             | —                            | Agent base URL; one that does not parse or holds credentials is refused at startup, with any `http` transport; use `token`                                                           |
+| `token`              | consul, kubernetes | — / projected token file     | Consul: `X-Consul-Token`; Kubernetes: bearer                                                                                                                                         |
+| `datacenter`         | consul             | —                            | Sent as `?dc=`                                                                                                                                                                       |
+| `waitSeconds`        | consul             | `30`                         | Seconds, at least `1`; clamped to Consul's maximum of `600`                                                                                                                          |
+| `namespace`          | kubernetes         | —                            | Required                                                                                                                                                                             |
+| `apiServer`          | kubernetes         | in-cluster env               | Required outside a cluster; one that does not parse or holds credentials is refused at startup                                                                                       |
+| `portName`           | kubernetes         | —                            | Required when a service exposes several ports. A `portName` no slice has, when some slice declares a port, rejects with `DiscoveryUnavailableError` and lists the port names found.  |
+| `mode`               | dns                | —                            | `'srv'` or `'a'`                                                                                                                                                                     |
+| `domainTemplate`     | dns                | `'{service}.service.consul'` | `{service}` is substituted                                                                                                                                                           |
+| `port`               | dns (`'a'` only)   | —                            | Mandatory: address records carry no port                                                                                                                                             |
+| `servers`            | dns                | host resolver                | Nonempty IP literals with optional ports; IPv6 ports need brackets; needs `runtime.createDnsResolver`                                                                                |
+| `secure`             | consul, k8s, dns   | `false`                      | Decides the `https` scheme                                                                                                                                                           |
+| `http`               | consul, kubernetes | `fetch`                      | Injectable transport                                                                                                                                                                 |
+| `discovery`          | custom             | —                            | Your `DiscoveryProvider`, used as supplied                                                                                                                                           |
 
 ## Faults
 

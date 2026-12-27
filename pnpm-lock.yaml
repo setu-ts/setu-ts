@@ -2824,6 +2824,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../runtime
       '@types/node':
         specifier: ^24
         version: 24.19.5

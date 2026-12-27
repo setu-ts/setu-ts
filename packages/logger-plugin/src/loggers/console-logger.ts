@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { createRedactionService, eraseRedactor } from '@setu-ts/common';
+import { createRedactionService, eraseRedactor, optionChecks } from '@setu-ts/common';
 import type {
   ILogger,
   IRedactionService,
@@ -16,8 +16,11 @@ import type {
   LogMetadata,
 } from '@setu-ts/common';
 
+import { LOG_LEVELS } from './levels.ts';
 import { normalizeMetadata, UNSERIALIZABLE_METADATA } from './normalize-metadata.ts';
 import { safeStringify } from './safe-stringify.ts';
+
+const checks = optionChecks('logger-plugin');
 
 /**
  * Numeric severity ranking. Lower numbers are more severe (so a configured
@@ -90,23 +93,34 @@ export class ConsoleLogger implements ILogger {
   /**
    * @param runtime - Runtime services (for timestamps)
    * @param options - Configuration
+   * @throws {TypeError} When an option is not of its documented kind
    */
   constructor(runtime: IRuntimeServices, options?: ConsoleLoggerOptions) {
     this.#runtime = runtime;
-    this.level = options?.level ?? 'info';
-    this.#pretty = options?.pretty ?? false;
-    // A child reuses its root's compiled paths instead of compiling per request.
-    this.#legacyRedaction =
-      (options as Partial<ChildLoggerOptions> | undefined)?.[INHERITED_REDACTION] ??
-      createRedactionService(
-        {
-          fields: Object.fromEntries((options?.redact ?? []).map((path) => [path, 'secret'])),
-          redactors: { secret: eraseRedactor },
-        },
-        { caseSensitive: true },
-      );
-    this.#redaction = options?.redaction;
-    this.#bindings = options?.bindings ?? {};
+    const config = checks.object('options', options);
+    this.#redaction = config?.redaction;
+    const inherited = (config as Partial<ChildLoggerOptions> | undefined)?.[INHERITED_REDACTION];
+    if (inherited !== undefined) {
+      // A child is built per request, from its root's checked values: nothing
+      // is checked or compiled again, and its metadata may have any key.
+      const child = config as ChildLoggerOptions & Required<ConsoleLoggerOptions>;
+      this.level = child.level;
+      this.#pretty = child.pretty;
+      this.#bindings = child.bindings;
+      this.#legacyRedaction = inherited;
+      return;
+    }
+    this.level = checks.oneOf('level', config?.level, LOG_LEVELS) ?? 'info';
+    this.#pretty = checks.boolean('pretty', config?.pretty) ?? false;
+    this.#bindings = checks.record('bindings', config?.bindings) ?? {};
+    const redact = checks.textList('redact', config?.redact) ?? [];
+    this.#legacyRedaction = createRedactionService(
+      {
+        fields: Object.fromEntries(redact.map((path) => [path, 'secret'])),
+        redactors: { secret: eraseRedactor },
+      },
+      { caseSensitive: true },
+    );
   }
 
   /** @inheritdoc */

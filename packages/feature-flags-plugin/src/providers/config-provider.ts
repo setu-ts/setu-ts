@@ -6,7 +6,8 @@
 
 import type { FlagContext } from '@setu-ts/common';
 import type { FlagDefinition, FlagProvider } from '../interfaces/index.ts';
-import { evaluateFlag } from '../evaluation/flag-evaluator.ts';
+import { evaluateFlag, ownFlag } from '../evaluation/flag-evaluator.ts';
+import { readFlagMap } from '../evaluation/flag-rows.ts';
 
 /**
  * Immutable config-backed flag provider.
@@ -28,8 +29,15 @@ export class ConfigProvider implements FlagProvider {
 
   private readonly _flags: Readonly<Record<string, FlagDefinition>>;
 
+  /**
+   * @param flags - The flag map; a map that is not a plain object, or a
+   *   definition that is not of its documented form, is refused here
+   * @throws {TypeError} When `flags` is not a plain object or a definition is malformed
+   * @throws {RangeError} When a `percentage` is not a finite number
+   */
   constructor(flags: Readonly<Record<string, FlagDefinition>>) {
-    this._flags = flags;
+    // Every definition is checked before the provider can answer a request.
+    this._flags = readFlagMap('options.flags', flags);
   }
 
   /**
@@ -40,7 +48,7 @@ export class ConfigProvider implements FlagProvider {
    * @returns Whether the flag is enabled.
    */
   isEnabled(flag: string, context?: FlagContext): boolean {
-    return evaluateFlag(flag, this._flags[flag], context);
+    return evaluateFlag(flag, ownFlag(this._flags, flag), context);
   }
 
   /** No-op — flags are immutable. */

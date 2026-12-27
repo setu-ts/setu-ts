@@ -3,6 +3,8 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
+import { checks, readAuditQuery, readAuditLevel } from '../options.ts';
 import type { ILogger, LogMetadata } from '@setu-ts/common';
 import type { AuditQuery, IAuditStorage, StoredAuditEntry } from '../interfaces/index.ts';
 
@@ -24,8 +26,9 @@ export class LogAuditStorage implements IAuditStorage {
    * @param options.level - Logger method to emit at; defaults to `'info'`
    */
   constructor(options?: { logger?: ILogger; level?: LogLevel }) {
+    options = checks.object('options', options);
     this._logger = options?.logger ?? null;
-    this._level = options?.level ?? 'info';
+    this._level = readAuditLevel(options?.level) ?? 'info';
   }
 
   /** Sets the logger, replacing any earlier one. */
@@ -35,7 +38,9 @@ export class LogAuditStorage implements IAuditStorage {
 
   /** Sets the log level for emitting audit records. */
   setLogLevel(level: LogLevel): void {
-    this._level = level;
+    this._level = optionChecks('audit-plugin', {
+      error: () => new TypeError("audit-plugin: level must be 'info', 'warn', or 'error'."),
+    }).required.oneOf('level', level, ['info', 'warn', 'error']);
   }
 
   /**
@@ -56,8 +61,13 @@ export class LogAuditStorage implements IAuditStorage {
    * The log sink is the durable trail; read-back happens through the logging
    * backend, not this object. Returns `[]`.
    */
-  query(_criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
-    return Promise.resolve([]);
+  query(criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
+    try {
+      readAuditQuery(criteria);
+      return Promise.resolve([]);
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   /**

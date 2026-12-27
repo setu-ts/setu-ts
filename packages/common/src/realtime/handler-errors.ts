@@ -4,6 +4,7 @@
  * @module
  * @since 0.11.0
  */
+import { observeCallback, optionChecks } from '../checks.ts';
 import { describeError } from '../errors/describe-error.ts';
 import type { ConnectionErrorLogger } from '../health/connection-errors.ts';
 import type { RealtimeFrame, RealtimeFrameHandler } from '../services/realtime.ts';
@@ -70,22 +71,23 @@ export function createRealtimeHandlerErrorReporter(
 ): IRealtimeHandlerErrorReporter {
   const failures = new WeakMap<RealtimeFrameHandler, number>();
   const { source } = options;
+  const onHandlerError = optionChecks('common').func('onHandlerError', options.onHandlerError);
   const write = (action: (logger: ConnectionErrorLogger) => void): void => {
-    try {
-      const logger = options.logger();
-      if (logger !== undefined) action(logger);
-    } catch {
-      // Reporting must not create an uncaught exception or rejected reaction.
-    }
+    observeCallback(
+      () => {
+        const logger = options.logger();
+        if (logger !== undefined) return action(logger);
+      },
+      () => undefined,
+    );
   };
   return {
     failed(handler, error, frame): void {
-      if (options.onHandlerError !== undefined) {
-        try {
-          options.onHandlerError(error, frame);
-        } catch {
-          // The application owns this replacement sink; a sink failure is dropped.
-        }
+      if (onHandlerError !== undefined) {
+        observeCallback(
+          () => onHandlerError(error, frame),
+          () => undefined,
+        );
         return;
       }
       const previous = failures.get(handler) ?? 0;

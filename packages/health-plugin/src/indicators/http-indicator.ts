@@ -4,6 +4,7 @@
  * @module
  */
 import type { HealthCheckResult, IHealthIndicator } from '@setu-ts/common';
+import { checks } from '../options.ts';
 
 /**
  * Options for creating an HTTP probe indicator.
@@ -11,20 +12,23 @@ import type { HealthCheckResult, IHealthIndicator } from '@setu-ts/common';
  * @since 0.2.0
  */
 export interface HttpIndicatorOptions {
-  /** The URL to probe. */
+  /**
+   * The URL to probe. Must be non-empty text with clean edges.
+   */
   readonly url: string;
 
   /**
    * Timeout in milliseconds for the request.
    *
-   * Defaults to `5000` (5 seconds).
+   * Must be a whole number from 1 to 2147483647. Defaults to `5000`
+   * (5 seconds).
    */
   readonly timeoutMs?: number;
 
   /**
-   * Injectable fetcher for testing.
+   * Injectable fetcher for testing. Called without a receiver.
    *
-   * Defaults to `globalThis.fetch`.
+   * Defaults to `globalThis.fetch`, read when the indicator is created.
    */
   readonly fetcher?: typeof fetch;
 }
@@ -42,9 +46,11 @@ export interface HttpIndicatorOptions {
  * The `fetcher` option allows injecting a custom fetch implementation
  * for testing purposes.
  *
- * @param name - Indicator name
+ * @param name - Indicator name; must be non-empty text with clean edges
  * @param options - Configuration options
  * @returns An indicator that probes an HTTP endpoint
+ * @throws {TypeError} If `name`, `url`, `timeoutMs` or `fetcher` has the wrong type
+ * @throws {RangeError} If `timeoutMs` is outside its range
  *
  * @example
  * ```typescript
@@ -60,12 +66,16 @@ export interface HttpIndicatorOptions {
  * @since 0.2.0
  */
 export function createHttpIndicator(name: string, options: HttpIndicatorOptions): IHealthIndicator {
-  const url = options.url;
-  const timeoutMs = options.timeoutMs ?? 5000;
-  const fetcher = options.fetcher ?? globalThis.fetch;
+  const checkedName = checks.required.text('name', name);
+  const supplied = checks.object('options', options);
+  const url = checks.required.text('url', supplied?.url);
+  const timeoutMs = checks.timerMs('timeoutMs', supplied?.timeoutMs, { zero: false }) ?? 5000;
+  const suppliedFetcher = checks.func('fetcher', supplied?.fetcher);
+  const fetcher =
+    suppliedFetcher === undefined ? globalThis.fetch : suppliedFetcher.bind(undefined);
 
   return {
-    name,
+    name: checkedName,
     async check(): Promise<HealthCheckResult> {
       try {
         const response = await fetcher(url, {

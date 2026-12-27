@@ -30,17 +30,13 @@
  * @since 0.14.0
  */
 
+import { observeCallback } from '@setu-ts/common/checks';
+import { requestChecks } from '../http/client-checks.ts';
 import type { IClientTiming } from '../http/contracts.ts';
 import { RealtimeAckError, RealtimeAckTimeoutError, RealtimeDisconnectedError } from '../errors.ts';
 
 /** Deadline applied to a request that names none, in milliseconds. */
 export const DEFAULT_REALTIME_ACK_TIMEOUT_MS = 10_000;
-
-/**
- * The largest delay a platform timer honours: a larger one does not overflow
- * safely (a signed 32-bit delay), so it is refused rather than clamped.
- */
-const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * The prefix every correlation id carries, so an application message that
@@ -73,7 +69,7 @@ export type AcceptedRealtimeFrame =
   { readonly handled: true } | { readonly handled: false; readonly parsed?: unknown };
 
 /** One server push listener. */
-export type RealtimeEventListener = (data: unknown) => void;
+export type RealtimeEventListener = (data: unknown) => unknown | Promise<unknown>;
 
 /**
  * The client-side half of the event protocol: correlation ids, deadlines,
@@ -126,9 +122,7 @@ export class RealtimeRequests {
    * @throws {RealtimeDisconnectedError} If the client is not connected
    */
   emit(event: string, data?: unknown): void {
-    if (event.length === 0) {
-      throw new TypeError('emit.event must be a non-empty string.');
-    }
+    event = requestChecks.required.text('emit.event', event);
     this.#send(JSON.stringify({ event, ...(data === undefined ? {} : { data }) }));
   }
 
@@ -145,8 +139,7 @@ export class RealtimeRequests {
    * @param data - The payload; omitted from the frame when `undefined`
    * @param options - The request's deadline
    * @returns The acknowledgement's `data`
-   * @throws {Error} Synchronously, if `timeoutMs` is not a positive integer
-   *   within the timer limit
+   * @throws {RangeError} Through the promise, if `timeoutMs` is outside the timer range
    * @throws {TypeError} Through the promise, if `event` is empty — no gateway
    *   can hold it
    * @throws {TypeError} Through the promise, if `data` cannot be serialized —
@@ -168,25 +161,17 @@ export class RealtimeRequests {
    * }
    * ```
    */
-  request(
+  async request(
     event: string,
     data?: unknown,
     options?: { readonly timeoutMs?: number },
   ): Promise<unknown> {
-    const timeoutMs = options?.timeoutMs ?? DEFAULT_REALTIME_ACK_TIMEOUT_MS;
-    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
-      throw new Error(
-        `request.timeoutMs must be a positive integer no greater than ${String(MAX_TIMER_MS)}.`,
-      );
-    }
-    return new Promise<unknown>((resolve, reject) => {
-      // Validated inside the promise so a refusal is a rejection, not a throw
-      // out of a promise-returning call — and so no correlation id is minted
-      // for a request that never leaves.
-      if (event.length === 0) {
-        reject(new TypeError('request.event must be a non-empty string.'));
-        return;
-      }
+    const timeoutMs =
+      requestChecks.timerMs('request.timeoutMs', options?.timeoutMs) ??
+      DEFAULT_REALTIME_ACK_TIMEOUT_MS;
+    // Validate before minting a correlation ID for the outgoing request.
+    event = requestChecks.required.text('request.event', event);
+    return await new Promise<unknown>((resolve, reject) => {
       const id = `${ID_PREFIX}${String(++this.#lastId)}`;
       const controller = new AbortController();
       this.#pending.set(id, { event, resolve, reject, controller });
@@ -219,6 +204,8 @@ export class RealtimeRequests {
    * @returns An unsubscribe function, safe to call more than once
    */
   on(event: string, handler: RealtimeEventListener): () => void {
+    event = requestChecks.required.text('on.event', event);
+    handler = requestChecks.required.func('on.handler', handler);
     const listeners = this.#listeners.get(event) ?? new Set<RealtimeEventListener>();
     listeners.add(handler);
     this.#listeners.set(event, listeners);
@@ -263,9 +250,12 @@ export class RealtimeRequests {
    * working.
    *
    * @param text - The inbound text frame
+   * @param only - `'replies'` for a frame read ahead of its turn, and
+   *   `'pushes'` when its turn comes: a reply is taken on arrival only, so a
+   *   frame that waited cannot answer a request made after it
    * @returns Whether the frame was consumed, and the value it parsed to
    */
-  accept(text: string): AcceptedRealtimeFrame {
+  accept(text: string, only?: 'replies' | 'pushes'): AcceptedRealtimeFrame {
     let value: unknown;
     try {
       value = JSON.parse(text);
@@ -282,21 +272,23 @@ export class RealtimeRequests {
       readonly error?: unknown;
     };
     const id = frame.id;
-    if (typeof id === 'string' && isReplyFrame(frame) && isMintedReplyId(id, this.#lastId)) {
+    if (
+      only !== 'pushes' &&
+      typeof id === 'string' &&
+      isReplyFrame(frame) &&
+      isMintedReplyId(id, this.#lastId)
+    ) {
       // Consumed either way: settled while pending, dropped when late.
       this.#reply(id, frame);
       return { handled: true };
     }
+    if (only === 'replies') return { handled: false };
     const event = frame.event;
     if (typeof event === 'string') {
       const listeners = this.#listeners.get(event);
       if (listeners !== undefined && listeners.size > 0) {
         for (const listener of [...listeners]) {
-          try {
-            listener(frame.data);
-          } catch (error: unknown) {
-            this.#report(error);
-          }
+          observeCallback(() => listener(frame.data), this.#report);
         }
         return { handled: true };
       }

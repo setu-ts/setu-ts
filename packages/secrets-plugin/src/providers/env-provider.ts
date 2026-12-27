@@ -7,6 +7,7 @@
  *
  * @module
  */
+import { checks, readPrefix } from './options.ts';
 import type { IConfig } from '@setu-ts/common';
 import type { SecretProvider } from '../interfaces/index.ts';
 import { ReadOnlySecretProviderError } from '../errors.ts';
@@ -43,8 +44,9 @@ export class EnvProvider implements SecretProvider {
     env: Readonly<Record<string, string | undefined>>,
     options?: { prefix?: string | undefined; config?: Pick<IConfig, 'get'> },
   ) {
+    options = checks.object('options', options);
     this.#env = env;
-    this.#prefix = options?.prefix ?? '';
+    this.#prefix = readPrefix(options?.prefix);
     this.#config = options?.config;
   }
 

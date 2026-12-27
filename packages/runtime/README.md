@@ -344,9 +344,12 @@ not clone, a buffer the task detached after wrapping) is reported to the caller 
 and the worker keeps serving. Transfer is verified on real threads on Node, in the Deno lane, and
 under Bun (host side and worker side).
 
-The filesystem also gained two optional methods the local storage provider's streaming writes need:
+The filesystem also has two optional methods the local storage provider's streaming writes need:
 `IFileSystem.writeStream(path, body)` and `IFileSystem.rename(from, to)`, implemented by the Node,
 Deno and Bun runtimes. A runtime without either refuses the local `putStream` by name.
+`IFileSystem.appendFile(path, data)` is also optional and present on Node, Deno and Bun: it creates
+a missing file, adds the bytes at the end, and follows a symbolic link. On Deno it needs write
+permission.
 
 ## Architecture
 

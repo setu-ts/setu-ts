@@ -107,6 +107,34 @@ describe('ReconnectSupervisor', () => {
     expect(sup.faulted).toBe(false);
   });
 
+  it('uses callbacks declared on a class', async () => {
+    const clock = makeClock();
+    const calls: string[] = [];
+    class Options {
+      readonly runtime = makeRuntime(clock);
+      readonly mode = 'drive';
+      attachFaultListener(): () => void {
+        calls.push('listen');
+        return () => {};
+      }
+      reconnect(): Promise<void> {
+        calls.push('reconnect');
+        return Promise.resolve();
+      }
+      replay(): Promise<void> {
+        calls.push('replay');
+        return Promise.resolve();
+      }
+    }
+    const sup = new ReconnectSupervisor(new Options());
+    sup.start();
+    sup.fault();
+    clock.advance(1000);
+    await flush();
+    expect(calls).toEqual(['listen', 'reconnect', 'replay', 'listen']);
+    expect(sup.faulted).toBe(false);
+  });
+
   it('drive: a fault triggers a reconnect, reassert, and replay on success', async () => {
     const clock = makeClock();
     const runtime = makeRuntime(clock);
@@ -424,6 +452,60 @@ describe('ReconnectSupervisor', () => {
   });
 });
 
+describe('ReconnectSupervisor options', () => {
+  const base = {
+    runtime: makeRuntime(makeClock()),
+    mode: 'observe' as const,
+    attachFaultListener: () => () => undefined,
+  };
+
+  it('refuses an unknown or missing mode in the constructor', () => {
+    for (const mode of ['elsewhere', undefined]) {
+      expect(() => new ReconnectSupervisor({ ...base, mode: mode as 'observe' })).toThrow(
+        /'mode'.*drive.*observe/,
+      );
+    }
+  });
+
+  it.each(['initialMs', 'maxMs'])('refuses invalid %s in the constructor', (key) => {
+    for (const value of [0, -1, NaN, Infinity, 2_147_483_648]) {
+      expect(() => new ReconnectSupervisor({ ...base, [key]: value })).toThrow(RangeError);
+    }
+  });
+
+  it('accepts a fractional backoff window and the timer ceiling', () => {
+    expect(
+      () => new ReconnectSupervisor({ ...base, initialMs: 0.5, maxMs: 2_147_483_647 }),
+    ).not.toThrow();
+  });
+});
+
+it('observes a rejecting fault-listener disposer', async () => {
+  const supervisor = new ReconnectSupervisor({
+    mode: 'observe',
+    runtime: makeRuntime(makeClock()),
+    attachFaultListener: () => () => Promise.reject(new Error('disposer failed')),
+  });
+  supervisor.start();
+  supervisor.stop();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(supervisor.faulted).toBe(false);
+});
+
+it('requires a non-negative whole jitter attempt and positive finite timer bounds', () => {
+  expect(() => fullJitterDelay(NaN, 50, 100)).toThrow(/'attempt'/);
+  expect(() => fullJitterDelay(0, 0, 100)).toThrow(/'initialMs'/);
+  expect(() => fullJitterDelay(0, 50, Infinity)).toThrow(/'maxMs'/);
+});
+
+it('requires a synchronous random draw in the interval from zero up to one', async () => {
+  expect(() => fullJitterDelay(0, 50, 100, () => 1)).toThrow(/'random result'/);
+  expect(() => fullJitterDelay(0, 50, 100, null as unknown as () => number)).toThrow(/'random'/);
+  const random = (() => Promise.reject(new Error('draw failed'))) as unknown as () => number;
+  expect(() => fullJitterDelay(0, 50, 100, random)).toThrow(/'random'.*synchronously/);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
 describe('ReconnectSupervisor notifications', () => {
   const observe = (events: string[], throws = false): ReconnectSupervisor => {
     const sup = new ReconnectSupervisor({
@@ -461,6 +543,45 @@ describe('ReconnectSupervisor notifications', () => {
     sup.recovered();
     sup.fault();
     expect(events).toHaveLength(3);
+  });
+
+  it('handles a callback whose promise rejects', async () => {
+    const seen: string[] = [];
+    const rejected: unknown[] = [];
+    const onRejection = (reason: unknown): void => void rejected.push(reason);
+    process.on('unhandledRejection', onRejection);
+    const tell = (name: string) => () => {
+      seen.push(name);
+      return Promise.reject(new Error(name));
+    };
+    const sup = new ReconnectSupervisor({
+      runtime: makeRuntime(makeClock()),
+      mode: 'observe',
+      attachFaultListener: () => () => {},
+      onLost: tell('lost'),
+      onRestored: tell('restored'),
+    });
+    sup.start();
+    sup.fault();
+    sup.recovered();
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off('unhandledRejection', onRejection);
+    expect(seen).toEqual(['lost', 'restored']);
+    expect(rejected).toEqual([]);
+    sup.stop();
+  });
+
+  it.each(['onLost', 'onRestored'])('refuses an %s that is no function', (name) => {
+    for (const value of [null, true, {}, 'log']) {
+      const options = {
+        runtime: makeRuntime(makeClock()),
+        mode: 'observe' as const,
+        attachFaultListener: () => () => {},
+        [name]: value,
+      };
+      expect(() => new ReconnectSupervisor(options)).toThrow(name);
+    }
   });
 
   it('drive: tells about the recovery after replay, and not after stop', async () => {

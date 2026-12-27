@@ -435,13 +435,13 @@ describe('LocalStorageProvider', () => {
       'not connected',
     );
   });
-  it('accepts lexical containment when realPath is absent and writes at the filesystem root', async () => {
+  it('joins a key to the root lexically when realPath is absent', async () => {
     const { fs, store } = makeFakeFs();
     const { realPath: _realPath, ...lexicalFs } = fs;
-    const provider = new LocalStorageProvider(lexicalFs, { rootDir: '' });
+    const provider = new LocalStorageProvider(lexicalFs, { rootDir: '/data' });
     await provider.connect();
     await provider.put('file.bin', new Uint8Array([7]));
     expect(await provider.get('file.bin')).toEqual(new Uint8Array([7]));
-    expect([...store.keys()]).toEqual(['/file.bin']);
+    expect([...store.keys()]).toEqual(['/data/file.bin']);
   });
 });

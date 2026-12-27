@@ -12,7 +12,7 @@ import type { IRedisStreamsClient } from '../interfaces/index.ts';
 import type { GuardedLogger } from './broker-logger.ts';
 import type { ResolvedConsumerRetry } from './consumer-retry.ts';
 import { describeError } from './describe-error.ts';
-import { isFinalFailure, retryDelay } from './failure-policy.ts';
+import { retryDelay, sharedVerdict } from './failure-policy.ts';
 import type { DrainPhase } from './handler-drain.ts';
 import type { StreamReader, StreamReaderDeps } from './redis-streams-reader.ts';
 import { ID_ORDER } from './redis-streams-trim.ts';
@@ -449,7 +449,11 @@ export class StreamGroup {
       try {
         await this.#deps.handle(items);
       } catch (error) {
-        for (const [entry, attempt] of kept) await this.#fail(entry, attempt, error);
+        const { logger, policy } = this.#deps;
+        const verdict = sharedVerdict(error, policy, (described) =>
+          logger?.error(`Retry classifier failed: ${described}`),
+        );
+        for (const [entry, attempt] of kept) await this.#fail(entry, attempt, error, verdict);
         return;
       }
       // An ACK error is a transport failure, never the handler's: it reaches
@@ -465,13 +469,17 @@ export class StreamGroup {
   }
 
   /** A failed entry stays pending for the reclaim, or is dead-lettered. */
-  async #fail(entry: StreamEntry, attempt: number, error: unknown): Promise<void> {
+  async #fail(
+    entry: StreamEntry,
+    attempt: number,
+    error: unknown,
+    verdict: () => Promise<boolean>,
+  ): Promise<void> {
     if (this.#abandoned) return;
     const { logger, policy } = this.#deps;
     logger?.error(`Message handler failed: ${describeError(error)}`);
-    const final = isFinalFailure(error, policy, (described) =>
-      logger?.error(`Retry classifier failed: ${described}`),
-    );
+    const final = await verdict();
+    if (this.#abandoned) return;
     if (final || attempt >= policy.maxAttempts) await this.#deadLetter(entry, attempt);
   }
 

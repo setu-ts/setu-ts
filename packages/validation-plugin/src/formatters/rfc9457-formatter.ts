@@ -14,7 +14,7 @@
  * @module
  */
 import type { IRequestContext, ValidationIssue } from '@setu-ts/common';
-import type { FormatValidationErrors, ValidationErrorFormatter } from './error-formatter.ts';
+import type { FormatValidationErrors, BuiltInErrorFormatter } from './error-formatter.ts';
 
 /**
  * The problem type URI identifying a validation failure.
@@ -34,7 +34,7 @@ const VALIDATION_TYPE = 'https://setu-ts.dev/errors/validation';
  * @returns The RFC 9457 formatted error body
  * @since 0.1.0
  */
-export const rfc9457Formatter: ValidationErrorFormatter = (
+export const rfc9457Formatter: BuiltInErrorFormatter = (
   issues: readonly ValidationIssue[],
   ctx?: IRequestContext,
 ): FormatValidationErrors => {

@@ -6,6 +6,9 @@ Cron, fixed-interval, and one-shot delayed jobs, with retry/backoff, pause/resum
 distributed locking. Cron expressions have five fields and are read in an IANA time zone (`'UTC'`
 unless you set one). The cron parser is implemented here, with no dependency.
 
+A cron field is a comma-separated list of items. Each item is `*`, a number, a range, `*/step` or
+`range/step`; `1-5,10` is valid. An item with any other character is refused.
+
 ## Installation
 
 ```typescript
@@ -263,19 +266,27 @@ wake or a clock step backwards. There is no upper limit on a delay or interval: 
 waits the full 30 days, and monthly cron jobs wait until their next due instant. Previously, Node,
 Deno and Bun clamped an over-limit timer to about 1 ms, so these jobs could fire early.
 
-Invalid time values now make the async registration call reject with a `RangeError`:
+A value a job cannot run with makes the async registration call reject, before anything is
+registered. The first three rows, `timeZone` and a `retry.limit` out of its range are a
+`RangeError`, the others a `TypeError`:
 
-| Registration             | Refused value                    | Message fragment                                 |
-| ------------------------ | -------------------------------- | ------------------------------------------------ |
-| `delay`                  | `delayMs` not finite or < 0      | `delayMs must be a finite number >= 0`           |
-| `every`                  | `intervalMs` not finite or <= 0  | `intervalMs must be a finite number > 0`         |
-| `delay`, `every`, `cron` | `retry.delay` not finite or < 0  | `retry.delay must be a finite number >= 0`       |
-| `cron`                   | `timeZone` not an IANA zone name | `timeZone <value> is not an IANA time zone name` |
+| Registration             | Refused value                                     | Message fragment                                  |
+| ------------------------ | ------------------------------------------------- | ------------------------------------------------- |
+| `delay`                  | `delayMs` not finite or < 0                       | `delayMs must be a finite number >= 0`            |
+| `every`                  | `intervalMs` not finite or < 1                    | `intervalMs must be a finite number >= 1`         |
+| `delay`, `every`, `cron` | `retry.delay` not finite or < 0                   | `retry.delay must be a finite number >= 0`        |
+| `delay`, `every`, `cron` | `retry.limit` not whole or < 1                    | `'retry.limit' must be a whole number at least 1` |
+| `delay`, `every`, `cron` | `retry.backoff` not `'fixed'` or `'exponential'`  | `'retry.backoff' must be one of`                  |
+| `delay`, `every`, `cron` | a name that is blank or holds a control character | `a job name must be non-blank text`               |
+| `delay`, `every`, `cron` | a handler that is no function                     | `the handler must be a function`                  |
+| `delay`, `every`, `cron` | options or a `retry` that are no object           | `'options' must be`                               |
+| `cron`                   | `timeZone` not an IANA zone name                  | `timeZone <value> is not an IANA time zone name`  |
 
-Each message names the job, option and rule; only the `timeZone` refusal also shows the value: a
-string in double quotes, any other primitive as written (a bigint with its `n`), and an object,
-function or symbol by its type, as in `(an object)`. Zero `delayMs` and zero `retry.delay` are
-accepted; large finite values are accepted. Fix invalid values before registering jobs.
+Each message names the rule, and the job when its name can be used. A refused number may be shown;
+the `timeZone` refusal shows any value: a string in double quotes, any other primitive as written (a
+bigint with its `n`), and an object, function or symbol by its type, as in `(an object)`. Zero
+`delayMs` and zero `retry.delay` are accepted; large finite values are accepted. Fix invalid values
+before registering jobs.
 
 An exponential backoff that overflows to `Infinity` with an enormous retry limit now waits forever
 instead of retrying after about 1 ms.
@@ -317,6 +328,15 @@ other drains.
 Without `distributedLock`, a process-local `MemoryLock` is used — fine for a single instance, but
 **every replica will run every job**. Set `{ enabled: true, storage: 'redis' }` to use `RedisLock`
 (over `ioredis`, lazily imported or injected) so only one replica executes each firing.
+
+`enabled` decides which lock is used. `true` needs `storage: 'redis'` or a `lock`; `false` always
+gives the process-local one, so a flag can switch the shared lock off. `storage`, `url` and `client`
+need it to be set. A `lock` alone is used without it. `SchedulerPlugin(...)` refuses a `client`
+without `set`, `eval` and `quit`, and a `lock` without `acquire` and `release`.
+
+A custom `lock` answers `acquire` with a non-empty string, its token, or with `null` while another
+instance holds the lock. Any other answer skips the fire, like an acquire that fails; it is logged
+at `warn` once and shows as `lock.reachable: false` in the health data.
 
 Every lock acquire is bounded, whichever lock is in use. An acquire still unsettled after
 `acquireTimeoutMs` is a skipped fire: it is logged, counted as `lockFailed` in the execution

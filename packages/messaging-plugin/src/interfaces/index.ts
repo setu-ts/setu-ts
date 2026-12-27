@@ -361,10 +361,9 @@ export interface MessagingCommonOptions {
    * behaviour, for an application that would rather hang than fail. The value
    * must be a finite, non-negative number no greater than `2_147_483_647`:
    * `NaN`, a negative value, `Infinity`, or a larger value throws a `RangeError`
-   * naming this option at registration,
-   * when a behaviour factory arms the gate (`Infinity` does NOT mean
-   * wait-forever — `0` does). Ignored entirely when no behaviour factory is
-   * configured, because the gate is then never armed. Declared on this shared
+   * naming this option at registration (`Infinity` does NOT mean
+   * wait-forever — `0` does). A valid value has no effect when no behaviour
+   * factory is configured, because the gate is then never armed. Declared on this shared
    * base — never per-arm — since the gate exists for every broker.
    *
    * @since 0.4.0
@@ -524,9 +523,11 @@ export interface ConsumerRetryOptions {
   /**
    * False dead-letters immediately; a throwing classifier is logged and retries. Pub/Sub refuses
    * `isRetryable` without `deadLetterTopic` (a not-retryable message is forwarded there).
+   * May return a promise since 0.15.0; the message stays unsettled until it answers. Asked
+   * once for a failed batch. Any other answer than a boolean is logged once and retries.
    * @since 0.9.0
    */
-  readonly isRetryable?: (error: unknown) => boolean;
+  readonly isRetryable?: (error: unknown) => boolean | Promise<boolean>;
 }
 
 /**
@@ -1304,8 +1305,8 @@ export interface KafkaOptions {
   /** Default consumer group name. */
   defaultQueue?: string;
   /**
-   * Retry budget (M101b). Forwarded verbatim to `new Kafka({ retry })`, where
-   * kafkajs uses it for its own retries; and read by the broker to retry a
+   * Retry budget (M101b). The fields that are set go to `new Kafka({ retry })`,
+   * where kafkajs uses them for its own retries; and the broker reads them to retry a
    * subscription whose topic the Kafka broker reports unknown.
    *
    * kafkajs does not retry `UNKNOWN_TOPIC_OR_PARTITION` (its metadata retrier

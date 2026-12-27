@@ -5,9 +5,15 @@
  */
 import {
   checkWritePrecondition,
+  isPromiseLike,
   withHttpStatusHint,
+  callbackAnswers,
+  type CallbackAnswers,
   type WritePrecondition,
 } from '@setu-ts/common';
+import type { ITenantDataStore, ITenantIsolationStrategy } from '../interfaces/index.ts';
+import type { MemoryTenantDataStoreOptions } from '../interfaces/index.ts';
+import { checkIsolationStrategy, checks } from '../option-values.ts';
 
 /**
  * A refused precondition: caller input, so `400` with a fixed detail — the
@@ -38,9 +44,6 @@ function writeDataRefusal(): Promise<never> {
   );
 }
 
-import type { ITenantDataStore, ITenantIsolationStrategy } from '../interfaces/index.ts';
-import type { MemoryTenantDataStoreOptions } from '../interfaces/index.ts';
-
 /** Internal partition key type — either a string scope or tenant id. */
 type ScopeKey = string;
 
@@ -61,16 +64,33 @@ export class MemoryTenantDataStore implements ITenantDataStore {
 
   private isolationStrategy: ITenantIsolationStrategy | null = null;
 
-  private readonly generateId: () => string;
+  /** The options object; an injected `generateId` is called on it. */
+  private readonly options: MemoryTenantDataStoreOptions;
+  /** The injected generator; `undefined` selects the counter. */
+  private readonly generator: MemoryTenantDataStoreOptions['generateId'];
+  /** Reads the generator's answer; one per store, so its line is logged once. */
+  private readonly answers: CallbackAnswers;
 
   private idCounter = 0;
 
+  /**
+   * @param options - The id generator; refused unless it is a function
+   * @throws {TypeError} When `generateId` is not a function
+   */
   constructor(options?: MemoryTenantDataStoreOptions) {
-    this.generateId = options?.generateId ?? (() => `${++this.idCounter}`);
+    checks.object('options', options);
+    this.options = options ?? {};
+    this.generator = checks.func('generateId', this.options.generateId);
+    this.answers = callbackAnswers('multi-tenancy-plugin', 'generateId');
   }
 
-  /** Receive the isolation strategy from the plugin's `register()`. */
+  /**
+   * Receive the isolation strategy from the plugin's `register()`.
+   *
+   * @throws {TypeError} When the strategy is not one of the three kinds with the method of its kind
+   */
   useIsolation(strategy: ITenantIsolationStrategy): void {
+    checkIsolationStrategy('strategy', strategy);
     this.isolationStrategy = strategy;
   }
 
@@ -161,18 +181,32 @@ export class MemoryTenantDataStore implements ITenantDataStore {
 
   create<E>(tenantId: string, entity: string, data: Readonly<Record<string, unknown>>): Promise<E> {
     if (!isWriteData(data)) return writeDataRefusal();
-    const scope = this.deriveScope(tenantId);
-    const entityMap = this.getEntityMap(scope, entity);
-
-    // Determine the id key.
-    let idKey: string;
+    // Determine the id key. A given id is kept as given, under its text key.
     const rowData = { ...data } as Row;
     if (typeof rowData.id === 'string' || typeof rowData.id === 'number') {
-      idKey = String(rowData.id);
-    } else {
-      idKey = this.generateId();
-      rowData.id = idKey;
+      return Promise.resolve(this.storeRow<E>(tenantId, entity, rowData, String(rowData.id)));
     }
+
+    // An injected generator is called on its options object, and its answer
+    // is read before anything is stored; a promise answer is awaited.
+    const answer: unknown =
+      this.generator === undefined ? `${++this.idCounter}` : this.generator.call(this.options);
+    if (isPromiseLike(answer)) {
+      return Promise.resolve(answer).then((settled: unknown) => {
+        const idKey = this.answers.text(settled);
+        rowData.id = idKey;
+        return this.storeRow<E>(tenantId, entity, rowData, idKey);
+      });
+    }
+    const idKey = this.answers.text(answer);
+    rowData.id = idKey;
+    return Promise.resolve(this.storeRow<E>(tenantId, entity, rowData, idKey));
+  }
+
+  /** Allocates the partition and stores the row under its id key. */
+  private storeRow<E>(tenantId: string, entity: string, rowData: Row, idKey: string): E {
+    const scope = this.deriveScope(tenantId);
+    const entityMap = this.getEntityMap(scope, entity);
 
     // Stamp tenant column if using column strategy.
     if (this.isolationStrategy?.kind === 'column') {
@@ -180,7 +214,7 @@ export class MemoryTenantDataStore implements ITenantDataStore {
     }
 
     entityMap.set(idKey, rowData);
-    return Promise.resolve(MemoryTenantDataStore.snapshot(rowData) as E);
+    return MemoryTenantDataStore.snapshot(rowData) as E;
   }
 
   update<E, Id>(

@@ -127,11 +127,10 @@ describe('createSanitizer — factory', () => {
 });
 
 describe('sanitize — edge cases', () => {
-  it('allowedTags empty array behaves like no allowed tags', () => {
-    // When allowedTags is present but empty, the branch
-    // `rules.allowedTags && rules.allowedTags.length > 0` is false,
-    // so no tag processing occurs (neither strip nor keep).
-    expect(sanitize('<b>hi</b>', { allowedTags: [] })).toBe('<b>hi</b>');
+  it('allowedTags empty array removes every tag', () => {
+    // An empty list allows no tag, so each one is removed.
+    expect(sanitize('<b>hi</b>', { allowedTags: [] })).toBe('hi');
+    expect(sanitize('<b>hello<i>world</i></b>', { allowedTags: [] })).toBe('helloworld');
   });
 
   it('pattern replaces entire string when no match', () => {

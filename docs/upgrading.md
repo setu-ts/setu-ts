@@ -12,6 +12,45 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Pass options of the documented type, not `process.env` text or `null`
+
+**Who:** applications that pass environment text, or `null` for an option left out, and those whose
+CORS `origin` holds `*` or `,`.
+
+Plugin factories, exported classes and decorators refuse a value of the wrong type or outside the
+documented range when they receive it. Convert environment text yourself, and leave an unused option
+out instead of passing `null`:
+
+```typescript
+// Before
+const smtp = { port: process.env.SMTP_PORT, secure: process.env.SMTP_SECURE };
+// After
+const smtp = {
+  port: Number(process.env.SMTP_PORT ?? 587),
+  secure: process.env.SMTP_SECURE === 'true',
+};
+```
+
+With `config-plugin`, use `z.coerce.number()` and `z.stringbool()` in the schema. For CORS, list
+each origin in full, or pass a matcher function.
+
+### Give a route its complete `middleware` list when you register it
+
+**Who:** applications that add to a route's `middleware` list, or to a list of its
+`middlewareGroups`, after registering the route.
+
+The router copies the lists at registration, so a function added later does not run. Build the list
+first, then register the route.
+
+### Set the health `endpoints` you do not want to `undefined`
+
+**Who:** applications whose `HealthPlugin({ endpoints })` leaves out any of `health`, `live` and
+`ready`, `endpoints: {}` included.
+
+The paths you leave out are now served at their defaults. To serve only `/live`, write
+`endpoints: { health: undefined, live: '/live', ready: undefined }`. Set all three to `undefined` to
+serve none.
+
 ### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's
@@ -62,7 +101,7 @@ connection you pass in: when it is lost, restart the application.
 ### Give every subscription its own `queue`
 
 **Who:** applications that subscribe two topics with one `queue`, subscribe one topic twice without
-`queue` and `fanOut`, or pass an empty `queue`.
+`queue` and `fanOut`, or pass a blank `queue`.
 
 These are now refused, with `QueueTopicConflictError`, `SharedDefaultQueueError` and `TypeError`.
 Use one queue per topic, and leave `queue` out for the default. For two subscribers of one topic,

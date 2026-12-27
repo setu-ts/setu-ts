@@ -67,6 +67,13 @@ describe('createVectorStoreIndicator', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(logger.info).not.toHaveBeenCalled();
   });
+  it.each(['yes', 1, {}, null])('counts the answer %j as unreachable', async (answer) => {
+    const { runtime } = clockedRuntime();
+    const adapter: IVectorStoreAdapter = new MemoryVectorStore();
+    adapter.isHealthy = () => Promise.resolve(answer as never);
+    const result = await createVectorStoreIndicator(adapter, runtime, () => false)();
+    expect(result).toEqual({ status: 'down', data: { adapter: 'memory', reachable: false } });
+  });
   it('warns once, debugs repeats, reports false, ignores unknown and logs recovery', async () => {
     const { runtime, advance } = clockedRuntime();
     const logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn() };

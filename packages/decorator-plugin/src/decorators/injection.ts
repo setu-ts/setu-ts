@@ -6,10 +6,16 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { optionChecks } from '@setu-ts/common';
 import type { ServiceScope } from '@setu-ts/common';
 
 import { classDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
+
+/** The lifecycle scopes a service can name. */
+const SCOPES = ['singleton', 'scoped', 'transient'] as const;
 
 /**
  * Options for {@linkcode Injectable}.
@@ -59,6 +65,9 @@ export interface OptionalToken {
  * @since 0.1.0
  */
 export function Injectable(options?: InjectableOptions): SetuClassDecorator {
+  checks.object('options', options);
+  checks.oneOf('scope', options?.scope, SCOPES);
+  checks.text('token', options?.token);
   return classDecorator((store, target) => {
     store.mergeService(target, options ?? {});
   });
@@ -89,13 +98,19 @@ export function Injectable(options?: InjectableOptions): SetuClassDecorator {
  * @since 0.1.0
  */
 export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
-  const names = tokens.map((t) => (typeof t === 'string' ? t : t.token));
-  const optional = tokens.reduce<number[]>((acc, t, index) => {
-    if (typeof t !== 'string') {
-      acc.push(index);
+  const names: string[] = [];
+  const optional: number[] = [];
+  tokens.forEach((entry, index) => {
+    if (typeof entry === 'object' && entry !== null) {
+      names.push(checks.required.text(`tokens[${index}].token`, entry.token));
+      // Only `true` makes a dependency optional; `Optional(token)` sets it.
+      if (checks.required.boolean(`tokens[${index}].optional`, entry.optional)) {
+        optional.push(index);
+      }
+    } else {
+      names.push(checks.required.text(`tokens[${index}]`, entry));
     }
-    return acc;
-  }, []);
+  });
   return classDecorator((store, target) => {
     store.mergeService(target, { inject: names });
     // Replaces rather than accumulates: `mergeService` replaces `inject`, so two
@@ -132,5 +147,6 @@ export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
  * @since 0.2.0
  */
 export function Optional(token: string): OptionalToken {
+  checks.required.text('token', token);
   return { token, optional: true };
 }

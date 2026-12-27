@@ -4,8 +4,11 @@
  * @module
  */
 import type { BulkheadPolicy, ResilientCall } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
 import { BulkheadFullError } from '../errors.ts';
 import { abortReasonOf, throwIfAborted } from './abort.ts';
+
+const checks = optionChecks('resilience-plugin');
 
 /**
  * Refuses bulkhead policies that cannot execute a finite, safe limit.
@@ -15,7 +18,7 @@ import { abortReasonOf, throwIfAborted } from './abort.ts';
  * of the caller's object cannot slip past. The copy is frozen: the limiter
  * keeps exactly what was validated.
  *
- * @param policy - The read-once copy of the policy to validate
+ * @param value - The policy to validate
  * @param label - Configuration location for the diagnostic
  * @returns The validated copy
  * @throws {RangeError} When `maxConcurrent` is not a safe integer of at least
@@ -23,7 +26,8 @@ import { abortReasonOf, throwIfAborted } from './abort.ts';
  * least 0 (or `Infinity`)
  * @internal
  */
-export function validateBulkheadPolicy(policy: BulkheadPolicy, label: string): BulkheadPolicy {
+export function validateBulkheadPolicy(value: BulkheadPolicy, label: string): BulkheadPolicy {
+  const policy = checks.required.object(label, value);
   // One read of each field: the validated value is the one used.
   const maxConcurrent = policy.maxConcurrent;
   const maxQueue = policy.maxQueue;
@@ -80,19 +84,7 @@ export class Bulkhead {
    * least 0 (or `Infinity`)
    */
   constructor(policy: BulkheadPolicy) {
-    // Read each field once, then validate the copy: a getter cannot pass the
-    // check and hand the limiter a different value, and a later mutation of
-    // the caller's object cannot slip past either (the circuit-breaker
-    // precedent).
-    const maxConcurrent = policy.maxConcurrent;
-    const maxQueue = policy.maxQueue;
-    const checked = validateBulkheadPolicy(
-      {
-        maxConcurrent,
-        ...(maxQueue === undefined ? {} : { maxQueue }),
-      },
-      'bulkhead',
-    );
+    const checked = validateBulkheadPolicy(policy, 'bulkhead');
     this.#maxConcurrent = checked.maxConcurrent;
     this.#maxQueue = checked.maxQueue ?? 0;
   }

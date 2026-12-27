@@ -12,6 +12,8 @@
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
 export { assertRealPathContained, isLexicallyContained } from './static/path-containment.ts';
+export { createStaticFileRoute } from './static/file-route.ts';
+export type { StaticFileRouteOptions } from './static/file-route.ts';
 export { sendStaticFile } from './static/serve-file.ts';
 export type { SendStaticFileOptions } from './static/serve-file.ts';
 
@@ -1109,3 +1111,10 @@ export type { CapabilityServices, UnboundCapability } from './capability-service
 export { ERROR_TYPE_BASE, DATABASE_PROBLEM_TYPES } from './errors/problem-types.ts';
 /** Options for joining an audit write to a transaction. @since 0.14.0 */
 export type { AuditLogOptions } from './services/audit.ts';
+
+export { callbackAnswers, describeValueKind, observeCallback, optionChecks } from './checks.ts';
+export type { CallbackAnswers, NumberRange, OptionChecks } from './checks.ts';
+export { isMissingFileError, isUnreachablePathError } from './errors/missing-file.ts';
+export { isSecretNotFound, SecretNotFoundError } from './errors/secret-not-found.ts';
+
+export { assertStorageKey, storageKeyRefusal } from './services/storage-key.ts';

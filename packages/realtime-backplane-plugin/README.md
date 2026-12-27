@@ -136,6 +136,12 @@ the publisher's state from the start. See
 | `localNotice`             | `'memory'`               | `true`                   | Logs one `info` line at registration when the transport is the process-local `'memory'`, naming `'redis'`/`'messaging'`. `false` suppresses it                                                          |
 | `diagnostics`             | all but `'custom'`       | omitted                  | Opt-in realtime observations (M98l); see below                                                                                                                                                          |
 
+Options are checked in `RealtimeBackplanePlugin(...)` and `createBackplane(...)`: a value of the
+wrong type is a `TypeError` that names the option, and a time that is no number in its range a
+`RangeError`. A Redis client or a custom `instance` must have every method of its interface. When a
+custom `instance` has `isHealthy()`, `true` is reported as reachable, no answer as `'unknown'`, and
+anything else as not reachable, with one `warn` for an answer that is no boolean.
+
 ## Diagnostics (M98l)
 
 Subscriber failures, both synchronous throws and returned promise rejections, are isolated and

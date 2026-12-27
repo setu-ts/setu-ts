@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { ILogger, IRequestContext, MiddlewareFunction, NextFunction } from '@setu-ts/common';
 import {
   CAPABILITIES,
@@ -64,11 +65,12 @@ import { readTenantBinding, sealTenantBinding } from '../services/session-tenant
  */
 export function sessionMiddleware(
   service: SessionService,
-  tenantBinding: boolean = true,
+  tenantBinding?: boolean,
 ): MiddlewareFunction {
   // One bounded warning set per middleware instance (the public-directive warning).
   const warnings = new PublicDirectiveWarnings();
 
+  const bindTenant = optionChecks('session-plugin').boolean('tenantBinding', tenantBinding) ?? true;
   return async (ctx: IRequestContext, next: NextFunction): Promise<void> => {
     const session = await service.load(ctx);
 
@@ -79,7 +81,7 @@ export function sessionMiddleware(
     // tenant rejection in the multi-tenancy middleware (M70f). The shared
     // helper (M101c, V8-7) is the one implementation the tenant middleware's
     // second compare site calls.
-    if (tenantBinding && tenantBindingMismatch(session, ctx.request.tenant?.id)) {
+    if (bindTenant && tenantBindingMismatch(session, ctx.request.tenant?.id)) {
       respondWithError(ctx, {
         status: 403,
         title: 'Tenant Mismatch',
@@ -98,7 +100,7 @@ export function sessionMiddleware(
     ctx.state.set(SESSION_STATE_KEY, session);
     // Tell the tenant-side compare whether binding is on, so `tenantBinding:
     // false` disables BOTH compare sites in every middleware order.
-    if (tenantBinding) {
+    if (bindTenant) {
       ctx.state.set(SESSION_TENANT_BINDING_STATE_KEY, true);
     }
 
@@ -146,7 +148,7 @@ export function sessionMiddleware(
     // under (M101c, V8-7). `set` marks the session dirty, which is correct — a
     // first request under a tenant must persist the binding even if it changed
     // nothing else.
-    if (tenantBinding) {
+    if (bindTenant) {
       const current = ctx.request.tenant?.id;
       if (current !== undefined && readTenantBinding(session) === undefined) {
         sealTenantBinding(session, current);

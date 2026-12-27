@@ -6,8 +6,8 @@
  * health indicator reads them. A wrapper always validates caller options and
  * forwards optional framework header members. It tracks connect-resolved /
  * disconnect-run for `isReady`, and derives `reachability` from the public
- * `isHealthy?()` port member when the instance provides one — `true`/`false`
- * from it, `undefined` (reported as `reachable: 'unknown'`) when it does not
+ * `isHealthy?()` port member when the instance provides one — `true` only when it
+ * answers `true`, `undefined` (reported as `reachable: 'unknown'`) when it does not
  * (M70c: an application's custom broker that cannot probe is not known down).
  *
  * @module
@@ -22,12 +22,14 @@ import type {
 import type { ICustomMessageBroker } from '../interfaces/index.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import {
+  callbackAnswers,
   checkMessageHandler,
   checkMessageTopic,
   parseBatchSubscribeOptions,
   resolveProbeTiming,
   withDeadline,
 } from '@setu-ts/common';
+import { checkSubscribeOptions, readRequestTimeout } from '../options.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import {
   PUBLISH_REQUIRE_ROUTE,
@@ -67,6 +69,13 @@ export function asBrokerAdapter(
       /* Reporting cannot change the shutdown. */
     }
   };
+  const answersOf = (member: string): ReturnType<typeof callbackAnswers> =>
+    callbackAnswers('messaging-plugin', `instance.${member}`, () => ({
+      warn: report,
+      debug: () => {},
+    }));
+  const ready = answersOf('isReady');
+  const healthy = answersOf('isHealthy');
   const warnOnce = (): void => {
     if (warned) return;
     warned = true;
@@ -89,7 +98,8 @@ export function asBrokerAdapter(
     if (typeof probe !== 'function') {
       return undefined;
     }
-    return await (probe as () => Promise<boolean>).call(instance);
+    const answer: unknown = await (probe as () => Promise<boolean>).call(instance);
+    return answer === undefined ? undefined : healthy.yesNo(answer, false);
   };
 
   // Captured once and checked BEFORE the adapter is built: the member is
@@ -129,11 +139,13 @@ export function asBrokerAdapter(
     subscribe: async (topic, handler, options) => {
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      checkSubscribeOptions(options);
       return await instance.subscribe(topic, handler, options);
     },
     subscribeWithHeaders: (topic, handler, options) => adapter.subscribe(topic, handler, options),
     requestWithHeaders: async (topic, message, headers, options) => {
       checkMessageTopic(topic);
+      readRequestTimeout(options);
       if (instance.requestWithHeaders !== undefined)
         return await instance.requestWithHeaders(topic, message, headers, options);
       if (Object.keys(headers).length > 0) warnOnce();
@@ -143,6 +155,7 @@ export function asBrokerAdapter(
     respond: async (topic, handler, options) => {
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      checkSubscribeOptions(options);
       return await instance.respond(topic, handler, options);
     },
     // A built-in broker passed as `instance` waits in both phases. An
@@ -177,7 +190,7 @@ export function asBrokerAdapter(
       // back to the tracked connect/disconnected flag for instances that lack
       // `isReady` (the original public contract).
       if (typeof candidate.isReady === 'function') {
-        return (candidate.isReady as () => boolean).call(instance);
+        return ready.yesNo((candidate.isReady as () => unknown).call(instance), false);
       }
       return connected;
     },
@@ -208,6 +221,7 @@ export function asBrokerAdapter(
       // other bounds on a second read.
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      checkSubscribeOptions(options);
       const bounds = parseBatchSubscribeOptions(options);
       const validated = Object.freeze({
         ...options,

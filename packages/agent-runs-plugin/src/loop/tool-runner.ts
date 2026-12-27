@@ -80,18 +80,23 @@ export async function runTool(
           const tool: ToolSet[string] | undefined =
             tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
           if (!tool?.execute) throw new Error('Tool unavailable.');
-          const context = definition.toolsContext?.(run, {
-            toolCallId: call.toolCallId,
-            toolName: call.toolName,
-            idempotencyKey: key,
-            unitOfWork,
-          })?.[call.toolName];
+          const built = definition.toolsContext
+            ? await definition.toolsContext(run, {
+                toolCallId: call.toolCallId,
+                toolName: call.toolName,
+                idempotencyKey: key,
+                unitOfWork,
+              })
+            : undefined;
+          const context = built?.[call.toolName];
           const options: ToolExecutionOptions<unknown> = {
             toolCallId: call.toolCallId,
             messages: history,
             abortSignal: run.signal,
             context: await contextFor(tool.contextSchema, context),
           };
+          // The deadline may have passed while the context was being built.
+          run.signal.throwIfAborted();
           const produced: unknown = await tool.execute(call.input, options);
           let output: unknown = produced;
           if (

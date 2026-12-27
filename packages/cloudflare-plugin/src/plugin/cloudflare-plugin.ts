@@ -16,7 +16,7 @@ import type {
   IRealtimeBackplane,
   IStorage,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY, splitWorkerEnv } from '@setu-ts/common';
+import { CAPABILITIES, optionChecks, PLUGIN_PRIORITY, splitWorkerEnv } from '@setu-ts/common';
 
 import type { WaitUntilHost } from '../background/wait-until.ts';
 import { markHostlessRegistry, resolveWaitUntil } from '../background/wait-until.ts';
@@ -27,14 +27,15 @@ import { BindingRegistry } from '../bindings/binding-registry.ts';
 import { CloudflareBindingMissingError, CloudflareUnsupportedError } from '../errors.ts';
 import { createCloudflareIndicator } from '../health/indicator.ts';
 import type { CloudflarePluginOptions } from '../options.ts';
-import { WorkersQueue } from '../queues/workers-queue.ts';
+import { readQueueDeliveryOptions, WorkersQueue } from '../queues/workers-queue.ts';
 import { DurableObjectBackplane } from '../realtime/durable-object-backplane.ts';
-import { R2Storage } from '../storage/r2-storage.ts';
+import { readR2Prefix, R2Storage } from '../storage/r2-storage.ts';
 import { KvCacheStore } from '../stores/kv-cache-store.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'cloudflare-plugin';
+const checks = optionChecks(PLUGIN_NAME);
 
 /** Durable Object name every replica shares when the arm sets no topic. */
 const DEFAULT_REALTIME_TOPIC = 'realtime';
@@ -73,37 +74,83 @@ const DEFAULT_REALTIME_TOPIC = 'realtime';
  * @since 0.2.0
  */
 export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
+  const config = checks.required.object('options', options);
+  const env = checks.required.object('env', config.env);
+  const requireBindings = checks.textList('requireBindings', config.requireBindings) ?? [];
+  const waitUntil = checks.func('waitUntil', config.waitUntil)?.bind(config);
+
   // Each arm is paired with its token in one value, so a later `undefined`
   // check narrows both at once — carrying them separately would leave a second
   // check that can never fail.
+  const cache = checks.object('cache', config.cache);
   const cacheArm =
-    options.cache === undefined
+    cache === undefined
       ? undefined
-      : { options: options.cache, token: instanceToken(CAPABILITIES.CACHE, options.cache.name) };
+      : {
+          binding: checks.required.text('cache.binding', cache.binding),
+          // An empty prefix is no prefix.
+          prefix: cache.prefix === '' ? undefined : checks.text('cache.prefix', cache.prefix),
+          defaultTtlSeconds: optionChecks(PLUGIN_NAME, {
+            error: (message) => new RangeError(message),
+          }).number('cache.defaultTtlSeconds', cache.defaultTtlSeconds),
+          token: instanceToken(CAPABILITIES.CACHE, cache.name, 'cache.name'),
+        };
+  const storage = checks.object('storage', config.storage);
   const storageArm =
-    options.storage === undefined
+    storage === undefined
       ? undefined
       : {
-          options: options.storage,
-          token: instanceToken(CAPABILITIES.STORAGE, options.storage.name),
+          binding: checks.required.text('storage.binding', storage.binding),
+          prefix: readR2Prefix(storage.prefix, 'storage.prefix'),
+          token: instanceToken(CAPABILITIES.STORAGE, storage.name, 'storage.name'),
         };
+  const queue = checks.object('queue', config.queue);
   const queueArm =
-    options.queue === undefined
-      ? undefined
-      : { options: options.queue, token: instanceToken(CAPABILITIES.QUEUE, options.queue.name) };
-  const messagingArm =
-    options.messaging === undefined
+    queue === undefined
       ? undefined
       : {
-          options: options.messaging,
-          token: instanceToken(CAPABILITIES.MESSAGING, options.messaging.name),
+          binding: checks.required.text('queue.binding', queue.binding),
+          deadLetterQueue:
+            queue.deadLetterQueue === false
+              ? (false as const)
+              : checks.text('queue.deadLetterQueue', queue.deadLetterQueue),
+          ...readQueueDeliveryOptions(queue, 'queue.'),
+          token: instanceToken(CAPABILITIES.QUEUE, queue.name, 'queue.name'),
         };
-  const durableObjectArm =
-    options.durableObject === undefined
+  if (queueArm !== undefined && queueArm.deadLetterQueue === queueArm.binding) {
+    refuseSelfDeadLetter(queueArm.binding);
+  }
+  const messaging = checks.object('messaging', config.messaging);
+  const rpc = checks.object('messaging.rpc', messaging?.rpc);
+  const messagingArm =
+    messaging === undefined
       ? undefined
       : {
-          options: options.durableObject,
-          token: instanceToken(CAPABILITIES.REALTIME_BACKPLANE, options.durableObject.name),
+          binding: checks.required.text('messaging.binding', messaging.binding),
+          rpc:
+            rpc === undefined
+              ? undefined
+              : {
+                  binding: checks.required.text('messaging.rpc.binding', rpc.binding),
+                  defaultTimeoutMs: checks.timerMs(
+                    'messaging.rpc.defaultTimeoutMs',
+                    rpc.defaultTimeoutMs,
+                  ),
+                },
+          token: instanceToken(CAPABILITIES.MESSAGING, messaging.name, 'messaging.name'),
+        };
+  const durableObject = checks.object('durableObject', config.durableObject);
+  const durableObjectArm =
+    durableObject === undefined
+      ? undefined
+      : {
+          binding: checks.required.text('durableObject.binding', durableObject.binding),
+          topic: checks.text('durableObject.topic', durableObject.topic) ?? DEFAULT_REALTIME_TOPIC,
+          token: instanceToken(
+            CAPABILITIES.REALTIME_BACKPLANE,
+            durableObject.name,
+            'durableObject.name',
+          ),
         };
 
   // Computed from the options rather than declared statically, so the kernel's
@@ -123,15 +170,13 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.HIGH,
 
     register(ctx: IPluginContext): void {
-      const { vars, bindings } = splitWorkerEnv(options.env);
+      const { vars, bindings } = splitWorkerEnv(env);
       const available = Object.keys(bindings).sort();
 
       // `Object.hasOwn`, not `in`: `in` walks the prototype chain, so
       // `requireBindings: ['toString']` would pass a check whose whole job is
       // to fail fast on a binding the Worker does not carry.
-      const missing = (options.requireBindings ?? []).filter(
-        (name) => !Object.hasOwn(bindings, name),
-      );
+      const missing = requireBindings.filter((name) => !Object.hasOwn(bindings, name));
       if (missing.length > 0) {
         throw CloudflareBindingMissingError.absent(missing.join("', '"), available);
       }
@@ -142,7 +187,7 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
       // first (HIGHEST priority).
       const runtimeWaitUntil = ctx.runtime.waitUntil;
       const waitUntilHost: WaitUntilHost | undefined =
-        options.waitUntil ??
+        waitUntil ??
         (runtimeWaitUntil === undefined
           ? undefined
           : (promise: Promise<unknown>): void => runtimeWaitUntil.call(ctx.runtime, promise));
@@ -179,18 +224,18 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
       }
 
       if (cacheArm !== undefined) {
-        const store = new KvCacheStore(registry.kv(cacheArm.options.binding), ctx.runtime, {
-          ...(cacheArm.options.prefix === undefined ? {} : { prefix: cacheArm.options.prefix }),
-          ...(cacheArm.options.defaultTtlSeconds === undefined
+        const store = new KvCacheStore(registry.kv(cacheArm.binding), ctx.runtime, {
+          ...(cacheArm.prefix === undefined ? {} : { prefix: cacheArm.prefix }),
+          ...(cacheArm.defaultTtlSeconds === undefined
             ? {}
-            : { defaultTtlSeconds: cacheArm.options.defaultTtlSeconds }),
+            : { defaultTtlSeconds: cacheArm.defaultTtlSeconds }),
         });
         ctx.services.register<ICacheStore>(cacheArm.token, store);
       }
 
       if (storageArm !== undefined) {
-        const storage = new R2Storage(registry.r2(storageArm.options.binding), {
-          ...(storageArm.options.prefix === undefined ? {} : { prefix: storageArm.options.prefix }),
+        const storage = new R2Storage(registry.r2(storageArm.binding), {
+          ...(storageArm.prefix === undefined ? {} : { prefix: storageArm.prefix }),
         });
         ctx.services.register<IStorage>(storageArm.token, storage);
       }
@@ -200,7 +245,7 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
         // travels inside the message envelope, and AI_GUIDELINES §4.2 routes
         // every runtime capability through IRuntimeServices. That requirement is
         // why the queue is built here rather than by the application.
-        const queue = new WorkersQueue(registry.queue(queueArm.options.binding), ctx.runtime, {
+        const queue = new WorkersQueue(registry.queue(queueArm.binding), ctx.runtime, {
           // A thunk, matching the waitUntil seam above: `ctx.logger` reads as
           // `undefined` until a logger is registered, so capturing its value
           // here would silence a logger that registers imperatively later.
@@ -208,34 +253,28 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
           // Plan M149 D1: the per-attempt timeout runs on the runtime's
           // timers, the same port the broker takes for its reply timeouts.
           timers: ctx.runtime,
-          ...(queueArm.options.maxDelaySeconds === undefined
+          maxDelaySeconds: queueArm.maxDelaySeconds,
+          maxRetries: queueArm.maxRetries,
+          ...(queueArm.deadLetterQueue === undefined
             ? {}
-            : { maxDelaySeconds: queueArm.options.maxDelaySeconds }),
-          ...(queueArm.options.maxRetries === undefined
+            : {
+                deadLetter:
+                  queueArm.deadLetterQueue === false
+                    ? false
+                    : registry.queue(queueArm.deadLetterQueue),
+              }),
+          ...(queueArm.retryDelaySeconds === undefined
             ? {}
-            : { maxRetries: queueArm.options.maxRetries }),
-          ...(queueArm.options.deadLetterQueue === undefined
-            ? {}
-            : queueArm.options.deadLetterQueue === queueArm.options.binding
-              ? refuseSelfDeadLetter(queueArm.options.binding)
-              : {
-                  deadLetter:
-                    queueArm.options.deadLetterQueue === false
-                      ? false
-                      : registry.queue(queueArm.options.deadLetterQueue),
-                }),
-          ...(queueArm.options.retryDelaySeconds === undefined
-            ? {}
-            : { retryDelaySeconds: queueArm.options.retryDelaySeconds }),
+            : { retryDelaySeconds: queueArm.retryDelaySeconds }),
           now: () => ctx.runtime.now(),
         });
         ctx.services.register<IQueue>(queueArm.token, queue);
       }
 
       if (messagingArm !== undefined) {
-        const rpc = messagingArm.options.rpc;
+        const rpc = messagingArm.rpc;
         const broker = new WorkersBroker(
-          registry.queue(messagingArm.options.binding),
+          registry.queue(messagingArm.binding),
           // `ctx.runtime` rather than `crypto.randomUUID()`/`setTimeout`:
           // AI_GUIDELINES §4.2 routes every runtime capability through
           // IRuntimeServices, which is why the broker is built here rather than
@@ -275,13 +314,13 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
 
       if (durableObjectArm !== undefined) {
         const backplane = new DurableObjectBackplane(
-          registry.durableObject(durableObjectArm.options.binding),
+          registry.durableObject(durableObjectArm.binding),
           {
             // `runtime.uuid()` rather than a counter: the origin must be
             // distinct across every replica, and only a UUID is.
             origin: ctx.runtime.uuid(),
-            binding: durableObjectArm.options.binding,
-            topic: durableObjectArm.options.topic ?? DEFAULT_REALTIME_TOPIC,
+            binding: durableObjectArm.binding,
+            topic: durableObjectArm.topic,
             // A thunk, matching the waitUntil and queue seams above.
             logger: () => ctx.logger,
             // Links reopen on the runtime's timers; a hub publish from a route
@@ -311,7 +350,7 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
           storage: storageArm !== undefined,
           queue: queueArm !== undefined,
           messaging: messagingArm !== undefined,
-          rpc: messagingArm?.options.rpc !== undefined,
+          rpc: messagingArm?.rpc !== undefined,
           durableObject: durableObjectArm !== undefined,
           waitUntil: waitUntilHost !== undefined,
           platform: ctx.runtime.platform(),

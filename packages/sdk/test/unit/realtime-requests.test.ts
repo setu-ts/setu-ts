@@ -231,11 +231,11 @@ describe('RealtimeRequests.request', () => {
 
   it.each([0, -1, 1.5, Number.NaN, Infinity, MAX_TIMER_MS + 1])(
     'refuses timeoutMs %s before writing anything',
-    (timeoutMs) => {
+    async (timeoutMs) => {
       const { requests, frames, sleeps } = createHarness();
 
-      expect(() => requests.request('x', undefined, { timeoutMs })).toThrow(
-        `request.timeoutMs must be a positive integer no greater than ${String(MAX_TIMER_MS)}.`,
+      await expect(requests.request('x', undefined, { timeoutMs })).rejects.toThrow(
+        /request\.timeoutMs.*whole number/,
       );
       expect(frames).toEqual([]);
       expect(sleeps).toEqual([]);
@@ -403,9 +403,9 @@ describe('RealtimeRequests.on', () => {
     const { requests, frames } = createHarness();
 
     expect(() => requests.emit('')).toThrow(TypeError);
-    expect(() => requests.emit('')).toThrow('emit.event must be a non-empty string.');
+    expect(() => requests.emit('')).toThrow(/emit\.event.*non-empty string/);
     await expect(requests.request('')).rejects.toBeInstanceOf(TypeError);
-    await expect(requests.request('')).rejects.toThrow('request.event must be a non-empty string.');
+    await expect(requests.request('')).rejects.toThrow(/request\.event.*non-empty string/);
     expect(frames).toEqual([]);
 
     // The refused requests minted no correlation id: the next real one is r1.
