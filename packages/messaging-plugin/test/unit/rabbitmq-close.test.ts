@@ -166,6 +166,19 @@ describe('disconnect()', () => {
     await clock.finish(broker.disconnect());
   });
 
+  it('ends when the server never answers a reply inbox that is opening', async () => {
+    const broker = create();
+    await broker.connect();
+    vi.spyOn(connection.channels[0]!, 'assertQueue').mockImplementationOnce(() => never());
+    const refused = broker.request('ask', {}).catch((error: Error) => error.message);
+    await flushCloud();
+    const started = clock.runtime.hrtime();
+    await clock.finish(broker.disconnect());
+    expect(clock.runtime.hrtime() - started).toBeLessThanOrEqual(1_000);
+    expect(await refused).toBe('Broker disconnected before a reply was received');
+    expect(clock.timerCount()).toBe(0);
+  });
+
   it('closes its channel on a connection of the application, which stays open', async () => {
     const broker = create({ client: connection });
     await broker.connect();

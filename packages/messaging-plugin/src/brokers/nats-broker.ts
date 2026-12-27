@@ -1032,8 +1032,9 @@ export class NatsBroker implements MessageBrokerAdapter {
    * counts too.
    *
    * A consumer that is deleted while the subscription is open is created again.
-   * Like any new group it starts at new messages, so what is published in
-   * between is not received, except on a stream with work-queue retention.
+   * Like any new group it starts at new messages: what the old one still had to
+   * deliver, or is published in between, is not received, except on a stream
+   * with work-queue retention.
    *
    * @typeParam T - The message payload type
    * @param topic - The subject to subscribe to; it may hold wildcards

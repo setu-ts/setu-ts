@@ -73,8 +73,8 @@ give each its own `queue`, or pass `fanOut: true` to give each every message.
 **Who:** applications that call `subscribe`, `subscribeBatch` or `respond` while they stop, such as
 from an `onStopping` hook.
 
-These calls now reject on every broker. Subscribe while the application starts. A running handler's
-`request` still gets its reply.
+These calls now reject on every broker of `MessagingPlugin`. Subscribe while the application starts.
+A running handler's `request` still gets its reply.
 
 ### Subscribe with `messaging-plugin` before you publish to a new group
 

@@ -37,6 +37,7 @@ describe('RabbitMqBroker publish declaration', () => {
     expect(amqplib.connect).toHaveBeenCalledExactlyOnceWith('amqp://broker', {
       timeout: 10000,
       noDelay: true,
+      signal: expect.any(AbortSignal),
     });
     await broker.disconnect();
   });

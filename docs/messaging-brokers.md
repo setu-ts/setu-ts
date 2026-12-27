@@ -165,14 +165,15 @@ and closes it, the subscriptions go on, and the next publish opens another. Retr
 copies use the channel the message arrived on.
 
 The broker declares the exchange when it connects, not with every message, and opens its own
-connection with `noDelay: true`. A connection attempt that is not complete after 10 seconds fails.
-On a connection you inject, set the same amqplib socket option, or TCP packet batching can hold back
-each small publish. If the exchange is deleted while the application runs, the next publish or
-subscribe fails. The broker then declares the exchange and opens its subscriptions again; until that
-is done it reports unreachable, publishes and requests fail with a `503`, and new subscriptions may.
-Restart every other process that subscribes: once the exchange is back, they cannot tell that their
-bindings are gone. On an injected connection without confirm channels those lost publishes report no
-error. The broker does not reopen a connection you inject: when it is lost, restart the application.
+connection with `noDelay: true`. On a connection you inject, set the same amqplib socket option, or
+TCP packet batching can hold back each small publish. If the exchange is deleted while the
+application runs, the next publish or subscribe fails. The broker then declares the exchange and
+opens its subscriptions again; until that is done it reports unreachable, publishes and requests
+fail with a `503`, and new subscriptions may. Restart every other process that subscribes: once the
+exchange is back, they cannot tell that their bindings are gone. On an injected connection without
+confirm channels those lost publishes report no error. The broker does not reopen a connection you
+inject: when it is lost, restart the application. An attempt to connect that is not complete after
+10 seconds fails.
 
 Give each plugin its own RabbitMQ connection; with `url`, each opens one. Two plugins that share one
 through `client` can both lose it when RabbitMQ refuses a message that is too large.
@@ -478,9 +479,10 @@ waits for them.
 - Up to `concurrency` handlers run at once (default 32). Messages above that wait in this process,
   which keeps telling NATS that it is working on them. A message waiting for a retry counts toward
   the consumer's `max_ack_pending`.
-- When a group's consumer is deleted while it is subscribed, the broker creates it again and logs a
-  warning. The new one starts at new messages, so you can miss what is published in between. On a
-  stream with work-queue retention nothing is missed, but a running message can be delivered again.
+- When a group's consumer is deleted while it is subscribed, the broker logs it and creates it
+  again. The new one starts at new messages, so you can miss what the old one still had to deliver
+  and what is published in between. On a stream with work-queue retention nothing is missed, but a
+  running message can be delivered again.
 - Topics that start with `_setu_sched.` or `_setu_dead.` are refused with a `TypeError`.
 - On a stream with work-queue retention, a topic that begins with a wildcard is refused with a
   `TypeError`.

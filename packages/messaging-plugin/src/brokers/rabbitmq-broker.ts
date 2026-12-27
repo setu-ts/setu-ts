@@ -525,21 +525,25 @@ async function resolveClient(
   }
   const amqplib = await loadAmqplib();
   // amqplib's socket `timeout` is an IDLE timeout, armed until the AMQP open
-  // handshake ends: it fails a silent peer but not one trickling bytes. The
-  // deadline bounds the whole attempt; a connection that opens after it is
-  // closed at once, since the broker has moved on. Without `noDelay` the socket
+  // handshake ends: it fails a silent peer but not one that keeps sending. The
+  // deadline bounds the whole attempt and ends its socket; where the runtime
+  // ignores `signal`, a connection that still opens is closed at once. Without `noDelay` the socket
   // holds a small frame back until the previous one is acknowledged, up to
   // 40 ms, and a publish is several small frames.
-  const attempt = amqplib.connect(url, {
+  const ending = new AbortController();
+  const socketOptions = {
     timeout: CONNECT_TIMEOUT_MS,
     noDelay: true,
-  }) as unknown as Promise<IAmqpConnection>;
+    signal: ending.signal,
+  };
+  const attempt = amqplib.connect(url, socketOptions) as unknown as Promise<IAmqpConnection>;
   let expired = false;
   try {
     return await withDeadline(() => attempt, {
       timeoutMs: CONNECT_TIMEOUT_MS,
       onTimeout: () => {
         expired = true;
+        ending.abort();
         return new Error(
           `RabbitMQ did not complete the connection within ${CONNECT_TIMEOUT_MS} ms`,
         );
@@ -985,7 +989,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         'RabbitMQ stopped waiting for a message handler that is still running; its message is delivered again',
       );
     }
-    await this.#rr.close();
+    // An inbox may still be opening, and the server may no longer answer it.
+    await this.#rr.close({ retireBoundMs: CLOSE_TIMEOUT_MS });
     const consumers = [...this.#activeConsumers.values()];
     this.#activeConsumers.clear();
     // A batch subscription's DEDICATED channel is closed: with an injected

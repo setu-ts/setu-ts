@@ -60,8 +60,12 @@ describe('connect()', () => {
     expect(amqplib.connect).toHaveBeenCalledExactlyOnceWith('amqp://test', {
       timeout: 10000,
       noDelay: true,
+      signal: expect.any(AbortSignal),
     });
+    const { signal } = amqplib.connect.mock.calls[0]![1] as { signal: AbortSignal };
+    expect(signal.aborted).toBe(false);
     await clock.advance(1);
+    expect(signal.aborted).toBe(true); // which ends the socket
     await expect(refused).rejects.toThrow(
       'RabbitMQ did not complete the connection within 10000 ms',
     );

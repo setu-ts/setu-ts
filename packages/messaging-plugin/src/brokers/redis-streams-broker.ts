@@ -441,7 +441,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     );
     this.#ended++;
     this.#inboxClosed = true;
-    await this.#rr.close().catch(note);
+    // An inbox may still be opening, and Redis may no longer answer it.
+    await this.#rr.close({ retireBoundMs: CLEANUP_MS }).catch(note);
     if (this.#pollTimer !== undefined) this.#runtime.clearInterval(this.#pollTimer);
     this.#pollTimer = undefined;
     if (this.#reclaimTimer !== undefined) this.#runtime.clearInterval(this.#reclaimTimer);
@@ -728,11 +729,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     const stream = await this.#describeStream(client, topic);
     if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
     const created = await createGroup(client, topic, groupId, '$');
+    // Set even when stopped: nothing else would remove the stream just made.
+    if (phase === null) await client.call?.('EXPIRE', topic, String(INBOX_EXPIRY_S));
     if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
-    if (phase === null) {
-      await client.call?.('EXPIRE', topic, String(INBOX_EXPIRY_S));
-      if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
-    }
     if (created && stream.length > 0) {
       this.#logger?.info(
         `Redis consumer group ${JSON.stringify(groupId)} of ${JSON.stringify(topic)} is new and starts at new ` +

@@ -127,6 +127,32 @@ describe('a Redis Streams handler that waits for a reply while the broker discon
       expect(
         client.calls.filter(({ method }) => method === 'xreadgroup' || method === 'xread'),
       ).toEqual([]);
+      // A stream that was made goes away on its own.
+      const made = client.calls.some(({ method }) => method === 'xgroup');
+      const expires = client.calls.filter(
+        ({ method, args }) => method === 'call' && args[0] === 'EXPIRE',
+      );
+      expect(expires).toHaveLength(made ? 1 : 0);
     },
   );
+
+  it('ends the stop when Redis never answers an inbox that is opening', async () => {
+    const clock = clockRuntime();
+    const client = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+      client,
+      pollIntervalMs: 5,
+    });
+    await broker.connect();
+    vi.spyOn(client as { xinfo(): Promise<unknown> }, 'xinfo').mockReturnValue(
+      new Promise(() => {}),
+    );
+    const refused = broker.request('price', {}).catch((error: Error) => error.message);
+    await flushCloud();
+    const started = clock.runtime.hrtime();
+    await clock.finish(broker.disconnect());
+    expect(clock.runtime.hrtime() - started).toBeLessThanOrEqual(1_000);
+    expect(await refused).toBe('Broker disconnected before a reply was received');
+    expect(clock.timerCount()).toBe(0);
+  });
 });
