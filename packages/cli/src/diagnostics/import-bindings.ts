@@ -64,29 +64,29 @@ function exportName(value: unknown): string | undefined {
  * @param value - A binding pattern or identifier node
  * @param names - The set to add the declared names to
  */
-function collectPatternNames(value: unknown, names: Set<string>): void {
-  const name = identifierName(value);
-  if (name !== undefined) {
-    names.add(name);
-    return;
-  }
-  if (!isNode(value)) return;
-  if (value.type === 'ObjectPattern') {
-    for (const entry of nodeList(value.properties)) {
-      if (entry.type === 'RestElement') collectPatternNames(entry.argument, names);
-      else collectPatternNames(entry.value, names);
+export function collectPatternNames(value: unknown, names: Set<string>): void {
+  const pending = [value];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    const name = identifierName(node);
+    if (name !== undefined) {
+      names.add(name);
+      continue;
     }
-    return;
+    if (!isNode(node)) continue;
+    if (node.type === 'ObjectPattern') {
+      for (const entry of nodeList(node.properties))
+        pending.push(entry.type === 'RestElement' ? entry.argument : entry.value);
+    } else if (node.type === 'ArrayPattern') {
+      for (const entry of nodeList(node.elements)) pending.push(entry);
+    } else if (node.type === 'AssignmentPattern') {
+      pending.push(node.left);
+    } else if (node.type === 'RestElement') {
+      pending.push(node.argument);
+    } else if (node.type === 'TSParameterProperty') {
+      pending.push(node.parameter);
+    }
   }
-  if (value.type === 'ArrayPattern') {
-    for (const entry of nodeList(value.elements)) collectPatternNames(entry, names);
-    return;
-  }
-  if (value.type === 'AssignmentPattern') {
-    collectPatternNames(value.left, names);
-    return;
-  }
-  if (value.type === 'RestElement') collectPatternNames(value.argument, names);
 }
 
 const TYPE_ONLY_DECLARATIONS = new Set(['TSInterfaceDeclaration', 'TSTypeAliasDeclaration']);
@@ -165,6 +165,11 @@ function collectDeclarationNames(declaration: AstNode, declared: Set<string>): v
     const name = identifierName(declaration.id);
     if (name !== undefined) declared.add(name);
   }
+}
+
+/** Reads a scoped root package specifier, including Deno's versioned form. */
+export function packageOf(specifier: string): string {
+  return specifier.replace(/^(?:npm|jsr):\/?(@[^/]+\/[^@/]+)(?:@[^/]*)?$/, '$1');
 }
 
 /**

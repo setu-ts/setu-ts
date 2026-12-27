@@ -14,6 +14,7 @@ import {
   type AstNode,
 } from './ast.ts';
 import { findDelegatedCreateApp, type DelegatedCreateApp } from './delegated-create-app.ts';
+import { collectPatternNames, valueImports } from './import-bindings.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** The Babel surface this module uses; tests may inject it at the loader seam. */
@@ -709,26 +710,16 @@ function walkNode(node: AstNode, context: WalkContext, state: WalkState): void {
   }
 }
 
-function patternBinds(node: unknown, name: string): boolean {
-  if (!isNode(node)) return false;
-  if (identifierName(node) === name) return true;
-  if (node.type === 'RestElement') return patternBinds(node.argument, name);
-  if (node.type === 'AssignmentPattern') return patternBinds(node.left, name);
-  if (node.type === 'ArrayPattern')
-    return nodeList(node.elements).some((entry) => patternBinds(entry, name));
-  if (node.type === 'ObjectPattern')
-    return nodeList(node.properties).some((entry) => patternBinds(entry, name));
-  if (node.type === 'ObjectProperty') return patternBinds(node.value, name);
-  return false;
-}
-
 function declarationBinds(node: unknown, name: string): boolean {
   if (!isNode(node)) return false;
   if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration')
     return identifierName(node.id) === name;
   if (node.type === 'TSDeclareFunction') return identifierName(node.id) === name;
-  if (node.type === 'VariableDeclaration')
-    return nodeList(node.declarations).some((entry) => patternBinds(entry.id, name));
+  if (node.type === 'VariableDeclaration') {
+    const names = new Set<string>();
+    for (const entry of nodeList(node.declarations)) collectPatternNames(entry.id, names);
+    return names.has(name);
+  }
   return false;
 }
 
@@ -745,8 +736,12 @@ function topLevelDeclaresCreateApp(statement: AstNode): boolean {
   return false;
 }
 
-function exportedName(node: AstNode): string | undefined {
-  if (node.type !== 'ExportSpecifier') return undefined;
+function exportedName(node: AstNode, includeOtherForms: boolean): string | undefined {
+  if (
+    node.type !== 'ExportSpecifier' &&
+    !(includeOtherForms && node.type === 'ExportNamespaceSpecifier')
+  )
+    return undefined;
   return identifierName(node.exported) ?? stringValue(node.exported);
 }
 
@@ -755,11 +750,17 @@ function exportedName(node: AstNode): string | undefined {
  * rather than defining it. Imports are hoisted, so an `export { x as createApp }`
  * of an imported `x`, aliased or not and wherever the import sits, re-exports
  * that import's module. An explicit `createApp` export, or a local `createApp`,
- * wins over an `export *`, as it does at run time.
+ * wins over an `export *`. The dotenv reader also handles namespace exports
+ * and uses a default export when there is no named entry.
  */
-function findReexportedCreateApp(program: AstNode): ReexportedCreateApp | undefined {
+export function findReexportedCreateApp(
+  program: AstNode,
+  includeOtherForms = false,
+): ReexportedCreateApp | undefined {
   const body = nodeList(program.body);
-  const importedFrom = new Map<string, string>();
+  const importedFrom = new Map(
+    valueImports(program).map((entry) => [entry.local, entry.specifier]),
+  );
   let localCreateApp = false;
   for (const statement of body) {
     localCreateApp ||= topLevelDeclaresCreateApp(statement);
@@ -767,17 +768,11 @@ function findReexportedCreateApp(program: AstNode): ReexportedCreateApp | undefi
       statement.type === 'ExportNamedDeclaration' &&
       statement.exportKind !== 'type' &&
       nodeList(statement.specifiers).some(
-        (entry) => exportedName(entry) === 'createApp' && entry.exportKind !== 'type',
+        (entry) =>
+          exportedName(entry, includeOtherForms) === 'createApp' && entry.exportKind !== 'type',
       )
     )
       localCreateApp = true;
-    if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') continue;
-    const specifier = stringValue(statement.source);
-    if (specifier === undefined) continue;
-    for (const entry of nodeList(statement.specifiers)) {
-      const local = identifierName(entry.local);
-      if (local !== undefined && entry.importKind !== 'type') importedFrom.set(local, specifier);
-    }
   }
 
   let found: (ReexportedCreateApp & { readonly start: number }) | undefined;
@@ -793,10 +788,20 @@ function findReexportedCreateApp(program: AstNode): ReexportedCreateApp | undefi
       if (specifier !== undefined) record(specifier, statement);
       continue;
     }
+    if (includeOtherForms && !localCreateApp && statement.type === 'ExportDefaultDeclaration') {
+      const from = importedFrom.get(identifierName(statement.declaration) ?? '');
+      if (from !== undefined) record(from, statement);
+      continue;
+    }
     if (statement.type !== 'ExportNamedDeclaration' || statement.exportKind === 'type') continue;
     const source = stringValue(statement.source);
     for (const entry of nodeList(statement.specifiers)) {
-      if (exportedName(entry) !== 'createApp' || entry.exportKind === 'type') continue;
+      const name = exportedName(entry, includeOtherForms);
+      if (
+        (name !== 'createApp' && !(includeOtherForms && !localCreateApp && name === 'default')) ||
+        entry.exportKind === 'type'
+      )
+        continue;
       const from = source ?? importedFrom.get(identifierName(entry.local) ?? '');
       if (from !== undefined) record(from, statement);
     }

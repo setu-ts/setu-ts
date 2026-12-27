@@ -105,15 +105,15 @@ export function withEnvVariable(
 
 /**
  * The dotenv file a project's secrets belong in, or `undefined` when the project
- * loads none.
+ * loads none or the declaration is uncertain.
  *
  * The same resolution every secret-writing command follows: Cloudflare Workers
  * keep theirs in `.dev.vars`; a configuration that declares `envFilePath` —
  * read from the parsed syntax tree by {@linkcode envFileDeclaration} — names
  * the file ({@linkcode localDotenvPath}, so never `.env.test`); a project with
- * no configuration at all keeps the `.env` convention; and a Deno project
- * whose configuration declares no dotenv file loads none, so it gets no guess.
- * A declaration the reader cannot prove (`unreadable`) gets no guess either.
+ * no configuration keeps the `.env` convention. A confirmed absence in an
+ * existing configuration uses `.env` on Node and Bun. An uncertain declaration
+ * has no dotenv destination.
  *
  * @param runtime - The project's target runtime
  * @param config - The project's `setu.config.ts` text, when it has one

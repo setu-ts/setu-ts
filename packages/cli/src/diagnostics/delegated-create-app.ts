@@ -1,6 +1,7 @@
 /**
  * Finds a `createApp` that hands its work to another module of the project: an
  * alias of an import, or a function that returns what an imported call built.
+ * The search follows values assigned to their lexical bindings.
  *
  * `setu check` reads `setu.config.ts` alone, so an application composed elsewhere
  * would look like one that registers nothing.
@@ -15,8 +16,11 @@ import {
   nodeList,
   stringValue,
   unwrapValue,
+  VALUE_WRAPPERS,
   type AstNode,
 } from './ast.ts';
+import { indexConfigBindings, type ConfigBinding, type ConfigBindings } from './config-bindings.ts';
+import { collectPatternNames, packageOf } from './import-bindings.ts';
 
 /** Where a configuration's application comes from when it does not compose it alone. */
 export interface DelegatedCreateApp {
@@ -36,212 +40,169 @@ interface Origin {
   readonly called: boolean;
 }
 
-/** What a name stands for: every value it is given, at the top level or in one function. */
-type Values = ReadonlyMap<string, readonly AstNode[]>;
-
-/** The program's imports from outside the framework, and its own top-level values. */
-interface Scope {
-  readonly imported: ReadonlyMap<string, string>;
-  readonly values: Values;
-}
+/** The application builders that compose a configuration at the call site. */
+export const APPLICATION_BUILDERS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['@setu-ts/kernel', ['createApplication']],
+  ['@setu-ts/rest-starter', ['createRestApp']],
+  ['@setu-ts/microservice-starter', ['createMicroserviceApp']],
+  ['@setu-ts/full-stack-starter', ['createFullStackApp', 'createFullStackAppFromConfig']],
+]);
 
 const CALLS: ReadonlySet<string> = new Set(['CallExpression', 'OptionalCallExpression']);
 const MEMBERS: ReadonlySet<string> = new Set(['MemberExpression', 'OptionalMemberExpression']);
+export const LOGICAL_ASSIGNMENTS: ReadonlySet<unknown> = new Set(['??=', '||=', '&&=']);
 
-/** Visits a node and what it holds, without entering a nested function. */
-function visitOwn(node: AstNode, visit: (node: AstNode) => void): void {
-  visit(node);
-  for (const value of Object.values(node))
-    for (const child of Array.isArray(value) ? value : [value])
-      if (isNode(child) && !isFunctionNode(child)) visitOwn(child, visit);
-}
+type Value = AstNode | ConfigBinding;
 
-/** Every name a declaration target binds, destructuring included. */
-function boundNames(target: unknown): string[] {
-  const name = identifierName(target);
-  if (name !== undefined) return [name];
-  if (!isNode(target)) return [];
-  return [
-    ...nodeList(target.properties).map((property) => property.value ?? property.argument),
-    ...nodeList(target.elements),
-    ...(target.type === 'AssignmentPattern' ? [target.left] : []),
-    ...(target.type === 'RestElement' ? [target.argument] : []),
-  ].flatMap(boundNames);
-}
-
-/** The values a body gives each name, by declaration or by assignment. */
-function valuesIn(body: AstNode): Map<string, AstNode[]> {
-  const values = new Map<string, AstNode[]>();
-  visitOwn(body, (node) => {
-    const [target, value] =
-      node.type === 'VariableDeclarator'
-        ? [node.id, node.init]
-        : node.type === 'AssignmentExpression'
-          ? [node.left, node.right]
-          : [];
-    if (!isNode(value)) return;
-    for (const name of boundNames(target)) {
-      const given = values.get(name);
-      if (given === undefined) values.set(name, [value]);
-      else given.push(value);
+function originOf(value: Value, scope: ConfigBindings): Origin | undefined {
+  const pending: Value[] = [value];
+  const seen = new Set<Value>();
+  const packages = new Map<string, string>();
+  const add = (...nodes: readonly unknown[]): void => {
+    for (let index = nodes.length - 1; index >= 0; index--) {
+      const node = nodes[index];
+      if (isNode(node)) pending.push(node);
     }
-  });
-  return values;
-}
-
-function scopeOf(body: readonly AstNode[]): Scope {
-  const imported = new Map<string, string>();
-  const values = new Map<string, AstNode[]>();
-  for (const statement of body) {
-    if (statement.type === 'ImportDeclaration') {
-      const specifier = stringValue(statement.source);
-      if (specifier === undefined || specifier.startsWith('@setu-ts/')) continue;
-      for (const entry of nodeList(statement.specifiers)) {
-        const local = identifierName(entry.local);
-        if (local !== undefined) imported.set(local, specifier);
-      }
+  };
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === undefined || seen.has(current)) continue;
+    seen.add(current);
+    if (!isNode(current)) {
+      for (let index = current.values.length - 1; index >= 0; index--)
+        pending.push(current.values[index]!);
       continue;
     }
-    const declared = isNode(statement.declaration) ? statement.declaration : statement;
-    const name = declared.type === 'FunctionDeclaration' ? identifierName(declared.id) : undefined;
-    if (name !== undefined) values.set(name, [declared]);
-    else if (declared.type === 'VariableDeclaration')
-      for (const [variable, given] of valuesIn(declared)) values.set(variable, given);
-  }
-  return { imported, values };
-}
-
-/**
- * The first other module's value among what an expression may evaluate to.
- *
- * `seen` is shared by the whole search, so each node and each name's list of values is
- * read once however often a name is reused, and a name defined by itself ends.
- */
-function originOf(
-  value: AstNode | undefined,
-  local: Values,
-  scope: Scope,
-  seen: Set<unknown>,
-): Origin | undefined {
-  if (value === undefined || seen.has(value)) return undefined;
-  let node = unwrapValue(value);
-  while (node?.type === 'AwaitExpression')
-    node = unwrapValue(isNode(node.argument) ? node.argument : undefined);
-  if (node === undefined || seen.has(node)) return undefined;
-  seen.add(value).add(node);
-  const first = (nodes: readonly unknown[], within: Values): Origin | undefined => {
-    for (const entry of nodes) {
-      const origin = isNode(entry) ? originOf(entry, within, scope, seen) : undefined;
-      if (origin !== undefined) return origin;
+    const node = current;
+    if (VALUE_WRAPPERS.has(node.type)) add(node.expression);
+    else if (node.type === 'AwaitExpression') add(node.argument);
+    else if (node.type === 'ConditionalExpression') add(node.consequent, node.alternate);
+    else if (node.type === 'LogicalExpression') add(node.left, node.right);
+    else if (node.type === 'AssignmentExpression')
+      add(node.right, LOGICAL_ASSIGNMENTS.has(node.operator) ? node.left : undefined);
+    else if (isFunctionNode(node)) {
+      const returned = scope.returns.get(node) ?? [];
+      for (let index = returned.length - 1; index >= 0; index--) pending.push(returned[index]!);
+    } else if (MEMBERS.has(node.type)) add(node.object);
+    else {
+      const called = CALLS.has(node.type);
+      let root = called && isNode(node.callee) ? unwrapValue(node.callee) : node;
+      const direct = root === node.callee;
+      let member: string | undefined;
+      while (root !== undefined && MEMBERS.has(root.type) && isNode(root.object)) {
+        member =
+          root.computed === true ? stringValue(root.property) : identifierName(root.property);
+        root = unwrapValue(root.object);
+      }
+      if (root === undefined) continue;
+      if (called && CALLS.has(root.type)) {
+        add(root);
+        continue;
+      }
+      const bound = scope.bindings.get(root);
+      const imported = bound?.imported;
+      if (imported !== undefined) {
+        const specifier = imported.specifier;
+        let pkg = packages.get(specifier);
+        if (pkg === undefined) {
+          pkg = packageOf(specifier);
+          packages.set(specifier, pkg);
+        }
+        const exportName = imported.imported ?? member;
+        if (
+          exportName === undefined ||
+          APPLICATION_BUILDERS.get(pkg)?.includes(exportName) !== true
+        )
+          return { name: imported.local, specifier, node, called };
+      }
+      if (bound !== undefined && (!called || direct)) pending.push(bound);
     }
-    return undefined;
-  };
-  const given = (values: readonly AstNode[] | undefined, within: Values): Origin | undefined => {
-    if (values === undefined || seen.has(values)) return undefined;
-    seen.add(values);
-    return first(values, within);
-  };
-  if (node.type === 'ConditionalExpression') return first([node.consequent, node.alternate], local);
-  if (node.type === 'LogicalExpression') return first([node.left, node.right], local);
-  if (isFunctionNode(node)) return returnedOrigin(node, scope, seen);
-  // `return built.app`: what the other module returned, by property.
-  if (MEMBERS.has(node.type)) return first([node.object], local);
-  if (CALLS.has(node.type)) {
-    let callee = isNode(node.callee) ? unwrapValue(node.callee) : undefined;
-    // `factories.create()`: the module is the one the object comes from.
-    while (callee !== undefined && MEMBERS.has(callee.type) && isNode(callee.object))
-      callee = unwrapValue(callee.object);
-    const direct = callee === node.callee;
-    const name = identifierName(callee);
-    // `build().then(…)`: the value starts at the first call.
-    if (name === undefined)
-      return callee !== undefined && CALLS.has(callee.type) ? first([callee], local) : undefined;
-    const specifier = local.has(name) ? undefined : scope.imported.get(name);
-    if (specifier !== undefined) return { name, specifier, node, called: true };
-    // A method of a value built here says nothing about where the value came from.
-    if (!direct) return undefined;
-    // A top-level value sees the top level's names, not this function's.
-    return local.has(name)
-      ? given(local.get(name), local)
-      : given(scope.values.get(name), new Map());
-  }
-  const name = identifierName(node);
-  if (name === undefined) return undefined;
-  if (local.has(name)) return given(local.get(name), local);
-  const specifier = scope.imported.get(name);
-  if (specifier !== undefined) return { name, specifier, node, called: false };
-  return given(scope.values.get(name), new Map());
-}
-
-/** The other module's value a function returns. */
-function returnedOrigin(fn: AstNode, scope: Scope, seen: Set<unknown>): Origin | undefined {
-  if (!isNode(fn.body)) return undefined;
-  if (fn.body.type !== 'BlockStatement') return originOf(fn.body, new Map(), scope, seen);
-  const local = valuesIn(fn.body);
-  const returned: AstNode[] = [];
-  visitOwn(fn.body, (node) => {
-    if (node.type === 'ReturnStatement' && isNode(node.argument)) returned.push(node.argument);
-  });
-  for (const value of returned) {
-    const origin = originOf(value, local, scope, seen);
-    if (origin !== undefined) return origin;
   }
   return undefined;
 }
 
-/** The value exported as `createApp`, or as the default when nothing is. */
-function exportedValue(
-  body: readonly AstNode[],
-  values: Values,
-): { readonly value: AstNode; readonly isDefault: boolean } | undefined {
-  let fallback: AstNode | undefined;
+interface ExportedValue {
+  readonly node: AstNode;
+  readonly binding?: ConfigBinding;
+  readonly isDefault: boolean;
+}
+
+/** The named entry takes precedence over a default export. */
+function exportedValue(body: readonly AstNode[], scope: ConfigBindings): ExportedValue | undefined {
+  let fallback: ExportedValue | undefined;
   for (const statement of body) {
+    if (statement.exportKind === 'type') continue;
     if (statement.type === 'ExportDefaultDeclaration' && isNode(statement.declaration))
-      fallback = statement.declaration;
-    if (statement.type !== 'ExportNamedDeclaration') continue;
-    if (isNode(statement.declaration)) {
-      const declared =
-        statement.declaration.type === 'FunctionDeclaration' &&
-        identifierName(statement.declaration.id) === 'createApp'
-          ? statement.declaration
-          : valuesIn(statement.declaration).get('createApp')?.[0];
-      if (declared !== undefined) return { value: declared, isDefault: false };
+      fallback = { node: statement.declaration, isDefault: true };
+    if (statement.type !== 'ExportNamedDeclaration' || statement.source != null) continue;
+    const declaration = statement.declaration;
+    if (isNode(declaration)) {
+      if (
+        declaration.type === 'FunctionDeclaration' &&
+        identifierName(declaration.id) === 'createApp'
+      ) {
+        const binding = scope.top.get('createApp');
+        return {
+          node: declaration,
+          ...(binding === undefined ? {} : { binding }),
+          isDefault: false,
+        };
+      }
+      if (declaration.type === 'VariableDeclaration') {
+        for (const entry of nodeList(declaration.declarations)) {
+          const names = new Set<string>();
+          collectPatternNames(entry.id, names);
+          if (!names.has('createApp')) continue;
+          const binding = scope.top.get('createApp');
+          if (binding !== undefined)
+            return { node: binding.values[0] ?? entry, binding, isDefault: false };
+        }
+      }
     }
-    if (statement.source != null) continue;
     for (const entry of nodeList(statement.specifiers)) {
+      if (entry.exportKind === 'type' || !isNode(entry.local)) continue;
       if ((identifierName(entry.exported) ?? stringValue(entry.exported)) !== 'createApp') continue;
-      const value = values.get(identifierName(entry.local) ?? '')?.[0];
-      if (value !== undefined) return { value, isDefault: false };
+      const binding = scope.bindings.get(entry.local);
+      return {
+        node: binding?.values[0] ?? entry.local,
+        ...(binding === undefined || binding.imported !== undefined ? {} : { binding }),
+        isDefault: false,
+      };
     }
   }
-  return fallback === undefined ? undefined : { value: fallback, isDefault: true };
+  return fallback;
 }
 
 /**
- * Finds the other module a configuration's `createApp` comes from.
- *
- * A direct `export { createApp } from` is not read here. An import from `@setu-ts/*`
- * never counts: calling a starter or `createApplication` is what a configuration does.
- *
- * @param program - The parsed configuration
- * @returns The delegation, or `undefined` when the configuration composes the application
+ * Finds the imported value a configuration exports or returns as its application.
+ * Each reachable binding's initializers and assignments are read once.
+ * Direct re-exports are handled by the caller.
  */
-export function findDelegatedCreateApp(program: AstNode): DelegatedCreateApp | undefined {
+export function findDelegatedCreateApp(
+  program: AstNode,
+  indexed?: ConfigBindings,
+): DelegatedCreateApp | undefined {
   const body = nodeList(program.body);
-  const scope = scopeOf(body);
-  const exported = exportedValue(body, scope.values);
+  if (
+    !body.some(
+      (entry) =>
+        entry.type === 'ExportNamedDeclaration' || entry.type === 'ExportDefaultDeclaration',
+    )
+  )
+    return undefined;
+  const scope = indexed ?? indexConfigBindings(program);
+  const exported = exportedValue(body, scope);
   if (exported === undefined) return undefined;
-  const origin = originOf(exported.value, new Map(), scope, new Set());
+  const origin = originOf(exported.binding ?? exported.node, scope);
   if (origin === undefined) return undefined;
   const { name, specifier, node, called } = origin;
-  // Only a function, or what a call returned, composes anything here; an alias is the import.
-  const whole = !called && !isFunctionNode(unwrapValue(exported.value) ?? exported.value);
+  const whole = !called && !isFunctionNode(unwrapValue(exported.node) ?? exported.node);
   const source = `${name}${called ? '()' : ''} from ${specifier}`;
   return {
     reason: exported.isDefault
       ? `a default export of ${source} but no export named createApp (plugin commands load only that name)`
       : `a createApp that ${whole ? 'is' : 'returns'} ${source}`,
-    line: lineOf(whole ? exported.value : node),
+    line: lineOf(whole ? exported.node : node),
     whole,
   };
 }

@@ -4,40 +4,43 @@
  * The CLI writes generated keys and secrets into the dotenv file an
  * application loads, so it must know which file that is without executing the
  * configuration. This reader parses the file with the parser
- * {@linkcode loadConfigParser} already provides and walks the tree once,
- * collecting the facts any question about a name needs (declarations,
- * reference counts, recognised calls), then answers per recognised call and
- * combines.
+ * {@linkcode loadConfigParser} provides. Iterative passes index the file's
+ * bindings, calls and uses. The reader then combines the recognised loading
+ * calls with the facts about how the application is composed.
  *
- * The bar is fail-closed. A wrong `paths` answer — or a wrong `absent` — puts
- * a secret in a file the application does not load, so every form the reader
- * cannot prove (a computed value, a name it cannot follow, a spread it cannot
- * bound) reads `unreadable`, and the commands then refuse to guess: a project
- * whose declaration reads `unreadable` has its key printed instead of
- * written.
+ * An uncertain declaration reads `unreadable`, so commands that rely on
+ * this reader can report a generated value for manual setup.
  *
- * The walk uses an explicit stack, never recursion over the source, and
- * visits each node a constant number of times, so a large or deeply nested
- * file ends with an answer.
- *
- * NOT exported from `src/index.ts`: internal command machinery, read by
- * every command that must know which dotenv file a project loads.
+ * The walks use explicit stacks and visit each node a constant number of
+ * times. The properties, spreads and paths read during resolution are bounded.
  *
  * @module
  */
 import type { AstNode } from './ast.ts';
 import {
   identifierName,
+  isFunctionNode,
   isNode,
   nodeList,
   stringValue,
   unwrapValue,
   VALUE_WRAPPERS,
 } from './ast.ts';
-import { loadConfigParser, parseFile } from './config-ast.ts';
+import { findReexportedCreateApp, loadConfigParser, parseFile } from './config-ast.ts';
 import { DEVTOOL_SOURCES_MODULE, GENERATED_PLUGIN_LISTS } from '../constants.ts';
-import { findDelegatedCreateApp } from './delegated-create-app.ts';
-import { moduleExports, valueImports } from './import-bindings.ts';
+import {
+  APPLICATION_BUILDERS,
+  findDelegatedCreateApp,
+  LOGICAL_ASSIGNMENTS,
+} from './delegated-create-app.ts';
+import {
+  AST_METADATA,
+  indexConfigBindings,
+  type ConfigBinding,
+  type ConfigBindings,
+  type ConfigPosition,
+} from './config-bindings.ts';
+import { packageOf, resolveCandidates, valueImports } from './import-bindings.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 
 /** What a configuration's `envFilePath` property says, read without executing it. */
@@ -54,6 +57,7 @@ const CONFIG_PLUGIN_SPECIFIER = '@setu-ts/config-plugin';
  * starter factory carries them at `options.config`.
  */
 const RECOGNIZED_EXPORTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['@setu-ts/kernel', ['createApplication']],
   [CONFIG_PLUGIN_SPECIFIER, ['ConfigPlugin', 'loadConfig']],
   ['@setu-ts/rest-starter', ['createRestApp', 'buildRestPlugins']],
   ['@setu-ts/microservice-starter', ['createMicroserviceApp', 'buildMicroservicePlugins']],
@@ -62,6 +66,8 @@ const RECOGNIZED_EXPORTS: ReadonlyMap<string, readonly string[]> = new Map([
     ['createFullStackApp', 'buildFullStackPlugins', 'createFullStackAppFromConfig'],
   ],
 ]);
+
+const BUILDERS: ReadonlySet<string> = new Set([...APPLICATION_BUILDERS.values()].flat());
 
 /** Every recognised factory's name. */
 const RECOGNIZED_NAMES: ReadonlySet<string> = new Set([...RECOGNIZED_EXPORTS.values()].flat());
@@ -91,11 +97,11 @@ interface ImportedLocals {
   /** Recognised packages imported as a namespace. */
   readonly namespaces: ReadonlyMap<string, string>;
   /** The generated plugin lists. */
-  readonly generatedLists: ReadonlySet<string>;
+  readonly generatedLists: ReadonlyMap<string, string>;
   /** Whether `DEVTOOL_SOURCES` comes from the file the CLI keeps. */
   readonly devtoolSources: boolean;
-  /** Every value import. */
-  readonly all: ReadonlySet<string>;
+  /** Whether the generated imports include an additional binding or a namespace. */
+  readonly generatedUntrusted: boolean;
 }
 
 /** The follow limit, so chains and cycles end (`const a = b; const b = a`). */
@@ -118,21 +124,6 @@ function isStarter(name: string): boolean {
   return name !== 'ConfigPlugin' && name !== 'loadConfig';
 }
 
-/** AST fields that carry parser metadata, never program structure. */
-const META_FIELDS: ReadonlySet<string> = new Set([
-  'start',
-  'end',
-  'loc',
-  'range',
-  'extra',
-  'comments',
-  'tokens',
-  'errors',
-  'leadingComments',
-  'innerComments',
-  'trailingComments',
-]);
-
 /** TypeScript nodes whose subtree can hold a value position. */
 const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
   'TSAsExpression',
@@ -148,6 +139,7 @@ const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
   'TSEnumMember',
   'TSImportEqualsDeclaration',
   'TSExternalModuleReference',
+  'TSQualifiedName',
   'TSExportAssignment',
 ]);
 
@@ -164,21 +156,15 @@ interface RecognizedCall {
   readonly args: readonly AstNode[];
 }
 
-/** How often a name is declared, and a `const` initialiser when there is one. */
-interface NameDeclarations {
-  count: number;
-  /** The initialiser of a `const` declaration with a plain name, when found. */
-  init?: AstNode;
-}
-
 /** Everything the one walk collects, plus the misuse flag the walk sets. */
 interface WalkFacts {
-  /** Every declared name of the file, with its `const` initialiser when plain. */
-  readonly declarations: Map<string, NameDeclarations>;
-  /** How often each name is referenced in a value position. */
-  readonly references: Map<string, number>;
-  /** The names with a reference that could change the object they hold. */
-  readonly changeable: Set<string>;
+  /** A second declaration can shadow a recognised factory import. */
+  readonly declarations: Map<string, number>;
+  /** How often each binding is read in a value position. */
+  readonly references: Map<ConfigBinding, number>;
+  readonly scope: ConfigBindings | undefined;
+  /** The bindings used in a way that could change the object they hold. */
+  readonly changeable: Set<ConfigBinding>;
   /** The recognised factory calls. */
   readonly calls: RecognizedCall[];
   /** The nodes of those calls. */
@@ -191,12 +177,15 @@ interface WalkFacts {
   readonly lists: AstNode[];
   /** The options of each `createApplication` call. */
   readonly appOptions: AstNode[];
-  /** The names given to a `register()` call. */
-  readonly registered: Set<string>;
+  readonly applications: AstNode[];
+  readonly loadCalls: Set<AstNode>;
+  readonly valueReferences: Set<AstNode>;
+  readonly argumentReaders: Set<AstNode>;
+  generatedUntrusted: boolean;
   /** Whether `DEVTOOL_SOURCES` is the CLI's own list of development sources. */
   readonly devtoolSources: boolean;
-  /** Whether a function `createApp` takes a parameter named `devtool`. */
-  devtoolParameter: boolean;
+  /** The `devtool` parameter declared by `createApp`. */
+  readonly devtoolParameter: ConfigBinding | undefined;
   /** Whether a devtool value is used in a way the CLI never writes, which could change it. */
   devtoolChangeable: boolean;
   /** A recognised function could be aliased, or a value stands in too many type wrappers. */
@@ -216,7 +205,7 @@ type FollowedValue =
 /** What an object literal says about one property and about `instance`. */
 interface ObjectReading {
   /** Whether the literal sets `instance`, which ignores `envFilePath`. */
-  readonly instance: 'set' | 'maybe' | 'clear';
+  readonly instance: 'set' | 'maybe' | 'clear' | 'untouched';
   /** The property's last value and the member that holds it, `unknown`, or untouched. */
   readonly prop:
     | { readonly kind: 'clear' }
@@ -227,7 +216,7 @@ interface ObjectReading {
 /** What a spread can contribute for one property and for `instance`. */
 interface SpreadReading {
   prop: 'absent' | 'maybe';
-  instance: 'clear' | 'maybe';
+  instance: ObjectReading['instance'];
 }
 
 /** One frame of the explicit walk stack. */
@@ -242,26 +231,9 @@ interface WalkFrame {
   readonly binding: boolean;
   /** Inside the arguments of a recognised call, which changes no option it is given. */
   readonly inOptions: boolean;
-  /** The declaration kind, held while descending to a declarator's pattern. */
-  readonly constKind: string | undefined;
-  /** The `for … of` loops around this node, innermost first. */
-  readonly loop: LoopScope | undefined;
+  readonly outer: WalkFrame | undefined;
   /** How many type wrappers directly hold this node. */
   readonly wrappers: number;
-}
-
-/** The name a `for … of` loop binds and the list it reads. */
-interface LoopScope {
-  readonly name: string;
-  readonly list: AstNode;
-  readonly outer: LoopScope | undefined;
-}
-
-/** The loop a statement opens for its body, or the one already open. */
-function loopScope(node: AstNode, outer: LoopScope | undefined): LoopScope | undefined {
-  if (node.type !== 'ForOfStatement' || !isNode(node.left) || !isNode(node.right)) return outer;
-  const name = identifierName(nodeList(node.left.declarations)[0]?.id);
-  return name === undefined ? outer : { name, list: node.right, outer };
 }
 
 /** The initial frame: the whole program, in value space. */
@@ -274,8 +246,7 @@ function rootFrame(program: AstNode): WalkFrame {
     insideImport: false,
     binding: false,
     inOptions: false,
-    constKind: undefined,
-    loop: undefined,
+    outer: undefined,
     wrappers: 0,
   };
 }
@@ -313,24 +284,8 @@ function childBinding(parent: AstNode, key: string, binding: boolean): boolean {
   return isBindingPosition(parent, key);
 }
 
-/** The declarations entry of a name, created on first use. */
-function declarationsOf(facts: WalkFacts, name: string): NameDeclarations {
-  const entry = facts.declarations.get(name);
-  if (entry !== undefined) return entry;
-  const created: NameDeclarations = { count: 0 };
-  facts.declarations.set(name, created);
-  return created;
-}
-
-/** Records one more declaration of a name. */
-function declare(facts: WalkFacts, name: string): void {
-  declarationsOf(facts, name).count += 1;
-}
-
-/** Records one more value reference of a name. */
-function reference(facts: WalkFacts, name: string): void {
-  const count = facts.references.get(name);
-  facts.references.set(name, count === undefined ? 1 : count + 1);
+function count<K>(counts: Map<K, number>, key: K): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 
 /**
@@ -381,19 +336,29 @@ function isCalleeOf(parent: AstNode | undefined, key: string | undefined): boole
 }
 
 /**
- * The one walk. It visits each node a constant number of times — once as a
- * frame, plus a pattern's bound names once where a declaration owns them — so
- * it ends on any file the parser accepts, however deeply nested.
+ * Collects the recognised calls and value uses in one iterative pass.
  *
  * @param program - The parsed program
  * @param imports - What the file's imports bind
+ * @param scope - The lexical bindings of the file, when it imports a recognised factory
  * @returns The collected facts
  */
-function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
+function collectFacts(
+  program: AstNode,
+  imports: ImportedLocals,
+  scope: ConfigBindings | undefined,
+): WalkFacts {
+  const factory = scope?.top.get('createApp')?.fn;
+  const candidate =
+    factory?.type === 'FunctionDeclaration'
+      ? nodeList(factory.params).find((param) => identifierName(param) === 'devtool')
+      : undefined;
   const { functions: functionLocals, namespaces: namespaceLocals } = imports;
   const facts: WalkFacts = {
     declarations: new Map(),
     references: new Map(),
+    scope,
+    devtoolParameter: candidate === undefined ? undefined : scope?.bindings.get(candidate),
     changeable: new Set(),
     calls: [],
     callNodes: new Set(),
@@ -401,9 +366,12 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
     delegated: false,
     lists: [],
     appOptions: [],
-    registered: new Set(),
+    applications: [],
+    loadCalls: new Set(),
+    valueReferences: new Set(),
+    argumentReaders: new Set(),
+    generatedUntrusted: imports.generatedUntrusted,
     devtoolSources: imports.devtoolSources,
-    devtoolParameter: false,
     devtoolChangeable: false,
     misused: false,
     nameUses: new Set(),
@@ -419,7 +387,14 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
     if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') {
       const call = recognizeCall(node, functionLocals, namespaceLocals);
       if (call !== undefined) {
-        facts.calls.push(call);
+        if (BUILDERS.has(call.name)) facts.applications.push(node);
+        if (call.name === 'createApplication') {
+          const [options] = call.args;
+          if (options !== undefined) facts.appOptions.push(options);
+        } else {
+          facts.calls.push(call);
+          if (call.name === 'loadConfig') facts.loadCalls.add(node);
+        }
         facts.callNodes.add(node);
       } else {
         const namespace = identifierName(node.callee);
@@ -446,11 +421,11 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
     } else if (node.type === 'ImportDeclaration') {
       for (const entry of nodeList(node.specifiers)) {
         const local = identifierName(entry.local);
-        if (local !== undefined) declare(facts, local);
+        if (local !== undefined) count(facts.declarations, local);
       }
     } else if (node.type === 'TSImportEqualsDeclaration') {
       const local = identifierName(node.id);
-      if (local !== undefined) declare(facts, local);
+      if (local !== undefined) count(facts.declarations, local);
     } else if (node.type === 'Identifier') {
       inspectIdentifier(frame, facts, functionLocals, namespaceLocals);
     } else if (node.type === 'StringLiteral' || node.type === 'TemplateLiteral') {
@@ -459,11 +434,12 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
 
     if (frame.wrappers > WRAPPER_LIMIT) facts.misused = true;
     collectComposition(frame, facts);
-    facts.devtoolChangeable ||= changesDevtoolValue(frame);
+    facts.devtoolChangeable ||= changesDevtoolValue(frame, facts);
+    facts.generatedUntrusted ||= changesGeneratedList(frame, facts, imports);
 
     const subtreeInType = frame.inType || isTypeOnlyNode(node);
     for (const [field, value] of Object.entries(node)) {
-      if (META_FIELDS.has(field)) continue;
+      if (AST_METADATA.has(field)) continue;
       const common = {
         parent: node,
         key: field,
@@ -473,11 +449,7 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
         inOptions:
           (field === 'arguments' && facts.callNodes.has(node)) ||
           (frame.inOptions && OPTION_PARTS.has(node.type)),
-        constKind:
-          node.type === 'VariableDeclaration' && typeof node.kind === 'string'
-            ? node.kind
-            : frame.constKind,
-        loop: field === 'body' ? loopScope(node, frame.loop) : frame.loop,
+        outer: frame,
         wrappers: VALUE_WRAPPERS.has(node.type) ? frame.wrappers + 1 : 0,
       };
       if (Array.isArray(value)) {
@@ -491,37 +463,21 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
 }
 
 /**
- * Collects what decides whether the application is put together in this file:
- * the plugin lists, the options of `createApplication`, what is registered, and
- * modules loaded by `import()` or `require()`.
+ * Records plugin lists and module loading outside the recognised imports.
  */
 function collectComposition(frame: WalkFrame, facts: WalkFacts): void {
   const { node, parent, key } = frame;
-  if (node.type === 'FunctionDeclaration' && identifierName(node.id) === 'createApp') {
-    facts.devtoolParameter = nodeList(node.params).some(
-      (parameter) => identifierName(parameter) === 'devtool',
-    );
-    return;
-  }
   if (CALL_TYPES.has(node.type)) {
     const callee = isNode(node.callee) ? node.callee : undefined;
     const [first] = argumentNodes(node);
     if (first === undefined) return;
-    if (identifierName(callee) === 'createApplication') facts.appOptions.push(first);
-    if (identifierName(callee?.property) === 'register') {
-      const name = identifierName(unwrapValue(first));
-      let loop = frame.loop;
-      while (loop !== undefined && loop.name !== name) loop = loop.outer;
-      if (loop !== undefined) facts.lists.push(loop.list);
-      else if (name !== undefined) facts.registered.add(name);
-    }
     if (callee?.type === 'Import') facts.delegated ||= mayHoldConfiguration(first);
     return;
   }
   if (node.type === 'ImportExpression' && isNode(node.source)) {
     facts.delegated ||= mayHoldConfiguration(node.source);
   } else if (node.type === 'StringLiteral') {
-    // `require()`, `import x = require()` and any other loader named by text.
+    // Configuration packages named by loaders outside an import declaration.
     facts.delegated ||=
       RECOGNIZED_EXPORTS.has(packageOf(stringValue(node) ?? '')) &&
       !(key === 'source' && parent !== undefined && parent.type.endsWith('Declaration'));
@@ -570,28 +526,135 @@ function devtoolObject(node: AstNode | undefined): string | undefined {
   return object !== undefined && DEVTOOL_NAMES.has(object) ? object : undefined;
 }
 
-/**
- * Whether a node uses a devtool value in a form the CLI does not write: it
- * writes comparisons with `undefined`, the choice of `DEVTOOL_SOURCES`, and
- * members that are spread, defaulted or given to an option. Anything else could
- * change the value, as calling `createApp` in the file could supply another.
- */
-function changesDevtoolValue({ node, parent, key, binding, insideImport }: WalkFrame): boolean {
-  if (CALL_TYPES.has(node.type)) return identifierName(node.callee) === 'createApp';
+const COMPARISONS: ReadonlySet<unknown> = new Set([
+  '===',
+  '!==',
+  '==',
+  '!=',
+  '<',
+  '>',
+  '<=',
+  '>=',
+  'in',
+  'instanceof',
+]);
+
+function isValueReference({ parent, key, binding, insideImport }: WalkFrame): boolean {
+  if (binding || insideImport) return false;
+  if (parent?.type === 'ExportSpecifier' && key === 'exported') return false;
+  if (parent?.type === 'TSQualifiedName' && key === 'right') return false;
+  if (key === 'key' && parent?.computed !== true) return false;
+  return !(
+    key === 'property' &&
+    (parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression') &&
+    parent.computed !== true
+  );
+}
+
+function isCompared(node: AstNode | undefined): boolean {
+  return node?.type === 'BinaryExpression' && COMPARISONS.has(node.operator);
+}
+
+function isEmptyLiteral(value: unknown, type: string, field: string): boolean {
+  return (
+    isNode(value) && value.type === type && Array.isArray(value[field]) && value[field].length === 0
+  );
+}
+
+function isSourceChoice(node: AstNode | undefined): boolean {
+  const test = isNode(node?.test) ? node.test : undefined;
+  return (
+    node?.type === 'ConditionalExpression' &&
+    test?.type === 'BinaryExpression' &&
+    test.operator === '===' &&
+    identifierName(test.left) === 'devtool' &&
+    identifierName(test.right) === 'undefined' &&
+    isEmptyLiteral(node.consequent, 'ObjectExpression', 'properties') &&
+    identifierName(node.alternate) === 'DEVTOOL_SOURCES'
+  );
+}
+
+/** Recognises the value positions written by the project templates and devtool. */
+function changesDevtoolValue(frame: WalkFrame, facts: WalkFacts): boolean {
+  const { node, parent, key, outer } = frame;
   const object = devtoolObject(node);
-  if (object !== undefined) {
-    if (parent?.type === 'SpreadElement' || parent?.type === 'BinaryExpression') return false;
+  if (object !== undefined && isNode(node.object)) {
+    const binding = facts.scope?.bindings.get(node.object);
+    if (binding === undefined) return false;
+    if (object === 'sources' && !isSourceChoice(binding.constant)) return false;
+    if (object === 'devtool' && binding !== facts.devtoolParameter) return false;
+    if (object === 'sources')
+      return parent?.type !== 'SpreadElement' || outer?.parent?.type !== 'ObjectExpression';
+    const member = identifierName(node.property);
+    if (member === 'plugins')
+      return !(
+        parent?.type === 'LogicalExpression' &&
+        parent.operator === '??' &&
+        key === 'left' &&
+        isEmptyLiteral(parent.right, 'ArrayExpression', 'elements') &&
+        outer?.parent?.type === 'SpreadElement' &&
+        outer.outer?.parent?.type === 'ArrayExpression'
+      );
     return !(
-      object === 'devtool' &&
-      (parent?.type === 'LogicalExpression' || parent?.type === 'ObjectProperty')
+      member === 'diagnostics' &&
+      (isCompared(parent) ||
+        (parent?.type === 'ObjectProperty' &&
+          key === 'value' &&
+          memberKey(parent).name === 'diagnostics' &&
+          outer?.parent?.type === 'ObjectExpression'))
     );
   }
   const name = identifierName(node);
-  if (name === undefined || !DEVTOOL_NAMES.has(name) || binding || insideImport) return false;
+  if (name === undefined || !isValueReference(frame)) return false;
+  const binding = facts.scope?.bindings.get(node);
+  if (name === 'createApp' && binding !== undefined && binding === facts.scope?.top.get(name))
+    return !(
+      (parent?.type === 'ExportSpecifier' &&
+        key === 'local' &&
+        (identifierName(parent.exported) ?? stringValue(parent.exported)) === 'createApp') ||
+      parent?.type === 'ExportDefaultDeclaration'
+    );
+  if (!DEVTOOL_NAMES.has(name)) return false;
   if (key === 'object' && devtoolObject(parent) !== undefined) return false;
-  if (key === 'key' || (key === 'property' && parent?.computed !== true)) return false;
-  if (parent?.type === 'BinaryExpression') return false;
-  return !(name === 'DEVTOOL_SOURCES' && parent?.type === 'ConditionalExpression');
+  if (name === 'devtool')
+    return binding !== undefined && binding === facts.devtoolParameter && !isCompared(parent);
+  if (name === 'sources' && !isSourceChoice(binding?.constant)) return false;
+  if (name === 'DEVTOOL_SOURCES' && binding !== facts.scope?.top.get(name)) return false;
+  return !(
+    name === 'DEVTOOL_SOURCES' &&
+    key === 'alternate' &&
+    isSourceChoice(parent) &&
+    outer?.parent?.type === 'VariableDeclarator' &&
+    identifierName(outer.parent.id) === 'sources'
+  );
+}
+
+function generatedExport(
+  node: unknown,
+  facts: WalkFacts,
+  imports: ImportedLocals,
+): string | undefined {
+  if (!isNode(node)) return undefined;
+  const imported = facts.scope?.bindings.get(node)?.imported;
+  return imported === undefined ? undefined : imports.generatedLists.get(imported.local);
+}
+
+function changesGeneratedList(
+  frame: WalkFrame,
+  facts: WalkFacts,
+  imports: ImportedLocals,
+): boolean {
+  const { node, parent, key, outer } = frame;
+  const name = generatedExport(node, facts, imports);
+  if (name === undefined || !isValueReference(frame)) return false;
+  const isListPosition = (parent: AstNode | undefined, key: string | undefined): boolean =>
+    parent?.type === 'SpreadElement' || (parent?.type === 'ForOfStatement' && key === 'right');
+  if (isListPosition(parent, key)) return false;
+  return !(
+    name === GENERATED_PLUGIN_LISTS.transport.name &&
+    isCalleeOf(parent, key) &&
+    isListPosition(outer?.parent, outer?.key)
+  );
 }
 
 /**
@@ -612,52 +675,235 @@ function isDevtoolMember(
     facts.devtoolChangeable ||
     node.computed === true ||
     identifierName(node.object) !== object ||
-    identifierName(node.property) !== member ||
-    facts.declarations.get(object)?.count !== 1
+    identifierName(node.property) !== member
   )
     return false;
-  if (object === 'devtool') return facts.devtoolParameter;
-  const value = facts.declarations.get(object)?.init;
-  return (
-    value?.type === 'ConditionalExpression' &&
-    isNode(value.consequent) &&
-    value.consequent.type === 'ObjectExpression' &&
-    Array.isArray(value.consequent.properties) &&
-    value.consequent.properties.length === 0 &&
-    identifierName(value.alternate) === 'DEVTOOL_SOURCES' &&
-    facts.devtoolSources &&
-    isImport('DEVTOOL_SOURCES', facts)
-  );
-}
-
-/**
- * Whether the reader sees everything this file's application is made of, which
- * `absent` needs: `createApp` is not another module's, and every plugin list
- * is written here or by the CLI. One imported plugin does not count against
- * it, because a project's own plugins are imported that way too.
- */
-function isComposedHere(program: AstNode, facts: WalkFacts, imports: ImportedLocals): boolean {
-  if (facts.delegated || isDelegated(program)) return false;
-  const passedOn = moduleExports(program).reExports.some(
-    (entry) => entry.exported === undefined || ['createApp', 'default'].includes(entry.exported),
-  );
-  if (passedOn) return false;
-  if (!facts.lists.every((list) => isLocalList(list, facts, imports, 0))) return false;
-  if (!facts.appOptions.every((options) => isLocalObject(options, facts, 0))) return false;
-  return [...facts.registered].every(
-    (name) => imports.all.has(name) || followName(name, 0, facts).kind === 'node',
-  );
-}
-
-/** Whether `createApp` comes from another module, or nests too deeply to tell. */
-function isDelegated(program: AstNode): boolean {
-  try {
-    return findDelegatedCreateApp(program) !== undefined;
-  } catch (error) {
-    // That search recurses, so a chain of thousands of calls exhausts the stack.
-    if (error instanceof RangeError) return true;
-    throw error;
+  const binding = isNode(node.object) ? facts.scope?.bindings.get(node.object) : undefined;
+  if (binding === undefined) return false;
+  if (object === 'devtool') {
+    return binding === facts.devtoolParameter;
   }
+  const choice = binding.constant;
+  return (
+    facts.devtoolSources &&
+    isSourceChoice(choice) &&
+    isNode(choice?.alternate) &&
+    facts.scope?.bindings.get(choice.alternate) === facts.scope?.top.get('DEVTOOL_SOURCES')
+  );
+}
+
+/** Checks forwarding independently of application uses and plugin lists. */
+function isForwarded(program: AstNode, indexed: ConfigBindings | undefined): boolean {
+  return (
+    findReexportedCreateApp(program, true) !== undefined ||
+    findDelegatedCreateApp(program, indexed) !== undefined
+  );
+}
+
+function localRegistration(
+  call: AstNode,
+  scope: ConfigBindings,
+  facts: WalkFacts,
+  imports: ImportedLocals,
+): boolean {
+  const args = argumentNodes(call);
+  const [first] = args;
+  if (args.length !== 1 || first === undefined) return false;
+  const argument = unwrapValue(first);
+  if (argument === undefined) return false;
+  const isPluginCall = (call: AstNode): boolean =>
+    facts.callNodes.has(call) ||
+    (isNode(call.callee) && scope.bindings.get(call.callee)?.imported !== undefined);
+  if (CALL_TYPES.has(argument.type)) return isPluginCall(argument);
+  const name = identifierName(argument);
+  if (name === undefined)
+    return argument.type === 'ObjectExpression' && isLocalObject(argument, facts, 0);
+  const binding = scope.bindings.get(argument);
+  if (binding?.loopLists !== undefined)
+    return binding.loopLists.every((list) => isLocalList(list, facts, imports, 0));
+  if (binding?.imported !== undefined) return true;
+  const followed = followName(argument, name, 0, facts);
+  if (followed.kind !== 'node') return false;
+  return (
+    (CALL_TYPES.has(followed.node.type) && isPluginCall(followed.node)) ||
+    (followed.node.type === 'ObjectExpression' && isLocalObject(followed.node, facts, 0))
+  );
+}
+
+const PROMISE_MEMBERS: ReadonlySet<string> = new Set(['then', 'catch', 'finally']);
+
+function outsideValueWrappers(node: AstNode, scope: ConfigBindings): ConfigPosition | undefined {
+  let position = scope.positions.get(node);
+  while (position?.key === 'expression' && VALUE_WRAPPERS.has(position.parent.type))
+    position = scope.positions.get(position.parent);
+  return position;
+}
+
+function trackedMember(
+  member: AstNode,
+  pending: AstNode[],
+  scope: ConfigBindings,
+  facts: WalkFacts,
+  imports: ImportedLocals,
+): boolean {
+  const { name, constant } = memberKey(member);
+  if (!constant || (name !== undefined && PROMISE_MEMBERS.has(name))) return false;
+  const use = outsideValueWrappers(member, scope);
+  if (name === 'register') {
+    if (
+      use === undefined ||
+      !isCalleeOf(use.parent, use.key) ||
+      !localRegistration(use.parent, scope, facts, imports)
+    )
+      return false;
+    // Registration returns the same application.
+    pending.push(use.parent);
+  }
+  return (
+    use?.parent.type !== 'UpdateExpression' &&
+    !(use?.parent.type === 'AssignmentExpression' && use.key === 'left') &&
+    !(use?.parent.type === 'UnaryExpression' && use.parent.operator === 'delete')
+  );
+}
+
+function localFunction(binding: ConfigBinding | undefined): AstNode | undefined {
+  return binding?.values.length === 1 ? binding.fn : undefined;
+}
+
+/** Schedules the results of direct calls and checks every other reference to the helper. */
+function followFunctionCalls(
+  binding: ConfigBinding,
+  pending: AstNode[],
+  scope: ConfigBindings,
+  facts: WalkFacts,
+): boolean {
+  for (const use of binding.uses) {
+    if (!facts.valueReferences.has(use)) continue;
+    const position = outsideValueWrappers(use, scope);
+    if (position === undefined) return false;
+    const { parent, key } = position;
+    if (isCalleeOf(parent, key)) pending.push(parent);
+    else if (
+      parent.type !== 'ExportSpecifier' &&
+      parent.type !== 'ExportDefaultDeclaration' &&
+      parent.type !== 'TSExportAssignment'
+    )
+      return false;
+  }
+  return true;
+}
+
+/** Checks how the returning function is held and follows its named call sites. */
+function followReturnedApplication(
+  fn: AstNode,
+  pending: AstNode[],
+  scope: ConfigBindings,
+  facts: WalkFacts,
+): boolean {
+  if (!isFunctionNode(fn) || fn.generator === true) return false;
+  const outer = outsideValueWrappers(fn, scope);
+  const self = scope.functionBindings.get(fn);
+  if (fn.type === 'FunctionDeclaration' && self !== undefined) {
+    return localFunction(self) === fn && followFunctionCalls(self, pending, scope, facts);
+  }
+  if (outer?.parent.type !== 'ExportDefaultDeclaration') {
+    if (outer?.parent.type !== 'VariableDeclarator' || outer.key !== 'init') return false;
+    const target = outer.parent.id;
+    if (!isNode(target) || identifierName(target) === undefined) return false;
+    const binding = scope.bindings.get(target);
+    if (
+      binding === undefined ||
+      localFunction(binding) !== fn ||
+      !followFunctionCalls(binding, pending, scope, facts)
+    )
+      return false;
+  }
+  return self === undefined || followFunctionCalls(self, pending, scope, facts);
+}
+
+/** Follows application aliases, arguments and function results through their uses. */
+function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: ImportedLocals): boolean {
+  const pending = [...facts.applications];
+  const seenNodes = new Set<AstNode>();
+  const seenBindings = new Set<ConfigBinding>();
+  const returningFunctions = new Set<AstNode>();
+  const localCalls = new Map<
+    AstNode,
+    { readonly params: readonly unknown[]; readonly spread: number }
+  >();
+  const addBinding = (target: unknown): boolean => {
+    if (identifierName(target) === undefined || !isNode(target)) return false;
+    const bound = scope.bindings.get(target);
+    if (bound === undefined || bound.imported !== undefined) return false;
+    if (!seenBindings.has(bound)) {
+      seenBindings.add(bound);
+      for (const use of bound.uses) if (facts.valueReferences.has(use)) pending.push(use);
+    }
+    return true;
+  };
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (value === undefined || seenNodes.has(value)) continue;
+    seenNodes.add(value);
+    const position = scope.positions.get(value);
+    if (position === undefined) return false;
+    const { parent, key, index } = position;
+    if (
+      VALUE_WRAPPERS.has(parent.type) ||
+      parent.type === 'AwaitExpression' ||
+      (parent.type === 'ConditionalExpression' && key !== 'test') ||
+      (parent.type === 'LogicalExpression' && !(key === 'left' && parent.operator === '&&'))
+    ) {
+      pending.push(parent);
+    } else if (parent.type === 'VariableDeclarator' && key === 'init') {
+      if (!addBinding(parent.id)) return false;
+    } else if (parent.type === 'AssignmentExpression') {
+      if (parent.operator !== '=' && !LOGICAL_ASSIGNMENTS.has(parent.operator)) return false;
+      if (key === 'right' && !addBinding(parent.left)) return false;
+      if (key === 'right' || LOGICAL_ASSIGNMENTS.has(parent.operator)) pending.push(parent);
+    } else if (
+      key === 'object' &&
+      (parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression')
+    ) {
+      if (!trackedMember(parent, pending, scope, facts, imports)) return false;
+    } else if (CALL_TYPES.has(parent.type) && key === 'arguments') {
+      if (identifierName(value) === undefined) return false;
+      let call = localCalls.get(parent);
+      if (call === undefined) {
+        const callee = isNode(parent.callee) ? unwrapValue(parent.callee) : undefined;
+        const fn = callee === undefined ? undefined : localFunction(scope.bindings.get(callee));
+        if (fn === undefined || facts.argumentReaders.has(fn) || !Array.isArray(fn.params))
+          return false;
+        call = {
+          params: fn.params,
+          spread: argumentNodes(parent).findIndex((arg) => arg.type === 'SpreadElement'),
+        };
+        localCalls.set(parent, call);
+      }
+      if ((call.spread >= 0 && call.spread < index) || !addBinding(call.params[index]))
+        return false;
+    } else if (
+      parent.type === 'ReturnStatement' ||
+      (parent.type === 'ArrowFunctionExpression' && key === 'body')
+    ) {
+      const fn = parent.type === 'ReturnStatement' ? scope.returnOwners.get(parent) : parent;
+      if (fn === undefined) return false;
+      if (!returningFunctions.has(fn)) {
+        returningFunctions.add(fn);
+        if (!followReturnedApplication(fn, pending, scope, facts)) return false;
+      }
+    } else if (!(
+      parent.type === 'ExportDefaultDeclaration' ||
+      parent.type === 'ExportSpecifier' ||
+      parent.type === 'ExpressionStatement' ||
+      (parent.type === 'UnaryExpression' && parent.operator === '!') ||
+      isCompared(parent) ||
+      key === 'test' ||
+      (parent.type === 'LogicalExpression' && key === 'left')
+    ))
+      return false;
+  }
+  return true;
 }
 
 /** Whether every plugin of a list is visible: array literals, and the CLI's own lists. */
@@ -684,41 +930,32 @@ function isLocalList(
     return every(node.operator === '&&' ? [node.right] : [node.left, node.right]);
   if (node.type === 'NullLiteral' || node.type === 'BooleanLiteral') return true;
   if (CALL_TYPES.has(node.type)) {
-    const callee = identifierName(node.callee) ?? '';
     return (
-      facts.callNodes.has(node) || (imports.generatedLists.has(callee) && isImport(callee, facts))
+      facts.callNodes.has(node) ||
+      generatedExport(node.callee, facts, imports) === GENERATED_PLUGIN_LISTS.transport.name
     );
   }
   if (isDevtoolMember(node, 'devtool', 'plugins', facts)) return true;
   const name = identifierName(node);
   if (name === undefined) return false;
-  if (imports.generatedLists.has(name)) return isImport(name, facts);
-  const followed = followName(name, 0, facts);
+  if (generatedExport(node, facts, imports) !== undefined) return true;
+  const followed = followName(node, name, 0, facts);
   if (followed.kind === 'undefined') return true;
   return followed.kind === 'node' && every([followed.node]);
-}
-
-/** Whether a name is only the import, and no second declaration hides it. */
-function isImport(name: string, facts: WalkFacts): boolean {
-  return facts.declarations.get(name)?.count === 1;
 }
 
 /** Whether an options object is written here, with everything it spreads. */
 function isLocalObject(value: AstNode, facts: WalkFacts, depth: number): boolean {
   return spreadableValues(value, facts, depth).every(
     (object) =>
-      object.type === 'ObjectExpression' &&
-      nodeList(object.properties).every(
-        (entry) =>
-          entry.type !== 'SpreadElement' ||
-          (isNode(entry.argument) && isLocalObject(entry.argument, facts, depth + 1)),
-      ),
+      object === EMPTY_SPREAD ||
+      (object.type === 'ObjectExpression' &&
+        nodeList(object.properties).every((entry) =>
+          entry.type === 'SpreadElement'
+            ? isNode(entry.argument) && isLocalObject(entry.argument, facts, depth + 1)
+            : memberKey(entry).constant,
+        )),
   );
-}
-
-/** The package a specifier names, without Deno's inline `npm:`/`jsr:` prefix and version. */
-function packageOf(specifier: string): string {
-  return specifier.replace(/^(?:npm|jsr):\/?(@[^/]+\/[^@/]+)(?:@[^/]*)?$/, '$1');
 }
 
 /**
@@ -737,32 +974,23 @@ function inspectIdentifier(
   if (name === undefined) return;
   if (name === 'envFilePath') facts.nameUses.add(parent ?? node);
   // An import binding is recorded at its declaration node.
-  if (frame.insideImport) return;
+  if (frame.insideImport || (parent?.type === 'TSImportEqualsDeclaration' && key === 'id')) return;
   if (frame.binding) {
-    declare(facts, name);
-    if (
-      parent?.type === 'VariableDeclarator' &&
-      key === 'id' &&
-      frame.constKind === 'const' &&
-      isNode(parent.init)
-    )
-      declarationsOf(facts, name).init = parent.init;
+    count(facts.declarations, name);
     return;
   }
-  const isKeyish =
-    (key === 'key' &&
-      (parent?.type === 'ObjectProperty' || parent?.type === 'ObjectMethod') &&
-      parent.computed !== true) ||
-    ((parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression') &&
-      key === 'property' &&
-      parent.computed !== true);
-  if (isKeyish) return;
+  if (!isValueReference(frame)) return;
   // A recognised call, and a copy made for one, leave the object as it is.
   const unchanged =
     frame.inOptions &&
     (parent?.type === 'SpreadElement' || (parent !== undefined && facts.callNodes.has(parent)));
-  reference(facts, name);
-  if (!unchanged) facts.changeable.add(name);
+  const binding = facts.scope?.bindings.get(node);
+  if (binding !== undefined) {
+    facts.valueReferences.add(node);
+    if (binding.argumentsOwner !== undefined) facts.argumentReaders.add(binding.argumentsOwner);
+    count(facts.references, binding);
+    if (!unchanged) facts.changeable.add(binding);
+  }
   if (functionLocals.has(name) && !isCalleeOf(parent, key)) {
     // The recognised factory appears as a value: it can be bound to another
     // name, so no call of that name can be trusted either.
@@ -794,15 +1022,14 @@ function inspectText(frame: WalkFrame, facts: WalkFacts): void {
  * cannot change, a name on the way that is referenced more than once may only
  * be given to recognised calls: any other reference could change it.
  */
-function followName(name: string, steps: number, facts: WalkFacts): FollowedValue {
-  if (name === 'undefined' && !facts.declarations.has('undefined')) return { kind: 'undefined' };
+function followName(node: AstNode, name: string, steps: number, facts: WalkFacts): FollowedValue {
+  const binding = facts.scope?.bindings.get(node);
+  if (name === 'undefined' && binding === undefined) return { kind: 'undefined' };
   if (steps >= FOLLOW_LIMIT) return { kind: 'unknown' };
-  const entry = facts.declarations.get(name);
-  if (entry === undefined || entry.count !== 1 || entry.init === undefined)
-    return { kind: 'unknown' };
-  const value = followValue(entry.init, steps + 1, facts);
+  if (binding?.constant === undefined || binding.values.length !== 1) return { kind: 'unknown' };
+  const value = followValue(binding.constant, steps + 1, facts);
   if (value.kind !== 'node' || CONSTANT_LITERALS.has(value.node.type)) return value;
-  return (facts.references.get(name) ?? 0) > 1 && facts.changeable.has(name)
+  return (facts.references.get(binding) ?? 0) > 1 && facts.changeable.has(binding)
     ? { kind: 'unknown' }
     : value;
 }
@@ -824,7 +1051,7 @@ function followValue(node: AstNode, steps: number, facts: WalkFacts): FollowedVa
   const inner = unwrapValue(node);
   if (inner === undefined) return { kind: 'unknown' };
   const name = identifierName(inner);
-  if (name !== undefined) return followName(name, steps, facts);
+  if (name !== undefined) return followName(inner, name, steps, facts);
   return { kind: 'node', node: inner };
 }
 
@@ -855,7 +1082,7 @@ function pathDeclaration(value: string): EnvFileDeclaration {
 }
 
 /**
- * The paths a value declares (R5): a string literal, a template literal
+ * The paths a value declares: a string literal, a template literal
  * without substitutions, or a non-empty list of those — each name followed —
  * and every path {@linkcode readEnvFilePath} accepts. The value `undefined`
  * declares none; everything else cannot be read.
@@ -903,7 +1130,7 @@ function declaredPaths(node: AstNode, facts: WalkFacts): EnvFileDeclaration {
  * the reader cannot evaluate — could name any property.
  */
 function memberKey(entry: AstNode): { readonly name?: string; readonly constant: boolean } {
-  const key = isNode(entry.key) ? entry.key : entry;
+  const key = isNode(entry.key) ? entry.key : isNode(entry.property) ? entry.property : entry;
   if (entry.computed !== true) {
     const name = identifierName(key) ?? stringValue(key);
     // It sets the object the missing properties are read from.
@@ -912,6 +1139,8 @@ function memberKey(entry: AstNode): { readonly name?: string; readonly constant:
   }
   const inner = unwrapValue(key);
   if (inner === undefined) return { constant: false };
+  if (inner.type === 'NumericLiteral' && typeof inner.value === 'number')
+    return { name: String(inner.value), constant: true };
   if (inner.type === 'StringLiteral') {
     const name = stringValue(inner);
     return name === undefined ? { constant: false } : { name, constant: true };
@@ -928,10 +1157,26 @@ function propertyValue(entry: AstNode): AstNode {
   return isNode(entry.value) ? entry.value : entry;
 }
 
-/** Whether an ordinary property's value is the identifier `undefined`. */
-function isUndefinedValue(entry: AstNode): boolean {
-  const value = unwrapValue(propertyValue(entry));
-  return value !== undefined && identifierName(value) === 'undefined';
+/** Classifies the value that an explicit instance property writes. */
+function instanceValue(node: AstNode, facts: WalkFacts): ObjectReading['instance'] {
+  let value = node;
+  for (let depth = 0; depth <= SPREAD_DEPTH_LIMIT; depth++) {
+    if (++facts.spreadWork > SPREAD_WORK_LIMIT) return 'maybe';
+    const followed = followValue(value, 0, facts);
+    if (followed.kind === 'undefined') return 'clear';
+    if (followed.kind === 'unknown') return 'maybe';
+    const inner = followed.node;
+    if (inner.type === 'AwaitExpression' && isNode(inner.argument)) {
+      value = inner.argument;
+      continue;
+    }
+    return inner.type === 'ObjectExpression' ||
+      inner.type === 'NewExpression' ||
+      facts.loadCalls.has(inner)
+      ? 'set'
+      : 'maybe';
+  }
+  return 'maybe';
 }
 
 /** Charges one more reading of a literal, and says whether the limit still allows it. */
@@ -943,12 +1188,13 @@ function withinWork(literal: AstNode, facts: WalkFacts): boolean {
 
 /** What a spread past the limits reads as: no object literal, so anything. */
 const UNREAD_VALUE: AstNode = { type: 'Unread' };
+const EMPTY_SPREAD: AstNode = { type: 'EmptySpread' };
 
 /**
  * The values a spread argument can spread: the literal itself, both branches
  * of a condition, the right side of `c && a`, or a name followed by the
  * declaration rules. Anything else is an unknown shape; `undefined`, `null`
- * and `false` spread nothing. Depth-bounded, so a hostile tree ends.
+ * and `false` spread nothing. Depth-bounded, so nested spreads stay bounded.
  */
 function spreadableValues(node: AstNode, facts: WalkFacts, depth: number): readonly AstNode[] {
   const inner = unwrapValue(node);
@@ -971,78 +1217,55 @@ function spreadableValues(node: AstNode, facts: WalkFacts, depth: number): reado
     return [...consequent, ...alternate];
   }
   if (inner.type === 'LogicalExpression' && inner.operator === '&&' && isNode(inner.right)) {
-    return spreadableValues(inner.right, facts, depth + 1);
+    return [EMPTY_SPREAD, ...spreadableValues(inner.right, facts, depth + 1)];
   }
-  if (inner.type === 'NullLiteral') return [];
-  if (inner.type === 'BooleanLiteral' && inner.value === false) return [];
-  if (isDevtoolMember(inner, 'sources', 'config', facts)) return [];
+  if (inner.type === 'NullLiteral') return [EMPTY_SPREAD];
+  if (inner.type === 'BooleanLiteral' && inner.value === false) return [EMPTY_SPREAD];
+  if (isDevtoolMember(inner, 'sources', 'config', facts)) return [EMPTY_SPREAD];
   if (inner.type === 'Identifier') {
     const name = identifierName(inner);
     if (name === undefined) return [inner];
-    const followed = followName(name, 0, facts);
-    if (followed.kind === 'undefined') return [];
+    const followed = followName(inner, name, 0, facts);
+    if (followed.kind === 'undefined') return [EMPTY_SPREAD];
     if (followed.kind === 'node') return spreadableValues(followed.node, facts, depth + 1);
     return [inner];
   }
   return [inner];
 }
 
-/**
- * Whether a property is certainly absent from an object literal: no member of
- * any kind writes it, and every spread spreads only literals that themselves
- * certainly lack it.
- */
-function certainlyAbsent(literal: AstNode, prop: string, facts: WalkFacts, depth: number): boolean {
-  if (depth > SPREAD_DEPTH_LIMIT) return false;
-  for (const entry of nodeList(literal.properties)) {
-    if (entry.type === 'SpreadElement') {
-      if (!isNode(entry.argument)) return false;
-      for (const value of spreadableValues(entry.argument, facts, depth + 1)) {
-        if (value.type !== 'ObjectExpression') return false;
-        if (!certainlyAbsent(value, prop, facts, depth + 1)) return false;
-      }
-      continue;
-    }
-    const key = memberKey(entry);
-    if (!key.constant || key.name === prop) return false;
-  }
-  return true;
-}
-
-/**
- * What a spread argument contributes: for the property, `absent` only when
- * every value it can spread is an object literal the property is certainly
- * absent from; for `instance`, `maybe` when any of those literals sets or may
- * set it. Depth-bounded, so a hostile tree ends.
- */
+/** Combines alternatives after applying each spread to the preceding instance state. */
 function spreadReading(
   argument: AstNode,
   prop: string,
+  instance: ObjectReading['instance'],
   facts: WalkFacts,
   depth: number,
 ): SpreadReading {
-  const reading: SpreadReading = { prop: 'absent', instance: 'clear' };
   if (depth > SPREAD_DEPTH_LIMIT) return { prop: 'maybe', instance: 'maybe' };
+  let spreadProp: SpreadReading['prop'] = 'absent';
+  let spreadInstance: ObjectReading['instance'] | undefined;
   for (const value of spreadableValues(argument, facts, depth + 1)) {
-    if (value.type !== 'ObjectExpression') {
-      reading.prop = 'maybe';
-      reading.instance = 'maybe';
-      continue;
+    let alternative = instance;
+    if (value.type === 'ObjectExpression') {
+      const nested = readObject(value, prop, facts, depth + 1);
+      if (nested.prop.kind !== 'clear') spreadProp = 'maybe';
+      if (nested.instance !== 'untouched') alternative = nested.instance;
+    } else if (value !== EMPTY_SPREAD) {
+      spreadProp = 'maybe';
+      alternative = 'maybe';
     }
-    if (!certainlyAbsent(value, prop, facts, depth + 1)) reading.prop = 'maybe';
-    const nested = readObject(value, prop, facts, depth + 1);
-    if (nested.instance !== 'clear') reading.instance = 'maybe';
+    if (spreadInstance === undefined) spreadInstance = alternative;
+    else if (spreadInstance !== alternative) spreadInstance = 'maybe';
   }
-  return reading;
+  return { prop: spreadProp, instance: spreadInstance ?? instance };
 }
 
 /**
  * Reads an object literal in order, the last member that touches a name
  * winning: an ordinary property sets its value, a getter, setter or method or
- * an unevaluable computed key makes it unknown, and a spread that might
- * supply it makes it unknown too. An ordinary `instance` property whose value
- * is not `undefined` sets `instance`; anything else that could write
- * `instance` makes it `maybe`.
+ * an unevaluable computed key can make it unknown. Instance writes preserve
+ * the distinction between a set, cleared and uncertain value, including when
+ * a spread supplies the write.
  */
 function readObject(
   literal: AstNode,
@@ -1050,7 +1273,7 @@ function readObject(
   facts: WalkFacts,
   depth: number,
 ): ObjectReading {
-  let instance: ObjectReading['instance'] = 'clear';
+  let instance: ObjectReading['instance'] = 'untouched';
   let propState: ObjectReading['prop'] = { kind: 'clear' };
   for (const entry of nodeList(literal.properties)) {
     if (entry.type === 'SpreadElement') {
@@ -1068,12 +1291,12 @@ function readObject(
         // One literal, spread as it is: its members count as if written here.
         const copied = readObject(whole.literal, prop, facts, depth + 1);
         if (copied.prop.kind !== 'clear') propState = copied.prop;
-        if (copied.instance !== 'clear') instance = copied.instance;
+        if (copied.instance !== 'untouched') instance = copied.instance;
         continue;
       }
-      const reading = spreadReading(entry.argument, prop, facts, depth + 1);
+      const reading = spreadReading(entry.argument, prop, instance, facts, depth + 1);
       if (reading.prop !== 'absent') propState = { kind: 'unknown' };
-      if (reading.instance !== 'clear' && instance === 'clear') instance = 'maybe';
+      instance = reading.instance;
       continue;
     }
     const key = memberKey(entry);
@@ -1089,7 +1312,7 @@ function readObject(
         ? { kind: 'unknown' }
         : { kind: 'value', node: propertyValue(entry), member: entry };
     else if (key.name === 'instance')
-      instance = methodish || !isUndefinedValue(entry) ? 'set' : 'clear';
+      instance = methodish ? 'maybe' : instanceValue(propertyValue(entry), facts);
   }
   return { instance, prop: propState };
 }
@@ -1120,10 +1343,10 @@ type CallAnswer =
   | { readonly kind: 'paths'; readonly paths: readonly string[] }
   | { readonly kind: 'absent' }
   | { readonly kind: 'unreadable' }
-  | { readonly kind: 'instance'; readonly beside: CallAnswer };
+  | { readonly kind: 'instance'; readonly beside: EnvFileDeclaration; readonly certain: boolean };
 
 /** Turns a property reading into the call's answer. */
-function answerOfProp(reading: ObjectReading['prop'], facts: WalkFacts): CallAnswer {
+function answerOfProp(reading: ObjectReading['prop'], facts: WalkFacts): EnvFileDeclaration {
   if (reading.kind === 'clear') return { kind: 'absent' };
   if (reading.kind === 'unknown') return { kind: 'unreadable' };
   facts.answered.add(reading.member);
@@ -1134,13 +1357,12 @@ function answerOfProp(reading: ObjectReading['prop'], facts: WalkFacts): CallAns
 function answerOfOptions(literal: AstNode, facts: WalkFacts): CallAnswer {
   if (!withinWork(literal, facts)) return { kind: 'unreadable' };
   const reading = readObject(literal, 'envFilePath', facts, 0);
-  if (reading.instance === 'set')
+  if (reading.instance === 'set' || reading.instance === 'maybe')
     return {
       kind: 'instance',
       beside: answerOfProp(reading.prop, facts),
+      certain: reading.instance === 'set',
     };
-  // It loads `envFilePath`, or ignores it for an instance: no telling which.
-  if (reading.instance === 'maybe') return { kind: 'unreadable' };
   return answerOfProp(reading.prop, facts);
 }
 
@@ -1190,46 +1412,30 @@ function sameDeclaration(left: Definite, right: Definite): boolean {
 }
 
 /**
- * What a configuration's `envFilePath` property says, read from the parsed
- * syntax tree without executing it.
+ * Reads `setu.config.ts` without executing it. Recognises imported
+ * `ConfigPlugin` and `loadConfig` from `@setu-ts/config-plugin`,
+ * and `createApplication` from `@setu-ts/kernel`. It also reads the `config`
+ * options of `createRestApp`, `createMicroserviceApp`, `createFullStackApp`,
+ * `createFullStackAppFromConfig`, and the three starter plugin-list builders
+ * (`buildRestPlugins`, `buildMicroservicePlugins`, `buildFullStackPlugins`).
+ * Renamed and namespace imports retain their meaning.
  *
- * - `paths`: the file the application loads is certain. Every path is a
- *   string literal (or a template literal without substitutions, or a name
- *   bound once to one), each valid by {@linkcode readEnvFilePath}, declared
- *   by a call the reader recognises — `ConfigPlugin(options)` and
- *   `loadConfig(runtime, options)` from `@setu-ts/config-plugin`, a starter
- *   factory's `config` arm from the starter packages — or by several such
- *   calls that agree. ConfigPlugin loads them in order and an earlier file
- *   overrides a later one.
- * - `absent`: this file sets no `envFilePath` — it holds no recognised call,
- *   its calls set none, or one sets it explicitly to `undefined` — and it puts
- *   the application together itself: `createApp`, the options and every plugin
- *   list are written here or by the CLI, and no `import()` loads a module that
- *   could hold them. One plugin imported ready-made from
- *   another file still reads `absent`.
- * - `unreadable`: anything else. A value the reader cannot prove (a
- *   computed string, a name it cannot follow, a spread it cannot bound), a
- *   call used through another name, calls that disagree, a set `instance`
- *   option with no other answer, a use of the name the reader did not read,
- *   and a file that does not parse all read `unreadable`, and the commands
- *   then refuse to write rather than put a secret in a file the application
- *   does not load.
- *
- * Options that set `instance` give no answer of their own, because the
- * configuration was loaded somewhere else. A path written beside `instance`
- * must agree with the other calls: it applies when the instance is undefined. The walk visits each node a constant
- * number of times through an explicit stack, so a large or deeply nested file
- * ends.
+ * - `paths` means the loading options establish the same validated literal
+ *   path or ordered list, and the configuration neither re-exports the
+ *   application nor returns an application built by another module. A
+ *   possibly unset instance must have a matching fallback path.
+ * - `absent` means the file is empty, or it builds the application here with
+ *   visible options and plugin lists, and the loading calls establish no
+ *   path. Application aliases and helper results may be used through visible
+ *   local calls, constant member reads or exports. Promise continuation
+ *   members and returns through unsupported functions make absence uncertain.
+ *   The CLI can apply the runtime's dotenv convention to `absent`.
+ * - `unreadable` covers forwarded applications, unknown or conflicting
+ *   loading options, and missing or externally used application composition
+ *   when no path is known. The caller can report the value for manual setup.
  *
  * @param configSource - The project's `setu.config.ts` text
  * @returns The declaration's kind, with its validated paths when it has them
- * @example Reading what a generated project loads
- * ```typescript
- * const declaration = await envFileDeclaration(configText);
- * // Never `.env.test`, which is committed.
- * const file = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
- * if (file !== undefined) writeSecret(file);
- * ```
  */
 export async function envFileDeclaration(configSource: string): Promise<EnvFileDeclaration> {
   const parser = await loadConfigParser();
@@ -1237,19 +1443,42 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   if (parsed === undefined) return { kind: 'unreadable' };
   const functionLocals = new Map<string, { readonly specifier: string; readonly name: string }>();
   const namespaceLocals = new Map<string, string>();
-  const generatedLists = new Set<string>();
-  const all = new Set<string>();
+  const generatedLists = new Map<string, string>();
+  const ownedBindings = new Set<string>();
+  const ownedNamespaces = new Set<string>();
+  const sourcesModule = `./${DEVTOOL_SOURCES_MODULE}`;
+  let generatedUntrusted = false;
+  let sourcesUntrusted = false;
   let factoryElsewhere = false;
   let devtoolSources = false;
   // One import can bind thousands of names, so its package is read once.
   const packages = new Map<string, string>();
-  for (const binding of valueImports(parsed.program)) {
-    all.add(binding.local);
-    devtoolSources ||=
-      binding.local === 'DEVTOOL_SOURCES' &&
-      binding.imported === 'DEVTOOL_SOURCES' &&
-      binding.specifier === `./${DEVTOOL_SOURCES_MODULE}`;
-    if (isGeneratedList(binding.specifier, binding.imported)) generatedLists.add(binding.local);
+  const managedModules = new Set([
+    sourcesModule,
+    ...Object.values(GENERATED_PLUGIN_LISTS).map((list) => list.specifier),
+  ]);
+  const resolved = new Map<string, string>();
+  const valueBindings = valueImports(parsed.program);
+  for (const binding of valueBindings) {
+    let module = resolved.get(binding.specifier);
+    if (module === undefined) {
+      const candidates = resolveCandidates('setu.config.ts', binding.specifier);
+      module =
+        candidates.map((path) => `./${path}`).find((path) => managedModules.has(path)) ??
+        binding.specifier;
+      resolved.set(binding.specifier, module);
+    }
+    if (binding.imported === undefined) ownedNamespaces.add(module);
+    if (module === sourcesModule && binding.imported === 'DEVTOOL_SOURCES') {
+      sourcesUntrusted ||= ownedBindings.has('DEVTOOL_SOURCES');
+      ownedBindings.add('DEVTOOL_SOURCES');
+      devtoolSources ||= binding.specifier === sourcesModule && binding.local === 'DEVTOOL_SOURCES';
+    }
+    if (binding.imported !== undefined && isGeneratedList(module, binding.imported)) {
+      generatedUntrusted ||= ownedBindings.has(binding.imported);
+      ownedBindings.add(binding.imported);
+      if (binding.specifier === module) generatedLists.set(binding.local, binding.imported);
+    }
     const specifier = packages.get(binding.specifier) ?? packageOf(binding.specifier);
     packages.set(binding.specifier, specifier);
     const names = RECOGNIZED_EXPORTS.get(specifier);
@@ -1262,20 +1491,36 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
     else if (names.includes(binding.imported))
       functionLocals.set(binding.local, { specifier, name: binding.imported });
   }
+  sourcesUntrusted ||= ownedNamespaces.has(sourcesModule);
+  for (const list of Object.values(GENERATED_PLUGIN_LISTS))
+    generatedUntrusted ||= ownedNamespaces.has(list.specifier);
   const imports: ImportedLocals = {
     functions: functionLocals,
     namespaces: namespaceLocals,
     generatedLists,
-    devtoolSources,
-    all,
+    devtoolSources: devtoolSources && !sourcesUntrusted,
+    generatedUntrusted,
   };
-  const facts = collectFacts(parsed.program, imports);
+  const canBuild =
+    [...functionLocals.values()].some((factory) => BUILDERS.has(factory.name)) ||
+    [...namespaceLocals.values()].some((module) => APPLICATION_BUILDERS.has(module));
+  const indexed =
+    functionLocals.size > 0 || namespaceLocals.size > 0
+      ? indexConfigBindings(parsed.program, valueBindings, canBuild)
+      : undefined;
+  const facts = collectFacts(parsed.program, imports, indexed);
+  const sourcesBinding = indexed?.top.get('DEVTOOL_SOURCES');
+  facts.devtoolChangeable ||=
+    sourcesUntrusted ||
+    (devtoolSources && sourcesBinding !== undefined && facts.references.get(sourcesBinding) !== 1);
   facts.delegated ||= factoryElsewhere;
   // A second declaration can shadow the import, so a call may be another function's.
   const shadowed = [...functionLocals.keys(), ...namespaceLocals.keys()].some(
-    (local) => facts.declarations.get(local)?.count !== 1,
+    (local) => facts.declarations.get(local) !== 1,
   );
   if (facts.misused || shadowed) return { kind: 'unreadable' };
+  const hasApplication = facts.applications.length > 0;
+  if (isForwarded(parsed.program, indexed)) return { kind: 'unreadable' };
   const answers: CallAnswer[] = [];
   for (const call of facts.calls) {
     const answer = resolveCall(call, facts);
@@ -1304,12 +1549,23 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
     answers.some(
       (answer) =>
         answer.kind === 'instance' &&
-        answer.beside.kind !== 'absent' &&
+        !answer.certain &&
         !(answer.beside.kind === 'paths' && sameDeclaration(answer.beside, result as Definite)),
     )
   )
     return { kind: 'unreadable' };
-  if (result.kind === 'absent' && !isComposedHere(parsed.program, facts, imports))
+  if (
+    result.kind === 'absent' &&
+    configSource.trim() !== '' &&
+    (!hasApplication ||
+      indexed === undefined ||
+      facts.delegated ||
+      facts.generatedUntrusted ||
+      facts.devtoolChangeable ||
+      !facts.lists.every((list) => isLocalList(list, facts, imports, 0)) ||
+      !facts.appOptions.every((options) => isLocalObject(options, facts, 0)) ||
+      !usesAreLocal(indexed, facts, imports))
+  )
     return { kind: 'unreadable' };
   // Another use of the name could change what the application loads, so it
   // forbids `absent` — only a certain `paths` answer may ignore it.

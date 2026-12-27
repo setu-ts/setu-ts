@@ -21,11 +21,11 @@
  * - a Cloudflare Workers project reads none: Wrangler owns `.dev.vars`, and
  *   the generated Workers start script carries no dotenv flag;
  * - a declared `envFilePath` reads every declared path, in the declared order;
- * - no declaration — or no configuration text at all — reads `.env` on Node
+ * - a confirmed absence or no configuration text reads `.env` on Node
  *   and Bun and nothing on Deno, matching `resolveEnvFile`;
  * - a configuration the CLI's bounded reader cannot read as text (a symbolic
  *   link, a file over 1 MiB, bytes that are not UTF-8), or a declaration the
- *   reader cannot prove names literal paths (`unreadable`), reads nothing and
+ *   reader cannot resolve (`unreadable`), reads nothing and
  *   says so once on stderr, naming the configuration's `envFilePath` — never a
  *   refusal of the command, which imports the configuration as before.
  *

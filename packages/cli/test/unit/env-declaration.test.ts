@@ -30,6 +30,7 @@ import {
   BASELINE_PAIRS,
 } from '../fixtures/capture-template-baseline.ts';
 
+const KERNEL_IMPORT = "import { createApplication } from '@setu-ts/kernel';";
 const SHARED_IMPORT =
   "import { createApplication } from '@setu-ts/kernel';\nimport { shared } from './src/plugins.ts';";
 const PATHS_LOCAL: EnvFileDeclaration = { kind: 'paths', paths: ['.env.local'] };
@@ -132,7 +133,7 @@ const READINGS: readonly ReadingRow[] = [
   [
     'loadConfig beside an instance-only ConfigPlugin',
     `${CONFIG_IMPORT}\nloadConfig(runtime, { envFilePath: '.env.local' });\nConfigPlugin({ instance: config });`,
-    PATHS_LOCAL,
+    UNREADABLE,
   ],
   [
     'shorthand of a const above',
@@ -217,21 +218,29 @@ const READINGS: readonly ReadingRow[] = [
     PATHS_LOCAL,
   ],
   // absent
-  ['an empty options object', `${CONFIG_ONLY_IMPORT}\nConfigPlugin({});`, ABSENT],
-  ['no options at all', `${CONFIG_ONLY_IMPORT}\nConfigPlugin();`, ABSENT],
+  [
+    'an empty options object',
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\nConfigPlugin({});`,
+    ABSENT,
+  ],
+  [
+    'no options at all',
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\nConfigPlugin();`,
+    ABSENT,
+  ],
   [
     'the value undefined',
-    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: undefined });`,
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: undefined });`,
     ABSENT,
   ],
   [
     'a commented-out declaration',
-    `${CONFIG_ONLY_IMPORT}\n// envFilePath: '.env.local'\nConfigPlugin({});`,
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\n// envFilePath: '.env.local'\nConfigPlugin({});`,
     ABSENT,
   ],
   [
     'the name inside an unrelated string',
-    `${CONFIG_ONLY_IMPORT}\nconst note = "envFilePath: 'x.env'";\nConfigPlugin({});`,
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\nconst note = "envFilePath: 'x.env'";\nConfigPlugin({});`,
     ABSENT,
   ],
   [
@@ -245,9 +254,13 @@ const READINGS: readonly ReadingRow[] = [
     `${FULL_STACK_IMPORT}\ncreateFullStackAppFromConfig((built) => ({ port: 3000 }));`,
     ABSENT,
   ],
-  ['loadConfig without its options', `${CONFIG_IMPORT}\nloadConfig(runtime);`, ABSENT],
   [
-    'no recognised call and no use of the name',
+    'loadConfig without its options',
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_IMPORT}\nloadConfig(runtime);`,
+    ABSENT,
+  ],
+  [
+    'a local application with no loading options',
     "import { createApplication } from '@setu-ts/kernel';\nexport const app = createApplication({});",
     ABSENT,
   ],
@@ -367,10 +380,10 @@ const READINGS: readonly ReadingRow[] = [
     UNREADABLE,
   ],
   [
-    'a name declared twice',
+    'a top-level path with a shadowing parameter',
     `${CONFIG_ONLY_IMPORT}\nconst envFilePath = 'a.env';\nfunction f(envFilePath) {\n  return envFilePath;\n}\n` +
       `ConfigPlugin({ envFilePath });`,
-    UNREADABLE,
+    { kind: 'paths', paths: ['a.env'] },
   ],
   [
     'a let binding',
@@ -499,7 +512,7 @@ const READINGS: readonly ReadingRow[] = [
   ],
   [
     "one of the project's own plugins imported",
-    `import { audit } from './src/audit.ts';\ncreateApplication({ plugins: [audit()] });`,
+    `${KERNEL_IMPORT}\nimport { audit } from './src/audit.ts';\ncreateApplication({ plugins: [audit()] });`,
     ABSENT,
   ],
   [
@@ -519,12 +532,12 @@ const READINGS: readonly ReadingRow[] = [
   ],
   [
     "the CLI's own plugin list of a workspace member",
-    "import { transportPlugins } from './src/transport/index.ts';\ncreateApplication({ plugins: [a(), ...transportPlugins()] });",
+    `${KERNEL_IMPORT}\nimport { transportPlugins } from './src/transport/index.ts';\ncreateApplication({ plugins: [a(), ...transportPlugins()] });`,
     ABSENT,
   ],
   [
     'the list of plugins the CLI generates',
-    "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\ncreateApplication({ plugins: [a(), ...GENERATED_PLUGINS] });",
+    `${KERNEL_IMPORT}\nimport { GENERATED_PLUGINS } from './src/plugins/index.ts';\ncreateApplication({ plugins: [a(), ...GENERATED_PLUGINS] });`,
     ABSENT,
   ],
   [
@@ -630,12 +643,12 @@ const READINGS: readonly ReadingRow[] = [
   ],
   [
     'a plugin list written here behind a condition',
-    `const base = [X()];\ncreateApplication({ plugins: [...base, ...(flag ? [Y()] : [])] });`,
+    `${KERNEL_IMPORT}\nconst base = [X()];\ncreateApplication({ plugins: [...base, ...(flag ? [Y()] : [])] });`,
     ABSENT,
   ],
   [
     'two loops that bind the same name',
-    `import { GENERATED_PLUGINS } from './src/plugins/index.ts';\nfor (const generated of MIDDLEWARE) app.middleware.add(generated);\nfor (const generated of GENERATED_PLUGINS) app.register(generated);`,
+    `${KERNEL_IMPORT}\nimport { GENERATED_PLUGINS } from './src/plugins/index.ts';\nconst app = createApplication({});\nfor (const generated of MIDDLEWARE) app.middleware.add(generated);\nfor (const generated of GENERATED_PLUGINS) app.register(generated);`,
     ABSENT,
   ],
   [
@@ -719,7 +732,7 @@ const READINGS: readonly ReadingRow[] = [
   ],
   ...['node:fs', 'bun:sqlite', '@setu-ts/logger-plugin'].map((specifier): ReadingRow => [
     `an import() of ${specifier}`,
-    `await import('${specifier}');\ncreateApplication({ plugins: [] });`,
+    `${KERNEL_IMPORT}\nawait import('${specifier}');\ncreateApplication({ plugins: [] });`,
     ABSENT,
   ]),
   [
@@ -733,6 +746,897 @@ const READINGS: readonly ReadingRow[] = [
     UNREADABLE,
   ],
 ];
+
+const KERNEL = KERNEL_IMPORT + '\n';
+const CONFIG = CONFIG_IMPORT + '\n';
+const NAMESPACE = NAMESPACE_IMPORT + '\n';
+const IMPORTED_FACTORY = "import { createRealApp } from './src/real.ts';\n";
+const IMPORTED_LIST = "import { list } from './plugins.ts';\n";
+const IMPORTED_HELPER = "import { setup } from './plugins.ts';\n";
+const GENERATED_LIST = "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\n";
+const TRANSPORT_LIST =
+  "import { runtimeOptions, transportPlugins } from './src/transport/index.ts';\n";
+const SOURCES_IMPORT = "import { DEVTOOL_SOURCES } from './src/devtool/diagnostics.ts';\n";
+const BUILD_APP = 'createApplication({ plugins: [] })',
+  PATH_PLUGIN = "ConfigPlugin({ envFilePath: 'local.env' })";
+const app = (body: string, params = '') => `export function createApp(${params}) { ${body} }\n`;
+const dev = (before: string, after = '') =>
+  KERNEL +
+  CONFIG +
+  "import { more } from './more.ts';\n" +
+  app(
+    `${before} return createApplication({ plugins: [ConfigPlugin({}), ...(devtool?.plugins ?? [])] });`,
+    'devtool',
+  ) +
+  after;
+const inst = (options: string, pre = '', params = '') =>
+  KERNEL +
+  CONFIG +
+  "import { shared } from './c.ts';\n" +
+  `export async function createApp(${params}) { ${pre} return createApplication({ plugins: [ConfigPlugin(${options})] }); }\n`;
+const alias = (line: string, call: string) =>
+  KERNEL +
+  NAMESPACE +
+  line +
+  "\nimport { options } from './options.ts';\n" +
+  app(`const app = ${BUILD_APP}; app.register(${call}); return app;`);
+const COMPOSITION_CASES: readonly [string, 'absent' | 'unreadable' | 'local.env', string][] = [
+  // Application composition
+  ['own app, nothing hidden', 'absent', KERNEL + app(`return ${BUILD_APP};`)],
+  [
+    'own app through members only',
+    'absent',
+    KERNEL +
+      "import { registerRoutes } from './r.ts';\n" +
+      app(
+        `const app = ${BUILD_APP}; app.middleware.add(m); registerRoutes(app.router, app.services); return app;`,
+      ),
+  ],
+  [
+    'app assigned, tested and compared',
+    'absent',
+    KERNEL +
+      'let app;\n' +
+      app(`if (!app) app = ${BUILD_APP}; if (app !== undefined) return app; return app;`),
+  ],
+  [
+    'app passed to an imported function',
+    'unreadable',
+    KERNEL + IMPORTED_HELPER + app(`const app = ${BUILD_APP}; setup(app); return app;`),
+  ],
+  [
+    'app passed on, ConfigPlugin without a path',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      IMPORTED_HELPER +
+      app(
+        'const app = createApplication({ plugins: [ConfigPlugin({})] }); setup(app); return app;',
+      ),
+  ],
+  [
+    'app passed on, path written',
+    'local.env',
+    KERNEL +
+      CONFIG +
+      IMPORTED_HELPER +
+      app(`const app = createApplication({ plugins: [${PATH_PLUGIN}] }); setup(app); return app;`),
+  ],
+  [
+    'app passed on inside an object',
+    'unreadable',
+    KERNEL + IMPORTED_HELPER + app(`const app = ${BUILD_APP}; setup({ app }); return app;`),
+  ],
+  [
+    'app passed on under another name',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      app(`const app = ${BUILD_APP}; const same = app; setup(same); return app;`),
+  ],
+  [
+    'app passed on through a wrapper',
+    'unreadable',
+    KERNEL + IMPORTED_HELPER + app(`const app = ${BUILD_APP}; setup(app!); return app;`),
+  ],
+  [
+    'app passed on by await',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `export async function createApp() { const app = ${BUILD_APP}; await setup(app); return app; }\n`,
+  ],
+  [
+    'app given to a constructor',
+    'unreadable',
+    KERNEL +
+      "import { Shop } from './shop.ts';\n" +
+      app(`const app = ${BUILD_APP}; new Shop(app); return app;`),
+  ],
+  [
+    'app given to a method of an import',
+    'unreadable',
+    KERNEL +
+      "import * as shop from './shop.ts';\n" +
+      app(`const app = ${BUILD_APP}; shop.setup(app); return app;`),
+  ],
+  [
+    'new app passed on directly',
+    'unreadable',
+    KERNEL + IMPORTED_HELPER + app(`return setup(${BUILD_APP});`),
+  ],
+  [
+    'register taken off the app',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(`const app = ${BUILD_APP}; list.forEach(app.register, app); return app;`),
+  ],
+  [
+    'register destructured',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(
+        `const app = ${BUILD_APP}; const { register } = app; list.forEach(register); return app;`,
+      ),
+  ],
+  [
+    'app passed to a local function that registers a visible plugin',
+    'absent',
+    KERNEL +
+      CONFIG +
+      `function own(target) { target.register(ConfigPlugin({})); }\n` +
+      app(`const app = ${BUILD_APP}; own(app); return app;`),
+  ],
+  [
+    'app passed to a local function that passes it on',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `function own(target) { setup(target); }\n` +
+      app(`const app = ${BUILD_APP}; own(app); return app;`),
+  ],
+  [
+    'plugins of an imported list, for..of',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(`const app = ${BUILD_APP}; for (const p of list) app.register(p); return app;`),
+  ],
+  [
+    'plugins of an imported list, for..of a member',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(`const app = ${BUILD_APP}; for (const p of list) app.register(p.plugin); return app;`),
+  ],
+  [
+    'plugins of an imported list, by index',
+    'unreadable',
+    KERNEL + IMPORTED_LIST + app(`const app = ${BUILD_APP}; app.register(list[0]); return app;`),
+  ],
+  [
+    'plugins of an imported list, spread',
+    'unreadable',
+    KERNEL + IMPORTED_LIST + app(`const app = ${BUILD_APP}; app.register(...list); return app;`),
+  ],
+  [
+    'plugins of an imported list, forEach',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(`const app = ${BUILD_APP}; list.forEach((p) => app.register(p)); return app;`),
+  ],
+  [
+    'one imported plugin',
+    'absent',
+    KERNEL +
+      "import { shop } from './shop.ts';\n" +
+      app(`const app = ${BUILD_APP}; app.register(shop); return app;`),
+  ],
+  [
+    'one imported plugin factory',
+    'absent',
+    KERNEL +
+      "import { ShopPlugin } from './shop.ts';\n" +
+      app(`const app = ${BUILD_APP}; app.register(ShopPlugin()); return app;`),
+  ],
+  [
+    'renamed createApplication, imported options',
+    'unreadable',
+    "import { createApplication as make } from '@setu-ts/kernel';\nimport { options } from './o.ts';\n" +
+      app('return make(options);'),
+  ],
+  [
+    'renamed createApplication, own options',
+    'absent',
+    "import { createApplication as make } from '@setu-ts/kernel';\n" +
+      app('return make({ plugins: [] });'),
+  ],
+  [
+    'namespace createApplication, imported options',
+    'unreadable',
+    "import * as k from '@setu-ts/kernel';\nimport { options } from './o.ts';\n" +
+      app('return k.createApplication(options);'),
+  ],
+  [
+    'namespace createApplication, own options',
+    'absent',
+    "import * as k from '@setu-ts/kernel';\n" + app('return k.createApplication({ plugins: [] });'),
+  ],
+  [
+    'createApplication from another module',
+    'unreadable',
+    "import { createApplication } from './kernel.ts';\n" +
+      app('return createApplication({ plugins: [] });'),
+  ],
+  ['no application built here', 'unreadable', 'export const answer = 42;\n'],
+  [
+    'a class of another module',
+    'unreadable',
+    "import { App } from './app.ts';\n" + app('return new App();'),
+  ],
+  [
+    'a starter builds it',
+    'absent',
+    "import { createRestApp } from '@setu-ts/rest-starter';\n" + app('return createRestApp({});'),
+  ],
+  [
+    'a renamed starter builds it',
+    'absent',
+    "import { createRestApp as make } from '@setu-ts/rest-starter';\n" + app('return make({});'),
+  ],
+  // Application forwarding
+  [
+    're-exported createApp beside a path',
+    'unreadable',
+    CONFIG + `export { createApp } from './app.ts';\nexport const helper = () => ${PATH_PLUGIN};\n`,
+  ],
+  [
+    'imported then exported createApp beside a path',
+    'unreadable',
+    CONFIG +
+      `import { createApp } from './app.ts';\nexport { createApp };\nexport const helper = () => ${PATH_PLUGIN};\n`,
+  ],
+  [
+    'createApp returns an import, beside a path',
+    'unreadable',
+    CONFIG +
+      IMPORTED_FACTORY +
+      app('return createRealApp();') +
+      `export const helper = () => ${PATH_PLUGIN};\n`,
+  ],
+  [
+    'imported plugin list beside a path',
+    'local.env',
+    KERNEL +
+      CONFIG +
+      IMPORTED_LIST +
+      app(`return createApplication({ plugins: [${PATH_PLUGIN}, ...list] });`),
+  ],
+  [
+    'assigned, returned by a small function',
+    'unreadable',
+    IMPORTED_FACTORY +
+      'let app;\nconst current = () => app!;\n' +
+      app('app = createRealApp(); return current();'),
+  ],
+  [
+    'assigned, own app beside it',
+    'unreadable',
+    KERNEL +
+      IMPORTED_FACTORY +
+      `const spare = ${BUILD_APP};\nlet app;\nconst current = () => app!;\n` +
+      app('app = createRealApp(); return current();'),
+  ],
+  [
+    'return (app ??= imported())',
+    'unreadable',
+    IMPORTED_FACTORY + 'let app;\n' + app('return (app ??= createRealApp());'),
+  ],
+  [
+    'return (app ||= imported()), own app beside it',
+    'unreadable',
+    KERNEL +
+      IMPORTED_FACTORY +
+      `const spare = ${BUILD_APP};\nlet app;\n` +
+      app('return (app ||= createRealApp());'),
+  ],
+  [
+    'return (app = imported())',
+    'unreadable',
+    IMPORTED_FACTORY + 'let app;\n' + app('return (app = createRealApp());'),
+  ],
+  [
+    'assigned by another function',
+    'unreadable',
+    KERNEL +
+      IMPORTED_FACTORY +
+      `const spare = ${BUILD_APP};\nlet app;\nfunction prepare() { app = createRealApp(); }\n` +
+      app('prepare(); return app;'),
+  ],
+  [
+    'Object.assign(imported(), {})',
+    'unreadable',
+    IMPORTED_FACTORY + app('return Object.assign(createRealApp(), {});'),
+  ],
+  [
+    'own app, small function',
+    'absent',
+    KERNEL +
+      'let app;\nconst current = () => app!;\n' +
+      app(`app = ${BUILD_APP}; return current();`),
+  ],
+  ['own app, ??=', 'absent', KERNEL + 'let app;\n' + app(`return (app ??= ${BUILD_APP});`)],
+  [
+    'own app, another function hides the name',
+    'absent',
+    KERNEL +
+      "import { x } from './x.ts';\nlet app;\nfunction other() { let app; app = x(); }\n" +
+      app(`app = ${BUILD_APP}; return app;`),
+  ],
+  // Generated configuration values
+  ['devtool plugins, spread', 'absent', dev('')],
+  ['devtool plugins, pushed to', 'unreadable', dev('(devtool?.plugins ?? []).push(...more);')],
+  ['devtool plugins, passed on', 'unreadable', dev('extend(devtool?.plugins ?? []);')],
+  [
+    'devtool plugins, in an object passed on',
+    'unreadable',
+    dev('fill({ list: devtool.plugins });'),
+  ],
+  ['createApp under another name', 'unreadable', dev('', 'const make = createApp; make(more);\n')],
+  ['createApp.call', 'unreadable', dev('', 'createApp.call(null, more);\n')],
+  ['createApp, asserted', 'unreadable', dev('', '(createApp as unknown)(more);\n')],
+  ['createApp as a callback', 'unreadable', dev('', '[more].map(createApp);\n')],
+  [
+    'generated list, spread',
+    'absent',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      app('return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });'),
+  ],
+  [
+    'generated list, Object.assign',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      app(
+        'Object.assign(GENERATED_PLUGINS, more); return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });',
+      ),
+  ],
+  [
+    'generated list, push',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      app(
+        'GENERATED_PLUGINS.push(more); return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });',
+      ),
+  ],
+  [
+    'generated list, alias',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      app(
+        'const all = GENERATED_PLUGINS; all.push(more); return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });',
+      ),
+  ],
+  [
+    'generated list, imported twice',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "import { GENERATED_PLUGINS, GENERATED_PLUGINS as again } from './src/plugins/index.ts';\n" +
+      app(
+        'again.push(more); return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });',
+      ),
+  ],
+  [
+    'generated list, second import statement',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      "import { GENERATED_PLUGINS as again } from './src/plugins/index.ts';\n" +
+      app(
+        'again.push(more); return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });',
+      ),
+  ],
+  [
+    'generated list, namespace too',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      "import * as own from './src/plugins/index.ts';\n" +
+      app(
+        'own.GENERATED_PLUGINS.push(more); return createApplication({ plugins: [ConfigPlugin({}), ...GENERATED_PLUGINS] });',
+      ),
+  ],
+  [
+    'generated list changed, path written',
+    'local.env',
+    KERNEL +
+      CONFIG +
+      GENERATED_LIST +
+      app(
+        `GENERATED_PLUGINS.push(more); return createApplication({ plugins: [${PATH_PLUGIN}, ...GENERATED_PLUGINS] });`,
+      ),
+  ],
+  [
+    'transport list, called',
+    'absent',
+    KERNEL +
+      CONFIG +
+      TRANSPORT_LIST +
+      app('return createApplication({ plugins: [ConfigPlugin({}), ...transportPlugins()] });'),
+  ],
+  [
+    'devtool sources, chosen',
+    'absent',
+    KERNEL +
+      CONFIG +
+      SOURCES_IMPORT +
+      app(
+        'const sources = devtool === undefined ? {} : DEVTOOL_SOURCES; return createApplication({ plugins: [ConfigPlugin({ ...sources.config })] });',
+        'devtool',
+      ),
+  ],
+  [
+    'devtool sources, second import',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "import { DEVTOOL_SOURCES, DEVTOOL_SOURCES as again } from './src/devtool/diagnostics.ts';\n" +
+      app(
+        "const sources = devtool === undefined ? {} : DEVTOOL_SOURCES; again.config = more; return createApplication({ plugins: [ConfigPlugin({ ...sources.config, envFilePath: 'local.env' })] });",
+        'devtool',
+      ),
+  ],
+  [
+    'devtool sources, chosen twice',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      SOURCES_IMPORT +
+      app(
+        "const sources = devtool === undefined ? {} : DEVTOOL_SOURCES; const other = devtool ? DEVTOOL_SOURCES : {}; other.config = more; return createApplication({ plugins: [ConfigPlugin({ ...sources.config, envFilePath: 'local.env' })] });",
+        'devtool',
+      ),
+  ],
+  // Instance options
+  ['instance: undefined', 'local.env', inst("{ instance: undefined, envFilePath: 'local.env' }")],
+  [
+    'instance: a declared undefined',
+    'unreadable',
+    inst("{ instance: undefined, envFilePath: 'local.env' }", '', 'undefined = shared'),
+  ],
+  [
+    'instance cleared by a spread',
+    'local.env',
+    inst("{ instance: shared, ...{ instance: undefined }, envFilePath: 'local.env' }"),
+  ],
+  [
+    'instance set again after the clearing spread',
+    'unreadable',
+    inst("{ ...{ instance: undefined }, instance: shared, envFilePath: 'local.env' }"),
+  ],
+  [
+    'instance always loaded',
+    'local.env',
+    inst('{ instance: pre }', "const pre = await loadConfig(rt, { envFilePath: 'local.env' });"),
+  ],
+  [
+    'instance sometimes loaded',
+    'unreadable',
+    inst(
+      '{ instance: pre }',
+      "const pre = cond ? await loadConfig(rt, { envFilePath: 'local.env' }) : undefined;",
+      'cond',
+    ),
+  ],
+  [
+    'instance sometimes loaded, same path beside it',
+    'local.env',
+    inst(
+      "{ instance: pre, envFilePath: 'local.env' }",
+      "const pre = cond ? await loadConfig(rt, { envFilePath: 'local.env' }) : undefined;",
+      'cond',
+    ),
+  ],
+  [
+    'instance sometimes loaded, by &&',
+    'unreadable',
+    inst(
+      '{ instance: pre }',
+      "const pre = cond && (await loadConfig(rt, { envFilePath: 'local.env' }));",
+      'cond',
+    ),
+  ],
+  [
+    'instance held in a let',
+    'unreadable',
+    inst(
+      '{ instance: pre }',
+      "let pre; if (cond) pre = await loadConfig(rt, { envFilePath: 'local.env' });",
+      'cond',
+    ),
+  ],
+  // TypeScript import aliases
+  [
+    'import CP = cfg.ConfigPlugin, imported options',
+    'unreadable',
+    alias('import CP = cfg.ConfigPlugin;', 'CP(options)'),
+  ],
+  [
+    'import C = cfg, imported options',
+    'unreadable',
+    alias('import C = cfg;', 'C.ConfigPlugin(options)'),
+  ],
+  [
+    'export import CP = cfg.ConfigPlugin',
+    'unreadable',
+    alias('export import CP = cfg.ConfigPlugin;', 'CP(options)'),
+  ],
+  [
+    'import x = require(config-plugin)',
+    'unreadable',
+    KERNEL +
+      "import cfg = require('@setu-ts/config-plugin');\nimport { options } from './options.ts';\n" +
+      app(`const app = ${BUILD_APP}; app.register(cfg.ConfigPlugin(options)); return app;`),
+  ],
+  [
+    'alias of another namespace',
+    'local.env',
+    KERNEL +
+      NAMESPACE +
+      "import * as o from './o.ts';\nimport T = o.Thing;\n" +
+      app(
+        "return createApplication({ plugins: [cfg.ConfigPlugin({ envFilePath: 'local.env' })] });",
+      ),
+  ],
+  // Applications returned by helpers and promises
+  [
+    'helper builds, caller passes on',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `function base() { return ${BUILD_APP}; }\n` +
+      app('const app = base(); setup(app); return app;'),
+  ],
+  [
+    'helper builds, caller passes the call on',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `function base() { return ${BUILD_APP}; }\n` +
+      app('return setup(base());'),
+  ],
+  [
+    'arrow helper builds, caller passes on',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `const base = () => ${BUILD_APP};\n` +
+      app('const app = base(); setup(app); return app;'),
+  ],
+  [
+    'async helper builds, caller passes on',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `async function base() { return ${BUILD_APP}; }\nexport async function createApp() { const app = await base(); setup(app); return app; }\n`,
+  ],
+  [
+    'helper returns a held app',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `let held;\nfunction base() { held = ${BUILD_APP}; return held; }\n` +
+      app('setup(base()); return held;'),
+  ],
+  [
+    'two helpers deep',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `const inner = () => ${BUILD_APP};\nfunction base() { return inner(); }\n` +
+      app('const app = base(); setup(app); return app;'),
+  ],
+  [
+    'helper gives its parameter back',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `function same(a) { return a; }\n` +
+      app(`const app = ${BUILD_APP}; setup(same(app)); return app;`),
+  ],
+  [
+    'helper builds, nothing passed on',
+    'absent',
+    KERNEL +
+      `function base() { return ${BUILD_APP}; }\n` +
+      app('const app = base(); app.middleware.add(m); return app;'),
+  ],
+  [
+    'arrow helper builds, nothing passed on',
+    'absent',
+    KERNEL + `const base = () => ${BUILD_APP};\n` + app('return base();'),
+  ],
+  [
+    'helper registers from an unseen list',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      `function base() { return ${BUILD_APP}; }\n` +
+      app('const app = base(); app.register(...list); return app;'),
+  ],
+  [
+    'then with an imported function',
+    'unreadable',
+    FULL_STACK_IMPORT +
+      IMPORTED_HELPER +
+      app('return createFullStackAppFromConfig({}).then(setup);'),
+  ],
+  [
+    'then with a local callback that passes it on',
+    'unreadable',
+    FULL_STACK_IMPORT +
+      IMPORTED_HELPER +
+      app('return createFullStackAppFromConfig({}).then((app) => { setup(app); return app; });'),
+  ],
+  [
+    'then on a promise held in a constant',
+    'unreadable',
+    FULL_STACK_IMPORT +
+      IMPORTED_HELPER +
+      app('const p = createFullStackAppFromConfig({}); return p.then((app) => setup(app));'),
+  ],
+  [
+    'Promise.resolve',
+    'unreadable',
+    KERNEL + IMPORTED_HELPER + app(`return Promise.resolve(${BUILD_APP}).then(setup);`),
+  ],
+  [
+    'method call form',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(`const app = ${BUILD_APP}; app.register.call(app, ...list); return app;`),
+  ],
+  [
+    'application used as the call receiver',
+    'unreadable',
+    KERNEL + IMPORTED_HELPER + app(`const app = ${BUILD_APP}; setup.call(app); return app;`),
+  ],
+  [
+    'closure passes it on',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      app(`const app = ${BUILD_APP}; const go = () => setup(app); go(); return app;`),
+  ],
+  [
+    'application supplied in a tagged template',
+    'unreadable',
+    KERNEL +
+      "import { tag } from './t.ts';\n" +
+      app(`const app = ${BUILD_APP}; tag\`\${app}\`; return app;`),
+  ],
+  [
+    'exported holder',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `export const holder = { app: ${BUILD_APP} };\nsetup(holder);\n` +
+      app('return holder.app;'),
+  ],
+  [
+    'module sets a property of an import',
+    'unreadable',
+    KERNEL +
+      "import { holder } from './h.ts';\n" +
+      app(`holder.app = ${BUILD_APP}; return holder.app;`),
+  ],
+  [
+    'app in a default parameter',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `export function createApp(app = ${BUILD_APP}) { setup(app); return app; }\n`,
+  ],
+  [
+    'class field holds it',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `class Shop { app = ${BUILD_APP}; go() { setup(this.app); } }\n` +
+      app('const s = new Shop(); s.go(); return s.app;'),
+  ],
+  [
+    'rest parameter',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      'function own(...apps) { setup(apps); }\n' +
+      app(`const app = ${BUILD_APP}; own(app); return app;`),
+  ],
+  [
+    'arguments object',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      'function own(a) { setup(arguments); }\n' +
+      app(`const app = ${BUILD_APP}; own(app); return app;`),
+  ],
+  [
+    'yielded',
+    'unreadable',
+    KERNEL +
+      IMPORTED_HELPER +
+      `function* gen() { yield ${BUILD_APP}; }\n` +
+      app('const [app] = gen(); setup(app); return app;'),
+  ],
+  [
+    'register argument is a chosen plugin',
+    'unreadable',
+    KERNEL +
+      "import { list } from './p.ts';\n" +
+      app(`const app = ${BUILD_APP}; app.register(cond ? list[0] : list[1]); return app;`),
+  ],
+  [
+    'optional register of a list element',
+    'unreadable',
+    KERNEL + IMPORTED_LIST + app(`const app = ${BUILD_APP}; app?.register?.(list[0]); return app;`),
+  ],
+  [
+    'registered loop over Object.values',
+    'unreadable',
+    KERNEL +
+      "import * as all from './p.ts';\n" +
+      app(
+        `const app = ${BUILD_APP}; for (const p of Object.values(all)) app.register(p); return app;`,
+      ),
+  ],
+  [
+    'a for loop registers an imported list element',
+    'unreadable',
+    KERNEL +
+      IMPORTED_LIST +
+      app(
+        `const app = ${BUILD_APP}; for (let i = 0; i < list.length; i++) { const p = list[i]; app.register(p); } return app;`,
+      ),
+  ],
+  // Scoped names
+  [
+    'inner const of the same name is the one read',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      "import { q } from './q.ts';\n" +
+      app('const o = q; return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'inner parameter of the same name is the one read',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('return createApplication({ plugins: [ConfigPlugin(o)] });', 'o'),
+  ],
+  [
+    'var in a block of the same function',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('if (x) { var o = other; } return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'destructured name hides it',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('const { a: { o } } = other; return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'catch parameter hides it',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('try { x(); } catch (o) { return createApplication({ plugins: [ConfigPlugin(o)] }); }'),
+  ],
+  [
+    'named function expression hides it',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      'export const createApp = function o() { return createApplication({ plugins: [ConfigPlugin(o)] }); };\n',
+  ],
+  [
+    'class of the same name hides it',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('class o {} return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'loop name hides it',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('for (const o of list) return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'enum hides it',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('enum o { a } return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'outer value changed by an assignment inside',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app("o.envFilePath = 'x.env'; return createApplication({ plugins: [ConfigPlugin(o)] });"),
+  ],
+  [
+    'outer value changed through a destructured target',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      app('[o.envFilePath] = other; return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'same name used elsewhere in its own scope',
+    'local.env',
+    KERNEL +
+      CONFIG +
+      "const o = { envFilePath: 'local.env' };\n" +
+      'function f(o) { o.x = 1; }\n' +
+      app('return createApplication({ plugins: [ConfigPlugin(o)] });'),
+  ],
+  [
+    'shadowed factory',
+    'unreadable',
+    KERNEL +
+      CONFIG +
+      app(`return createApplication({ plugins: [${PATH_PLUGIN}] });`, 'ConfigPlugin'),
+  ],
+  [
+    'shadowed application builder',
+    'unreadable',
+    KERNEL + app(`return ${BUILD_APP};`, 'createApplication'),
+  ],
+];
+
+const COMPOSITION_READINGS: readonly ReadingRow[] = COMPOSITION_CASES.map(
+  ([title, expected, source]) => [
+    title,
+    source,
+    expected === 'absent'
+      ? ABSENT
+      : expected === 'unreadable'
+        ? UNREADABLE
+        : { kind: 'paths', paths: [expected] },
+  ],
+);
 
 /** Shapes that are less common. */
 const RARE_READINGS: readonly ReadingRow[] = [
@@ -766,7 +1670,26 @@ const RARE_READINGS: readonly ReadingRow[] = [
     `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', ...(x ? { instance } : {}) });`,
     UNREADABLE,
   ],
-  ['undefined as the options', `${CONFIG_ONLY_IMPORT}\nConfigPlugin(undefined);`, ABSENT],
+  [
+    'conditional spreads both clear an earlier instance',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ instance: shared, ...(flag ? { instance: undefined } : { instance: undefined }), envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a conditional spread may leave an earlier instance in place',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ instance: shared, ...(flag && { instance: undefined }), envFilePath: '.env.local' });`,
+    UNREADABLE,
+  ],
+  [
+    'both alternatives of an instance spread set an instance',
+    `${CONFIG_IMPORT}\nloadConfig(rt, { envFilePath: '.env.local' });\nConfigPlugin({ ...(flag ? { instance: {} } : { instance: new Config() }) });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'undefined as the options',
+    `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\nConfigPlugin(undefined);`,
+    ABSENT,
+  ],
   [
     'undefined as the options of a starter',
     `import { createRestApp } from '@setu-ts/rest-starter';\ncreateRestApp(undefined);`,
@@ -894,9 +1817,9 @@ const RARE_READINGS: readonly ReadingRow[] = [
     UNREADABLE,
   ],
   [
-    'a method of an object written here',
+    'a returning arrow stored in an object',
     `import { createApplication } from '@setu-ts/kernel';\nconst factory = { make: () => createApplication({}) };\nexport function createApp() { return factory.make(); }`,
-    ABSENT,
+    UNREADABLE,
   ],
   [
     'createApp exported in a list with another name',
@@ -918,12 +1841,396 @@ const RARE_READINGS: readonly ReadingRow[] = [
     `import { real } from './real.ts';\nexport function createApp() { const [app] = real(); return app; }`,
     UNREADABLE,
   ],
+  [
+    'an unknown computed option could be the plugin list',
+    `${KERNEL_IMPORT}\ncreateApplication({ [optionsKey]: importedList });`,
+    UNREADABLE,
+  ],
+  [
+    'a namespace member name is separate from the import alias root',
+    `${NAMESPACE_IMPORT}\nimport * as other from './other.ts'; import Alias = other.cfg; cfg.ConfigPlugin({ envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a forwarded default application beside a written path',
+    `${CONFIG_ONLY_IMPORT}\nexport { build as default } from './app.ts'; ConfigPlugin({ envFilePath: '.env.local' });`,
+    UNREADABLE,
+  ],
+  [
+    'a local application beside an unrelated default re-export',
+    `${KERNEL_IMPORT}\nexport { helper as default } from './helper.ts'; export function createApp() { return createApplication({}); }`,
+    ABSENT,
+  ],
+  [
+    'a loop binding reused for a local and imported list',
+    `${KERNEL_IMPORT}\nimport { list } from './plugins.ts'; const app = createApplication({}); for (var plugin of list) app.register(plugin); for (var plugin of []) app.register(plugin);`,
+    UNREADABLE,
+  ],
+  [
+    'a single plugin factory call held in a constant',
+    `${KERNEL_IMPORT}\nimport { Plugin } from './plugin.ts'; const plugin = Plugin(); const app = createApplication({}); app.register(plugin);`,
+    ABSENT,
+  ],
+  [
+    'a locally written plugin object',
+    `${KERNEL_IMPORT}\nconst app = createApplication({}); app.register({ name: 'example', register() {} });`,
+    ABSENT,
+  ],
+  [
+    'a parameter scoped to another factory',
+    `${KERNEL_IMPORT}\nfunction build() { return createApplication({ plugins: [...(devtool?.plugins ?? [])] }); } export function createApp(devtool) { return build(); }`,
+    UNREADABLE,
+  ],
+  [
+    'a versioned kernel import still builds locally',
+    `import { createApplication as make } from 'npm:@setu-ts/kernel@^1.0.0'; export function createApp() { return make({}); }`,
+    ABSENT,
+  ],
+  [
+    'another package returns the application beside a written path',
+    `${CONFIG_ONLY_IMPORT}\nimport { build } from '@setu-ts/project'; export function createApp() { ConfigPlugin({ envFilePath: '.env.local' }); return build(); }`,
+    UNREADABLE,
+  ],
+  [
+    'a forwarded application namespace beside a written path',
+    `${CONFIG_ONLY_IMPORT}\nexport * as createApp from './app.ts'; ConfigPlugin({ envFilePath: '.env.local' });`,
+    UNREADABLE,
+  ],
+  [
+    'a shadowing generated list belongs to its own function',
+    KERNEL +
+      GENERATED_LIST +
+      `function other(GENERATED_PLUGINS) { use(GENERATED_PLUGINS); } ${app('return createApplication({ plugins: [...GENERATED_PLUGINS] });')}`,
+    ABSENT,
+  ],
+  [
+    'a shadowing devtool belongs to its own function',
+    dev('', 'function other(devtool) { use(devtool.plugins); }'),
+    ABSENT,
+  ],
+  [
+    'a second path to the same generated list module',
+    KERNEL +
+      GENERATED_LIST +
+      "import * as other from './src/plugins/index.js';\n" +
+      app('return createApplication({ plugins: [...GENERATED_PLUGINS] });'),
+    UNREADABLE,
+  ],
+  [
+    'a shadowing sources binding cannot supply the trusted spread',
+    KERNEL +
+      CONFIG +
+      SOURCES_IMPORT +
+      `function earlier(devtool) { const sources = devtool === undefined ? {} : DEVTOOL_SOURCES; return { ...sources.config }; }
+      ${app("const sources = devtool === undefined ? {} : DEVTOOL_SOURCES; return createApplication({ plugins: [ConfigPlugin({ ...sources.config, envFilePath: 'local.env' })] });", 'devtool, DEVTOOL_SOURCES')}`,
+    UNREADABLE,
+  ],
+  [
+    'an application returned by a callback',
+    KERNEL + IMPORTED_LIST + app(`return list.map(() => ${BUILD_APP});`),
+    UNREADABLE,
+  ],
+  [
+    'an application returned by a method',
+    KERNEL + app(`const holder = { build() { return ${BUILD_APP}; } }; return holder.build();`),
+    UNREADABLE,
+  ],
+  [
+    'an application returned by a generator',
+    KERNEL + `function* build() { return ${BUILD_APP}; }\n` + app('return build();'),
+    UNREADABLE,
+  ],
+  [
+    'an application returned by a function in a let',
+    KERNEL + `let build = () => ${BUILD_APP};\n` + app('return build();'),
+    UNREADABLE,
+  ],
+  [
+    'an application helper used as a callback',
+    KERNEL +
+      IMPORTED_LIST +
+      `function base() { return ${BUILD_APP}; }\n` +
+      app('return list.map(base);'),
+    UNREADABLE,
+  ],
+  [
+    'arguments belongs to a function without the application',
+    KERNEL +
+      IMPORTED_HELPER +
+      'function log() { setup(arguments); }\n' +
+      app(`const app = ${BUILD_APP}; log(); return app;`),
+    ABSENT,
+  ],
+  [
+    'a nested arrow reads arguments from the application receiver',
+    KERNEL +
+      IMPORTED_HELPER +
+      'function use(target) { const log = () => setup(arguments); log(); }\n' +
+      app(`const app = ${BUILD_APP}; use(app); return app;`),
+    UNREADABLE,
+  ],
+  [
+    'a nested regular function owns its arguments',
+    KERNEL +
+      IMPORTED_HELPER +
+      'function use(target) { function log() { setup(arguments); } log(); target.router; }\n' +
+      app(`const app = ${BUILD_APP}; use(app); return app;`),
+    ABSENT,
+  ],
+  [
+    'a returning helper may be exported',
+    KERNEL +
+      `function base() { return ${BUILD_APP}; }\nexport { base as helper };\n` +
+      app('return base();'),
+    ABSENT,
+  ],
+  [
+    'an application returned by a default arrow',
+    KERNEL + `export default () => ${BUILD_APP};`,
+    ABSENT,
+  ],
+  [
+    'an application returned by an anonymous default function',
+    KERNEL + `export default function() { return ${BUILD_APP}; }`,
+    ABSENT,
+  ],
+  [
+    'a reassigned function declaration with an application result',
+    KERNEL + `function build() { return ${BUILD_APP}; } build = other;\n` + app('return build();'),
+    UNREADABLE,
+  ],
+  [
+    'a wrapped direct call of a constant function',
+    KERNEL +
+      `const base = (function build() { if (flag) return build(); return ${BUILD_APP}; }) as Maker;\n` +
+      app('return (base!)();'),
+    ABSENT,
+  ],
+  [
+    'the inner name of a constant function used as a value',
+    KERNEL +
+      IMPORTED_HELPER +
+      `const base = function build() { setup(build); return ${BUILD_APP}; };\n` +
+      app('return base();'),
+    UNREADABLE,
+  ],
+  [
+    'a constant receiver returns its application parameter',
+    KERNEL +
+      IMPORTED_HELPER +
+      'const same = (target) => target;\n' +
+      app(`const app = ${BUILD_APP}; setup(same(app)); return app;`),
+    UNREADABLE,
+  ],
+  [
+    'a constant receiver uses only a member of the application',
+    KERNEL +
+      'const use = (target) => target.router;\n' +
+      app(`const app = ${BUILD_APP}; use(app); return app;`),
+    ABSENT,
+  ],
+  [
+    'a promise catch read by name',
+    FULL_STACK_IMPORT +
+      app(
+        'const pending = createFullStackAppFromConfig({}); const handle = pending.catch; return pending;',
+      ),
+    UNREADABLE,
+  ],
+  [
+    'a promise finally read by a computed name',
+    FULL_STACK_IMPORT + app("return createFullStackAppFromConfig({})['finally'](finish);"),
+    UNREADABLE,
+  ],
+  [
+    'arguments in a method key belongs to the enclosing receiver',
+    KERNEL +
+      IMPORTED_HELPER +
+      'function use(target) { return { [setup(arguments)]() {} }; }\n' +
+      app(`const app = ${BUILD_APP}; use(app); return app;`),
+    UNREADABLE,
+  ],
+  [
+    'a method name does not read the helper value',
+    KERNEL +
+      `function base() { return ${BUILD_APP}; } class Other { base() {} }\n` +
+      app('return base();'),
+    ABSENT,
+  ],
+  [
+    'a written path still applies when a helper result is passed on',
+    KERNEL +
+      CONFIG +
+      IMPORTED_HELPER +
+      `function base() { return createApplication({ plugins: [${PATH_PLUGIN}] }); }\n` +
+      app('const app = base(); setup(app); return app;'),
+    { kind: 'paths', paths: ['local.env'] },
+  ],
+  [
+    'a wrapped local call with two application arguments',
+    KERNEL +
+      'function use(first, second) { first.router; second.services; }\n' +
+      app(`const app = ${BUILD_APP}; (use!)(app, app); return app;`),
+    ABSENT,
+  ],
+  [
+    'a named constant function passes the application to itself',
+    KERNEL +
+      'const same = function recur(target) { if (flag) return recur(target); return target; };\n' +
+      app(`const app = ${BUILD_APP}; return same(app);`),
+    ABSENT,
+  ],
+  ...COMPOSITION_READINGS,
 ];
 
 describe('reading envFilePath from the tree', () => {
   it.each([...READINGS, ...RARE_READINGS])('%s', async (_title, source, expected) => {
     expect(await envFileDeclaration(source)).toEqual(expected);
   });
+
+  it.each([
+    [
+      'alias assigned in a condition',
+      app(`let alias; if (alias = flag ? ${BUILD_APP} : undefined) setup(alias);`),
+    ],
+    [
+      'alias assigned with &&=',
+      app(`let alias = placeholder; alias &&= ${BUILD_APP}; setup(alias);`),
+    ],
+    [
+      'register used as a computed value',
+      app(`const app = ${BUILD_APP}; const register = app[\`register\`]; return app;`),
+    ],
+    [
+      'a member of an imported list under another name',
+      app(`const app = ${BUILD_APP}; const plugin = list[0]; app.register(plugin); return app;`),
+    ],
+    [
+      'app provided to a destructured parameter',
+      `function own({ router }) {} ${app(`const app = ${BUILD_APP}; own(app); return app;`)}`,
+    ],
+    [
+      'app provided after a spread',
+      `function own(first, app) {} ${app(`const app = ${BUILD_APP}; own(...list, app); return app;`)}`,
+    ],
+    ['app put in a list', app(`const app = ${BUILD_APP}; return [app];`)],
+    [
+      'application property replaced',
+      app(`const app = ${BUILD_APP}; app.router = replacement; return app;`),
+    ],
+    [
+      'application alias exported as an object property',
+      app(`const app = ${BUILD_APP}; return { app };`),
+    ],
+    [
+      'new application passed to a local function',
+      `function own(app) {} ${app(`return own(${BUILD_APP});`)}`,
+    ],
+  ])('cannot establish absence with %s', async (_title, source) => {
+    expect(await envFileDeclaration(KERNEL + IMPORTED_HELPER + IMPORTED_LIST + source)).toEqual(
+      UNREADABLE,
+    );
+  });
+
+  it.each([
+    [
+      'known plugin list',
+      app(
+        `const app = ${BUILD_APP}; for (const plugin of [visible]) app.register(plugin); return app;`,
+      ),
+    ],
+    [
+      'constant member',
+      app(`const app = ${BUILD_APP}; setup(app[\`router\`], app[0]); return app;`),
+    ],
+    [
+      'local shadowing',
+      app(`const app = ${BUILD_APP}; function other(app) { setup(app); } return app;`),
+    ],
+    ['a register chain', app(`return ${BUILD_APP}.register(visible).register(visible);`)],
+    [
+      'a local parameter forwarded to a local function',
+      `function own(target) { next(target); } function next(target) { target.register(visible); } ${app(`const app = ${BUILD_APP}; own(app); return app;`)}`,
+    ],
+  ])('establishes absence with %s', async (_title, source) => {
+    expect(
+      await envFileDeclaration(
+        KERNEL + IMPORTED_HELPER + "import { visible } from './visible.ts';\n" + source,
+      ),
+    ).toEqual(ABSENT);
+  });
+
+  it.each([
+    ['a local object instance', 'const pre = {};', 'absent', PATHS_LOCAL],
+    ['a constructed instance', 'const pre = new Local();', 'different', PATHS_LOCAL],
+    [
+      'an instance after await and a type assertion',
+      'const pre = await (loadConfig(rt, { envFilePath: ".env.local" })!);',
+      'absent',
+      PATHS_LOCAL,
+    ],
+    [
+      'a possibly unset instance without the fallback',
+      'const pre = cond ? {} : undefined;',
+      'absent',
+      UNREADABLE,
+    ],
+    [
+      'a possibly unset instance with another fallback',
+      'const pre = cond ? {} : undefined;',
+      'different',
+      UNREADABLE,
+    ],
+    [
+      'a possibly unset instance with the same fallback',
+      'const pre = cond ? {} : undefined;',
+      'same',
+      PATHS_LOCAL,
+    ],
+    [
+      'an undefined literal in another scope',
+      'function unrelated(undefined) {} const pre = undefined;',
+      'same',
+      PATHS_LOCAL,
+    ],
+  ] as const)('reads %s', async (_title, declaration, fallback, expected) => {
+    const path =
+      fallback === 'absent'
+        ? ''
+        : fallback === 'same'
+          ? ', envFilePath: ".env.local"'
+          : ', envFilePath: "different.env"';
+    const source = `${CONFIG_IMPORT}\nloadConfig(rt, { envFilePath: ".env.local" });\n${declaration}\nConfigPlugin({ instance: pre${path} });`;
+    expect(await envFileDeclaration(source)).toEqual(expected);
+  });
+
+  it('follows application names through many assignments and functions', async () => {
+    const aliases = 13_900;
+    const functions = Array.from(
+      { length: aliases },
+      (_, i) =>
+        `let app${i + 1}; function assign${i}() { app${i + 1} ??= app${i}; } assign${i}();\n`,
+    );
+    const source = KERNEL + IMPORTED_HELPER + `const app0 = ${BUILD_APP};\n` + functions.join('');
+    expect(await envFileDeclaration(source + `app${aliases}.router;`)).toEqual(ABSENT);
+    expect(await envFileDeclaration(source + `setup(app${aliases});`)).toEqual(UNREADABLE);
+  }, 15_000);
+
+  it('follows application results through a long chain of helpers', async () => {
+    const count = 21_000;
+    const helpers = Array.from(
+      { length: count },
+      (_, i) => `function helper${i + 1}() { return helper${i}(); }\n`,
+    );
+    const source =
+      KERNEL + IMPORTED_HELPER + `function helper0() { return ${BUILD_APP}; }\n` + helpers.join('');
+    expect(await envFileDeclaration(source + app(`return helper${count}();`))).toEqual(ABSENT);
+    expect(
+      await envFileDeclaration(
+        source + app(`const app = helper${count}(); setup(app); return app;`),
+      ),
+    ).toEqual(UNREADABLE);
+  }, 15_000);
 
   it('reads the single configured path, or none', async () => {
     expect(
@@ -1140,7 +2447,7 @@ describe('generated projects keep being read', () => {
   }
 });
 
-describe('the walk ends on hostile shapes', () => {
+describe('the walk ends on deep and repeated shapes', () => {
   it('answers a file nested 20,000 levels deep', async () => {
     const source = `const value = ${'({ a: '.repeat(20_000)}1${'})'.repeat(20_000)};`;
     // The parser refuses the depth, and the reader reports that as unreadable.
@@ -1194,12 +2501,14 @@ describe('the walk ends on hostile shapes', () => {
       'const c = { MANY }; const w = { config: c };',
       'createRestApp(w);',
     ],
-  ])('refuses %s read again by many calls', async (_what, declared, call) => {
+  ])('refuses %s read again by many calls', async (what, declared, call) => {
     const source = (calls: number): string =>
-      `${CONFIG_ONLY_IMPORT}\nimport { createRestApp } from '@setu-ts/rest-starter';\n` +
+      `${KERNEL_IMPORT}\ncreateApplication({});\n${CONFIG_ONLY_IMPORT}\nimport { createRestApp } from '@setu-ts/rest-starter';\n` +
       declared.replace('MANY', 'x, '.repeat(3_000)).replace('LIST', "'a.env', ".repeat(3_000)) +
       call.repeat(calls);
-    expect((await envFileDeclaration(source(1))).kind).not.toBe('unreadable');
+    expect((await envFileDeclaration(source(1))).kind).toBe(
+      what === 'a list of paths' ? 'paths' : 'absent',
+    );
     expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
   });
 
@@ -1221,7 +2530,7 @@ describe('the walk ends on hostile shapes', () => {
 
   it('refuses a long list scanned again by many register() calls', async () => {
     const source = (calls: number): string =>
-      `const list = [${'1, '.repeat(3_000)}];\n` +
+      `${KERNEL_IMPORT}\nconst app = createApplication({});\nconst list = [${'1, '.repeat(3_000)}];\n` +
       `for (const plugin of list) { ${'app.register(plugin);'.repeat(calls)} }`;
     expect(await envFileDeclaration(source(1))).toEqual({ kind: 'absent' });
     expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
@@ -1240,13 +2549,13 @@ describe('the walk ends on hostile shapes', () => {
     [
       'a returned name with many values',
       () =>
-        `export function createApp() { let a; ${'a=1;'.repeat(100_000)}${'return a;'.repeat(50_000)} }`,
+        `${KERNEL_IMPORT}\ncreateApplication({});\nexport function createApp() { let a; ${'a=1;'.repeat(100_000)}${'return a;'.repeat(50_000)} }`,
       'absent',
     ],
     [
       'many names from one long specifier',
       () =>
-        `import { ${Array.from({ length: 90_000 }, (_, index) => `n${index}`).join()} } from 'npm:@${'a'.repeat(900_000)}';`,
+        `${KERNEL_IMPORT}\ncreateApplication({});\nimport { ${Array.from({ length: 90_000 }, (_, index) => `n${index}`).join()} } from 'npm:@${'a'.repeat(900_000)}';`,
       'absent',
     ],
     [
@@ -1312,6 +2621,15 @@ describe('credentials init against the reader', () => {
     expect(fs.has('/app/.env')).toBe(false);
     expect(fs.has('/app/.env.local')).toBe(false);
     expect(fs.has('/app/.env.')).toBe(false);
+  });
+
+  it('prints the key when the application is passed to an imported helper', async () => {
+    const source =
+      KERNEL + IMPORTED_HELPER + app(`const app = ${BUILD_APP}; setup(app); return app;`);
+    const { code, out, fs } = await credentialsInit(projectWith(source));
+    expect(code).toBe(0);
+    expect(out.filter((line) => /^[A-Za-z0-9_-]{43}$/.test(line))).toHaveLength(1);
+    expect(fs.has('/app/.env')).toBe(false);
   });
 
   it('writes the key into the file a followed const names', async () => {
