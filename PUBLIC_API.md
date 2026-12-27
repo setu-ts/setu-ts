@@ -6992,17 +6992,18 @@ instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
   checks them after its write and deletes its own write when one is present (a `'refused'` outcome,
   no `Set-Cookie`, one `debug` line with no id). It holds on a linearizable store that does not
   evict live keys. Since 0.15.0 a commit or regeneration whose row is gone is refused also without a
-  marker, except a regeneration whose id another regeneration has replaced. `restoreRevocationCheck`
-  closes the one-round-trip window for a request that starts during a racing commit. Markers expire
-  one second after `maxAge`, and a commit whose request loaded the session `maxAge` or more ago is
-  refused (a regeneration or a `clear()` sign-out refused that way still revokes the old id); a
-  commit that reaches its marker check that late ends its session (deleting its row under a
-  `revoked` marker, which every commit and regeneration that checks its markers afterwards refuses
-  (one that committed during the stall keeps its new id), without following its successor links; a
-  stalled regeneration deletes only its new row). A regeneration that stays in the store also writes
-  a link, `successor:<old id>`, before its marker check, naming the new id, and a sign-out of the
-  old id revokes the whole chain of linked ids (a failed regeneration's cleanup never touches a
-  link); when two requests regenerate one id at once, only the later successor is named.
+  marker, except a regeneration when another one has already moved the session to a new id.
+  `restoreRevocationCheck` closes the one-round-trip window for a request that starts during a
+  racing commit. Markers expire one second after `maxAge`, and a commit whose request loaded the
+  session `maxAge` or more ago is refused (a regeneration or a `clear()` sign-out refused that way
+  still revokes the old id); a commit that reaches its marker check that late ends its session
+  (deleting its row under a `revoked` marker, which every commit and regeneration that checks its
+  markers afterwards refuses (one that committed during the stall keeps its new id), without
+  following its successor links; a stalled regeneration deletes only its new row). A regeneration
+  that stays in the store also writes a link, `successor:<old id>`, before its marker check, naming
+  the new id, and a sign-out of the old id revokes the whole chain of linked ids (a failed
+  regeneration's cleanup never touches a link); when two requests regenerate one id at once, only
+  the later successor is named.
 - **Cache marking (0.14.0).** The middleware writes `Cache-Control: private, no-store` and
   `Vary: Cookie` on a response for a restored session holding application data (before the handler),
   at the first application write, and at a `getCsrfToken` read; an anonymous response that read the
@@ -21156,9 +21157,9 @@ validates its binding too, where the adapter is built.
   checked on read and on write because the key cannot carry `Vary`; see
   [Cache Middleware](#cache-middleware) for who counts as credentialed. The options
   `credentialCookies` and `credentialHeaders` (since 0.15.0) are the same. A response is not stored
-  when the caller's authentication could not be checked, or when its tenant or locale changed after
-  the lookup; one warning says so. `ttlSeconds` writes `max-age=N` on the stored copy only, never
-  `public`.
+  when the caller's authentication could not be checked, or gave an unusable user. Nor is it when
+  its tenant or locale changed after the lookup; one warning says so. `ttlSeconds` writes
+  `max-age=N` on the stored copy only, never `public`.
 - **Eviction (0.14.0).** `cacheApiKey({ url, tenant?, locale? }): string | undefined` returns the
   default key text (the middleware's default key calls it).
   `purgeCacheApi({ url, tenant?, locales? }, { cache? }): Promise<number>` deletes the entry for

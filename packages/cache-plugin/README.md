@@ -374,7 +374,8 @@ A request is **credentialed** when it carries `Authorization`, `X-API-Key`, a he
 `@setu-ts/auth-plugin` or an authorization decorator decided about it. This is checked at the lookup
 and again after the handler. A response to a request whose authentication could not be checked, or
 gave an unusable user, is stored for nobody. A refused credential is no such case: the rules for a
-request with a credential apply to it.
+request with a credential apply to it. A strategy of your own that cannot check a caller throws
+`AuthenticationUnavailableError`; any other error counts as a refused credential.
 
 | The request carries                              | It gets a stored response, and its own is stored, when        |
 | ------------------------------------------------ | ------------------------------------------------------------- |

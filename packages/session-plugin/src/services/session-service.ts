@@ -42,6 +42,11 @@ import { createSession, holdsOnlyReservedKeys, parseSnapshot, restoreSession } f
  */
 const isCookieHeld = holdsOnlyReservedKeys;
 
+/** Whether this request called `clear()` and left no application key: the other way to sign out. */
+function signsOutByClear(session: Session): boolean {
+  return session.wasCleared && holdsOnlyReservedKeys(session.snapshot().data);
+}
+
 /**
  * The two revocation marker kinds. `revoked` is written for a sign-out (`destroy()`, or a commit
  * that moves a stored session back into the cookie) and for a commit that reached its fence past
@@ -141,6 +146,8 @@ export class SessionService implements ISessionService {
   readonly #store: ISessionStore | undefined;
   /** When each store-held session was loaded, so a commit outliving every marker is refused. */
   readonly #loadedAt = new WeakMap<Session, number>();
+  /** The id a genuine cookie presented when its row was gone, by the fresh session served instead. */
+  readonly #presentedGone = new WeakMap<Session, string>();
 
   /**
    * @param config - Resolved configuration
@@ -195,15 +202,18 @@ export class SessionService implements ISessionService {
   async load(ctx: IRequestContext): Promise<Session> {
     const now = this.#deps.now();
     const raw = this.#readCookieValue(ctx.request.headers);
+    let gone: string | undefined;
 
     if (raw !== undefined && raw !== '') {
-      const restored = await this.#restore(raw, now);
+      const restored = await this.#restore(raw, now, (id) => (gone = id));
       if (restored !== null) {
         return this.#withRemember(restored);
       }
     }
 
-    return this.#withRemember(createSession(now, this.#config.maxAgeMs, this.#deps.uuid));
+    const fresh = createSession(now, this.#config.maxAgeMs, this.#deps.uuid);
+    if (gone !== undefined) this.#presentedGone.set(fresh, gone);
+    return this.#withRemember(fresh);
   }
 
   /** Lets a session choose remember-me when `rememberMaxAge` is configured. */
@@ -263,10 +273,13 @@ export class SessionService implements ISessionService {
    * @since 0.12.0
    */
   async revokeSuperseded(session: Session): Promise<void> {
-    if (session.wasRegenerated && this.#hadRow(session)) {
-      // A logout by `clear()` and `regenerate()` that then throws is still a sign-out.
+    if (!session.wasRegenerated) return;
+    // A logout by `clear()` and `regenerate()` that then throws is still a sign-out.
+    if (this.#hadRow(session)) {
       const signedOut = holdsOnlyReservedKeys(session.snapshot().data);
       await this.#revoke(session.loadedId, signedOut ? 'revoked' : 'superseded');
+    } else if (signsOutByClear(session)) {
+      await this.#endRenewed(session);
     }
   }
 
@@ -304,9 +317,12 @@ export class SessionService implements ISessionService {
       // never written, and a new or cookie-held session has no row at all, so
       // neither gets a marker: anonymous `POST /logout` traffic writes nothing.
       if (source !== null) await this.#revoke(source, 'revoked');
+      else await this.#endRenewed(session);
       ctx.response.appendHeader('set-cookie', this.#cookie(ctx, '', 0));
       return 'written';
     }
+
+    if (signsOutByClear(session)) await this.#endRenewed(session);
 
     // A lifetime chosen in this request moves the session to a new id, which fences an
     // earlier-loaded request's commit of the old lifetime (M147).
@@ -510,9 +526,10 @@ export class SessionService implements ISessionService {
 
   /**
    * Opens a cookie and rebuilds the session, or returns `null` when any step
-   * says this request has no usable session.
+   * says this request has no usable session. `onGone` receives the id of an authentic cookie,
+   * inside its lifetime, whose row is gone.
    */
-  async #restore(raw: string, now: number): Promise<Session | null> {
+  async #restore(raw: string, now: number, onGone?: (id: string) => void): Promise<Session | null> {
     const plaintext = await open(this.#deps.subtle, this.#ring, raw);
     if (plaintext === null) {
       return null;
@@ -547,6 +564,7 @@ export class SessionService implements ISessionService {
     if (stored === null || marked) {
       // Revoked or expired server-side. The cookie is authentic but the
       // session behind it is gone, so this must not restore.
+      if (snapshot.exp > now) onGone?.(snapshot.id);
       return null;
     }
     const restored = restoreSession(
@@ -631,6 +649,18 @@ export class SessionService implements ISessionService {
     }
   }
 
+  /**
+   * Ends the session a sign-out presented under an id that a regeneration had already replaced: the
+   * request's cookie was authentic, but its row was gone when it was loaded. Reads the link once,
+   * and writes nothing without one.
+   */
+  async #endRenewed(session: Session): Promise<void> {
+    const gone = this.#presentedGone.get(session);
+    if (gone !== undefined && (await this.#successorOf(gone)) !== undefined) {
+      await this.#revoke(gone, 'revoked');
+    }
+  }
+
   /** The id a committed regeneration of `id` moved the session to, from its successor link. */
   async #successorOf(id: string): Promise<string | undefined> {
     const row = await this.#store!.read(`${SUCCESSOR_PREFIX}:${id}`);
@@ -694,7 +724,7 @@ export class SessionService implements ISessionService {
     session: Session,
     source: string,
   ): Promise<SessionCommitOutcome> {
-    if (session.wasCleared && isCookieHeld(session.snapshot().data)) {
+    if (signsOutByClear(session)) {
       await this.#revoke(source, 'revoked');
     }
     return this.#refused(ctx);

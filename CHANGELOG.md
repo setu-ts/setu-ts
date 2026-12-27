@@ -136,6 +136,10 @@ All notable changes to this project are documented here. The format follows
   Router's `prerender` option in `react-router.config.ts`, given to the default loader or, in
   production, returned as `pageRoutes`
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
+- **BREAKING — session-plugin** (PR pending) — A commit whose session row is gone is refused also
+  with `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` has already
+  moved the session to a new id
+  ([upgrade step](docs/upgrading.md#keep-sessions-in-a-store-that-does-not-evict-them)).
 
 ### Added
 
@@ -450,8 +454,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **session-plugin** (PR pending) — A commit whose session row is gone is refused also with
-  `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` replaced the row.
+- **session-plugin** (PR pending) — A sign-out whose cookie names an id that `regenerate()` has
+  replaced also ends the session it was replaced with.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
   store no response to a request whose authentication could not be checked.
 - **common, cache, queue, scheduler, idempotency, auth** (PR pending) — Closing a Redis client waits
