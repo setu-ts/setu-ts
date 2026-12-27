@@ -2034,10 +2034,12 @@ function checkedValue(
 /**
  * A copy of the own fields of a write's data, which names columns of the model
  * only, checked at every depth for what Prisma cannot take as data: an object
- * with the name Prisma reserves, a decimal with too many digits, a time that
- * would not be read back, and lists with too many members together. Text is read
- * as a decimal or a time only for a field of that type. Data for a JSON field is
- * one value: the lists and dates inside are not looked at.
+ * with the name Prisma reserves, an object tagged as a Decimal that is not one,
+ * a decimal with too many digits, a time that would not be read back, and lists
+ * with too many members together. Text is read as a decimal or a time only for a
+ * field of that type. Data for a JSON field is one value: the lists and dates
+ * inside are not looked at. {@linkcode checkDataShape} checks the nesting and the
+ * answers of `toJSON()`.
  */
 function checkedData(
   target: IWriteTarget,
@@ -2073,6 +2075,7 @@ function checkedData(
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
       if (ArrayBuffer.isView(one)) continue;
+      refuseMisfit(entity, field, taggedDecimalMisfit(one));
       if (seen.has(one)) continue;
       seen.add(one);
       assertUnreserved(entity, one);
@@ -2090,6 +2093,7 @@ function checkedData(
       // Inherited fields too, as Prisma reads them.
       for (const name in one) open.push((one as Record<string, unknown>)[name]);
     }
+    checkDataShape(entity, field, value);
     copy[field] = dataForm(type, value);
   }
   // The schema is read only when the lists of JSON decide.
@@ -2119,6 +2123,78 @@ function refuseLongLists(entity: string): never {
   throw new InvalidFieldValueError(entity, {
     cause: new Error(`The lists of one write hold at most ${MAX_PRISMA_VALUES} members together.`),
   });
+}
+
+/** The key by which Prisma reads an object as one of its own values. */
+const PRISMA_TYPE_MARKER = '$type';
+
+/** How deep the objects and lists of one field may nest, the field's value included. */
+const MAX_DATA_DEPTH = 1_000;
+
+/** Why an object that is no decimal cannot be sent when Prisma would take it for one by its tag. */
+function taggedDecimalMisfit(value: object): string | undefined {
+  return (value as Record<string, unknown>).toStringTag === '[object Decimal]'
+    ? 'is tagged as a Decimal, which it is not.'
+    : undefined;
+}
+
+/**
+ * What `JSON.stringify` writes for a value: the answer of its `toJSON()`, whose
+ * own `toJSON()` is not called again. Undefined for a value with no members.
+ */
+function jsonForm(value: unknown): object | undefined {
+  if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return undefined;
+  const { toJSON } = value as { toJSON?: unknown };
+  const form: unknown = typeof toJSON === 'function' ? toJSON.call(value) : value;
+  return typeof form === 'object' && form !== null && !ArrayBuffer.isView(form) ? form : undefined;
+}
+
+/**
+ * Refuses a field's value that nests more than {@linkcode MAX_DATA_DEPTH} objects
+ * and lists, itself the first, and an answer of `toJSON()` with a name Prisma
+ * reads as its own. Prisma escapes plain objects and sends that answer as it is,
+ * as JSON, so the answer takes the place of its object. Walked level by level: an
+ * object reached by two paths counts at both depths, and one that contains itself
+ * is too deep.
+ */
+function checkDataShape(entity: string, field: string, value: unknown): void {
+  const refuse = (rule: string): never => {
+    throw new InvalidFieldValueError(entity, {
+      cause: new Error(`The value for Prisma field '${field}' ${rule}.`),
+    });
+  };
+  let plain = new Set<object>();
+  let answers = new Set<object>();
+  const addAnswer = (one: unknown): void => {
+    const form = jsonForm(one);
+    if (form !== undefined) answers.add(form);
+  };
+  const add = (one: unknown): void => {
+    if (typeof one !== 'object' || one === null) return;
+    if (ArrayBuffer.isView(one) || isDate(one) || isDecimal(one)) return;
+    const { toJSON } = one as { toJSON?: unknown };
+    if (typeof toJSON === 'function') addAnswer(toJSON.call(one));
+    else plain.add(one);
+  };
+  add(value);
+  for (let depth = 1; plain.size + answers.size > 0; depth += 1) {
+    if (depth > MAX_DATA_DEPTH) {
+      refuse(`holds more than ${MAX_DATA_DEPTH} nested objects and lists`);
+    }
+    const level = { plain, answers };
+    plain = new Set();
+    answers = new Set();
+    for (const one of level.plain) {
+      // Inherited fields too, as Prisma reads them.
+      for (const name in one) add((one as Record<string, unknown>)[name]);
+    }
+    for (const one of level.answers) {
+      if (Object.hasOwn(one, PRISMA_TYPE_MARKER) || Object.hasOwn(one, PRISMA_RESERVED_NAME)) {
+        refuse('has a toJSON() whose answer holds a name Prisma keeps for itself');
+      }
+      for (const member of Object.values(one)) addAnswer(member);
+    }
+  }
 }
 
 /** Refuses an object with the name Prisma keeps for its own arguments. */

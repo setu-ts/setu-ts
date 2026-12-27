@@ -88,27 +88,27 @@ describe('buildSelect', () => {
 
   it('projects only the selected columns', () => {
     expect(buildSelect(TARGET, query({ select: ['id', 'name'] })).sql).toBe(
-      'SELECT "id", "name" FROM "users"',
+      'SELECT "users"."id", "users"."name" FROM "users"',
     );
   });
 
   it('binds every where value and numbers the placeholders in order', () => {
     expect(buildSelect(TARGET, query({ where: { name: 'ada', age: 36 } }))).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "name" = ?1 AND "age" = ?2',
+      sql: 'SELECT * FROM "users" WHERE "users"."name" = ?1 AND "users"."age" = ?2',
       params: ['ada', 36],
     });
   });
 
   it('compares null with IS NULL rather than = ?, which never matches', () => {
     expect(buildSelect(TARGET, query({ where: { deletedAt: null } }))).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "deletedAt" IS NULL',
+      sql: 'SELECT * FROM "users" WHERE "users"."deletedAt" IS NULL',
       params: [],
     });
   });
 
   it('mixes a null check with bound values, keeping placeholder numbering right', () => {
     expect(buildSelect(TARGET, query({ where: { deletedAt: null, name: 'ada' } }))).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "deletedAt" IS NULL AND "name" = ?1',
+      sql: 'SELECT * FROM "users" WHERE "users"."deletedAt" IS NULL AND "users"."name" = ?1',
       params: ['ada'],
     });
   });
@@ -130,7 +130,7 @@ describe('buildSelect', () => {
         }),
       ),
     ).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "active" = ?1 AND (instr("name", ?2) > 0 OR "age" >= ?3 OR "id" IN (?4, ?5))',
+      sql: 'SELECT * FROM "users" WHERE "users"."active" = ?1 AND (instr("users"."name", ?2) > 0 OR "users"."age" >= ?3 OR "users"."id" IN (?4, ?5))',
       params: [true, 'ada', 21, 'u1', 'u2'],
     });
   });
@@ -146,7 +146,7 @@ describe('buildSelect', () => {
         }),
       ),
     ).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "deletedAt" IS NULL',
+      sql: 'SELECT * FROM "users" WHERE "users"."deletedAt" IS NULL',
       params: [],
     });
   });
@@ -168,7 +168,7 @@ describe('buildSelect', () => {
           filter: { type: 'comparison', field: 'deletedAt', operator: 'in', value: [null] },
         }),
       ),
-    ).toEqual({ sql: 'SELECT * FROM "users" WHERE "deletedAt" IS NULL', params: [] });
+    ).toEqual({ sql: 'SELECT * FROM "users" WHERE "users"."deletedAt" IS NULL', params: [] });
   });
 
   it('compiles empty composition groups to their identity predicate', () => {
@@ -194,14 +194,14 @@ describe('buildSelect', () => {
         }),
       ),
     ).toEqual({
-      sql: 'SELECT * FROM "users" WHERE ("deletedAt" IS NULL OR "deletedAt" IN (?1))',
+      sql: 'SELECT * FROM "users" WHERE ("users"."deletedAt" IS NULL OR "users"."deletedAt" IN (?1))',
       params: ['2026-01-01'],
     });
   });
 
   it('orders by each field in the given direction', () => {
     expect(buildSelect(TARGET, query({ orderBy: { age: 'desc', name: 'asc' } })).sql).toBe(
-      'SELECT * FROM "users" ORDER BY "age" DESC, "name" ASC',
+      'SELECT * FROM "users" ORDER BY "users"."age" DESC, "users"."name" ASC',
     );
   });
 
@@ -233,7 +233,7 @@ describe('buildSelect', () => {
         query({ select: ['id'], where: { active: true }, orderBy: { id: 'asc' }, limit: 2 }),
       ),
     ).toEqual({
-      sql: 'SELECT "id" FROM "users" WHERE "active" = ?1 ORDER BY "id" ASC LIMIT ?2',
+      sql: 'SELECT "users"."id" FROM "users" WHERE "users"."active" = ?1 ORDER BY "users"."id" ASC LIMIT ?2',
       params: [true, 2],
     });
   });
@@ -269,7 +269,7 @@ describe('buildSelect', () => {
 describe('buildSelectById', () => {
   it('filters on the configured primary key with a scalar key', () => {
     expect(buildSelectById({ entity: 'users', table: 'users', primaryKey: ['id'] }, 'u1')).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "id" = ?1 LIMIT 1',
+      sql: 'SELECT * FROM "users" WHERE "users"."id" = ?1 LIMIT 1',
       params: ['u1'],
     });
   });
@@ -278,14 +278,14 @@ describe('buildSelectById', () => {
     expect(
       buildSelectById({ entity: 'users', table: 'users', primaryKey: ['user_id'] }, 'u1'),
     ).toEqual({
-      sql: 'SELECT * FROM "users" WHERE "user_id" = ?1 LIMIT 1',
+      sql: 'SELECT * FROM "users" WHERE "users"."user_id" = ?1 LIMIT 1',
       params: ['u1'],
     });
   });
 
   it('emits multi-column predicates in declaration order for a composite target', () => {
     expect(buildSelectById(COMPOSITE_TARGET, { tenantId: 't1', orderId: 'o1' })).toEqual({
-      sql: 'SELECT * FROM "orders" WHERE "tenantId" = ?1 AND "orderId" = ?2 LIMIT 1',
+      sql: 'SELECT * FROM "orders" WHERE "orders"."tenantId" = ?1 AND "orders"."orderId" = ?2 LIMIT 1',
       params: ['t1', 'o1'],
     });
   });
@@ -295,7 +295,7 @@ describe('buildSelectById', () => {
     // same scalar for every declared column. This is the existing behavior
     // that a composite adapter would refuse; the SQL builder itself accepts it.
     expect(buildSelectById(COMPOSITE_TARGET, 'shared')).toEqual({
-      sql: 'SELECT * FROM "orders" WHERE "tenantId" = ?1 AND "orderId" = ?2 LIMIT 1',
+      sql: 'SELECT * FROM "orders" WHERE "orders"."tenantId" = ?1 AND "orders"."orderId" = ?2 LIMIT 1',
       params: ['shared', 'shared'],
     });
   });
@@ -363,7 +363,7 @@ describe('buildInsert', () => {
 describe('buildUpdate', () => {
   it('assigns each column then filters on the key, with the key bound last', () => {
     expect(buildUpdate(TARGET, 'u1', { name: 'ada', age: 36 })).toEqual({
-      sql: 'UPDATE "users" SET "name" = ?1, "age" = ?2 WHERE "id" = ?3 RETURNING *',
+      sql: 'UPDATE "users" SET "name" = ?1, "age" = ?2 WHERE "users"."id" = ?3 RETURNING *',
       params: ['ada', 36, 'u1'],
     });
   });
@@ -372,7 +372,7 @@ describe('buildUpdate', () => {
     expect(
       buildUpdate(COMPOSITE_TARGET, { tenantId: 't1', orderId: 'o1' }, { status: 'shipped' }),
     ).toEqual({
-      sql: 'UPDATE "orders" SET "status" = ?1 WHERE "tenantId" = ?2 AND "orderId" = ?3 RETURNING *',
+      sql: 'UPDATE "orders" SET "status" = ?1 WHERE "orders"."tenantId" = ?2 AND "orders"."orderId" = ?3 RETURNING *',
       params: ['shipped', 't1', 'o1'],
     });
   });
@@ -420,14 +420,14 @@ describe('buildUpdate', () => {
 describe('buildDelete', () => {
   it('returns the key, which is how a delete reports whether anything matched', () => {
     expect(buildDelete({ entity: 'users', table: 'users', primaryKey: ['user_id'] }, 7)).toEqual({
-      sql: 'DELETE FROM "users" WHERE "user_id" = ?1 RETURNING "user_id"',
+      sql: 'DELETE FROM "users" WHERE "users"."user_id" = ?1 RETURNING "users"."user_id"',
       params: [7],
     });
   });
 
   it('returns the composite key columns in declaration order', () => {
     expect(buildDelete(COMPOSITE_TARGET, { tenantId: 't1', orderId: 'o1' })).toEqual({
-      sql: 'DELETE FROM "orders" WHERE "tenantId" = ?1 AND "orderId" = ?2 RETURNING "tenantId", "orderId"',
+      sql: 'DELETE FROM "orders" WHERE "orders"."tenantId" = ?1 AND "orders"."orderId" = ?2 RETURNING "orders"."tenantId", "orders"."orderId"',
       params: ['t1', 'o1'],
     });
   });
@@ -452,7 +452,7 @@ describe('buildCount', () => {
 
   it('applies the filter', () => {
     expect(buildCount(TARGET, { active: true })).toEqual({
-      sql: 'SELECT COUNT(*) AS "count" FROM "users" WHERE "active" = ?1',
+      sql: 'SELECT COUNT(*) AS "count" FROM "users" WHERE "users"."active" = ?1',
       params: [true],
     });
   });
@@ -471,7 +471,7 @@ describe('buildCount', () => {
         },
       ),
     ).toEqual({
-      sql: 'SELECT COUNT(*) AS "count" FROM "users" WHERE ("age" > ?1 AND "role" = ?2)',
+      sql: 'SELECT COUNT(*) AS "count" FROM "users" WHERE ("users"."age" > ?1 AND "users"."role" = ?2)',
       params: [18, 'admin'],
     });
   });

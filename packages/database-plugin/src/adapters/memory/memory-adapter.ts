@@ -1083,6 +1083,11 @@ export class MemoryAdapter implements IDatabaseAdapter {
     const store = this.getStore(entity);
     const keyColumns = store.primaryKey;
 
+    // 0. Column check, as in `findAll`, against the rows this call sees.
+    const records = getRecords();
+    const columnError = unknownColumnError(entity, records, query);
+    if (columnError !== undefined) return Promise.reject(columnError);
+
     // 1. Decode cursor. A missing cursor means start of the walk.
     let decoded: CursorPayload | null = null;
     if (query.cursor !== undefined) {
@@ -1119,7 +1124,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
     //    `findPage({ where: { role: 'admin' } })` returned every row: a caller
     //    scoping a page by tenant, owner or role received rows outside its own
     //    criteria. Reproduced before the fix, on the public surface.
-    let results = getRecords();
+    let results = records;
     if (query.where && Object.keys(query.where).length > 0) {
       results = results.filter((row) => matchesWhere(row, query.where));
     }

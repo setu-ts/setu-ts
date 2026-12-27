@@ -1,4 +1,4 @@
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, UnknownPayloadFieldError } from '@setu-ts/common';
 import { errorHandler } from '@setu-ts/exceptions';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -157,6 +157,41 @@ describe('non-string names (M113g audit L7)', () => {
       });
     }).not.toThrow();
     await expect(result).rejects.toThrow(InvalidQueryError);
+  });
+});
+
+describe('the two renderDiagnosticName copies agree', () => {
+  // The plugin's own copy and the common copy must render every name the same,
+  // so an entity refused by either package reads the same in a diagnostic.
+  const names: readonly unknown[] = [
+    'plain',
+    '',
+    'a"quote',
+    'back\\slash',
+    'new\nline',
+    'tab\there',
+    'nul\u0000byte',
+    'del\u007fbyte',
+    'c1\u0085byte',
+    'c1\u009fbyte',
+    'line\u2028sep',
+    'line\u2029sep',
+    '\ud800lone-surrogate',
+    '😀',
+    'x'.repeat(64),
+    `${'x'.repeat(64)}y`,
+    'x'.repeat(200),
+    123,
+    null,
+    undefined,
+    [],
+  ];
+
+  it.each(names)('renders %j identically through the error and the function', (name) => {
+    const field = name as string;
+    expect(new UnknownPayloadFieldError('E', field).message).toBe(
+      `Entity 'E' has no payload field ${renderDiagnosticName(field)}.`,
+    );
   });
 });
 

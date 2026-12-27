@@ -439,9 +439,10 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
     it('rejects a where field that is not a column on the table', async () => {
       await adapter.connect();
       const ds = createDrizzleDataSource(fakeDb, 'user', tables, ops);
-      await expect(ds.findAll(normalizeQuery({ where: { nickname: 'x' } }))).rejects.toThrow(
-        'Drizzle table \'user\' has no "nickname" column',
-      );
+      const error: unknown = await ds
+        .findAll(normalizeQuery({ where: { nickname: 'x' } }))
+        .catch((error: unknown) => error);
+      expectUnknownReadField(error, '"nickname"');
     });
 
     it.each(['findAll', 'findPage'] as const)(

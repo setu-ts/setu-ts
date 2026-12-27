@@ -215,3 +215,157 @@ describe('MemoryAdapter column validation', () => {
     });
   });
 });
+
+describe('findPage column validation', () => {
+  function pageQuery(partial: Partial<NormalizedQuery> = {}): NormalizedQuery {
+    return {
+      where: partial.where ?? {},
+      orderBy: partial.orderBy ?? {},
+      limit: partial.limit ?? 2,
+      offset: partial.offset ?? 0,
+      select: partial.select ?? [],
+      ...(partial.cursor === undefined ? {} : { cursor: partial.cursor }),
+      ...(partial.filter === undefined ? {} : { filter: partial.filter }),
+    };
+  }
+
+  async function pageSource(): Promise<{
+    adapter: MemoryAdapter;
+    source: ReturnType<MemoryAdapter['createDataSource']>;
+  }> {
+    const adapter = await seeded();
+    return { adapter, source: adapter.createDataSource('Product') };
+  }
+
+  it('refuses an unknown select column instead of dropping it silently', async () => {
+    const { adapter, source } = await pageSource();
+    const error: unknown = await source.findPage!(pageQuery({ select: ['id', 'sku'] })).catch(
+      (error: unknown) => error,
+    );
+    expectUnknownReadField(error, '"sku"');
+    await adapter.disconnect();
+  });
+
+  it('refuses an unknown orderBy column instead of returning rows unordered', async () => {
+    const { adapter, source } = await pageSource();
+    const error: unknown = await source.findPage!(pageQuery({ orderBy: { sku: 'desc' } })).catch(
+      (error: unknown) => error,
+    );
+    expectUnknownReadField(error, '"sku"');
+    await adapter.disconnect();
+  });
+
+  it('refuses an unknown select column before the cursor is decoded', async () => {
+    // The refusal must not depend on the cursor: even a malformed token loses
+    // to the column check, which reads the rows first.
+    const { adapter, source } = await pageSource();
+    const error: unknown = await source.findPage!(
+      pageQuery({ select: ['sku'], cursor: 'not-base64!!!' }),
+    ).catch((error: unknown) => error);
+    expectUnknownReadField(error, '"sku"');
+    await adapter.disconnect();
+  });
+
+  it('refuses an unknown select column on a real cursor', async () => {
+    const { adapter, source } = await pageSource();
+    const first = await source.findPage!(pageQuery({ orderBy: { name: 'asc' }, limit: 1 }));
+    expect(first.nextCursor).not.toBeNull();
+    const error: unknown = await source.findPage!(
+      pageQuery({
+        orderBy: { name: 'asc' },
+        limit: 1,
+        select: ['sku'],
+        cursor: first.nextCursor ?? '',
+      }),
+    ).catch((error: unknown) => error);
+    expectUnknownReadField(error, '"sku"');
+    await adapter.disconnect();
+  });
+
+  it('refuses an unknown select column inside a transaction', async () => {
+    const { adapter } = await pageSource();
+    const txn = await adapter.beginTransaction();
+    const error: unknown = await txn.createDataSource('Product').findPage!(
+      pageQuery({ select: ['sku'] }),
+    ).catch((error: unknown) => error);
+    expectUnknownReadField(error, '"sku"');
+    await txn.rollback();
+    await adapter.disconnect();
+  });
+
+  it('counts a column only the transaction added as known', async () => {
+    const { adapter } = await pageSource();
+    const txn = await adapter.beginTransaction();
+    const source = txn.createDataSource('Product');
+    await source.create({ id: 'p3', name: 'Washer', sku: 'W-1' });
+    const page = await source.findPage!(pageQuery({ select: ['id', 'sku'], limit: 5 }));
+    expect(page.rows).toContainEqual({ id: 'p3', sku: 'W-1' });
+    await txn.rollback();
+    await adapter.disconnect();
+  });
+
+  it('accepts any column against an empty store, where there is nothing to observe', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const page = await adapter.createDataSource('Product').findPage!(
+      pageQuery({ select: ['whatever'], orderBy: { alsoWhatever: 'asc' } }),
+    );
+    expect(page.rows).toEqual([]);
+    expect(page.nextCursor).toBeNull();
+    await adapter.disconnect();
+  });
+
+  it('decides a nested field path by its first segment', () => {
+    // A path names the column it descends into first; the rest of the path is
+    // inside the stored value, which no row can prove or disprove. The check
+    // runs on the select the page query carries, so the same first segment
+    // decides there.
+    const rows = [{ id: 'p1', settings: {} }];
+    const unknownPath = unknownColumnError('Product', rows, {
+      select: [['nickname', 'theme']] as unknown as string[],
+      orderBy: {},
+    });
+    expectUnknownReadField(unknownPath, '"nickname"');
+    const knownPath = unknownColumnError('Product', rows, {
+      select: [['settings', 'theme']] as unknown as string[],
+      orderBy: {},
+    });
+    expect(knownPath).toBeUndefined();
+  });
+});
+
+describe('the known-column list of the diagnostic', () => {
+  function rowsWith(columns: readonly string[]): Record<string, unknown>[] {
+    return columns.map((name) => ({ [name]: 1 }));
+  }
+
+  function knownColumnsOf(columnCount: number): string {
+    const columns = Array.from({ length: columnCount }, (_, index) => `c${index}`);
+    const error = unknownColumnError('Product', rowsWith(columns), {
+      select: ['absent'],
+      orderBy: {},
+    });
+    const cause = error?.cause;
+    expect(cause).toBeInstanceOf(Error);
+    return String((cause as Error).message);
+  }
+
+  it('lists twenty names with no suffix', () => {
+    const message = knownColumnsOf(20);
+    const sorted = Array.from({ length: 20 }, (_, i) => `c${i}`).sort();
+    expect(message).toContain(`Known columns: ${sorted.map((name) => `"${name}"`).join(', ')}.`);
+    expect(message).not.toContain('more');
+  });
+
+  it('lists twenty names, then how many it left out', () => {
+    const message = knownColumnsOf(21);
+    const sorted = Array.from({ length: 20 }, (_, i) => `c${i}`).sort();
+    expect(message).toContain(
+      `Known columns: ${sorted.map((name) => `"${name}"`).join(', ')} and 1 more.`,
+    );
+  });
+
+  it('stays short for ten thousand names', () => {
+    expect(knownColumnsOf(10_000).length).toBeLessThan(5_000);
+  });
+});

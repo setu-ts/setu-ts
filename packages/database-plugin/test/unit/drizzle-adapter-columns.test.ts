@@ -913,7 +913,8 @@ describe('M113g eager key and payload columns', () => {
         { where: { [field]: true } },
         { filter: { type: 'comparison' as const, field, operator: 'eq' as const, value: true } },
       ]) {
-        await expect(repo.findAll(query)).rejects.toThrow(`has no "${field}" column`);
+        const error: unknown = await repo.findAll(query).catch((error: unknown) => error);
+        expectUnknownReadField(error, `"${field}"`);
       }
       await expect(
         repo.updateWhere!('5', { [field]: 'value' }, { name: 'Ada' }),
@@ -961,6 +962,191 @@ describe('M119e column resolution', () => {
       typeof adapter.createDataSource
     > & { [FIELD_FOR_COLUMN]: (name: string) => string | undefined };
     expect(source[FIELD_FOR_COLUMN]('tenant_id')).toBe('tenantId');
+    await adapter.disconnect();
+  });
+});
+
+describe('Drizzle read conditions name columns only', () => {
+  const users = pgTable('users', {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    settings: text('settings'),
+  });
+
+  /** An adapter whose driver records the SQL it is asked to run. */
+  async function recorded() {
+    const seen: string[] = [];
+    const database = drizzle((sql) => {
+      seen.push(sql);
+      return Promise.resolve({ rows: [] });
+    });
+    const adapter = new DrizzleAdapter({
+      drizzleInstance: createDrizzleDatabase(database, (instance, work) =>
+        instance.transaction(work),
+      ),
+      drizzleTables: { User: users },
+    });
+    await adapter.connect();
+    return { adapter, seen, source: adapter.createDataSource('User') };
+  }
+
+  it('refuses an unknown where key on findAll before any statement runs', async () => {
+    const { adapter, seen, source } = await recorded();
+    const error: unknown = await source
+      .findAll({ where: { nickname: 'x' }, orderBy: {}, limit: -1, offset: 0, select: [] })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(error, '"nickname"');
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('refuses an unknown filter field on findAll before any statement runs', async () => {
+    const { adapter, seen, source } = await recorded();
+    const error: unknown = await source
+      .findAll({
+        where: {},
+        orderBy: {},
+        limit: -1,
+        offset: 0,
+        select: [],
+        filter: { type: 'comparison', field: 'nickname', operator: 'eq', value: 'x' },
+      })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(error, '"nickname"');
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('refuses an unknown field nested in and and or groups', async () => {
+    const { adapter, seen, source } = await recorded();
+    const filter = {
+      type: 'and' as const,
+      filters: [
+        { type: 'comparison' as const, field: 'name', operator: 'eq' as const, value: 'Ada' },
+        {
+          type: 'or' as const,
+          filters: [
+            { type: 'comparison' as const, field: 'id', operator: 'eq' as const, value: '1' },
+            { type: 'comparison' as const, field: 'nickname', operator: 'eq' as const, value: 'x' },
+          ],
+        },
+      ],
+    };
+    const error: unknown = await source
+      .findAll({ where: {}, orderBy: {}, limit: -1, offset: 0, select: [], filter })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(error, '"nickname"');
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('decides a filter path by its first segment', async () => {
+    const { adapter, seen, source } = await recorded();
+    const unknownPath: unknown = await source
+      .findAll({
+        where: {},
+        orderBy: {},
+        limit: -1,
+        offset: 0,
+        select: [],
+        filter: {
+          type: 'comparison',
+          field: ['nickname', 'theme'],
+          operator: 'eq',
+          value: 'dark',
+        },
+      })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(unknownPath, '"nickname"');
+    expect(seen).toEqual([]);
+    // A known first segment reaches the statement, whatever the path continues with.
+    await source.findAll({
+      where: {},
+      orderBy: {},
+      limit: 1,
+      offset: 0,
+      select: [],
+      filter: { type: 'comparison', field: ['settings', 'theme'], operator: 'eq', value: 'dark' },
+    });
+    expect(seen).toHaveLength(1);
+    await adapter.disconnect();
+  });
+
+  it('refuses inherited names as where keys, which are not own columns', async () => {
+    const { adapter, seen, source } = await recorded();
+    for (const field of ['constructor', 'toString']) {
+      const error: unknown = await source
+        .findAll({ where: { [field]: 'x' }, orderBy: {}, limit: -1, offset: 0, select: [] })
+        .catch((error: unknown) => error);
+      expectUnknownReadField(error, `"${field}"`);
+    }
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('refuses unknown conditions on findPage before any statement runs', async () => {
+    const { adapter, seen, source } = await recorded();
+    const findPage = source.findPage!;
+    const error: unknown = await findPage({
+      where: { nickname: 'x' },
+      orderBy: { name: 'asc' },
+      limit: 1,
+      offset: 0,
+      select: [],
+    }).catch((error: unknown) => error);
+    expectUnknownReadField(error, '"nickname"');
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('refuses unknown conditions on count before any statement runs', async () => {
+    const { adapter, seen, source } = await recorded();
+    const whereError: unknown = await source
+      .count({ nickname: 'x' })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(whereError, '"nickname"');
+    const filterError: unknown = await source
+      .count({}, { type: 'comparison', field: 'nickname', operator: 'eq', value: 'x' })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(filterError, '"nickname"');
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('refuses unknown conditions behind findOne, through the repository', async () => {
+    const { adapter, seen } = await recorded();
+    const service = new DatabaseService(
+      adapter,
+      (entity) => adapter.createDataSource(entity),
+      'drizzle',
+    );
+    const repo = service.getRepository('User');
+    const error: unknown = await repo
+      .findOne({ where: { nickname: 'x' } })
+      .catch((error: unknown) => error);
+    expectUnknownReadField(error, '"nickname"');
+    expect(seen).toEqual([]);
+    await adapter.disconnect();
+  });
+
+  it('accepts known where keys and filters, which reach the statement', async () => {
+    const { adapter, seen, source } = await recorded();
+    expect(
+      await source.findAll({
+        where: { name: 'Ada' },
+        orderBy: {},
+        limit: 1,
+        offset: 0,
+        select: [],
+      }),
+    ).toEqual([]);
+    expect(
+      await source.count(
+        { name: 'Ada' },
+        { type: 'comparison', field: 'settings', operator: 'eq', value: 'dark' },
+      ),
+    ).toBe(0);
+    expect(seen).toHaveLength(2);
     await adapter.disconnect();
   });
 });

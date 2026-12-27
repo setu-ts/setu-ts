@@ -1232,6 +1232,7 @@ function createDrizzleDataSourceInner(
       return rows.length > 0;
     },
     async count(where, filter) {
+      assertConditionColumns(drizzleTable, entity, where, filter);
       // `count(*)` is selected so the database returns one aggregate row. A
       // bare `select()` would stream every matching row back just to measure
       // its length, which is the in-memory evaluation this adapter avoids.
@@ -1586,14 +1587,40 @@ function hasColumn(value: unknown, field: string): boolean {
   );
 }
 
-/** Refuses the first unknown projection or sort field named by the caller. */
+/** Refuses the first field of a read, by clause, that is no column of the table. */
 function assertReadColumns(
   table: DrizzleTable,
   entity: string,
-  query: Pick<NormalizedQuery, 'select' | 'orderBy'>,
+  query: Pick<NormalizedQuery, 'select' | 'orderBy' | 'where' | 'filter'>,
 ): void {
   for (const field of [...query.select, ...Object.keys(query.orderBy)]) {
     if (!hasColumn(table, field)) throw new UnknownPayloadFieldError(entity, field);
+  }
+  assertConditionColumns(table, entity, query.where, query.filter);
+}
+
+/** Refuses a condition of a read on no column of the table. A path starts with its column. */
+function assertConditionColumns(
+  table: DrizzleTable,
+  entity: string,
+  where: Record<string, unknown>,
+  filter: FilterExpression | undefined,
+): void {
+  for (const field of Object.keys(where)) {
+    if (!hasColumn(table, field)) throw new UnknownPayloadFieldError(entity, field);
+  }
+  if (filter === undefined) return;
+  const open: FilterExpression[] = [filter];
+  while (open.length > 0) {
+    const node = open.pop()!;
+    if (node.type !== 'comparison') {
+      for (const child of node.filters) open.push(child);
+      continue;
+    }
+    const field = Array.isArray(node.field) ? node.field[0] : node.field;
+    if (field !== undefined && !hasColumn(table, field)) {
+      throw new UnknownPayloadFieldError(entity, field);
+    }
   }
 }
 

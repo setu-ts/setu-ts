@@ -422,6 +422,10 @@ that holds the data source itself passes `where` and filter values unchecked, ap
 an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as. A
 `limit` of `0` returns no rows.
 
+A name in `select`, `orderBy`, `where`, `filter` or a write condition that is no column of the table
+is refused with `UnknownPayloadFieldError` (`400`), and nothing is written. A configured key column
+the table does not have fails with D1's own error, a masked `500`.
+
 Migrations stay a `wrangler d1 migrations` concern — the adapter has no `migrate()`.
 
 D1 honours the same two portable refusal rules `@setu-ts/database-plugin` answers: a primary-key

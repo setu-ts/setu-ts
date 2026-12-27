@@ -455,7 +455,9 @@ describe('createD1DataSource — findPage (§3.8 keyset pagination)', () => {
     );
     const last = db.executed.at(-1)!;
     // Each lexicographic leg groups its own comparisons.
-    expect(last.sql).toContain('(("score" > ?1) OR ("score" = ?2 AND "id" > ?3))');
+    expect(last.sql).toContain(
+      '(("widgets"."score" > ?1) OR ("widgets"."score" = ?2 AND "widgets"."id" > ?3))',
+    );
     // The one-extra-row probe: limit + 1 reached the engine.
     expect(last.sql).toContain('LIMIT ?4');
     const limitParam = last.params[3];

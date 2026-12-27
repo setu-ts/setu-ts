@@ -23,11 +23,11 @@ const target = { entity: 'users', table: 'users', primaryKey: ['id'] };
 describe('D1 conditional writes', () => {
   it('conjoins key and predicate with separately bound values', () => {
     expect(buildUpdateWhere(target, 'a', { id: 'b', role: 'owner' }, { name: 'new' })).toEqual({
-      sql: 'UPDATE "users" SET "name" = ?1 WHERE "id" = ?2 AND "id" = ?3 AND "role" = ?4 RETURNING *',
+      sql: 'UPDATE "users" SET "name" = ?1 WHERE "users"."id" = ?2 AND "users"."id" = ?3 AND "users"."role" = ?4 RETURNING *',
       params: ['new', 'a', 'b', 'owner'],
     });
     expect(buildDeleteWhere(target, 'a', { role: 'owner' })).toEqual({
-      sql: 'DELETE FROM "users" WHERE "id" = ?1 AND "role" = ?2 RETURNING "id"',
+      sql: 'DELETE FROM "users" WHERE "users"."id" = ?1 AND "users"."role" = ?2 RETURNING "users"."id"',
       params: ['a', 'owner'],
     });
   });

@@ -483,6 +483,52 @@ describe('PrismaAdapter against live PostgreSQL (guarded)', () => {
     }
   });
 
+  it(
+    'stores JSON data with a marker key and 1,000 nested containers, and reads both back',
+    { skip: skipReal },
+    async () => {
+      const client = await connectPrisma();
+      const adapter = new PrismaAdapter({ prismaClient: client });
+      await adapter.connect();
+      try {
+        const source = adapter.createDataSource('AuditEvent');
+        const run = `depth-${suffix}`;
+        const marked = { $type: 'Json', value: 'x' };
+        let value: Record<string, unknown> = {};
+        for (let level = 1; level < 1_000; level += 1) value = { a: value };
+        const idMarked = `depth-marked-${suffix}`;
+        const idDeep = `depth-deep-${suffix}`;
+        await source.create({
+          id: idMarked,
+          run,
+          userId: 'u1',
+          createdAt: new Date(0),
+          profile: marked,
+        });
+        await source.create({
+          id: idDeep,
+          run,
+          userId: 'u2',
+          createdAt: new Date(0),
+          profile: value,
+        });
+        expect(await source.findById(idMarked)).toMatchObject({ profile: marked });
+        expect(await source.findById(idDeep)).toMatchObject({ profile: value });
+        // Read back through the delegate too, so the adapter's own mapping is
+        // not the only reader.
+        expect(await client.auditEvent.findUnique({ where: { id: idMarked } })).toMatchObject({
+          profile: marked,
+        });
+        expect(await client.auditEvent.findUnique({ where: { id: idDeep } })).toMatchObject({
+          profile: value,
+        });
+      } finally {
+        await adapter.disconnect();
+        await client.$disconnect();
+      }
+    },
+  );
+
   it('filters a Date range over real timestamptz rows (P9)', { skip: skipReal }, async () => {
     const client = await connectPrisma();
     const adapter = new PrismaAdapter({ prismaClient: client });

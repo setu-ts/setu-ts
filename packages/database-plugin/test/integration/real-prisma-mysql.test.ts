@@ -154,6 +154,26 @@ describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, ()
     }
   });
 
+  it(
+    'stores JSON data with a marker key and as deep as MySQL allows, and reads both back',
+    { skip: !process.env['MYSQL_URL'] },
+    async () => {
+      const h = await mysqlHarness('prisma');
+      try {
+        const rows = h.database.getRepository<Record<string, unknown>>('Row');
+        const marked = { $type: 'Json', value: 'x' };
+        let value: Record<string, unknown> = {};
+        for (let level = 1; level < 100; level += 1) value = { a: value };
+        await rows.create({ id: 'marked-json', version: 1, balance: 1, profile: marked });
+        await rows.create({ id: 'deep-json', version: 1, balance: 1, profile: value });
+        expect(await rows.findById('marked-json')).toMatchObject({ profile: marked });
+        expect(await rows.findById('deep-json')).toMatchObject({ profile: value });
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
   it('conjoins composite keys and tenant predicates on root and transaction clients', async () => {
     const h = await mysqlHarness('prisma');
     try {
