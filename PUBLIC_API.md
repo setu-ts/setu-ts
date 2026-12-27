@@ -7005,7 +7005,8 @@ instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
   the new id, and a sign-out of the old id revokes the whole chain of linked ids, also when the old
   id was replaced before the request arrived, if that request commits its session or throws after
   `clear()` and `regenerate()` (a failed regeneration's cleanup never touches a link); when two
-  requests regenerate one id at once, only the later successor is named.
+  requests regenerate one id at once, their new ids are linked to each other too, so a sign-out
+  reaches both (the session README names the limits).
 - **Cache marking (0.14.0).** The middleware writes `Cache-Control: private, no-store` and
   `Vary: Cookie` on a response for a restored session holding application data (before the handler),
   at the first application write, and at a `getCsrfToken` read; an anonymous response that read the

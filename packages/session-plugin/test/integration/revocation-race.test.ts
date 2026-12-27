@@ -608,6 +608,7 @@ describe('two regenerations of one id, the later one replacing the link of the e
     const cookieIn = (request: typeof late) => cookieOf(request!.response.setCookies());
     return {
       service,
+      old: cookie,
       late: () => cookieIn(late),
       first: () => cookieIn(first),
       finishLate: () => (lateRow.release(), lateCommit),
@@ -632,6 +633,38 @@ describe('two regenerations of one id, the later one replacing the link of the e
     expect(await race.finishLate()).toBe('refused');
   });
 
+  it.each(ORDERS)(
+    'a sign-out with the old cookie meanwhile ends both when the first %s',
+    async (_name, reaches) => {
+      const race = await overlapping(reaches);
+      await race.signOut(race.old);
+      expect(await race.finishLate()).toBe('refused');
+      expect(await userOf(race.service, race.first())).toBeUndefined();
+    },
+  );
+
+  it('a late one that fails leaves the first within reach of the old cookie', async () => {
+    const store = new GatedStore();
+    const service = await createService(store);
+    const cookie = await signedIn(service);
+    const open = async () => {
+      const { ctx, response } = makeContext({ headers: { cookie } });
+      return { ctx, response, session: await service.load(ctx) };
+    };
+    const [first, late] = [await open(), await open()];
+    first.session.regenerate();
+    expect(await service.commit(first.ctx, first.session)).toBe('written');
+    late.session.regenerate();
+    const write = store.write.bind(store);
+    store.write = (id, data) =>
+      id === late.session.id ? Promise.reject(new Error('store down')) : write(id, data);
+    await expect(service.commit(late.ctx, late.session)).rejects.toThrow('store down');
+    const out = await open();
+    out.session.destroy();
+    await service.commit(out.ctx, out.session);
+    expect(await userOf(service, cookieOf(first.response.setCookies()))).toBeUndefined();
+  });
+
   it.each(
     ORDERS.flatMap(([name, reaches]) => [
       [name, 'first', reaches] as const,
@@ -648,18 +681,22 @@ describe('two regenerations of one id, the later one replacing the link of the e
     },
   );
 
-  it('keeps the link of a first one that has moved on since', async () => {
-    const race = await overlapping(undefined);
-    const { ctx, response } = makeContext({ headers: { cookie: race.first() } });
-    const again = await race.service.load(ctx);
-    again.regenerate();
-    expect(await race.service.commit(ctx, again)).toBe('written');
-    const moved = cookieOf(response.setCookies());
-    expect(await race.finishLate()).toBe('written');
-    expect(await userOf(race.service, moved)).toBe('u1');
-    await race.signOut(race.first());
-    expect(await userOf(race.service, moved)).toBeUndefined();
-  });
+  it.each(['first', 'late', 'moved'] as const)(
+    'also reaches the id the first one has moved on to: a sign-out from %s ends all',
+    async (from) => {
+      const race = await overlapping(undefined);
+      const { ctx, response } = makeContext({ headers: { cookie: race.first() } });
+      const again = await race.service.load(ctx);
+      again.regenerate();
+      expect(await race.service.commit(ctx, again)).toBe('written');
+      const moved = cookieOf(response.setCookies());
+      expect(await race.finishLate()).toBe('written');
+      expect(await userOf(race.service, moved)).toBe('u1');
+      await race.signOut(from === 'moved' ? moved : race[from]());
+      expect(await userOf(race.service, moved)).toBeUndefined();
+      expect(await userOf(race.service, race.late())).toBeUndefined();
+    },
+  );
 
   it.each(ORDERS)('both stay signed in without one when the first %s', async (_name, reaches) => {
     const race = await overlapping(reaches);

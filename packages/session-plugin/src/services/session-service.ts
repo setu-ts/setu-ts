@@ -482,6 +482,9 @@ export class SessionService implements ISessionService {
         await this.revokeSuperseded(session);
         return this.#refused(ctx);
       }
+      // Before this commit's own link replaces the one naming that session, which would otherwise
+      // be out of a sign-out's reach until the fence, or for good when this commit fails.
+      if (renewed !== undefined) await this.#link(snapshot.id, renewed);
     }
 
     if (store !== undefined) {
@@ -621,9 +624,9 @@ export class SessionService implements ISessionService {
    * failed regeneration's cleanup writes only the `superseded` marker, never
    * the link. The link names one successor: when two requests regenerate the
    * same id, the later link overwrites the earlier. The `superseded` marker
-   * names the new id too, and is read between the link write and its own: of
-   * two regenerations, either this one finds the other's id there, or the
-   * other finds this one's link at its fence.
+   * names the new id too, and is read between the link write and its own: at
+   * least one of two regenerations then learns the other's id, from the marker
+   * here or from the link at its fence.
    *
    * @returns The id another regeneration of `id` had moved the session to
    */
@@ -669,8 +672,8 @@ export class SessionService implements ISessionService {
     }
     if (fault !== undefined) throw fault.error;
     if (kind === 'revoked' && followChain) {
-      // The whole chain: every link names a committed regeneration, so it is finite, and the
-      // visited set stops a cycle a hostile or corrupt store could form.
+      // The whole chain. Overlapping regenerations link to each other in a ring, so the visited set
+      // is what ends the walk.
       const next = await this.#successorOf(id);
       if (next !== undefined && !visited.has(next)) {
         await this.#revoke(next, 'revoked', undefined, visited);
@@ -701,12 +704,24 @@ export class SessionService implements ISessionService {
   }
 
   /**
-   * Links two regenerations of one id to each other, so a sign-out of either ends both. A link the
-   * sibling already has stays: it names the id that session itself moved to.
+   * Links the regenerations of one id in a ring, so a sign-out of any of them ends all. Each
+   * sibling's own links stay, as they name the ids that session moved to since; the last id of its
+   * chain gets the next link.
    */
-  async #linkBoth(written: string, sibling: string): Promise<void> {
-    await this.#link(written, sibling);
-    if ((await this.#successorOf(sibling)) === undefined) await this.#link(sibling, written);
+  async #linkAll(written: string, siblings: ReadonlySet<string>): Promise<void> {
+    const seen = new Set([written]);
+    let tail = written;
+    for (const sibling of siblings) {
+      if (seen.has(sibling)) continue;
+      await this.#link(tail, sibling);
+      let current: string | undefined = sibling;
+      while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        tail = current;
+        current = await this.#successorOf(current);
+      }
+    }
+    if (tail !== written) await this.#link(tail, written);
   }
 
   /** The id a regeneration of `id` moved the session to, from its link or its `superseded` marker. */
@@ -767,17 +782,20 @@ export class SessionService implements ISessionService {
     let marked: boolean;
     try {
       if (session.wasRegenerated) {
-        const siblings = new Set([...others, await this.#successorOf(source)]);
-        siblings.delete(undefined);
-        siblings.delete(written);
+        const known = [...others, await this.#successorOf(source)];
+        const siblings = new Set(
+          known.filter((id): id is string => id !== undefined && id !== written),
+        );
         // Before the checks, so that a sign-out of either session sees the link or is seen here.
-        for (const sibling of siblings) await this.#linkBoth(written, sibling!);
-        const ended = await Promise.all([
-          this.#hasMarker(source, kinds),
+        await this.#linkAll(written, siblings);
+        const [signedOut, ...ended] = await Promise.all([
           this.#hasMarker(written, kinds),
+          this.#hasMarker(source, kinds),
           ...[...siblings].map((id) => this.#endedSince(id)),
         ]);
-        marked = ended.includes(true);
+        // A sign-out that reached the new id may have read its link before the siblings were in it.
+        if (signedOut) await this.#revoke(written, 'revoked');
+        marked = signedOut || ended.includes(true);
       } else {
         marked = await this.#hasMarker(source, kinds);
       }
