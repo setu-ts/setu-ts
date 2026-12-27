@@ -734,8 +734,184 @@ const READINGS: readonly ReadingRow[] = [
   ],
 ];
 
+/** Shapes that are less common, each of which takes its own way through the reader. */
+const RARE_READINGS: readonly ReadingRow[] = [
+  [
+    'spreads of null, false and undefined add nothing',
+    `${CONFIG_ONLY_IMPORT}\nconst none = undefined;\nConfigPlugin({ envFilePath: '.env.local', ...null, ...false, ...undefined, ...none });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a spread of true is not followed',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', ...true });`,
+    UNREADABLE,
+  ],
+  [
+    'both branches of a spread lack the option',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', ...(x ? { ...{ a: 1 } } : {}) });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a branch of a spread holds the option in a nested spread',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', ...(x ? { ...{ envFilePath: '.env' } } : {}) });`,
+    UNREADABLE,
+  ],
+  [
+    'a branch of a spread copies an unknown object',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', ...(x ? { ...load() } : {}) });`,
+    UNREADABLE,
+  ],
+  [
+    'a branch of a spread sets instance',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', ...(x ? { instance } : {}) });`,
+    UNREADABLE,
+  ],
+  ['undefined as the options', `${CONFIG_ONLY_IMPORT}\nConfigPlugin(undefined);`, ABSENT],
+  [
+    'undefined as the options of a starter',
+    `import { createRestApp } from '@setu-ts/rest-starter';\ncreateRestApp(undefined);`,
+    ABSENT,
+  ],
+  [
+    'undefined as the config of a starter',
+    `import { createRestApp } from '@setu-ts/rest-starter';\ncreateRestApp({ config: undefined });`,
+    ABSENT,
+  ],
+  [
+    'a computed config of a starter',
+    `import { createRestApp } from '@setu-ts/rest-starter';\ncreateRestApp({ config: load() });`,
+    UNREADABLE,
+  ],
+  [
+    'an unknown object copied into the options of a starter',
+    `import { createRestApp } from '@setu-ts/rest-starter';\ncreateRestApp({ ...load() });`,
+    UNREADABLE,
+  ],
+  [
+    'a list with a constant template',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: [\`.env.local\`] });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a list with a computed template',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: [\`.env.\${stage}\`] });`,
+    UNREADABLE,
+  ],
+  [
+    'a computed template',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: \`.env.\${stage}\` });`,
+    UNREADABLE,
+  ],
+  [
+    'a list with a number',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: [1] });`,
+    UNREADABLE,
+  ],
+  [
+    'a list with a call',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: [load()] });`,
+    UNREADABLE,
+  ],
+  [
+    'a list with an unknown name',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: [name] });`,
+    UNREADABLE,
+  ],
+  [
+    'a constant template as the key',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ [\`envFilePath\`]: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a computed template as a key',
+    `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local', [\`\${key}\`]: 1 });`,
+    UNREADABLE,
+  ],
+  [
+    'a call of the namespace itself',
+    `import * as cfg from '@setu-ts/config-plugin';\ncfg();`,
+    UNREADABLE,
+  ],
+  [
+    'a namespace given to another function',
+    `import * as cfg from '@setu-ts/config-plugin';\nuse(cfg);\ncfg.ConfigPlugin({ envFilePath: '.env.local' });`,
+    UNREADABLE,
+  ],
+  [
+    'another export of the package beside the factory',
+    `import { ConfigPlugin, ConfigService } from '@setu-ts/config-plugin';\nConfigPlugin({ envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  ['an import() of a computed name', `await import(name);`, UNREADABLE],
+  [
+    'a catch clause that hides the factory',
+    `${CONFIG_ONLY_IMPORT}\ntry { run(); } catch (ConfigPlugin) { ConfigPlugin({ envFilePath: '.env.local' }); }`,
+    UNREADABLE,
+  ],
+  [
+    'a loop that takes plugins out of an imported list',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { all } from './all.ts';\nconst app = createApplication({});\nfor (const { plugin } of all) app.register(plugin);`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list that spreads optional values written here',
+    `import { createApplication } from '@setu-ts/kernel';\ncreateApplication({ plugins: [...(x && [a]), ...(z ? [] : null), ...undefined] });`,
+    ABSENT,
+  ],
+  [
+    'an imported list spread behind &&',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { all } from './all.ts';\ncreateApplication({ plugins: [...(x && all)] });`,
+    UNREADABLE,
+  ],
+  [
+    'an imported list spread behind ??',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { all } from './all.ts';\ncreateApplication({ plugins: [...(all ?? [])] });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin held in a let',
+    `import { createApplication } from '@setu-ts/kernel';\nconst app = createApplication({});\nlet plugin = make();\napp.register(plugin);`,
+    UNREADABLE,
+  ],
+  [
+    'a function of createApp that hides an import',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { build } from './real.ts';\nexport function createApp() { const build = () => createApplication({}); return build(); }`,
+    ABSENT,
+  ],
+  [
+    'a function of createApp that returns an import',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { real } from './real.ts';\nexport function createApp() { const build = () => real(); return build(); }`,
+    UNREADABLE,
+  ],
+  [
+    'a method of an object written here',
+    `import { createApplication } from '@setu-ts/kernel';\nconst factory = { make: () => createApplication({}) };\nexport function createApp() { return factory.make(); }`,
+    ABSENT,
+  ],
+  [
+    'createApp exported in a list with another name',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { real } from './real.ts';\nconst other = 1;\nconst createApp = () => real();\nexport { other, createApp };`,
+    UNREADABLE,
+  ],
+  [
+    'createApp exported under a quoted name',
+    `import { createApplication } from '@setu-ts/kernel';\nimport { real } from './real.ts';\nconst build = () => real();\nexport { build as 'createApp' };`,
+    UNREADABLE,
+  ],
+  [
+    'one application returned in two places',
+    `import { createApplication } from '@setu-ts/kernel';\nexport function createApp() { const app = createApplication({}); if (x) return app; return app; }`,
+    ABSENT,
+  ],
+  [
+    'an application taken out of what an import returned',
+    `import { real } from './real.ts';\nexport function createApp() { const [app] = real(); return app; }`,
+    UNREADABLE,
+  ],
+];
+
 describe('reading envFilePath from the tree', () => {
-  it.each(READINGS)('%s', async (_title, source, expected) => {
+  it.each([...READINGS, ...RARE_READINGS])('%s', async (_title, source, expected) => {
     expect(await envFileDeclaration(source)).toEqual(expected);
   });
 
