@@ -102,6 +102,18 @@ the store fails during one of them. A session it did not reach stays valid until
 (under `rolling`, its own commits keep extending it). An application that must end every session of
 a user for certain sets `signIn.sessionStamp` (below).
 
+**When the store fails during a sign-out.** The sign-out throws and sends no cookie, so the browser
+keeps its own and the user can try again. Every step is still attempted:
+
+- The session ends when the store accepts either the delete or a write that overwrites the row.
+- A session a regeneration had moved to ends too, when the store can read the link to it.
+- When the store refuses the marker, a request that had already read the row can still write it
+  back.
+- When the store accepts nothing, the session stays valid until a sign-out succeeds or its row
+  expires.
+
+A regeneration whose delete fails ends the old session the same way, and throws.
+
 **Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
 Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
 `rolling` moves it, so the regenerated session expires before its link. With `rolling: true`,

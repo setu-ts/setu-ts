@@ -460,6 +460,8 @@ All notable changes to this project are documented here. The format follows
 - **session-plugin** (PR pending) — A sign-out whose cookie names an id already replaced also ends
   the session it was replaced with, when the request commits its session, or throws after `clear()`
   and `regenerate()`.
+- **session-plugin** (PR pending) — A sign-out or `regenerate()` still attempts its remaining steps
+  when a store call fails, then throws the first error.
 - **session-plugin** (PR pending) — When two overlapping `regenerate()` calls renew one session, a
   sign-out reaches both renewed sessions (the README names the limits).
 - **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
