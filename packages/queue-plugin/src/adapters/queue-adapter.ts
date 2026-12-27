@@ -94,6 +94,16 @@ export function isScheduleTime(ms: number): boolean {
   return Number.isSafeInteger(ms) && Math.abs(ms) <= 8_640_000_000_000_000;
 }
 
+/** Whether a schedule can run at a stored time. @since 0.15.0 */
+export function isTimeOf(cron: string, ms: number): boolean {
+  if (!isScheduleTime(ms)) return false;
+  try {
+    return nextRecurringTime(cron, ms - 1) === ms;
+  } catch {
+    return false;
+  }
+}
+
 /** Returns public schedule metadata without the stored payload. @since 0.15.0 */
 export function listRecurringRows(rows: readonly IRecurringOccurrence[]): RecurringSchedule[] {
   return rows

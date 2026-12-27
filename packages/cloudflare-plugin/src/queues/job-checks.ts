@@ -48,8 +48,10 @@ export function checkJob(
   Record<'headers', AddJobOptions['headers']> {
   checkJobName(name);
   const toJson = (data as { readonly toJSON?: unknown } | null | undefined)?.toJSON;
-  // Only a value's own `toJSON` can turn an object into nothing.
-  const written = typeof toJson === 'function' ? JSON.stringify(data) : data;
+  // Only a value's own `toJSON` can turn an object into nothing. It is given the
+  // name of its property, which is `data` in every message.
+  let written = data;
+  if (typeof toJson === 'function') written = JSON.stringify({ data }) === '{}' ? undefined : null;
   if (written === undefined || typeof written === 'function' || typeof written === 'symbol') {
     throw new TypeError(
       `cloudflare-plugin: 'data' must be a value JSON can write; received ${describeValueKind(data)}. ` +

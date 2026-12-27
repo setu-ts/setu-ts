@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   isScheduleTime,
+  isTimeOf,
   listRecurringRows,
   nextRecurringTime,
   readRecurring,
@@ -604,6 +605,8 @@ it.each(['ZADD', 'HSET'])(
       return Promise.reject(new Error('lost'));
     });
     await expect(store.store(fake, 'a', hourly, raw, 'e', active)).rejects.toThrow('lost');
+    // Whichever text is stored, a schedule never waits for the time of the other one.
+    expect(await dueMs()).toBe(60_000);
     await store.store(fake, 'a', hourly, raw, 'e', active);
     expect(await dueMs()).toBeUndefined();
     fake.serverNowMs = 3_600_000;
@@ -611,3 +614,11 @@ it.each(['ZADD', 'HSET'])(
     expect(await fake.hget(KEYS[0], 'a')).toBe(raw);
   },
 );
+
+it('knows the times a schedule can run at', () => {
+  const hourly = '0 * * * *';
+  expect(
+    [0, 3_600_000, 60_000, 3_600_001, 0.5, NaN, Infinity].map((ms) => isTimeOf(hourly, ms)),
+  ).toEqual([true, true, false, false, false, false, false]);
+  expect(isTimeOf('0 0 31 2 *', 3_600_000)).toBe(false); // It has no time at all.
+});

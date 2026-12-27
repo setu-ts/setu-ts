@@ -1185,7 +1185,9 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(producer.sends).toEqual([]);
 
     await queue.add('j', null, { maxAttempts: 1, headers: { trace: 't' } });
-    expect(producer.sends).toHaveLength(1);
+    // `toJSON` is told that it is written as `data`.
+    await queue.add('j', { toJSON: (key: string) => (key === 'data' ? 1 : undefined) });
+    expect(producer.sends).toHaveLength(2);
   });
 
   it('add sends the options it checked', async () => {
