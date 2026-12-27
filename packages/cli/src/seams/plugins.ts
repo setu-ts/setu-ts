@@ -27,7 +27,8 @@ import {
 import type { DerivedNames } from '../utils/names.ts';
 
 /** Barrel export naming every generated plugin, ready to register. */
-export const GENERATED_PLUGINS_EXPORT = GENERATED_PLUGIN_LISTS.plugins.name;
+export const GENERATED_PLUGINS_EXPORT: typeof GENERATED_PLUGIN_LISTS.plugins.name =
+  GENERATED_PLUGIN_LISTS.plugins.name;
 
 /**
  * Symbols the barrel imports from one plugin module.

@@ -35,13 +35,14 @@ import {
 export const TRANSPORT_MODULE = 'src/transport/index.ts';
 
 /** The specifier a member's `setu.config.ts` imports the module by. */
-export const TRANSPORT_SPECIFIER = GENERATED_PLUGIN_LISTS.transport.specifier;
+export const TRANSPORT_SPECIFIER: typeof GENERATED_PLUGIN_LISTS.transport.specifier =
+  GENERATED_PLUGIN_LISTS.transport.specifier;
 
 /** The exports a member's config calls, by name. */
 export const TRANSPORT_EXPORTS = {
   messaging: 'messagingOptions',
   queue: 'queueOptions',
-  plugins: GENERATED_PLUGIN_LISTS.transport.name,
+  plugins: GENERATED_PLUGIN_LISTS.transport.name as typeof GENERATED_PLUGIN_LISTS.transport.name,
   csrf: 'csrfExclusions',
   runtime: 'runtimeOptions',
 } as const;
