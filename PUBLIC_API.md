@@ -5380,7 +5380,7 @@ import {
 } from '@setu-ts/auth-plugin';
 
 // Global: 100 requests per minute; retain the default probe exclusions.
-// Keyed by authenticated user, else the socket peer (ip:<peer>) on Node/Deno/Bun,
+// Keyed by the signed-in user, else the client address (IPv6 by /64 network),
 // else ONE shared 'anonymous' bucket (see above).
 app.middleware.add(
   rateLimitMiddleware({
@@ -5390,13 +5390,13 @@ app.middleware.add(
   }),
 );
 
-// Per-route, keyed by authenticated user, Redis-backed
+// Per-route, keyed by the signed-in user, else the client address (IPv6 by
+// /64 network), else one shared bucket; Redis-backed
 app.router.post('/expensive', {
   middleware: [
     rateLimitMiddleware({
       windowMs: 60_000,
       max: 5,
-      keyGenerator: (ctx) => ctx.request.user?.id ?? ctx.request.ip ?? 'anonymous',
       store: new RedisRateLimitStore({
         url: 'redis://localhost:6379',
         runtime,

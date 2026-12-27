@@ -836,6 +836,11 @@ A shared `ITotpStore` implementation must preserve these operations across repli
 | `saveRecoveryCodes(principalId, digests)`               | Replace the whole recovery set with SHA-256 hex digests, never plaintext; `void`                                                                                                                                                      | Regeneration replaces the previous set                                       |
 | `consumeRecoveryCode(principalId, digest)`              | Atomically find and consume; `true` once, `false` when absent or already used                                                                                                                                                         | Concurrent uses of one recovery code cannot both succeed                     |
 
+When an `ITotpStore` call throws, a backend failure is classified: an unreachable store throws
+`BackendUnavailableError` (`503`) and a call with no timely answer throws
+`BackendOutcomeUnknownError` (`504`), keeping the original error as `cause`; an error that already
+carries its own HTTP status is re-thrown unchanged, as is any other error.
+
 A password-only application sets `providers: []` with `mfa` and records its own principal through
 `IAuthSessionService.signIn`, as the `/login` route below does; `signIn` then supplies the
 auth-session capability, the pending state and the logout route.

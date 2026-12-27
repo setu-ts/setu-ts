@@ -322,6 +322,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **auth, session** (PR pending) — Every route that uses a server-side session, and every TOTP call,
+  answers `503` when its store is unreachable and `504` when the store does not answer in time,
+  instead of `500`. The driver's error is kept as `cause`; an error with its own status is
+  unchanged.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.

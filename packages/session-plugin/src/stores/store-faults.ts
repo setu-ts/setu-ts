@@ -1,0 +1,87 @@
+/**
+ * Classifies session-store failures and wraps a store so every call is
+ * classified.
+ *
+ * Internal: never exported from the package barrel.
+ *
+ * @module
+ */
+
+import type { ISessionStore } from '@setu-ts/common';
+import { httpStatusHintOf, toBackendFault } from '@setu-ts/common';
+
+/** The source label for a session-store failure. */
+const STORE_SOURCE = 'session-plugin: session store';
+
+/**
+ * Keeps an error that already says how it is answered, otherwise wraps a
+ * recognised backend failure and returns an unrecognised one unchanged.
+ *
+ * @param error - The value the store threw
+ * @param source - The source label for the backend-fault classification
+ * @returns The error to throw
+ */
+export function storeFault(error: unknown, source: string): unknown {
+  if (httpStatusHintOf(error) !== undefined || isShapedHttpError(error)) {
+    return error;
+  }
+  return toBackendFault(error, source) ?? error;
+}
+
+/**
+ * Whether `error` is an `HttpError`-shaped error carrying an integer status
+ * from 400 to 599.
+ *
+ * @param error - The value the store threw
+ * @returns `true` when its own status says how it is answered
+ */
+function isShapedHttpError(error: unknown): error is Error {
+  if (!(error instanceof Error) || error.name !== 'HttpError') {
+    return false;
+  }
+  const statusCode = (error as Error & { readonly statusCode?: unknown }).statusCode;
+  return (
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode <= 599
+  );
+}
+
+/**
+ * Wraps a session store so a failed `read`, `write` or `destroy` answers as a
+ * backend fault, while `isHealthy` and `close` stay optional and their errors
+ * are unchanged. Each method is called on the original store.
+ *
+ * @param store - The store to wrap
+ * @returns A store with the same optional methods and classified failures
+ */
+export function withStoreFaults(store: ISessionStore): ISessionStore {
+  const isHealthy = store.isHealthy;
+  const close = store.close;
+  return {
+    async read(id) {
+      try {
+        return await store.read(id);
+      } catch (error) {
+        throw storeFault(error, STORE_SOURCE);
+      }
+    },
+    async write(id, data, ttlMs) {
+      try {
+        await store.write(id, data, ttlMs);
+      } catch (error) {
+        throw storeFault(error, STORE_SOURCE);
+      }
+    },
+    async destroy(id) {
+      try {
+        return await store.destroy(id);
+      } catch (error) {
+        throw storeFault(error, STORE_SOURCE);
+      }
+    },
+    ...(isHealthy === undefined ? {} : { isHealthy: () => isHealthy.call(store) }),
+    ...(close === undefined ? {} : { close: () => close.call(store) }),
+  };
+}

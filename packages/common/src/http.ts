@@ -913,9 +913,20 @@ export interface RouteSecurityMetadata {
  *
  * @example
  * ```typescript
+ * import {
+ *   authenticationFailureInit,
+ *   respondWithError,
+ *   withSecurityMetadata,
+ * } from '@setu-ts/common';
+ * import type { MiddlewareFunction } from '@setu-ts/common';
+ *
  * export function requireAuth(): MiddlewareFunction {
  *   return withSecurityMetadata(async (ctx, next) => {
- *     if (!ctx.request.user) return void ctx.response.status(401).json({ error: 'Unauthorized' });
+ *     if (!ctx.request.user) {
+ *       const failure = authenticationFailureInit(ctx);
+ *       respondWithError(ctx, failure ?? { status: 401, title: 'Unauthorized' });
+ *       return;
+ *     }
  *     await next();
  *   }, { authenticated: true });
  * }

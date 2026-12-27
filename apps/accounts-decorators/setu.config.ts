@@ -47,12 +47,20 @@ const DEFAULT_APP_URL = 'http://localhost:3000';
 /** The remember-me lifetime: 30 days, in seconds. */
 const REMEMBER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
-/** Default bound on the password routes: ten requests a minute per user or client address. */
+/** Default bound on the password routes: ten requests a minute per client address (IPv6 by /64 network). */
 const DEFAULT_RATE_LIMIT = { max: 10, windowMs: 60_000 } as const;
 
-/** Bounds on the password routes, per signed-in user or anonymous client address. */
+/** Password routes left out of passive authentication so the limiter counts every caller by client address. */
+const PASSWORD_ROUTES: readonly RegExp[] = [
+  /^\/accounts\/sign-up\/?$/,
+  /^\/accounts\/sign-in\/?$/,
+  /^\/accounts\/forgot-password\/?$/,
+  /^\/token\/?$/,
+];
+
+/** Bounds on the password routes, per client address (IPv6 by /64 network). */
 export interface AccountsRateLimitOptions {
-  /** Requests one user or client address may make per window. Default 10. */
+  /** Requests one client address may make per window (IPv6 by /64 network). Default 10. */
   readonly max?: number;
   /** The window, in milliseconds. Default 60,000. */
   readonly windowMs?: number;
@@ -150,6 +158,7 @@ export function createApp(
         // Secrets are resolved from the credentials file, not passed here.
         jwt: {},
         signedValues: {},
+        middleware: { exclude: PASSWORD_ROUTES },
         local: { verify: createPasswordVerifier(hasher, accounts) },
         signIn: { providers: [], sessionStamp },
         accounts: {

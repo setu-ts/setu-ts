@@ -130,6 +130,12 @@ session ids, holding the payload `{ "__setu_marker": "revoked" }` (or `"supersed
 `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. The cookie strategy has no row to
 revoke; `signIn.sessionStamp` (above) is its answer.
 
+Every `read`, `write` and `destroy` call on your `ISessionStore` is classified: an unreachable store
+throws `BackendUnavailableError` (`503`) and a call with no timely answer throws
+`BackendOutcomeUnknownError` (`504`), keeping the original error as `cause`; an error that already
+carries its own HTTP status is re-thrown unchanged, as is any other error. Errors from `isHealthy`
+and `close` are passed through unchanged.
+
 ### Concurrent requests
 
 A store commit to a restored session writes this request's changes, not its whole payload

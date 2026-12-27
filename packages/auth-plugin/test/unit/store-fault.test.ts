@@ -1,0 +1,84 @@
+/**
+ * Unit — the TOTP store fault classifier.
+ *
+ * @module
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  BackendOutcomeUnknownError,
+  BackendUnavailableError,
+  httpStatusHintOf,
+  withHttpStatusHint,
+} from '@setu-ts/common';
+
+import { storeFault } from '../../src/utils/store-fault.ts';
+
+const SOURCE = 'test-plugin: store';
+
+/** The connection-refused shape a Redis driver throws. */
+function connectionRefused(): Error {
+  return Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), { code: 'ECONNREFUSED' });
+}
+
+/** An `HttpError`-shaped error carrying `statusCode` and an optional cause. */
+function shapedHttpError(statusCode: unknown, cause?: unknown): Error {
+  return Object.assign(new Error('HttpError'), {
+    name: 'HttpError',
+    statusCode,
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+describe('storeFault', () => {
+  it('turns a connection refusal into a 503 keeping the original as cause', () => {
+    const original = connectionRefused();
+    const fault = storeFault(original, SOURCE);
+    expect(fault).toBeInstanceOf(BackendUnavailableError);
+    expect(httpStatusHintOf(fault)?.status).toBe(503);
+    expect((fault as Error).cause).toBe(original);
+  });
+
+  it('turns a timeout into a 504 keeping the original as cause', () => {
+    const original = new Error('Command timed out');
+    const fault = storeFault(original, SOURCE);
+    expect(fault).toBeInstanceOf(BackendOutcomeUnknownError);
+    expect(httpStatusHintOf(fault)?.status).toBe(504);
+    expect((fault as Error).cause).toBe(original);
+  });
+
+  it('keeps an error that carries its own status hint', () => {
+    const original = withHttpStatusHint(
+      Object.assign(new Error('outer'), { cause: connectionRefused() }),
+      { status: 400, title: 'Bad Request', detail: 'bad input' },
+    );
+    expect(storeFault(original, SOURCE)).toBe(original);
+  });
+
+  it.each([[400], [502], [599]])('keeps an HttpError-shaped error with status %i', (statusCode) => {
+    const original = shapedHttpError(statusCode, connectionRefused());
+    expect(storeFault(original, SOURCE)).toBe(original);
+  });
+
+  it.each([
+    ['200', 200],
+    ['399', 399],
+    ['600', 600],
+    ['fractional', 502.5],
+    ['text', '502'],
+    ['missing', undefined],
+  ])('does not treat an HttpError with status %s as shaped', (_name, statusCode) => {
+    const original = shapedHttpError(statusCode, connectionRefused());
+    expect(storeFault(original, SOURCE)).toBeInstanceOf(BackendUnavailableError);
+  });
+
+  it('returns an unknown error as the same reference', () => {
+    const original = new Error('something else');
+    expect(storeFault(original, SOURCE)).toBe(original);
+  });
+
+  it('returns a non-Error value unchanged', () => {
+    expect(storeFault('boom', SOURCE)).toBe('boom');
+    expect(storeFault(null, SOURCE)).toBe(null);
+    expect(storeFault(42, SOURCE)).toBe(42);
+  });
+});

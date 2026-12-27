@@ -116,8 +116,8 @@ import {
   RedisRateLimitStore,
 } from '@setu-ts/auth-plugin';
 
-// Keyed by the authenticated user. Absent a principal AND a client IP, every
-// caller shares ONE 'anonymous' bucket — see the key-resolution order above.
+// Keyed by the signed-in user, else the client address (IPv6 by /64 network),
+// else one shared 'anonymous' bucket — see the key-resolution order above.
 app.middleware.add(
   rateLimitMiddleware({
     windowMs: 60_000,
@@ -126,11 +126,11 @@ app.middleware.add(
   }),
 );
 
-// Redis-backed, keyed by authenticated user
+// Redis-backed, keyed the same way: signed-in user, else client address
+// (IPv6 by /64 network), else one shared bucket.
 rateLimitMiddleware({
   windowMs: 60_000,
   max: 5,
-  keyGenerator: (ctx) => ctx.request.user?.id ?? ctx.request.ip ?? 'anonymous',
   store: new RedisRateLimitStore({
     url: 'redis://localhost:6379',
     runtime,

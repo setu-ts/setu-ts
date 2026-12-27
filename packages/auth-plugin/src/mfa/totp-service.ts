@@ -24,6 +24,7 @@ import {
 } from '../sign-in/auth-session-service.ts';
 import { toBuffer } from '../utils/buffer.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
+import { storeFault } from '../utils/store-fault.ts';
 import { decodeBase32, encodeBase32 } from './base32.ts';
 import {
   computeTotpCode,
@@ -166,7 +167,7 @@ export class TotpService {
       `&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD_SECONDS}`;
     // One atomic store operation, never a read followed by a whole-record write:
     // a write-back racing a sign-in's step claim would roll the claimed step back.
-    await this.#store.stageSecret(principalId, secret, label);
+    await this.#callStore(() => this.#store.stageSecret(principalId, secret, label));
     return { secret, uri };
   }
 
@@ -230,12 +231,14 @@ export class TotpService {
       // The code's step is already spent: a replay.
       return { status: 'invalid' };
     }
-    await this.#store.clearAttempts(principalId);
+    await this.#callStore(() => this.#store.clearAttempts(principalId));
 
     if (!existing.confirmed || replacing) {
       // Atomic, and only if `awaiting` is STILL the staged secret: a secret
       // staged concurrently must not be confirmed on the strength of this code.
-      const confirmed = await this.#store.confirmSecret(principalId, awaiting, step);
+      const confirmed = await this.#callStore(() =>
+        this.#store.confirmSecret(principalId, awaiting, step),
+      );
       if (!storeAnswer(confirmed, 'ITotpStore.confirmSecret')) {
         return { status: 'invalid' };
       }
@@ -275,7 +278,7 @@ export class TotpService {
     if (step === null || !(await this.#claimStep(principalId, step))) {
       return 'invalid';
     }
-    await this.#store.clearAttempts(principalId);
+    await this.#callStore(() => this.#store.clearAttempts(principalId));
     return 'ok';
   }
 
@@ -297,16 +300,18 @@ export class TotpService {
 
   /** Reserves one attempt against the lockout; `false` when locked out. */
   async #reserve(principalId: string): Promise<boolean> {
-    const attempt = await this.#store.reserveAttempt(principalId, this.#runtime.now(), {
-      limit: LOCKOUT_LIMIT,
-      windowMs: LOCKOUT_WINDOW_MS,
-    });
+    const attempt = await this.#callStore(() =>
+      this.#store.reserveAttempt(principalId, this.#runtime.now(), {
+        limit: LOCKOUT_LIMIT,
+        windowMs: LOCKOUT_WINDOW_MS,
+      }),
+    );
     return storeAnswer(attempt.allowed, 'ITotpStore.reserveAttempt().allowed');
   }
 
   /** Reads the enrolment; `null` when the principal has none. */
   async #enrolment(principalId: string): Promise<TotpEnrolment | null> {
-    const enrolment = await this.#store.getEnrolment(principalId);
+    const enrolment = await this.#callStore(() => this.#store.getEnrolment(principalId));
     if (enrolment !== null) {
       storeAnswer(enrolment.confirmed, 'ITotpStore.getEnrolment().confirmed');
     }
@@ -315,7 +320,10 @@ export class TotpService {
 
   /** Claims a code's step; `false` when it was already used. */
   async #claimStep(principalId: string, step: number): Promise<boolean> {
-    return storeAnswer(await this.#store.claimStep(principalId, step), 'ITotpStore.claimStep');
+    return storeAnswer(
+      await this.#callStore(() => this.#store.claimStep(principalId, step)),
+      'ITotpStore.claimStep',
+    );
   }
 
   /**
@@ -367,7 +375,7 @@ export class TotpService {
       const digest = await this.#runtime.subtle.digest('SHA-256', toBuffer(raw));
       digests.push(bytesToHex(new Uint8Array(digest)));
     }
-    await this.#store.saveRecoveryCodes(principalId, digests);
+    await this.#callStore(() => this.#store.saveRecoveryCodes(principalId, digests));
     return codes;
   }
 
@@ -449,11 +457,13 @@ export class TotpService {
     const digestBytes = await this.#runtime.subtle.digest('SHA-256', toBuffer(raw));
     const digest = bytesToHex(new Uint8Array(digestBytes));
 
-    const consumed = await this.#store.consumeRecoveryCode(principalId, digest);
+    const consumed = await this.#callStore(() =>
+      this.#store.consumeRecoveryCode(principalId, digest),
+    );
     if (!storeAnswer(consumed, 'ITotpStore.consumeRecoveryCode')) {
       return 'invalid';
     }
-    await this.#store.clearAttempts(principalId);
+    await this.#callStore(() => this.#store.clearAttempts(principalId));
     return 'ok';
   }
 
@@ -486,7 +496,7 @@ export class TotpService {
         return proven;
       }
     }
-    await this.#store.deleteEnrolment(principalId);
+    await this.#callStore(() => this.#store.deleteEnrolment(principalId));
     return 'ok';
   }
 
@@ -590,6 +600,18 @@ export class TotpService {
       this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
     }
     return promoted;
+  }
+
+  /**
+   * Runs one store operation and classifies a failure into the HTTP answer it
+   * takes.
+   */
+  async #callStore<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      throw storeFault(error, 'auth-plugin: totp store');
+    }
   }
 
   /**
