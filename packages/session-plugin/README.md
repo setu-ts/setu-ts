@@ -131,13 +131,13 @@ session ids, holding the payload `{ "__setu_marker": "revoked" }` (or `"supersed
 revoke; `signIn.sessionStamp` (above) is its answer.
 
 A connection failure of `read`, `write` or `destroy` in your own `ISessionStore` is recognised by
-`toBackendFault`. A connection that could not be opened (refused, host not found, connect timeout)
-throws `BackendUnavailableError` (`503`). A connection lost later, or an expired command timeout,
-after which the call may have been applied, throws `BackendOutcomeUnknownError` (`504`); a stopped
-Redis behind ioredis is usually this one. The original error is the `cause`. Clients see these
-statuses when `errorHandler` is registered. An error that carries its own HTTP status, and one that
-is not recognised, is thrown unchanged. The plugin sets no time limit on the call, so set one in
-your driver.
+`toBackendFault`. A failure known to come before anything was sent, such as a refused connection,
+throws `BackendUnavailableError` (`503`). Any other lost connection or timeout, `ETIMEDOUT`
+included, may follow a call that was applied and throws `BackendOutcomeUnknownError` (`504`); a
+stopped Redis behind ioredis is usually this one. The original error is the `cause`. Clients see
+these statuses when `errorHandler` is registered. An error that carries its own HTTP status, and one
+that is not recognised, is thrown unchanged. The plugin sets no time limit on the call, so set one
+in your driver.
 
 `store: 'cache'` on Redis answers `503` for every connection failure, lost and timed-out ones
 included. Errors from `isHealthy` and `close` are unchanged.
