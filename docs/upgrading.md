@@ -146,12 +146,12 @@ Split longer lists, or use your own Prisma client. Keep other times in a text or
 ### Write related Prisma records through their own repositories
 
 **Who:** applications on Prisma that write a relation, such as `lines: { create: … }`, through a
-repository or a tenant store, or that use a hand-made client.
+repository or tenant store, or use a hand-made client.
 
 `create`, `update` and `updateWhere` take the model's own columns; a relation answers
 `UnknownPayloadFieldError` (400). Write each record through its own repository; for a tenant, pass
-`uow` to `store.withUnitOfWork` or `tenancy.getRepository`, and check that a foreign key names the
-tenant's row:
+`uow` to `store.withUnitOfWork` or `tenancy.getRepository` (not in the database arm), and check that
+a foreign key names the tenant's row:
 
 ```typescript
 await db.transaction(async (uow) => {
@@ -160,11 +160,11 @@ await db.transaction(async (uow) => {
 });
 ```
 
-A many-to-many relation without a model has no repository: link with your own Prisma client after
-the transaction, write everything in its `$transaction`, or give the join table a model.
+A many-to-many relation without a model has no repository: link with your own client after the
+transaction, write everything in its `$transaction`, or give the join table a model.
 
-A client whose models show no `fields` takes no object as a value, such as JSON: add `fields`, with
-a `typeName` each.
+A client whose models show no `fields` takes no object value, such as JSON: add `fields`, with a
+`typeName` each.
 
 ### Write times that a Prisma `DateTime` column can give back
 

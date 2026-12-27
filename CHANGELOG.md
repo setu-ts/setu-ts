@@ -32,8 +32,8 @@ All notable changes to this project are documented here. The format follows
   a JSON value is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **BREAKING — database-plugin** (PR pending) — On Prisma, `create`, `update` and `updateWhere` of a
-  repository and a tenant store take the model's own columns; a relation, and an object from a
-  client whose models show no `fields`, are refused with `UnknownPayloadFieldError` (400)
+  repository and a tenant store take the model's own columns; a relation, or an object as a value
+  when the client's models show no `fields`, is refused with `UnknownPayloadFieldError` (400)
   ([upgrade step](docs/upgrading.md#write-related-prisma-records-through-their-own-repositories)).
 - **BREAKING — database-plugin** (PR pending) — A time that a Prisma `DateTime` column would not
   give back is refused with `InvalidFieldValueError` (400)

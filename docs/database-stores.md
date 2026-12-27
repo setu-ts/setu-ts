@@ -167,8 +167,9 @@ the tenant column is then checked on the row that comes back.
 On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
 `UnknownPayloadFieldError` (400) in every arm. In this arm the tenant column in other capitals on D1
 is refused the same way. Write each related record through the store, in one transaction with
-`withUnitOfWork`. A foreign key is an ordinary value to the store: check that the row it names is
-the tenant's before you write it.
+`withUnitOfWork`; the database arm refuses a unit of work, so use the tenant's own database service
+there. A foreign key is an ordinary value to the store: check that the row it names is the tenant's
+before you write it.
 
 `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
 `deleteWhere`, which every built-in data source offers, inside a unit of work too. The write
