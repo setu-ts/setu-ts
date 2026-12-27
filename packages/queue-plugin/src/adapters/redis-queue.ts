@@ -18,8 +18,15 @@ import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import { JobPriorityUnsupportedError, QueueRateLimitUnsupportedError } from '@setu-ts/common';
 import { StaleClaimError } from '../errors.ts';
 import type { ConnectionErrorReporter, ConnectionWatch } from '@setu-ts/common';
-import type { JobStateRecord, QueueRateLimit } from '@setu-ts/common';
-import type { QueueAdapter, QueueDepths, ReserveOptions } from './queue-adapter.ts';
+import type { JobStateRecord, QueueRateLimit, RecurringSchedule } from '@setu-ts/common';
+import { RedisSchedules } from './redis-schedules.ts';
+import type {
+  IRecurringBatch,
+  IRecurringOccurrence,
+  QueueAdapter,
+  QueueDepths,
+  ReserveOptions,
+} from './queue-adapter.ts';
 import {
   ACK_SCRIPT,
   DEAD_LETTER_SCRIPT,
@@ -40,12 +47,7 @@ import {
   type QueueResultsOptions,
   resolveAdapterResults,
 } from '../state/job-record.ts';
-import type {
-  IRedisQueueClient,
-  RedisQueueOptions,
-  StoredJob,
-  StoredRecurring,
-} from '../interfaces/index.ts';
+import type { IRedisQueueClient, RedisQueueOptions, StoredJob } from '../interfaces/index.ts';
 
 /**
  * The client shape the retention path needs: `expire` is optional on the
@@ -306,13 +308,19 @@ const DISCONNECTED_STATUSES: ReadonlySet<string> = new Set(['reconnecting', 'clo
  * - `queue:<name>:rate` / `rate:config` - the shared start-rate window (eval only)
  *
  * Recurring jobs:
- * - `queue:recurring:due` - ZSET (score = nextRunAtMs, member = recurringId)
- * - `queue:recurring:jobs` - HASH (field = recurringId, value = JSON recurring)
+ * - `queue:schedules` - HASH (field = schedule id, value = schedule JSON)
+ * - `queue:schedules.due` - ZSET (score = next run time, member = schedule id)
+ * - `queue:schedules.epoch` - STRING (identifies the current schedule store)
+ *
+ * Clients without `eval` use separate commands for recurring schedules and can
+ * add an occurrence twice when multiple replicas run it.
  *
  * @since 0.1.0
  */
 export class RedisQueue implements QueueAdapter {
   #client: IRedisQueueClient | null = null;
+  readonly #schedules: RedisSchedules;
+  #scheduleConnection = 0;
   /** The reporter and reconnect counter on `#client`; detached on disconnect. */
   #watch: ConnectionWatch | undefined;
   #url: string;
@@ -355,6 +363,14 @@ export class RedisQueue implements QueueAdapter {
     const client = this.#client ?? this.#injectedClient;
     return client === undefined || client === null || typeof client.eval === 'function';
   }
+  /** Whether the Redis client can read the server clock for schedules. @since 0.15.0 */
+  get supportsRecurring(): boolean {
+    const client = this.#client ?? this.#injectedClient;
+    return (
+      client === undefined || typeof client.eval === 'function' || typeof client.call === 'function'
+    );
+  }
+
   #ready = false;
   /**
    * M70c: present only when the client exposes `ping()`; its absence is
@@ -380,6 +396,7 @@ export class RedisQueue implements QueueAdapter {
     this.#deadLetterTtlMs = options?.deadLetterTtlMs;
     this.#reporter = options?.connectionErrorReporter;
     this.#reportWarning = options?.reportWarning;
+    this.#schedules = new RedisSchedules(this.#keyPrefix, (message) => this.#warnSchedule(message));
     this.#results = resolveAdapterResults(options?.results);
   }
 
@@ -409,6 +426,7 @@ export class RedisQueue implements QueueAdapter {
     if (this.#ready) {
       return;
     }
+    const generation = ++this.#scheduleConnection;
     const resolved = await resolveClient(
       this.#url,
       this.#injectedClient,
@@ -416,6 +434,10 @@ export class RedisQueue implements QueueAdapter {
       this.#commandTimeoutMs,
     );
     const { client, watch } = resolved;
+    if (generation !== this.#scheduleConnection) {
+      watch.detach();
+      return;
+    }
     this.#client = client;
     // A watch left by an earlier or concurrent attempt is replaced, not
     // stacked: each attempt would otherwise add a listener pair (N-3).
@@ -445,6 +467,7 @@ export class RedisQueue implements QueueAdapter {
       if (this.#watch === watch) this.#watch = undefined;
       throw error;
     }
+    if (generation !== this.#scheduleConnection) return;
     this.#ready = true;
     this.#installProbe();
     this.#installDepths();
@@ -507,6 +530,7 @@ export class RedisQueue implements QueueAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#scheduleConnection++;
     // Detached only after QUIT, in a finally: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
     // console (M131a re-audit N-4), and a shared injected client must not report
@@ -1366,64 +1390,71 @@ export class RedisQueue implements QueueAdapter {
     };
   }
 
-  async storeRecurring(rec: StoredRecurring): Promise<void> {
-    if (!this.#client) {
-      throw new Error('RedisQueue is not connected');
-    }
-
-    const dueKey = this.#key('recurring', 'due');
-    const jobsKey = this.#key('recurring', 'jobs');
-
-    // Store recurring job
-    await this.#client.hset(jobsKey, rec.id, JSON.stringify(rec));
-
-    // Add to due set with score = nextRunAtMs
-    await this.#client.zadd(dueKey, rec.nextRunAtMs, rec.id);
+  /** Writes a schedule on Redis's clock. @since 0.15.0 */
+  storeRecurring(
+    id: string,
+    cron: string,
+    raw: string,
+    _nowMs: number,
+    epoch: string,
+  ): Promise<void> {
+    return this.#withSchedules((client, active) =>
+      this.#schedules.store(client, id, cron, raw, epoch, active),
+    );
   }
 
-  async fetchRecurringDue(nowMs: number): Promise<readonly StoredRecurring[]> {
-    if (!this.#client) {
-      throw new Error('RedisQueue is not connected');
-    }
-
-    const dueKey = this.#key('recurring', 'due');
-    const jobsKey = this.#key('recurring', 'jobs');
-
-    // Get due recurring jobs
-    const dueIds = await this.#client.zrangebyscore(dueKey, '-inf', nowMs);
-
-    const recs: StoredRecurring[] = [];
-    for (const id of dueIds) {
-      const raw = await this.#client.hget(jobsKey, id);
-      if (raw) {
-        recs.push(JSON.parse(raw) as StoredRecurring);
-      }
-    }
-
-    return recs as readonly StoredRecurring[];
+  /** Removes one schedule. @since 0.15.0 */
+  removeRecurring(id: string): Promise<boolean> {
+    return this.#withSchedules((client, active) => this.#schedules.remove(client, id, active));
   }
 
-  async advanceRecurring(id: string, nextRunAtMs: number): Promise<void> {
-    if (!this.#client) {
-      throw new Error('RedisQueue is not connected');
+  /** Lists active schedules. @since 0.15.0 */
+  listRecurring(): Promise<readonly RecurringSchedule[]> {
+    return this.#withSchedules((client, active) => this.#schedules.list(client, active));
+  }
+
+  /** Reads up to 100 due schedules on Redis's clock. @since 0.15.0 */
+  fetchRecurringDue(
+    _nowMs: number,
+    newEpoch: () => string,
+    active: () => boolean,
+  ): Promise<IRecurringBatch> {
+    return this.#withSchedules((client, current) =>
+      this.#schedules.due(client, newEpoch, () => current() && active()),
+    );
+  }
+
+  /** Fires one occurrence if its original body and score still match. @since 0.15.0 */
+  fireRecurring(
+    occurrence: IRecurringOccurrence,
+    next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
+    active: () => boolean,
+  ): Promise<boolean> {
+    const name = next?.job.name ?? '';
+    return this.#withSchedules((client, current) =>
+      this.#schedules.fire(client, occurrence, next, () => current() && active(), [
+        this.#key(name, 'jobs'),
+        this.#readyKey(name, 0),
+        next !== null && this.#recordsKept() ? this.#recordPrefix(name) + next.job.id : '',
+      ]),
+    );
+  }
+
+  #withSchedules<T>(
+    run: (client: IRedisQueueClient, active: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    const client = this.#client;
+    const generation = this.#scheduleConnection;
+    if (client === null || !this.#ready)
+      return Promise.reject(new Error('RedisQueue is not connected'));
+    return run(client, () => generation === this.#scheduleConnection);
+  }
+
+  #warnSchedule(message: string): void {
+    try {
+      this.#reportWarning?.(message);
+    } catch {
+      // A warning sink cannot interrupt the store.
     }
-
-    const dueKey = this.#key('recurring', 'due');
-    const jobsKey = this.#key('recurring', 'jobs');
-
-    // Fetch current recurring job
-    const raw = await this.#client.hget(jobsKey, id);
-    if (!raw) {
-      return;
-    }
-
-    const rec = JSON.parse(raw) as StoredRecurring;
-
-    // Update
-    const updated: StoredRecurring = { ...rec, nextRunAtMs };
-    await this.#client.hset(jobsKey, id, JSON.stringify(updated));
-
-    // Update score in due set
-    await this.#client.zadd(dueKey, nextRunAtMs, id);
   }
 }

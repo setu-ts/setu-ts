@@ -21,6 +21,7 @@ import {
   parseTraceparentToContext,
   type ProcessOptions,
   type RecurringOptions,
+  type RecurringSchedule,
   type TelemetryContext,
   TRACEPARENT_HEADER,
   traceHeaders,
@@ -162,8 +163,7 @@ export class TracedQueue implements IQueue {
    * Deliberately NOT wrapped: a recurring job fires on a schedule, so the call
    * that registers it is not the cause of any particular run, and parenting
    * every future run to whatever request happened to configure the schedule
-   * would assert a causal link that does not exist. This is the same reason
-   * X34 records the scheduler's fresh root as correct.
+   * would assert a causal link that does not exist.
    *
    * @typeParam T - The job payload type
    * @param name - Job name
@@ -173,6 +173,16 @@ export class TracedQueue implements IQueue {
    */
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void> {
     return this.#queue.addRecurring(name, data, options);
+  }
+
+  /** Removes a schedule through the wrapped queue. @since 0.15.0 */
+  removeRecurring(id: string): Promise<boolean> {
+    return this.#queue.removeRecurring(id);
+  }
+
+  /** Lists schedules through the wrapped queue. @since 0.15.0 */
+  listRecurring(): Promise<readonly RecurringSchedule[]> {
+    return this.#queue.listRecurring();
   }
 
   /**

@@ -1,3 +1,4 @@
+import { batch, row } from '../fixtures/recurring.ts';
 import { EventEmitter } from 'node:events';
 import { RedisQueue } from '../../src/adapters/redis-queue.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,8 @@ import { QueueService } from '../../src/services/queue-service.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import type { QueueAdapter } from '../../src/adapters/queue-adapter.ts';
-import type { StoredJob, StoredRecurring } from '../../src/interfaces/index.ts';
+import type { IRecurringBatch } from '../../src/adapters/queue-adapter.ts';
+import type { StoredJob } from '../../src/interfaces/index.ts';
 
 /**
  * A MemoryQueue whose ack() always rejects, standing in for a transport that
@@ -593,9 +595,9 @@ describe('QueueService', () => {
       // The cron '* * * * *' means every minute, so at any time in the next minute,
       // the job should be due
       const futureTime = runtime.now() + 60000; // 1 minute in the future
-      const due = await adapter.fetchRecurringDue(futureTime);
+      const { due } = await adapter.fetchRecurringDue(futureTime);
       expect(due.length).toBe(1);
-      expect(due[0].name).toBe('test');
+      expect(await service.listRecurring()).toMatchObject([{ id: 'test', name: 'test' }]);
     });
 
     it('throws on invalid cron', async () => {
@@ -786,8 +788,8 @@ describe('QueueService drain (D8, D9)', () => {
   it('a held fetchRecurringDue returns near the bound and enqueues nothing once released', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
-    const pending = Promise.withResolvers<readonly StoredRecurring[]>();
-    const enqueue = vi.spyOn(adapter, 'enqueue');
+    const pending = Promise.withResolvers<IRecurringBatch>();
+    const fire = vi.spyOn(adapter, 'fireRecurring');
     vi.spyOn(adapter, 'fetchRecurringDue').mockImplementation(() => pending.promise);
     const warn = vi.fn();
     const service = new QueueService(adapter, runtime, {
@@ -806,9 +808,9 @@ describe('QueueService drain (D8, D9)', () => {
       running: 0,
       drainTimeoutMs: 50,
     });
-    pending.resolve([{ id: 'r', name: 'recurring', data: {}, cron: '* * * * *', nextRunAtMs: 0 }]);
+    pending.resolve(batch(row('r', 'recurring')));
     await runtime.advanceMs(5);
-    expect(enqueue).not.toHaveBeenCalled();
+    expect(fire).not.toHaveBeenCalled();
     await service.disconnect();
   });
 

@@ -129,6 +129,22 @@ describe('fakeNotifier', () => {
 });
 
 describe('fakeQueue', () => {
+  it('records recurring registrations, replaces by id, and removes active schedules', async () => {
+    const queue = fakeQueue();
+    const cron = '* * * * *';
+    await queue.addRecurring('initial', { private: true }, { id: 'z', cron });
+    await queue.addRecurring('replacement', {}, { id: 'z', cron });
+    await queue.addRecurring('first', {}, { cron });
+    expect(queue.added).toHaveLength(3);
+    expect(await queue.listRecurring()).toEqual([
+      { id: 'first', name: 'first', cron, nextRunAt: new Date(0) },
+      { id: 'z', name: 'replacement', cron, nextRunAt: new Date(0) },
+    ]);
+    await expect(queue.removeRecurring('z')).resolves.toBe(true);
+    await expect(queue.removeRecurring('z')).resolves.toBe(false);
+    expect(await queue.listRecurring()).toMatchObject([{ id: 'first' }]);
+  });
+
   it('records job options and recurring schedules, and applies count and absence assertions', async () => {
     const queue = fakeQueue();
     const options = { delayMs: 5, priority: 8 };

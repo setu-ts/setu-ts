@@ -125,19 +125,17 @@ describe('which names share which keys', () => {
     ];
   }
 
-  const NAMES = ['x', 'x:dead', 'x:dead-jobs', 'x:ready', 'x:rate', 'x:record', 'recurring', 'a.b'];
-
-  /** The pairs that still share a key, as data. */
-  const SHARED_KEY_PAIRS: readonly {
-    readonly left: string;
-    readonly right: string;
-    readonly key: string;
-  }[] = [
-    {
-      left: "the name 'recurring'",
-      right: 'the recurring jobs store',
-      key: 'queue:recurring:jobs',
-    },
+  const NAMES = [
+    'x',
+    'x:dead',
+    'x:dead-jobs',
+    'x:ready',
+    'x:rate',
+    'x:record',
+    'recurring',
+    'schedules',
+    'schedules.due',
+    'a.b',
   ];
 
   /**
@@ -154,7 +152,7 @@ describe('which names share which keys', () => {
     readonly key: string;
   }[] = [{ name: 'x', other: 'x:record', id: 'jobs', key: 'queue:x:record:jobs' }];
 
-  it('no two of the eight names share any key', () => {
+  it('no two job names share any key', () => {
     const built = new Map<string, string[]>(NAMES.map((name) => [name, keys(name)]));
     for (let a = 0; a < NAMES.length; a++) {
       for (let b = a + 1; b < NAMES.length; b++) {
@@ -164,13 +162,9 @@ describe('which names share which keys', () => {
     }
   });
 
-  it('the only key a name shares outside its own space is the recurring store hash', () => {
-    const recurringStore = ['queue:recurring:due', 'queue:recurring:jobs'];
-    const recurringKeys = keys('recurring');
-    const shared = recurringKeys.filter((key) => recurringStore.includes(key));
-    expect(shared).toEqual(SHARED_KEY_PAIRS.map((pair) => pair.key));
-    // and none of the other seven names touches the recurring store
-    for (const name of NAMES.filter((n) => n !== 'recurring')) {
+  it('no job key is a recurring schedule key', () => {
+    const recurringStore = ['queue:schedules', 'queue:schedules.due', 'queue:schedules.epoch'];
+    for (const name of NAMES) {
       expect(keys(name).filter((key) => recurringStore.includes(key))).toEqual([]);
     }
   });

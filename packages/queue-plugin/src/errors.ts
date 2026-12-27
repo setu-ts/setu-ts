@@ -191,3 +191,18 @@ export class SqsDelayTooLongError extends Error {
     this.name = 'SqsDelayTooLongError';
   }
 }
+
+/** This queue adapter does not store recurring schedules. @since 0.15.0 */
+export class RecurringNotSupportedError extends Error {
+  /**
+   * @param adapter - Name of the queue adapter
+   * @since 0.15.0
+   */
+  constructor(adapter: string) {
+    super(
+      `${adapter} does not support recurring schedules. Register a job with the scheduler plugin ` +
+        'that calls queue.add(), and use a distributed lock when running more than one replica.',
+    );
+    this.name = 'RecurringNotSupportedError';
+  }
+}

@@ -7,10 +7,17 @@
  * @module
  */
 
+import { isScheduleTime } from '../../src/adapters/queue-adapter.ts';
 import type { IRedisQueueClient } from '../../src/interfaces/index.ts';
 import {
   ACK_SCRIPT,
   DEAD_LETTER_SCRIPT,
+  DUE_SCHEDULES_SCRIPT,
+  FIRE_SCHEDULE_SCRIPT,
+  LIST_SCHEDULES_SCRIPT,
+  REMOVE_SCHEDULE_SCRIPT,
+  READ_SCHEDULE_SCRIPT,
+  STORE_SCHEDULE_SCRIPT,
   DEPTHS_SCRIPT,
   ENQUEUE_SCRIPT,
   EXTEND_SCRIPT,
@@ -36,6 +43,8 @@ export interface FakeRedisOptions {
  * Fake ioredis client implementing IRedisQueueClient.
  */
 export class FakeRedisClient implements IRedisQueueClient {
+  serverNowMs = 100;
+  #strings = new Map<string, string>();
   #options: FakeRedisOptions;
   #zsets: Map<string, Map<string, number>>; // key -> (member -> score)
   #hashes: Map<string, Map<string, string>>; // key -> (field -> value)
@@ -84,6 +93,7 @@ export class FakeRedisClient implements IRedisQueueClient {
   clearData(): void {
     this.#zsets.clear();
     this.#hashes.clear();
+    this.#strings.clear();
   }
 
   // eslint-disable-next-line require-await
@@ -263,6 +273,7 @@ export class FakeRedisClient implements IRedisQueueClient {
 
     let deleted = 0;
     for (const key of keys) {
+      if (this.#strings.delete(key)) deleted++;
       if (this.#zsets.has(key)) {
         this.#zsets.delete(key);
         deleted++;
@@ -345,6 +356,132 @@ export class FakeRedisClient implements IRedisQueueClient {
 
     return this.#zsets.has(key) || this.#hashes.has(key) ? 1 : 0;
   }
+  #scores(key: string, until = Infinity, limit = Infinity): [string, string][] {
+    return [...(this.#zsets.get(key) ?? new Map<string, number>())]
+      .filter(([, score]) => score <= until)
+      .sort(([a, scoreA], [b, scoreB]) => scoreA - scoreB || (a < b ? -1 : Number(a > b)))
+      .slice(0, limit)
+      .map(([id, score]) => [
+        id,
+        Number.isFinite(score) ? String(score) : score < 0 ? '-inf' : 'inf',
+      ]);
+  }
+
+  call(command: string, ...args: (string | number)[]): Promise<unknown> {
+    const [key, field, value] = args.map(String);
+    if (!this.#connected) return Promise.reject(new Error('Not connected'));
+    switch (command) {
+      case 'TIME':
+        return Promise.resolve([
+          String(Math.floor(this.serverNowMs / 1000)),
+          String((this.serverNowMs % 1000) * 1000),
+        ]);
+      case 'GET':
+        this.#record('get', [key]);
+        return Promise.resolve(this.#strings.get(key) ?? null);
+      case 'SET':
+        this.#record('set', [key, field, value]);
+        if (value === 'NX' && this.#strings.has(key)) return Promise.resolve(null);
+        this.#strings.set(key, field);
+        return Promise.resolve('OK');
+      case 'HGET':
+        return this.hget(key, field);
+      case 'HSET':
+        return this.hset(key, field, value);
+      case 'HSETNX':
+        return this.#hashes.get(key)?.has(field) === true
+          ? Promise.resolve(0)
+          : this.hset(key, field, value);
+      case 'HDEL':
+        return this.hdel(key, field);
+      case 'HEXISTS':
+        return this.hget(key, field).then((raw) => Number(raw !== null));
+      case 'ZSCORE':
+        this.#record('zscore', [key, field]);
+        return Promise.resolve(this.#scores(key).find(([id]) => id === field)?.[1] ?? null);
+      case 'ZRANGE':
+        this.#record('zrange', [key]);
+        return Promise.resolve(this.#scores(key).flat());
+      case 'ZRANGEBYSCORE':
+        this.#record('zrangebyscore', [key, field, value]);
+        return Promise.resolve(this.#scores(key, Number(value), Number(args[6])).flat());
+      case 'ZREM':
+        return this.zrem(key, field);
+      case 'ZADD':
+        return this.zadd(key, Number(field), value);
+      default:
+        return Promise.reject(new Error('Unknown raw command'));
+    }
+  }
+
+  protected schedules(script: string, keys: string[], args: string[]): unknown {
+    const [jobs, due, epochKey, ready, record] = keys;
+    const id = args[0]!;
+    const stored = this.#hashes.get(jobs)?.get(id) ?? null;
+    const epoch = this.#strings.get(epochKey) ?? null;
+    const score = this.#zsets.get(due)?.get(id);
+    const rows = (items: [string, string][]) =>
+      items.map(([member, next]) => [member, this.#hashes.get(jobs)?.get(member) ?? null, next]);
+    // The fake commands update their maps before their promises settle.
+    // Keep all schedule script operations within this synchronous turn.
+    switch (script) {
+      case READ_SCHEDULE_SCRIPT:
+        return [this.serverNowMs, stored];
+      case STORE_SCHEDULE_SCRIPT: {
+        const restoring = args[5] === '1';
+        const same = stored === args[2];
+        const observed = stored === (args[7] === '0' ? null : args[6]);
+        if (!restoring && !same && !observed) return [epoch, -1];
+        this.#strings.set(epochKey, epoch ?? args[4]!);
+        if (restoring && stored !== null) return [epoch ?? args[4], 0];
+        void this.hset(jobs, id, args[2]!);
+        if (score === undefined || !isScheduleTime(score) || !(same || args[7] === '2')) {
+          void this.zadd(due, Number(args[3]), id);
+        }
+        return [epoch ?? args[4], 1];
+      }
+      case DUE_SCHEDULES_SCRIPT:
+        return [
+          this.serverNowMs,
+          epoch,
+          args.map((member) => Number(this.#hashes.get(jobs)?.has(member) ?? false)),
+          rows(this.#scores(due, this.serverNowMs, 100)),
+        ];
+      case LIST_SCHEDULES_SCRIPT:
+        return rows(this.#scores(due));
+      case REMOVE_SCHEDULE_SCRIPT:
+        void this.hdel(jobs, id);
+        void this.zrem(due, id);
+        return Number(stored !== null);
+      case FIRE_SCHEDULE_SCRIPT: {
+        const observed =
+          args[3] === '-inf' ? -Infinity : args[3] === 'inf' ? Infinity : Number(args[3]);
+        if (score !== observed || stored !== (args[1] === '0' ? null : args[2])) return 0;
+        if (args[4] === '') {
+          void this.zrem(due, id);
+        } else {
+          const jobId = args[5]!;
+          void this.hset(epochKey, jobId, args[6]!);
+          void this.zadd(ready, this.serverNowMs, jobId);
+          if (record !== undefined) {
+            for (const [field, value] of Object.entries({
+              id: jobId,
+              name: args[7]!,
+              state: 'waiting',
+              attempts: '0',
+              enqueuedAt: String(this.serverNowMs),
+              dueAt: String(this.serverNowMs),
+            }))
+              void this.hset(record, field, value);
+          }
+          void this.zadd(due, Number(args[4]), id);
+        }
+        return 1;
+      }
+      default:
+        throw new Error('Unknown schedule script');
+    }
+  }
 }
 
 /**
@@ -357,7 +494,6 @@ export class FakeRedisClient implements IRedisQueueClient {
 export class FakeEvalRedisClient extends FakeRedisClient {
   /** Every `eval` call, as `[script, numKeys, ...keysAndArgs]`. */
   readonly evals: Array<readonly unknown[]> = [];
-  serverNowMs = 100;
   #sequences = new Map<string, number>();
 
   /** The job's priority level, clamped to the declared 0-9 range. */
@@ -381,6 +517,13 @@ export class FakeEvalRedisClient extends FakeRedisClient {
     const keys = keysAndArgs.slice(0, numKeys).map(String);
     const args = keysAndArgs.slice(numKeys).map(String);
     switch (script) {
+      case READ_SCHEDULE_SCRIPT:
+      case STORE_SCHEDULE_SCRIPT:
+      case DUE_SCHEDULES_SCRIPT:
+      case LIST_SCHEDULES_SCRIPT:
+      case REMOVE_SCHEDULE_SCRIPT:
+      case FIRE_SCHEDULE_SCRIPT:
+        return this.schedules(script, keys, args);
       case ENQUEUE_SCRIPT: {
         // KEYS: jobs, ready levels 0-9, record prefix. ARGV: id, payload,
         // availableAtMs, priority, recordsEnabled, name, waitMs.

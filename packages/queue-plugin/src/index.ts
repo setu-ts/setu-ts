@@ -15,6 +15,7 @@ export type {
   JobProcessor,
   ProcessOptions,
   RecurringOptions,
+  RecurringSchedule,
 } from '@setu-ts/common';
 
 // Export plugin factory and types
@@ -69,6 +70,7 @@ export {
   SqsDeadLetterTargetMissingError,
   QueueBackendUnavailableError,
   RabbitMqQueueRefusedError,
+  RecurringNotSupportedError,
   SqsDelayTooLongError,
   SqsQueueNotConfiguredError,
 } from './errors.ts';

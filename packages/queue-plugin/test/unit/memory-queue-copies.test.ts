@@ -4,10 +4,14 @@
  * later mutation or a handler's mutation before a retry never reaches the next
  * attempt, and a payload JSON cannot write rejects with RedisQueue's own error.
  */
+import { active, everyMinute, row } from '../fixtures/recurring.ts';
 import { describe, expect, it } from 'vitest';
+import { QueueService } from '../../src/services/queue-service.ts';
+import { readRecurring } from '../../src/adapters/queue-adapter.ts';
+import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { RedisQueue } from '../../src/adapters/redis-queue.ts';
-import type { StoredJob, StoredRecurring } from '../../src/interfaces/index.ts';
+import type { StoredJob } from '../../src/interfaces/index.ts';
 import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 
 function job(data: unknown): StoredJob {
@@ -158,48 +162,63 @@ describe('MemoryQueue payload copies', () => {
 });
 
 describe('MemoryQueue recurring copies', () => {
-  function recurring(data: unknown): StoredRecurring {
-    return { id: 'r1', name: 'q', data, cron: '* * * * *', nextRunAtMs: 1000 };
-  }
-
   it('delivers a recurring payload identically to RedisQueue', async () => {
     const memory = await connectedMemory();
-    const redis = await connectedRedis();
+    const client = new FakeRedisClient();
+    const redis = new RedisQueue({ client });
+    await redis.connect();
     try {
-      await memory.storeRecurring(recurring({ n: 1 }));
-      await redis.storeRecurring(recurring({ n: 1 }));
-      const fromMemory = await memory.fetchRecurringDue(1000);
-      const fromRedis = await redis.fetchRecurringDue(1000);
+      const stored = row('r1', 'q', { n: 1 });
+      await memory.storeRecurring('r1', everyMinute, stored.raw!, 0);
+      await redis.storeRecurring('r1', everyMinute, stored.raw!, 0, 'epoch');
+      client.serverNowMs = 60_000;
+      const { due: fromMemory } = await memory.fetchRecurringDue(60_000);
+      const { due: fromRedis } = await redis.fetchRecurringDue(0, () => 'epoch', active);
       expect(fromMemory).toHaveLength(1);
       expect(fromRedis).toHaveLength(1);
       expect(fromMemory[0]).toEqual(fromRedis[0]);
+      expect(readRecurring('r1', fromMemory[0].raw)?.data).toEqual({ n: 1 });
     } finally {
       await memory.disconnect();
       await redis.disconnect();
     }
   });
 
-  it('a producer mutation after storeRecurring does not reach the fetch', async () => {
-    const memory = await connectedMemory();
-    const data = { n: 1 };
-    await memory.storeRecurring(recurring(data));
-    data.n = 999;
-    const [due] = await memory.fetchRecurringDue(1000);
-    expect(due.data).toEqual({ n: 1 });
-    const [again] = await memory.fetchRecurringDue(1000);
-    expect(again.data).not.toBe(due.data);
-    await memory.advanceRecurring('r1', 2000);
-    expect(await memory.fetchRecurringDue(1000)).toHaveLength(0);
-    const [later] = await memory.fetchRecurringDue(2000);
-    expect(later.data).toEqual({ n: 1 });
-    expect(later.nextRunAtMs).toBe(2000);
-    await memory.disconnect();
+  it('a producer mutation after addRecurring does not reach the occurrence or its next run', async () => {
+    const memory = new MemoryQueue();
+    const runtime = new FakeRuntimeServices(0);
+    const service = new QueueService(memory, runtime, { pollIntervalMs: 100 });
+    await service.connect();
+    try {
+      const data = { n: 1 };
+      await service.addRecurring('q', data, { id: 'r1', cron: everyMinute });
+      data.n = 999;
+      await runtime.advanceMs(60_000);
+      const [due] = await memory.reserve('q', 1, runtime.now());
+      expect(due.data).toEqual({ n: 1 });
+      const {
+        due: [later],
+      } = await memory.fetchRecurringDue(120_000);
+      const again = readRecurring('r1', later.raw)?.data;
+      expect(again).not.toBe(due.data);
+      expect(again).toEqual({ n: 1 });
+      expect(later.nextRunAtMs).toBe(120_000);
+    } finally {
+      await service.disconnect();
+    }
   });
 
   it('rejects a recurring payload JSON cannot write, storing nothing', async () => {
-    const memory = await connectedMemory();
-    await expect(memory.storeRecurring(recurring({ big: 1n }))).rejects.toThrow(TypeError);
-    expect(await memory.fetchRecurringDue(1000)).toHaveLength(0);
-    await memory.disconnect();
+    const memory = new MemoryQueue();
+    const service = new QueueService(memory, new FakeRuntimeServices(0));
+    await service.connect();
+    try {
+      await expect(service.addRecurring('q', { big: 1n }, { cron: everyMinute })).rejects.toThrow(
+        TypeError,
+      );
+      expect(await service.listRecurring()).toHaveLength(0);
+    } finally {
+      await service.disconnect();
+    }
   });
 });

@@ -584,6 +584,7 @@ export type {
   ProcessOptions,
   QueueRateLimit,
   RecurringOptions,
+  RecurringSchedule,
 } from './services/queue.ts';
 export type { ISecretManager } from './services/secrets.ts';
 export { assertFieldKeyIds, createFieldKeyring } from './services/field-keys.ts';

@@ -382,75 +382,6 @@ describe('RabbitMqQueue', () => {
     });
   });
 
-  describe('recurring jobs', () => {
-    let runtime: FakeRuntimeServices;
-    let fakeClient: ReturnType<typeof createFakeAmqpConnection>;
-    let queue: RabbitMqQueue;
-
-    beforeEach(async () => {
-      runtime = new FakeRuntimeServices();
-      fakeClient = createFakeAmqpConnection();
-      queue = new RabbitMqQueue(runtime, { client: fakeClient });
-      await queue.connect();
-    });
-
-    it('storeRecurring stores the job', async () => {
-      const rec = {
-        id: 'rec-1',
-        name: 'daily-task',
-        data: { type: 'cleanup' },
-        cron: '0 0 * * *',
-        nextRunAtMs: runtime.now() + 3600000,
-      };
-
-      await queue.storeRecurring(rec);
-
-      const due = await queue.fetchRecurringDue(runtime.now() + 7200000);
-      expect(due.length).toBe(1);
-      expect(due[0].id).toBe('rec-1');
-    });
-
-    it('fetchRecurringDue filters by nextRunAtMs', async () => {
-      const rec1 = {
-        id: 'rec-1',
-        name: 'task-1',
-        data: {},
-        cron: '0 * * * *',
-        nextRunAtMs: runtime.now(),
-      };
-      const rec2 = {
-        id: 'rec-2',
-        name: 'task-2',
-        data: {},
-        cron: '0 * * * *',
-        nextRunAtMs: runtime.now() + 100000,
-      };
-
-      await queue.storeRecurring(rec1);
-      await queue.storeRecurring(rec2);
-
-      const due = await queue.fetchRecurringDue(runtime.now() + 50000);
-      expect(due.length).toBe(1);
-      expect(due[0].id).toBe('rec-1');
-    });
-
-    it('advanceRecurring updates nextRunAtMs', async () => {
-      const rec = {
-        id: 'rec-3',
-        name: 'task-3',
-        data: {},
-        cron: '0 * * * *',
-        nextRunAtMs: runtime.now(),
-      };
-
-      await queue.storeRecurring(rec);
-      await queue.advanceRecurring('rec-3', runtime.now() + 3600000);
-
-      const due = await queue.fetchRecurringDue(runtime.now() + 1000);
-      expect(due.length).toBe(0);
-    });
-  });
-
   describe('prefix option', () => {
     it('uses custom prefix for queue names', async () => {
       const runtime = new FakeRuntimeServices();
@@ -544,16 +475,6 @@ describe('RabbitMqQueue', () => {
       );
     });
 
-    it('advanceRecurring returns early when recurring job not found', async () => {
-      const runtime = new FakeRuntimeServices();
-      const fakeClient = createFakeAmqpConnection();
-      const queue = new RabbitMqQueue(runtime, { client: fakeClient });
-      await queue.connect();
-
-      // Try to advance a recurring job that doesn't exist
-      await expect(queue.advanceRecurring('nonexistent', runtime.now())).resolves.toBeUndefined();
-    });
-
     it('disconnect with injected client clears channel and connection state', async () => {
       const runtime = new FakeRuntimeServices();
       const fakeClient = createFakeAmqpConnection();
@@ -573,39 +494,6 @@ describe('RabbitMqQueue', () => {
       const queue = new RabbitMqQueue(runtime);
 
       await expect(queue.ack('test', '1')).rejects.toThrow('RabbitMqQueue is not connected');
-    });
-
-    it('storeRecurring throws when not connected', async () => {
-      const runtime = new FakeRuntimeServices();
-      const queue = new RabbitMqQueue(runtime);
-
-      await expect(
-        queue.storeRecurring({
-          id: 'r1',
-          name: 'test',
-          data: {},
-          cron: '* * * * *',
-          nextRunAtMs: runtime.now(),
-        }),
-      ).rejects.toThrow('RabbitMqQueue is not connected');
-    });
-
-    it('fetchRecurringDue throws when not connected', async () => {
-      const runtime = new FakeRuntimeServices();
-      const queue = new RabbitMqQueue(runtime);
-
-      await expect(queue.fetchRecurringDue(runtime.now())).rejects.toThrow(
-        'RabbitMqQueue is not connected',
-      );
-    });
-
-    it('advanceRecurring throws when not connected', async () => {
-      const runtime = new FakeRuntimeServices();
-      const queue = new RabbitMqQueue(runtime);
-
-      await expect(queue.advanceRecurring('r1', runtime.now())).rejects.toThrow(
-        'RabbitMqQueue is not connected',
-      );
     });
 
     it('requeue throws when not connected', async () => {

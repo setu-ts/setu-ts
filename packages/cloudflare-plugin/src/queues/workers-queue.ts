@@ -21,6 +21,7 @@ import type {
   LogMetadata,
   ProcessOptions,
   RecurringOptions,
+  RecurringSchedule,
   TimerHandle,
 } from '@setu-ts/common';
 import type { LoggerSource } from '../background/wait-until.ts';
@@ -317,8 +318,7 @@ interface Delivery {
 /**
  * A background job queue backed by Cloudflare Queues.
  *
- * Two of the three committed methods map onto the platform directly.
- * {@linkcode addRecurring} does not and throws: Cloudflare has no recurring
+ * The recurring methods throw: Cloudflare has no recurring
  * queue message, and the platform's answer — Cron Triggers — is a different
  * mechanism with its own handler export, reached through `WorkersCron`.
  *
@@ -584,6 +584,24 @@ export class WorkersQueue implements IQueue {
         '[triggers] crons, register a handler on a WorkersCron for the same expression, and ' +
         'export createScheduledHandler(cron) as `scheduled` — that handler can call ' +
         `queue.add('${name}', …) itself if the work belongs on the queue.`,
+    );
+  }
+
+  /** Refuses recurring schedule removal. @since 0.15.0 */
+  removeRecurring(_id: string): Promise<boolean> {
+    return Promise.reject(
+      new CloudflareUnsupportedError(
+        'Cloudflare Queues does not support removeRecurring. Use Cron Triggers to manage schedules.',
+      ),
+    );
+  }
+
+  /** Refuses listing recurring schedules. @since 0.15.0 */
+  listRecurring(): Promise<readonly RecurringSchedule[]> {
+    return Promise.reject(
+      new CloudflareUnsupportedError(
+        'Cloudflare Queues does not support listRecurring. Use Cron Triggers to manage schedules.',
+      ),
     );
   }
 

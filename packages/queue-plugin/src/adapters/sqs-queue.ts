@@ -27,7 +27,7 @@ import { assertSqsLayout, withoutUserinfo } from './sqs-layout.ts';
 import { SqsRedrive } from './sqs-redrive.ts';
 import type { ISqsRedriveTarget } from './sqs-redrive.ts';
 import type { QueueAdapter } from './queue-adapter.ts';
-import type { StoredJob, StoredRecurring } from '../interfaces/index.ts';
+import type { StoredJob } from '../interfaces/index.ts';
 import {
   QueueBackendUnavailableError,
   StaleClaimError,
@@ -503,7 +503,6 @@ export class SqsQueue implements QueueAdapter {
   readonly #receipts = new Map<string, ReceiptEntry>();
   /** The current claim of each message, so a redelivery replaces the older one. */
   readonly #currentClaims = new Map<string, string>();
-  #recurring: Map<string, StoredRecurring>;
   #logger: { error: (msg: string) => void; warn: (msg: string) => void } | undefined;
   #defaultMaxAttempts: number;
   #redrive = new SqsRedrive();
@@ -524,6 +523,9 @@ export class SqsQueue implements QueueAdapter {
    * @since 0.14.0
    */
   readonly supportsRateLimit = false;
+
+  /** This adapter leaves recurring schedules to the scheduler plugin. @since 0.15.0 */
+  readonly supportsRecurring = false;
   /**
    * Per-receipt renewal, driven and cleared by QueueService.
    * @since 0.14.0
@@ -582,7 +584,6 @@ export class SqsQueue implements QueueAdapter {
     this.#credentials = options.credentials;
     this.#endpoint = options.endpoint;
     this.#injectedClient = options.client;
-    this.#recurring = new Map();
     this.#logger =
       logger === undefined
         ? undefined
@@ -1401,29 +1402,6 @@ export class SqsQueue implements QueueAdapter {
     if (previous !== undefined) this.#receipts.delete(previous);
     this.#currentClaims.set(entry.messageKey, key);
     this.#receipts.set(key, entry);
-  }
-
-  storeRecurring(rec: StoredRecurring): Promise<void> {
-    this.#recurring.set(rec.id, rec);
-    return Promise.resolve();
-  }
-
-  fetchRecurringDue(nowMs: number): Promise<readonly StoredRecurring[]> {
-    const due: StoredRecurring[] = [];
-    for (const rec of this.#recurring.values()) {
-      if (rec.nextRunAtMs <= nowMs) {
-        due.push(rec);
-      }
-    }
-    return Promise.resolve(due as readonly StoredRecurring[]);
-  }
-
-  advanceRecurring(id: string, nextRunAtMs: number): Promise<void> {
-    const rec = this.#recurring.get(id);
-    if (rec) {
-      this.#recurring.set(id, { ...rec, nextRunAtMs });
-    }
-    return Promise.resolve();
   }
 
   /** The live claim of one delivery. */

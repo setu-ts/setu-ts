@@ -26,10 +26,12 @@ import {
   type QueueRateLimit,
   QueueRateLimitUnsupportedError,
   type RecurringOptions,
+  type RecurringSchedule,
 } from '@setu-ts/common';
 import type { IRuntimeServices, QueueDepthScope, TimerHandle } from '@setu-ts/common';
 import type { QueueAdapter, QueueDepths, ReserveOptions } from '../adapters/queue-adapter.ts';
-import type { QueuePluginOptions, StoredJob, StoredRecurring } from '../interfaces/index.ts';
+import { isScheduleTime, nextRecurringTime, readRecurring } from '../adapters/queue-adapter.ts';
+import type { QueuePluginOptions, StoredJob } from '../interfaces/index.ts';
 import { notifyFailed, runJob, toJob } from '../processors/job-processor.ts';
 import { AttemptTimeout } from '../processors/job-timeout.ts';
 import {
@@ -47,11 +49,10 @@ import {
   checks,
   roundWaitMs,
 } from '../options.ts';
-import { SqsDeadLetterTargetMissingError } from '../errors.ts';
+import { RecurringNotSupportedError, SqsDeadLetterTargetMissingError } from '../errors.ts';
 import { toReportableError } from './reportable-error.ts';
 import type { JobOutcome } from '../processors/job-processor.ts';
 import type { QueueCollector } from '../metrics/queue-collector.ts';
-import { cronNextMs } from '../scheduler/cron-calculator.ts';
 import type {
   QueueAttemptHandle,
   QueueAttemptObserver,
@@ -60,6 +61,9 @@ import type {
 
 /** Reachability outcome cache lifetime for the health probe (M90b), in ms. */
 const PROBE_TTL_MS = 5000;
+
+/** How long a recurring tick may run before it is reported. */
+const RECURRING_SLOW_MS = 60_000;
 
 /** The cap on the pending-late-warning set. */
 const MAX_PENDING_LATE_WARNINGS = 1_000;
@@ -312,6 +316,9 @@ export class QueueService implements IQueue {
    * stop's drain bound never holds the next connection's drain.
    */
   #recurringTicks = new Set<Promise<void>>();
+  #recurringSlowTimer: TimerHandle | undefined;
+  readonly #implicitSchedules = new Map<string, string>();
+  readonly #scheduleWrites = new Map<string, Promise<unknown>>();
   /** Set once the store has closed, so `getJob` refuses instead of reading nothing. */
   #stopped = false;
   /** Set once the intake stops (the drain or the disconnect); nothing enqueues after. */
@@ -499,16 +506,16 @@ export class QueueService implements IQueue {
     name: string,
     message = `queue ${name} recovered`,
     meta?: Record<string, unknown>,
+    reportWithoutInfo = false,
   ): void {
     const logger = this.#logger;
     const failures = this.#loopFailing.get(name);
     // The state clears first, whether or not the logger can say so: otherwise
     // a logger without `info` would never hear the loop's next failure.
-    if (logger === undefined || !this.#loopFailing.delete(name) || logger.info === undefined) {
-      return;
-    }
+    if (logger === undefined || !this.#loopFailing.delete(name)) return;
+    const report = logger.info ?? (reportWithoutInfo ? (logger.warn ?? logger.error) : undefined);
     try {
-      logger.info(message, { failures, ...meta });
+      report?.call(logger, message, { failures, ...meta });
     } catch {
       // A broken logger must not take the loop down.
     }
@@ -518,7 +525,9 @@ export class QueueService implements IQueue {
     if (this.#connected) {
       return;
     }
+    const generation = this.#generation;
     await this.#adapter.connect();
+    if (generation !== this.#generation) return;
     this.#connected = true;
     // The queue serves again, so its job records are readable again.
     this.#stopped = false;
@@ -542,6 +551,7 @@ export class QueueService implements IQueue {
     // answers cannot hold the stop past it.
     await this.#awaitOpenReserves();
     this.#generation++;
+    this.#scheduleWrites.clear();
     this.#connected = false;
     // The store closes below, so its job records are gone; reads refuse.
     this.#stopped = true;
@@ -579,6 +589,10 @@ export class QueueService implements IQueue {
     // only on what it dispatched itself, recurring ticks included.
     this.#running = new Set();
     this.#recurringTicks = new Set();
+    if (this.#recurringSlowTimer !== undefined) {
+      this.#runtime.clearTimeout(this.#recurringSlowTimer);
+      this.#recurringSlowTimer = undefined;
+    }
     // A reserve that never answered must not keep its name from being polled
     // on the next connection.
     this.#reserveTasks = new Set();
@@ -955,24 +969,72 @@ export class QueueService implements IQueue {
   }
 
   async addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void> {
+    const store = this.#adapter.storeRecurring;
+    if (this.#adapter.supportsRecurring === false || store === undefined) {
+      throw new RecurringNotSupportedError(this.#adapterLabel());
+    }
     this.#refuseUnusableName(name);
-    checkJobData(data);
     checks.required.object('options', options);
-    const id = this.#runtime.uuid();
-    const now = this.#runtime.now();
+    if (options.id !== undefined) checkJobName(options.id, 'options.id');
+    if (typeof options.cron !== 'string') {
+      throw new TypeError("queue-plugin: 'options.cron' must be text");
+    }
+    const id = options.id ?? name;
+    const cron = options.cron;
+    checkJobData(data);
+    const raw = JSON.stringify({ id, name, cron, data });
+    const implicit = options.id === undefined;
+    await this.#changeSchedule(id, async (active) => {
+      const previous = this.#implicitSchedules.get(id);
+      if (implicit && previous !== undefined && previous !== raw) {
+        throw new Error(
+          `queue-plugin: addRecurring was already called for job ${JSON.stringify(name)} with another cron ` +
+            'or other data. Give each schedule its own id, or call removeRecurring first.',
+        );
+      }
+      await store.call(this.#adapter, id, cron, raw, this.#runtime.now(), this.#runtime.uuid());
+      if (implicit && active()) this.#implicitSchedules.set(id, raw);
+    });
+  }
 
-    // Validate cron by computing next fire time
-    const nextRunAtMs = cronNextMs(options.cron, now);
+  /** Removes a schedule by id. @since 0.15.0 */
+  async removeRecurring(id: string): Promise<boolean> {
+    const remove = this.#adapter.removeRecurring;
+    if (this.#adapter.supportsRecurring === false || remove === undefined) {
+      throw new RecurringNotSupportedError(this.#adapterLabel());
+    }
+    checkJobName(id, 'id');
+    return await this.#changeSchedule(id, async (active) => {
+      const removed = await remove.call(this.#adapter, id);
+      if (active()) this.#implicitSchedules.delete(id);
+      return removed;
+    });
+  }
 
-    const rec: StoredRecurring = {
-      id,
-      name,
-      data,
-      cron: options.cron,
-      nextRunAtMs,
+  #changeSchedule<T>(id: string, change: (active: () => boolean) => Promise<T>): Promise<T> {
+    const generation = this.#generation;
+    const active = () => generation === this.#generation;
+    const run = () => {
+      if (!active()) throw new Error('queue-plugin: recurring connection changed');
+      return change(active);
     };
+    const previous = this.#scheduleWrites.get(id);
+    // Preserve registration and removal order within this queue. A separate
+    // schedule can still use the store while this one waits.
+    const pending = previous === undefined ? Promise.resolve().then(run) : previous.then(run, run);
+    this.#scheduleWrites.set(id, pending);
+    return pending.finally(() => {
+      if (this.#scheduleWrites.get(id) === pending) this.#scheduleWrites.delete(id);
+    });
+  }
 
-    await this.#adapter.storeRecurring(rec);
+  /** Lists active schedules by id. @since 0.15.0 */
+  async listRecurring(): Promise<readonly RecurringSchedule[]> {
+    const list = this.#adapter.listRecurring;
+    if (this.#adapter.supportsRecurring === false || list === undefined) {
+      throw new RecurringNotSupportedError(this.#adapterLabel());
+    }
+    return await list.call(this.#adapter);
   }
 
   /**
@@ -1161,23 +1223,38 @@ export class QueueService implements IQueue {
   }
 
   #startRecurringLoop(): void {
+    if (this.#adapter.supportsRecurring === false || this.#adapter.fetchRecurringDue === undefined)
+      return;
+    const generation = this.#generation;
+    const ticks = this.#recurringTicks;
     this.#recurringHandle = this.#runtime.setInterval(() => {
-      // A tick settling after `disconnect()` reports nothing: its outcome
-      // belongs to the connection that started it.
-      const generation = this.#generation;
+      if (generation !== this.#generation || this.#intakeStopped || ticks.size !== 0) return;
+      const slow = this.#runtime.setTimeout(() => {
+        if (generation === this.#generation) {
+          this.#loopFailed(
+            'recurring-slow',
+            new Error('Recurring tick exceeded 60 seconds'),
+            undefined,
+            'queue recurring tick is slow',
+          );
+        }
+      }, RECURRING_SLOW_MS);
+      this.#recurringSlowTimer = slow;
       const tick = this.#processRecurring(generation)
         .then(() => {
           if (generation === this.#generation) this.#loopRecovered('recurring');
         })
         .catch((error: unknown) => {
-          // M131a X88-9: one warn when the failure starts, nothing per poll.
           if (generation === this.#generation) this.#loopFailed('recurring', error);
+        })
+        .finally(() => {
+          ticks.delete(tick);
+          if (generation !== this.#generation) return;
+          this.#runtime.clearTimeout(slow);
+          this.#recurringSlowTimer = undefined;
+          this.#loopRecovered('recurring-slow', 'queue recurring slow tick ended', undefined, true);
         });
-      // The tick removes itself from the set it joined, which a later
-      // `disconnect` may have replaced.
-      const ticks = this.#recurringTicks;
       ticks.add(tick);
-      void tick.finally(() => ticks.delete(tick));
     }, this.#pollIntervalMs);
   }
 
@@ -1623,59 +1700,79 @@ export class QueueService implements IQueue {
   }
 
   async #processRecurring(generation: number): Promise<void> {
-    const now = this.#runtime.now();
+    const read = this.#adapter.fetchRecurringDue;
+    const fire = this.#adapter.fireRecurring;
+    if (read === undefined || fire === undefined) return;
+    const active = () => generation === this.#generation && !this.#intakeStopped;
+    const { nowMs, due, restoreError } = await read.call(
+      this.#adapter,
+      this.#runtime.now(),
+      () => this.#runtime.uuid(),
+      active,
+    );
+    if (!active()) return;
+    if (restoreError === undefined) {
+      this.#loopRecovered('recurring-restore');
+    } else {
+      this.#loopFailed('recurring-restore', restoreError);
+    }
 
-    const due = await this.#adapter.fetchRecurringDue(now);
-
-    for (const rec of due) {
-      // Intake is stopped by the drain: nothing is enqueued once the flag is
-      // set, and the entry stays due for the next intake.
-      if (this.#intakeStopped) {
-        return;
-      }
-      // Enqueue a concrete job. A failure is reported and leaves this entry
-      // due, so it is retried next tick, without stopping the entries after
-      // it (M106 audit R4-1). The registration's default timeout applies to
-      // the name's recurring deliveries too (plan M149 D1).
-      const reg = this.#processors.get(rec.name);
+    for (const row of due) {
+      if (!active()) return;
+      const rec = readRecurring(row.id, row.raw);
+      const nextRunAtMs = this.#nextOccurrence(rec?.cron, row.nextRunAtMs, nowMs);
+      const key = `recurring-enqueue:${row.id}`;
+      const metadata = { id: row.id, ...(rec === null ? {} : { name: rec.name }) };
+      const reg = rec === null ? undefined : this.#processors.get(rec.name);
+      const next =
+        rec === null || nextRunAtMs === null
+          ? null
+          : {
+              nextRunAtMs,
+              job: {
+                id: this.#runtime.uuid(),
+                name: rec.name,
+                data: rec.data,
+                attempts: 0,
+                maxAttempts: this.#defaultMaxAttempts,
+                availableAtMs: nowMs,
+                ...(reg?.timeoutMs === undefined ? {} : { timeoutMs: reg.timeoutMs }),
+              },
+            };
       try {
-        // A recurring delivery waits none: it is due now.
-        await this.#adapter.enqueue(
-          {
-            id: this.#runtime.uuid(),
-            name: rec.name,
-            data: rec.data,
-            attempts: 0,
-            maxAttempts: this.#defaultMaxAttempts,
-            availableAtMs: now,
-            ...(reg?.timeoutMs === undefined ? {} : { timeoutMs: reg.timeoutMs }),
-          },
-          0,
-        );
-      } catch (error) {
-        if (generation === this.#generation) {
-          this.#loopFailed(
-            `recurring-enqueue:${rec.id}`,
-            error,
-            { name: rec.name },
-            'queue recurring enqueue failed',
-          );
+        const applied = await fire.call(this.#adapter, row, next, active);
+        if (generation !== this.#generation) return;
+        this.#loopRecovered(key, 'queue recurring enqueue recovered', metadata);
+        if (next === null && applied) {
+          this.#warnUnreadableSchedule(row.id);
         }
-        continue;
+      } catch (error) {
+        if (generation !== this.#generation) return;
+        this.#loopFailed(key, error, metadata, 'queue recurring enqueue failed');
       }
-      if (generation === this.#generation) {
-        this.#loopRecovered(`recurring-enqueue:${rec.id}`, 'queue recurring enqueue recovered', {
-          name: rec.name,
-        });
-      }
+    }
+  }
 
-      // Advance the recurring schedule
-      try {
-        const nextRunAtMs = cronNextMs(rec.cron, now);
-        await this.#adapter.advanceRecurring(rec.id, nextRunAtMs);
-      } catch {
-        // Skip invalid cron expressions (should not happen if stored correctly)
-      }
+  #nextOccurrence(cron: string | undefined, dueAtMs: number, nowMs: number): number | null {
+    if (cron === undefined || !isScheduleTime(dueAtMs)) return null;
+    try {
+      return nextRecurringTime(cron, Math.max(dueAtMs, nowMs));
+    } catch {
+      return null;
+    }
+  }
+
+  #warnUnreadableSchedule(id: string): void {
+    const logger = this.#logger;
+    if (logger === undefined) return;
+    try {
+      (logger.warn ?? logger.error).call(
+        logger,
+        'queue set aside an unreadable recurring schedule',
+        { id },
+      );
+    } catch {
+      // A warning sink cannot interrupt the remaining schedules.
     }
   }
 }

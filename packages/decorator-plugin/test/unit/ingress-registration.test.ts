@@ -70,6 +70,8 @@ function queueDouble(recorded: RecordedProcessor[]): IQueue {
   return {
     add: () => Promise.resolve('job-id'),
     addRecurring: async () => {},
+    removeRecurring: () => Promise.resolve(false),
+    listRecurring: () => Promise.resolve([]),
     process(name, processor, options): void {
       recorded.push({ name, processor, options });
     },

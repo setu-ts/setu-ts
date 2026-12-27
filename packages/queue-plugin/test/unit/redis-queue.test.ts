@@ -1,3 +1,4 @@
+import { active, everyMinute, row } from '../fixtures/recurring.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RedisQueue, validateClient } from '../../src/adapters/redis-queue.ts';
 import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
@@ -245,33 +246,21 @@ describe('RedisQueue', () => {
     });
 
     it('fetchRecurringDue returns due recurring jobs', async () => {
-      const now = Date.now();
-      // Store a recurring job that's already due
-      await testQueue3.storeRecurring({
-        id: 'r1',
-        name: 'test',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: now,
-      });
+      const now = 60_000;
+      // Advance the server clock past its due time.
+      await testQueue3.storeRecurring('r1', everyMinute, row('r1', 'test').raw!, 0, 'epoch');
 
-      const due = await testQueue3.fetchRecurringDue(now);
+      testFakeClient3.serverNowMs = now;
+      const { due } = await testQueue3.fetchRecurringDue(now, () => 'epoch', active);
       expect(due.length).toBe(1);
       expect(due[0].id).toBe('r1');
     });
 
     it('fetchRecurringDue returns empty array when no jobs due', async () => {
-      const now = Date.now();
-      // Store a recurring job that's not due yet
-      await testQueue3.storeRecurring({
-        id: 'r2',
-        name: 'test2',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: now + 60000,
-      });
+      const now = 0;
+      await testQueue3.storeRecurring('r2', everyMinute, row('r2', 'test2').raw!, 0, 'epoch');
 
-      const due = await testQueue3.fetchRecurringDue(now);
+      const { due } = await testQueue3.fetchRecurringDue(now, () => 'epoch', active);
       expect(due.length).toBe(0);
     });
 
@@ -279,15 +268,14 @@ describe('RedisQueue', () => {
       // Override hget to return null
       testFakeClient3.hget = () => Promise.resolve(null);
       // Add to due set manually
-      await testFakeClient3.zadd('queue:recurring:due', Date.now(), 'orphan');
+      await testFakeClient3.zadd('queue:schedules.due', 0, 'orphan');
 
-      const due = await testQueue3.fetchRecurringDue(Date.now());
-      // Should return empty array since payload is missing
-      expect(due.length).toBe(0);
+      const { due } = await testQueue3.fetchRecurringDue(0, () => 'epoch', active);
+      expect(due).toEqual([{ id: 'orphan', raw: null, nextRunAtMs: 0 }]);
     });
   });
 
-  describe('advanceRecurring', () => {
+  describe('fireRecurring', () => {
     let testFakeClient4: FakeRedisClient;
     let testQueue4: RedisQueue;
 
@@ -297,27 +285,42 @@ describe('RedisQueue', () => {
       await testQueue4.connect();
     });
 
-    it('advanceRecurring updates nextRunAtMs', async () => {
-      const now = Date.now();
-      await testQueue4.storeRecurring({
-        id: 'r1',
-        name: 'test',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: now,
-      });
+    it('fireRecurring updates nextRunAtMs', async () => {
+      const now = 60_000;
+      await testQueue4.storeRecurring('r1', everyMinute, row('r1', 'test').raw!, 0, 'epoch');
 
-      await testQueue4.advanceRecurring('r1', now + 60000);
+      testFakeClient4.serverNowMs = now;
+      const {
+        due: [scheduled],
+      } = await testQueue4.fetchRecurringDue(0, () => 'epoch', active);
+      await expect(
+        testQueue4.fireRecurring(
+          scheduled,
+          {
+            nextRunAtMs: now + 60000,
+            job: {
+              id: 'added',
+              name: 'test',
+              data: {},
+              attempts: 0,
+              maxAttempts: 3,
+              availableAtMs: now,
+            },
+          },
+          active,
+        ),
+      ).resolves.toBe(true);
 
       // Verify the update
-      const due = await testQueue4.fetchRecurringDue(now + 60000);
+      testFakeClient4.serverNowMs = now + 60000;
+      const { due } = await testQueue4.fetchRecurringDue(0, () => 'epoch', active);
       expect(due.length).toBe(1);
       expect(due[0].nextRunAtMs).toBe(now + 60000);
     });
 
-    it('advanceRecurring returns early when recurring job not found', async () => {
+    it('fireRecurring returns early when recurring job not found', async () => {
       // Should not throw
-      await testQueue4.advanceRecurring('nonexistent', Date.now());
+      await expect(testQueue4.fireRecurring(row('nonexistent'), null, active)).resolves.toBe(false);
     });
   });
 
@@ -408,26 +411,20 @@ describe('RedisQueue', () => {
     it('throws when storeRecurring not connected', async () => {
       const notConnectedQueue = new RedisQueue();
       await expect(
-        notConnectedQueue.storeRecurring({
-          id: 'r1',
-          name: 'test',
-          data: {},
-          cron: '* * * * *',
-          nextRunAtMs: Date.now(),
-        }),
+        notConnectedQueue.storeRecurring('r1', everyMinute, row('r1', 'test').raw!, 0, 'epoch'),
       ).rejects.toThrow('RedisQueue is not connected');
     });
 
     it('throws when fetchRecurringDue not connected', async () => {
       const notConnectedQueue = new RedisQueue();
-      await expect(notConnectedQueue.fetchRecurringDue(Date.now())).rejects.toThrow(
+      await expect(notConnectedQueue.fetchRecurringDue(0, () => 'epoch', active)).rejects.toThrow(
         'RedisQueue is not connected',
       );
     });
 
-    it('throws when advanceRecurring not connected', async () => {
+    it('throws when fireRecurring not connected', async () => {
       const notConnectedQueue = new RedisQueue();
-      await expect(notConnectedQueue.advanceRecurring('r1', Date.now())).rejects.toThrow(
+      await expect(notConnectedQueue.fireRecurring(row('r1'), null, active)).rejects.toThrow(
         'RedisQueue is not connected',
       );
     });
@@ -441,33 +438,47 @@ describe('RedisQueue', () => {
         nextRunAtMs: Date.now(),
       };
 
-      await queue.storeRecurring(rec);
+      await queue.storeRecurring(rec.id, rec.cron, row(rec.id, rec.name).raw!, 0, 'epoch');
 
       const calls = fakeClient.calls;
       expect(calls.some((c) => c.method === 'hset')).toBe(true);
       expect(calls.some((c) => c.method === 'zadd')).toBe(true);
     });
 
-    it('advanceRecurring updates nextRunAtMs', async () => {
-      const now = Date.now();
-      await queue.storeRecurring({
-        id: 'r1',
-        name: 'test',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: now,
-      });
+    it('fireRecurring updates nextRunAtMs', async () => {
+      const now = 60_000;
+      await queue.storeRecurring('r1', everyMinute, row('r1', 'test').raw!, 0, 'epoch');
 
-      await queue.advanceRecurring('r1', now + 60000);
+      fakeClient.serverNowMs = now;
+      const {
+        due: [scheduled],
+      } = await queue.fetchRecurringDue(now, () => 'epoch', active);
+      await expect(
+        queue.fireRecurring(
+          scheduled,
+          {
+            nextRunAtMs: now + 60000,
+            job: {
+              id: 'added',
+              name: 'test',
+              data: {},
+              attempts: 0,
+              maxAttempts: 3,
+              availableAtMs: now,
+            },
+          },
+          active,
+        ),
+      ).resolves.toBe(true);
 
       const calls = fakeClient.calls;
       expect(calls.some((c) => c.method === 'hset')).toBe(true);
       expect(calls.some((c) => c.method === 'zadd')).toBe(true);
     });
 
-    it('advanceRecurring returns early when recurring job not found', async () => {
+    it('fireRecurring returns early when recurring job not found', async () => {
       // Try to advance a recurring job that doesn't exist
-      await queue.advanceRecurring('nonexistent', Date.now() + 60000);
+      await expect(queue.fireRecurring(row('nonexistent'), null, active)).resolves.toBe(false);
       // Should not throw
     });
   });

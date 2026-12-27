@@ -278,6 +278,20 @@ export interface ProcessOptions {
 export interface RecurringOptions {
   /** Cron expression controlling the schedule. */
   readonly cron: string;
+  /** Schedule identifier within the queue. Defaults to the job name. @since 0.15.0 */
+  readonly id?: string;
+}
+
+/** A recurring schedule and its next due time. @since 0.15.0 */
+export interface RecurringSchedule {
+  /** Schedule identifier within the queue. @since 0.15.0 */
+  readonly id: string;
+  /** Name of the job added on each occurrence. @since 0.15.0 */
+  readonly name: string;
+  /** Cron expression controlling the schedule. @since 0.15.0 */
+  readonly cron: string;
+  /** Next due time. @since 0.15.0 */
+  readonly nextRunAt: Date;
 }
 
 /**
@@ -319,14 +333,33 @@ export interface IQueue {
    */
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void;
   /**
-   * Schedules a recurring job.
+   * Creates or replaces a schedule. An unchanged cron keeps its next run time
+   * when the schedule is still due to run. Without an explicit id, remove the
+   * schedule before registering different cron or data under the same name.
    *
    * @typeParam T - The payload type
    * @param name - Job name
    * @param data - Payload delivered on each occurrence; `null` for none
-   * @param options - Cron schedule
+   * @param options - Cron expression and optional id
+   * @throws {Error} If the backend does not support recurring schedules, or an
+   *   implicit id would replace a different registration
    */
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void>;
+  /**
+   * Removes a schedule. Jobs it has already added stay in the queue.
+   * @param id - Schedule identifier
+   * @returns Whether the schedule existed
+   * @throws {Error} If the backend does not support recurring schedules
+   * @since 0.15.0
+   */
+  removeRecurring(id: string): Promise<boolean>;
+  /**
+   * Lists active schedules by id.
+   * @returns Schedule metadata, sorted by id
+   * @throws {Error} If the backend does not support recurring schedules
+   * @since 0.15.0
+   */
+  listRecurring(): Promise<readonly RecurringSchedule[]>;
   /**
    * Reads a job's stored record. Completed records are kept 24 hours and
    * failed ones 7 days unless the queue is configured otherwise.

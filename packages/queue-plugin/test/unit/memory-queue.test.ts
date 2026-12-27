@@ -1,3 +1,4 @@
+import { active, everyMinute, row } from '../fixtures/recurring.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 
@@ -231,70 +232,59 @@ describe('MemoryQueue', () => {
     });
 
     it('storeRecurring stores a recurring job', async () => {
-      const rec = {
-        id: 'r1',
-        name: 'test',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: Date.now(),
-      };
-
-      await queue.storeRecurring(rec);
-      const due = await queue.fetchRecurringDue(Date.now());
+      await queue.storeRecurring('r1', everyMinute, row('r1').raw!, 0);
+      const { due } = await queue.fetchRecurringDue(60_000);
 
       expect(due.length).toBe(1);
       expect(due[0].id).toBe('r1');
     });
 
-    it('advanceRecurring updates nextRunAtMs', async () => {
-      const rec = {
-        id: 'r1',
-        name: 'test',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: Date.now(),
-      };
+    it('fireRecurring updates nextRunAtMs', async () => {
+      await queue.storeRecurring('r1', everyMinute, row('r1').raw!, 0);
+      const {
+        due: [scheduled],
+      } = await queue.fetchRecurringDue(60_000);
+      await expect(
+        queue.fireRecurring(
+          scheduled,
+          {
+            nextRunAtMs: 120_000,
+            job: {
+              id: 'added',
+              name: 'test',
+              data: {},
+              attempts: 0,
+              maxAttempts: 3,
+              availableAtMs: 60_000,
+            },
+          },
+          active,
+        ),
+      ).resolves.toBe(true);
 
-      await queue.storeRecurring(rec);
-      await queue.advanceRecurring('r1', Date.now() + 60000);
-
-      const due = await queue.fetchRecurringDue(Date.now());
+      const { due } = await queue.fetchRecurringDue(60_000);
       expect(due.length).toBe(0); // Should be in the future
 
-      const dueLater = await queue.fetchRecurringDue(Date.now() + 60000);
+      const { due: dueLater } = await queue.fetchRecurringDue(120_000);
       expect(dueLater.length).toBe(1);
     });
 
-    it('advanceRecurring returns early when recurring job not found', async () => {
+    it('fireRecurring returns early when recurring job not found', async () => {
       // Try to advance a recurring job that doesn't exist
-      await queue.advanceRecurring('nonexistent', Date.now() + 60000);
+      await expect(queue.fireRecurring(row('nonexistent'), null, active)).resolves.toBe(false);
       // Should not throw
     });
 
     it('fetchRecurringDue returns empty array when no jobs due', async () => {
-      const rec = {
-        id: 'r2',
-        name: 'test2',
-        data: {},
-        cron: '* * * * *',
-        nextRunAtMs: Date.now() + 600000, // 10 minutes in future
-      };
-
-      await queue.storeRecurring(rec);
-      const due = await queue.fetchRecurringDue(Date.now());
+      await queue.storeRecurring('r1', everyMinute, row('r1').raw!, 0);
+      const { due } = await queue.fetchRecurringDue(0);
       expect(due.length).toBe(0);
     });
 
     it('throws when storeRecurring while not connected', async () => {
       const notConnectedQueue = new MemoryQueue();
       await expect(
-        notConnectedQueue.storeRecurring({
-          id: 'r1',
-          name: 'test',
-          data: {},
-          cron: '* * * * *',
-          nextRunAtMs: Date.now(),
-        }),
+        notConnectedQueue.storeRecurring('r1', everyMinute, row('r1').raw!, 0),
       ).rejects.toThrow('MemoryQueue is not connected');
     });
 
@@ -305,9 +295,9 @@ describe('MemoryQueue', () => {
       );
     });
 
-    it('throws when advanceRecurring while not connected', async () => {
+    it('throws when fireRecurring while not connected', async () => {
       const notConnectedQueue = new MemoryQueue();
-      await expect(notConnectedQueue.advanceRecurring('r1', Date.now())).rejects.toThrow(
+      await expect(notConnectedQueue.fireRecurring(row('r1'), null, active)).rejects.toThrow(
         'MemoryQueue is not connected',
       );
     });

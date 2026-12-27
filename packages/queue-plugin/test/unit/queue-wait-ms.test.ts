@@ -108,12 +108,14 @@ describe('the wait the service passes to the store (waitMs)', () => {
     expect(call[5]).toBe(0);
   });
 
-  it('passes 0 for a recurring delivery', async () => {
-    const { runtime, enqueue, service } = await harness();
+  it('makes a recurring delivery immediately available', async () => {
+    const { runtime, adapter, service } = await harness();
     await service.addRecurring('beat', {}, { cron: '* * * * *' });
     // The next minute boundary after T0, when the cron entry first fires.
     await runtime.advanceMs(60_100);
-    expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'beat' }), 0);
+    await expect(adapter.reserve('beat', 2, 60_000)).resolves.toMatchObject([
+      { name: 'beat', availableAtMs: 60_000 },
+    ]);
     await service.disconnect();
   });
 });

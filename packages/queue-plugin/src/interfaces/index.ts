@@ -76,6 +76,11 @@ export interface IRedisQueueClient {
    * @since 0.9.0
    */
   eval?(script: string, numKeys: number, ...keysAndArgs: (string | number)[]): Promise<unknown>;
+  /**
+   * Sends a raw command. Clients without scripts use this for recurring schedules.
+   * @since 0.15.0
+   */
+  call?(command: string, ...args: (string | number)[]): Promise<unknown>;
   /** Connect to Redis (optional). */
   connect?(): Promise<void>;
   /**
@@ -243,7 +248,7 @@ export interface StoredJob<T = unknown> {
 }
 
 /**
- * A recurring job stored in the queue adapter.
+ * The body of a recurring schedule stored in the queue adapter.
  *
  * Intentionally not barrel-exported.
  */
@@ -256,8 +261,6 @@ export interface StoredRecurring {
   data: unknown;
   /** Cron expression. */
   cron: string;
-  /** Next run timestamp (ms since epoch). */
-  nextRunAtMs: number;
 }
 
 /**

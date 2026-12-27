@@ -45,6 +45,23 @@ local function waitingScore(key, availableAtMs)
 end
 `;
 
+const SERVER_TIME = `
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+`;
+
+const WRITE_READY_JOB = `${WAITING_SCORE}
+local function writeReadyJob(jobs, ready, record, id, payload, name, due, now)
+  local state = 'waiting'
+  if due > now then state = 'delayed' end
+  redis.call('HSET', jobs, id, payload)
+  redis.call('ZADD', ready, waitingScore(ready, due), id)
+  if record ~= '' then
+    redis.call('HSET', record, 'id', id, 'name', name, 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now), 'dueAt', tostring(due))
+  end
+end
+`;
+
 /**
  * `enqueue`: store the payload, make the job due at its priority level, and
  * create the job's record.
@@ -60,20 +77,14 @@ end
  * KEYS: jobs, ready levels 0–9 (level `p` at index `2 + p`), record prefix.
  * ARGV: id, payload, availableAtMs, priority, recordsEnabled, name, waitMs.
  */
-export const ENQUEUE_SCRIPT: string = `${WAITING_SCORE}
-local clock = redis.call('TIME')
-local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+export const ENQUEUE_SCRIPT: string = `${WRITE_READY_JOB}${SERVER_TIME}
 local prio = tonumber(ARGV[4]) or 0
 if prio < 0 or prio > 9 then prio = 0 end
 local due = tonumber(ARGV[3])
 if ARGV[7] ~= '' then due = now + tonumber(ARGV[7]) end
-local state = 'waiting'
-if due > now then state = 'delayed' end
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('ZADD', KEYS[2 + prio], waitingScore(KEYS[2 + prio], due), ARGV[1])
-if ARGV[5] == '1' then
-  redis.call('HSET', KEYS[12] .. ARGV[1], 'id', ARGV[1], 'name', ARGV[6], 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now), 'dueAt', tostring(due))
-end
+local record = ''
+if ARGV[5] == '1' then record = KEYS[12] .. ARGV[1] end
+writeReadyJob(KEYS[1], KEYS[2 + prio], record, ARGV[1], ARGV[2], ARGV[6], due, now)
 return 1
 `;
 
@@ -426,3 +437,91 @@ return 1
 
 /** The string that precedes the rows when the registered limiter differs. */
 export const RATE_CONFIG_CONFLICT = 'RATE_CONFIG_CONFLICT';
+
+/** Reads the clock and the text to validate before storing a schedule. @since 0.15.0 */
+export const READ_SCHEDULE_SCRIPT: string = `${SERVER_TIME}
+return {now, redis.call('HGET', KEYS[1], ARGV[1])}
+`;
+
+/**
+ * Stores a schedule, retaining a readable same-cron schedule's score.
+ * The caller calculates the candidate score using the server clock.
+ * @since 0.15.0
+ */
+export const STORE_SCHEDULE_SCRIPT: string = `
+local prior = redis.call('HGET', KEYS[1], ARGV[1])
+local score = redis.call('ZSCORE', KEYS[2], ARGV[1])
+local epoch = redis.call('GET', KEYS[3])
+local restoring = ARGV[6] == '1'
+local same = prior == ARGV[3]
+local observed = (ARGV[8] == '0' and not prior) or (ARGV[8] ~= '0' and prior == ARGV[7])
+if not restoring and not same and not observed then return {epoch, -1} end
+if not epoch then
+  epoch = ARGV[5]
+  redis.call('SET', KEYS[3], epoch)
+end
+if restoring and prior then return {epoch, 0} end
+local t = score and tonumber(score)
+local hold = (same or ARGV[8] == '2') and t and math.abs(t) <= 8640000000000000 and t == math.floor(t)
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+if not hold then redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1]) end
+return {epoch, 1}
+`;
+
+const SCHEDULE_ROWS = `
+local function rows(scores)
+  local result = {}
+  for i = 1, #scores, 2 do
+    local id = scores[i]
+    result[#result + 1] = {id, redis.call('HGET', KEYS[1], id), scores[i + 1]}
+  end
+  return result
+end
+`;
+
+/** Reads active schedule bodies and scores. @since 0.15.0 */
+export const LIST_SCHEDULES_SCRIPT: string = `${SCHEDULE_ROWS}
+return rows(redis.call('ZRANGE', KEYS[2], 0, -1, 'WITHSCORES'))
+`;
+
+/** Reads the clock, one due batch, and the presence of remembered schedules. @since 0.15.0 */
+export const DUE_SCHEDULES_SCRIPT: string = `${SCHEDULE_ROWS}${SERVER_TIME}
+local epoch = redis.call('GET', KEYS[3])
+local exists = {}
+for _, id in ipairs(ARGV) do
+  exists[#exists + 1] = redis.call('HEXISTS', KEYS[1], id)
+end
+return {now, epoch, exists, rows(redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'WITHSCORES', 'LIMIT', 0, 100))}
+`;
+
+/** Removes the stored schedule and its due entry. @since 0.15.0 */
+export const REMOVE_SCHEDULE_SCRIPT: string = `
+-- Fails before the first write if the due key holds another type.
+redis.call('ZSCORE', KEYS[2], ARGV[1])
+local found = redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+return found
+`;
+
+/** Compares the original body and score, then fires or sets aside one occurrence. @since 0.15.0 */
+export const FIRE_SCHEDULE_SCRIPT: string = `${WRITE_READY_JOB}${SERVER_TIME}
+local body = redis.call('HGET', KEYS[1], ARGV[1])
+local due = redis.call('ZSCORE', KEYS[2], ARGV[1])
+if not due then return 0 end
+if due ~= ARGV[4] and tonumber(due) ~= tonumber(ARGV[4]) then return 0 end
+if ARGV[2] == '0' then
+  if body then return 0 end
+elseif body ~= ARGV[3] then return 0 end
+if ARGV[5] == '' then
+  redis.call('ZREM', KEYS[2], ARGV[1])
+else
+  -- Redis does not roll back a script after a command error.
+  local record = KEYS[5] or ''
+  redis.call('ZCARD', KEYS[4])
+  if record ~= '' then redis.call('HLEN', record) end
+  if not tonumber(ARGV[5]) then return redis.error_reply('Invalid recurring schedule time') end
+  writeReadyJob(KEYS[3], KEYS[4], record, ARGV[6], ARGV[7], ARGV[8], now, now)
+  redis.call('ZADD', KEYS[2], ARGV[5], ARGV[1])
+end
+return 1
+`;

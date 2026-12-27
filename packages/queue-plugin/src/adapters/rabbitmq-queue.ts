@@ -25,7 +25,6 @@ import type {
   IAmqpQueueMessage,
   RabbitMqQueueOptions,
   StoredJob,
-  StoredRecurring,
 } from '../interfaces/index.ts';
 import type { IRuntimeServices } from '@setu-ts/common';
 import {
@@ -535,6 +534,9 @@ export class RabbitMqQueue implements QueueAdapter {
    * @since 0.14.0
    */
   readonly supportsRateLimit = false;
+
+  /** This adapter leaves recurring schedules to the scheduler plugin. @since 0.15.0 */
+  readonly supportsRecurring = false;
   /**
    * Present only when the connection exposes `on?`; its absence is
    * *unknown* reachability, not `false`.
@@ -549,8 +551,6 @@ export class RabbitMqQueue implements QueueAdapter {
    * two messages can carry one id, and each must be settled on its own.
    */
   #processing: Map<string, Map<string, HeldMessage>>;
-  // Recurring jobs (in-memory, non-durable)
-  #recurringJobs: Map<string, StoredRecurring>;
   /** Job names whose queues this connection has declared. */
   #asserted = new Set<string>();
   /** Declarations not answered yet, by job name. */
@@ -572,7 +572,6 @@ export class RabbitMqQueue implements QueueAdapter {
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#reportWarning = options?.reportWarning;
     this.#processing = new Map();
-    this.#recurringJobs = new Map();
     this.#supervisor = this.#createSupervisor();
   }
 
@@ -593,10 +592,7 @@ export class RabbitMqQueue implements QueueAdapter {
   /**
    * Why this adapter cannot use a job name, or `null` when it can. The derived
    * ready queue and the encoded routing key must fit AMQP short strings.
-   * The text never quotes the name, which may
-   * be caller data. `QueueService` calls this at `process()` and
-   * `addRecurring()` so an unusable name fails at registration rather than on
-   * every poll.
+   * The text never quotes the name. `QueueService` checks this when registering a processor.
    *
    * @param name - The job name
    * @returns The refusal text, or `null`
@@ -1687,43 +1683,6 @@ export class RabbitMqQueue implements QueueAdapter {
     } catch {
       this.#nack(channel, entry.message);
     }
-  }
-
-  // eslint-disable-next-line require-await
-  async storeRecurring(rec: StoredRecurring): Promise<void> {
-    if (!this.#channel) {
-      throw new Error('RabbitMqQueue is not connected');
-    }
-
-    this.#recurringJobs.set(rec.id, { ...rec });
-  }
-
-  // eslint-disable-next-line require-await
-  async fetchRecurringDue(nowMs: number): Promise<readonly StoredRecurring[]> {
-    if (!this.#channel) {
-      throw new Error('RabbitMqQueue is not connected');
-    }
-
-    const due: StoredRecurring[] = [];
-    for (const rec of this.#recurringJobs.values()) {
-      if (rec.nextRunAtMs <= nowMs) {
-        due.push({ ...rec });
-      }
-    }
-    return due as readonly StoredRecurring[];
-  }
-
-  // eslint-disable-next-line require-await
-  async advanceRecurring(id: string, nextRunAtMs: number): Promise<void> {
-    if (!this.#channel) {
-      throw new Error('RabbitMqQueue is not connected');
-    }
-
-    const rec = this.#recurringJobs.get(id);
-    if (!rec) {
-      return;
-    }
-    this.#recurringJobs.set(id, { ...rec, nextRunAtMs });
   }
 
   /**

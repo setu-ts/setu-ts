@@ -212,6 +212,14 @@ describe('WorkersQueue.addRecurring', () => {
   });
 });
 
+it('refuses recurring removal and listing with the Cron Triggers advice', async () => {
+  const { queue } = build();
+  await expect(queue.removeRecurring('nightly')).rejects.toBeInstanceOf(CloudflareUnsupportedError);
+  await expect(queue.removeRecurring('nightly')).rejects.toThrow(/Cron Triggers/);
+  await expect(queue.listRecurring()).rejects.toBeInstanceOf(CloudflareUnsupportedError);
+  await expect(queue.listRecurring()).rejects.toThrow(/Cron Triggers/);
+});
+
 describe('WorkersQueue.process', () => {
   it('refuses a second registration under one name, and the first still runs', async () => {
     const { queue } = build();

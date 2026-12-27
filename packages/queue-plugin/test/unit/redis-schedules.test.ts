@@ -1,0 +1,305 @@
+/**
+ * The Redis schedule store on its own: replies it cannot read, and a
+ * connection that ends between two commands.
+ *
+ * @module
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  isScheduleTime,
+  listRecurringRows,
+  nextRecurringTime,
+  readRecurring,
+} from '../../src/adapters/queue-adapter.ts';
+import type { IRecurringOccurrence } from '../../src/adapters/queue-adapter.ts';
+import { RedisSchedules } from '../../src/adapters/redis-schedules.ts';
+import type { IRedisQueueClient, StoredJob } from '../../src/interfaces/index.ts';
+import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
+import { active, everyMinute, row } from '../fixtures/recurring.ts';
+
+const KEYS = ['q:schedules', 'q:schedules.due', 'q:schedules.epoch'] as const;
+const JOB_KEYS = ['q:beat:jobs', 'q:beat:ready', ''] as const;
+const job: StoredJob = {
+  id: 'j',
+  name: 'beat',
+  data: null,
+  attempts: 0,
+  maxAttempts: 1,
+  availableAtMs: 100,
+};
+const next = { job, nextRunAtMs: 60_000 };
+const body = (id: string) => row(id, 'beat').raw!;
+
+/** A client that answers each script with the next reply. */
+function replying(...replies: unknown[]) {
+  const sent: (string | number)[][] = [];
+  const client = {
+    zcard: () => Promise.resolve(0),
+    eval: (_script: string, _count: number, ...args: (string | number)[]) => {
+      sent.push(args);
+      return Promise.resolve(replies.shift());
+    },
+  } as unknown as IRedisQueueClient;
+  return { client, sent, store: new RedisSchedules('q:', () => {}) };
+}
+
+/** A client without `eval` that answers each raw command by name. */
+function commands(replies: Record<string, unknown>) {
+  const client = {
+    zcard: () => Promise.resolve(0),
+    call: (command: string) => Promise.resolve(replies[command] ?? null),
+  } as unknown as IRedisQueueClient;
+  return { client, store: new RedisSchedules('q:', () => {}) };
+}
+
+const unreadable = 'RedisQueue received an invalid recurring schedule reply';
+
+describe('schedule replies', () => {
+  it.each([
+    ['no list', null],
+    ['a row that is no list', ['a']],
+    ['an id that is no text', [[5, null, 1]]],
+    ['a body that is no text', [['a', 5, 1]]],
+    ['an empty time', [['a', null, ' ']]],
+    ['a time that is no number', [['a', null, 'soon']]],
+    ['a missing time', [['a', null]]],
+  ])('refuses %s', async (_title, reply) => {
+    const { client, store } = replying(reply);
+    await expect(store.list(client, active)).rejects.toThrow(unreadable);
+  });
+
+  it.each([
+    ['too few presence answers', [100, null, [], []]],
+    ['a presence answer other than 0 or 1', [100, null, [2], []]],
+    ['a clock that is no whole millisecond', [100.5, null, [1], []]],
+    ['a clock past the last date', [8_640_000_000_000_001, null, [1], []]],
+  ])('refuses a due check with %s', async (_title, reply) => {
+    const { client, store } = replying([100, null], ['e', 1], reply);
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    await expect(store.due(client, () => 'e', active)).rejects.toThrow(unreadable);
+  });
+
+  it('refuses an unknown answer to a registration', async () => {
+    const { client, store } = replying([100, null], ['e', 7]);
+    await expect(store.store(client, 'a', everyMinute, body('a'), 'e', active)).rejects.toThrow(
+      unreadable,
+    );
+  });
+
+  it('reads the schedule again when another process replaced it meanwhile', async () => {
+    const { client, sent, store } = replying([100, null], ['e', -1], [100, body('a')], ['e', 1]);
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    expect(sent).toHaveLength(4);
+    expect(sent[3]!.slice(-2)).toEqual([body('a'), '2']);
+  });
+
+  it.each([
+    ['inf', Infinity],
+    ['+inf', Infinity],
+    ['-inf', -Infinity],
+    [5, 5],
+    ['5', 5],
+  ])('reads the time %s and sends it back when it fires', async (reply, ms) => {
+    const { client, sent, store } = replying([100, null, [], [['a', false, reply]]], 1);
+    const { due } = await store.due(client, () => 'e', active);
+    expect(due).toEqual([{ id: 'a', raw: null, nextRunAtMs: ms }]);
+    await expect(store.fire(client, due[0]!, null, active, JOB_KEYS)).resolves.toBe(true);
+    const expected = ms === Infinity ? 'inf' : ms === -Infinity ? '-inf' : ms;
+    expect(sent[1]).toContain(expected);
+  });
+
+  it.each([
+    ['one flat list (RESP2)', ['a', '1', 'b', '2']],
+    [
+      'a list of pairs (RESP3)',
+      [
+        ['a', 1],
+        ['b', 2],
+      ],
+    ],
+  ])('reads ids and times from %s', async (_title, reply) => {
+    const { client, store } = commands({ ZRANGE: reply, TIME: ['0', '0'], ZRANGEBYSCORE: reply });
+    const { due } = await store.due(client, () => 'e', active);
+    expect(due).toEqual([
+      { id: 'a', raw: null, nextRunAtMs: 1 },
+      { id: 'b', raw: null, nextRunAtMs: 2 },
+    ]);
+    await expect(store.list(client, active)).resolves.toEqual([]);
+  });
+
+  it.each([
+    ['an id without a time', ['a', '1', 'b']],
+    ['an id that is no text', [[5, 1]]],
+  ])('refuses separate commands that answer %s', async (_title, reply) => {
+    const { client, store } = commands({ ZRANGE: reply });
+    await expect(store.list(client, active)).rejects.toThrow(unreadable);
+  });
+
+  it('refuses a client that can send neither scripts nor raw commands', async () => {
+    const store = new RedisSchedules('q:', () => {});
+    await expect(store.list({} as IRedisQueueClient, active)).rejects.toThrow(
+      'need eval or raw Redis commands',
+    );
+  });
+
+  it('reports the unread schedules of a client that has no zcard', async () => {
+    const warnings: string[] = [];
+    const store = new RedisSchedules('q:', (message) => warnings.push(message));
+    const client = {
+      zrangebyscore: () => Promise.resolve(['x', 'y']),
+      eval: () => Promise.resolve([100, null, [], []]),
+    } as unknown as IRedisQueueClient;
+    await store.due(client, () => 'e', active);
+    await store.due(client, () => 'e', active);
+    expect(warnings).toEqual([expect.stringMatching(/^RedisQueue: q:recurring:due holds 2 /)]);
+  });
+
+  it('refuses a job body that JSON cannot write, before any command', async () => {
+    const { client, sent, store } = replying();
+    const circular: Record<string, unknown> = {};
+    circular['self'] = circular;
+    await expect(
+      store.fire(client, row(), { ...next, job: { ...job, data: circular } }, active, JOB_KEYS),
+    ).rejects.toThrow('RedisQueue recurring job body could not be copied');
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('a registration that changes while a command runs', () => {
+  it('stays remembered when it was added again during its removal', async () => {
+    const answers = Promise.withResolvers<unknown>();
+    const { client, store } = replying(
+      [100, null],
+      ['e', 1],
+      answers.promise,
+      [100, null],
+      ['e', 1],
+      [100, 'other', [0], []],
+      ['other', 1],
+    );
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    const removing = store.remove(client, 'a', active);
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    answers.resolve(1);
+    await expect(removing).resolves.toBe(true);
+    // Still remembered, so a store that lost its data gets it back.
+    await expect(store.due(client, () => 'e', active)).resolves.not.toHaveProperty('restoreError');
+    const { client: later, sent } = replying([100, 'other', [1], []]);
+    await store.due(later, () => 'e', active);
+    expect(sent[0]).toContain('a');
+  });
+
+  it('is not remembered again when it was removed during its restore', async () => {
+    const restored = Promise.withResolvers<unknown>();
+    const { client, sent, store } = replying(
+      [100, null],
+      ['e', 1],
+      [100, null, [0], []],
+      restored.promise,
+      1,
+      [100, 'e2', [], []],
+    );
+    await store.store(client, 'a', everyMinute, body('a'), 'e', active);
+    const reading = store.due(client, () => 'e2', active);
+    while (sent.length < 4) await Promise.resolve();
+    await store.remove(client, 'a', active);
+    restored.resolve(['e2', 1]);
+    await reading;
+    await store.due(client, () => 'unused', active);
+    expect(sent.at(-1)).not.toContain('a');
+  });
+});
+
+describe('separate commands on a connection that ends', () => {
+  type Operation = (store: RedisSchedules, client: IRedisQueueClient, on: () => boolean) => unknown;
+  const occurrence: IRecurringOccurrence = row('a', 'beat', {}, everyMinute, 0);
+  /** `wipe`: the store lost its data, so a due check writes the schedule again. */
+  const operations: readonly { title: string; wipe?: boolean; run: Operation }[] = [
+    {
+      title: 'store',
+      run: (store, client, on) => store.store(client, 'a', everyMinute, body('a'), 'e', on),
+    },
+    { title: 'remove', run: (store, client, on) => store.remove(client, 'a', on) },
+    { title: 'list', run: (store, client, on) => store.list(client, on) },
+    { title: 'due', run: (store, client, on) => store.due(client, () => 'e2', on) },
+    { title: 'restore', wipe: true, run: (store, client, on) => store.due(client, () => 'e2', on) },
+    {
+      title: 'fire',
+      run: (store, client, on) => store.fire(client, occurrence, next, on, JOB_KEYS),
+    },
+    {
+      title: 'set aside',
+      run: (store, client, on) => store.fire(client, occurrence, null, on, JOB_KEYS),
+    },
+  ];
+
+  async function attempt(wipe: boolean, run: Operation, allowed: number): Promise<number> {
+    const fake = new FakeRedisClient();
+    await fake.connect();
+    const store = new RedisSchedules('q:', () => {});
+    await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+    await fake.zadd(KEYS[1], 0, 'a');
+    if (wipe) fake.clearData();
+    let sent = 0;
+    const client = {
+      call: (command: string, ...args: (string | number)[]) => {
+        sent++;
+        return fake.call(command, ...args);
+      },
+      zcard: (key: string) => {
+        sent++;
+        return fake.zcard(key);
+      },
+    } as unknown as IRedisQueueClient;
+    await Promise.resolve(run(store, client, () => sent < allowed)).catch((error: unknown) => {
+      expect(error).toMatchObject({ message: 'RedisQueue recurring connection changed' });
+    });
+    return sent;
+  }
+
+  it.each(operations)('$title sends nothing after the end', async ({ wipe = false, run }) => {
+    const all = await attempt(wipe, run, Infinity);
+    expect(all).toBeGreaterThan(1);
+    for (let allowed = 1; allowed < all; allowed++) {
+      expect(await attempt(wipe, run, allowed)).toBe(allowed);
+    }
+  });
+});
+
+describe('stored schedule bodies and times', () => {
+  it.each([
+    ['nothing', null],
+    ['text that is not JSON', '{'],
+    ['null', 'null'],
+    ['a list', '[]'],
+    ['a number', '5'],
+    ['another id', body('b')],
+    ['no cron', JSON.stringify({ id: 'a', name: 'beat', data: null })],
+    ['no data', JSON.stringify({ id: 'a', name: 'beat', cron: everyMinute })],
+    ['a name that is no job name', JSON.stringify({ id: 'a', name: '', cron: 'x', data: 1 })],
+  ])('reads %s as no schedule', (_title, raw) => {
+    expect(readRecurring('a', raw)).toBeNull();
+    expect(listRecurringRows([{ id: 'a', raw, nextRunAtMs: 0 }])).toEqual([]);
+  });
+
+  it('lists by id and leaves out a time that is no date', () => {
+    const at = (id: string, nextRunAtMs: number) => ({ id, raw: body(id), nextRunAtMs });
+    expect(
+      listRecurringRows([at('b', 1), at('a', 2), at('c', Infinity), at('B', 3)]).map(
+        ({ id }) => id,
+      ),
+    ).toEqual(['B', 'a', 'b']);
+  });
+
+  it('has no next time past the last date', () => {
+    const last = 8_640_000_000_000_000;
+    expect([last, -last, last + 1, 0.5, NaN].map(isScheduleTime)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(() => nextRecurringTime(everyMinute, last)).toThrow();
+  });
+});
