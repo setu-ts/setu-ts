@@ -112,8 +112,9 @@ export interface RefreshTokenOptions {
    *   principal with a different `id`, refuses the refresh and revokes the whole
    *   token family, and its paired access tokens when
    *   {@linkcode accessTokenRevocationStore} is set; `refresh()` returns `null`.
-   * - A throw propagates from `refresh()` unchanged and revokes nothing, so a
-   *   user-store outage does not sign every user out.
+   * - A throw rejects `refresh()` and revokes nothing, so a user-store outage does
+   *   not sign every user out. A recognised outage becomes a 503 or 504 error with
+   *   the original as `cause`; any other error is unchanged.
    *
    * Required. `(stored) => stored` keeps the issue-time snapshot and must be
    * written out to choose it.
@@ -141,8 +142,8 @@ export interface RefreshTokenOptions {
    * stamp; `refresh()` reads it again for the principal `resolvePrincipal`
    * returned and, when it differs, refuses and revokes the whole family as a
    * `null` principal does — so a password reset that changes the stamp ends
-   * every refresh-token family of that user. A reader that throws propagates
-   * from `refresh()` and revokes nothing. Omitted, nothing is recorded or
+   * every refresh-token family of that user. A reader that throws rejects
+   * `refresh()` as a throwing `resolvePrincipal` does and revokes nothing. Omitted, nothing is recorded or
    * compared. Enabling it on a running service ends families issued before,
    * for users whose stamp is not `null`.
    *
@@ -239,6 +240,8 @@ export class RefreshTokenService {
    * @param given - The signed-in user; a plain copy of its `IPrincipal` members is stored
    * @returns The new pair
    * @throws {InvalidPrincipalError} For an unusable user; nothing is stored
+   * @throws A recognised outage of the store or the stamp reader, as
+   *   {@linkcode refresh} does; after a 504 the record may have been saved
    */
   async issue(given: IPrincipal): Promise<TokenPair> {
     const principal = checkedSnapshot(given, 'RefreshTokenService.issue()');

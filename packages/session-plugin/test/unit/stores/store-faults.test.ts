@@ -55,6 +55,25 @@ describe('storeFault', () => {
     expect(storeFault(original, SOURCE)).toBe(original);
   });
 
+  it('keeps a renamed subclass of HttpError with its own status', () => {
+    class HttpError extends Error {
+      override name = 'HttpError';
+      readonly statusCode = 502;
+    }
+    class PaymentDown extends HttpError {
+      override name = 'PaymentDown';
+    }
+    const original = Object.assign(new PaymentDown('billing is down'), {
+      cause: connectionRefused(),
+    });
+    expect(storeFault(original, SOURCE)).toBe(original);
+  });
+
+  it('wraps an error that only carries a statusCode field', () => {
+    const original = Object.assign(connectionRefused(), { statusCode: 502 });
+    expect(storeFault(original, SOURCE)).toBeInstanceOf(BackendUnavailableError);
+  });
+
   it.each([[400], [502], [599]])('keeps an HttpError-shaped error with status %i', (statusCode) => {
     const original = shapedHttpError(statusCode, connectionRefused());
     expect(storeFault(original, SOURCE)).toBe(original);

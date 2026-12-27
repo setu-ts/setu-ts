@@ -47,8 +47,9 @@ When your own store fails, the request fails too. A failure known to come before
 such as a refused connection, throws `BackendUnavailableError` (`503`). Any other lost connection or
 timeout throws `BackendOutcomeUnknownError` (`504`), because the call may have been applied. The
 original error is the `cause`. Clients see these statuses when `errorHandler` is registered. An
-error that carries its own HTTP status, and one that is not recognised, is thrown unchanged. The
-limiter sets no time limit on the call, so set one in your driver.
+error that carries its own HTTP status, and one that is not recognised, is thrown unchanged. A
+`TimeoutError` from `AbortSignal.timeout()` is not recognised. The limiter sets no time limit on the
+call, so set one in your driver.
 
 The 429 body uses `@setu-ts/common`'s error-responder seam, so it follows the application's
 configured error format. Under the Problem Details formats (`rfc9457`, `rfc7807`) it identifies
@@ -249,7 +250,7 @@ Settlement is idempotent, including concurrent calls; fabricated and foreign rec
 store applies an id once, so a retry never charges twice, and the first amount the store applied
 stands. A receipt can be tried again for 30 minutes after its first attempt; a later call rejects
 with an `Error` that is not `QuotaStoreUnavailableError`, and the window keeps what it counted. A
-store failure fails closed with `QuotaStoreUnavailableError`, which carries a value-free 503 status
+`RedisQuotaStore` failure throws `QuotaStoreUnavailableError`, which carries a value-free 503 status
 hint like `RateLimitStoreUnavailableError`.
 
 `name` matches `[a-z0-9-]+`; keys are non-empty, well-formed Unicode strings of at most 512 UTF-8

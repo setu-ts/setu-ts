@@ -274,10 +274,11 @@ To report an outage it throws `AuthenticationUnavailableError`, which answers `5
 too, like a failed API-key validator. WebSocket guards and GraphQL resolvers see a request without a
 user and refuse it in their own way.
 
-Your other stores and `local.verify` are called outside these checks. When one of them cannot be
-reached, the call answers `503` or `504` with `errorHandler`; see
+`RefreshTokenService`, the account flows, `local.verify` and the passkey, TOTP, quota and rate-limit
+stores call your code outside these checks. When it cannot be reached, the call answers `503` or
+`504` with `errorHandler`; see
 [Refresh Tokens](https://setu-ts.dev/docs/auth-tokens/#refresh-tokens) for which. The five seconds
-do not cover them or a strategy of your own. Give a slow lookup there its own limit.
+do not cover these calls or a strategy of your own. Give a slow lookup there its own limit.
 
 Middleware that writes its own `401` asks `authenticationFailureInit` first:
 

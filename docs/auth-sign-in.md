@@ -844,8 +844,9 @@ anything was sent, such as a refused connection, throws `BackendUnavailableError
 lost connection or timeout, `ETIMEDOUT` included, may follow a call that was applied and throws
 `BackendOutcomeUnknownError` (`504`); a stopped Redis behind ioredis is usually this one. The
 original error is the `cause`. Clients see these statuses when `errorHandler` is registered. An
-error that carries its own HTTP status, and one that is not recognised, is thrown unchanged. The
-plugin sets no time limit on the call, so set one in your driver.
+error that carries its own HTTP status, and one that is not recognised, is thrown unchanged. A
+`TimeoutError` from `AbortSignal.timeout()` is not recognised. The plugin sets no time limit on the
+call, so set one in your driver.
 
 A password-only application sets `providers: []` with `mfa` and records its own principal through
 `IAuthSessionService.signIn`, as the `/login` route below does; `signIn` then supplies the
@@ -1190,7 +1191,8 @@ as an `AccountDirectory`. The application owns the routes and pages. A failure o
 of the session-stamp reader, is answered like a TOTP store failure: 503 when it is known that
 nothing was sent, such as a refused connection, and 504 for any other lost connection or timeout,
 because the call may have been applied — see
-[Multi-Factor Authentication (TOTP)](#multi-factor-authentication-totp).
+[Multi-Factor Authentication (TOTP)](#multi-factor-authentication-totp). `requestPasswordReset` has
+already answered by then, so a failure there is only logged.
 
 ```typescript
 import { AuthPlugin } from '@setu-ts/auth-plugin';

@@ -14,11 +14,10 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ### Read an auth or session store error from `cause`
 
-**Who:** applications with their own `ISessionStore`, `ITotpStore`, or another auth-plugin store or
-callback — `RefreshTokenStore`, `IAccessTokenRevocationStore`, `IPasskeyStore`, `AccountDirectory`,
-`IQuotaStore`, `RateLimitStore`, `local.verify`, `resolvePrincipal`, the session-stamp reader, the
-quota-`limit` callback — and alerts that read a masked `500` or the driver's error class in a log as
-an outage.
+**Who:** applications with their own session, TOTP, refresh-token, passkey, quota or rate-limit
+store, `IAccessTokenRevocationStore.revoke`, `AccountDirectory`, `local.verify`, quota `limit`, or
+`resolvePrincipal` and session-stamp reader in `RefreshTokenService` and the account flows; and
+alerts that read a masked `500` or the driver's error class in a log as an outage.
 
 With `errorHandler`, expect `503` when it is known that nothing was sent, such as a refused
 connection, and `504` for any other lost connection or timeout, because the call may have been

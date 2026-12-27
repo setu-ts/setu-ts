@@ -362,8 +362,10 @@ or session-stamp reader fails. A failure known to come before anything was sent,
 connection, throws `BackendUnavailableError` (`503`). Any other lost connection or timeout throws
 `BackendOutcomeUnknownError` (`504`), because the call may have been applied. The original error is
 the `cause`. Clients see these statuses when `errorHandler` is registered. An error that carries its
-own HTTP status, and one that is not recognised, is thrown unchanged. The service sets no time limit
-on these calls, so set one in your driver. A `504` from `refresh()` can mean the presented token was
+own HTTP status, and one that is not recognised, is thrown unchanged. A `TimeoutError` from
+`AbortSignal.timeout()` is not recognised. The service sets no time limit on these calls, so set one
+in your driver. The status describes the call that failed: a method that makes several calls may
+already have applied the earlier ones. A `504` from `refresh()` can mean the presented token was
 already rotated: the rotation was applied and its answer lost, so the token is spent and every later
 refresh with it answers `null`.
 
@@ -489,8 +491,9 @@ behind `requireMfa()` refuses the token after the first refresh. A returned prin
 differs from the stored one, or `null` (a disabled or deleted user, a changed session stamp),
 refuses the refresh: `refresh()` returns `null` and the whole token family is revoked, together with
 its paired access tokens when `accessTokenRevocationStore` is set. A resolver that throws makes
-`refresh()` reject with that error and revokes nothing. So does one that answers with a user that
-cannot be used, such as one with an empty `id`: the error is `InvalidPrincipalError`.
+`refresh()` reject and revokes nothing: a recognised outage becomes the `503` or `504` error
+[described above](#refresh-tokens), any other error is unchanged. So does one that answers with a
+user that cannot be used, such as one with an empty `id`: the error is `InvalidPrincipalError`.
 
 With `accessTokenRevocationStore`, a refresh revokes the paired access token first and rotates
 second. When that revocation fails, `refresh()` rejects and the refresh token is still good, so the

@@ -1,5 +1,5 @@
 /**
- * Classifies a TOTP store failure into the HTTP answer it takes.
+ * Classifies a failure of an application-owned store or callback into the HTTP answer it takes.
  *
  * Internal: never exported from the package barrel.
  *
@@ -55,7 +55,7 @@ export async function callStore<T>(source: string, call: () => T | Promise<T>): 
  * @returns `true` when its own status says how it is answered
  */
 function isShapedHttpError(error: unknown): error is Error {
-  if (!(error instanceof Error) || error.name !== 'HttpError') {
+  if (!(error instanceof Error) || !isNamedHttpError(error)) {
     return false;
   }
   const statusCode = (error as Error & { readonly statusCode?: unknown }).statusCode;
@@ -65,4 +65,15 @@ function isShapedHttpError(error: unknown): error is Error {
     statusCode >= 400 &&
     statusCode <= 599
   );
+}
+
+/** Whether `error` is named `HttpError`, or extends a class of that name and renamed itself. */
+function isNamedHttpError(error: Error): boolean {
+  if (error.name === 'HttpError') return true;
+  let prototype: unknown = Object.getPrototypeOf(error);
+  while (typeof prototype === 'object' && prototype !== null) {
+    if (prototype.constructor.name === 'HttpError') return true;
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  return false;
 }

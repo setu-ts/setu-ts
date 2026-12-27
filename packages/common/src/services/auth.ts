@@ -195,6 +195,8 @@ export interface IAuthService {
    *
    * @param credentials - The credentials to verify
    * @returns The authenticated principal, or `null` if invalid
+   * @throws When the application's callback throws. auth-plugin turns a recognised outage into
+   *   `BackendUnavailableError` (503) or `BackendOutcomeUnknownError` (504)
    */
   verifyCredentials(
     credentials: {

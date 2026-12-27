@@ -36,7 +36,7 @@ export function storeFault(error: unknown, source: string): unknown {
  * @returns `true` when its own status says how it is answered
  */
 function isShapedHttpError(error: unknown): error is Error {
-  if (!(error instanceof Error) || error.name !== 'HttpError') {
+  if (!(error instanceof Error) || !isNamedHttpError(error)) {
     return false;
   }
   const statusCode = (error as Error & { readonly statusCode?: unknown }).statusCode;
@@ -85,4 +85,15 @@ export function withStoreFaults(store: ISessionStore): ISessionStore {
     ...(isHealthy === undefined ? {} : { isHealthy: () => isHealthy.call(store) }),
     ...(close === undefined ? {} : { close: () => close.call(store) }),
   };
+}
+
+/** Whether `error` is named `HttpError`, or extends a class of that name and renamed itself. */
+function isNamedHttpError(error: Error): boolean {
+  if (error.name === 'HttpError') return true;
+  let prototype: unknown = Object.getPrototypeOf(error);
+  while (typeof prototype === 'object' && prototype !== null) {
+    if (prototype.constructor.name === 'HttpError') return true;
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  return false;
 }
