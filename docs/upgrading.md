@@ -386,6 +386,22 @@ field of a client extension, is refused with `UnknownPayloadFieldError` (400), u
 models show no `fields`. Read related rows through their own repository, or with your Prisma client.
 Leave `select` out to get the computed fields.
 
+### Name only columns of the table on D1 and in the memory adapter's `findPage`
+
+**Who:** applications that pass field names from a request, or misspelled ones, to a repository.
+
+A name that is no column is refused with `UnknownPayloadFieldError` (400): on D1 in `select`,
+`orderBy`, `where`, `filter` and a write condition, and in the memory adapter's `findPage` in
+`select` and `orderBy`. Correct the name, or check it against your own list first.
+
+### Keep JSON for Prisma within 1,000 levels, and `$type` out of `toJSON()` answers
+
+**Who:** applications that write JSON or class instances through Prisma.
+
+A field that nests more than 1,000 objects and lists is refused with `InvalidFieldValueError` (400),
+and so is an answer of `toJSON()` that holds an object with a `$type` key. Pass a plain object
+instead: its `$type` key is stored as it is.
+
 ### Query options of `IRepository` are checked against the entity type
 
 **Who:** applications that call `getRepository` with an entity type and query by a field that type

@@ -131,6 +131,14 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common** (#667) — `CursorValue` also covers `boolean`, for sort fields only;
   `keysetPredicate` refuses it with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — cloudflare-plugin, database-plugin** (#667) — A field name that is no column answers
+  `UnknownPayloadFieldError` (400) in D1 reads and write conditions and in the memory adapter's
+  `findPage`
+  ([upgrade step](docs/upgrading.md#name-only-columns-of-the-table-on-d1-and-in-the-memory-adapters-findpage)).
+- **BREAKING — database-plugin** (#667) — A Prisma write refuses data nested more than 1,000 levels,
+  a `$type` key in an answer of `toJSON()`, and an object tagged as a decimal that is none, with
+  `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#keep-json-for-prisma-within-1000-levels-and-type-out-of-tojson-answers)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
@@ -333,9 +341,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **database-plugin** (#667) — On Drizzle, and in `findAll` and `findOne` on the memory adapter, a
-  `select` or `orderBy` field the entity does not have answers `UnknownPayloadFieldError` (400), not
-  a 500.
+- **database-plugin** (#667) — A field the entity does not have answers `UnknownPayloadFieldError`
+  (400), not a 500: in `select`, `orderBy`, `where` and `filter` on Drizzle, and in `select` and
+  `orderBy` in the memory adapter's `findAll` and `findOne`.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.
@@ -470,6 +478,8 @@ All notable changes to this project are documented here. The format follows
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
   a transaction treats list keys as it treats plain-object keys.
+- **database-plugin** (#667) — The memory adapter sorts bytes by their bytes, and the error for an
+  unknown field lists at most 20 known columns.
 - **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
   shape Prisma 7 checks for.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files

@@ -2786,11 +2786,14 @@ same call may have run:
   with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of
   a write, `NaN` and an infinite number. On a Prisma JSON field or a path inside one, `gt`, `gte`,
   `lt` and `lte` take text or a number; `null` and a boolean are refused with
-  `InvalidFieldValueError` (400). The lists in the data of one write through Prisma hold at most
-  10,000 members together, and a `Date` in a condition, a key or the data has a year from 0000 to
-  9999; anything else is refused with `InvalidFieldValueError` (400). In the data of a write, a time
-  that would not be read back is refused the same way: on MySQL one before the year 0100, and one
-  that a column with fewer than three decimals would round to the year 10000 or, for `@db.Time` and
+  `InvalidFieldValueError` (400). One field in the data of a Prisma write nests at most 1,000
+  objects and lists; more is refused with `InvalidFieldValueError` (400), and so are an object with
+  a `toStringTag` of `[object Decimal]` that is no decimal and an answer of `toJSON()` that holds an
+  object with a `$type` key. The lists in the data of one write through Prisma hold at most 10,000
+  members together, and a `Date` in a condition, a key or the data has a year from 0000 to 9999;
+  anything else is refused with `InvalidFieldValueError` (400). In the data of a write, a time that
+  would not be read back is refused the same way: on MySQL one before the year 0100, and one that a
+  column with fewer than three decimals would round to the year 10000 or, for `@db.Time` and
   `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not matter to a `@db.Time`
   column, and a `@db.Date` column takes every time. The column is read from the schema the client
   carries; without it, only the rule for MySQL applies, to every column. What is inside a JSON value
@@ -2812,8 +2815,9 @@ same call may have run:
   `orderBy` takes `'asc'` or `'desc'`; `select` takes field names; on Prisma they are the columns of
   the model, and another name, such as a relation or a computed field, is refused with
   `UnknownPayloadFieldError` (400), unless the client's models show no `fields`. With such a client,
-  check the names in `select` yourself. On Drizzle, a `select` or `orderBy` name that is no column
-  of the table is refused with the same error.
+  check the names in `select` yourself. On Drizzle and D1, a name in `select`, `orderBy`, `where` or
+  `filter` that is no column of the table is refused with the same error, and so is one in a write
+  condition on D1.
 - A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
   with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
   may begin with `$`.
@@ -2907,12 +2911,12 @@ adapter cannot determine the connector it throws the same error naming the `prov
 ### The Memory adapter's guarantees
 
 `MemoryAdapter` is the default and is never given a schema, which fixes what it can enforce. An
-unknown `select` or `orderBy` field in `findAll` or `findOne` — one that **no stored row carries** —
-is refused with `UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column; a
-field present on at least one row counts as known, and an entity holding no rows refuses no unknown
-field, since there is nothing to observe and nothing to return. An unknown `where` or `filter` field
-is **not** refused: without a schema the adapter cannot tell an unknown column from one absent on
-every row, and matching nothing is a defensible answer.
+unknown `select` or `orderBy` field — one that **no stored row carries** — is refused with
+`UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column; a field present on at
+least one row counts as known, and an entity holding no rows refuses no unknown field, since there
+is nothing to observe and nothing to return. An unknown `where` or `filter` field is **not**
+refused: without a schema the adapter cannot tell an unknown column from one absent on every row,
+and matching nothing is a defensible answer.
 
 A `create` whose caller-supplied primary key is already stored is **refused** — the key is the one
 constraint this adapter knows, and a duplicate would leave a row no lookup by id can address; for
@@ -3250,13 +3254,14 @@ Scope is a correctness check, not authorization; tenant predicates remain requir
 `UnknownPayloadFieldError(entity: string, field: string, options?: ErrorOptions)` has name
 `UnknownPayloadFieldError`, a capped, single-line field diagnostic and the fixed hint
 `{ status: 400, title: 'Bad Request', detail: 'The request names a field this resource does not have.' }`.
-On Drizzle, a `select` or `orderBy` name that is no column of the table is refused with it, on the
-memory adapter's `findAll` and `findOne` one that no stored row carries (the `cause` lists the
-observed columns), and on Prisma a `select` name that is no column of a model that shows its
-`fields`. So is, on an adapter with `fieldKey`, another spelling of the tenant column in the data of
-a tenant store's write, of a stamped field in the data of any write, and of a column of field
-encryption anywhere. `InvalidFieldValueError(entity: string, options?: ErrorOptions)` has name
-`InvalidFieldValueError` and hint
+On Drizzle and D1, a name in `select`, `orderBy`, `where` or `filter` that is no column of the table
+is refused with it (on D1 in a write condition too), on the memory adapter a `select` or `orderBy`
+name that no stored row carries (the `cause` lists up to 20 observed columns), and on Prisma a
+`select` name that is no column of a model that shows its `fields`. So is, on an adapter with
+`fieldKey`, another spelling of the tenant column in the data of a tenant store's write, of a
+stamped field in the data of any write, and of a column of field encryption anywhere.
+`InvalidFieldValueError(entity: string, options?: ErrorOptions)` has name `InvalidFieldValueError`
+and hint
 `{ status: 400, title: 'Bad Request', detail: 'A supplied value does not fit the type of its field.' }`.
 Its message is `Entity '<entity>': the database refused a supplied value for its field type.` No
 supplied value, key or field is included. Repository mappings retain a scrubbed driver error as

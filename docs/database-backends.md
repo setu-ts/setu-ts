@@ -575,15 +575,15 @@ is **never given a schema**, so what it can and cannot enforce follows from that
 matters most to the people it is aimed at: develop against the default, deploy against Prisma or
 Drizzle, and an unenforced rule becomes a 500 in production.
 
-| Behaviour                           | Memory                                         | Prisma / Drizzle                         |
-| ----------------------------------- | ---------------------------------------------- | ---------------------------------------- |
-| Unknown `select` / `orderBy` column | **Refused by name** in `findAll` and `findOne` | Refused by name                          |
-| Unknown `where` / `filter` field    | Matches nothing                                | Refused                                  |
-| Duplicate primary key               | **Refused** (a caller-supplied key)            | Refused                                  |
-| Changing a primary key by `update`  | **Refused** (`PrimaryKeyChangeError`, `400`)   | Refused (`PrimaryKeyChangeError`, `400`) |
-| Unique constraint                   | Not enforced — a duplicate value is accepted   | Enforced                                 |
-| Column types                        | Not enforced — a string into an Int is stored  | Enforced                                 |
-| Foreign keys, checks, defaults      | Not enforced                                   | Enforced                                 |
+| Behaviour                           | Memory                                        | Prisma / Drizzle                         |
+| ----------------------------------- | --------------------------------------------- | ---------------------------------------- |
+| Unknown `select` / `orderBy` column | **Refused by name**                           | Refused by name                          |
+| Unknown `where` / `filter` field    | Matches nothing                               | Refused                                  |
+| Duplicate primary key               | **Refused** (a caller-supplied key)           | Refused                                  |
+| Changing a primary key by `update`  | **Refused** (`PrimaryKeyChangeError`, `400`)  | Refused (`PrimaryKeyChangeError`, `400`) |
+| Unique constraint                   | Not enforced — a duplicate value is accepted  | Enforced                                 |
+| Column types                        | Not enforced — a string into an Int is stored | Enforced                                 |
+| Foreign keys, checks, defaults      | Not enforced                                  | Enforced                                 |
 
 This refusal is now portable. On **every** adapter — Memory, Drizzle, Prisma, MongoDB, DynamoDB,
 Cosmos DB, Cloud Bigtable and the D1 adapter in `@setu-ts/cloudflare-plugin` — an `update` or
@@ -601,13 +601,12 @@ The first two rows are things this adapter can decide, and it does. The primary 
 constraint it knows, and every lookup by id addresses the first match, so a `create` whose
 caller-supplied key is already stored is refused instead of leaving a second, unaddressable row.
 
-For `select`/`orderBy`: in `findAll` and `findOne`, a `select` or `orderBy` field that **no stored
-row carries** is refused with `UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no
-column. The message names the field and the error's `cause` lists the observed columns; the response
-shows neither. Two consequences of measuring rather than declaring are worth knowing: a field
-carried by at least one row counts as known (so a sparse optional column works), and an entity
-holding no rows at all refuses no unknown field, because there is nothing to observe and nothing to
-return.
+For `select`/`orderBy`: a `select` or `orderBy` field that **no stored row carries** is refused with
+`UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column. The message names the
+field and the error's `cause` lists up to 20 of the observed columns; the response shows neither.
+Two consequences of measuring rather than declaring are worth knowing: a field carried by at least
+one row counts as known (so a sparse optional column works), and an entity holding no rows at all
+refuses no unknown field, because there is nothing to observe and nothing to return.
 
 The field names of `where` and `filter` are deliberately **not** checked. Without a schema this
 adapter cannot tell an unknown column from one that is absent on every row, and returning no rows is
