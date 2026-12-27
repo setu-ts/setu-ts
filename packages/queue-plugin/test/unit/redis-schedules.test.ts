@@ -493,7 +493,7 @@ it.each(['with', 'without'])('reads past schedules that cannot be fired, %s eval
   for (let i = 0; i < 230; i++) {
     const id = `s${String(i).padStart(3, '0')}`;
     await fake.call('HSET', KEYS[0], id, body(id));
-    await fake.call('ZADD', KEYS[1], i, id);
+    await fake.call('ZADD', KEYS[1], i - 230, id);
   }
   const store = new RedisSchedules('q:', () => {});
   const read = async () => (await store.due(fake, () => 'e', active)).due;

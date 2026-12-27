@@ -762,7 +762,6 @@ describe('RabbitMQ settlement refusals', () => {
       all.client.publisher.publish('', ready, Buffer.from(deep));
       const [first] = await all.queue.reserve(name, 1, 0);
       expect(first?.id).toBe('deep');
-      await all.queue.enqueue({ ...job, id: 'healthy' });
       return { ...all, first };
     }
 
@@ -771,7 +770,9 @@ describe('RabbitMQ settlement refusals', () => {
       try {
         await expect(
           queue.requeue(name, first.id, runtime.now(), 1, first.claimToken),
-        ).rejects.toThrow('could not requeue');
+        ).rejects.toThrow('could not copy');
+        // No priority, so the returned message is still in front of it.
+        await queue.enqueue({ ...job, id: 'healthy', priority: 0 });
         const next = await queue.reserve(name, 1, 0);
         expect(next.map(({ id }) => id)).toEqual(['healthy']);
         expect(bytes(client)).toEqual([true]);
@@ -785,8 +786,7 @@ describe('RabbitMQ settlement refusals', () => {
       try {
         await queue.deadLetter(name, first.id, 0, first.claimToken);
         expect(bytes(client)).toEqual([true]);
-        const next = await queue.reserve(name, 2, 0);
-        expect(next.map(({ id }) => id)).toEqual(['healthy']);
+        expect(await queue.reserve(name, 1, 0)).toEqual([]);
       } finally {
         await queue.disconnect();
       }
@@ -795,7 +795,7 @@ describe('RabbitMQ settlement refusals', () => {
     it('is given back at a stop', async () => {
       const { client, queue } = await delivered();
       await queue.disconnect();
-      expect(client.consumer.getReadyBuffer(ready)).toHaveLength(2);
+      expect(client.consumer.getReadyBuffer(ready)).toHaveLength(1);
     });
   });
 

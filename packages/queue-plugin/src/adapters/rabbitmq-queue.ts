@@ -1549,8 +1549,8 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   /**
-   * Moves a message that cannot be read, or not be written again, into the dead queue with its bytes unchanged,
-   * then acks it, and warns without echoing the body.
+   * Moves a message that cannot be read or written again into the dead queue
+   * with its bytes unchanged, then acks it, and warns without echoing the body.
    */
   async #quarantine(
     channel: IAmqpQueueChannel,
