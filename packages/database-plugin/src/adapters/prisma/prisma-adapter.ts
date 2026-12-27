@@ -2034,7 +2034,7 @@ function checkedValue(
 /**
  * A copy of the own fields of a write's data, which names columns of the model
  * only, checked at every depth for what Prisma cannot take as data: an object
- * with the name Prisma reserves, an object tagged as a Decimal that is not one,
+ * with the name Prisma reserves, an object tagged as a Decimal that holds no finite one,
  * a decimal with too many digits, a time that would not be read back, and lists
  * with too many members together. Text is read as a decimal or a time only for a
  * field of that type. Data for a JSON field is one value: the lists and dates
@@ -2131,31 +2131,37 @@ const PRISMA_TYPE_MARKER = '$type';
 /** How deep the objects and lists of one field may nest, the field's value included. */
 const MAX_DATA_DEPTH = 1_000;
 
-/** Why an object that is no decimal cannot be sent when Prisma would take it for one by its tag. */
+/** Why an object that Prisma takes for a decimal by its tag cannot be sent. */
 function taggedDecimalMisfit(value: object): string | undefined {
   return (value as Record<string, unknown>).toStringTag === '[object Decimal]'
-    ? 'is tagged as a Decimal, which it is not.'
+    ? 'is tagged as a Decimal but holds no finite decimal number.'
     : undefined;
 }
 
 /**
- * What `JSON.stringify` writes for a value: the answer of its `toJSON()`, whose
- * own `toJSON()` is not called again. Undefined for a value with no members.
+ * How Prisma reads an object in the data: `plain` it reads field by field; `raw`
+ * is inside a plain object with a `$type`, which it stores as it is; `answer` is
+ * inside what a `toJSON()` returned, which it sends as it is.
  */
-function jsonForm(value: unknown): object | undefined {
-  if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return undefined;
-  const { toJSON } = value as { toJSON?: unknown };
-  const form: unknown = typeof toJSON === 'function' ? toJSON.call(value) : value;
-  return typeof form === 'object' && form !== null && !ArrayBuffer.isView(form) ? form : undefined;
+type DataMode = 'plain' | 'raw' | 'answer';
+
+/** An object whose members are being checked. */
+interface IOpenData {
+  readonly holder: object;
+  readonly holderMode: DataMode;
+  readonly members: readonly unknown[];
+  readonly mode: DataMode;
+  next: number;
+  /** The levels below this object, as far as they are known. */
+  below: number;
 }
 
 /**
  * Refuses a field's value that nests more than {@linkcode MAX_DATA_DEPTH} objects
- * and lists, itself the first, and an answer of `toJSON()` with a name Prisma
- * reads as its own. Prisma escapes plain objects and sends that answer as it is,
- * as JSON, so the answer takes the place of its object. Walked level by level: an
- * object reached by two paths counts at both depths, and one that contains itself
- * is too deep.
+ * and lists, itself the first, and a `$type` or a reserved name that Prisma would
+ * read as its own. The answer of a `toJSON()` takes the place of its object. Each
+ * object is opened once per mode: one met again counts with the levels found
+ * below it, and one that is still open contains itself, which is too deep.
  */
 function checkDataShape(entity: string, field: string, value: unknown): void {
   const refuse = (rule: string): never => {
@@ -2163,37 +2169,74 @@ function checkDataShape(entity: string, field: string, value: unknown): void {
       cause: new Error(`The value for Prisma field '${field}' ${rule}.`),
     });
   };
-  let plain = new Set<object>();
-  let answers = new Set<object>();
-  const addAnswer = (one: unknown): void => {
-    const form = jsonForm(one);
-    if (form !== undefined) answers.add(form);
+  const checkAnswer = (one: object): void => {
+    if (Array.isArray(one)) return;
+    // Read as Prisma reads it, inherited or not.
+    const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
+    if (typeof type === 'string' || PRISMA_RESERVED_NAME in one) {
+      refuse('has a toJSON() whose answer holds a name Prisma keeps for itself');
+    }
   };
-  const add = (one: unknown): void => {
-    if (typeof one !== 'object' || one === null) return;
-    if (ArrayBuffer.isView(one) || isDate(one) || isDecimal(one)) return;
+  const membersOf = (
+    one: object,
+    mode: DataMode,
+  ): Pick<IOpenData, 'members' | 'mode'> | undefined => {
+    if (ArrayBuffer.isView(one)) return undefined;
     const { toJSON } = one as { toJSON?: unknown };
-    if (typeof toJSON === 'function') addAnswer(toJSON.call(one));
-    else plain.add(one);
+    if (mode === 'plain') {
+      if (isDate(one) || isDecimal(one)) return undefined;
+      if (typeof toJSON === 'function') {
+        const answer: unknown = toJSON.call(one);
+        return typeof answer === 'object' && answer !== null
+          ? membersOf(answer, 'answer')
+          : undefined;
+      }
+      if (Array.isArray(one)) return { members: one, mode };
+      const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
+      if (type === '') refuse('holds an object with an empty $type, which Prisma cannot store');
+      const members: unknown[] = [];
+      // Inherited fields too, as Prisma reads them.
+      for (const name in one) members.push((one as Record<string, unknown>)[name]);
+      return { members, mode: type ? 'raw' : 'plain' };
+    }
+    // `JSON.stringify` calls the `toJSON()` of each value it meets once.
+    if (mode === 'answer') checkAnswer(one);
+    const form: unknown = typeof toJSON === 'function' ? toJSON.call(one) : one;
+    if (typeof form !== 'object' || form === null || ArrayBuffer.isView(form)) return undefined;
+    if (mode === 'answer') checkAnswer(form);
+    return { members: Array.isArray(form) ? form : Object.values(form), mode };
   };
-  add(value);
-  for (let depth = 1; plain.size + answers.size > 0; depth += 1) {
-    if (depth > MAX_DATA_DEPTH) {
+  const levels = {
+    plain: new Map<object, number>(),
+    raw: new Map<object, number>(),
+    answer: new Map<object, number>(),
+  };
+  const open: IOpenData[] = [];
+  const enter = (one: unknown, mode: DataMode): void => {
+    if (typeof one !== 'object' || one === null) return;
+    const known = levels[mode].get(one);
+    const inside = known === undefined ? membersOf(one, mode) : undefined;
+    if (known === undefined && inside === undefined) return;
+    if (open.length + (known ?? 1) > MAX_DATA_DEPTH) {
       refuse(`holds more than ${MAX_DATA_DEPTH} nested objects and lists`);
     }
-    const level = { plain, answers };
-    plain = new Set();
-    answers = new Set();
-    for (const one of level.plain) {
-      // Inherited fields too, as Prisma reads them.
-      for (const name in one) add((one as Record<string, unknown>)[name]);
+    const parent = open.at(-1);
+    if (parent !== undefined) parent.below = Math.max(parent.below, known ?? 0);
+    if (inside === undefined) return;
+    levels[mode].set(one, Infinity);
+    open.push({ holder: one, holderMode: mode, ...inside, next: 0, below: 0 });
+  };
+  enter(value, 'plain');
+  for (let top = open.at(-1); top !== undefined; top = open.at(-1)) {
+    if (top.next < top.members.length) {
+      enter(top.members[top.next++], top.mode);
+      continue;
     }
-    for (const one of level.answers) {
-      if (Object.hasOwn(one, PRISMA_TYPE_MARKER) || Object.hasOwn(one, PRISMA_RESERVED_NAME)) {
-        refuse('has a toJSON() whose answer holds a name Prisma keeps for itself');
-      }
-      for (const member of Object.values(one)) addAnswer(member);
-    }
+    open.pop();
+    const count = top.below + 1;
+    levels[top.holderMode].set(top.holder, count);
+    const parent = open.at(-1);
+    if (parent !== undefined) parent.below = Math.max(parent.below, count);
   }
 }
 

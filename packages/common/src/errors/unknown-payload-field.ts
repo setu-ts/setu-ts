@@ -5,7 +5,8 @@ import { withHttpStatusHint } from './status-hint.ts';
  * A write or a read names a field the entity does not have, or a name reaches a
  * column in another spelling than the configured one. Nothing was written. Which
  * reads are checked depends on the adapter: Drizzle and D1 check every clause,
- * Prisma `select`, and the memory adapter `select` and `orderBy`.
+ * Prisma `select` and what its client refuses as an unknown argument, and the
+ * memory adapter `select` and `orderBy`.
  * Diagnostics name the entity and field; the HTTP detail discloses neither.
  *
  * @example

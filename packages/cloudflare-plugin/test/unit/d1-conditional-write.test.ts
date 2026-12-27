@@ -1,4 +1,5 @@
 import { WorkersResponse } from '../../../../test/node-helpers.ts';
+import { httpStatusHintOf, UnknownPayloadFieldError } from '@setu-ts/common';
 import { afterAll, beforeAll } from 'vitest';
 const nativeResponse = globalThis.Response;
 beforeAll(() => {
@@ -58,8 +59,8 @@ describe('D1 conditional writes', () => {
   });
 });
 
-describe('D1 precondition identifier refusals name no caller field (M105 audit O3)', () => {
-  it('refuses a non-identifier precondition field without echoing it', async () => {
+describe('D1 precondition identifier refusals', () => {
+  it('refuses a non-identifier precondition field and names it in no response', async () => {
     const source = createD1DataSource(
       new SqliteD1('CREATE TABLE users(id TEXT PRIMARY KEY, name TEXT, role TEXT)'),
       target,
@@ -72,8 +73,9 @@ describe('D1 precondition identifier refusals name no caller field (M105 audit O
         () => undefined,
         (caught: unknown) => caught,
       );
-      expect((error as Error).message).toMatch(/not a valid SQL identifier/);
-      expect((error as Error).message).not.toContain('canary');
+      expect(error).toBeInstanceOf(UnknownPayloadFieldError);
+      expect(httpStatusHintOf(error)?.status).toBe(400);
+      expect(httpStatusHintOf(error)?.detail).not.toContain('canary');
     }
   });
 });

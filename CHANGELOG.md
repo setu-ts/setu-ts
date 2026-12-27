@@ -136,8 +136,8 @@ All notable changes to this project are documented here. The format follows
   `findPage`
   ([upgrade step](docs/upgrading.md#name-only-columns-of-the-table-on-d1-and-in-the-memory-adapters-findpage)).
 - **BREAKING — database-plugin** (#667) — A Prisma write refuses data nested more than 1,000 levels,
-  a `$type` key in an answer of `toJSON()`, and an object tagged as a decimal that is none, with
-  `InvalidFieldValueError` (400)
+  a `$type` key in an answer of `toJSON()` or with empty text, and an object tagged as a decimal
+  that holds none, with `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#keep-json-for-prisma-within-1000-levels-and-type-out-of-tojson-answers)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`

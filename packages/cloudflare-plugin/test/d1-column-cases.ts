@@ -75,13 +75,13 @@ const failure = (run: Promise<unknown>): Promise<unknown> =>
   );
 
 /** The caller's name is refused with a 400 that shows neither the name nor the table. */
-async function expectUnknown(run: Promise<unknown>): Promise<void> {
+async function expectUnknown(run: Promise<unknown>, name = NOPE): Promise<void> {
   const error = await failure(run);
   expect(error).toBeInstanceOf(UnknownPayloadFieldError);
-  expect((error as Error).message).toBe(`Entity 'Member' has no payload field "${NOPE}".`);
+  expect((error as Error).message).toBe(`Entity 'Member' has no payload field "${name}".`);
   const hint = httpStatusHintOf(error);
   expect(hint?.status).toBe(400);
-  expect(hint?.detail).not.toContain(NOPE);
+  expect(hint?.detail).not.toContain(name);
 }
 
 /** The clauses of a read that can name a field. */
@@ -137,6 +137,27 @@ export const D1_COLUMN_CASES: Readonly<Record<string, (db: ID1Database) => Promi
     const before = await rows();
     await expectUnknown(members.updateWhere!(1, { [NOPE]: NOPE }, { name: 'z' }));
     await expectUnknown(members.deleteWhere!(1, { [NOPE]: NOPE }));
+    expect(await rows()).toEqual(before);
+  },
+
+  'a name no column can have is refused the same way': async (db) => {
+    const { members, rows } = await open(db);
+    const before = await rows();
+    for (const name of ['created-at', 'a b', '1x', 'é']) {
+      const filter: FilterExpression = { ...unknownFilter, field: name };
+      for (const part of [
+        { select: [name] },
+        { orderBy: { [name]: 'asc' as const } },
+        { where: { [name]: 1 } },
+        { filter },
+      ]) {
+        await expectUnknown(members.findAll({ ...ALL, ...part }), name);
+        await expectUnknown(members.findPage!({ ...ALL, limit: 1, ...part }), name);
+      }
+      await expectUnknown(members.count({ [name]: 1 }), name);
+      await expectUnknown(members.updateWhere!(1, { [name]: 1 }, { name: 'z' }), name);
+      await expectUnknown(members.deleteWhere!(1, { [name]: 1 }), name);
+    }
     expect(await rows()).toEqual(before);
   },
 

@@ -2788,23 +2788,24 @@ same call may have run:
   `lt` and `lte` take text or a number; `null` and a boolean are refused with
   `InvalidFieldValueError` (400). One field in the data of a Prisma write nests at most 1,000
   objects and lists; more is refused with `InvalidFieldValueError` (400), and so are an object with
-  a `toStringTag` of `[object Decimal]` that is no decimal and an answer of `toJSON()` that holds an
-  object with a `$type` key. The lists in the data of one write through Prisma hold at most 10,000
-  members together, and a `Date` in a condition, a key or the data has a year from 0000 to 9999;
-  anything else is refused with `InvalidFieldValueError` (400). In the data of a write, a time that
-  would not be read back is refused the same way: on MySQL one before the year 0100, and one that a
-  column with fewer than three decimals would round to the year 10000 or, for `@db.Time` and
-  `@db.Timetz`, to midnight. Within the years 0000 to 9999, the year does not matter to a `@db.Time`
-  column, and a `@db.Date` column takes every time. The column is read from the schema the client
-  carries; without it, only the rule for MySQL applies, to every column. What is inside a JSON value
-  is not counted, and each member of a `Json[]` list counts as one; a `Date` there is not checked,
-  so pass it as text. An object in the data of a write through Prisma may not have a reserved name
-  at any depth; it is refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a value
-  in the type of its column: a number, bigint or boolean is sent as text to a text column, and a
-  number column refuses a `Date` and text that is not a number (a whole number for an integer
-  column) with `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or
-  text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value
-  with a `TypeError`, a masked 500.
+  a `toStringTag` of `[object Decimal]` that holds no finite decimal, an answer of `toJSON()` that
+  holds an object with text in a `$type` key, and a plain object whose `$type` is empty text. The
+  lists in the data of one write through Prisma hold at most 10,000 members together, and a `Date`
+  in a condition, a key or the data has a year from 0000 to 9999; anything else is refused with
+  `InvalidFieldValueError` (400). In the data of a write, a time that would not be read back is
+  refused the same way: on MySQL one before the year 0100, and one that a column with fewer than
+  three decimals would round to the year 10000 or, for `@db.Time` and `@db.Timetz`, to midnight.
+  Within the years 0000 to 9999, the year does not matter to a `@db.Time` column, and a `@db.Date`
+  column takes every time. The column is read from the schema the client carries; without it, only
+  the rule for MySQL applies, to every column. What is inside a JSON value is not counted, and each
+  member of a `Json[]` list counts as one; a `Date` there is not checked, so pass it as text. An
+  object in the data of a write through Prisma may not have a reserved name at any depth; it is
+  refused with `InvalidFieldValueError` (400). Drizzle on MySQL compares a value in the type of its
+  column: a number, bigint or boolean is sent as text to a text column, and a number column refuses
+  a `Date` and text that is not a number (a whole number for an integer column) with
+  `InvalidFieldValueError` (400). A `timestamp` or `datetime` column takes a `Date`, or text when it
+  is declared with `mode: 'string'`. Without that mode, Drizzle refuses any other value with a
+  `TypeError`, a masked 500.
 - `where`, `orderBy`, `select` and a write condition name at most 1,000 fields each; a write
   condition over the limit is refused with `UnsupportedQueryFeatureError` (400). `filter` takes the
   operators `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, grouped with `and` and `or`, nests

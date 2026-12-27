@@ -241,22 +241,37 @@ describe('the answer of a toJSON()', () => {
     expect(written[0]?.data).toEqual({ id: 1, js: stored });
   });
 
-  it('is read as JSON does, which asks an answer once more and its members once', async () => {
+  it('is refused for a key at either step at which it is read', async () => {
     const { source, written } = await database();
     const marked = { $type: 'Json', value: 'x' };
-    // JSON writes the second answer, so the key of the first is not sent.
-    const second = { toJSON: () => ({ ...marked, toJSON: () => ({ plain: 1 }) }) };
-    await source.create({ id: 1, js: second });
-    expect(JSON.stringify(second.toJSON())).toBe('{"plain":1}');
-    expect(written).toHaveLength(1);
-    // A member answers once, so its answer is what JSON writes.
-    const member = { toJSON: () => ({ m: { toJSON: () => ({ ...marked, toJSON: () => 1 }) } }) };
-    expect(JSON.stringify(member.toJSON())).toContain('$type');
-    const error: unknown = await source
-      .create({ id: 2, js: member })
-      .catch((error: unknown) => error);
-    expectFieldRefusal(error);
-    expect(written).toHaveLength(1);
+    class Inherited {
+      readonly value = 1;
+      get $type(): string {
+        return 'Raw';
+      }
+    }
+    for (const js of [
+      // On the answer itself, and on what its own toJSON() returns.
+      { toJSON: () => ({ ...marked, toJSON: () => ({ plain: 1 }) }) },
+      { toJSON: () => ({ toJSON: () => marked }) },
+      // A member is asked once, so its answer is written with the key.
+      { toJSON: () => ({ m: { toJSON: () => ({ ...marked, toJSON: () => 1 }) } }) },
+      { toJSON: () => new Inherited() },
+      { toJSON: () => ({ m: [new Inherited()] }) },
+    ]) {
+      expectFieldRefusal(await source.create({ id: 1, js }).catch((error: unknown) => error));
+    }
+    expect(written).toHaveLength(0);
+  });
+
+  it('is stored with a key that Prisma does not read', async () => {
+    const { source, written } = await database();
+    const list = Object.assign([1], { $type: 'Json' });
+    for (const answer of [{ $type: undefined, a: 1 }, { $type: 5 }, { m: { $type: null } }, list]) {
+      const js = { toJSON: () => answer };
+      await source.create({ id: 1, js });
+      expect(written.at(-1)?.data).toEqual({ id: 1, js });
+    }
   });
 
   it('leaves a Date, bytes and a real decimal untouched', async () => {
@@ -339,6 +354,68 @@ describe('the depth of one field value', () => {
     expect(calls()).toBe(1);
   });
 
+  it('opens each object once, however often it is reached', async () => {
+    const { source, written } = await database(null);
+    let opened = 0;
+    let tail: unknown = { end: 1 };
+    for (let level = 0; level < 60; level += 1) {
+      const below = tail;
+      tail = {
+        toJSON: () => {
+          opened += 1;
+          return { left: below, right: below };
+        },
+      };
+    }
+    await source.create({ id: 1, js: tail });
+    expect(written).toHaveLength(1);
+    expect(opened).toBe(60);
+  });
+
+  it('refuses two instances that name each other, and a wide object that names itself', async () => {
+    const { source, calls } = await database(null);
+    let opened = 0;
+    class Node {
+      left?: Node;
+      right?: Node;
+      toJSON(): object {
+        opened += 1;
+        return { ...this };
+      }
+    }
+    const [a, b] = [new Node(), new Node()];
+    Object.assign(a, { left: b, right: b });
+    Object.assign(b, { left: a, right: a });
+    expectFieldRefusal(await source.create({ id: 1, js: a }).catch((error: unknown) => error));
+    expect(opened).toBe(2);
+    let read = 0;
+    const wide: Record<string, unknown> = {};
+    for (let field = 0; field < 100; field += 1) {
+      Object.defineProperty(wide, `f${field}`, {
+        enumerable: true,
+        get: () => {
+          read += 1;
+          return field;
+        },
+      });
+    }
+    wide['self'] = wide;
+    expectFieldRefusal(await source.create({ id: 1, js: wide }).catch((error: unknown) => error));
+    // Not once for each of the 1,000 levels.
+    expect(read).toBeLessThan(1_000);
+    expect(calls()).toBe(0);
+  });
+
+  it('refuses a toJSON() that never ends', async () => {
+    const { source, calls } = await database(null);
+    const endless = (): object => ({ toJSON: () => ({ a: endless(), b: endless() }) });
+    const error: unknown = await source
+      .create({ id: 1, js: endless() })
+      .catch((error: unknown) => error);
+    expectFieldRefusal(error);
+    expect(calls()).toBe(0);
+  });
+
   it('refuses data that contains itself', async () => {
     const { source, calls } = await database(null);
     const box: Record<string, unknown> = {};
@@ -350,6 +427,19 @@ describe('the depth of one field value', () => {
 });
 
 describe('data that must still be stored', () => {
+  it('takes a $type key with text in it, and what the object holds, as data', async () => {
+    const { source, calls, written } = await database();
+    const js = { $type: 'Json', inner: { $type: '' }, one: { toJSON: () => ({ $type: 'Raw' }) } };
+    await source.create({ id: 1, js });
+    expect(written[0]?.data).toEqual({ id: 1, js });
+    // Prisma has no form for an object whose $type is empty text.
+    const error: unknown = await source
+      .create({ id: 1, js: { a: { $type: '' } } })
+      .catch((error: unknown) => error);
+    expectFieldRefusal(error);
+    expect(calls()).toBe(1);
+  });
+
   it('stores plain JSON data with a marker key, at any depth', async () => {
     const { source, calls, written } = await database();
     const value = { $type: 'Json', nested: { $type: 'Raw', deep: [{ $type: 'List' }] } };

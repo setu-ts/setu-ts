@@ -210,7 +210,7 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *
  * @param value - The raw identifier
  * @param position - Where it came from, for the error message
- * @param payloadEntity - The addressed table for a payload-field refusal
+ * @param payloadEntity - The entity, when the caller named the column
  * @returns The double-quoted identifier
  * @throws {CloudflareUnsupportedError} When the identifier is not a bare
  * `[A-Za-z_][A-Za-z0-9_]*` name
@@ -230,9 +230,13 @@ export function quoteIdentifier(value: string, position: string, payloadEntity?:
 /**
  * Quote a column as `"table"."column"`, which SQLite always reads as a column.
  * `SET` and the columns of an `INSERT` take only the bare name.
+ *
+ * @throws {UnknownPayloadFieldError} For a name no column can have, but a key column
  */
 function qualifiedColumn(target: D1Target, column: string, position: string): string {
-  const name = quoteIdentifier(column, position);
+  // A key column comes from the configuration, any other from the caller.
+  const named = target.primaryKey.includes(column) ? undefined : target.entity;
+  const name = quoteIdentifier(column, position, named);
   return `${quoteIdentifier(target.table, 'table name')}.${name}`;
 }
 
@@ -628,12 +632,6 @@ function preconditionPredicate(
 ): string {
   return Object.entries(where)
     .map(([field, value]) => {
-      // Checked before quoting so the refusal names no caller-supplied field.
-      if (!IDENTIFIER.test(field)) {
-        throw new CloudflareUnsupportedError(
-          'D1: a write precondition field is not a valid SQL identifier.',
-        );
-      }
       params.push(value);
       return `${qualifiedColumn(target, field, 'write precondition column')} = ?${params.length}${collation}`;
     })

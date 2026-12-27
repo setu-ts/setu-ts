@@ -448,8 +448,9 @@ field refuses a number that is not whole with `InvalidFieldValueError` (400), bu
 in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the
 point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
 data of one Prisma write hold at most 10,000 members together, not counting what is inside a JSON
-value; the data names the columns of the model, and a relation is refused with
-`UnknownPayloadFieldError` (400); a time that would not be read back is refused, see
+value; one field nests at most 1,000 objects and lists; the data names the columns of the model, and
+a relation is refused with `UnknownPayloadFieldError` (400); a time that would not be read back is
+refused, see
 [What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
 A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
 with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
@@ -534,8 +535,9 @@ own order, and a walk follows that order:
 | Memory adapter              | Null and a missing field last     | Null and a missing field last    |
 
 In a field that holds both, the memory adapter sorts numbers before text, and text first in `desc`.
-Plain objects and lists have no order of their own: they follow text, in `desc` come before it, and
-keep the order of the next sort field or of the store.
+Bytes follow text and sort by their bytes, in `desc` before it. Plain objects and lists have no
+order of their own: they follow bytes, in `desc` come before them, and keep the order of the next
+sort field or of the store.
 
 On PostgreSQL and CockroachDB the Drizzle adapter writes the null order into the statement. Through
 Prisma, CockroachDB uses its own default: leave its `null_ordered_last` setting off to page by a
