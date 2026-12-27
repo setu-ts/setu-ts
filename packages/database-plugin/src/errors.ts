@@ -1052,11 +1052,15 @@ export class MissingKeyColumnError extends Error {
 export class TenantColumnUnresolvedError extends Error {
   /** Stable error discriminant. */
   override readonly name = 'TenantColumnUnresolvedError';
-  /** @param entity - The entity name
-+   * @param column - The configured tenant column */
-  constructor(entity: string, column: string) {
+  /**
+   * @param entity - The entity name
+   * @param column - The configured tenant column
+   * @param options - The refusal it answers, as `cause`
+   */
+  constructor(entity: string, column: string, options?: ErrorOptions) {
     super(
       `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved; name the property on ColumnStrategy, or add the column to the table.`,
+      options,
     );
   }
 }

@@ -120,17 +120,17 @@ describe('an object tagged as a Decimal', () => {
     expect(calls()).toBe(0);
   });
 
-  it('is refused without client fields, in a list, and under set', async () => {
-    const { source, calls } = await database(null);
-    for (const js of [
-      { toStringTag: '[object Decimal]' },
-      [{ toStringTag: '[object Decimal]' }],
-      { set: { toStringTag: '[object Decimal]' } },
-    ]) {
-      const error: unknown = await source.update(1, { js }).catch((error: unknown) => error);
+  it('is refused in a list, with and without client fields, and under set', async () => {
+    const tagged = { toStringTag: '[object Decimal]' };
+    for (const [client, js] of [
+      [await database(null), [tagged]],
+      [await database(), [tagged]],
+      [await database(), { set: tagged }],
+    ] as const) {
+      const error: unknown = await client.source.update(1, { js }).catch((error: unknown) => error);
       expectFieldRefusal(error);
+      expect(client.calls()).toBe(0);
     }
-    expect(calls()).toBe(0);
   });
 
   it('is refused on Decimal and DateTime fields, where a real decimal is not', async () => {
@@ -186,9 +186,9 @@ describe('the answer of a toJSON()', () => {
   });
 
   it('is refused when the key sits nested in the answer', async () => {
-    const { source, calls } = await database(null);
+    const { source, calls } = await database();
     const error: unknown = await source
-      .create({ id: 1, tags: { toJSON: () => ({ ok: { $type: 'Json' } }) } })
+      .create({ id: 1, js: { toJSON: () => ({ ok: { $type: 'Json' } }) } })
       .catch((error: unknown) => error);
     expectFieldRefusal(error);
     expect(calls()).toBe(0);
@@ -274,6 +274,44 @@ describe('the answer of a toJSON()', () => {
     }
   });
 
+  it('is asked with the name JSON gives it', async () => {
+    const { source, written } = await database();
+    const names: unknown[] = [];
+    const member = {
+      toJSON: (name?: unknown): string => {
+        names.push(name);
+        return 'x';
+      },
+    };
+    const js = { toJSON: () => ({ when: member, list: [member] }) };
+    await source.create({ id: 1, js });
+    expect(names).toEqual(['when', '0']);
+    expect(written).toHaveLength(1);
+  });
+
+  it('is not asked of a list in plain data, whose members Prisma reads', async () => {
+    const { source, written } = await database();
+    const list = (members: unknown[], answer: unknown): unknown[] =>
+      Object.assign(members, { toJSON: () => answer });
+    const stored = list([1, 2], { $type: 'Raw' });
+    await source.create({ id: 1, js: stored });
+    expect(written[0]?.data['js']).toBe(stored);
+    for (const js of [
+      list([{ $type: '' }], 1),
+      list([deep(1_000)], 1),
+      list([{ toStringTag: '[object Decimal]' }], 1),
+      list([{ toJSON: () => ({ v: { $type: 'Raw', value: 1 } }) }], 1),
+    ]) {
+      expectFieldRefusal(await source.create({ id: 2, js }).catch((error: unknown) => error));
+    }
+    // Inside an answer JSON does ask the list.
+    const answered = { toJSON: () => ({ m: list([1], { $type: 'Raw' }) }) };
+    expectFieldRefusal(
+      await source.create({ id: 2, js: answered }).catch((error: unknown) => error),
+    );
+    expect(written).toHaveLength(1);
+  });
+
   it('leaves a Date, bytes and a real decimal untouched', async () => {
     const { source, calls, written } = await database();
     const at = new Date(0);
@@ -287,7 +325,7 @@ describe('the answer of a toJSON()', () => {
 
 describe('the depth of one field value', () => {
   it('stores 1,000 nested containers', async () => {
-    const { source, calls, written } = await database(null);
+    const { source, calls, written } = await database();
     const value = deep(1_000);
     await source.create({ id: 1, js: value });
     expect(written[0]?.data).toEqual({ id: 1, js: value });
@@ -295,7 +333,7 @@ describe('the depth of one field value', () => {
   });
 
   it('refuses 1,001 nested containers', async () => {
-    const { source, calls } = await database(null);
+    const { source, calls } = await database();
     const error: unknown = await source
       .create({ id: 1, js: deep(1_001) })
       .catch((error: unknown) => error);
@@ -304,7 +342,7 @@ describe('the depth of one field value', () => {
   });
 
   it('counts 1,000 levels in lists, and refuses 1,001', async () => {
-    const { source, calls, written } = await database(null);
+    const { source, calls, written } = await database();
     await source.create({ id: 1, js: [deep(999)] });
     expect(written[0]?.data).toEqual({ id: 1, js: [deep(999)] });
     const refused: unknown = await source
@@ -316,7 +354,7 @@ describe('the depth of one field value', () => {
   });
 
   it('counts 1,000 mixed levels, and refuses 1,001', async () => {
-    const { source, calls, written } = await database(null);
+    const { source, calls, written } = await database();
     await source.create({ id: 1, js: mixed(1_000) });
     expect(written[0]?.data).toEqual({ id: 1, js: mixed(1_000) });
     const refused: unknown = await source
@@ -328,7 +366,7 @@ describe('the depth of one field value', () => {
   });
 
   it('counts 1,000 levels through an answer, and refuses 1,001', async () => {
-    const { source, calls, written } = await database(null);
+    const { source, calls, written } = await database();
     await source.create({ id: 1, js: { toJSON: () => deep(1_000) } });
     expect(calls()).toBe(1);
     const refused: unknown = await source
@@ -340,7 +378,7 @@ describe('the depth of one field value', () => {
   });
 
   it('counts an object shared by a shallow and a deep path at both depths', async () => {
-    const { source, calls, written } = await database(null);
+    const { source, calls, written } = await database();
     const tail = deep(600);
     // Shallow alone: tail at level 2, ending at 601 — stored.
     await source.create({ id: 1, js: { shallow: tail } });
@@ -355,7 +393,7 @@ describe('the depth of one field value', () => {
   });
 
   it('opens each object once, however often it is reached', async () => {
-    const { source, written } = await database(null);
+    const { source, written } = await database();
     let opened = 0;
     let tail: unknown = { end: 1 };
     for (let level = 0; level < 60; level += 1) {
@@ -373,7 +411,7 @@ describe('the depth of one field value', () => {
   });
 
   it('refuses two instances that name each other, and a wide object that names itself', async () => {
-    const { source, calls } = await database(null);
+    const { source, calls } = await database();
     let opened = 0;
     class Node {
       left?: Node;
@@ -387,7 +425,8 @@ describe('the depth of one field value', () => {
     Object.assign(a, { left: b, right: b });
     Object.assign(b, { left: a, right: a });
     expectFieldRefusal(await source.create({ id: 1, js: a }).catch((error: unknown) => error));
-    expect(opened).toBe(2);
+    // The first is read as data once, and once more inside an answer.
+    expect(opened).toBe(3);
     let read = 0;
     const wide: Record<string, unknown> = {};
     for (let field = 0; field < 100; field += 1) {
@@ -407,7 +446,7 @@ describe('the depth of one field value', () => {
   });
 
   it('refuses a toJSON() that never ends', async () => {
-    const { source, calls } = await database(null);
+    const { source, calls } = await database();
     const endless = (): object => ({ toJSON: () => ({ a: endless(), b: endless() }) });
     const error: unknown = await source
       .create({ id: 1, js: endless() })
@@ -417,7 +456,7 @@ describe('the depth of one field value', () => {
   });
 
   it('refuses data that contains itself', async () => {
-    const { source, calls } = await database(null);
+    const { source, calls } = await database();
     const box: Record<string, unknown> = {};
     box['a'] = box;
     const error: unknown = await source.create({ id: 1, js: box }).catch((error: unknown) => error);

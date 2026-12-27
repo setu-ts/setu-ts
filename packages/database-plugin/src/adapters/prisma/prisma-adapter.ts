@@ -2084,6 +2084,11 @@ function checkedData(
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
       }
       if (!json) refuseMisfit(entity, field, timeMisfit(one));
+      // Prisma reads a list before it looks for a `toJSON()`.
+      if (Array.isArray(one)) {
+        for (const member of one) open.push(member);
+        continue;
+      }
       const { toJSON } = one as { toJSON?: unknown };
       if (typeof toJSON === 'function') {
         if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
@@ -2150,6 +2155,8 @@ interface IOpenData {
   readonly holder: object;
   readonly holderMode: DataMode;
   readonly members: readonly unknown[];
+  /** The names of the members, unless they are those of a list. */
+  readonly names?: readonly string[];
   readonly mode: DataMode;
   next: number;
   /** The levels below this object, as far as they are known. */
@@ -2180,31 +2187,35 @@ function checkDataShape(entity: string, field: string, value: unknown): void {
   const membersOf = (
     one: object,
     mode: DataMode,
-  ): Pick<IOpenData, 'members' | 'mode'> | undefined => {
+    name: string,
+  ): Pick<IOpenData, 'members' | 'names' | 'mode'> | undefined => {
     if (ArrayBuffer.isView(one)) return undefined;
     const { toJSON } = one as { toJSON?: unknown };
     if (mode === 'plain') {
       if (isDate(one) || isDecimal(one)) return undefined;
+      // Prisma reads a list before it looks for a `toJSON()`.
+      if (Array.isArray(one)) return { members: one, mode };
       if (typeof toJSON === 'function') {
         const answer: unknown = toJSON.call(one);
         return typeof answer === 'object' && answer !== null
-          ? membersOf(answer, 'answer')
+          ? membersOf(answer, 'answer', name)
           : undefined;
       }
-      if (Array.isArray(one)) return { members: one, mode };
       const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
       if (type === '') refuse('holds an object with an empty $type, which Prisma cannot store');
-      const members: unknown[] = [];
+      const names: string[] = [];
       // Inherited fields too, as Prisma reads them.
-      for (const name in one) members.push((one as Record<string, unknown>)[name]);
-      return { members, mode: type ? 'raw' : 'plain' };
+      for (const field in one) names.push(field);
+      const members = names.map((field) => (one as Record<string, unknown>)[field]);
+      return { members, names, mode: type ? 'raw' : 'plain' };
     }
-    // `JSON.stringify` calls the `toJSON()` of each value it meets once.
+    // `JSON.stringify` calls the `toJSON()` of each value it meets once, with its name.
     if (mode === 'answer') checkAnswer(one);
-    const form: unknown = typeof toJSON === 'function' ? toJSON.call(one) : one;
+    const form: unknown = typeof toJSON === 'function' ? toJSON.call(one, name) : one;
     if (typeof form !== 'object' || form === null || ArrayBuffer.isView(form)) return undefined;
     if (mode === 'answer') checkAnswer(form);
-    return { members: Array.isArray(form) ? form : Object.values(form), mode };
+    if (Array.isArray(form)) return { members: form, mode };
+    return { members: Object.values(form), names: Object.keys(form), mode };
   };
   const levels = {
     plain: new Map<object, number>(),
@@ -2212,10 +2223,10 @@ function checkDataShape(entity: string, field: string, value: unknown): void {
     answer: new Map<object, number>(),
   };
   const open: IOpenData[] = [];
-  const enter = (one: unknown, mode: DataMode): void => {
+  const enter = (one: unknown, mode: DataMode, name: string): void => {
     if (typeof one !== 'object' || one === null) return;
     const known = levels[mode].get(one);
-    const inside = known === undefined ? membersOf(one, mode) : undefined;
+    const inside = known === undefined ? membersOf(one, mode, name) : undefined;
     if (known === undefined && inside === undefined) return;
     if (open.length + (known ?? 1) > MAX_DATA_DEPTH) {
       refuse(`holds more than ${MAX_DATA_DEPTH} nested objects and lists`);
@@ -2226,10 +2237,11 @@ function checkDataShape(entity: string, field: string, value: unknown): void {
     levels[mode].set(one, Infinity);
     open.push({ holder: one, holderMode: mode, ...inside, next: 0, below: 0 });
   };
-  enter(value, 'plain');
+  enter(value, 'plain', field);
   for (let top = open.at(-1); top !== undefined; top = open.at(-1)) {
     if (top.next < top.members.length) {
-      enter(top.members[top.next++], top.mode);
+      const index = top.next++;
+      enter(top.members[index], top.mode, top.names?.[index] ?? String(index));
       continue;
     }
     open.pop();

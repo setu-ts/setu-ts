@@ -2104,10 +2104,11 @@ Update the table and entity together when upgrading.
 `MissingKeyColumnError(entity: string, column: string)` names a missing Drizzle primary-key column
 and the `entities.<Entity>.primaryKey` remedy. Explicit configured keys are checked at connect for
 registered tables; query-only tables without a key override are checked when a repository is
-requested. `TenantColumnUnresolvedError(entity: string, column: string)` names a tenant column that
-resolves to no property or multiple properties, with a `ColumnStrategy` remedy. Both configuration
-errors carry no HTTP hint (masked 500). The tenant bridge resolves its own configured column to the
-Drizzle property once per entity; caller payload keys are never translated.
+requested. `TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions)`
+names a tenant column that resolves to no property or multiple properties, with a `ColumnStrategy`
+remedy. Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its
+own configured column to the Drizzle property once per entity; caller payload keys are never
+translated.
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is
@@ -20756,12 +20757,13 @@ buffer and sends nothing. Three consequences, all deliberate:
   other capitals, is refused with `UnknownPayloadFieldError` (400).
 
 **Identifiers and limits.** Values are always bound (`?N`); identifiers cannot be, so table and
-column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted, throwing
-`CloudflareUnsupportedError` otherwise. D1 binds at most **100 parameters per query**, and every
-builder whose parameter count varies with the caller's query — select, insert, update, count —
-refuses a statement that would exceed it rather than letting D1 fail with a message that points at
-the SQL instead of the caller's query. (Find-by-id and delete bind exactly one value and so cannot.)
-A read over the limit keeps the plain refusal.
+column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted; another name throws
+`CloudflareUnsupportedError` for a configured table or key column, and `UnknownPayloadFieldError`
+(400) for a name the caller gives. D1 binds at most **100 parameters per query**, and every builder
+whose parameter count varies with the caller's query — select, insert, update, count — refuses a
+statement that would exceed it rather than letting D1 fail with a message that points at the SQL
+instead of the caller's query. (Find-by-id and delete bind exactly one value and so cannot.) A read
+over the limit keeps the plain refusal.
 
 **The binding is validated where the adapter is built.** `new D1Adapter(env.DB)` throws
 `CloudflareBindingMissingError` when the binding is absent or not D1-shaped, naming what arrived and

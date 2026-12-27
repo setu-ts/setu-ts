@@ -214,6 +214,7 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @returns The double-quoted identifier
  * @throws {CloudflareUnsupportedError} When the identifier is not a bare
  * `[A-Za-z_][A-Za-z0-9_]*` name
+ * @throws {UnknownPayloadFieldError} Instead, when `payloadEntity` is given
  */
 export function quoteIdentifier(value: string, position: string, payloadEntity?: string): string {
   if (!IDENTIFIER.test(value)) {
@@ -428,7 +429,8 @@ function buildOrderBy(target: D1Target, orderBy: Record<string, string>): string
  * @param query - The normalized query
  * @param keyset - Optional internal continuation predicate
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a parameter overflow
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, or a parameter overflow
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildSelect(
   target: D1Target,
@@ -472,7 +474,7 @@ export function buildSelect(
  * @param params - The parameter accumulator, appended to in place
  * @returns The predicate fragment including its leading space; the caller
  *   checks the parameter budget, under its own statement kind
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a key missing a column
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, or a key missing a column
  */
 function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unknown[]): string {
   const parts: string[] = [];
@@ -504,7 +506,7 @@ function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unk
  * @param target - The table being queried
  * @param id - The primary-key value
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow or a key missing a column
  */
 export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
@@ -526,7 +528,7 @@ export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
  * @param target - The table being written
  * @param data - Column values to insert
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow, or an empty row; the overflow and the empty row are branded with
  *   a `400` status hint and a caller-safe `detail`
  */
@@ -566,7 +568,7 @@ export function buildInsert(target: D1Target, data: Partial<Record<string, unkno
  * @param id - The primary-key value
  * @param data - Columns to merge into the row
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  * overflow, an empty patch, or a key missing a column
  */
 export function buildUpdate(
@@ -607,7 +609,7 @@ export function buildUpdate(
  * @param target - The table being written
  * @param id - The primary-key value
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow or a key missing a column
  */
 export function buildDelete(target: D1Target, id: EntityKey): D1Statement {
@@ -780,7 +782,8 @@ export const D1_COUNT_ALIAS = 'count';
  * @param target - The table being counted
  * @param where - Equality filter; empty counts every row
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a parameter overflow
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, or a parameter overflow
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildCount(
   target: D1Target,

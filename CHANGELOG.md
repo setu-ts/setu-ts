@@ -480,6 +480,8 @@ All notable changes to this project are documented here. The format follows
   a transaction treats list keys as it treats plain-object keys.
 - **database-plugin** (#667) — The memory adapter sorts bytes by their bytes, and the error for an
   unknown field lists at most 20 known columns.
+- **database-plugin** (#667) — The tenant store answers a tenant column that a D1 table lacks with
+  `TenantColumnUnresolvedError`, as on Drizzle.
 - **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
   shape Prisma 7 checks for.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
