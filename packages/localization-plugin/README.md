@@ -198,7 +198,10 @@ locale is final:
   runs before it, so put the cache on that route, listed after `localeMiddleware`;
 - a `replaceLocale` override is reflected only when it runs before the cache lookup — in global
   middleware, not inside the handler. A route that changes the locale in its handler must not be
-  response-cached.
+  response-cached: a stored response is served before the handler can change the locale.
+
+A response whose locale changed after the lookup is not stored (since 0.15.0). A cache that runs
+before the locale middleware therefore stores nothing for the paths that middleware covers.
 
 `@setu-ts/cloudflare-plugin`'s `cacheApiMiddleware` keys on a URL, which the platform matches with
 no request headers — `Vary` cannot separate its entries — so its default key carries the resolved

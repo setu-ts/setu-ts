@@ -171,6 +171,9 @@
     "@setu-ts/vector-store-plugin": "./../../packages/vector-store-plugin/src/index.ts"
   },
   "scopes": {
+    "../../packages/common/test/": {
+      "vitest": "./vitest-shim.ts"
+    },
     "../../packages/cli/test/": {
       "vitest": "./vitest-shim.ts"
     },
