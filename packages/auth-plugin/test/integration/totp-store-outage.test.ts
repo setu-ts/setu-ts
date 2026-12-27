@@ -212,7 +212,7 @@ const CASES: ReadonlyArray<readonly [StoreMethod, (ctx: CaseContext) => Promise<
 ];
 
 describe('a TOTP store outage', () => {
-  it.each(CASES)('answers 503 when %s fails', async (method, exercise) => {
+  it.each(CASES)('case %#: answers 503 when %s fails', async (method, exercise) => {
     const runtime = createRuntimeServices();
     const store = new OutageStore();
     const context: CaseContext = {

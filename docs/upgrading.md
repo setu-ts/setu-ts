@@ -17,10 +17,11 @@ cutting a release renames that heading to the version and is a rename, not a rec
 **Who:** applications with their own `ISessionStore` or `ITotpStore`, and alerts that read a masked
 `500` or the driver's error class in a log as an outage of that store.
 
-With `errorHandler`, expect `503` when the connection was refused, and `504` when it was lost or the
-driver's timeout expired, so the call may have been applied. Code that catches such an error finds
-the driver's `code` and `name` on `error.cause`. An error that carries its own HTTP status, or that
-is not recognised as an outage, is unchanged.
+With `errorHandler`, expect `503` when the connection could not be opened, and `504` when it was
+lost or a command timed out, so the call may have been applied. Code that catches such an error
+finds the driver's `code` and `name` on `error.cause`. In the `errorHandler` log line the driver's
+class moves from `cause.name` to `cause.cause.name`. An error that carries its own HTTP status, or
+that is not recognised as an outage, is unchanged.
 
 ### Close the Redis clients you pass as `client`
 

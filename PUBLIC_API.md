@@ -4364,7 +4364,8 @@ one `warn` a minute for each source, with the error's class only; an issuer's ke
 for each change of reason, with a reason code. `AuthenticationUnavailableError` from any strategy
 answers `503` on public routes too. `SessionPlugin` reads the session store before authentication
 runs, so while that store is down a request with a stored session fails on every route, public ones
-included: `503` or `504` for a recognised connection failure, otherwise the store's own error.
+included: with `errorHandler`, `503` or `504` for a recognised connection failure, otherwise the
+store's own error.
 
 **Usable principals.** A principal's `id` is non-empty text; `roles`, `permissions` and `scopes` are
 lists of text, `claims` is an object, and `actor` has a usable `id`. A callback that answers with
