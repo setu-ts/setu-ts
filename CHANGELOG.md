@@ -468,6 +468,15 @@ All notable changes to this project are documented here. The format follows
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
   the variable for you to set.
+- **logger-plugin** (#PENDING) — With `transport: 'pino'`, an application whose output nobody reads
+  any more, such as after its terminal or log collector ended, exits when it stops; on Node and Deno
+  it kept running. Lines are written through `console.log`; an injected `pinoFactory` keeps its own
+  output.
+- **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
+  and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
+  ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
+- **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
+  `server.allowedHosts`, as a standalone project's does.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
