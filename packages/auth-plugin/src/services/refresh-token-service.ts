@@ -18,6 +18,7 @@ import { InvalidPrincipalError } from '../errors.ts';
 import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
 import { optionalText } from '../utils/options.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
+import { callStore } from '../utils/store-fault.ts';
 import { DEFAULT_TOKEN_LIFETIME } from './jwt-service.ts';
 
 /**
@@ -254,15 +255,19 @@ export class RefreshTokenService {
     const issuedAt = this.runtime.now();
     const familyExpiresAt = issuedAt + this.refreshTokenFamilyMaxAgeMs;
     const issued = await this.createPair(principal, familyId, familyExpiresAt, issuedAt, stamp);
-    await this.store.save(issued.record);
+    await callStore('auth-plugin: refresh-token store', () => this.store.save(issued.record));
     return issued.pair;
   }
 
   /** The principal's stamp digest, or `undefined` when no stamp is configured. */
   private async readStamp(principal: IPrincipal): Promise<string | null | undefined> {
-    if (this.sessionStamp === undefined) return undefined;
+    const read = this.sessionStamp;
+    if (read === undefined) return undefined;
     return await digestSessionStamp(
-      { read: this.sessionStamp, subtle: this.runtime.subtle },
+      {
+        read: (p) => callStore('auth-plugin: session stamp', () => read(p)),
+        subtle: this.runtime.subtle,
+      },
       principal,
     );
   }
@@ -363,7 +368,13 @@ export class RefreshTokenService {
    *   rotated. Also when `rotate()` answers with a `rotated` that is not a boolean: the
    *   old access token is then revoked, and the refresh token is spent if the store
    *   rotated it
-   * @throws Whatever `resolvePrincipal` or a store throws; the presented token stays usable
+   * @throws A recognised outage of a store call, of `resolvePrincipal` or of the stamp
+   *   reader: `BackendUnavailableError` (503) when it is known that nothing was sent, such
+   *   as a refused connection; `BackendOutcomeUnknownError` (504) for any other lost
+   *   connection or timeout, because the call may have been applied — the original error
+   *   is the `cause`. An error that carries its own HTTP status, and one that is not
+   *   recognised, is rethrown unchanged. The presented token stays usable, except when
+   *   `rotate()` was applied and its answer was lost, or when the family was being revoked
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
     // Verify the refresh token JWT; verify() throws on an invalid, expired,
@@ -378,8 +389,9 @@ export class RefreshTokenService {
     if (payload.type !== 'refresh' || payload.jti === undefined) {
       return null;
     }
+    const jti = payload.jti;
 
-    const record = await this.store.get(payload.jti);
+    const record = await callStore('auth-plugin: refresh-token store', () => this.store.get(jti));
 
     if (record === null) {
       return null;
@@ -406,7 +418,9 @@ export class RefreshTokenService {
       return null;
     }
 
-    const answered = await this.resolvePrincipal(record.principal);
+    const answered = await callStore('auth-plugin: RefreshTokenService resolvePrincipal', () =>
+      this.resolvePrincipal(record.principal),
+    );
     // Thrown for an unusable user, before anything is revoked.
     const resolved = checkedSnapshot(answered, 'RefreshTokenService resolvePrincipal');
     // The resolver may be slow: the family end is checked again against the
@@ -446,7 +460,9 @@ export class RefreshTokenService {
     // Before the rotation: were it after, a failure here would leave the client
     // without the new pair and the old refresh token already spent.
     await this.revokeAccessToken(record);
-    const rotation = await this.store.rotate(payload.jti, issued.record);
+    const rotation = await callStore('auth-plugin: refresh-token store', () =>
+      this.store.rotate(jti, issued.record),
+    );
     if (!storeAnswer(rotation.rotated, 'RefreshTokenStore.rotate().rotated')) {
       if (rotation.record !== null) {
         await this.revokeFamilyAccessTokens(payload.jti);
@@ -470,7 +486,12 @@ export class RefreshTokenService {
    * @throws {TypeError} With an access-token revocation store, when the refresh-token store
    *   answers with an unusable `accessTokenExpiresAt`, or with an unusable
    *   `accessTokenJti` for an access token that has not expired
-   * @throws Whatever a store throws
+   * @throws A recognised outage of a store call or of the revocation store:
+   *   `BackendUnavailableError` (503) when it is known that nothing was sent, such as a
+   *   refused connection; `BackendOutcomeUnknownError` (504) for any other lost connection
+   *   or timeout, because the call may have been applied — the original error is the
+   *   `cause`. An error that carries its own HTTP status, and one that is not recognised,
+   *   is rethrown unchanged
    */
   async revoke(refreshToken: string): Promise<boolean> {
     let payload: { type?: string; jti?: string };
@@ -483,14 +504,15 @@ export class RefreshTokenService {
     if (payload.type !== 'refresh' || payload.jti === undefined) {
       return false;
     }
+    const jti = payload.jti;
 
-    const record = await this.store.get(payload.jti);
+    const record = await callStore('auth-plugin: refresh-token store', () => this.store.get(jti));
     if (record === null) {
       return false;
     }
 
     const wasLive = !record.revoked;
-    await this.revokeFamilyAccessTokens(payload.jti);
+    await this.revokeFamilyAccessTokens(jti);
     return wasLive;
   }
 
@@ -504,7 +526,8 @@ export class RefreshTokenService {
     readonly accessTokenExpiresAt?: number;
   }): Promise<void> {
     const { accessTokenJti, accessTokenExpiresAt } = record;
-    if (this.accessTokenRevocationStore === undefined) return Promise.resolve();
+    const revocationStore = this.accessTokenRevocationStore;
+    if (revocationStore === undefined) return Promise.resolve();
     if (
       accessTokenJti !== undefined &&
       (typeof accessTokenJti !== 'string' || accessTokenJti === '')
@@ -521,7 +544,9 @@ export class RefreshTokenService {
     if (accessTokenJti === undefined || accessTokenExpiresAt === undefined) {
       return Promise.resolve();
     }
-    return this.accessTokenRevocationStore.revoke(accessTokenJti, accessTokenExpiresAt);
+    return callStore('auth-plugin: access-token revocation store', () =>
+      revocationStore.revoke(accessTokenJti, accessTokenExpiresAt),
+    );
   }
 
   /**
@@ -530,7 +555,9 @@ export class RefreshTokenService {
    * An access token past its end is refused anyway, so a long family costs a few writes.
    */
   private async revokeFamilyAccessTokens(jti: string): Promise<void> {
-    const records = await this.store.revokeFamily(jti);
+    const records = await callStore('auth-plugin: refresh-token store', () =>
+      this.store.revokeFamily(jti),
+    );
     const now = this.runtime.now();
     const outcomes = await Promise.allSettled(
       records

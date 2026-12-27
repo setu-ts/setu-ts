@@ -11,7 +11,7 @@ import {
   withHttpStatusHint,
 } from '@setu-ts/common';
 
-import { storeFault } from '../../src/utils/store-fault.ts';
+import { storeFault, callStore } from '../../src/utils/store-fault.ts';
 
 const SOURCE = 'test-plugin: store';
 
@@ -80,5 +80,45 @@ describe('storeFault', () => {
     expect(storeFault('boom', SOURCE)).toBe('boom');
     expect(storeFault(null, SOURCE)).toBe(null);
     expect(storeFault(42, SOURCE)).toBe(42);
+  });
+});
+
+describe('callStore', () => {
+  it('returns the answer of the call', async () => {
+    await expect(callStore(SOURCE, () => 42)).resolves.toBe(42);
+    await expect(callStore(SOURCE, () => Promise.resolve('answered'))).resolves.toBe('answered');
+  });
+
+  it('classifies a rejection the way storeFault does', async () => {
+    const original = connectionRefused();
+    const fault = await callStore(SOURCE, () => Promise.reject(original)).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(fault).toBeInstanceOf(BackendUnavailableError);
+    expect(httpStatusHintOf(fault)?.status).toBe(503);
+    expect((fault as Error).cause).toBe(original);
+  });
+
+  it('classifies a synchronous throw the way storeFault does', async () => {
+    const original = new Error('Command timed out');
+    const fault = await callStore(SOURCE, () => {
+      throw original;
+    }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(fault).toBeInstanceOf(BackendOutcomeUnknownError);
+    expect(httpStatusHintOf(fault)?.status).toBe(504);
+    expect((fault as Error).cause).toBe(original);
+  });
+
+  it('keeps an unrecognised synchronous throw as the same reference', async () => {
+    const original = new Error('constraint broken');
+    await expect(
+      callStore(SOURCE, () => {
+        throw original;
+      }),
+    ).rejects.toBe(original);
   });
 });

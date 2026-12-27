@@ -43,6 +43,13 @@ deployments (pass an ioredis-compatible `client`, or `ioredis` is lazily importe
 `RedisRateLimitStore` re-arms a key it finds without an expiry, so a lost `PEXPIRE` cannot leave a
 counter that answers 429 for ever.
 
+When your own store fails, the request fails too. A failure known to come before anything was sent,
+such as a refused connection, throws `BackendUnavailableError` (`503`). Any other lost connection or
+timeout throws `BackendOutcomeUnknownError` (`504`), because the call may have been applied. The
+original error is the `cause`. Clients see these statuses when `errorHandler` is registered. An
+error that carries its own HTTP status, and one that is not recognised, is thrown unchanged. The
+limiter sets no time limit on the call, so set one in your driver.
+
 The 429 body uses `@setu-ts/common`'s error-responder seam, so it follows the application's
 configured error format. Under the Problem Details formats (`rfc9457`, `rfc7807`) it identifies
 itself as the registered `quota-exceeded` problem:
@@ -263,6 +270,11 @@ built on it cannot disagree with what the quota admits. A custom `IQuotaStore` i
 `adjust(key, windowId, delta, expireAt, adjustmentId)`, which applies each `adjustmentId` once. It
 must remember an id for at least one hour, as the shipped stores do. `reserve` answers with an
 `admitted` of `true` or `false`; anything else makes the quota throw a `TypeError`.
+
+When your own store or `limit` callback fails, the quota throws the same `503` and `504` errors as
+[the rate limiter](#rate-limiting), and sets no time limit on the call either. A `settle` or
+`release` whose answer was lost can be repeated with the same receipt: the settlement id is the
+same, so the first amount the store applied stands.
 
 Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ client, namespace })`
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and

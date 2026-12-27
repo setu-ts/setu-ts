@@ -24,7 +24,7 @@ import {
 } from '../sign-in/auth-session-service.ts';
 import { toBuffer } from '../utils/buffer.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
-import { storeFault } from '../utils/store-fault.ts';
+import { callStore } from '../utils/store-fault.ts';
 import { decodeBase32, encodeBase32 } from './base32.ts';
 import {
   computeTotpCode,
@@ -606,12 +606,8 @@ export class TotpService {
    * Runs one store operation and classifies a failure into the HTTP answer it
    * takes.
    */
-  async #callStore<T>(call: () => Promise<T>): Promise<T> {
-    try {
-      return await call();
-    } catch (error) {
-      throw storeFault(error, 'auth-plugin: totp store');
-    }
+  #callStore<T>(call: () => Promise<T>): Promise<T> {
+    return callStore('auth-plugin: totp store', call);
   }
 
   /**

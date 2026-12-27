@@ -28,6 +28,7 @@ import type { RateLimitStore } from '../stores/rate-limit-store.ts';
 import { MemoryRateLimitStore } from '../stores/rate-limit-store.ts';
 import { quotaProblemInit } from '../quota/refusal.ts';
 import { assertIpv6Prefix, clientNetwork, DEFAULT_IPV6_PREFIX } from '../utils/client-network.ts';
+import { callStore } from '../utils/store-fault.ts';
 
 /**
  * Options for rate limiting middleware.
@@ -258,9 +259,12 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
     if (store === undefined) {
       store = new MemoryRateLimitStore(runtime);
     }
+    const counterStore = store;
 
     const key = keyNamespace + generated;
-    const result = await store.increment(key, windowMs);
+    const result = await callStore('auth-plugin: rate-limit store', () =>
+      counterStore.increment(key, windowMs),
+    );
     const now = runtime.now();
     // The limiter is an abuse control, so a store it cannot read refuses rather
     // than serves — it fails closed, like an authorization check. A `count` that

@@ -12,16 +12,19 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
-### Read a session or TOTP store error from `cause`
+### Read an auth or session store error from `cause`
 
-**Who:** applications with their own `ISessionStore` or `ITotpStore`, and alerts that read a masked
-`500` or the driver's error class in a log as an outage of that store.
+**Who:** applications with their own `ISessionStore`, `ITotpStore`, or another auth-plugin store or
+callback — `RefreshTokenStore`, `IAccessTokenRevocationStore`, `IPasskeyStore`, `AccountDirectory`,
+`IQuotaStore`, `RateLimitStore`, `local.verify`, `resolvePrincipal`, the session-stamp reader, the
+quota-`limit` callback — and alerts that read a masked `500` or the driver's error class in a log as
+an outage.
 
 With `errorHandler`, expect `503` when it is known that nothing was sent, such as a refused
 connection, and `504` for any other lost connection or timeout, because the call may have been
-applied. Code that catches such an error finds the driver's `code` and `name` on `error.cause`. In
-the `errorHandler` log line the driver's class moves from `cause.name` to `cause.cause.name`. An
-error that carries its own HTTP status, or that is not recognised as an outage, is unchanged.
+applied. The driver's `code` and `name` are on `error.cause`; in the `errorHandler` log line the
+driver's class moves from `cause.name` to `cause.cause.name`. An error that carries its own HTTP
+status, or that is not recognised as an outage, is unchanged.
 
 ### Close the Redis clients you pass as `client`
 

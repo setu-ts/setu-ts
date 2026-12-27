@@ -144,7 +144,10 @@ it in the `_csrf` field.
 
 `verifyCredentials` calls your `local.verify`. Pass the hasher the stored hash even when there is no
 such user: `verify` then does the same work and answers `false`, so both answers take the same time.
-`local.verify` has no time limit of its own; give a slow lookup there one.
+`local.verify` has no time limit of its own; give a slow lookup there one. A failure of the callback
+is answered like a TOTP store failure: 503 when it is known that nothing was sent, such as a refused
+connection, and 504 for any other lost connection or timeout, because the call may have been
+applied. See [Multi-Factor Authentication (TOTP)](#multi-factor-authentication-totp).
 
 ```typescript
 import { AuthPlugin, PasswordHasher } from '@setu-ts/auth-plugin';
@@ -1128,7 +1131,10 @@ Credentials are the application's data: `PasskeyOptions.store` is a required `IP
 the shipped `MemoryPasskeyStore` is single-process. A multi-instance application supplies a shared
 implementation and **must implement `updateCounter` as an atomic compare-and-advance** — it stores
 the observed counter only when it is greater than the stored one (or both are zero) and reports
-whether it did.
+whether it did. A failure of the store is answered like a TOTP store failure: 503 when it is known
+that nothing was sent, such as a refused connection, and 504 for any other lost connection or
+timeout, because the call may have been applied — see
+[Multi-Factor Authentication (TOTP)](#multi-factor-authentication-totp).
 
 A read-then-write lets two concurrent assertions both validate against the same stored value and
 lets the lower one overwrite the higher, which is exactly how a cloned authenticator's stale counter
@@ -1180,7 +1186,11 @@ sends is accepted with its statement unread, and the stored credential records
 
 `AuthPlugin({ accounts })` registers `IAccountFlows` under `CAPABILITIES.ACCOUNT_FLOWS`. It needs
 `signedValues`, a registered mailer (`MailPlugin`) once a flow is configured, and your user records
-as an `AccountDirectory`. The application owns the routes and pages.
+as an `AccountDirectory`. The application owns the routes and pages. A failure of the directory, or
+of the session-stamp reader, is answered like a TOTP store failure: 503 when it is known that
+nothing was sent, such as a refused connection, and 504 for any other lost connection or timeout,
+because the call may have been applied — see
+[Multi-Factor Authentication (TOTP)](#multi-factor-authentication-totp).
 
 ```typescript
 import { AuthPlugin } from '@setu-ts/auth-plugin';
@@ -1224,7 +1234,9 @@ AuthPlugin({
   only while both still match and answer whether it wrote
   (`UPDATE … WHERE password_hash = ? AND email = ?`, or `updateVersioned`); of two redemptions
   racing each other, the one whose write is refused answers `invalid`, as does one whose address
-  changed while the new password was being hashed.
+  changed while the new password was being hashed. After the write it reads the account and the
+  stamp once more, so a `503` or `504` can come after the new password was saved. The token is then
+  `invalid`; the user signs in with the new password.
 - **Sessions end on reset.** `resetPassword` reads the session stamp (`accounts.sessionStamp`, else
   `signIn.sessionStamp`) before and after storing the hash and throws
   `AccountFlowConfigurationError` when it did not change: derive the stamp from the password hash or

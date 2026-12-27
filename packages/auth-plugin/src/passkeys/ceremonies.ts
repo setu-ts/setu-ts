@@ -14,6 +14,7 @@ import { isPasskeyLoopbackName } from '../utils/loopback.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
 import { AuthCheckError, runAuthCheck } from '../utils/auth-check.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
+import { callStore } from '../utils/store-fault.ts';
 import type { RunAuthCheck } from '../utils/auth-check.ts';
 import type {
   AuthenticationEventReason,
@@ -504,7 +505,9 @@ export class PasskeyCeremonies {
   async #claim(challenge: string): Promise<boolean> {
     const expiresAt = this.#runtime.now() + CHALLENGE_TTL_MS;
     return storeAnswer(
-      await this.#config.store.claimChallenge(challenge, this.#runtime.now(), expiresAt),
+      await callStore('auth-plugin: passkey store', () =>
+        this.#config.store.claimChallenge(challenge, this.#runtime.now(), expiresAt),
+      ),
       'IPasskeyStore.claimChallenge',
     );
   }
@@ -598,7 +601,9 @@ export class PasskeyCeremonies {
       return 'sign-in-required';
     }
     const session = this.#sessionService.from(ctx);
-    const existing = await this.#config.store.listByPrincipal(principal.id);
+    const existing = await callStore('auth-plugin: passkey store', () =>
+      this.#config.store.listByPrincipal(principal.id),
+    );
     const gate = await this.#registrationGate(ctx, principal, existing.length);
     if (gate !== null) {
       return gate;
@@ -731,7 +736,9 @@ export class PasskeyCeremonies {
     }
     // The gate runs at verify too, not only at options: the options response
     // is advisory, and verify is where the credential is written.
-    const existing = await this.#config.store.listByPrincipal(principal.id);
+    const existing = await callStore('auth-plugin: passkey store', () =>
+      this.#config.store.listByPrincipal(principal.id),
+    );
     const gate = await this.#registrationGate(ctx, principal, existing.length);
     if (gate !== null) {
       return { ok: false, reason: gate };
@@ -799,7 +806,11 @@ export class PasskeyCeremonies {
       return { ok: false, reason: 'malformed' };
     }
     const credentialId = encodeBase64Url(authData.credentialId);
-    if ((await this.#config.store.findById(credentialId)) !== null) {
+    if (
+      (await callStore('auth-plugin: passkey store', () =>
+        this.#config.store.findById(credentialId),
+      )) !== null
+    ) {
       return { ok: false, reason: 'credential-duplicate' };
     }
     if (taken.userHandle === undefined) {
@@ -825,9 +836,11 @@ export class PasskeyCeremonies {
     // per-principal cap, made concurrency-safe): the findById and count checks
     // above run across await boundaries, so concurrent ceremonies can pass
     // them together — the atomic store is what actually enforces both.
-    const saved = await this.#config.store.save(stored, {
-      maxPerPrincipal: MAX_CREDENTIALS_PER_PRINCIPAL,
-    });
+    const saved = await callStore('auth-plugin: passkey store', () =>
+      this.#config.store.save(stored, {
+        maxPerPrincipal: MAX_CREDENTIALS_PER_PRINCIPAL,
+      }),
+    );
     if (saved !== 'saved') {
       return { ok: false, reason: saved === 'limit' ? 'credential-limit' : 'credential-duplicate' };
     }
@@ -851,7 +864,9 @@ export class PasskeyCeremonies {
     const pending = this.#authSession.pending(ctx);
     let allowCredentials: readonly PublicKeyCredentialDescriptorJson[] = [];
     if (pending !== null) {
-      const credentials = await this.#config.store.listByPrincipal(pending.principal.id);
+      const credentials = await callStore('auth-plugin: passkey store', () =>
+        this.#config.store.listByPrincipal(pending.principal.id),
+      );
       allowCredentials = credentials.map((credential) => ({
         type: 'public-key' as const,
         id: credential.id,
@@ -1003,7 +1018,9 @@ export class PasskeyCeremonies {
       return { ok: false, reason: 'flags-refused' };
     }
 
-    const credential = await this.#config.store.findById(credentialId);
+    const credential = await callStore('auth-plugin: passkey store', () =>
+      this.#config.store.findById(credentialId),
+    );
     if (credential === null) {
       return { ok: false, reason: 'credential-unknown' };
     }
@@ -1053,7 +1070,9 @@ export class PasskeyCeremonies {
     // Atomic compare-and-advance (plan §3.7): a `false` answer covers both a
     // counter that went backwards — a possible cloned authenticator, reported
     // as such — and a concurrent assertion that advanced it first.
-    const advanced = await this.#config.store.updateCounter(credential.id, authData.signCounter);
+    const advanced = await callStore('auth-plugin: passkey store', () =>
+      this.#config.store.updateCounter(credential.id, authData.signCounter),
+    );
     if (!storeAnswer(advanced, 'IPasskeyStore.updateCounter')) {
       this.#report(
         'auth-plugin: passkeys authentication refused (counter-refused; possible cloned authenticator)',

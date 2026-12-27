@@ -357,6 +357,16 @@ restart loses them, so a deployment uses `RedisRefreshTokenStore` (below) or ano
 It keeps every rotated record until it expires — the refresh lifetime, 7 days by default — so its
 heap grows with the refresh rate.
 
+This is what `RefreshTokenService` throws when your own store, revocation store, `resolvePrincipal`
+or session-stamp reader fails. A failure known to come before anything was sent, such as a refused
+connection, throws `BackendUnavailableError` (`503`). Any other lost connection or timeout throws
+`BackendOutcomeUnknownError` (`504`), because the call may have been applied. The original error is
+the `cause`. Clients see these statuses when `errorHandler` is registered. An error that carries its
+own HTTP status, and one that is not recognised, is thrown unchanged. The service sets no time limit
+on these calls, so set one in your driver. A `504` from `refresh()` can mean the presented token was
+already rotated: the rotation was applied and its answer lost, so the token is spent and every later
+refresh with it answers `null`.
+
 `RedisRefreshTokenStore` (since 0.15.0) keeps one Redis hash per sign-in, holding the current and
 the previous token record, so its size does not grow with refreshes and each operation is one atomic
 script on one key:

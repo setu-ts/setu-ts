@@ -24,6 +24,30 @@ export function storeFault(error: unknown, source: string): unknown {
 }
 
 /**
+ * Runs one call to an application-owned store, directory or callback and
+ * classifies a failure into the HTTP answer it takes: a failure known to come
+ * before anything was sent, such as a refused connection, throws
+ * `BackendUnavailableError` (503); any other lost connection or timeout throws
+ * `BackendOutcomeUnknownError` (504), because the call may have been applied.
+ * An error that carries its own HTTP status, and one that is not recognised,
+ * is rethrown as the same reference. The original error is the `cause`.
+ *
+ * A synchronous throw is classified like a rejection.
+ *
+ * @param source - The source label for the backend-fault classification
+ * @param call - The call to the application's object
+ * @returns What the call answered
+ * @throws Whatever {@linkcode storeFault} classifies the failure into
+ */
+export async function callStore<T>(source: string, call: () => T | Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    throw storeFault(error, source);
+  }
+}
+
+/**
  * Whether `error` is an `HttpError`-shaped error carrying an integer status
  * from 400 to 599.
  *
