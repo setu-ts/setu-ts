@@ -217,8 +217,10 @@ describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () 
       }
       const from = next;
       for (; next < from + 20; next++) await broker.publish(topic, { n: next });
-      await waitFor(() => received.includes(next - 1), 'the last message');
-      expect(received.filter((n) => n >= from).toSorted((a, b) => a - b)).toEqual(
+      const late = (): number[] => received.filter((n) => n >= from);
+      // The receivers may finish out of order, so the last one is not enough.
+      await waitFor(() => late().length >= 20, 'every message after the recovery');
+      expect(late().toSorted((a, b) => a - b)).toEqual(
         Array.from({ length: 20 }, (_, index) => from + index),
       );
       expect(new Set(received).size).toBe(received.length);
