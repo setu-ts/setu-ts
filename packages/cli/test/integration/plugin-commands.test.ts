@@ -337,6 +337,7 @@ describe('plugin commands against a real kernel application', () => {
     await writeFile(
       `${dir}/setu.config.ts`,
       [
+        "import { ConfigPlugin } from '@setu-ts/config-plugin';",
         'export function createApp() {',
         '  return createApplication({',
         "    plugins: [ConfigPlugin({ envFilePath: ['cfg/secrets.env'] })],",

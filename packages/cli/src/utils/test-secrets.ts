@@ -125,7 +125,7 @@ export async function planTestSecrets(
     for (const [name, value] of Object.entries(request.values ?? {}))
       if (unset(name))
         deps.log(
-          `${ENV_TEST_FILE} is this project's own, so it was left alone: add ${name}=${value} there. Until then, tests that start the application stop with an error when ${name} is set.`,
+          `${ENV_TEST_FILE} is this project's own, so it was left alone: add ${name}=${value} there.`,
         );
     return (await planLoading(deps, request)) ? existing : undefined;
   }

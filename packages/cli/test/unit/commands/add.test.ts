@@ -1092,7 +1092,9 @@ describe('M139d add request and backend contracts', () => {
     async (arm) => {
       const h = harness({
         '/app/package.json': '{}',
-        '/app/setu.config.ts': "const options = {envFilePath: ['env/first.env', 'env/local.env']};",
+        '/app/setu.config.ts':
+          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+          "export const plugins = [ConfigPlugin({ envFilePath: ['env/first.env', 'env/local.env'] })];",
       });
       expect(await h.run(['database', '--type', arm])).toBe(0);
       const source = h.read(`/app/${arm}.config.ts`);
@@ -1764,7 +1766,7 @@ describe('M121 transport additions', () => {
   it('does not take an unrelated object with the same literal for the configured call', async () => {
     const source = `import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' };
-export function createApp(): IKernelApplication {
+export function createApp(_env?: unknown, devtool?: { plugins?: readonly IPlugin[] }): IKernelApplication {
   return createApplication({ plugins: [MessagingPlugin(), ...(devtool?.plugins ?? [])] });
 }
 `;
@@ -2246,8 +2248,14 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
     expect(listed.out.join('\n')).toContain('Added REDIS_URL to .env and .env.example.');
 
     for (const [value, reason] of [
-      ['envFilePath: process.env.ENV_FILE', 'names its dotenv file in a form the CLI cannot read'],
-      ["envFileOptional: true, other: '.env'", 'loads no dotenv file (no envFilePath)'],
+      [
+        'envFilePath: process.env.ENV_FILE',
+        'The CLI cannot tell which dotenv file setu.config.ts loads',
+      ],
+      [
+        "envFileOptional: true, other: '.env'",
+        'setu.config.ts loads no dotenv file (no envFilePath)',
+      ],
     ] as const) {
       const h = await scaffold();
       const before = await retarget(h, value);
@@ -2255,9 +2263,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
       expect(await h.run(['queue', '--queue', 'redis', '--dir', '/app/portal'])).toBe(0);
       expect(h.read('/app/portal/.env')).toBe(before);
       expect(h.read('/app/portal/.env.example')).toBe(example);
-      expect(h.out.join('\n')).toContain(
-        `setu.config.ts ${reason}; set REDIS_URL where the app reads it.`,
-      );
+      expect(h.out.join('\n')).toContain(`${reason}; set REDIS_URL where the app reads it.`);
       expect(h.out.join('\n')).not.toContain('Added REDIS_URL');
     }
   });
@@ -2919,7 +2925,10 @@ const CLASS_BASED_MANIFEST = JSON.stringify(
 /** The class-based config with its decorator wiring removed: a functional scaffold. */
 const FUNCTIONAL_CONFIG = `import { createApplication } from '@setu-ts/kernel';
 
-export function createApp() {
+export function createApp(
+  _env?: Readonly<Record<string, unknown>>,
+  devtool?: { plugins?: readonly IPlugin[] },
+) {
   return createApplication({
     plugins: [
       ...(devtool?.plugins ?? []),
@@ -2932,7 +2941,10 @@ const CLASS_BASED_INGRESS_CONFIG = `import { createApplication } from '@setu-ts/
 import { DecoratorPlugin } from '@setu-ts/decorator-plugin';
 import { INGRESS_HANDLERS } from './src/ingress/index.ts';
 
-export function createApp() {
+export function createApp(
+  _env?: Readonly<Record<string, unknown>>,
+  devtool?: { plugins?: readonly IPlugin[] },
+) {
   return createApplication({
     plugins: [
       DecoratorPlugin({
@@ -3779,7 +3791,7 @@ describe('runAddCommand', () => {
   // the configuration still read it — a TS2339 produced entirely by CLI commands.
   it('keeps the backplane row across a later add', async () => {
     const source = CLASS_BASED_INGRESS_CONFIG.replace(
-      'export function createApp() {',
+      'export function createApp(\n  _env?: Readonly<Record<string, unknown>>,\n  devtool?: { plugins?: readonly IPlugin[] },\n) {',
       `export function createApp(\n  devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },\n): IKernelApplication {`,
     );
     const h = harness({
@@ -3857,7 +3869,7 @@ describe('runAddCommand', () => {
 
   it('refreshes an opted-in source module and gates the newly wired plugin', async () => {
     const source = CLASS_BASED_INGRESS_CONFIG.replace(
-      'export function createApp() {',
+      'export function createApp(\n  _env?: Readonly<Record<string, unknown>>,\n  devtool?: { plugins?: readonly IPlugin[] },\n) {',
       `export function createApp(\n  devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },\n): IKernelApplication {`,
     );
     const h = harness({
@@ -7289,7 +7301,7 @@ describe('account-flow choices', () => {
     // A functional config whose one provider call lives at module level, bound to
     // a const passed in `plugins`.
     const moduleCall = (call: string, imp: string): string =>
-      `import { createApplication } from '@setu-ts/kernel';\n${imp}\nconst made = ${call};\n\nexport function createApp() {\n  return createApplication({\n    plugins: [made, ...(devtool?.plugins ?? [])],\n  });\n}\n`;
+      `import { createApplication } from '@setu-ts/kernel';\n${imp}\nconst made = ${call};\n\nexport function createApp(\n  _env?: Readonly<Record<string, unknown>>,\n  devtool?: { plugins?: readonly IPlugin[] },\n) {\n  return createApplication({\n    plugins: [made, ...(devtool?.plugins ?? [])],\n  });\n}\n`;
     // A starter config with the given options and an optional registered call.
     const starterConfig = (
       starterSymbol: string,
@@ -7371,10 +7383,19 @@ describe('account-flow choices', () => {
         notContains: ['was not merged', ...armWords],
       },
       // — rest starter (createRestApp) —
+      // The spread holds only literals the env reader can prove carry no
+      // `config` arm, so the dotenv resolution stays readable while the
+      // registration itself cannot be split.
       {
         name: 'rest starter, unreadable options and no call: the registration is unconfirmed',
         command: authCmd,
-        config: starterConfig('createRestApp', 'rest-starter', '{ ...shared }', '', undefined),
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ ...{ port: 3000 } }',
+          '',
+          undefined,
+        ),
         rerun: false,
         expectedCalls: 0,
         contains: ['Could not confirm signedValues in setu.config.ts; check'],
@@ -7386,7 +7407,7 @@ describe('account-flow choices', () => {
         config: starterConfig(
           'createRestApp',
           'rest-starter',
-          '{ ...shared }',
+          '{ ...{ port: 3000 } }',
           authImport,
           'AuthPlugin({ jwt: {} })',
         ),
@@ -7566,7 +7587,7 @@ export function legacy() {
         notContains: ["in the existing SessionPlugin call's options"],
       },
       {
-        name: 'a config the CLI cannot parse: could not confirm, never silent',
+        name: 'a config the CLI cannot parse: no dotenv file is guessed, never silent',
         command: authCmd,
         config: `import { createApplication } from '@setu-ts/kernel';
 import { AuthPlugin } from '@setu-ts/auth-plugin';
@@ -7578,9 +7599,11 @@ const broken = ;
         rerun: false,
         expectedCalls: 1,
         contains: [
-          'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+          'Set JWT_SECRET where the app reads configuration; its dotenv path could not be determined.',
+          'Set SIGNING_SECRET where the app reads configuration; its dotenv path could not be determined.',
+          'The CLI could not tell which dotenv file setu.config.ts loads, so signedValues was not added.',
         ],
-        notContains: ['was not merged', ...armWords],
+        notContains: ['was not merged', 'names no dotenv file', ...armWords],
       },
       {
         name: 'a config the CLI cannot parse: session could not confirm, never silent',

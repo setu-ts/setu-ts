@@ -25,6 +25,7 @@ const CONFIG_ABSENT = ['export function createApp() {', '  return null;', '}', '
 
 /** A configuration declaring two dotenv files, in that order. */
 const CONFIG_TWO_PATHS = [
+  "import { ConfigPlugin } from '@setu-ts/config-plugin';",
   'export function createApp() {',
   '  return createApplication({',
   "    plugins: [ConfigPlugin({ envFilePath: ['first.env', 'second.env'], envFileOptional: true })],",
@@ -35,6 +36,7 @@ const CONFIG_TWO_PATHS = [
 
 /** A configuration whose `envFilePath` is a variable: unreadable by design. */
 const CONFIG_UNREADABLE = [
+  "import { ConfigPlugin } from '@setu-ts/config-plugin';",
   'const chosen = pickEnvFile();',
   'export function createApp() {',
   '  return createApplication({ plugins: [ConfigPlugin({ envFilePath: chosen })] });',

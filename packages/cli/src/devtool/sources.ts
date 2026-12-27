@@ -8,12 +8,12 @@ import { scanArtifacts } from '../utils/artifact-scanner.ts';
 import { renderPluginCall } from '../utils/render-call.ts';
 import { scanSeamSpecs } from '../seams/registry.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
-import { configuredEnvFilePath } from '../templates/env-file.ts';
+import { configuredEnvFilePath } from '../diagnostics/env-declaration.ts';
 import { escapeName } from '../utils/names.ts';
 import { FRAMEWORK_PACKAGES } from '../framework-packages.ts';
+import { DEVTOOL_SOURCES_MODULE } from '../constants.ts';
 
-/** CLI-owned policy module, refreshed when a plugin is installed. */
-export const DEVTOOL_SOURCES_MODULE = 'src/devtool/diagnostics.ts';
+export { DEVTOOL_SOURCES_MODULE };
 
 /** Names the CLI can approve without executing application code. */
 export interface IDevtoolSourceNames {
@@ -1374,7 +1374,7 @@ export async function readDevtoolSourceNames(
     }
   }
   let envKeys: readonly string[] = [];
-  const configuredPath = configuredEnvFilePath(config);
+  const configuredPath = await configuredEnvFilePath(config);
   const envExample = `${configuredPath ?? '.env'}.example`;
   try {
     const env = new TextDecoder().decode(await fs.readFile(joinPath(dir, envExample)));
