@@ -275,8 +275,8 @@ The rate limit allows 20 requests per minute from one client, counted across bot
 client is counted by its address and an IPv6 client by its /64 network, because one subscriber
 usually holds a whole /64. The count is kept in this process.
 
-Behind a proxy, all clients would share one count. Before you deploy, configure your trusted proxies
-as [rate limiting](./auth-limits-events.md#rate-limiting) describes.
+Behind a proxy, all clients would share one count. Before you deploy, list your trusted proxies as
+[Behind a reverse proxy](./deployment.md#behind-a-reverse-proxy) shows.
 
 ```typescript
 // src/auth/routes.ts
@@ -366,7 +366,11 @@ caller could otherwise register new accounts to get more password attempts.
 ```text
 // setu.config.ts
 // replace:       AuthPlugin({ jwt: {}, rbac: { roles: {} } }),
-      AuthPlugin({ jwt: {}, rbac: { roles: {} }, middleware: { exclude: [/^\/auth\//] } }),
+      AuthPlugin({
+        jwt: {},
+        rbac: { roles: {} },
+        middleware: { exclude: [/^\/auth\/(login|register)\/?$/] },
+      }),
 ```
 
 Put `requireAuth()` first in each bookmark route's middleware list. Middleware runs before the route

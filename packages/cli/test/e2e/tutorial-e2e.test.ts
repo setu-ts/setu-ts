@@ -106,6 +106,19 @@ async function checkDocument(origin: string): Promise<void> {
   });
 }
 
+async function remainingLogins(origin: string, token?: string): Promise<number> {
+  const response = await fetch(`${origin}/auth/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify({ email: 'reader@example.com', password: 'example-only-password' }),
+  });
+  expect(response.status, await response.text()).toBe(200);
+  return Number(/;r=(\d+)/.exec(response.headers.get('ratelimit') ?? '')?.[1]);
+}
+
 async function checkPersistedBookmark(origin: string, created: Bookmark): Promise<void> {
   const unauthenticated = await fetch(`${origin}/bookmarks`);
   expect(unauthenticated.status).toBe(401);
@@ -124,6 +137,9 @@ async function checkPersistedBookmark(origin: string, created: Bookmark): Promis
   });
   expect(taken.status, await taken.text()).toBe(409);
   const { accessToken } = (await login.json()) as { accessToken: string };
+  // A signed-in caller spends the same budget: the limit counts the address, not the user.
+  const anonymous = await remainingLogins(origin);
+  expect(await remainingLogins(origin, accessToken)).toBe(anonymous - 1);
   const headers = { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' };
   const url = `${origin}/bookmarks/${created.id}`;
   const response = await fetch(url, { headers });

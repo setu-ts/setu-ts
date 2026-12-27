@@ -421,8 +421,8 @@ export function loader({ context }: { context: { get<V>(key: RouterContextKey<V>
 
 A generated module's `/api` routes guard on `src/shared/require-signed-in.ts`. Test
 `ctx.request.user` — the principal the auth middleware set — and keep the 401 answer exactly as
-rendered. `authenticationFailureInit` gives the `503` for a request whose sign-in could not be
-checked:
+rendered. `authenticationFailureInit` gives the `503` or `500` for a request whose sign-in could not
+be checked:
 
 ```typescript
 import { authenticationFailureInit, respondWithError } from '@setu-ts/common';
@@ -841,7 +841,7 @@ A password-only application sets `providers: []` with `mfa` and records its own 
 auth-session capability, the pending state and the logout route.
 
 ```typescript
-import { authenticationFailureInit, CAPABILITIES, respondWithError } from '@setu-ts/common';
+import { authenticationFailureInit, CAPABILITIES } from '@setu-ts/common';
 import type { IAuthSessionService, IRequestContext } from '@setu-ts/common';
 import { AuthPlugin, MemoryTotpStore, requireMfa, TotpService } from '@setu-ts/auth-plugin';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
@@ -891,10 +891,11 @@ function enrollingPrincipal(ctx: IRequestContext): string | null {
   return ctx.request.user?.id ?? auth.pending(ctx)?.principal.id ?? null;
 }
 
-// 503 when the sign-in could not be checked, 401 when there is none.
-function refuse(ctx: IRequestContext): void {
-  const signInFirst = { status: 401, title: 'Unauthorized', detail: 'Sign in first.' };
-  respondWithError(ctx, authenticationFailureInit(ctx) ?? signInFirst);
+// 503 or 500 when the sign-in could not be checked, 401 when there is none.
+function refuse(ctx: IRequestContext) {
+  const failure = authenticationFailureInit(ctx);
+  const error = failure?.detail ?? 'sign in first';
+  return ctx.response.status(failure?.status ?? 401).json({ error });
 }
 
 app.router.post('/mfa/enrol', async (ctx) => {
