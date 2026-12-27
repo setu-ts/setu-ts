@@ -26,6 +26,7 @@ import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication, InjectRequest, InjectResponse } from '@setu-ts/kernel';
 import { errorHandler } from '@setu-ts/exceptions';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
+import { SessionPlugin } from '@setu-ts/session-plugin';
 
 import {
   AuthPlugin,
@@ -55,7 +56,7 @@ import type {
   StoredPasskey,
 } from '../../src/index.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
-import { buildAccountApp, linkOf, tokenOf } from '../fixtures/account-app.ts';
+import { buildAccountApp, linkOf, SESSION_SECRET, tokenOf } from '../fixtures/account-app.ts';
 import type { AccountApp, RecordingMailer } from '../fixtures/account-app.ts';
 import { MemoryDirectory } from '../fixtures/account-app.ts';
 import { buildPasskeyApp, CookieJar, ORIGIN } from '../fixtures/passkey-app.ts';
@@ -799,6 +800,7 @@ describe('an application-owned store outage', () => {
         async () => {
           const outage = await buildPasskeyOutage();
           const jar = new CookieJar();
+          await jar.postJson(outage.app, '/password-login', {});
           const authenticator = await registerPasskey(outage, jar);
           const body = await assertionOf(outage, jar, authenticator);
           outage.store.arm('findById', 2);
@@ -811,6 +813,7 @@ describe('an application-owned store outage', () => {
         async () => {
           const outage = await buildPasskeyOutage();
           const jar = new CookieJar();
+          await jar.postJson(outage.app, '/password-login', {});
           const authenticator = await registerPasskey(outage, jar);
           const body = await assertionOf(outage, jar, authenticator);
           outage.store.arm('updateCounter', 1);
@@ -857,6 +860,7 @@ describe('an application-owned store outage', () => {
           signIn: { providers: [], sessionStamp: () => stamp.run(() => Promise.resolve('v1')) },
         },
         logger,
+        plugins: [errorHandlerPlugin],
       });
       const flows = account.app.services.get<IAccountFlows>(CAPABILITIES.ACCOUNT_FLOWS);
       account.app.router.post('/request-reset', async (ctx) => {
@@ -918,11 +922,12 @@ describe('an application-owned store outage', () => {
         'answers 503 when the token lookup findById of verifyEmail() fails',
         async (outage) => {
           const token = await verificationTokenOf(outage);
-          outage.directory.arm('findById', 1);
+          // Call 1 mailed the token.
+          outage.directory.arm('findById', 2);
           await expectRefused503(
             await outage.app.inject({ method: 'POST', url: '/verify-email', body: { token } }),
           );
-          expect(outage.directory.callsOf('findById')).toBe(1);
+          expect(outage.directory.callsOf('findById')).toBe(2);
         },
       ],
       [
@@ -999,7 +1004,8 @@ describe('an application-owned store outage', () => {
       await expect(outage.flows.requestPasswordReset('alice@example.com')).resolves.toBeUndefined();
       await vi.waitFor(() => expect(outage.mailer.sent).toHaveLength(1));
 
-      outage.directory.arm('findByEmail', 1);
+      // Call 1 delivered the first mail.
+      outage.directory.arm('findByEmail', 2);
       const answer = await outage.app.inject({ method: 'POST', url: '/request-reset' });
       expect(answer.statusCode).toBe(200);
       expect(answer.body).not.toContain('ECONNREFUSED');
@@ -1010,7 +1016,7 @@ describe('an application-owned store outage', () => {
           outage.logger.lines.some((line) => line.includes('password reset delivery failed')),
         ).toBe(true),
       );
-      expect(outage.directory.callsOf('findByEmail')).toBe(1);
+      expect(outage.directory.callsOf('findByEmail')).toBe(2);
       const failures = outage.logger.lines.filter((line) =>
         line.includes('password reset delivery failed'),
       );
@@ -1191,8 +1197,11 @@ describe('an application-owned store outage', () => {
       const app = createApplication({
         plugins: [
           RuntimePlugin(),
+          SessionPlugin({ secret: SESSION_SECRET, store: 'memory' }),
           AuthPlugin({
             jwt: { secret: 'local-verify-jwt-secret-at-least-32-chars' },
+            // `signIn` is what registers the event source this case listens to.
+            signIn: { providers: [] },
             local: { verify: () => verify.run(() => Promise.resolve(null)) },
           }),
         ],
