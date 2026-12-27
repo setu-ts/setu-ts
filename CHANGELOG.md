@@ -362,8 +362,8 @@ All notable changes to this project are documented here. The format follows
   when the application stops; it kept the process running.
 - **auth-plugin** (#662) — Stricter validation of identity values, options, keys, and provider and
   store answers; `503` while a sign-in store is down.
-- **cli** (PR pending) — In a new full-stack project, the sign-in guard and the README say how to
-  answer `503` or `500` for a sign-in that could not be checked.
+- **cli** (#665) — In a new full-stack project, the sign-in guard and the README say how to answer
+  `503` or `500` for a sign-in that could not be checked.
 - **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
   answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
