@@ -328,10 +328,13 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job that only
   generates need not set it.
 - A SQLite database file is added to `.gitignore` and `.dockerignore`. So is one that `.env.test` or
-  the project's dotenv file names in `DATABASE_URL` by a relative path inside the project; for a
-  name with other characters than ASCII letters, digits and `_./-`, the run asks you to add it.
+  a dotenv file in `envFilePath` names in `DATABASE_URL` by a relative path inside the project. When
+  the CLI cannot read `envFilePath`, add that file yourself.
+- The run asks you to add the file when its name has other characters than ASCII letters, digits and
+  `_./-`, or when it cannot tell which file the address names, such as one with `${…}`.
 - In a workspace member, those files are recorded under the member's `deploy.dockerignore` in
-  `setu.workspace.json` and written to the root `.dockerignore`, the one its image build reads.
+  `setu.workspace.json` and written to the root `.dockerignore`, the one its image build reads. Run
+  `setu sync` at the workspace root after you add one there yourself.
 - Drizzle's `drizzle/` output is added to `.prettierignore`. On Deno the config's `out` folder, or
   `drizzle/` when it names none, is added to `fmt.exclude` in `deno.json` instead. That needs an
   `out` that `setu` can read: a relative path inside the project, of ASCII letters, digits and

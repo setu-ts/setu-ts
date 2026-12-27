@@ -510,6 +510,8 @@ export type DatabaseFilePath =
   | { readonly kind: 'inside'; readonly path: string }
   /** A file inside the project whose name no ignore entry may hold. */
   | { readonly kind: 'unwritable' }
+  /** An address holding `${`: it may name a project file once expanded. */
+  | { readonly kind: 'unresolved' }
   /** No file in the project: in memory, another server, or outside the project. */
   | { readonly kind: 'outside' };
 
@@ -523,16 +525,17 @@ export type DatabaseFilePath =
  * list a file the other refuses. A `file:` URL counts when its path, without
  * its query, stays inside the project and an ignore entry can spell it: ASCII
  * letters, digits and `_`, `.`, `/`, `-` only. Anything else either names no
- * file to keep out (`:memory:`, another server, a path outside the project,
- * an address holding `${`, which the loader expands before any driver reads it)
- * or cannot be written and is reported for the developer to add by hand.
+ * file to keep out (`:memory:`, another server, a path outside the project) or
+ * is reported for the developer to add by hand: a name no entry can spell, and
+ * an address holding `${`, which is expanded before any driver reads it.
  *
  * @param address - A database address as a dotenv value holds it
  * @returns What the address means for the ignore files
  * @since 0.15.0
  */
 export function databaseFilePath(address: string): DatabaseFilePath {
-  if (!address.startsWith('file:') || address.includes('${')) return { kind: 'outside' };
+  if (address.includes('${')) return { kind: 'unresolved' };
+  if (!address.startsWith('file:')) return { kind: 'outside' };
   const own = posix.normalize(address.slice('file:'.length).split('?')[0]!);
   // Absolute, escaping the project, or SQLite's in-memory database: nothing to keep out.
   if (/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) return { kind: 'outside' };

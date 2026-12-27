@@ -14715,11 +14715,12 @@ setu adopt --port 4000     # my-service becomes a workspace holding apps/my-serv
 It moves the files that belong to the service, from a fixed list rather than a directory walk:
 manifests, entries, `setu.config.ts`, tool settings, `src/`, `app/`, `test/`, `docker/`,
 `Dockerfile`, `.dockerignore`, `.env.test`, `main.dev.ts`, `public/`, the Drizzle and Prisma config
-and folders, `components.json`, the configured dotenv pair and the encrypted credentials file. A
-workspace has one lockfile and one history, both at the top, so `.git`, CI configuration,
-`deno.lock` and `node_modules` stay at the root. Anything else stays too, and the run lists it. A
-credentials file configured in a `.git`, `.setu-ts` or `node_modules` folder is not moved, unless a
-folder around it moves; nor is a configured path that is itself a folder.
+and folders, `components.json`, the dotenv pair when `envFilePath` names one file the CLI can read,
+and the encrypted credentials file. A workspace has one lockfile and one history, both at the top,
+so `.git`, CI configuration, `deno.lock` and `node_modules` stay at the root. Anything else stays
+too, and the run lists it. A credentials file configured in a `.git`, `.setu-ts` or `node_modules`
+folder is not moved, unless a folder around it moves; nor is a configured path that is itself a
+folder.
 
 The workspace records the broker the project's `MessagingPlugin` (or, without messaging,
 `QueuePlugin`) names, or `memory` with the reason. A broker address that is more than a host, port

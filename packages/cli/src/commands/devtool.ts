@@ -185,7 +185,7 @@ async function planNodeManifestWrite(
     }
   }
   const declaration = await envFileDeclaration(configSource);
-  // A declaration that is not literal paths does not end the command here: the
+  // A declaration the reader cannot follow does not end the command here: the
   // planner keeps an existing script of the CLI's shape with its preload and
   // valid env-file paths (never recomputed from a guess), and every other case
   // is refused with the line to write.

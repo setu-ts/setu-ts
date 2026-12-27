@@ -380,12 +380,25 @@ export async function planAdoption(
     declaration.kind === 'paths' && declaration.paths.length === 1
       ? declaration.paths[0]
       : undefined;
-  if (configuredPath === undefined && declaration.kind !== 'absent')
+  const memberIgnore = joinPath(memberRoot, '.gitignore');
+  if (declaration.kind === 'unreadable')
     notes.push(
-      `${CONFIG_MODULE} ${declaration.kind === 'paths' ? 'names several dotenv files' : 'names its dotenv file in a form the CLI cannot read'}, ` +
-        `so none was moved: move each one the application loads into ${memberRoot} by hand and list it in ` +
-        `${joinPath(memberRoot, '.gitignore')}.`,
+      `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads: move each one the application loads that is ` +
+        `still at the root into ${memberRoot} by hand, and list it in ${memberIgnore}.`,
     );
+  else if (declaration.kind === 'paths' && configuredPath === undefined) {
+    // `.env.test` is committed; it and a file in a folder that moves are moved already.
+    const own = declaration.paths.filter((path) => !isEnvTestPath(path));
+    const left = own.filter((path) => !files.some((file) => file.from === path));
+    if (own.length > 0)
+      notes.push(
+        `${CONFIG_MODULE} names several dotenv files. ` +
+          (left.length > 0
+            ? `Move those you have of ${left.join(', ')} into ${memberRoot} by hand, and list `
+            : 'List ') +
+          `${own.join(', ')} in ${memberIgnore}.`,
+      );
+  }
   // Inside a folder that moves, the file goes with it and its path still holds.
   const movesWithFolder =
     configuredPath?.includes('/') === true &&

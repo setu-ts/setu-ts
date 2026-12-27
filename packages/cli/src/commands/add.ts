@@ -99,7 +99,7 @@ import {
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
-import { configNamesEnvTest, ENV_TEST_FILE } from '../templates/env-test-file.ts';
+import { configNamesEnvTest, ENV_TEST_FILE, isEnvTestPath } from '../templates/env-test-file.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -6406,29 +6406,33 @@ async function addOne(
       // writes, the one .env.test names, and the one the project's dotenv file holds.
       const files = new Set<string>();
       const unspelled: string[] = [];
+      const unresolved: string[] = [];
+      const keepOut = (address: string, from: string) => {
+        const file = databaseFilePath(address);
+        if (file.kind === 'inside') files.add(file.path);
+        else if (file.kind === 'unwritable') unspelled.push(from);
+        else if (file.kind === 'unresolved') unresolved.push(from);
+      };
       const localFile = databaseFilePath(config.localUrl);
       if (localFile.kind === 'inside') {
         files.add(localFile.path);
         // testUrl is a file: URL exactly when the local one is.
         const testFile = databaseFilePath(testUrl);
         if (testFile.kind === 'inside') files.add(testFile.path);
-        const testOwn = databaseFilePath(testAddress ?? '');
-        if (testOwn.kind === 'inside') files.add(testOwn.path);
-        else if (testOwn.kind === 'unwritable') unspelled.push(ENV_TEST_FILE);
-        // The dotenv file's own value counts when it already assigns one this run left alone.
-        if (env.envFile !== undefined) {
-          const dotenvPath = joinPath(dir, env.envFile);
+        keepOut(testAddress ?? '', ENV_TEST_FILE);
+        // The value a dotenv file already assigns counts, in every file the project
+        // loads: an earlier one overrides the one this run writes to.
+        const loaded = env.envFile === undefined ? [] : [...envPaths, env.envFile];
+        for (const envFile of new Set(loaded.filter((path) => !isEnvTestPath(path)))) {
+          const dotenvPath = joinPath(dir, envFile);
           // What the project loads is the text this run planned, else the file as it stands.
           const dotenvText =
             edits.find((edit) => edit.path === dotenvPath)?.contents ??
-            (await readProjectText(deps, dotenvPath, env.envFile));
+            (await readProjectText(deps, dotenvPath, envFile));
           if (dotenvText === null) return EXIT_ERROR;
           const held = dotenvSecret(dotenvText ?? '', 'DATABASE_URL', runtime);
-          if (held.kind === 'value') {
-            const heldFile = databaseFilePath(held.value);
-            if (heldFile.kind === 'inside') files.add(heldFile.path);
-            else if (heldFile.kind === 'unwritable') unspelled.push(env.envFile);
-          }
+          if (held.kind === 'value') keepOut(held.value, envFile);
+          else if (held.kind !== 'absent') unresolved.push(envFile);
         }
       }
       // Where a name no ignore entry can spell belongs: in a member the member's own
@@ -6437,9 +6441,15 @@ async function addOne(
         workspace === undefined
           ? '.gitignore and .dockerignore'
           : `.gitignore and deploy.dockerignore in ${WORKSPACE_MANIFEST}`;
+      const afterwards =
+        workspace === undefined ? '' : ', then run setu sync at the workspace root';
       for (const from of unspelled)
         deps.log(
-          `  The file ${escapeName(from)} names was not added to ${byHand}: add it and its -* companions there.`,
+          `  The file ${escapeName(from)} names was not added to ${byHand}: add it and its -* companions there${afterwards}.`,
+        );
+      for (const from of unresolved)
+        deps.log(
+          `  The CLI cannot tell which database DATABASE_URL in ${escapeName(from)} names. If it is a file in the project, add it and its -* companions to ${byHand}${afterwards}.`,
         );
       for (const file of files) {
         for (const ignore of ['.gitignore', '.dockerignore'] as const)

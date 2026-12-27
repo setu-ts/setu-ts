@@ -852,7 +852,8 @@ The member's `.gitignore` also repeats the project's own `.gitignore` rules when
 something that moved. A multi-segment `envFilePath` inside a folder that moves, such as `src/`, goes
 with it, and the member's `.gitignore` names it. Any other is left at the root with the step
 printed: move it by hand and add an ignore rule beside it, because a pattern containing a slash is
-anchored to its directory and the root rule would stop matching after the move.
+anchored to its directory and the root rule would stop matching after the move. When `envFilePath`
+lists several files, or the CLI cannot read it, the step for those still at the root is printed too.
 
 #### Pin the base image and pnpm
 

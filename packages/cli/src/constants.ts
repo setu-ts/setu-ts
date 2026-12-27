@@ -166,3 +166,15 @@ export const CONFIG_MODULE = 'setu.config.ts';
 
 /** The factory export {@linkcode CONFIG_MODULE} must provide. */
 export const CONFIG_EXPORT = 'createApp';
+
+/**
+ * The plugin lists the CLI writes into a project: the export a configuration
+ * uses and the specifier it imports the list by. Kept here, where nothing is
+ * imported, because both the renderers and the configuration readers need them.
+ */
+export const GENERATED_PLUGIN_LISTS = {
+  /** `src/plugins/index.ts`, kept by `setu generate plugin`. */
+  plugins: { name: 'GENERATED_PLUGINS', specifier: './src/plugins/index.ts' },
+  /** A workspace member's transport module. */
+  transport: { name: 'transportPlugins', specifier: './src/transport/index.ts' },
+} as const;

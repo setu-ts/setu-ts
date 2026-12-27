@@ -13,8 +13,8 @@ All notable changes to this project are documented here. The format follows
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **BREAKING — runtime** (#PENDING) — On Deno, an application that stops on `SIGHUP` ends with that
-  signal, so its exit status is 129 whatever code it exits with, and `deno run --watch` no longer
-  keeps running after its terminal closes
+  signal, so its exit status is 129 whatever code it passes to `runtime.exit()`, and
+  `deno run --watch` no longer keeps running after its terminal closes
   ([upgrade step](docs/upgrading.md#a-deno-application-ends-with-sighup-after-its-terminal-closes)).
 
 ### Added
@@ -209,8 +209,9 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **cli** (#PENDING) — `setu add database` for SQLite in a workspace member records the database
-  files in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. The
-  file the project's dotenv file names is listed too, in a member and in a single project.
+  files in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A
+  file that a loaded dotenv file names is listed too, in a member and in a single project
+  ([upgrade step](docs/upgrading.md#keep-a-members-sqlite-files-out-of-its-image)).
 - **cli** (#PENDING) — Commands that write keys and secrets read `envFilePath` from the parsed
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names

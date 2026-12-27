@@ -460,6 +460,29 @@ describe('a workspace member keeps its file database out of the image', () => {
     expect(m.fs.projectWrites.length).toBeGreaterThan(before);
   });
 
+  it('lists the file every loaded dotenv file names, the first one included', async () => {
+    const m = await member();
+    const config = `${m.dir}/setu.config.ts`;
+    await m.fs.writeFile(
+      config,
+      new TextEncoder().encode(
+        m.fs.read(config).replace("envFilePath: '.env'", "envFilePath: ['.env.local', '.env']"),
+      ),
+    );
+    await m.fs.writeFile(
+      `${m.dir}/.env.local`,
+      new TextEncoder().encode('DATABASE_URL=file:./mine.db\n'),
+    );
+    await m.fs.writeFile(
+      `${m.dir}/.env`,
+      new TextEncoder().encode('DATABASE_URL=file:a.db\nDATABASE_URL=file:b.db\n'),
+    );
+    expect(await m.run(ADD, m.dir), m.out.join('\n')).toBe(0);
+    expect(m.fs.read(`${m.dir}/.gitignore`).split('\n')).toContain('mine.db');
+    expect(m.rootDockerignore().split('\n')).toContain('apps/api/mine.db');
+    expect(m.out.join('\n')).toContain('cannot tell which database DATABASE_URL in .env names');
+  });
+
   it('plans the same member files for --dry-run and says nothing was added', async () => {
     const m = await member();
     const writesBefore = m.fs.projectWrites.length;
@@ -476,6 +499,7 @@ describe('a workspace member keeps its file database out of the image', () => {
     readonly address: string;
     readonly path: string | undefined;
     readonly byHand: boolean;
+    readonly unresolved?: true;
   }[] = [
     { address: 'file:mine.db', path: 'mine.db', byHand: false },
     { address: 'file:./mine.db', path: 'mine.db', byHand: false },
@@ -488,7 +512,8 @@ describe('a workspace member keeps its file database out of the image', () => {
     { address: 'file::memory:?cache=shared', path: undefined, byHand: false },
     { address: 'libsql://ws.example.dev/db', path: undefined, byHand: false },
     { address: 'postgresql://u:hidden@db/app', path: undefined, byHand: false },
-    { address: 'file:${DB}.db', path: undefined, byHand: false },
+    { address: 'file:${DB}.db', path: undefined, byHand: false, unresolved: true },
+    { address: '${DB}', path: undefined, byHand: false, unresolved: true },
     { address: 'file:./shared.db copy', path: undefined, byHand: true },
   ];
 
@@ -516,6 +541,10 @@ describe('a workspace member keeps its file database out of the image', () => {
           text.includes(`The file ${source} names was not added to .gitignore and .dockerignore`),
           form.address,
         ).toBe(form.byHand);
+        expect(
+          text.includes(`cannot tell which database DATABASE_URL in ${source} names`),
+          form.address,
+        ).toBe(form.unresolved === true);
         // A name the run cannot spell is never printed.
         expect(text.includes('shared.db copy'), form.address).toBe(false);
       }
@@ -556,10 +585,14 @@ describe('a workspace member keeps its file database out of the image', () => {
         const text = m.out.join('\n');
         expect(
           text.includes(
-            `The file ${source} names was not added to .gitignore and deploy.dockerignore in setu.workspace.json`,
+            `The file ${source} names was not added to .gitignore and deploy.dockerignore in setu.workspace.json: add it and its -* companions there, then run setu sync at the workspace root.`,
           ),
           form.address,
         ).toBe(form.byHand);
+        expect(
+          text.includes(`cannot tell which database DATABASE_URL in ${source} names`),
+          form.address,
+        ).toBe(form.unresolved === true);
         expect(text.includes('shared.db copy'), form.address).toBe(false);
       }
     },

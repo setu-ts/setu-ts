@@ -1218,22 +1218,33 @@ describe('runAdoptCommand', () => {
     });
 
     it.each([
-      ["'app.' + 'env'", 'names its dotenv file in a form the CLI cannot read'],
-      ["['.env.local', '.env']", 'names several dotenv files'],
-    ])('moves no dotenv file for envFilePath: %s, and prints the step', async (value, reason) => {
+      [
+        "'app.' + 'env'",
+        'The CLI cannot tell which dotenv file setu.config.ts loads: move each one the application loads that is still at the root into apps/svc by hand, and list it in apps/svc/.gitignore.',
+      ],
+      [
+        "['.env.local', 'src/.env', '.env.test']",
+        'setu.config.ts names several dotenv files. Move those you have of .env.local into apps/svc by hand, and list .env.local, src/.env in apps/svc/.gitignore.',
+      ],
+      [
+        "['src/.env', '.env.test']",
+        'setu.config.ts names several dotenv files. List src/.env in apps/svc/.gitignore.',
+      ],
+    ])('leaves the dotenv file for envFilePath: %s, and prints the step', async (value, note) => {
       const h = harness({
         ...PROJECT,
         '/work/svc/setu.config.ts':
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
           `export const config = ConfigPlugin({ envFilePath: ${value} });\n`,
-        '/work/svc/.env': 'SECRET=1\n',
+        '/work/svc/.env.local': 'SECRET=1\n',
+        '/work/svc/src/.env': 'OTHER=1\n',
       });
 
-      expect(await h.run([])).toBe(0);
+      expect(await h.run([]), h.err.text()).toBe(0);
 
-      expect(h.fs.read('/work/svc/.env')).toBe('SECRET=1\n');
-      expect(h.out.text()).toContain(`setu.config.ts ${reason}, so none was moved`);
-      expect(h.out.text()).toContain('into apps/svc by hand');
+      expect(h.fs.read('/work/svc/.env.local')).toBe('SECRET=1\n');
+      expect(h.fs.read('/work/svc/apps/svc/src/.env')).toBe('OTHER=1\n');
+      expect(h.out.text()).toContain(note);
     });
 
     it('prints the by-hand note only after the conversion succeeds', async () => {

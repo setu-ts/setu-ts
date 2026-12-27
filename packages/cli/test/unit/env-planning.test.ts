@@ -101,9 +101,12 @@ describe('the path rule a database address goes through', () => {
     'file::memory:?cache=shared',
     'libsql://ws.example.dev/db',
     'postgresql://u:hidden@db/app',
-    'file:${DB}.db',
   ] as const)('reads %s as nothing to list', (address) => {
     expect(databaseFilePath(address)).toEqual({ kind: 'outside' });
+  });
+
+  it.each(['file:${DB}.db', '${DATABASE}'])('cannot tell what %s names', (address) => {
+    expect(databaseFilePath(address)).toEqual({ kind: 'unresolved' });
   });
 
   it.each([

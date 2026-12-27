@@ -106,6 +106,13 @@ the address in `.env.test`, written in full. It keeps edited files and prints wh
 
 Tests that relied on development records now start with an empty database.
 
+### Keep a member's SQLite files out of its image
+
+**Who:** Bun and Deno workspace members with `@setu-ts/database-plugin` on SQLite.
+
+Run `setu add database --type <type> --dialect sqlite` in the member again. It lists the database
+files in the root `.dockerignore`, so the member's image no longer copies them.
+
 ### Full-stack Workers tests run one file at a time
 
 **Who:** full-stack projects on Cloudflare Workers with more than one test file.
@@ -120,7 +127,8 @@ another file reads.
 
 After a `SIGHUP`, `runtime.exit()` now ends the process with that signal, whatever code you pass: a
 shell reports 129 for a clean stop (was 0) and for a failed one (was 1). Accept 129 and read the log
-to tell them apart, or send `SIGTERM`, which keeps the exit code.
+to tell them apart, or send `SIGTERM`, which keeps the exit code. `unload` listeners no longer run
+on this path. A `SIGHUP` listener you add on `Deno` yourself keeps the plain exit code.
 
 ### `serverBuild` and `serverBuildPath` are checked at start
 

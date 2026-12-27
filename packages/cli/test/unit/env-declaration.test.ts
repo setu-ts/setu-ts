@@ -29,6 +29,8 @@ import {
   BASELINE_PAIRS,
 } from '../fixtures/capture-template-baseline.ts';
 
+const SHARED_IMPORT =
+  "import { createApplication } from '@setu-ts/kernel';\nimport { shared } from './src/plugins.ts';";
 const PATHS_LOCAL: EnvFileDeclaration = { kind: 'paths', paths: ['.env.local'] };
 const PATHS_ENV: EnvFileDeclaration = { kind: 'paths', paths: ['.env'] };
 const ABSENT: EnvFileDeclaration = { kind: 'absent' };
@@ -524,6 +526,132 @@ const READINGS: readonly ReadingRow[] = [
     "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\ncreateApplication({ plugins: [a(), ...GENERATED_PLUGINS] });",
     ABSENT,
   ],
+  [
+    'a plugin list held in a name and spread from another file',
+    `${SHARED_IMPORT}\nconst plugins = [...shared, X()];\ncreateApplication({ plugins });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list another file returns',
+    `${SHARED_IMPORT}\nconst plugins = shared();\ncreateApplication({ plugins });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list joined with another',
+    `${SHARED_IMPORT}\ncreateApplication({ plugins: [X()].concat(shared) });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list copied from another',
+    `${SHARED_IMPORT}\ncreateApplication({ plugins: Array.from(shared) });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list spread on a condition',
+    `${SHARED_IMPORT}\ncreateApplication({ plugins: [X(), ...(flag ? shared : [])] });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list chosen by a condition',
+    `${SHARED_IMPORT}\ncreateApplication({ plugins: flag ? shared : [] });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list with a fallback',
+    `${SHARED_IMPORT}\ncreateApplication({ plugins: shared ?? [] });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list from a getter',
+    `${SHARED_IMPORT}\ncreateApplication({ get plugins() { return shared; } });`,
+    UNREADABLE,
+  ],
+  [
+    'application options from another file',
+    `${SHARED_IMPORT}\ncreateApplication(shared);`,
+    UNREADABLE,
+  ],
+  [
+    'application options spread from another file',
+    `${SHARED_IMPORT}\ncreateApplication({ ...shared, name: 'x' });`,
+    UNREADABLE,
+  ],
+  [
+    'plugins registered in a loop',
+    `${SHARED_IMPORT}\nfor (const plugin of shared) app.register(plugin);`,
+    UNREADABLE,
+  ],
+  [
+    'no path beside plugins from another file',
+    `${SHARED_IMPORT}\nimport { ConfigPlugin } from '@setu-ts/config-plugin';\ncreateApplication({ plugins: [ConfigPlugin(), ...shared] });`,
+    UNREADABLE,
+  ],
+  [
+    'createApp imported and exported',
+    `import { createApp } from './src/app.ts';\nexport { createApp };`,
+    UNREADABLE,
+  ],
+  [
+    'createApp named after an import',
+    `import { build } from './src/app.ts';\nexport const createApp = build;`,
+    UNREADABLE,
+  ],
+  [
+    'createApp returning what another file builds',
+    `import { build } from './src/app.ts';\nexport async function createApp() { return await build(); }`,
+    UNREADABLE,
+  ],
+  ['createApp from a workspace library', `export { createApp } from '@shop/app';`, UNREADABLE],
+  [
+    'a factory another file passes on',
+    `import { ConfigPlugin } from './src/deps.ts';\nConfigPlugin(options);`,
+    UNREADABLE,
+  ],
+  [
+    'a package loaded by a template literal',
+    `const { ConfigPlugin } = await import(\`@setu-ts/config-plugin\`);\nConfigPlugin(options);`,
+    UNREADABLE,
+  ],
+  [
+    'a project file loaded by import()',
+    `const { plugins } = await import('./src/plugins.ts');\napp.register(plugins[0]);`,
+    UNREADABLE,
+  ],
+  [
+    'a list named like the generated one',
+    `import { GENERATED_PLUGINS } from './src/mine.ts';\ncreateApplication({ plugins: GENERATED_PLUGINS });`,
+    UNREADABLE,
+  ],
+  [
+    'a path beside an instance that may be undefined',
+    `import { ConfigPlugin, loadConfig } from '@setu-ts/config-plugin';\nconst instance = remote ? await loadConfig(runtime) : undefined;\nConfigPlugin({ instance, envFilePath: '.env.local' });`,
+    UNREADABLE,
+  ],
+  [
+    'a plugin list written here behind a condition',
+    `const base = [X()];\ncreateApplication({ plugins: [...base, ...(flag ? [Y()] : [])] });`,
+    ABSENT,
+  ],
+  [
+    'two loops that bind the same name',
+    `import { GENERATED_PLUGINS } from './src/plugins/index.ts';\nfor (const generated of MIDDLEWARE) app.middleware.add(generated);\nfor (const generated of GENERATED_PLUGINS) app.register(generated);`,
+    ABSENT,
+  ],
+  [
+    'a path after a spread',
+    `${CONFIG_IMPORT}\nconst base = { envFilePath: '.env' };\nConfigPlugin({ ...base, envFilePath: '.env.local' });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a path from one plain spread',
+    `${CONFIG_IMPORT}\nconst base = { envFilePath: '.env.local' };\nConfigPlugin({ ...base });`,
+    PATHS_LOCAL,
+  ],
+  [
+    'a path from a spread that may not happen',
+    `${CONFIG_IMPORT}\nconst base = { envFilePath: '.env.local' };\nConfigPlugin({ ...(flag && base) });`,
+    UNREADABLE,
+  ],
 ];
 
 describe('reading envFilePath from the tree', () => {
@@ -741,13 +869,19 @@ describe('the walk ends on hostile shapes', () => {
         `const c${index} = { ...c${index - 1}, ...c${index - 1} };`,
         `ConfigPlugin({ envFilePath: '.env.local', ...c${index} });`,
       );
-    // Two references outside a call make each name unreadable from the start.
+    // The first name is followed no further than the chain limit.
     expect(await envFileDeclaration(lines.join('\n'))).toEqual(UNREADABLE);
     const inside = '{ ...c0, ...c0 }';
     let nested = inside;
     for (let index = 1; index < 14; index++) nested = `{ ...${nested}, ...${nested} }`;
     const source = [CONFIG_ONLY_IMPORT, 'const c0 = { x: 1 };', `ConfigPlugin(${nested});`];
     expect(await envFileDeclaration(source.join('\n'))).toEqual(UNREADABLE);
+  });
+
+  it('refuses a large object spread many times without reading it each time', async () => {
+    const members = Array.from({ length: 5000 }, (_, index) => `k${index}: 1`).join(',');
+    const source = `${CONFIG_ONLY_IMPORT}\nconst big = {${members}};\nConfigPlugin({${'...big,'.repeat(5000)}});`;
+    expect(await envFileDeclaration(source)).toEqual(UNREADABLE);
   });
 
   it('answers a chain in which each constant names the one before it twice', async () => {

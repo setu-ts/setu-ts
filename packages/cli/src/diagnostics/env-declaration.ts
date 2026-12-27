@@ -30,9 +30,9 @@
 import type { AstNode } from './ast.ts';
 import { identifierName, isNode, nodeList, stringValue, unwrapValue } from './ast.ts';
 import { loadConfigParser, parseFile } from './config-ast.ts';
-import { valueImports } from './import-bindings.ts';
-import { GENERATED_PLUGINS_EXPORT } from '../seams/plugins.ts';
-import { TRANSPORT_EXPORTS } from '../workspace/transport-module.ts';
+import { GENERATED_PLUGIN_LISTS } from '../constants.ts';
+import { findDelegatedCreateApp } from './delegated-create-app.ts';
+import { moduleExports, valueImports } from './import-bindings.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 
 /** What a configuration's `envFilePath` property says, read without executing it. */
@@ -58,6 +58,9 @@ const RECOGNIZED_EXPORTS: ReadonlyMap<string, readonly string[]> = new Map([
   ],
 ]);
 
+/** Every recognised factory's name. */
+const RECOGNIZED_NAMES: ReadonlySet<string> = new Set([...RECOGNIZED_EXPORTS.values()].flat());
+
 /** The exports whose loading options are the SECOND call argument. */
 const SECOND_ARGUMENT_EXPORTS: ReadonlySet<string> = new Set([
   'loadConfig',
@@ -69,16 +72,29 @@ function optionsIndexOf(name: string): number {
   return SECOND_ARGUMENT_EXPORTS.has(name) ? 1 : 0;
 }
 
-/** The plugin lists the CLI itself writes, which never hold a `ConfigPlugin`. */
-const GENERATED_LISTS: ReadonlySet<string> = new Set([
-  GENERATED_PLUGINS_EXPORT,
-  TRANSPORT_EXPORTS.plugins,
-]);
+/** Whether an import is a plugin list the CLI itself writes, which never holds a `ConfigPlugin`. */
+function isGeneratedList(specifier: string, imported: string | undefined): boolean {
+  return Object.values(GENERATED_PLUGIN_LISTS).some(
+    (list) => list.name === imported && list.specifier === specifier,
+  );
+}
+
+/** What the file's imports bind, by local name. */
+interface ImportedLocals {
+  /** Recognised factories. */
+  readonly functions: ReadonlyMap<string, { readonly specifier: string; readonly name: string }>;
+  /** Recognised packages imported as a namespace. */
+  readonly namespaces: ReadonlyMap<string, string>;
+  /** The generated plugin lists. */
+  readonly generatedLists: ReadonlySet<string>;
+  /** Every value import. */
+  readonly all: ReadonlySet<string>;
+}
 
 /** The follow limit, so chains and cycles end (`const a = b; const b = a`). */
 const FOLLOW_LIMIT = 8;
 
-/** How many spreads one file may make the reader resolve before it refuses. */
+/** How many spreads, and members they read, one file may cost before the reader refuses. */
 const SPREAD_WORK_LIMIT = 10_000;
 
 /** How deep the spread analysis may follow nested literals before refusing. */
@@ -156,8 +172,14 @@ interface WalkFacts {
   readonly callNodes: Set<AstNode>;
   /** Spreads resolved so far, held under {@linkcode SPREAD_WORK_LIMIT}. */
   spreadWork: number;
-  /** A factory, or the plugin list, comes from where the reader cannot look. */
+  /** A configuration package or a project module is loaded in a way the reader does not follow. */
   delegated: boolean;
+  /** The values that must be plugin lists written in this file. */
+  readonly lists: AstNode[];
+  /** The options of each `createApplication` call. */
+  readonly appOptions: AstNode[];
+  /** The names given to a `register()` call. */
+  readonly registered: Set<string>;
   /** A recognised function was used in a way that could alias it. */
   misused: boolean;
   /** Where the name `envFilePath` occurs outside a type: the node holding each use. */
@@ -203,6 +225,22 @@ interface WalkFrame {
   readonly inOptions: boolean;
   /** The declaration kind, held while descending to a declarator's pattern. */
   readonly constKind: string | undefined;
+  /** The `for … of` loops around this node, innermost first. */
+  readonly loop: LoopScope | undefined;
+}
+
+/** The name a `for … of` loop binds and the list it reads. */
+interface LoopScope {
+  readonly name: string;
+  readonly list: AstNode;
+  readonly outer: LoopScope | undefined;
+}
+
+/** The loop a statement opens for its body, or the one already open. */
+function loopScope(node: AstNode, outer: LoopScope | undefined): LoopScope | undefined {
+  if (node.type !== 'ForOfStatement' || !isNode(node.left) || !isNode(node.right)) return outer;
+  const name = identifierName(nodeList(node.left.declarations)[0]?.id);
+  return name === undefined ? outer : { name, list: node.right, outer };
 }
 
 /** The initial frame: the whole program, in value space. */
@@ -216,6 +254,7 @@ function rootFrame(program: AstNode): WalkFrame {
     binding: false,
     inOptions: false,
     constKind: undefined,
+    loop: undefined,
   };
 }
 
@@ -325,17 +364,11 @@ function isCalleeOf(parent: AstNode | undefined, key: string | undefined): boole
  * it ends on any file the parser accepts, however deeply nested.
  *
  * @param program - The parsed program
- * @param functionLocals - Recognised named imports, by local binding
- * @param namespaceLocals - Recognised namespace imports, by local binding
- * @param relativeLocals - Names imported from the project's own files
+ * @param imports - What the file's imports bind
  * @returns The collected facts
  */
-function collectFacts(
-  program: AstNode,
-  functionLocals: ReadonlyMap<string, { readonly specifier: string; readonly name: string }>,
-  namespaceLocals: ReadonlyMap<string, string>,
-  relativeLocals: ReadonlySet<string>,
-): WalkFacts {
+function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
+  const { functions: functionLocals, namespaces: namespaceLocals } = imports;
   const facts: WalkFacts = {
     declarations: new Map(),
     references: new Map(),
@@ -344,6 +377,9 @@ function collectFacts(
     callNodes: new Set(),
     spreadWork: 0,
     delegated: false,
+    lists: [],
+    appOptions: [],
+    registered: new Set(),
     misused: false,
     nameUses: new Set(),
     answered: new Set(),
@@ -396,7 +432,7 @@ function collectFacts(
       inspectText(frame, facts);
     }
 
-    if (isDelegation(frame, relativeLocals)) facts.delegated = true;
+    collectComposition(frame, facts);
 
     const subtreeInType = frame.inType || isTypeOnlyNode(node);
     for (const [field, value] of Object.entries(node)) {
@@ -412,6 +448,7 @@ function collectFacts(
           node.type === 'VariableDeclaration' && typeof node.kind === 'string'
             ? node.kind
             : frame.constKind,
+        loop: field === 'body' ? loopScope(node, frame.loop) : frame.loop,
       };
       if (Array.isArray(value)) {
         for (const child of nodeList(value)) stack.push({ node: child, ...common });
@@ -423,52 +460,125 @@ function collectFacts(
   return facts;
 }
 
-/** The name an expression starts from: `a` in `a.b()`. */
-function rootName(value: unknown): string | undefined {
-  let node = isNode(value) ? unwrapValue(value) : undefined;
-  while (node !== undefined) {
-    const next = node.object ?? node.callee ?? node.argument;
-    if (!isNode(next)) return identifierName(node);
-    node = unwrapValue(next);
+/**
+ * Collects what decides whether the application is put together in this file:
+ * the plugin lists, the options of `createApplication`, what is registered, and
+ * modules loaded by `import()` or `require()`.
+ */
+function collectComposition(frame: WalkFrame, facts: WalkFacts): void {
+  const { node, parent, key } = frame;
+  if (CALL_TYPES.has(node.type)) {
+    const callee = isNode(node.callee) ? node.callee : undefined;
+    const [first] = argumentNodes(node);
+    if (first === undefined) return;
+    if (identifierName(callee) === 'createApplication') facts.appOptions.push(first);
+    if (identifierName(callee?.property) === 'register') {
+      const name = identifierName(unwrapValue(first));
+      let loop = frame.loop;
+      while (loop !== undefined && loop.name !== name) loop = loop.outer;
+      if (loop !== undefined) facts.lists.push(loop.list);
+      else if (name !== undefined) facts.registered.add(name);
+    }
+    if (callee?.type === 'Import') facts.delegated ||= mayHoldConfiguration(first);
+    return;
   }
-  return undefined;
+  if (node.type === 'ImportExpression' && isNode(node.source)) {
+    facts.delegated ||= mayHoldConfiguration(node.source);
+  } else if (node.type === 'StringLiteral') {
+    // `require()`, `import x = require()` and any other loader named by text.
+    facts.delegated ||=
+      RECOGNIZED_EXPORTS.has(packageOf(stringValue(node) ?? '')) &&
+      !(key === 'source' && parent !== undefined && parent.type.endsWith('Declaration'));
+  } else if (memberKey(node).name === 'plugins') {
+    if (node.type === 'ObjectProperty') facts.lists.push(propertyValue(node));
+    else if (node.type === 'ObjectMethod') facts.delegated = true;
+  }
+}
+
+const CALL_TYPES: ReadonlySet<string> = new Set(['CallExpression', 'OptionalCallExpression']);
+
+/** Whether a module loaded by `import()` can hold the configuration: any but a known package. */
+function mayHoldConfiguration(source: AstNode): boolean {
+  const specifier = stringValue(source) ?? templateCooked(source);
+  return (
+    specifier === undefined ||
+    /^[.#/]/.test(specifier) ||
+    RECOGNIZED_EXPORTS.has(packageOf(specifier))
+  );
 }
 
 /**
- * Whether a node hands the configuration to code this reader does not see: a
- * recognised package loaded by `import()` or `require()`, `createApp`
- * re-exported from another file, or a `plugins` list that comes, or is spread,
- * from one. A single imported plugin is not reported, because a project's own
- * plugins are imported that way too.
+ * Whether the reader sees everything this file's application is made of, which
+ * `absent` needs: `createApp` is not another module's, and every plugin list
+ * is written here or by the CLI. One imported plugin does not count against
+ * it, because a project's own plugins are imported that way too.
  */
-function isDelegation(frame: WalkFrame, relativeLocals: ReadonlySet<string>): boolean {
-  const { node, parent } = frame;
-  if (node.type === 'StringLiteral')
-    return (
-      RECOGNIZED_EXPORTS.has(packageOf(stringValue(node) ?? '')) &&
-      parent?.type !== 'ImportDeclaration' &&
-      parent?.type !== 'ExportNamedDeclaration'
-    );
-  if (node.type === 'ExportAllDeclaration') return isRelative(stringValue(node.source));
-  if (node.type === 'ExportNamedDeclaration')
-    return (
-      isRelative(stringValue(node.source)) &&
-      nodeList(node.specifiers).some((entry) =>
-        [identifierName(entry.exported), stringValue(entry.exported)].includes('createApp'),
-      )
-    );
-  if (node.type !== 'ObjectProperty' || memberKey(node).name !== 'plugins') return false;
-  const value = unwrapValue(propertyValue(node));
-  const sources =
-    value?.type === 'ArrayExpression'
-      ? nodeList(value.elements).filter((entry) => entry.type === 'SpreadElement')
-      : [value];
-  return sources.some((source) => relativeLocals.has(rootName(source) ?? ''));
+function isComposedHere(program: AstNode, facts: WalkFacts, imports: ImportedLocals): boolean {
+  if (facts.delegated || findDelegatedCreateApp(program) !== undefined) return false;
+  const passedOn = moduleExports(program).reExports.some(
+    (entry) => entry.exported === undefined || ['createApp', 'default'].includes(entry.exported),
+  );
+  if (passedOn) return false;
+  if (!facts.lists.every((list) => isLocalList(list, facts, imports, 0))) return false;
+  if (!facts.appOptions.every((options) => isLocalObject(options, facts))) return false;
+  return [...facts.registered].every(
+    (name) => imports.all.has(name) || followName(name, 0, facts).kind === 'node',
+  );
 }
 
-/** Whether a specifier names a file of the project. */
-function isRelative(specifier: string | undefined): boolean {
-  return specifier?.startsWith('.') === true;
+/** Whether every plugin of a list is visible: array literals, and the CLI's own lists. */
+function isLocalList(
+  value: AstNode,
+  facts: WalkFacts,
+  imports: ImportedLocals,
+  depth: number,
+): boolean {
+  const node = unwrapValue(value);
+  facts.spreadWork += 1;
+  if (node === undefined || depth > SPREAD_DEPTH_LIMIT || facts.spreadWork > SPREAD_WORK_LIMIT)
+    return false;
+  const every = (parts: readonly unknown[]): boolean =>
+    parts.every((part) => isNode(part) && isLocalList(part, facts, imports, depth + 1));
+  if (node.type === 'ArrayExpression')
+    return every(
+      nodeList(node.elements)
+        .filter((entry) => entry.type === 'SpreadElement')
+        .map((entry) => entry.argument),
+    );
+  if (node.type === 'ConditionalExpression') return every([node.consequent, node.alternate]);
+  if (node.type === 'LogicalExpression')
+    return every(node.operator === '&&' ? [node.right] : [node.left, node.right]);
+  if (node.type === 'NullLiteral' || node.type === 'BooleanLiteral') return true;
+  if (CALL_TYPES.has(node.type)) {
+    const callee = identifierName(node.callee) ?? '';
+    return (
+      facts.callNodes.has(node) || (imports.generatedLists.has(callee) && isImport(callee, facts))
+    );
+  }
+  const name = identifierName(node);
+  if (name === undefined) return false;
+  if (imports.generatedLists.has(name)) return isImport(name, facts);
+  const followed = followName(name, 0, facts);
+  if (followed.kind === 'undefined') return true;
+  return followed.kind === 'node' && every([followed.node]);
+}
+
+/** Whether a name is only the import, and no second declaration hides it. */
+function isImport(name: string, facts: WalkFacts): boolean {
+  return facts.declarations.get(name)?.count === 1;
+}
+
+/** Whether an options object is written here, with everything it spreads. */
+function isLocalObject(value: AstNode, facts: WalkFacts): boolean {
+  return spreadableValues(value, facts, 0).every(
+    (object) =>
+      object.type === 'ObjectExpression' &&
+      nodeList(object.properties).every(
+        (entry) =>
+          entry.type !== 'SpreadElement' ||
+          (isNode(entry.argument) && isLocalObject(entry.argument, facts)),
+      ),
+  );
 }
 
 /** The package a specifier names, without Deno's inline `npm:`/`jsr:` prefix and version. */
@@ -683,6 +793,16 @@ function isUndefinedValue(entry: AstNode): boolean {
   return value !== undefined && identifierName(value) === 'undefined';
 }
 
+/** Charges one more reading of a literal, and says whether the limit still allows it. */
+function withinWork(literal: AstNode, facts: WalkFacts): boolean {
+  if (facts.spreadWork > SPREAD_WORK_LIMIT) return false;
+  facts.spreadWork += 1 + nodeList(literal.properties).length;
+  return facts.spreadWork <= SPREAD_WORK_LIMIT;
+}
+
+/** What a spread past the limits reads as: no object literal, so anything. */
+const UNREAD_VALUE: AstNode = { type: 'Unread' };
+
 /**
  * The values a spread argument can spread: the literal itself, both branches
  * of a condition, the right side of `c && a`, or a name followed by the
@@ -694,8 +814,12 @@ function spreadableValues(node: AstNode, facts: WalkFacts, depth: number): reado
   // Names can be spread more than once, so the depth alone does not bound the work.
   facts.spreadWork += 1;
   if (inner === undefined || depth > SPREAD_DEPTH_LIMIT || facts.spreadWork > SPREAD_WORK_LIMIT)
-    return [node];
-  if (inner.type === 'ObjectExpression') return [inner];
+    return [UNREAD_VALUE];
+  if (inner.type === 'ObjectExpression') {
+    // Each spread reads every member again.
+    facts.spreadWork += nodeList(inner.properties).length;
+    return [inner];
+  }
   if (inner.type === 'ConditionalExpression') {
     const consequent = isNode(inner.consequent)
       ? spreadableValues(inner.consequent, facts, depth + 1)
@@ -793,6 +917,18 @@ function readObject(
         instance = 'maybe';
         continue;
       }
+      const whole = objectLike(entry.argument, facts);
+      if (
+        whole.kind === 'object' &&
+        depth <= SPREAD_DEPTH_LIMIT &&
+        withinWork(whole.literal, facts)
+      ) {
+        // One literal, spread as it is: its members count as if written here.
+        const copied = readObject(whole.literal, prop, facts, depth + 1);
+        if (copied.prop.kind !== 'clear') propState = copied.prop;
+        if (copied.instance !== 'clear') instance = copied.instance;
+        continue;
+      }
       const reading = spreadReading(entry.argument, prop, facts, depth + 1);
       if (reading.prop !== 'absent') propState = { kind: 'unknown' };
       if (reading.instance !== 'clear' && instance === 'clear') instance = 'maybe';
@@ -858,8 +994,7 @@ function answerOfOptions(literal: AstNode, facts: WalkFacts): CallAnswer {
   if (reading.instance === 'set')
     return {
       kind: 'instance',
-      beside:
-        reading.prop.kind === 'value' ? answerOfProp(reading.prop, facts) : { kind: 'absent' },
+      beside: answerOfProp(reading.prop, facts),
     };
   // It loads `envFilePath`, or ignores it for an instance: no telling which.
   if (reading.instance === 'maybe') return { kind: 'unreadable' };
@@ -870,7 +1005,7 @@ function answerOfOptions(literal: AstNode, facts: WalkFacts): CallAnswer {
  * One recognised call's answer: the options are the argument at the factory's
  * own position (a spread before it cannot be located, a missing argument
  * loads no file); a starter reads `config` first; and an options object that
- * sets `instance` loads its file somewhere else, so it answers nothing here.
+ * sets `instance` gives only the path written beside it.
  */
 function resolveCall(call: RecognizedCall, facts: WalkFacts): CallAnswer {
   const target = optionsIndexOf(call.name);
@@ -896,12 +1031,12 @@ function resolveCall(call: RecognizedCall, facts: WalkFacts): CallAnswer {
   return answerOfOptions(configLiteral.literal, facts);
 }
 
+/** An answer that is certain. */
+type Definite =
+  { readonly kind: 'paths'; readonly paths: readonly string[] } | { readonly kind: 'absent' };
+
 /** Whether two definite answers agree. */
-function sameDeclaration(
-  left: { readonly kind: 'paths'; readonly paths: readonly string[] } | { readonly kind: 'absent' },
-  right:
-    { readonly kind: 'paths'; readonly paths: readonly string[] } | { readonly kind: 'absent' },
-): boolean {
+function sameDeclaration(left: Definite, right: Definite): boolean {
   if (left.kind === 'absent' || right.kind === 'absent')
     return left.kind === 'absent' && right.kind === 'absent';
   return (
@@ -923,9 +1058,10 @@ function sameDeclaration(
  *   calls that agree. ConfigPlugin loads them in order and an earlier file
  *   overrides a later one.
  * - `absent`: this file sets no `envFilePath` — it holds no recognised call,
- *   its calls set none, or one sets it explicitly to `undefined`. Only this
- *   file is read: a call in another file goes unseen unless `createApp` or the
- *   `plugins` list visibly comes from there, which is `unreadable`.
+ *   its calls set none, or one sets it explicitly to `undefined` — and it puts
+ *   the application together itself: `createApp`, the options and every plugin
+ *   list are written here or by the CLI. One plugin imported ready-made from
+ *   another file still reads `absent`.
  * - `unreadable`: anything else. A value the reader cannot prove (a
  *   computed string, a name it cannot follow, a spread it cannot bound), a
  *   call used through another name, calls that disagree, a set `instance`
@@ -934,9 +1070,9 @@ function sameDeclaration(
  *   then refuse to write rather than put a secret in a file the application
  *   does not load.
  *
- * Options that set `instance` are skipped rather than read: the configuration
- * was loaded into that instance somewhere else, so `envFilePath` beside it is
- * not the file the application loads. The walk visits each node a constant
+ * Options that set `instance` give no answer of their own, because the
+ * configuration was loaded somewhere else. A path written beside `instance`
+ * must agree with the other calls: it applies when the instance is undefined. The walk visits each node a constant
  * number of times through an explicit stack, so a large or deeply nested file
  * ends.
  *
@@ -956,18 +1092,31 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   if (parsed === undefined) return { kind: 'unreadable' };
   const functionLocals = new Map<string, { readonly specifier: string; readonly name: string }>();
   const namespaceLocals = new Map<string, string>();
-  const relativeLocals = new Set<string>();
+  const generatedLists = new Set<string>();
+  const all = new Set<string>();
+  let factoryElsewhere = false;
   for (const binding of valueImports(parsed.program)) {
-    if (isRelative(binding.specifier) && !GENERATED_LISTS.has(binding.imported ?? ''))
-      relativeLocals.add(binding.local);
+    all.add(binding.local);
+    if (isGeneratedList(binding.specifier, binding.imported)) generatedLists.add(binding.local);
     const specifier = packageOf(binding.specifier);
     const names = RECOGNIZED_EXPORTS.get(specifier);
-    if (names === undefined) continue;
+    if (names === undefined) {
+      // A factory passed on by another module is not one this reader can trust.
+      factoryElsewhere ||= RECOGNIZED_NAMES.has(binding.imported ?? '');
+      continue;
+    }
     if (binding.imported === undefined) namespaceLocals.set(binding.local, specifier);
     else if (names.includes(binding.imported))
       functionLocals.set(binding.local, { specifier, name: binding.imported });
   }
-  const facts = collectFacts(parsed.program, functionLocals, namespaceLocals, relativeLocals);
+  const imports: ImportedLocals = {
+    functions: functionLocals,
+    namespaces: namespaceLocals,
+    generatedLists,
+    all,
+  };
+  const facts = collectFacts(parsed.program, imports);
+  facts.delegated ||= factoryElsewhere;
   // A second declaration can shadow the import, so a call may be another function's.
   const shadowed = [...functionLocals.keys(), ...namespaceLocals.keys()].some(
     (local) => facts.declarations.get(local)?.count !== 1,
@@ -976,13 +1125,7 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   const answers = facts.calls.map((call) => resolveCall(call, facts));
   if (answers.some((answer) => answer.kind === 'unreadable')) return { kind: 'unreadable' };
   const definite = answers.filter(
-    (
-      answer,
-    ): answer is
-      | { readonly kind: 'paths'; readonly paths: readonly string[] }
-      | {
-          readonly kind: 'absent';
-        } => answer.kind === 'paths' || answer.kind === 'absent',
+    (answer): answer is Definite => answer.kind === 'paths' || answer.kind === 'absent',
   );
   const first = definite[0];
   let result: EnvFileDeclaration;
@@ -999,16 +1142,17 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   // An instance that is undefined when the application runs leaves the path
   // written beside it in force, so that path must be the same one.
   if (
-    result.kind === 'paths' &&
+    result.kind !== 'unreadable' &&
     answers.some(
       (answer) =>
         answer.kind === 'instance' &&
         answer.beside.kind !== 'absent' &&
-        !(answer.beside.kind === 'paths' && sameDeclaration(answer.beside, result)),
+        !(answer.beside.kind === 'paths' && sameDeclaration(answer.beside, result as Definite)),
     )
   )
     return { kind: 'unreadable' };
-  if (answers.length === 0 && facts.delegated) return { kind: 'unreadable' };
+  if (result.kind === 'absent' && !isComposedHere(parsed.program, facts, imports))
+    return { kind: 'unreadable' };
   // Another use of the name could change what the application loads, so it
   // forbids `absent` — only a certain `paths` answer may ignore it.
   if (result.kind !== 'paths' && [...facts.nameUses].some((use) => !facts.answered.has(use)))
@@ -1020,9 +1164,8 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
  * The dotenv path a configuration declares, when it declares exactly one
  * valid one.
  *
- * One reader for the devtool's approved-key scan and for `setu adopt`, so a
- * project cannot name one path to the tooling and a different one to the
- * conversion. Validation is {@linkcode readEnvFilePath}'s, so an absolute
+ * Used by the devtool's approved-key scan. `setu adopt` reads the same
+ * declaration through {@linkcode envFileDeclaration}. Validation is {@linkcode readEnvFilePath}'s, so an absolute
  * path, an empty or `.`/`..` segment, or a character outside the accepted set
  * makes the declaration unusable rather than moving a file somewhere
  * unexpected.
