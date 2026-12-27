@@ -46,6 +46,7 @@ export async function loader({ context }: { context: RouterLoadContext }) {
   null. `getService` throws `ServiceResolverUnavailableError` outside a request.
 - In a loader, `serviceCall(request, work)` throws a Problem Details Response for a hinted 4xx. In
   an action, `pageAction(intent, work)` returns an error result with the hint status.
+- React Router's `prerender` is not supported: the start refuses such a build.
 - Reading `cspNonceContext` marks the page private; if no one read it by the response, null.
 
 ## Other options

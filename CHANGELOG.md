@@ -132,6 +132,10 @@ All notable changes to this project are documented here. The format follows
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
+- **BREAKING — react-router-plugin** (#664) — The plugin refuses to start on a build made with React
+  Router's `prerender` option in `react-router.config.ts`, given to the default loader or, in
+  production, returned as `pageRoutes`
+  ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
 
 ### Added
 
@@ -378,6 +382,10 @@ All notable changes to this project are documented here. The format follows
 - **common, static-plugin, react-router-plugin** (#660) — Text file types are sent with
   `charset=utf-8` (`text/*`, JavaScript, `application/json`), so a browser no longer guesses the
   encoding of a served file.
+- **cli** (#664) — The full-stack development server, `dev.ts`, listens on `127.0.0.1`; set
+  `DEV_HOST=0.0.0.0` to open it from another device or a container. It answers the host names Vite
+  allows. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#copy-the-development-servers-address-into-devts)).
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records

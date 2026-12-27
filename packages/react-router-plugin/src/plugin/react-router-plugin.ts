@@ -14,11 +14,16 @@ import type {
   RouteHandler,
 } from '@setu-ts/common';
 // IRuntimeServices type used via ctx.runtime (non-optional property)
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, describeError, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { ReactRouterPluginOptions } from '../interfaces/index.ts';
 import { createPublicFileHandler, createStaticAssetHandler } from '../assets/static-assets.ts';
 import { SsrService } from '../services/ssr-service.ts';
-import { assertSsrRuntime, loadRequestHandler } from '../handler/server-build.ts';
+import {
+  assertSsrRuntime,
+  loadRequestHandler,
+  refusePrerenderedBuild,
+  UnsupportedServerBuildError,
+} from '../handler/server-build.ts';
 import { createPagePolicies } from '../policies/page-policies.ts';
 import { VERSION } from '../version.ts';
 
@@ -143,11 +148,28 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       const ssrRuntime = assertSsrRuntime(
         await getLoadRequestHandler(buildPath, mode, loaderOptions),
       );
+      // A custom loader, or a build given as a function, is checked here. A
+      // development build writes no pages.
+      const hasPolicies = Object.keys(options.pagePolicies ?? {}).length > 0;
+      let startBuild: unknown;
+      if (mode === 'production') {
+        const load = async (): Promise<unknown> => await ssrRuntime.pageRoutes?.build();
+        startBuild = await load().catch((error: unknown) => {
+          // A build that cannot load yet fails the requests that need it, not the
+          // start, unless `pagePolicies` need it now to check their route ids.
+          if (hasPolicies || error instanceof UnsupportedServerBuildError) throw error;
+          ctx.logger?.warn('react-router: the server build could not be loaded at start', {
+            error: describeError(error),
+          });
+        });
+        refusePrerenderedBuild(startBuild);
+      }
       const { handler, createLoadContext } = ssrRuntime;
       const middlewareGroups = await createPagePolicies(
         options.pagePolicies,
         ssrRuntime,
         ctx.logger,
+        startBuild,
       );
 
       // Build and register the SSR service.

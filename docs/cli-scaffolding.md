@@ -335,6 +335,8 @@ setu devtool enable                     # a standalone project that already exis
   get those dev dependencies merged into their manifest.
 - The request context carries the request id, and SSR fault logs carry it with a URL-masked stack.
   Node and Bun entries print `Listening on http://localhost:<port>/` after startup.
+- `dev.ts` listens on `127.0.0.1`; set `DEV_HOST` to change it. It answers 403 to a host name that
+  `server.allowedHosts` does not permit.
 - A taken Vite port exits 1 with `VITE_PORT` guidance (workspace members name
   `setu.workspace.json`).
 - A non-memory queue scaffold includes its queue package and processor barrel, so `setu g job` works
