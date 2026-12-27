@@ -2075,6 +2075,7 @@ function checkedData(
       if (ArrayBuffer.isView(one)) continue;
       if (seen.has(one)) continue;
       seen.add(one);
+      assertUnreserved(entity, one);
       if (!json && Array.isArray(one)) {
         members += one.length;
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
@@ -2086,7 +2087,6 @@ function checkedData(
         else if (type === 'DateTime') checkStoredTime(isDate(one) ? one : toJSON.call(one));
         continue;
       }
-      assertUnreserved(entity, one);
       // Inherited fields too, as Prisma reads them.
       for (const name in one) open.push((one as Record<string, unknown>)[name]);
     }

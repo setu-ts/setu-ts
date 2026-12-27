@@ -37,11 +37,17 @@ export class UnknownPayloadFieldError extends Error {
 /**
  * Bounded, single-line rendering for caller-chosen names in diagnostics.
  *
- * Takes `unknown` because a JavaScript caller may forward a JSON value where a
- * field name is typed: a non-string renders as its type rather than throwing
+ * Every control character and line separator is escaped. Takes `unknown` because
+ * a JavaScript caller may forward a JSON value where a field name is typed: a
+ * non-string renders as its type rather than throwing
  * (M113g audit round 3, L7).
  */
 function renderDiagnosticName(name: unknown): string {
   if (typeof name !== 'string') return `<${name === null ? 'null' : typeof name}>`;
-  return `${JSON.stringify(name.slice(0, 64))}${name.length > 64 ? '…' : ''}`;
+  // `JSON.stringify` escapes C0 and lone surrogates, not DEL, C1, U+2028 or U+2029.
+  const escaped = JSON.stringify(name.slice(0, 64)).replace(
+    /[\u007f-\u009f\u2028\u2029]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  return `${escaped}${name.length > 64 ? '…' : ''}`;
 }

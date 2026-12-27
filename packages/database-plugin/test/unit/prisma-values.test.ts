@@ -1120,6 +1120,27 @@ describe.each(['with fields', 'without fields'] as const)(
           },
         );
 
+        it('refuses data with a toJSON() and the reserved name before the client call', async () => {
+          class Settings {
+            toJSON(): string {
+              return 'ready';
+            }
+          }
+          const value = withReserved(new (class extends Settings {})(), true);
+          const types = fields === undefined ? undefined : { name: { typeName: 'Json' } };
+          for (const data of [value, { set: value }, { nested: [value] }]) {
+            const f = setup(['id'], types);
+            for (const run of writeValue(f.source, data)) {
+              const error: unknown = await run().catch((error: unknown) => error);
+              expect(httpStatusHintOf(error)?.status).toBe(400);
+            }
+            expect([f.created, f.wheres]).toEqual([[], []]);
+          }
+          const f = setup(['id'], types);
+          for (const run of writeValue(f.source, new Settings())) await run();
+          expect(f.created).toEqual([{ name: expect.any(Settings) }]);
+        });
+
         it('sends the text returned by toJSON from a condition with the reserved name', async () => {
           const value = withReserved(
             new (class extends Decimal {
