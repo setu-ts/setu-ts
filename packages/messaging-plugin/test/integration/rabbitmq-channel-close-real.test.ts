@@ -6,7 +6,8 @@
  * arguments) makes the server close the channel the declaration ran on. Only
  * a real server settles that the broker then recovers: a fresh shared channel
  * carries publishes again, and a consumer subscribed before the close
- * receives again.
+ * receives again. A message over the server's size limit closes the channel of
+ * publishes instead, and must not take the connection with it.
  *
  * @module
  */
@@ -167,8 +168,8 @@ describe('RabbitMqBroker shared channel closed by the server', { skip: url === u
       const amqp = await import('amqplib');
       const admin = await amqp.connect(url);
       const adminChannel = await admin.createChannel();
-      // Over the default `max_message_size` of 16 MiB. A broker learns the
-      // limit from the first refusal, so every round needs a new one.
+      // Needs a server with RabbitMQ 4's default `max_message_size` of 16 MiB.
+      // A broker learns the limit from the first refusal, so every round needs a new one.
       const tooLarge = 'x'.repeat(17 * 1024 * 1024);
       try {
         for (let round = 0; round < 4; round++) {
@@ -182,6 +183,9 @@ describe('RabbitMqBroker shared channel closed by the server', { skip: url === u
             // No retry topology: this test then creates only what it deletes.
             consumerRetry: false,
           });
+          // Holds every message until the later ones are published: a lost
+          // connection would deliver those again.
+          const held = Promise.withResolvers<void>();
           try {
             await broker.connect();
             const received: number[] = [];
@@ -189,17 +193,19 @@ describe('RabbitMqBroker shared channel closed by the server', { skip: url === u
               'refused.message',
               async (message) => {
                 received.push(message);
-                await new Promise((resolve) => setTimeout(resolve, 300));
+                await held.promise;
               },
               { queue: name },
             );
-            // More than the 32 it handles at once: some are unsettled at the
-            // refusal, and a lost connection would deliver those again.
             const before = Array.from({ length: 40 }, (_, n) => n);
             const after = Array.from({ length: 20 }, (_, n) => 100 + n);
             await Promise.all(before.map((n) => broker.publish('refused.message', n)));
+            await until(() => received.length > 0, 10000);
             await expect(broker.publish('refused.message', tooLarge)).rejects.toThrow(RangeError);
             await Promise.all(after.map((n) => broker.publish('refused.message', n)));
+            // Long enough for a lost connection to show.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            held.resolve();
 
             await until(() => received.length >= before.length + after.length, 15000);
             // Long enough for a second delivery to have arrived.
@@ -207,6 +213,7 @@ describe('RabbitMqBroker shared channel closed by the server', { skip: url === u
             expect(received.toSorted((a, b) => a - b)).toEqual([...before, ...after]);
             expect(logs.filter((line) => line.includes('connection lost'))).toEqual([]);
           } finally {
+            held.resolve();
             await broker.disconnect();
             await adminChannel.deleteQueue(name).catch(() => undefined);
             await adminChannel.deleteExchange(name).catch(() => undefined);
