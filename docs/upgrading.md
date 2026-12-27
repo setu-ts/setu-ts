@@ -442,7 +442,7 @@ the address in `.env.test`, written in full. It keeps edited files and prints wh
 
 Tests that relied on development records now start with an empty database.
 
-### Plugin commands load a dotenv file only when the CLI can tell which
+### When plugin commands and `setu commands` load no dotenv file
 
 **Who:** projects whose `setu.config.ts` takes `createApp`, its options, a plugin list or
 `ConfigPlugin`'s options from another file, even in part, builds them with code instead of writing
@@ -455,7 +455,7 @@ Write the application, its plugin list and all of `ConfigPlugin`'s options out i
 with one plain `envFilePath`, or export the variables in the shell. Import `ConfigPlugin` and the
 starters normally; with any other `import()`, writing `envFilePath` is enough.
 
-### Keep a member's SQLite files out of its image
+### Keep a member's SQLite files out of its image with `deploy.dockerignore`
 
 **Who:** Bun and Deno workspace members with `@setu-ts/database-plugin` on SQLite.
 
@@ -465,7 +465,7 @@ the database files in the root `.dockerignore`, so the member's image no longer 
 With Prisma, add each database file, by its path in the member, and its `-*` companions to the
 member's `deploy.dockerignore` in `setu.workspace.json`, then run `setu sync` at the workspace root.
 
-### Full-stack Workers tests run one file at a time
+### Full-stack Workers `test` and `test:e2e` run one file at a time
 
 **Who:** full-stack projects on Cloudflare Workers with more than one test file.
 

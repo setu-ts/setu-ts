@@ -81,7 +81,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (#PENDING) — Plugin commands, `setu commands` and `setu client` load no dotenv
   file when `setu.config.ts` takes part of the application or its options from another file, or
   builds them in a way the CLI cannot read; they say so on stderr
-  ([upgrade step](docs/upgrading.md#plugin-commands-load-a-dotenv-file-only-when-the-cli-can-tell-which)).
+  ([upgrade step](docs/upgrading.md#when-plugin-commands-and-setu-commands-load-no-dotenv-file)).
 - **BREAKING — runtime** (#PENDING) — On Deno 2.9 or newer (older with `--allow-run`), an
   application that stops on `SIGHUP` ends with that signal, so its exit status is 129 whatever code
   it passes to `runtime.exit()`, and `deno run --watch` no longer keeps running after its terminal
@@ -311,7 +311,7 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — `setu add database` for SQLite in a workspace member records the database
   files in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A
   file that a loaded dotenv file names is listed too, in a member and in a single project
-  ([upgrade step](docs/upgrading.md#keep-a-members-sqlite-files-out-of-its-image)).
+  ([upgrade step](docs/upgrading.md#keep-a-members-sqlite-files-out-of-its-image-with-deploydockerignore)).
 - **cli** (#PENDING) — Commands that write keys and secrets read `envFilePath` from the parsed
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
@@ -340,7 +340,7 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — `test` and `test:e2e` of a full-stack Workers project run one test file at a
   time, so one file's build no longer deletes what another reads. Not breaking: an existing project
   keeps its scripts
-  ([upgrade step](docs/upgrading.md#full-stack-workers-tests-run-one-file-at-a-time)).
+  ([upgrade step](docs/upgrading.md#full-stack-workers-test-and-teste2e-run-one-file-at-a-time)).
 - **cli** (#PENDING) — Generated tests stop when `DATABASE_URL` in `.env.test` refers to another
   variable, such as `${DB_NAME}`, because the application could then open a different database.
 - **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
