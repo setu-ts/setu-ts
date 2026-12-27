@@ -103,6 +103,34 @@ describe('closeOwnedRedisClient on a server that does not answer', () => {
     await outcome;
   });
 
+  it('takes the time limit and the timers of the caller', async () => {
+    const client = { quit: vi.fn(silent), disconnect: vi.fn() };
+    const due: [() => void, number][] = [];
+    const timing = {
+      setTimer: (fn: () => void, ms: number) => due.push([fn, ms]),
+      clearTimer: vi.fn(),
+    };
+    const outcome = expect(
+      closeOwnedRedisClient(client, true, { timeoutMs: 1_000, timing }),
+    ).rejects.toThrow('did not answer QUIT within 1000 ms');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.disconnect).not.toHaveBeenCalled();
+    expect(due.map(([, ms]) => ms)).toEqual([1_000]);
+    due[0]![0]();
+    await outcome;
+    expect(client.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('survives a QUIT that is refused after the client was ended', async () => {
+    let refuse: (error: Error) => void = () => {};
+    const quit = () => new Promise((_resolve, reject) => void (refuse = reject));
+    const client = { quit, disconnect: vi.fn(() => refuse(new Error('Connection is closed.'))) };
+    const outcome = expect(closeOwnedRedisClient(client, true)).rejects.toThrow('5000 ms');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await outcome;
+    expect(client.disconnect).toHaveBeenCalledOnce();
+  });
+
   it('leaves no timer behind once QUIT was answered', async () => {
     await closeOwnedRedisClient({ quit: () => Promise.resolve('OK') });
     expect(vi.getTimerCount()).toBe(0);

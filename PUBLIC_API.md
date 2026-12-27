@@ -17187,10 +17187,10 @@ created, `fromNodeRedis(client)` included, and `true` for `fromNodeRedis(() => c
 client the receiving component creates and therefore closes.
 `openGivenRedisClient(client: object): Promise<void>` calls `connect()` only while the client's
 `status` is `'wait'`, or when it has a `connect` method and no `status`.
-`closeOwnedRedisClient(client, opened?: boolean): Promise<void>` closes a client that belongs to the
-component: with QUIT, or with `disconnect()` when the client was never opened (`opened: false`), is
-connecting or reconnecting by its `status`, refuses QUIT, or does not answer it within 5 seconds.
-Use all three in a plugin that takes a Redis client.
+`closeOwnedRedisClient(client, opened?: boolean, { timeoutMs?, timing? }?): Promise<void>` closes a
+client that belongs to the component: with QUIT, or with `disconnect()` when the client was never
+opened (`opened: false`), is connecting or reconnecting by its `status`, refuses QUIT, or does not
+answer it within `timeoutMs` (default 5000). Use all three in a plugin that takes a Redis client.
 
 `NodeRedisClientFactory` (`() => NodeRedisClientLike | Promise<NodeRedisClientLike>`) may be passed
 instead of a client: it is called once, on the first connect (a rejection is retried on the next),

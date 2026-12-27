@@ -238,15 +238,8 @@ export function createStreamReader(deps: StreamReaderDeps): StreamReader {
         (pending ? release : forceClose)(closing);
         return;
       }
-      try {
-        await withDeadline(() => closeOwnedRedisClient(closing, true), {
-          timeoutMs: QUIT_MS,
-          onTimeout: () => new ReadExpiredError('QUIT was not answered'),
-          timing,
-        });
-      } catch {
-        forceClose(closing);
-      }
+      // The client is ended by then, also when QUIT is refused or not answered.
+      await closeOwnedRedisClient(closing, true, { timeoutMs: QUIT_MS, timing }).catch(() => {});
     },
   };
 }

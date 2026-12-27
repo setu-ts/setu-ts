@@ -1,5 +1,6 @@
 /** Who opens and closes a Redis client that was passed to a plugin. @module */
 import { withDeadline } from '../health/deadline.ts';
+import type { DeadlineOptions } from '../health/deadline.ts';
 
 /**
  * Marks an adapter whose client is created by a factory. Registered globally, so
@@ -7,7 +8,7 @@ import { withDeadline } from '../health/deadline.ts';
  */
 const CREATED_BY_FACTORY = Symbol.for('@setu-ts/common.redis.created-by-factory');
 
-/** How long an open client may take to answer QUIT, in milliseconds. */
+/** How long an open client may take to answer QUIT by default, in milliseconds. */
 const QUIT_TIMEOUT_MS = 5_000;
 
 /** The states of an ioredis client that is not ready for commands. */
@@ -72,7 +73,7 @@ export async function openGivenRedisClient(client: object): Promise<void> {
  * Closes a Redis client that belongs to the calling component.
  *
  * An open client gets QUIT, which lets the commands already sent finish. One
- * that rejects QUIT, or does not answer it within 5 seconds, is ended with its
+ * that rejects QUIT, or does not answer it in time, is ended with its
  * `disconnect()`, or ioredis would go on reconnecting. A client that is not
  * ready for commands is ended with `disconnect()` at once: its QUIT would wait
  * for a connection that may never come. ioredis leaves commands that wait for a
@@ -83,13 +84,17 @@ export async function openGivenRedisClient(client: object): Promise<void> {
  * @param opened - `false` for a client that was never opened. Its `status` tells
  *   too: `'wait'`, `'connecting'`, `'connect'` and `'reconnecting'` mean that it is
  *   not ready for commands
- * @throws What QUIT rejected with, or an error naming the 5 seconds, after the client was ended
+ * @param bound - How long to wait for the answer to QUIT, 5000 ms by default (`0` waits without an
+ *   end), and the timers to measure it with
+ * @throws What QUIT rejected with, or an error naming the time limit, after the client was ended
  * @since 0.15.0
  */
 export async function closeOwnedRedisClient(
   client: { quit(): Promise<unknown> },
   opened?: boolean,
+  bound: Partial<Pick<DeadlineOptions, 'timeoutMs' | 'timing'>> = {},
 ): Promise<void> {
+  const timeoutMs = bound.timeoutMs ?? QUIT_TIMEOUT_MS;
   const { disconnect, status } = client as { disconnect?: unknown; status?: unknown };
   const open = opened !== false && !NOT_OPEN.includes(status);
   const end =
@@ -102,8 +107,9 @@ export async function closeOwnedRedisClient(
   }
   try {
     await withDeadline(() => client.quit(), {
-      timeoutMs: QUIT_TIMEOUT_MS,
-      onTimeout: () => new Error(`Redis did not answer QUIT within ${QUIT_TIMEOUT_MS} ms`),
+      timeoutMs,
+      onTimeout: () => new Error(`Redis did not answer QUIT within ${timeoutMs} ms`),
+      ...(bound.timing === undefined ? {} : { timing: bound.timing }),
     });
   } catch (error) {
     end?.();
