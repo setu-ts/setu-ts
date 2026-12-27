@@ -271,16 +271,12 @@ checked later without keeping the password itself. A login for an unknown email 
 submitted password. This keeps it close in cost to a wrong-password check. Both failures send the
 same reply. Registering an email that is already taken answers 409.
 
-The rate limit allows 20 requests per minute from one network address, counted across both routes.
-Its `keyGenerator` uses the address because the default counts signed-in callers by user, and a
-caller could then register new accounts to get more password attempts. The count is kept in this
-process.
+The rate limit allows 20 requests per minute from one client, counted across both routes. An IPv4
+client is counted by its address and an IPv6 client by its /64 network, because one subscriber
+usually holds a whole /64. The count is kept in this process.
 
-Behind a proxy, `ctx.request.ip` is the proxy's address, so all clients would share one count.
-Before you deploy, configure your trusted proxies as
-[rate limiting](./auth-limits-events.md#rate-limiting) describes. Then, in this `keyGenerator`,
-replace `ctx.request.ip` with `(ctx.state.get(CLIENT_IP_STATE_KEY) as string | undefined)`,
-importing `CLIENT_IP_STATE_KEY` from `@setu-ts/common`.
+Behind a proxy, all clients would share one count. Before you deploy, configure your trusted proxies
+as [rate limiting](./auth-limits-events.md#rate-limiting) describes.
 
 ```typescript
 // src/auth/routes.ts
@@ -304,11 +300,7 @@ const Credentials = z.object({
 });
 const TokenResponse = z.object({ accessToken: z.string() });
 const credentials = validateBody(Credentials);
-const limit = rateLimitMiddleware({
-  windowMs: 60_000,
-  max: 20,
-  keyGenerator: (ctx) => ctx.request.ip ?? 'anonymous',
-});
+const limit = rateLimitMiddleware({ windowMs: 60_000, max: 20 });
 
 const users = (ctx: IRequestContext) =>
   ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE).getRepository<User, string>('User');
@@ -366,6 +358,15 @@ import { registerAuthRoutes } from './src/auth/routes.ts';
 // setu.config.ts
 // insert after:   registerModules(app.router, app.services);
   registerAuthRoutes(app.router);
+```
+
+Leave the two routes out of the sign-in check. The limit counts a signed-in caller by user, so a
+caller could otherwise register new accounts to get more password attempts.
+
+```text
+// setu.config.ts
+// replace:       AuthPlugin({ jwt: {}, rbac: { roles: {} } }),
+      AuthPlugin({ jwt: {}, rbac: { roles: {} }, middleware: { exclude: [/^\/auth\//] } }),
 ```
 
 Put `requireAuth()` first in each bookmark route's middleware list. Middleware runs before the route

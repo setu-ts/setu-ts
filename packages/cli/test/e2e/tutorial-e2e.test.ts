@@ -141,7 +141,7 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
   const files = fences.filter((fence) => ['typescript', 'text'].includes(fence.lang));
   expect(commands).toHaveLength(14);
   expect(commands.flatMap(({ code }) => code.split('\\\n').join('').split('\n'))).toHaveLength(27);
-  expect(files).toHaveLength(23);
+  expect(files).toHaveLength(24);
   expect(fences).toHaveLength(commands.length + files.length);
 
   await mkdir(ROOT, { recursive: true });

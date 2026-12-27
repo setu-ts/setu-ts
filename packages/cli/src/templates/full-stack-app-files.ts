@@ -1082,7 +1082,9 @@ an unsafe request without the token is refused 403 by the CSRF check first. The 
 run \`setu generate module <name>\` once to write it, then add \`middleware: [requireSignedIn]\`
 to the products route before it serves real data. A client outside the browser with a session
 cookie signs in like the page does; a header-credential client needs a credential check added to
-\`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session).
+\`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session). When
+that check finds no user and \`authenticationFailureInit(ctx)\` from \`@setu-ts/common\` returns a
+status, answer that instead of the 401: a failed check is a 503.
 
 ## Styling and theme
 

@@ -841,7 +841,7 @@ A password-only application sets `providers: []` with `mfa` and records its own 
 auth-session capability, the pending state and the logout route.
 
 ```typescript
-import { CAPABILITIES } from '@setu-ts/common';
+import { authenticationFailureInit, CAPABILITIES, respondWithError } from '@setu-ts/common';
 import type { IAuthSessionService, IRequestContext } from '@setu-ts/common';
 import { AuthPlugin, MemoryTotpStore, requireMfa, TotpService } from '@setu-ts/auth-plugin';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
@@ -891,9 +891,15 @@ function enrollingPrincipal(ctx: IRequestContext): string | null {
   return ctx.request.user?.id ?? auth.pending(ctx)?.principal.id ?? null;
 }
 
+// 503 when the sign-in could not be checked, 401 when there is none.
+function refuse(ctx: IRequestContext): void {
+  const signInFirst = { status: 401, title: 'Unauthorized', detail: 'Sign in first.' };
+  respondWithError(ctx, authenticationFailureInit(ctx) ?? signInFirst);
+}
+
 app.router.post('/mfa/enrol', async (ctx) => {
   const principalId = enrollingPrincipal(ctx);
-  if (principalId === null) return ctx.response.status(401).json({ error: 'sign in first' });
+  if (principalId === null) return refuse(ctx);
   const { secret, uri } = await totp.beginEnrolment(principalId, principalId);
   return ctx.response.json({ secret, uri });
 });
@@ -902,7 +908,7 @@ app.router.post('/mfa/enrol', async (ctx) => {
 // current authenticator, or an unused recovery code.
 app.router.post('/mfa/confirm', async (ctx) => {
   const principalId = enrollingPrincipal(ctx);
-  if (principalId === null) return ctx.response.status(401).json({ error: 'sign in first' });
+  if (principalId === null) return refuse(ctx);
   const { code, proof } = await ctx.request.json<{ code: string; proof?: string }>();
   const result = await totp.confirmEnrolment(principalId, code, proof);
   if (result.status !== 'ok') return ctx.response.status(401).json({ error: result.status });
