@@ -118,13 +118,15 @@ describe('setu add database and the test database', () => {
     expect(p.out.join('\n')).not.toContain('The tests have their own database');
   });
 
-  it('tells an edited support file both cases to stop in', async () => {
+  it('tells an edited support file every case to stop in', async () => {
     for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
       const p = await project();
       await p.write('.env.test', 'OTHER=1\n');
       await p.write(file, 'export {};\n');
       expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
-      expect(p.out.join('\n')).toContain('when .env.test names no DATABASE_URL or');
+      expect(p.out.join('\n')).toContain(
+        'when .env.test names no DATABASE_URL, its address contains ${, or process.env.DATABASE_URL is another address.',
+      );
     }
   });
 

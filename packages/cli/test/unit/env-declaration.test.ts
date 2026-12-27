@@ -515,6 +515,11 @@ const READINGS: readonly ReadingRow[] = [
     PATHS_LOCAL,
   ],
   [
+    "the CLI's own plugin list of a workspace member",
+    "import { transportPlugins } from './src/transport/index.ts';\ncreateApplication({ plugins: [a(), ...transportPlugins()] });",
+    ABSENT,
+  ],
+  [
     'the list of plugins the CLI generates',
     "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\ncreateApplication({ plugins: [a(), ...GENERATED_PLUGINS] });",
     ABSENT,

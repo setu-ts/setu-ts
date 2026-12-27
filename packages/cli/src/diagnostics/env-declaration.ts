@@ -32,6 +32,7 @@ import { identifierName, isNode, nodeList, stringValue, unwrapValue } from './as
 import { loadConfigParser, parseFile } from './config-ast.ts';
 import { valueImports } from './import-bindings.ts';
 import { GENERATED_PLUGINS_EXPORT } from '../seams/plugins.ts';
+import { TRANSPORT_EXPORTS } from '../workspace/transport-module.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 
 /** What a configuration's `envFilePath` property says, read without executing it. */
@@ -67,6 +68,12 @@ const SECOND_ARGUMENT_EXPORTS: ReadonlySet<string> = new Set([
 function optionsIndexOf(name: string): number {
   return SECOND_ARGUMENT_EXPORTS.has(name) ? 1 : 0;
 }
+
+/** The plugin lists the CLI itself writes, which never hold a `ConfigPlugin`. */
+const GENERATED_LISTS: ReadonlySet<string> = new Set([
+  GENERATED_PLUGINS_EXPORT,
+  TRANSPORT_EXPORTS.plugins,
+]);
 
 /** The follow limit, so chains and cycles end (`const a = b; const b = a`). */
 const FOLLOW_LIMIT = 8;
@@ -951,8 +958,7 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   const namespaceLocals = new Map<string, string>();
   const relativeLocals = new Set<string>();
   for (const binding of valueImports(parsed.program)) {
-    // The list `setu generate plugin` keeps holds the project's own plugins only.
-    if (isRelative(binding.specifier) && binding.imported !== GENERATED_PLUGINS_EXPORT)
+    if (isRelative(binding.specifier) && !GENERATED_LISTS.has(binding.imported ?? ''))
       relativeLocals.add(binding.local);
     const specifier = packageOf(binding.specifier);
     const names = RECOGNIZED_EXPORTS.get(specifier);
