@@ -44,9 +44,17 @@ describe.each(REDIS_CLIENTS)('a %s backlog', { skip: url === undefined }, (varia
 
   it('keeps the order of jobs added, taken and retried in one millisecond', async () => {
     const name = `same-ms:${crypto.randomUUID()}`;
-    const nowMs = 1_800_000_000_000;
+    // One millisecond that has passed on the server's clock, which decides
+    // what is due.
+    const nowMs = 1_700_000_000_000;
     const queue = new RedisQueue(redisOptions(variant, url!));
     await queue.connect();
+    const { Redis } = await import('ioredis');
+    const inspect = new Redis(url!);
+    const serverNow = async (): Promise<number> => {
+      const [seconds, micros] = await inspect.time();
+      return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+    };
     try {
       const add = (n: number, priority?: number) =>
         queue.enqueue({
@@ -74,18 +82,28 @@ describe.each(REDIS_CLIENTS)('a %s backlog', { skip: url === undefined }, (varia
         0,
         ...Array.from({ length: 20 }, (_, i) => i + 40),
       ]);
-      // A job due in the next millisecond is not due in this one.
+      // A job is not handed over before its own millisecond: reserved without a
+      // pause between the calls, it arrives when the server's clock reads it.
+      const dueMs = (await serverNow()) + 200;
       await queue.enqueue({
         id: 'later',
         name,
         data: 0,
         attempts: 1,
         maxAttempts: 3,
-        availableAtMs: nowMs + 1,
+        availableAtMs: dueMs,
       });
-      expect(await queue.reserve(name, 1, nowMs)).toEqual([]);
-      expect(await queue.reserve(name, 1, nowMs + 1)).toHaveLength(1);
+      const giveUpAt = Date.now() + 10_000;
+      let later: readonly unknown[] = [];
+      while (later.length === 0 && Date.now() < giveUpAt) {
+        later = await queue.reserve(name, 1, nowMs);
+      }
+      expect(later).toHaveLength(1);
+      expect(await serverNow()).toBeGreaterThanOrEqual(dueMs);
     } finally {
+      const keys = await inspect.keys(`queue:${name}:*`);
+      if (keys.length > 0) await inspect.del(...keys);
+      inspect.disconnect();
       await queue.disconnect();
     }
   });

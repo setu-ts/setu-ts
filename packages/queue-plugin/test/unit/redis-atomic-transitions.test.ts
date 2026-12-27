@@ -104,13 +104,14 @@ describe('RedisQueue atomic transitions (eval present)', () => {
       'queue:email:rate',
       'queue:email:rate:config',
       'queue:email:record:',
+      // ARGV: limit, visibilityTimeoutMs, limiterActive, limiterMax,
+      // limiterDurationMs, recordsEnabled — no nowMs, the script reads the
+      // server's TIME itself.
       10,
       30000,
-      100,
       '0',
       0,
       0,
-      // ARGV[7]: the records flag — records are kept by default.
       '1',
     ]);
     await queue.disconnect();

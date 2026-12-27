@@ -382,12 +382,14 @@ export class FakeEvalRedisClient extends FakeRedisClient {
     switch (script) {
       case ENQUEUE_SCRIPT: {
         // KEYS: jobs, ready levels 0-9, record prefix. ARGV: id, payload,
-        // availableAtMs, priority, recordsEnabled, name.
+        // availableAtMs, priority, recordsEnabled, name, waitMs.
         await this.hset(keys[0]!, args[0]!, args[1]!);
         const prio = Math.min(9, Math.max(0, Math.floor(Number(args[3]) || 0)));
-        await this.zadd(keys[1 + prio]!, Number(args[2]), args[0]!);
+        const waitMs = args[6] === '' ? null : Number(args[6]);
+        const due = waitMs === null ? Number(args[2]) : this.serverNowMs + waitMs;
+        await this.zadd(keys[1 + prio]!, due, args[0]!);
         if (args[4] === '1') {
-          const state = Number(args[2]) > this.serverNowMs ? 'delayed' : 'waiting';
+          const state = due > this.serverNowMs ? 'delayed' : 'waiting';
           const recordKey = `${keys[11]!}${String(args[0])}`;
           await this.hset(recordKey, 'id', String(args[0]));
           await this.hset(recordKey, 'name', String(args[5]));
@@ -400,7 +402,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
       case RESERVE_SCRIPT: {
         // KEYS: ready levels 0-9, processing, jobs, claims, stalls, claimseq,
         // rate, rate config, record prefix. ARGV: limit, visibilityTimeoutMs,
-        // nowMs, limiterActive, limiterMax, limiterDurationMs, recordsEnabled.
+        // limiterActive, limiterMax, limiterDurationMs, recordsEnabled.
         const limit = Number(args[0]);
         const out: unknown[] = [];
         const expired = await this.zrangebyscore(
@@ -426,7 +428,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
         }
         let conflict = false;
         let budget = limit;
-        if (args[3] === '1') {
+        if (args[2] === '1') {
           // Mirrors the script: count the CALLER'S window; prune only entries
           // older than the LONGEST duration any instance has used, kept as
           // 'maxDurationMs' until the hash expires.
@@ -434,19 +436,19 @@ export class FakeEvalRedisClient extends FakeRedisClient {
           const cfgMax = await this.hget(keys[16]!, 'max');
           const cfgDur = await this.hget(keys[16]!, 'durationMs');
           const cfgMaxDur = Number((await this.hget(keys[16]!, 'maxDurationMs')) ?? '0');
-          if (cfgMax !== null && (cfgMax !== String(args[4]) || cfgDur !== String(args[5]))) {
+          if (cfgMax !== null && (cfgMax !== String(args[3]) || cfgDur !== String(args[4]))) {
             conflict = true;
           }
-          let longest = Number(args[5]);
+          let longest = Number(args[4]);
           if (cfgMaxDur > longest) longest = cfgMaxDur;
-          await this.hset(keys[16]!, 'max', String(args[4]));
-          await this.hset(keys[16]!, 'durationMs', String(args[5]));
+          await this.hset(keys[16]!, 'max', String(args[3]));
+          await this.hset(keys[16]!, 'durationMs', String(args[4]));
           await this.hset(keys[16]!, 'maxDurationMs', String(longest));
-          const inWindow = (await this.zrangebyscore(keys[15]!, now - Number(args[5]), '+inf'))
+          const inWindow = (await this.zrangebyscore(keys[15]!, now - Number(args[4]), '+inf'))
             .length;
           const pruneList = await this.zrangebyscore(keys[15]!, '-inf', now - longest);
           if (pruneList.length > 0) await this.zrem(keys[15]!, ...pruneList);
-          const room = Number(args[4]) - inWindow;
+          const room = Number(args[3]) - inWindow;
           budget = Math.min(budget, Math.max(0, room));
         }
         if (conflict) out.push(RATE_CONFIG_CONFLICT);
@@ -470,7 +472,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
               const token = String(sequence);
               await this.zadd(keys[10]!, this.serverNowMs + Number(args[1]), id);
               await this.hset(keys[12]!, id, token);
-              if (args[3] === '1') await this.zadd(keys[15]!, this.serverNowMs, token);
+              if (args[2] === '1') await this.zadd(keys[15]!, this.serverNowMs, token);
               const stalls = Number((await this.hget(keys[13]!, id)) ?? '0');
               let payloadAttempts = 0;
               try {
@@ -479,7 +481,7 @@ export class FakeEvalRedisClient extends FakeRedisClient {
               } catch {
                 // A payload that does not decode counts as attempts 0.
               }
-              if (args[6] === '1') {
+              if (args[5] === '1') {
                 const recordKey = `${keys[17]!}${id}`;
                 await this.hset(recordKey, 'state', 'active');
                 // The SAME rule the script and the adapter apply:
@@ -526,12 +528,14 @@ export class FakeEvalRedisClient extends FakeRedisClient {
       case REQUEUE_SCRIPT: {
         // KEYS: jobs, processing, ready levels 0-9, claims, stalls, record
         // prefix. ARGV: id, payload, availableAtMs, token, recordsEnabled,
-        // attempts.
+        // attempts, waitMs.
         if ((await this.hget(keys[12]!, args[0]!)) !== args[3]) return 0;
         const prio = this.#priorityOf(String(args[1]));
+        const waitMs = args[6] === '' ? null : Number(args[6]);
+        const due = waitMs === null ? Number(args[2]) : this.serverNowMs + waitMs;
         await this.hset(keys[0]!, args[0]!, String(args[1]));
         await this.zrem(keys[1]!, String(args[0]));
-        await this.zadd(keys[2 + prio]!, Number(args[2]), String(args[0]));
+        await this.zadd(keys[2 + prio]!, due, String(args[0]));
         await this.hdel(keys[12]!, String(args[0]));
         await this.hdel(keys[13]!, String(args[0]));
         if (args[4] === '1') {

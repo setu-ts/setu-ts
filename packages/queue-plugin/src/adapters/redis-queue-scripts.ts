@@ -49,18 +49,26 @@ end
  * `enqueue`: store the payload, make the job due at its priority level, and
  * create the job's record.
  *
+ * The due time comes from the server's clock: a wait (`ARGV[7]`, empty when
+ * none was given) is measured from the TIME read here, and without a wait the
+ * carried `availableAtMs` is kept as the due time. The caller's clock is never
+ * compared against the server's, so replicas whose clocks disagree agree
+ * about when a job is due.
+ *
  * KEYS: jobs, ready levels 0–9 (level `p` at index `2 + p`), record prefix.
- * ARGV: id, payload, availableAtMs, priority, recordsEnabled, name.
+ * ARGV: id, payload, availableAtMs, priority, recordsEnabled, name, waitMs.
  */
 export const ENQUEUE_SCRIPT: string = `${WAITING_SCORE}
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local prio = tonumber(ARGV[4]) or 0
 if prio < 0 or prio > 9 then prio = 0 end
+local due = tonumber(ARGV[3])
+if ARGV[7] ~= '' then due = now + tonumber(ARGV[7]) end
 local state = 'waiting'
-if tonumber(ARGV[3]) > now then state = 'delayed' end
+if due > now then state = 'delayed' end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('ZADD', KEYS[2 + prio], waitingScore(KEYS[2 + prio], ARGV[3]), ARGV[1])
+redis.call('ZADD', KEYS[2 + prio], waitingScore(KEYS[2 + prio], due), ARGV[1])
 if ARGV[5] == '1' then
   redis.call('HSET', KEYS[12] .. ARGV[1], 'id', ARGV[1], 'name', ARGV[6], 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now))
 end
@@ -73,15 +81,16 @@ return 1
  * script-effects replication. Payload bytes are returned unchanged, beside the
  * stall count and new token; Lua never re-encodes job data.
  *
- * Two clocks, each where it is consistent: leases are written and expired on
- * the server's TIME, while ready-set scores are written by the enqueuing
- * replica's clock, so due selection compares them against the reserving
- * replica's `nowMs` (as before M113c) and a reclaimed job is rescored to it.
- * Server time there would shift every delay by the app's skew (audit L2).
+ * One clock throughout: the scripts that write a ready-set score read the
+ * server's TIME when they write it — a wait is measured from it, and without a
+ * wait the carried due time is kept — so this script compares due selection
+ * and a reclaimed lease against its own TIME read, and a replica's own clock
+ * decides nothing. Replicas whose clocks disagree with the server's, or with
+ * each other's, still agree about when a job is due.
  *
  * KEYS: ready levels 0–9 (level `p` at index `1 + p`), processing, jobs,
  * claims, stalls, claimseq, rate, rate config, record prefix.
- * ARGV: limit, visibilityTimeoutMs, nowMs, limiterActive, limiterMax,
+ * ARGV: limit, visibilityTimeoutMs, limiterActive, limiterMax,
  * limiterDurationMs, recordsEnabled.
  *
  * Returns the leased rows as `{payload, stalls, token}` tables. The rate
@@ -112,7 +121,7 @@ for _, id in ipairs(expired) do
       if n >= 0 and n <= 9 then prio = math.floor(n) end
     end
     redis.call('HINCRBY', KEYS[14], id, 1)
-    redis.call('ZADD', KEYS[1 + prio], waitingScore(KEYS[1 + prio], ARGV[3]), id)
+    redis.call('ZADD', KEYS[1 + prio], waitingScore(KEYS[1 + prio], now), id)
   else
     for p = 0, 9 do redis.call('ZREM', KEYS[1 + p], id) end
     redis.call('HDEL', KEYS[14], id)
@@ -120,7 +129,7 @@ for _, id in ipairs(expired) do
 end
 local conflict = nil
 local budget = tonumber(ARGV[1])
-if ARGV[4] == '1' then
+if ARGV[3] == '1' then
   -- The shared window is counted with the CALLER'S OWN duration
   -- (ZCOUNT over [now - durationMs, now]), and pruned only with the LONGEST
   -- duration any instance has used ('maxDurationMs'), so a shorter window
@@ -129,17 +138,17 @@ if ARGV[4] == '1' then
   local cfgMax = redis.call('HGET', KEYS[17], 'max')
   local cfgDur = redis.call('HGET', KEYS[17], 'durationMs')
   local cfgMaxDur = tonumber(redis.call('HGET', KEYS[17], 'maxDurationMs') or '0') or 0
-  if cfgMax and (cfgMax ~= ARGV[5] or cfgDur ~= ARGV[6]) then
+  if cfgMax and (cfgMax ~= ARGV[4] or cfgDur ~= ARGV[5]) then
     conflict = 'RATE_CONFIG_CONFLICT'
   end
-  local longest = tonumber(ARGV[6])
+  local longest = tonumber(ARGV[5])
   if cfgMaxDur > longest then longest = cfgMaxDur end
   redis.call('ZREMRANGEBYSCORE', KEYS[16], 0, now - longest)
-  redis.call('HSET', KEYS[17], 'max', ARGV[5], 'durationMs', ARGV[6],
+  redis.call('HSET', KEYS[17], 'max', ARGV[4], 'durationMs', ARGV[5],
     'maxDurationMs', tostring(longest))
   redis.call('PEXPIRE', KEYS[17], longest * 2)
-  local room = tonumber(ARGV[5]) -
-    tonumber(redis.call('ZCOUNT', KEYS[16], now - tonumber(ARGV[6]), '+inf'))
+  local room = tonumber(ARGV[4]) -
+    tonumber(redis.call('ZCOUNT', KEYS[16], now - tonumber(ARGV[5]), '+inf'))
   if room < budget then budget = room end
   if budget < 0 then budget = 0 end
 end
@@ -148,7 +157,7 @@ if conflict then table.insert(out, conflict) end
 if budget > 0 then
   local remaining = budget
   -- Every step of this millisecond is due.
-  local past = '(' .. string.format('%.17g', math.floor(tonumber(ARGV[3])) + 1)
+  local past = '(' .. string.format('%.17g', math.floor(now) + 1)
   for p = 9, 0, -1 do
     if remaining <= 0 then break end
     local ids = redis.call('ZRANGEBYSCORE', KEYS[1 + p], '-inf', past, 'LIMIT', 0, remaining)
@@ -160,7 +169,7 @@ if budget > 0 then
         local token = redis.call('GET', KEYS[15])
         redis.call('ZADD', KEYS[11], now + tonumber(ARGV[2]), id)
         redis.call('HSET', KEYS[13], id, token)
-        if ARGV[4] == '1' then redis.call('ZADD', KEYS[16], now, token) end
+        if ARGV[3] == '1' then redis.call('ZADD', KEYS[16], now, token) end
         local stalls = tonumber(redis.call('HGET', KEYS[14], id) or '0')
         local payloadAttempts = 0
         local ok, decoded = pcall(cjson.decode, raw)
@@ -168,7 +177,7 @@ if budget > 0 then
           local n = tonumber(decoded['attempts']) or 0
           payloadAttempts = n
         end
-        if ARGV[7] == '1' then
+        if ARGV[6] == '1' then
           local rk = KEYS[18] .. id
           -- The SAME rule the adapter applies to the returned rows:
           -- max(payloadAttempts, 1) + stalls (the stalls were
@@ -224,9 +233,14 @@ return 1
  * to the ready level its payload carries. The payload is computed by the
  * caller from a prior read, so the script never re-encodes job data.
  *
+ * The due time comes from the server's clock: a wait (`ARGV[7]`, empty when
+ * none was given) is measured from the TIME read here, and without a wait the
+ * carried `availableAtMs` is kept as the due time. The record still reads
+ * `delayed`; the record read decides when that time has come.
+ *
  * KEYS: jobs, processing, ready levels 0–9 (level `p` at index `3 + p`),
  * claims, stalls, record prefix.
- * ARGV: id, payload, availableAtMs, token, recordsEnabled, attempts.
+ * ARGV: id, payload, availableAtMs, token, recordsEnabled, attempts, waitMs.
  */
 export const REQUEUE_SCRIPT: string = `${WAITING_SCORE}
 if redis.call('HGET', KEYS[13], ARGV[1]) ~= ARGV[4] then return 0 end
@@ -236,9 +250,13 @@ if ok and type(decoded) == 'table' and decoded['priority'] ~= nil then
   local n = tonumber(decoded['priority']) or 0
   if n >= 0 and n <= 9 then prio = math.floor(n) end
 end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local due = tonumber(ARGV[3])
+if ARGV[7] ~= '' then due = now + tonumber(ARGV[7]) end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('ZREM', KEYS[2], ARGV[1])
-redis.call('ZADD', KEYS[3 + prio], waitingScore(KEYS[3 + prio], ARGV[3]), ARGV[1])
+redis.call('ZADD', KEYS[3 + prio], waitingScore(KEYS[3 + prio], due), ARGV[1])
 redis.call('HDEL', KEYS[13], ARGV[1])
 redis.call('HDEL', KEYS[14], ARGV[1])
 if ARGV[5] == '1' then

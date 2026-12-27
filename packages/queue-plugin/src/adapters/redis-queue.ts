@@ -283,7 +283,9 @@ const DISCONNECTED_STATUSES: ReadonlySet<string> = new Set(['reconnecting', 'clo
  * pattern to prevent double-dispatch.
  *
  * Key structure per job name:
- * - `queue:<name>:ready` - ZSET (score = availableAtMs, plus a step per job of one ms) — priority level 0
+ * - `queue:<name>:ready` - ZSET (score = the job's due time — `availableAtMs`,
+ *   or the server clock plus a wait the caller gave — plus a step per job of
+ *   one ms) — priority level 0
  * - `queue:<name>:ready:<p>` - ZSET per priority level 1–9 (same score)
  * - `queue:<name>:processing` - ZSET (score = lease deadline on the Redis clock)
  * - `queue:<name>:claims` / `stalls` - HASH (delivery tokens / abandoned attempts)
@@ -522,7 +524,7 @@ export class RedisQueue implements QueueAdapter {
     return this.#ready;
   }
 
-  async enqueue<T>(job: StoredJob<T>): Promise<void> {
+  async enqueue<T>(job: StoredJob<T>, waitMs?: number): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
     }
@@ -541,7 +543,17 @@ export class RedisQueue implements QueueAdapter {
 
     const atomic = this.#atomic(
       [jobsKey, ...readyKeys, this.#recordPrefix(job.name)],
-      [job.id, payload, job.availableAtMs, priority, this.#recordsKept() ? '1' : '0', job.name],
+      [
+        job.id,
+        payload,
+        job.availableAtMs,
+        priority,
+        this.#recordsKept() ? '1' : '0',
+        job.name,
+        // The wait is empty when none was given; the script then keeps the
+        // carried availableAtMs as the due time.
+        waitMs === undefined ? '' : waitMs,
+      ],
     );
     if (atomic !== null) {
       await atomic(ENQUEUE_SCRIPT);
@@ -552,7 +564,8 @@ export class RedisQueue implements QueueAdapter {
     await this.#client.hset(jobsKey, job.id, payload);
 
     // Add to the level-0 ready set with score = availableAtMs (the non-atomic
-    // path never carries a priority above 0; `add` refuses those earlier)
+    // path never carries a priority above 0; `add` refuses those earlier, and
+    // a wait needs the server's clock, so it applies only on the script path)
     await this.#client.zadd(this.#readyKey(job.name, 0), job.availableAtMs, job.id);
   }
 
@@ -594,11 +607,12 @@ export class RedisQueue implements QueueAdapter {
       [
         limit,
         this.#visibilityTimeoutMs,
-        nowMs,
         limiter === undefined ? '0' : '1',
         limiter === undefined ? 0 : limiter.max,
         limiter === undefined ? 0 : limiter.durationMs,
         this.#recordsKept() ? '1' : '0',
+        // No nowMs: the script reads the server's TIME itself, so due
+        // selection and reclaim do not follow the caller's clock.
       ],
     );
     if (atomic !== null) {
@@ -725,6 +739,7 @@ export class RedisQueue implements QueueAdapter {
     availableAtMs: number,
     attempts: number,
     claimToken?: string,
+    waitMs?: number,
   ): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
@@ -757,7 +772,17 @@ export class RedisQueue implements QueueAdapter {
         this.#key(name, 'stalls'),
         this.#recordPrefix(name),
       ],
-      [id, payload, availableAtMs, claimToken ?? '', this.#recordsKept() ? '1' : '0', attempts],
+      [
+        id,
+        payload,
+        availableAtMs,
+        claimToken ?? '',
+        this.#recordsKept() ? '1' : '0',
+        attempts,
+        // The wait is empty when none was given; the script then keeps the
+        // carried availableAtMs as the due time.
+        waitMs === undefined ? '' : waitMs,
+      ],
     );
     if (atomic !== null) {
       if ((await atomic(REQUEUE_SCRIPT)) === 0) throw new StaleClaimError();
@@ -771,7 +796,8 @@ export class RedisQueue implements QueueAdapter {
     await this.#client.zrem(processingKey, id);
 
     // Add back to the level-0 ready set with new score (priority stays in the
-    // payload; without `eval` no priority above 0 was ever accepted)
+    // payload; without `eval` no priority above 0 was ever accepted, and a
+    // wait needs the server's clock, so it applies only on the script path)
     await this.#client.zadd(this.#readyKey(name, 0), availableAtMs, id);
   }
 
