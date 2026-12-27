@@ -854,7 +854,10 @@ function buildKeyWhere(
   return { [compoundKeyField]: record };
 }
 
-/** The largest `take` and `skip` Prisma keeps whole; it stores both in 32 bits. */
+/**
+ * The largest `take` and `skip` Prisma keeps whole; it stores both in 32 bits. A
+ * larger offset skips this many rows, so it finds nothing unless more rows match.
+ */
 const PRISMA_MAX_ROWS = 2_147_483_647;
 
 /**
@@ -1949,8 +1952,7 @@ function checkOwnColumns(
   fields: PrismaFields | undefined,
   data: Readonly<Record<string, unknown>>,
 ): void {
-  // Prisma reads `undefined` as an absent field.
-  const names = Object.keys(data).filter((name) => data[name] !== undefined);
+  const names = Object.keys(data).filter((name) => !isAbsent(data[name]));
   if (fields !== undefined) {
     checkColumns(entity, fields, names);
     return;
@@ -1958,11 +1960,17 @@ function checkOwnColumns(
   const nested = names.find((name) => {
     const value = data[name];
     if (typeof value === 'function') return true;
-    if (typeof value !== 'object' || Array.isArray(value) || isOneValue(value)) return false;
-    // `isOneValue` takes `null`.
-    return !isMark(value as object, 'ifUndefined');
+    return typeof value === 'object' && !Array.isArray(value) && !isOneValue(value);
   });
   if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
+}
+
+/** Whether Prisma leaves out a field with this value: `undefined` or `Prisma.skip`. */
+function isAbsent(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (typeof value === 'object' && value !== null && isMark(value, 'ifUndefined'))
+  );
 }
 
 /** Refuses a name that is no column of the model, such as a relation. */

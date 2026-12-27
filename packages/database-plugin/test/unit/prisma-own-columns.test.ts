@@ -170,11 +170,16 @@ describe('the data of a write through Prisma names columns of the model only', (
     },
   );
 
-  it('takes a relation whose value is undefined, which Prisma reads as absent', async () => {
-    const { written, service } = await database();
-    const ways = WRITES({ score: 1, lines: undefined });
-    for (const [, run] of ways) await run(service);
-    expect(written).toHaveLength(ways.length);
+  it.each([
+    ['undefined', undefined],
+    ['Prisma.skip', skip],
+  ])('takes a relation set to %s, which Prisma leaves out', async (_label, lines) => {
+    for (const fields of [FIELDS, null]) {
+      const { written, service } = await database(fields);
+      const ways = WRITES({ score: 1, lines });
+      for (const [, run] of ways) await run(service);
+      expect(written).toHaveLength(ways.length);
+    }
   });
 
   it('sends the data it checked', async () => {
@@ -206,25 +211,27 @@ describe('the data of a write through Prisma names columns of the model only', (
   });
 
   it('refuses a Prisma.skip or Prisma.DbNull that has a field or a toJSON()', async () => {
-    const { written, service } = await database(null);
     const related = { create: { title: 'x' } };
-    for (const lines of [
-      Object.assign(new Skip(), related),
-      Object.assign(new DbNull(), related),
-      new (class extends Skip {
-        toJSON = () => related;
-      })(),
-      new (class extends DbNull {
-        toJSON(): unknown {
-          return related;
+    for (const fields of [FIELDS, null]) {
+      const { written, service } = await database(fields);
+      for (const lines of [
+        Object.assign(new Skip(), related),
+        Object.assign(new DbNull(), related),
+        new (class extends Skip {
+          toJSON = () => related;
+        })(),
+        new (class extends DbNull {
+          toJSON(): unknown {
+            return related;
+          }
+        })(),
+      ]) {
+        for (const [way, run] of WRITES({ lines })) {
+          await expect(run(service), way).rejects.toBeInstanceOf(UnknownPayloadFieldError);
         }
-      })(),
-    ]) {
-      for (const [way, run] of WRITES({ lines })) {
-        await expect(run(service), way).rejects.toBeInstanceOf(UnknownPayloadFieldError);
       }
+      expect(written).toEqual([]);
     }
-    expect(written).toEqual([]);
   });
 
   it('refuses a function from a client that lists no fields', async () => {

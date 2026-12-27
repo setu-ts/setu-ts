@@ -195,8 +195,9 @@ object in a field counts as one name. The tenant column, stamped fields, blind-i
 version field of `updateVersioned` that the framework adds count too. Validate a request body first.
 
 A query option that no adapter accepts is refused with `InvalidQueryError`, answered
-**`400 Bad Request`** with the fixed detail `The query options are not valid.`, before any query
-runs and on every adapter:
+**`400 Bad Request`** with the fixed detail `The query options are not valid.`, on every adapter and
+before any query runs, except for a condition with too many values on Prisma for SQLite and SQL
+Server, where earlier reads of the same call may have run:
 
 - a `where` value that is `undefined`, `NaN`, an infinite number, an invalid `Date`, an array, a
   plain object, a `Map`, a `Set`, a promise or an instance with a field that begins with `$`; on

@@ -867,13 +867,41 @@ describe('presence and exact time cursors', () => {
     ) => mintNextCursor([row], { at: 'asc' }, ['id'], 'f', true, read);
     const own = (row: Readonly<Record<string, unknown>>, field: string) => row[field];
     for (const at of [time, missing, null]) {
-      expect(decodeCursor(mint({ id: 'a', at }, own)!)?.orderedValues).toEqual([at]);
+      const read = (row: Readonly<Record<string, unknown>>, field: string) =>
+        field === 'at' ? at : row[field];
+      expect(decodeCursor(mint({ id: 'a' }, read)!)?.orderedValues).toEqual([at]);
+    }
+    // An object the row stores is refused, also one that looks like a tag.
+    for (const at of [time, missing]) {
+      expect(() => mint({ id: 'a', at }, own)).toThrow("field 'at', which holds object");
     }
     for (const at of [time, missing]) {
       expect(() => mint({ id: 'a', at })).toThrow("field 'at', which holds object");
     }
     expect(() => mint({ id: missing, at: 1 }, own)).toThrow("field 'id', which holds object");
     expect(() => mint({ id: 'a', at: { t: 'X', v: 1 } }, own)).toThrow("field 'at'");
+  });
+
+  it('encodes a tag with its own fields only', () => {
+    const wide = { ...time, source: 'db' };
+    const absent = { ...missing, source: 'db' };
+    const token = encodeCursor({ ...base, orderedValues: [wide, absent] });
+    expect(decodeCursor(token)?.orderedValues).toEqual([time, missing]);
+  });
+
+  it('continues after a missing value in a field that holds no null', () => {
+    const payload = { ...base, orderedValues: [missing] };
+    const options = { nullable: () => false };
+    const sort = { rank: 'asc' } as const;
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], { ...options, missing: true }),
+    ).not.toThrow();
+    const legs = keysetAfter(payload, sort, ['id'], {
+      ...options,
+      nulls: 'lowest',
+      distinguishesMissing: true,
+    });
+    expect(legs.at(-1)?.[0]).toEqual({ field: 'rank', op: 'is-missing' });
   });
 
   it('refuses a missing value where the sort does not tell missing from null', () => {

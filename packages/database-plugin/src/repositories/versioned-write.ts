@@ -105,11 +105,10 @@ export async function updateVersioned<E, Id>(
       'updateVersioned sets the version field itself; remove it from the update payload.',
     );
   }
+  const written = { ...data, [field]: expectedVersion + 1 } as Readonly<Partial<E>>;
+  checkWriteData(written);
   if (repo.updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
-  const row = await repo.updateWhere(id, { [field]: expectedVersion }, {
-    ...data,
-    [field]: expectedVersion + 1,
-  } as Readonly<Partial<E>>);
+  const row = await repo.updateWhere(id, { [field]: expectedVersion }, written);
   if (row !== null) return row;
   throw await missOutcome(repo, id, options?.entity);
 }

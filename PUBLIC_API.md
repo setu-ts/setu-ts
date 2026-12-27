@@ -2479,13 +2479,16 @@ next. The same holds after the extension catches the deadlock of a repository ca
 the error in the extension, and let it leave the callback. A call whose async context was lost waits
 without end when a running call awaits it: a Prisma extension that hands a lookup to a loop or queue
 started earlier in the same process has to wrap it with `AsyncResource.bind` from
-`node:async_hooks`, or run it itself.
+`node:async_hooks`, or run it itself. On a runtime whose services have no `createAsyncContext`, no
+wrapping helps: there a running call must not await another call of its transaction. Every runtime
+`RuntimePlugin` supports has it.
 
 On PostgreSQL and CockroachDB, before it commits a transaction in which a repository call failed or
 is still running, or whose native Drizzle handle was taken, the plugin sends a `select 1` to the
 database, and repeats it while a call is still running; a transaction with none of these sends
-nothing extra. To keep writing after a statement that may fail there, check before the write, or run
-a savepoint through the native handle.
+nothing extra. To keep writing after a statement that may fail there, run it in a savepoint through
+the native handle. A check before the write avoids most failures, but not one another transaction
+causes between the two.
 
 A write to an entity a `CAPABILITIES.DATA_CHANGES` subscription watches, through a
 `db.getRepository()` repository, runs in its own transaction, so it never joins. Inside an open
@@ -2736,15 +2739,17 @@ version field of `updateVersioned` that the framework adds count too. D1's own d
 limit of 100 values.
 
 The names are the entity's own. `UnknownPayloadFieldError` (400) refuses: on Prisma a name that is
-no column of the model, such as a relation (from a client whose models show no `fields`, an object
-or a function as a value, but for a list, a time, bytes, a decimal, `Prisma.skip` and
-`Prisma.DbNull` and its like); on an adapter with `fieldKey`, such as D1, the tenant column, a
-stamped field, or an encrypted or blind-index field in another spelling; on D1 also a key column in
-another spelling and one column named twice; and on Cloud Bigtable a column named like a member
-every object has, such as `toString`.
+no column of the model, such as a relation, unless its value is `undefined` or `Prisma.skip` (from a
+client whose models show no `fields`, an object or a function as a value, but for a list, a time,
+bytes, a decimal, `Prisma.skip` and `Prisma.DbNull` and its like); on an adapter with `fieldKey`,
+such as D1, the tenant column, a stamped field, or an encrypted or blind-index field in another
+spelling; on D1 also a key column in another spelling and one column named twice; and on Cloud
+Bigtable a column named like a member every object has, such as `toString`.
 
 **Refused query options (since 0.15.0).** `InvalidQueryError` answers `400 Bad Request` with the
-fixed detail `The query options are not valid.`, before any query runs and on every adapter:
+fixed detail `The query options are not valid.`, on every adapter and before any query runs, except
+for a condition with too many values on Prisma for SQLite and SQL Server, where earlier reads of the
+same call may have run:
 
 - `where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances
   such as `Date`. SQLite has no date type, so on D1 pass a time as the text or number it is stored

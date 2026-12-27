@@ -248,12 +248,16 @@ what the work or the extension sends next. The same holds after the extension ca
 of a repository call it made. Rethrow the error in the extension, and let it leave the callback. A
 call whose async context was lost waits without end when a running call awaits it: a Prisma
 extension that hands a lookup to a loop or queue started earlier in the same process has to wrap it
-with `AsyncResource.bind` from `node:async_hooks`, or run it itself.
+with `AsyncResource.bind` from `node:async_hooks`, or run it itself. On a runtime whose services
+have no `createAsyncContext`, no wrapping helps: there a running call must not await another call of
+its transaction. Every runtime `RuntimePlugin` supports has it.
 
 To keep writing after a statement that may fail on PostgreSQL or CockroachDB, do one of these:
 
 - Let the error leave the callback. The transaction rolls back and rejects with that error.
-- Check before the write, for example with a `findOne`, so the statement does not fail.
+- Check before the write, for example with a `findOne`, so the statement usually does not fail.
+  Another transaction can still write the same key between the check and the write, so keep one of
+  the other two for that case.
 - Run the statement inside a savepoint through the native Drizzle handle. After the savepoint rolls
   back, the transaction is usable again and commits:
 
@@ -270,6 +274,8 @@ const drizzleDatabase = createDrizzleDatabase(drizzle(pool), (database, work) =>
   database.transaction(work),
 );
 
+// `db` is the service of `DatabasePlugin({ type: 'drizzle', options: { drizzleInstance:
+// drizzleDatabase, … } })`: pass the same object here and there.
 await db.transaction(async (uow) => {
   const tx = getDrizzleTransaction(uow, drizzleDatabase);
   // A unique-key refusal inside the savepoint leaves the transaction usable.

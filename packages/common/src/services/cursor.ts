@@ -334,7 +334,7 @@ export function keysetAfter(
     const value =
       index < 0 ? payload.keyValues[keyColumns.indexOf(field)] : payload.orderedValues[index];
     const nullable = !keyColumns.includes(field) && options.nullable(field);
-    const missing = nullable && options.distinguishesMissing === true;
+    const missing = !keyColumns.includes(field) && options.distinguishesMissing === true;
     const nullsLater = (options.nulls === 'highest') === (direction === 'asc');
     const add = (clause: KeysetClause): void => {
       legs.push([...pins, clause]);
@@ -489,15 +489,11 @@ export function mintNextCursor(
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (value instanceof Date && Number.isFinite(value.getTime())) return value;
     if (value === null && !isKey) return value;
-    if (
-      cursorValue !== undefined &&
-      isRecord(value) &&
-      value.t === 'X' &&
-      typeof value.v === 'string'
-    )
-      return { t: 'X', v: value.v };
-    if (cursorValue !== undefined && isRecord(value) && value.t === 'U' && !isKey)
-      return { t: 'U' };
+    // An object the row itself stores is no tag of the adapter's, whatever it holds.
+    if (isRecord(value) && value !== lastRow[field]) {
+      if (value.t === 'X' && typeof value.v === 'string') return { t: 'X', v: value.v };
+      if (value.t === 'U' && !isKey) return { t: 'U' };
+    }
     throw new Error(
       `cursor-pagination: cannot mint a cursor from field '${field}', which holds ` +
         `${describeUnmintable(value)}. Order and key columns must be ` +
@@ -537,7 +533,10 @@ function encodeCursorValue(value: CursorValue): EncodedCursorValue {
     throw new Error('cursor-pagination: cannot encode an invalid Date into a cursor.');
   }
   if (value === null) return { t: 'N' };
-  return value instanceof Date ? { t: 'D', v: value.toISOString() } : value;
+  if (value instanceof Date) return { t: 'D', v: value.toISOString() };
+  if (typeof value !== 'object') return value;
+  // The decoder takes a tag with its own fields only.
+  return value.t === 'X' ? { t: 'X', v: value.v } : { t: 'U' };
 }
 
 /** Decode all cursor values, refusing malformed values rather than coercing. */

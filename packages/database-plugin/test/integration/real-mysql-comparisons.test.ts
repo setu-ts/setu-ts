@@ -38,6 +38,16 @@ const Thing = mysql.mysqlTable('things', {
 
 async function things(connections?: number) {
   const h = await mysqlHarness('drizzle', connections);
+  try {
+    return { ...h, ...(await seeded(h)) };
+  } catch (error) {
+    await h.dispose();
+    throw error;
+  }
+}
+
+/** Creates the table with its rows, and what the tests read them through. */
+async function seeded(h: Awaited<ReturnType<typeof mysqlHarness>>) {
   await h.pool.query(
     'CREATE TABLE things (id varchar(40) PRIMARY KEY, note varchar(40), n int NOT NULL, amount decimal(30,2), total decimal(40,20), big bigint, KEY (big), KEY (total), KEY (n), KEY (note))',
   );
@@ -58,7 +68,7 @@ async function things(connections?: number) {
   }
   const ids = async (options: Parameters<typeof repo.findAll>[0]): Promise<unknown[]> =>
     (await repo.findAll({ ...options, orderBy: { id: 'asc' } })).map((row) => row['id']);
-  return { ...h, db, repo, ids };
+  return { db, repo, ids };
 }
 
 describe('Drizzle comparisons on real MySQL', { skip }, () => {
@@ -370,8 +380,10 @@ describe('native statements after a MySQL deadlock through Drizzle', { skip }, (
         const waiting = repo.update('abc', { n: 5 });
         await (beside ? Promise.all([waiting, Promise.reject(new Error('beside'))]) : waiting);
       });
-      const settled = failure(update);
+      let done = false;
+      const settled = failure(update).finally(() => (done = true));
       for (let blocked = false; !blocked;) {
+        if (done) throw new Error('The update ended before it waited.', { cause: await settled });
         // MySQL refreshes this table only when nobody read it for 100 ms.
         await new Promise((resolve) => setTimeout(resolve, 150));
         const [rows] = await other.query(
