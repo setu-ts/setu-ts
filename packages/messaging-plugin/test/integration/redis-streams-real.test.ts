@@ -121,37 +121,43 @@ describe('Redis Streams on a real server', { skip: url === undefined }, () => {
   });
 
   it('gives back only what no other process has taken over', async () => {
+    // Three messages a process read long ago and never settled, so that one pass takes over all three.
+    await admin.xgroup('CREATE', topic, 'g', '0', 'MKSTREAM');
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) ids.push((await admin.xadd(topic, '*', 'payload', `${n}`))!);
+    await admin.xreadgroup('GROUP', 'g', 'gone', 'COUNT', 3, 'STREAMS', topic, '>');
+    await admin.xclaim(topic, 'g', 'gone', 0, ...ids, 'IDLE', 60_000, 'JUSTID');
+    const pending = async () =>
+      (await admin.xpending(topic, 'g', '-', '+', 10)) as [string, string, number, number][];
+
     const broker = await connect({ consumerRetry: { maxAttempts: 9, delaysMs: [200] } });
     const gate = Promise.withResolvers<void>();
     let waiting = 0;
-    let waits = false;
     await broker.subscribeBatch(
       topic,
       () => {
-        if (!waits) return Promise.reject(new Error('not yet'));
         waiting++;
         return gate.promise;
       },
       { queue: 'g', maxSize: 1 },
     );
-    const ids = await Promise.all(
-      [1, 2, 3].map(async (n) => (await admin.xadd(topic, '*', 'payload', `${n}`))!),
+    await untilReal(() => waiting === 1);
+    // The handler has the first message; the other two wait behind it, their delivery counted.
+    const taken = await pending();
+    expect(taken.map(([id, owner, , n]) => [id, owner === 'gone', n])).toEqual(
+      ids.map((id) => [id, false, 2]),
     );
-    const pending = async () =>
-      (await admin.xpending(topic, 'g', '-', '+', 10)) as [string, string, number, number][];
-    await untilReal(async () => (await pending()).length === 3);
-    waits = true;
-    await untilReal(async () => waiting === 1 && (await pending()).every(([, , , n]) => n > 1));
     await admin.xclaim(topic, 'g', 'other', 0, ids[1]!, 'JUSTID');
-    const stopped = broker.drainHandlers('shared', 5_000);
+    const stopped = broker.drainHandlers('shared', 20_000);
     gate.resolve();
     await expect(stopped).resolves.toBe(0);
-    await untilReal(async () => (await pending()).length === 2);
-    const left = await pending();
-    expect(left.map(([id, owner]) => [id, owner === 'other'])).toEqual([
-      [ids[1], true],
-      [ids[2], false],
+    // Given back means that its delivery no longer counts.
+    await untilReal(async () => (await pending()).some(([id, , , n]) => id === ids[2] && n === 1));
+    expect((await pending()).map(([id, owner, , n]) => [id, owner === 'other', n])).toEqual([
+      [ids[1], true, 2],
+      [ids[2], false, 1],
     ]);
+    expect(waiting).toBe(1);
   });
 
   it('keeps a stream near maxStreamLength', async () => {
@@ -187,17 +193,20 @@ describe('Redis Streams on a real server', { skip: url === undefined }, () => {
   it('hands unstarted work to another process at once when it stops', async () => {
     const stopping = await connect({ consumerRetry: { delaysMs: [60_000] } });
     const seen: string[] = [];
+    const gate = Promise.withResolvers<void>();
     await stopping.subscribe(
       topic,
       async (n) => {
         seen.push(`first ${n}`);
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await gate.promise;
       },
       { queue: 'g' },
     );
     for (const n of [1, 2, 3]) await stopping.publish(topic, n);
     await untilReal(() => seen.length === 1);
-    await expect(stopping.drainHandlers('shared', 5_000)).resolves.toBe(0);
+    const drained = stopping.drainHandlers('shared', 20_000);
+    gate.resolve();
+    await expect(drained).resolves.toBe(0);
     const next = await connect({ consumerRetry: { delaysMs: [60_000] } });
     await next.subscribe(topic, (n) => void seen.push(`second ${n}`), { queue: 'g' });
     await untilReal(() => seen.length === 3);

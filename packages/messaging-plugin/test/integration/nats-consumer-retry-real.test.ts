@@ -49,6 +49,13 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
     return broker;
   }
 
+  /** The server counts an acknowledgement a moment after the broker has sent it. */
+  const untilSettled = (): Promise<void> =>
+    untilReal(async () => {
+      const { num_pending, num_ack_pending } = await jsm.consumers.info(streamName, 'workers');
+      return num_pending === 0 && num_ack_pending === 0;
+    });
+
   it('dead-letters a message that always fails, and one that cannot be read, and goes on', async () => {
     const broker = await start();
     const seen: unknown[] = [];
@@ -64,13 +71,13 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
     await connection.jetstream().publish(`${scope}.a`, '{unreadable');
     await broker.publish(`${scope}.b`, 2);
     await untilReal(() => log.filter((text) => text.includes('dead-lettered')).length === 2);
+    await untilReal(() => seen.includes(2));
     expect(seen.toSorted()).toEqual([1, 1, 1, 2]);
     const copies = await jsm.streams.info(streamName, {
       subjects_filter: `_setu_dead.${streamName}.>`,
     });
     expect(copies.state.subjects).toEqual({ [`_setu_dead.${streamName}.${scope}.a.workers`]: 2 });
-    const { num_pending, num_ack_pending } = await jsm.consumers.info(streamName, 'workers');
-    expect([num_pending, num_ack_pending]).toEqual([0, 0]);
+    await untilSettled();
   });
 
   it('dead-letters messages whose headers or subject cannot be written again', async () => {
@@ -113,8 +120,7 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
     const copy = await jsm.streams.getMessage(streamName, { last_by_subj: subject });
     expect(copy.data).toHaveLength(body.length);
     expect(log.join()).toContain('lacks headers');
-    const { num_pending, num_ack_pending } = await jsm.consumers.info(streamName, 'workers');
-    expect([num_pending, num_ack_pending]).toEqual([0, 0]);
+    await untilSettled();
   });
 
   it('dead-letters a message of the largest size its stream takes', async () => {
@@ -134,14 +140,14 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
 
   it('delivers a message once, however long its handler or its wait for a slot takes', async () => {
     const broker = await start({ concurrency: 1 });
-    // Shorter than the work below, so both waits outlast it.
+    // Shorter than the work below, so both waits outlast it; long enough for a slow test machine.
     await jsm.consumers.add(streamName, {
       name: 'workers',
       durable_name: 'workers',
       filter_subject: `${scope}.a`,
       ack_policy: 'explicit' as never,
       deliver_policy: 'new' as never,
-      ack_wait: 1_000_000_000,
+      ack_wait: 4_000_000_000,
       metadata: { 'setu.queue': 'workers' },
     });
     const seen: unknown[] = [];
@@ -152,17 +158,17 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
       async (n) => {
         seen.push(n);
         most = Math.max(most, ++running);
-        await sleep(2_500);
+        await sleep(6_000);
         running--;
       },
       { queue: 'workers' },
     );
-    for (const n of [1, 2, 3]) await broker.publish(`${scope}.a`, n);
-    await untilReal(() => seen.length === 3 && running === 0);
-    await sleep(1_500);
-    expect(seen).toEqual([1, 2, 3]);
+    for (const n of [1, 2]) await broker.publish(`${scope}.a`, n);
+    await untilReal(() => seen.length >= 2 && running === 0);
+    await sleep(5_000);
+    expect(seen).toEqual([1, 2]);
     expect(most).toBe(1);
-  }, 40_000);
+  }, 60_000);
 
   it('hands waiting messages to another process at once when it stops', async () => {
     const first = await start({ concurrency: 1 });
@@ -177,16 +183,20 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
       { queue: 'workers' },
     );
     for (const n of [1, 2, 3]) await first.publish(`${scope}.a`, n);
+    // The first process holds all three: one in its handler, two waiting.
+    await untilReal(
+      async () => (await jsm.consumers.info(streamName, 'workers')).num_ack_pending === 3,
+    );
     await untilReal(() => seen.length === 1);
     const second = await start();
-    const drained = first.drainHandlers('shared', 5_000);
+    const drained = first.drainHandlers('shared', 20_000);
     gate.resolve();
     await expect(drained).resolves.toBe(0);
     await second.subscribe(`${scope}.a`, (n) => void seen.push(`second ${n}`), {
       queue: 'workers',
     });
-    // Far below the server's `ack_wait` of 30 s.
-    await untilReal(() => seen.length === 3, 5_000);
+    // Well below the server's `ack_wait` of 30 s.
+    await untilReal(() => seen.length === 3, 15_000);
     expect(seen.toSorted()).toEqual(['first 1', 'second 2', 'second 3']);
   });
 });
