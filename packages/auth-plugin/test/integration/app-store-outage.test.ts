@@ -640,11 +640,17 @@ describe('an application-owned store outage', () => {
 
     /** Builds the passkey application over the outage store, with `errorHandler`. */
     async function buildPasskeyOutage(
-      options: { readonly mfaRequired?: () => boolean } = {},
+      options: {
+        readonly mfaRequired?: () => boolean;
+        readonly userName?: () => Promise<string>;
+      } = {},
     ): Promise<PasskeyOutage> {
       const store = new OutagePasskeyStore();
       const harness = await buildPasskeyApp({
-        passkeys: { store },
+        passkeys: {
+          store,
+          ...(options.userName === undefined ? {} : { userName: options.userName }),
+        },
         ...(options.mfaRequired === undefined ? {} : { mfaRequired: options.mfaRequired }),
         plugins: [errorHandlerPlugin],
       });
@@ -709,6 +715,23 @@ describe('an application-owned store outage', () => {
           outage.store.arm('listByPrincipal', 1);
           await expectRefused503(await jar.postJson(outage.app, REGISTER_OPTIONS, {}));
           expect(outage.store.callsOf('listByPrincipal')).toBe(1);
+        },
+      ],
+      [
+        'answers 503 when the userName callback in register/options fails, then works again',
+        async () => {
+          const userName = new Faults();
+          userName.arm(1);
+          const outage = await buildPasskeyOutage({
+            userName: () => userName.run(() => Promise.resolve('alice@example.com')),
+          });
+          const jar = new CookieJar();
+          await jar.postJson(outage.app, '/password-login', {});
+          await expectRefused503(await jar.postJson(outage.app, REGISTER_OPTIONS, {}));
+          expect(userName.calls).toBe(1);
+          const again = await jar.postJson(outage.app, REGISTER_OPTIONS, {});
+          expect(again.status).toBe(200);
+          expect((await again.json()).user.name).toBe('alice@example.com');
         },
       ],
       [
@@ -1107,7 +1130,7 @@ describe('an application-owned store outage', () => {
 
   describe('the rate-limit store', () => {
     /** Builds an application whose one route is limited by the outage store. */
-    async function buildRateLimitApp(): Promise<{
+    async function buildRateLimitApp(keyGenerator?: () => Promise<string>): Promise<{
       readonly app: IKernelApplication;
       readonly store: OutageRateLimitStore;
     }> {
@@ -1115,7 +1138,14 @@ describe('an application-owned store outage', () => {
       const app = createApplication({ plugins: [RuntimePlugin()] });
       app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0 });
       app.router.post('/limited', {
-        middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, store })],
+        middleware: [
+          rateLimitMiddleware({
+            windowMs: 60_000,
+            max: 5,
+            store,
+            ...(keyGenerator === undefined ? {} : { keyGenerator }),
+          }),
+        ],
         handler: (ctx) => ctx.response.json({ ok: true }),
       });
       await app.start();
@@ -1126,6 +1156,17 @@ describe('an application-owned store outage', () => {
       const { app, store } = await buildRateLimitApp();
       store.arm('increment', 1);
       await expectRefused503(await app.inject({ method: 'POST', url: '/limited' }));
+      expect(store.callsOf('increment')).toBe(1);
+    });
+
+    it('case: answers 503 when keyGenerator fails, before anything is counted', async () => {
+      const key = new Faults();
+      key.arm(1);
+      const { app, store } = await buildRateLimitApp(() => key.run(() => Promise.resolve('k')));
+      await expectRefused503(await app.inject({ method: 'POST', url: '/limited' }));
+      expect(key.calls).toBe(1);
+      expect(store.callsOf('increment')).toBe(0);
+      expect((await app.inject({ method: 'POST', url: '/limited' })).statusCode).toBe(200);
       expect(store.callsOf('increment')).toBe(1);
     });
 

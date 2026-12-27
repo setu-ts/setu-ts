@@ -249,7 +249,9 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
 
     // The key is resolved, and refused, before the store is touched: a generator
     // that answers nothing usable must not count against any bucket.
-    const generated = await keyGenerator(ctx);
+    const generated = await callStore('auth-plugin: rate-limit keyGenerator', () =>
+      keyGenerator(ctx),
+    );
     if (typeof generated !== 'string' || generated === '') {
       // The value stays out of the message: a key can carry text a client chose.
       throw new TypeError('rateLimitMiddleware: keyGenerator must answer a non-empty string');

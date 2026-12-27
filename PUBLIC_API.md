@@ -5313,7 +5313,8 @@ The factory validates once, before any request: `max` must be an integer from 0 
 (`RangeError`), `windowMs` a positive integer number of milliseconds (`RangeError`), `policyName` a
 non-empty printable-ASCII string (`TypeError`), and `ipv6Prefix` (0.15.0, default 64) an integer
 from 32 to 128 (`RangeError`), refused beside a `keyGenerator` (`TypeError`). `keyGenerator` may
-answer a promise; any answer but a non-empty string throws `TypeError` before the store is asked.
+answer a promise; any answer but a non-empty string throws `TypeError` before the store is asked. An
+outage of it answers 503 or 504 (0.15.0).
 
 A store result whose `count` is not a non-negative whole number, or whose `resetTime` is not finite,
 answers 429 for a full window (fail closed): the limiter refuses rather than serves when it cannot

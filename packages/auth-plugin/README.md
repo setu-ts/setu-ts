@@ -277,8 +277,9 @@ user and refuse it in their own way.
 `RefreshTokenService`, the account flows, `local.verify` and the passkey, TOTP, quota and rate-limit
 stores call your code outside these checks. When it cannot be reached, the call answers `503` or
 `504` with `errorHandler`; see
-[Refresh Tokens](https://setu-ts.dev/docs/auth-tokens/#refresh-tokens) for which. The five seconds
-do not cover these calls or a strategy of your own. Give a slow lookup there its own limit.
+[Refresh Tokens](https://setu-ts.dev/docs/auth-tokens/#refresh-tokens) for which
+(`requestPasswordReset` has already answered and only logs it). The five seconds do not cover these
+calls or a strategy of your own. Give a slow lookup there its own limit.
 
 Middleware that writes its own `401` asks `authenticationFailureInit` first:
 

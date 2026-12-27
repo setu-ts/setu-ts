@@ -410,11 +410,12 @@ is treated as reuse, so that sign-in ends.
 `sessionStamp` (`RefreshTokenOptions.sessionStamp` — pass the same function you give
 `signIn.sessionStamp`) records a digest of the user's stamp when a pair is issued; a refresh after
 the stamp changed refuses and revokes the whole family, as a `null` from `resolvePrincipal` does. A
-reader that throws propagates from `refresh()` and revokes nothing. Enabling it on a running service
-ends families issued before, for users whose stamp is not `null`. A custom `RefreshTokenStore` must
-keep the record's `stamp` field: a store that drops it makes every refresh of a user with a stamp
-refuse. A password reset through `IAccountFlows` changes the stamp, so it also ends refresh tokens
-issued by a `RefreshTokenService` given `sessionStamp`; one without it keeps refreshing.
+reader that throws rejects `refresh()` as a throwing resolver does, and revokes nothing. Enabling it
+on a running service ends families issued before, for users whose stamp is not `null`. A custom
+`RefreshTokenStore` must keep the record's `stamp` field: a store that drops it makes every refresh
+of a user with a stamp refuse. A password reset through `IAccountFlows` changes the stamp, so it
+also ends refresh tokens issued by a `RefreshTokenService` given `sessionStamp`; one without it
+keeps refreshing.
 
 ```typescript
 import {

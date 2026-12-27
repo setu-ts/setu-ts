@@ -1132,9 +1132,9 @@ Credentials are the application's data: `PasskeyOptions.store` is a required `IP
 the shipped `MemoryPasskeyStore` is single-process. A multi-instance application supplies a shared
 implementation and **must implement `updateCounter` as an atomic compare-and-advance** — it stores
 the observed counter only when it is greater than the stored one (or both are zero) and reports
-whether it did. A failure of the store is answered like a TOTP store failure: 503 when it is known
-that nothing was sent, such as a refused connection, and 504 for any other lost connection or
-timeout, because the call may have been applied — see
+whether it did. A failure of the store, or of `userName`, is answered like a TOTP store failure: 503
+when it is known that nothing was sent, such as a refused connection, and 504 for any other lost
+connection or timeout, because the call may have been applied — see
 [Multi-Factor Authentication (TOTP)](#multi-factor-authentication-totp).
 
 A read-then-write lets two concurrent assertions both validate against the same stored value and

@@ -609,7 +609,11 @@ export class PasskeyCeremonies {
       return gate;
     }
     const name =
-      this.#config.userName === null ? principal.id : await this.#config.userName(principal);
+      this.#config.userName === null
+        ? principal.id
+        : await callStore('auth-plugin: signIn.passkeys.userName', () =>
+            this.#config.userName!(principal),
+          );
     if (typeof name !== 'string' || name.trim() === '') {
       throw new TypeError('auth-plugin: signIn.passkeys.userName must answer a non-empty string');
     }

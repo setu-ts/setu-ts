@@ -92,7 +92,9 @@ function isNamedHttpError(error: Error): boolean {
   if (error.name === 'HttpError') return true;
   let prototype: unknown = Object.getPrototypeOf(error);
   while (typeof prototype === 'object' && prototype !== null) {
-    if (prototype.constructor.name === 'HttpError') return true;
+    // A prototype may define `constructor` as null; that must not replace the store's own error.
+    const type: { readonly name?: unknown } | null | undefined = prototype.constructor;
+    if (type?.name === 'HttpError') return true;
     prototype = Object.getPrototypeOf(prototype);
   }
   return false;

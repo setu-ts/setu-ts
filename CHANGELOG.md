@@ -10,9 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - **BREAKING — auth-plugin** (#668) — With `errorHandler`, a connection failure in your own
   refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
-  `AccountDirectory`, `local.verify`, quota `limit`, or the resolver and stamp reader of
-  `RefreshTokenService` and the account flows answers `503` when nothing was sent and `504` when the
-  call may have been applied, instead of `500`
+  `AccountDirectory`, or a callback the upgrade step lists answers `503` when it is known that
+  nothing was sent and `504` when the call may have been applied, instead of `500`
   ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
 - **BREAKING — auth, session** (#668) — With `errorHandler`, a connection failure in your own
   `ISessionStore` or `ITotpStore` answers `503` when it is known that nothing was sent and `504`

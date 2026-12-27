@@ -69,6 +69,15 @@ describe('storeFault', () => {
     expect(storeFault(original, SOURCE)).toBe(original);
   });
 
+  it('classifies an error whose prototype has a null constructor', () => {
+    const original = Object.assign(connectionRefused(), {});
+    Object.setPrototypeOf(
+      original,
+      Object.create(Error.prototype, { constructor: { value: null } }),
+    );
+    expect(storeFault(original, SOURCE)).toBeInstanceOf(BackendUnavailableError);
+  });
+
   it('wraps an error that only carries a statusCode field', () => {
     const original = Object.assign(connectionRefused(), { statusCode: 502 });
     expect(storeFault(original, SOURCE)).toBeInstanceOf(BackendUnavailableError);

@@ -43,13 +43,13 @@ deployments (pass an ioredis-compatible `client`, or `ioredis` is lazily importe
 `RedisRateLimitStore` re-arms a key it finds without an expiry, so a lost `PEXPIRE` cannot leave a
 counter that answers 429 for ever.
 
-When your own store fails, the request fails too. A failure known to come before anything was sent,
-such as a refused connection, throws `BackendUnavailableError` (`503`). Any other lost connection or
-timeout throws `BackendOutcomeUnknownError` (`504`), because the call may have been applied. The
-original error is the `cause`. Clients see these statuses when `errorHandler` is registered. An
-error that carries its own HTTP status, and one that is not recognised, is thrown unchanged. A
-`TimeoutError` from `AbortSignal.timeout()` is not recognised. The limiter sets no time limit on the
-call, so set one in your driver.
+When your own store or `keyGenerator` fails, the request fails too. A failure known to come before
+anything was sent, such as a refused connection, throws `BackendUnavailableError` (`503`). Any other
+lost connection or timeout throws `BackendOutcomeUnknownError` (`504`), because the call may have
+been applied. The original error is the `cause`. Clients see these statuses when `errorHandler` is
+registered. An error that carries its own HTTP status, and one that is not recognised, is thrown
+unchanged. A `TimeoutError` from `AbortSignal.timeout()` is not recognised. The limiter sets no time
+limit on the call, so set one in your driver.
 
 The 429 body uses `@setu-ts/common`'s error-responder seam, so it follows the application's
 configured error format. Under the Problem Details formats (`rfc9457`, `rfc7807`) it identifies
