@@ -31,6 +31,7 @@
  * | CSRF token access         | `session-plugin`       | `session-plugin:csrf-token-access`         |
  * | per-visitor response      | `session-plugin`       | `session-plugin:per-visitor-response`      |
  * | cookie-dependent response | `session-plugin`       | `session-plugin:cookie-dependent-response` |
+ * | access decided            | `auth-plugin`          | `auth-plugin:access-decided`               |
  * | CSP nonce                 | `http-security-plugin` | `http-security-plugin:csp-nonce`           |
  *
  * @module
@@ -164,3 +165,13 @@ export const CSRF_EXEMPT_STATE_KEY = 'session-plugin:csrf-exempt';
  * @since 0.14.0
  */
 export const CSP_NONCE_STATE_KEY = 'http-security-plugin:csp-nonce';
+
+/**
+ * The request header the tenant was read from, as a `readonly string[]` with its name in lower
+ * case. `multi-tenancy-plugin`'s tenant middleware publishes it when the whole value of the header
+ * was the tenant id. A response cache that holds the tenant in its key may then store a response
+ * whose `Vary` names it. Nothing is published for a header that merely contains the tenant, such as
+ * a token, or for a resolver that declares several headers.
+ * @since 0.15.0
+ */
+export const TENANT_HEADERS_STATE_KEY = 'multi-tenancy-plugin:tenant-headers';

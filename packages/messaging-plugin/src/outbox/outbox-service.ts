@@ -24,7 +24,12 @@ import { describeError } from '../brokers/describe-error.ts';
 import type { IntegrationEventDefinition } from '../integration/definition.ts';
 import { prepareIntegrationPublish } from '../integration/prepare.ts';
 import type { IOutbox, OutboxSweepResult, OutboxWriteInput } from '../interfaces/index.ts';
-import { OutboxNotReadyError, OutboxRowStateError, OutboxUnknownTenantError } from './errors.ts';
+import {
+  OutboxNotReadyError,
+  OutboxReleaseFailedUnsupportedError,
+  OutboxRowStateError,
+  OutboxUnknownTenantError,
+} from './errors.ts';
 import type { ResolvedOutboxOptions } from './options.ts';
 import { PositionClock } from './position.ts';
 import { encodeOutboxRecord } from './record-codec.ts';
@@ -56,6 +61,13 @@ export interface OutboxServiceDeps {
   readonly logger?: () => ILogger | undefined;
   /** Optional metrics hooks. */
   readonly observer?: OutboxRelayObserver;
+  /**
+   * Asks the broker whether it is reachable, so the relay can tell a broker
+   * outage from a row's own fault. Absent when the broker cannot be questioned.
+   *
+   * @since 0.15.0
+   */
+  readonly reachable?: () => Promise<boolean | undefined>;
 }
 
 /**
@@ -107,7 +119,12 @@ export class OutboxService implements IOutbox {
   #stores: ActiveOutboxStores | undefined;
   #rotation = 0;
   #closing = false;
+  #scheduledEnding = false;
   #inflight: Promise<OutboxSweepResult> | undefined;
+  /** The sweep the relay job started last; it can end before the application's. */
+  #relaySweep: Promise<OutboxSweepResult> | undefined;
+  /** Ends the relay jobs that wait for a sweep of the application. */
+  readonly #endWaiting = new Set<() => void>();
   #followUp: Promise<OutboxSweepResult | undefined> | undefined;
   #cancelFollowUp: (() => void) | undefined;
   #lastSweep: OutboxSweepResult | undefined;
@@ -124,7 +141,19 @@ export class OutboxService implements IOutbox {
     this.#observer = {
       published: (topic) => forward?.published(topic),
       publishFailed: (topic) => forward?.publishFailed(topic),
-      poisoned: (topic) => forward?.poisoned(topic),
+      poisoned: (topic, row) => {
+        // One error line per row that became `failed`: the row id, the topic
+        // when known, and the attempt count — never the envelope or the error
+        // text. A throwing logger must not fail the sweep.
+        writeLogLine(() =>
+          this.#deps.logger?.()?.error('outbox: a row became failed', {
+            rowId: row.id,
+            ...(topic !== undefined ? { topic } : {}),
+            attempts: row.attempts,
+          }),
+        );
+        forward?.poisoned(topic, row);
+      },
       overlap: (kind) => {
         this.#lastRelayOverlapAt = deps.runtime.hrtime();
         forward?.overlap(kind);
@@ -191,6 +220,15 @@ export class OutboxService implements IOutbox {
   ): Promise<string> {
     const stores = this.#stores;
     if (stores === undefined) throw new OutboxNotReadyError();
+    // The database service also has `getRepository`, but its repository writes
+    // outside the caller's transaction. Its `transaction` is a function; a unit
+    // of work has none. Refuse before anything is prepared or appended, so the
+    // caller's business write rolls back with the rejection.
+    if (typeof (scope as { readonly transaction?: unknown }).transaction === 'function') {
+      throw new TypeError(
+        'outbox: write needs the unit of work the transaction(...) callback received, not the database service',
+      );
+    }
     // Each input member is read exactly once.
     const metadata = input?.metadata;
     const options = input?.options;
@@ -269,10 +307,44 @@ export class OutboxService implements IOutbox {
   }
 
   /** @inheritdoc */
-  sweep(): Promise<OutboxSweepResult> {
-    if (this.#stores === undefined) return Promise.reject(new OutboxNotReadyError());
-    if (this.#closing) return Promise.resolve(emptyResult('scheduled', 'closing'));
-    return this.#inflight ?? this.#start('scheduled');
+  async sweep(): Promise<OutboxSweepResult> {
+    if (this.#stores === undefined) throw new OutboxNotReadyError();
+    const shared = this.#inflight;
+    if (shared !== undefined && shared === this.#relaySweep) {
+      const result = await shared;
+      // That one ends early when the application begins to stop; this one does not.
+      if (result.endedBy !== 'closing' || this.#closing) return result;
+    }
+    if (this.#closing) return emptyResult('scheduled', 'closing');
+    return await (this.#inflight ?? this.#start('scheduled'));
+  }
+
+  /**
+   * The relay job's sweep, which also ends when {@linkcode endScheduledSweeps}
+   * was called. While a sweep of the application runs, it waits for that one
+   * instead, until then at most.
+   *
+   * @returns The sweep result
+   * @since 0.15.0
+   */
+  async sweepOnSchedule(): Promise<OutboxSweepResult> {
+    if (this.#stores === undefined) throw new OutboxNotReadyError();
+    if (this.#closing || this.#scheduledEnding) return emptyResult('scheduled', 'closing');
+    const running = this.#inflight;
+    if (running === undefined) {
+      const isEnding = (): boolean => this.#closing || this.#scheduledEnding;
+      return await (this.#relaySweep = this.#start('scheduled', isEnding));
+    }
+    let end = noop;
+    const ended = new Promise<OutboxSweepResult>((resolve) => {
+      end = () => resolve(emptyResult('scheduled', 'closing'));
+    });
+    this.#endWaiting.add(end);
+    try {
+      return await Promise.race([running, ended]);
+    } finally {
+      this.#endWaiting.delete(end);
+    }
   }
 
   /**
@@ -315,15 +387,54 @@ export class OutboxService implements IOutbox {
     if (typeof id !== 'string' || id.length === 0) {
       throw new OutboxRowStateError('invalid-id');
     }
-    if (action !== 'retry' && action !== 'discard') {
-      throw new TypeError("outbox: release action must be 'retry' or 'discard'");
-    }
-    const store = this.#select(stores, validateTenantId(options?.tenantId));
+    const store = this.#releaseStore(stores, action, options);
     const transition = await store.release(id, action, this.#deps.runtime.now());
     if (transition.outcome === 'missing') throw new OutboxRowStateError('missing');
     if (transition.outcome === 'not-failed') {
       throw new OutboxRowStateError('not-failed', transition.status);
     }
+  }
+
+  /** @inheritdoc */
+  async releaseFailed(
+    action: 'retry' | 'discard',
+    options?: { readonly tenantId?: string },
+  ): Promise<number> {
+    const stores = this.#stores;
+    if (stores === undefined) throw new OutboxNotReadyError();
+    const store = this.#releaseStore(stores, action, options);
+    if (store.releaseFailed === undefined) throw new OutboxReleaseFailedUnsupportedError();
+    return await store.releaseFailed(action, this.#deps.runtime.now());
+  }
+
+  /**
+   * The action and tenant rules shared by `release` and `releaseFailed`:
+   * a valid action, then the store the tenant selects.
+   */
+  #releaseStore(
+    stores: ActiveOutboxStores,
+    action: 'retry' | 'discard',
+    options?: { readonly tenantId?: string },
+  ): IOutboxStore {
+    if (action !== 'retry' && action !== 'discard') {
+      throw new TypeError("outbox: release action must be 'retry' or 'discard'");
+    }
+    return this.#select(stores, validateTenantId(options?.tenantId));
+  }
+
+  /**
+   * Ends the scheduled sweep after the row it is on, and every later one before
+   * its first row. Called when the application begins to stop: the scheduler
+   * waits for its running jobs then, and a backlog would hold that wait for the
+   * whole sweep. Sweeps the application asks for, through `dispatch()` or
+   * `sweep()`, go on until {@linkcode close}. As while closing, a publish that
+   * fails in a scheduled sweep then writes nothing.
+   *
+   * @since 0.15.0
+   */
+  endScheduledSweeps(): void {
+    this.#scheduledEnding = true;
+    for (const end of this.#endWaiting) end();
   }
 
   /**
@@ -353,8 +464,11 @@ export class OutboxService implements IOutbox {
   }
 
   /** Starts a sweep and makes it the in-flight one until it settles. */
-  #start(origin: OutboxSweepResult['origin']): Promise<OutboxSweepResult> {
-    const sweep = this.#sweepOnce(origin);
+  #start(
+    origin: OutboxSweepResult['origin'],
+    isEnding: () => boolean = () => this.#closing,
+  ): Promise<OutboxSweepResult> {
+    const sweep = this.#sweepOnce(origin, isEnding);
     this.#inflight = sweep;
     const clear = (): void => {
       if (this.#inflight === sweep) this.#inflight = undefined;
@@ -412,7 +526,10 @@ export class OutboxService implements IOutbox {
   }
 
   /** One sweep over every store, in rotating order, within one budget. */
-  async #sweepOnce(origin: OutboxSweepResult['origin']): Promise<OutboxSweepResult> {
+  async #sweepOnce(
+    origin: OutboxSweepResult['origin'],
+    isEnding: () => boolean,
+  ): Promise<OutboxSweepResult> {
     const { runtime, broker, telemetry, options } = this.#deps;
     const stores = this.#list(this.#stores!);
     const budget = new SweepBudget(runtime, options.sweepDeadlineMs);
@@ -423,9 +540,10 @@ export class OutboxService implements IOutbox {
       options,
       instanceId: this.#instanceId,
       origin,
-      isClosing: () => this.#closing,
+      isClosing: isEnding,
       observer: this.#observer,
       budget,
+      ...(this.#deps.reachable !== undefined ? { reachable: this.#deps.reachable } : {}),
     };
     const start = this.#rotation % stores.length;
     this.#rotation = (start + 1) % stores.length;

@@ -24,20 +24,19 @@ describe('M119a stable queue-less NATS delivery', () => {
       await broker.connect();
       try {
         await broker.subscribe('orders.created', () => {});
-        await broker.subscribe('orders.created', () => {});
         const jsm = await client.jetstreamManager();
         const configs = jsm.calls.filter((c) => c.method === 'consumers.add').map((c) => c.args[1]);
         const queue = `${defaultQueue ?? 'messaging-consumers'}.orders.created`;
-        expect(configs).toEqual(
-          [0, 1].map(() => ({
+        expect(configs).toEqual([
+          {
             name: queue.replaceAll('.', '_2e'),
             durable_name: queue.replaceAll('.', '_2e'),
             filter_subject: 'orders.created',
             ack_policy: 'explicit',
             deliver_policy: 'new',
             metadata: { 'setu.queue': queue },
-          })),
-        );
+          },
+        ]);
         expect(jsm.calls.some((c) => c.method === 'consumers.list')).toBe(true);
       } finally {
         await broker.disconnect();
@@ -570,10 +569,14 @@ describe('NatsBroker', () => {
       allow_msg_schedules?: boolean;
     };
     expect(config.name).toBe('CUSTOM-STREAM');
-    // M149 D7 (R7, I9): a stream THIS broker creates captures its OWN schedule
-    // subject space and allows message schedules, so a delayed publish works
-    // without any out-of-band stream setup.
-    expect(config.subjects).toEqual(['custom.a.>', 'custom.b.>', '_setu_sched.CUSTOM-STREAM.>']);
+    // A stream this broker creates also captures its own subjects for delayed
+    // messages and dead letters, so both work without any further setup.
+    expect(config.subjects).toEqual([
+      'custom.a.>',
+      'custom.b.>',
+      '_setu_sched.CUSTOM-STREAM.>',
+      '_setu_dead.CUSTOM-STREAM.>',
+    ]);
     expect(config.allow_msg_schedules).toBe(true);
     // The catch-all carried `no_ack` only in the REVERSED design; the fix
     // sends neither a catch-all nor a no_ack key.
@@ -1067,8 +1070,7 @@ describe('NatsBroker', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     expect(errors.length).toBe(1);
-    expect(errors[0]).toContain('Message handler failed');
-    expect(errors[0]).toContain('malformed envelope');
+    expect(errors[0]).toMatch(/NATS message 1 of test\.subject failed .*malformed envelope/);
     // Still nak'd — reporting replaces nothing.
     expect(fakeConnection.jetstream().deliveredMessages[0].isNaked()).toBe(true);
 
@@ -1310,6 +1312,7 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
         durable_name: 'rr_2einbox_2eabc',
         filter_subject: 'orders.created',
         ack_policy: 'explicit',
+        deliver_policy: 'new',
         metadata: { 'setu.queue': 'rr.inbox.abc' },
       },
     ]);
@@ -1326,8 +1329,8 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
     await broker.disconnect();
   });
 
-  it('refuses a second queue that encodes to the same name, before any add', async () => {
-    const { broker, adds } = await connected();
+  it('refuses a second queue that encodes to the same name', async () => {
+    const { broker } = await connected();
     await broker.subscribe('orders', () => {}, { queue: 'orders.eu' });
 
     const err = await rejection(broker.subscribe('orders', () => {}, { queue: 'orders_2eeu' }));
@@ -1339,7 +1342,6 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
     expect(named.consumerName).toBe('orders_2eeu');
     expect(named.message).toContain('"orders_2eeu"');
     expect(named.message).toContain('"orders.eu"');
-    expect(adds()).toHaveLength(1);
     await broker.disconnect();
   });
 

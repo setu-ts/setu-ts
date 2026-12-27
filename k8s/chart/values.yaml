@@ -65,7 +65,7 @@ resources:
 # Graceful shutdown. The application must install a SIGTERM handler that calls `app.stop()` —
 # Deno's default action ends the process immediately, which makes this window decorative.
 # See docs/deployment.md.
-terminationGracePeriodSeconds: 30
+terminationGracePeriodSeconds: 45
 # Covers the delay between the pod leaving the Service's endpoints and kube-proxy on every node
 # noticing. Must be comfortably shorter than terminationGracePeriodSeconds.
 preStopSleepSeconds: 5

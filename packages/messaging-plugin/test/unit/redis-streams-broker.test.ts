@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/common';
 import { RedisStreamsBroker, validateClient } from '../../src/brokers/redis-streams-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
-import { FakeRedisStreamsClient } from '../fixtures/fake-ioredis-client.ts';
+import { FakeRedisStreamsClient, ownedByReceiver } from '../fixtures/fake-ioredis-client.ts';
 import type { IRedisStreamsClient } from '../../src/interfaces/index.ts';
 import { PublishTimeoutError, RequestTimeoutError } from '../../src/errors.ts';
 
@@ -88,7 +89,7 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
   );
 
   it('keeps its error listener through QUIT, then detaches (N-4)', async () => {
-    const client = failingPublishClient(new Error('unused'), 'ready');
+    const client = ownedByReceiver(failingPublishClient(new Error('unused'), 'ready'));
     client.quit = (): Promise<void> => {
       client.emit('error', new Error('write EPIPE'));
       return Promise.resolve();
@@ -119,7 +120,7 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
   });
 
   it('a rejected QUIT forces a disconnect before detaching (R3-3)', async () => {
-    const client = failingPublishClient(new Error('unused'), 'ready');
+    const client = ownedByReceiver(failingPublishClient(new Error('unused'), 'ready'));
     const order: string[] = [];
     client.quit = (): Promise<void> => {
       order.push('quit');
@@ -138,7 +139,7 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
   });
 
   it('a rejected QUIT on a client without disconnect still rethrows and detaches', async () => {
-    const client = failingPublishClient(new Error('unused'), 'ready');
+    const client = ownedByReceiver(failingPublishClient(new Error('unused'), 'ready'));
     client.quit = (): Promise<void> => Promise.reject(new Error('Command timed out'));
     const broker = new RedisStreamsBroker(createFakeRuntime(), new JsonSerializer(), { client });
     await broker.connect();
@@ -146,8 +147,24 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
     expect(client.listenerCount('error')).toBe(0);
   });
 
+  it('ends a client that does not answer QUIT', async () => {
+    const client = ownedByReceiver(failingPublishClient(new Error('unused'), 'ready'));
+    client.quit = (): Promise<void> => new Promise(() => {});
+    const disconnect = vi.fn();
+    Object.assign(client, { disconnect });
+    const clock = clockRuntime();
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), { client });
+    await broker.connect();
+    const closing = expect(clock.finish(broker.disconnect())).rejects.toThrow(
+      'did not answer QUIT',
+    );
+    await closing;
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(broker.isReady()).toBe(false);
+  });
+
   it('is closed and can connect and subscribe again after a rejected QUIT', async () => {
-    const client = new FakeRedisStreamsClient();
+    const client = ownedByReceiver(new FakeRedisStreamsClient());
     let quits = 0;
     client.quit = (): Promise<void> =>
       ++quits === 1 ? Promise.reject(new Error('Command timed out')) : Promise.resolve();
@@ -165,7 +182,7 @@ describe('RedisStreamsBroker.publish backend-fault wrapping (M131a X88-5)', () =
   });
 
   it('still quits when a subscription cannot be ended, and reports that first', async () => {
-    const client = new FakeRedisStreamsClient();
+    const client = ownedByReceiver(new FakeRedisStreamsClient());
     let quits = 0;
     client.quit = (): Promise<void> => {
       quits++;
@@ -332,10 +349,10 @@ describe('RedisStreamsBroker', () => {
     await broker.disconnect();
   });
 
-  it('disconnect calls quit', async () => {
+  it('disconnect closes a client its factory made', async () => {
     const runtime = createFakeRuntime();
     const serializer = new JsonSerializer();
-    const fakeClient = new FakeRedisStreamsClient();
+    const fakeClient = ownedByReceiver(new FakeRedisStreamsClient());
     const broker = new RedisStreamsBroker(runtime, serializer, { client: fakeClient });
 
     await broker.connect();
@@ -803,8 +820,8 @@ describe('RedisStreamsBroker', () => {
     await broker.connect();
 
     // Subscribe two handlers - both should succeed
-    const sub1 = await broker.subscribe('test.stream', async () => {});
-    const sub2 = await broker.subscribe('test.stream', async () => {});
+    const sub1 = await broker.subscribe('test.stream', async () => {}, { queue: 'a' });
+    const sub2 = await broker.subscribe('test.stream', async () => {}, { queue: 'b' });
 
     // Both should have unsubscribe methods
     expect(typeof sub1.unsubscribe).toBe('function');

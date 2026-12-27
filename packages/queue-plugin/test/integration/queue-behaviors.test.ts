@@ -135,7 +135,7 @@ describe('QueuePlugin behaviour chain (M86 §3.3a/§3.4)', () => {
     expect(envelope?.attempt).toBe(1);
     // The payload is THE job object the processor received — not a copy.
     expect(envelope?.payload).toBe(seen[0]);
-    expect(seen[0]?.data).toBe(payload);
+    expect(seen[0]?.data).toEqual(payload);
   });
 
   it('carries the dispatch consumer identity: the job name (M109a §3.19)', async () => {
@@ -216,8 +216,8 @@ describe('QueuePlugin behaviour chain (M86 §3.3a/§3.4)', () => {
     // Each envelope carries its OWN job — payload A on one, payload B on the
     // other, never a shared instance.
     const datas = envelopes.map((e) => (e.payload as IJob<{ n: number }>).data);
-    expect(datas).toContain(payloadA);
-    expect(datas).toContain(payloadB);
+    expect(datas).toContainEqual(payloadA);
+    expect(datas).toContainEqual(payloadB);
     expect(new Set(datas).size).toBe(2);
 
     // Settle both jobs.

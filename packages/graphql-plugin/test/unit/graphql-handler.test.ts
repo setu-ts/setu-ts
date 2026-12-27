@@ -108,19 +108,25 @@ describe('createGraphqlHandler', () => {
 
   function createMockResponse(): { mock: IResponse; captureStatus: () => number } {
     let capturedStatus = 0;
+    // A real `IResponse` hands `snapshot()` the live headers, which is where
+    // `appendVary` reads what the response already varies on.
+    const headers = new Headers();
     const mock = {
       status: (code: number) => {
         capturedStatus = code;
         return mock;
       },
-      header: (_name: string, _value: string) => mock,
+      header: (name: string, value: string) => {
+        headers.set(name, value);
+        return mock;
+      },
       send: (_body?: Uint8Array): HandlerResult => ({ __handlerResult: true }),
       json: () => mock,
       text: () => mock,
       redirect: () => mock,
       appendHeader: () => mock,
       stream: () => mock,
-      snapshot: () => mock,
+      snapshot: () => ({ streaming: false, status: capturedStatus, headers, body: null }),
     } as unknown as IResponse;
     return { mock, captureStatus: () => capturedStatus };
   }
@@ -247,8 +253,8 @@ describe('createGraphqlHandler', () => {
           maxBatchSize: 0,
           apqResolver: null,
         });
-        const captured: { status?: number; headers: Map<string, string>; body?: Uint8Array } = {
-          headers: new Map(),
+        const captured: { status?: number; headers: Headers; body?: Uint8Array } = {
+          headers: new Headers(),
         };
         const mock = {
           status: (code: number) => {
@@ -256,13 +262,19 @@ describe('createGraphqlHandler', () => {
             return mock;
           },
           header: (name: string, value: string) => {
-            captured.headers.set(name.toLowerCase(), value);
+            captured.headers.set(name, value);
             return mock;
           },
           send: (body?: Uint8Array): HandlerResult => {
             if (body) captured.body = body;
             return { __handlerResult: true } as unknown as HandlerResult;
           },
+          snapshot: () => ({
+            streaming: false,
+            status: captured.status ?? 200,
+            headers: captured.headers,
+            body: null,
+          }),
         } as unknown as IResponse;
         let read = 0;
         const headers = new Map<string, string>([['content-type', smuggled]]);

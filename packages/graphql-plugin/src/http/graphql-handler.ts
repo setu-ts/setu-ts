@@ -12,7 +12,7 @@ import type {
   IResponse,
   RouteHandler,
 } from '@setu-ts/common';
-import { cspNonceOf } from '@setu-ts/common';
+import { appendVary, cspNonceOf } from '@setu-ts/common';
 import type { ApqResolver, ApqResolveResult } from '../apq/apq-resolver.ts';
 import type { GraphqlService } from '../services/graphql-service.ts';
 import { bodyRefusalOf } from './body-refusal.ts';
@@ -63,6 +63,11 @@ function apqRefusalStatus(mediaType: 'json' | 'graphql-response', apqStatus: num
 /**
  * Create a GraphQL route handler.
  *
+ * Every answer of both verbs carries `Vary: Accept`. The answer's media type,
+ * the status of an error, and whether a GET without a query serves the GraphiQL
+ * page or JSON all follow the request's `Accept`, so a cache needs the name to
+ * tell two answers apart.
+ *
  * @param graphqlService - The GraphQL service
  * @param path - The endpoint path
  * @param options - Handler options
@@ -73,19 +78,34 @@ export function createGraphqlHandler(
   path: string,
   options: HandlerOptions,
 ): { post: RouteHandler; get: RouteHandler } {
-  const postHandler: RouteHandler = async (ctx: IRequestContext) => {
-    return await handleGraphqlPost(ctx, ctx.response, graphqlService, options);
-  };
-
   // The GraphiQL page is built once; a request only joins its CSP nonce in.
   const graphiqlParts = options.graphiql
     ? graphiqlPageParts({ endpoint: path, title: 'GraphiQL' })
     : undefined;
-  const getHandler: RouteHandler = async (ctx: IRequestContext) => {
-    return await handleGraphqlGet(ctx, ctx.response, graphqlService, graphiqlParts, options);
-  };
 
-  return { post: postHandler, get: getHandler };
+  return {
+    post: variesByAccept((ctx) => handleGraphqlPost(ctx, ctx.response, graphqlService, options)),
+    get: variesByAccept((ctx) =>
+      handleGraphqlGet(ctx, ctx.response, graphqlService, graphiqlParts, options),
+    ),
+  };
+}
+
+/**
+ * Wraps a route handler so that every answer it gives names `Accept` in `Vary`.
+ *
+ * The name is written once on entry, before the handler runs, so each of the
+ * handler's answer sites is covered without each carrying the call.
+ * `appendVary` adds the name once and keeps what another middleware named.
+ *
+ * @param handle - The handler that answers the request
+ * @returns A handler that names `Accept` in `Vary` first
+ */
+function variesByAccept(handle: (ctx: IRequestContext) => Promise<HandlerResult>): RouteHandler {
+  return async (ctx: IRequestContext): Promise<HandlerResult> => {
+    appendVary(ctx.response, 'Accept');
+    return await handle(ctx);
+  };
 }
 
 /**

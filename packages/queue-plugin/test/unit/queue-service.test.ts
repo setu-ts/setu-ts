@@ -86,6 +86,13 @@ function maxRetries(): Error {
   return e;
 }
 
+/** Marks a client the way `fromNodeRedis(() => ...)` does: the component closes it. */
+function createdByFactory<T extends object>(client: T): T {
+  return Object.defineProperty(client, Symbol.for('@setu-ts/common.redis.created-by-factory'), {
+    value: true,
+  });
+}
+
 describe('QueueService.add backend-fault wrapping (M131a X88-5)', () => {
   it.each(LOST_CONNECTION_CASES)(
     'dispatch %s, reconnect %s, failure %s → 504',
@@ -114,8 +121,8 @@ describe('QueueService.add backend-fault wrapping (M131a X88-5)', () => {
     },
   );
 
-  it('RedisQueue keeps its error listener through QUIT, then detaches (N-4)', async () => {
-    const client = new FailingRedisClient('ready', new Error('unused'), () => {});
+  it('RedisQueue keeps its error listener through the QUIT of a client it owns, then detaches (N-4)', async () => {
+    const client = createdByFactory(new FailingRedisClient('ready', new Error('unused'), () => {}));
     client.quit = (): Promise<void> => {
       client.emit('error', new Error('write EPIPE'));
       return Promise.resolve();
@@ -177,8 +184,8 @@ describe('QueueService.add backend-fault wrapping (M131a X88-5)', () => {
     expect(client.listenerCount('error')).toBe(0);
   });
 
-  it('RedisQueue: a rejected QUIT forces a disconnect before detaching (R3-3)', async () => {
-    const client = new FailingRedisClient('ready', new Error('unused'), () => {});
+  it('RedisQueue: a rejected QUIT of a client it owns forces a disconnect before detaching (R3-3)', async () => {
+    const client = createdByFactory(new FailingRedisClient('ready', new Error('unused'), () => {}));
     const order: string[] = [];
     client.quit = (): Promise<void> => {
       order.push('quit');

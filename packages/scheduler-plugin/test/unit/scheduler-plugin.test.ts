@@ -1,8 +1,9 @@
 /**
  * Tests for SchedulerPlugin factory.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { HealthIndicatorFn, ILogger, IPlugin, IScheduler } from '@setu-ts/common';
+import { RedisLock } from '../../src/lock/redis-lock.ts';
 import { SchedulerPlugin } from '../../src/plugin/scheduler-plugin.ts';
 import type { SchedulerPluginOptions } from '../../src/interfaces/index.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -89,6 +90,7 @@ describe('SchedulerPlugin', () => {
         },
       },
       lifecycle: {
+        onStopping(_fn: () => void | Promise<void>) {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -127,6 +129,7 @@ describe('SchedulerPlugin', () => {
         register(_name: string, _fn: HealthIndicatorFn) {},
       },
       lifecycle: {
+        onStopping(_fn: () => void | Promise<void>) {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -140,8 +143,9 @@ describe('SchedulerPlugin', () => {
     expect(registeredServices.has('scheduler')).toBe(true);
   });
 
-  it('register() onClose calls service.disconnect() and lock.disconnect()', async () => {
+  it('register() onClose disconnects the lock and leaves the given client open', async () => {
     const fake = new FakeRedisClient();
+    const disconnect = vi.spyOn(RedisLock.prototype, 'disconnect');
     const plugin = SchedulerPlugin({
       distributedLock: { enabled: true, storage: 'redis', client: fake },
     });
@@ -162,6 +166,7 @@ describe('SchedulerPlugin', () => {
         register(_name: string, _fn: HealthIndicatorFn) {},
       },
       lifecycle: {
+        onStopping(_fn: () => void | Promise<void>) {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -174,10 +179,9 @@ describe('SchedulerPlugin', () => {
     // Fire close callback
     await closeCallbacks[0]();
 
-    // Service should have been disconnected (check via close callback execution)
-
-    // Redis client should have been quit
-    expect(fake.calls.some((c) => c.method === 'quit')).toBe(true);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    disconnect.mockRestore();
+    expect(fake.calls.some((c) => c.method === 'quit')).toBe(false);
   });
 
   it('register() with MemoryLock does not call lock.connect()', async () => {
@@ -198,6 +202,7 @@ describe('SchedulerPlugin', () => {
         register(_name: string, _fn: HealthIndicatorFn) {},
       },
       lifecycle: {
+        onStopping(_fn: () => void | Promise<void>) {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -253,6 +258,7 @@ describe('SchedulerPlugin acquire bound (M101a V8-24)', () => {
       },
       health: { register(_name: string, _fn: HealthIndicatorFn) {} },
       lifecycle: {
+        onStopping(_fn: () => void | Promise<void>) {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -270,5 +276,69 @@ describe('SchedulerPlugin acquire bound (M101a V8-24)', () => {
 
     expect(errors).toEqual(["Job 'tick': could not claim fire slot"]);
     await closeCallbacks[0]();
+  });
+});
+
+describe('SchedulerPlugin drain timeout option', () => {
+  it.each([-1, 1.5, NaN, 2147483648, '10'])(
+    'refuses drainTimeoutMs %s with a RangeError naming the option',
+    (value) => {
+      const untyped = { drainTimeoutMs: value } as unknown as SchedulerPluginOptions;
+      expect(() => SchedulerPlugin(untyped)).toThrow(RangeError);
+      expect(() => SchedulerPlugin(untyped)).toThrow(
+        'scheduler-plugin: options.drainTimeoutMs must be a whole number of milliseconds from 0 to 2147483647',
+      );
+    },
+  );
+
+  it('accepts 0 and 2147483647', () => {
+    expect(() => SchedulerPlugin({ drainTimeoutMs: 0 })).not.toThrow();
+    expect(() => SchedulerPlugin({ drainTimeoutMs: 2147483647 })).not.toThrow();
+  });
+
+  it('defaults to 5000 when omitted', async () => {
+    const runtime = new FakeRuntime();
+    const registered = new Map<string, unknown>();
+    const closeCallbacks: Array<() => Promise<void>> = [];
+    const stoppingCallbacks: Array<() => Promise<void>> = [];
+    const ctx = {
+      runtime,
+      services: {
+        register<T>(token: string, service: T) {
+          registered.set(token, service);
+        },
+      },
+      health: { register(_name: string, _fn: HealthIndicatorFn) {} },
+      lifecycle: {
+        onStopping(fn: () => Promise<void>) {
+          stoppingCallbacks.push(fn);
+        },
+        onClose(fn: () => Promise<void>) {
+          closeCallbacks.push(fn);
+        },
+      },
+    };
+    // @ts-expect-error — ctx shape matches IPluginContext for test purposes
+    await SchedulerPlugin().register(ctx);
+    expect(stoppingCallbacks).toHaveLength(1);
+
+    // A blocked fire holds the default 5000ms bound: at 4999ms the drain still
+    // waits, and at 5000ms it resolves.
+    const scheduler = registered.get('scheduler') as IScheduler;
+    const gate = Promise.withResolvers<void>();
+    await scheduler.every('job', 100, () => gate.promise);
+    await runtime.advanceTo(runtime.now() + 100);
+    const stopping = stoppingCallbacks[0]!();
+    await runtime.advanceTo(runtime.now() + 4999);
+    let stopped = false;
+    void stopping.then(() => {
+      stopped = true;
+    });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    await runtime.advanceTo(runtime.now() + 1);
+    await stopping;
+    gate.resolve();
+    await closeCallbacks[0]!();
   });
 });

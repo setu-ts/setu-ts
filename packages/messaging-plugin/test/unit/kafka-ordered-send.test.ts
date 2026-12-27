@@ -159,9 +159,7 @@ describe('Kafka publishes with an ordering key', () => {
     publish('1');
     publish('2');
     const refused = expect(broker.publish('t', undefined, { orderingKey: 'k' })).rejects.toThrow(
-      new TypeError(
-        'The message published to "t" has no serialized form (it is undefined, a function or a symbol)',
-      ),
+      /must serialize to text/,
     );
     publish('3');
     await flush();

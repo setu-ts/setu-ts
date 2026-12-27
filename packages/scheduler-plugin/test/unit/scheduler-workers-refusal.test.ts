@@ -39,6 +39,7 @@ function contextOn(platform: () => string): {
       register(_name: string, _fn: HealthIndicatorFn) {},
     },
     lifecycle: {
+      onStopping(_fn: () => void | Promise<void>) {},
       onClose(_fn: () => Promise<void>) {},
     },
   };

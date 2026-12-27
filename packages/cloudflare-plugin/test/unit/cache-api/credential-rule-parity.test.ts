@@ -22,9 +22,11 @@ import { describe, expect, it } from 'vitest';
 import {
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
+  markAccessDecided,
   PER_VISITOR_RESPONSE_STATE_KEY,
 } from '@setu-ts/common';
 import type { ICacheStore, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
+import { createRuntimeServices } from '@setu-ts/runtime';
 import { createTestContext, MockServiceRegistry } from '@setu-ts/testing';
 import { cacheMiddleware } from '@setu-ts/cache-plugin';
 
@@ -58,8 +60,6 @@ class MapStore implements ICacheStore {
 
 interface Row {
   readonly name: string;
-  /** The M143a test the row mirrors (cache-plugin `cache-middleware` tests). */
-  readonly mirrors: string;
   /** Request headers of the request that may store. */
   readonly storeRequest: Record<string, string>;
   /** Response headers the handler sets, and state flags it raises. */
@@ -68,6 +68,9 @@ interface Row {
   /** Request headers of the second request, which may be served from cache. */
   readonly readRequest: Record<string, string>;
   readonly credentialCookies?: readonly string[];
+  readonly credentialHeaders?: readonly string[];
+  /** What a guard behind the cache does. */
+  readonly guard?: 'signs in' | 'decides';
   readonly stored: boolean;
   readonly served: boolean;
 }
@@ -75,7 +78,6 @@ interface Row {
 const ROWS: readonly Row[] = [
   {
     name: 'anonymous public response, anonymous reader',
-    mirrors: 'stores and replays a cacheable response',
     storeRequest: {},
     response: { 'cache-control': 'public, max-age=60' },
     readRequest: {},
@@ -84,7 +86,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'private response',
-    mirrors: 'never stores private or no-store',
     storeRequest: {},
     response: { 'cache-control': 'private, max-age=60' },
     readRequest: {},
@@ -93,7 +94,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'no-store response',
-    mirrors: 'never stores private or no-store',
     storeRequest: {},
     response: { 'cache-control': 'no-store' },
     readRequest: {},
@@ -102,7 +102,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'per-visitor flag after a public header',
-    mirrors: 'never stores a response flagged per-visitor',
     storeRequest: {},
     response: { 'cache-control': 'public, max-age=60' },
     flags: [PER_VISITOR_RESPONSE_STATE_KEY],
@@ -112,7 +111,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'credentialed request, response without public',
-    mirrors: 'stores a credentialed response only when it says public',
     storeRequest: { authorization: 'Bearer t' },
     response: { 'cache-control': 'max-age=60' },
     readRequest: { authorization: 'Bearer t' },
@@ -121,7 +119,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'credentialed request, public response',
-    mirrors: 'stores a credentialed public response',
     storeRequest: { authorization: 'Bearer t' },
     response: { 'cache-control': 'public, max-age=60' },
     readRequest: { authorization: 'Bearer u' },
@@ -130,7 +127,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'anonymous non-public entry, credentialed reader',
-    mirrors: 'serves a credentialed request only a public entry',
     storeRequest: {},
     response: { 'cache-control': 'max-age=60' },
     readRequest: { cookie: 'sid=1' },
@@ -139,7 +135,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'entry varying on Cookie, reader with an uncounted cookie',
-    mirrors: 'never serves a Cookie-varying entry to a request carrying any cookie',
     storeRequest: {},
     response: { 'cache-control': 'public, max-age=60', vary: 'Cookie' },
     readRequest: { cookie: 'ab=1' },
@@ -149,7 +144,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'cookie-dependent response from a request with a cookie',
-    mirrors: 'stores a cookie-dependent response only cookie-less',
     storeRequest: { cookie: 'ab=1' },
     response: { 'cache-control': 'public, max-age=60' },
     flags: [COOKIE_DEPENDENT_RESPONSE_STATE_KEY],
@@ -160,7 +154,6 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'cookie-dependent response stored cookie-less, cookie reader',
-    mirrors: 'serves a cookie-dependent entry only to a cookie-less request',
     storeRequest: {},
     response: { 'cache-control': 'public, max-age=60' },
     flags: [COOKIE_DEPENDENT_RESPONSE_STATE_KEY],
@@ -171,13 +164,71 @@ const ROWS: readonly Row[] = [
   },
   {
     name: 'Set-Cookie response',
-    mirrors: 'never stores a response with Set-Cookie',
     storeRequest: {},
     response: { 'cache-control': 'public, max-age=60', 'set-cookie': 'a=1' },
     readRequest: {},
     stored: false,
     served: false,
   },
+  ...(['x-api-key', 'x-ticket'] as const).flatMap((name): Row[] => [
+    {
+      name: `${name}: a response without public is not stored`,
+      storeRequest: { [name]: 'k' },
+      response: { 'cache-control': 'max-age=60' },
+      readRequest: {},
+      credentialHeaders: ['X-Ticket'],
+      stored: false,
+      served: false,
+    },
+    {
+      name: `${name}: an anonymous entry without public is not served`,
+      storeRequest: {},
+      response: { 'cache-control': 'max-age=60' },
+      readRequest: { [name]: 'k' },
+      credentialHeaders: ['X-Ticket'],
+      stored: true,
+      served: false,
+    },
+    {
+      name: `${name}: a public entry varying on it is not served`,
+      storeRequest: {},
+      response: { 'cache-control': 'public, max-age=60', vary: name },
+      readRequest: { [name]: 'k' },
+      credentialHeaders: ['X-Ticket'],
+      stored: true,
+      served: false,
+    },
+  ]),
+  ...(['signs in', 'decides'] as const).flatMap((guard): Row[] => [
+    {
+      name: `a guard behind the cache ${guard}: not stored without public`,
+      storeRequest: {},
+      response: { 'cache-control': 'max-age=60' },
+      readRequest: {},
+      guard,
+      stored: false,
+      served: false,
+    },
+    {
+      name: `a guard behind the cache ${guard}: stored with public`,
+      storeRequest: {},
+      response: { 'cache-control': 'public, max-age=60' },
+      readRequest: {},
+      guard,
+      stored: true,
+      served: true,
+    },
+  ]),
+  ...['no-cache', 'public, no-cache', 'public, no-cache="x-a"', 'max-age=60, x="open'].map(
+    (cacheControl): Row => ({
+      name: `Cache-Control: ${cacheControl}`,
+      storeRequest: {},
+      response: { 'cache-control': cacheControl },
+      readRequest: {},
+      stored: false,
+      served: false,
+    }),
+  ),
 ];
 
 /** Runs one request through `middleware`; reports whether the handler ran. */
@@ -194,6 +245,8 @@ async function request(
   let ran = false;
   await middleware(ctx, () => {
     ran = true;
+    if (row.guard === 'signs in') ctx.request.user = { id: 'u1', roles: [] };
+    if (row.guard === 'decides') markAccessDecided(ctx);
     for (const flag of row.flags ?? []) ctx.state.set(flag, true);
     for (const [name, value] of Object.entries(row.response)) {
       ctx.response.header(name, value);
@@ -213,8 +266,11 @@ async function outcome(
   const store = new MapStore();
   const edge = new FakeCacheApi();
   services.register(CAPABILITIES.CACHE, store);
-  const options =
-    row.credentialCookies === undefined ? {} : { credentialCookies: row.credentialCookies };
+  services.register(CAPABILITIES.RUNTIME, createRuntimeServices());
+  const options = {
+    ...(row.credentialCookies === undefined ? {} : { credentialCookies: row.credentialCookies }),
+    ...(row.credentialHeaders === undefined ? {} : { credentialHeaders: row.credentialHeaders }),
+  };
   const middleware =
     kind === 'cacheMiddleware'
       ? cacheMiddleware(options)
@@ -229,7 +285,7 @@ describe('one credential rule for cacheMiddleware and cacheApiMiddleware', () =>
   it.each(ROWS)('$name', async (row) => {
     const shared = await outcome('cacheMiddleware', row);
     const edge = await outcome('cacheApiMiddleware', row);
-    expect({ row: row.mirrors, ...edge }).toEqual({ row: row.mirrors, ...shared });
+    expect(edge).toEqual(shared);
     expect(edge).toEqual({ stored: row.stored, served: row.served });
   });
 });

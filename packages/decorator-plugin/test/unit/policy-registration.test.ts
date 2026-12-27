@@ -6,7 +6,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES, securityMetadataOf } from '@setu-ts/common';
+import { accessWasDecided, CAPABILITIES, securityMetadataOf } from '@setu-ts/common';
 import type {
   HandlerResult,
   IAuthorizationPolicyService,
@@ -24,6 +24,7 @@ import { metadataStore } from '../../src/metadata/metadata-store.ts';
 import {
   appendPolicyMiddleware,
   createPolicyMiddleware,
+  createScopedRbacMiddleware,
   registerPolicyClasses,
   toPolicyDefinition,
 } from '../../src/plugin/policy-registration.ts';
@@ -430,5 +431,36 @@ describe('audit F4: @RequirePolicy refuses a policy that disagrees with the regi
       abilities: { edit: () => true, view: { anonymous: true, check: () => true } },
     } as unknown as PolicyDefinition;
     expect(call(matching, 'edit')).not.toThrow();
+  });
+});
+
+describe('the mark response caches read', () => {
+  it('is set by every policy middleware that lets a request through, and only then', async () => {
+    const middleware = [
+      createPolicyMiddleware('doc', 'view', undefined, true),
+      createScopedRbacMiddleware(['perm:docs:read'], 'all', null as never),
+    ];
+    for (const guard of middleware) {
+      for (const allowed of [true, false]) {
+        const service = {
+          can: () => Promise.resolve(allowed),
+          describe: () => ({ anonymous: true }),
+        };
+        const response = { status: () => response, json: () => ({}) };
+        const ctx = {
+          request: {},
+          response,
+          services: { has: () => true, get: () => service },
+          state: new Map<string, unknown>(),
+        } as unknown as IRequestContext;
+        let marked: boolean | undefined;
+        await guard(ctx, () => {
+          marked = accessWasDecided(ctx);
+          return Promise.resolve();
+        });
+        expect(marked).toBe(allowed ? true : undefined);
+        expect(accessWasDecided(ctx)).toBe(allowed);
+      }
+    }
   });
 });

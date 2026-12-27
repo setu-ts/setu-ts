@@ -51,4 +51,17 @@ export interface ITransactionScope {
    * @since 0.14.0
    */
   isOpen(): boolean;
+
+  /**
+   * The transactions {@linkcode onSettled} would wait for, one object each. A transaction is
+   * represented by the same object for as long as it is open, so a value kept beside it (in a
+   * `WeakMap`) is visible inside that transaction only. The cache plugin uses it to give a value
+   * that was `set` inside a transaction to later reads in the same transaction, before the commit.
+   *
+   * Without this member such a read goes to the store, where the value is missing until the commit.
+   *
+   * @returns The open transactions of the calling async context; empty when there is none
+   * @since 0.15.0
+   */
+  openTransactions?(): readonly object[];
 }

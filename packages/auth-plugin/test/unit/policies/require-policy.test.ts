@@ -6,7 +6,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES, securityMetadataOf } from '@setu-ts/common';
+import { accessWasDecided, CAPABILITIES, securityMetadataOf } from '@setu-ts/common';
 import type {
   HandlerResult,
   IPrincipal,
@@ -341,5 +341,20 @@ describe('requirePolicy — audit O1: only a literal true opts an ability out of
     expect(await run(guard, harness)).toBe(false);
     expect(harness.recorded.status).toBe(401);
     expect(extracted).toBe(0);
+  });
+});
+
+describe('requirePolicy — the mark response caches read', () => {
+  it('is set when the guard lets a request through, and only then', async () => {
+    const allowed = context(registered());
+    const refused = context(registered());
+    let markedInHandler = false;
+    await requirePolicy(docPolicy, 'view')(allowed.ctx, () => {
+      markedInHandler = accessWasDecided(allowed.ctx);
+      return Promise.resolve();
+    });
+    await requirePolicy(docPolicy, 'edit')(refused.ctx, () => Promise.resolve());
+    expect(markedInHandler).toBe(true);
+    expect(accessWasDecided(refused.ctx)).toBe(false);
   });
 });

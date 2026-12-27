@@ -19,6 +19,132 @@ interface CacheEntry {
   readonly expiresAt: number;
 }
 
+/** In-flight reads and rotations of one secret name, and its rotation epoch. */
+interface NameState {
+  /** Provider reads (`get`/`has`) currently awaiting the provider. */
+  reads: number;
+  /** `rotate` calls currently awaiting the provider. */
+  rotations: number;
+  /** Incremented when a rotation of the name starts and again when it ends. */
+  epoch: number;
+}
+
+/**
+ * A provider read in progress.
+ *
+ * @since 0.15.0
+ */
+export interface ReadGuard {
+  /**
+   * Whether the read may cache what it read: no rotation of the name started
+   * or ended since the read began. Call once, after the provider answers and
+   * before {@linkcode ReadGuard.done}.
+   */
+  mayCache(): boolean;
+  /** Marks the read finished. Call exactly once. */
+  done(): void;
+}
+
+/**
+ * A rotation in progress.
+ *
+ * @since 0.15.0
+ */
+export interface RotationGuard {
+  /**
+   * Whether this rotation was the only one of the name running from its start
+   * to its end. Call once, when the rotation settles and before
+   * {@linkcode RotationGuard.done}.
+   */
+  wasSole(): boolean;
+  /** Marks the rotation finished, success or failure. Call exactly once. */
+  done(): void;
+}
+
+/**
+ * Bookkeeping of the reads and rotations in flight per secret name.
+ *
+ * A read may cache what it read only when no rotation of the name started or
+ * ended while it was reading; a rotation may cache its value only when it was
+ * the only rotation of the name running for its whole life. The epoch counts
+ * every rotation start and end, so a read or rotation detects any change that
+ * happened while it was in flight.
+ *
+ * State is kept only for names with a read or a rotation in progress and is
+ * dropped when the last one finishes, so it does not grow with the number of
+ * names ever read.
+ *
+ * Internal seam: exported for the unit test that asserts the state empties,
+ * NOT re-exported from `src/index.ts`.
+ *
+ * @since 0.15.0
+ */
+export class RotationLedger {
+  readonly #names = new Map<string, NameState>();
+
+  /** The number of names with a read or a rotation in progress. */
+  get size(): number {
+    return this.#names.size;
+  }
+
+  /**
+   * Registers a provider read of `name`.
+   *
+   * @param name - Secret name
+   * @returns A guard reporting whether the read may cache, and ending it
+   */
+  beginRead(name: string): ReadGuard {
+    const state = this.#acquire(name);
+    state.reads += 1;
+    const startEpoch = state.epoch;
+    return {
+      mayCache: (): boolean => state.epoch === startEpoch,
+      done: (): void => {
+        state.reads -= 1;
+        this.#release(name, state);
+      },
+    };
+  }
+
+  /**
+   * Registers a rotation of `name`, marking the name changed at the start.
+   *
+   * @param name - Secret name
+   * @returns A guard reporting whether the rotation was sole, and ending it
+   */
+  beginRotation(name: string): RotationGuard {
+    const state = this.#acquire(name);
+    state.rotations += 1;
+    state.epoch += 1;
+    const startEpoch = state.epoch;
+    return {
+      wasSole: (): boolean => state.rotations === 1 && state.epoch === startEpoch,
+      done: (): void => {
+        state.epoch += 1;
+        state.rotations -= 1;
+        this.#release(name, state);
+      },
+    };
+  }
+
+  /** Returns the name's state, creating it on first use. */
+  #acquire(name: string): NameState {
+    let state = this.#names.get(name);
+    if (state === undefined) {
+      state = { reads: 0, rotations: 0, epoch: 0 };
+      this.#names.set(name, state);
+    }
+    return state;
+  }
+
+  /** Drops the name's state once no read or rotation of it is in progress. */
+  #release(name: string, state: NameState): void {
+    if (state.reads === 0 && state.rotations === 0) {
+      this.#names.delete(name);
+    }
+  }
+}
+
 /**
  * Options for {@linkcode SecretsService}.
  *
@@ -43,6 +169,13 @@ export interface SecretsServiceOptions {
  * signal absence with `null`, and this service performs the `null → throw`
  * conversion so the throw contract lives in one place.
  *
+ * A read that overlaps a rotation does not put the older value back: a `get`
+ * or `has` caches what it read only when no rotation of the name started or
+ * ended while it was reading, and a `rotate` caches its value only when it was
+ * the only rotation of the name running for its whole life. A failed rotation
+ * leaves nothing cached for the name, because the provider may have applied
+ * the value even though the write threw.
+ *
  * @since 0.1.0
  */
 export class SecretsService implements ISecretManager {
@@ -50,6 +183,7 @@ export class SecretsService implements ISecretManager {
   readonly #cacheTtlMs: number;
   readonly #clock: () => number;
   readonly #cache = new Map<string, CacheEntry>();
+  readonly #ledger = new RotationLedger();
 
   /**
    * @param provider - The backing provider adapter
@@ -65,6 +199,11 @@ export class SecretsService implements ISecretManager {
   /**
    * Retrieves a secret, serving a fresh cache entry when present.
    *
+   * The value read from the provider is returned even when a rotation of the
+   * name overlaps the read; it is cached only when no rotation started or
+   * ended while the read was in flight, so an older value never replaces a
+   * newer one.
+   *
    * @param name - Secret name (provider-specific path syntax)
    * @returns The secret value
    * @throws {Error} If the secret does not exist
@@ -74,16 +213,27 @@ export class SecretsService implements ISecretManager {
     if (cached !== null) {
       return cached;
     }
-    const value = await this.#provider.get(name);
-    if (value === null) {
-      throw new Error(`Secret not found: ${printableSecretName(name)}`);
+    const read = this.#ledger.beginRead(name);
+    try {
+      const value = await this.#provider.get(name);
+      if (value === null) {
+        throw new Error(`Secret not found: ${printableSecretName(name)}`);
+      }
+      if (read.mayCache()) {
+        this.#writeCache(name, value);
+      }
+      return value;
+    } finally {
+      read.done();
     }
-    this.#writeCache(name, value);
-    return value;
   }
 
   /**
    * Reports whether a secret exists and is accessible.
+   *
+   * Like {@linkcode SecretsService.get}, a present value read from the
+   * provider is cached only when no rotation of the name started or ended
+   * while the read was in flight.
    *
    * @param name - Secret name
    * @returns `true` if the secret exists
@@ -93,23 +243,47 @@ export class SecretsService implements ISecretManager {
     if (cached !== null) {
       return true;
     }
-    const value = await this.#provider.get(name);
-    if (value === null) {
-      return false;
+    const read = this.#ledger.beginRead(name);
+    try {
+      const value = await this.#provider.get(name);
+      if (value === null) {
+        return false;
+      }
+      if (read.mayCache()) {
+        this.#writeCache(name, value);
+      }
+      return true;
+    } finally {
+      read.done();
     }
-    this.#writeCache(name, value);
-    return true;
   }
 
   /**
    * Rotates a secret to a new value and refreshes the cache entry.
    *
+   * The new value is cached only when this was the only rotation of the name
+   * running from its start to its end; overlapping rotations leave nothing
+   * cached, so the next read asks the provider. A failed rotation also leaves
+   * nothing cached, because the provider may have applied the value even
+   * though the write threw.
+   *
    * @param name - Secret name
    * @param value - The new secret value
    */
   async rotate(name: string, value: string): Promise<void> {
-    await this.#provider.set(name, value);
-    this.#writeCache(name, value);
+    const rotation = this.#ledger.beginRotation(name);
+    let applied = false;
+    try {
+      await this.#provider.set(name, value);
+      applied = true;
+    } finally {
+      if (applied && rotation.wasSole()) {
+        this.#writeCache(name, value);
+      } else {
+        this.#cache.delete(name);
+      }
+      rotation.done();
+    }
   }
 
   /** Returns a live cached value, or `null` when missing/expired/disabled. */

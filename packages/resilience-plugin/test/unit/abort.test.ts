@@ -38,6 +38,7 @@ describe('abortReasonOf', () => {
     const reason = abortReasonOf(controller.signal);
     expect(reason instanceof Error).toBe(true);
     expect(reason.message).toBe('shutting down');
+    expect(reason.name).toBe('AbortError');
   });
 });
 

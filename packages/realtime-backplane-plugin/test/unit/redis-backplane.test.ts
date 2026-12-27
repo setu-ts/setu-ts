@@ -208,9 +208,9 @@ describe('V12-54 injected connect cancellation', () => {
       ' ',
     );
     expect(readme).toContain('Both pairs get reporting watches');
-    expect(readme).toContain('After a successful open');
-    expect(readme).toContain('QUITs an injected pair too');
-    expect(readme).toContain('It stops waiting, removes its own listeners and watches');
+    expect(readme).toContain('QUITs a pair the plugin built');
+    expect(readme).toContain('An injected pair stays open for your application on every path');
+    expect(readme).toContain('stops waiting, removes its own listeners and watches');
     expect(readme).not.toContain('Ignored for an injected pair');
     expect(readme).not.toContain('gets no listener');
   });
@@ -273,7 +273,7 @@ describe('V12-54 injected connect cancellation', () => {
       expect(fake.eventListeners.get('ready')).toHaveLength(0);
     }
   });
-  it('quits a successfully opened injected pair on close and reports connection events', async () => {
+  it('leaves a successfully opened injected pair open on close and reports connection events', async () => {
     const client = new FakeRedisClient();
     const subscriber = new FakeRedisClient();
     const report = vi.fn();
@@ -292,8 +292,11 @@ describe('V12-54 injected connect cancellation', () => {
     client.emitEvent('error', error);
     expect(report).toHaveBeenCalledWith(error);
     await backplane.close();
-    expect([client.quitCount, subscriber.quitCount]).toEqual([1, 1]);
+    // The pair belongs to the application: close leaves it open, unsubscribed,
+    // with only this transport's listeners removed.
+    expect([client.quitCount, subscriber.quitCount]).toEqual([0, 0]);
     expect([client.disconnectCount, subscriber.disconnectCount]).toEqual([0, 0]);
+    expect(subscriber.subscribed).toEqual([]);
     for (const fake of [client, subscriber])
       expect(fake.eventListeners.get('error')).toHaveLength(0);
   });
@@ -615,7 +618,7 @@ describe('RedisBackplane injected lazy startup', () => {
     await backplane.close();
   });
 
-  it('does not connect clients without a status', async () => {
+  it('opens clients without a status that have connect', async () => {
     const client = Object.assign(new FakeRedisClient(), {
       connect: vi.fn<() => Promise<unknown>>(),
     });
@@ -624,8 +627,8 @@ describe('RedisBackplane injected lazy startup', () => {
     });
     const backplane = new RedisBackplane({ transport: 'redis', client, subscriber }, 'a', 'topic');
     await backplane.connect();
-    expect(client.connect).not.toHaveBeenCalled();
-    expect(subscriber.connect).not.toHaveBeenCalled();
+    expect(client.connect).toHaveBeenCalledTimes(1);
+    expect(subscriber.connect).toHaveBeenCalledTimes(1);
     await backplane.close();
   });
 
@@ -1028,7 +1031,7 @@ describe('RedisBackplane', () => {
     await backplane.close();
   });
 
-  it('unsubscribes, detaches its listener and quits both injected connections', async () => {
+  it('unsubscribes, detaches its listener and leaves both injected connections open', async () => {
     const client = new FakeRedisClient();
     const subscriber = new FakeRedisClient();
     const backplane = new RedisBackplane(
@@ -1043,8 +1046,9 @@ describe('RedisBackplane', () => {
     await backplane.close();
 
     expect(subscriber.subscribed).toEqual([]);
-    expect(subscriber.quitCount).toBe(1);
-    expect(client.quitCount).toBe(1);
+    // The pair belongs to the application: close does not quit it.
+    expect(subscriber.quitCount).toBe(0);
+    expect(client.quitCount).toBe(0);
     expect([client.disconnectCount, subscriber.disconnectCount]).toEqual([0, 0]);
 
     // The listener is detached, so late traffic reaches nothing.
@@ -1830,8 +1834,8 @@ describe('RedisBackplane owned publisher readiness (M139f X3-3)', () => {
   });
 
   it("keeps a newer open's subscription on an injected pair, at any close() offset (V12-53)", async () => {
-    // Only a pending open leaves the injected pair caller-owned. Once the
-    // first open installs it, normal close QUITs both connections.
+    // The injected pair stays caller-owned whether the open is pending or
+    // installed: close never QUITs it. The newer open keeps its subscription.
     let inFlight = 0;
     let sawInstalled = false;
     for (let delay = 0; delay <= 12; delay++) {
@@ -1871,7 +1875,7 @@ describe('RedisBackplane owned publisher readiness (M139f X3-3)', () => {
       await setImmediate();
       if (installed) {
         sawInstalled = true;
-        expect([client.quitCount, subscriber.quitCount]).toEqual([1, 1]);
+        expect([client.quitCount, subscriber.quitCount]).toEqual([0, 0]);
         expect([client.disconnectCount, subscriber.disconnectCount]).toEqual([0, 0]);
         await backplane.close();
         break;

@@ -31,7 +31,7 @@ services:
     # Mirrors the chart's terminationGracePeriodSeconds. The examples install a SIGTERM handler
     # that calls app.stop(); without one, Deno's default action ends the process immediately and
     # this window would be decorative. See docs/deployment.md.
-    stop_grace_period: 30s
+    stop_grace_period: 45s
 
   redis:
     image: redis:7

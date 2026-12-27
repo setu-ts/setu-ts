@@ -81,6 +81,8 @@ function createHarness(): Harness {
     },
     lifecycle: {
       onClose: (_hook: () => void | Promise<void>): void => {},
+      onStopping: (): void => {},
+      onShutdown: (): void => {},
       onInit: (hook: () => void | Promise<void>): void => {
         initHooks.push(hook);
       },

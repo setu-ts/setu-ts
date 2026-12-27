@@ -7,6 +7,7 @@
  * @module
  */
 import type { HandlerResult, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
+import { appendVary } from '@setu-ts/common';
 
 /** Origin matcher function for dynamic CORS decisions. */
 export type CorsOriginMatcher = (
@@ -97,17 +98,16 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void | HandlerResult> => {
     const requestOrigin = ctx.request.headers.get('Origin');
 
+    // The response depends on the Origin header in every case: a request without one gets no CORS
+    // headers, and neither does a DENIED origin. Without `Vary` a shared cache can serve either of
+    // those answers to an allowed origin, or an allowed origin's to a denied one.
+    appendVary(ctx.response, 'Origin');
+
     // No Origin header — not a CORS request, pass through
     if (!requestOrigin) {
       await next();
       return;
     }
-
-    // The response depends on the Origin header from here on — including when
-    // the origin is DENIED and no CORS headers are added. Without `Vary` a
-    // shared cache can serve an allowed origin's response (with
-    // `Allow-Origin`) to a denied one, or the reverse.
-    ctx.response.appendHeader('Vary', 'Origin');
 
     // Determine if the origin is allowed
     const allowedOrigin = await resolveOrigin(origin, requestOrigin, ctx);

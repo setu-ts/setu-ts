@@ -331,6 +331,15 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
           )
         : new QueueService(adapter, runtime, serviceOptions);
 
+      // Before anything opens: when a later step of the start fails, the kernel runs the close
+      // hooks registered so far, and a client a factory made is this plugin's to close. The
+      // collector closes FIRST, so a settlement completing past the drain bound is discarded
+      // rather than retained.
+      ctx.lifecycle.onClose(async () => {
+        observation?.close();
+        await service.disconnect();
+      });
+
       // Connect the service
       await service.connect();
 
@@ -405,14 +414,6 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
       // the collector closes there too, so a settlement completing past the
       // drain bound is discarded.
       ctx.lifecycle.onStopping(() => service.drain());
-
-      // Register lifecycle hook for cleanup. The collector closes FIRST, so a
-      // settlement completing past the drain bound is discarded rather than
-      // retained.
-      ctx.lifecycle.onClose(async () => {
-        observation?.close();
-        await service.disconnect();
-      });
 
       // Factory entries resolve at `onInit` — the first phase at which the
       // registry holds every capability, and still before the application

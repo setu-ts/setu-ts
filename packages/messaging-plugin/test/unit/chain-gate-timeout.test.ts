@@ -97,6 +97,7 @@ function createCapturingAdapter(): {
     connect: () => Promise.resolve(),
     disconnect: () => Promise.resolve(),
     isReady: () => true,
+    drainHandlers: () => Promise.resolve(0),
     reachability: () => Promise.resolve(true),
     publish: () => Promise.resolve(),
     publishWithHeaders: () => Promise.resolve(),

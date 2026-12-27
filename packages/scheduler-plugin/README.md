@@ -301,7 +301,16 @@ that re-claim wins over the resume, and a second `resume()` waits for the first.
 | `distributedLock` | `DistributedLockOptions`                                             | disabled | Multi-instance safety; see below.                                                                                                                                                               |
 | `jobs`            | `readonly SchedulerJobEntry[]`                                       | —        | Declarative `cron()` / `every()` / `delay()` registrations. `SchedulerJobDefinition` is discriminated by `trigger`; factories resolve at `onInit`.                                              |
 | `behaviors`       | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —        | Chain around every handler. It sees `kind: 'scheduler'`, job name, the delivered job, and its 1-based attempt.                                                                                  |
+| `drainTimeoutMs`  | `number`                                                             | `5000`   | How long `app.stop()` waits for running jobs; `0` does not wait. See Stopping.                                                                                                                  |
 | `diagnostics`     | `SchedulerDiagnosticsOptions`                                        | —        | Opt-in execution observations (M98k): `{ enabled: true, alias, jobs }`, `jobs` mapping exact job names to approved aliases (at most 64). Absent — an inert `disabled` source, nothing observed. |
+
+## Stopping
+
+When the application begins to stop, no job fires again and a handler waiting for its next retry
+gives up. `app.stop()` then waits up to `drainTimeoutMs` for the handlers that are still running,
+while requests are still served. After that, one warning names the jobs still running and the stop
+goes on; those handlers are not cancelled. Count this wait in your grace period together with the
+other drains.
 
 ## Distributed locking
 
@@ -323,8 +332,9 @@ the next fire until its TTL expires.
 
 Connection errors of the `ioredis` client the lock builds go to the application logger — the first
 error of an outage at `warn`, identical repeats at `debug`, the recovery at `info` — instead of
-`ioredis` printing every reconnect failure to `console.error`. An injected client gets no listener:
-it belongs to the caller.
+`ioredis` printing every reconnect failure to `console.error`. An injected client gets the same
+listener while the lock uses it. It stays yours: close it after your application has stopped. The
+lock closes it only when it is `fromNodeRedis(() => ...)`, because then the lock created it.
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `distributedLock: { enabled: true, storage: 'redis', client: fromNodeRedis(createClient({ url })) }`

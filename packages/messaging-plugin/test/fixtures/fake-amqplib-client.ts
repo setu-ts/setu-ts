@@ -13,7 +13,9 @@ import { Buffer } from 'node:buffer';
  * 0.10.x and RabbitMQ 4): the connection HAS `createConfirmChannel()`, as
  * every real connection does; `publish` returns a `boolean` (not a promise);
  * on a confirm channel the fifth argument is called with `null` once the
- * broker accepts the message, or with an error when it refuses it. Before
+ * broker accepts the message, or with an error when it refuses it. The callback
+ * is queued BEFORE the message is encoded, so a message that cannot be encoded
+ * leaves one behind and every later confirm settles the publish before its own. Before
  * 0.9.0 this fake had neither confirms nor a faithful `publish` return, and
  * no test read the publish options — which is how transient publishes into
  * durable queues shipped green.
@@ -29,8 +31,6 @@ export interface FakeAmqpOptions {
     content: string;
     properties: Record<string, unknown>;
   }>;
-  /** Whether to deliver a null message (consumer-cancel notification). */
-  deliverNull?: boolean;
   /**
    * Model a minimal injected facade with no `createConfirmChannel()`. A real
    * amqplib connection always has it, so the default fake does too.
@@ -90,12 +90,10 @@ export class FakeAmqpChannel {
     consumerTag: string;
   }>;
   #consumerTagCounter = 0;
-  /** Confirm callbacks withheld until released — by the broker's acceptance or by a close. */
-  #withheld: Array<(err: unknown) => void> = [];
-  /** Set by {@linkcode FakeAmqpChannel.holdDeclarations}. */
-  #holding = false;
-  /** Exchange declarations held until {@linkcode FakeAmqpChannel.settleDeclarations}. */
-  #declarations: Array<(error: Error | null) => void> = [];
+  /** Confirm callbacks in publish order; each accepted message settles the first. */
+  #confirms: Array<(err: unknown) => void> = [];
+  /** Accepted messages whose confirm is withheld until released. */
+  #withheld = 0;
   /** Set once `close` was emitted; a closed channel refuses operations as amqplib's does. */
   #closed = false;
   /** Set when the channel was opened through `createConfirmChannel()`. */
@@ -128,32 +126,7 @@ export class FakeAmqpChannel {
     this.#assertOpen();
     assertShortStrings(exchange);
     this.#record('assertExchange', [exchange, type, _options]);
-    // Idempotent - always succeeds
-    if (this.#holding) {
-      return new Promise<void>((resolve, reject) => {
-        this.#declarations.push((error) => (error === null ? resolve() : reject(error)));
-      });
-    }
     return Promise.resolve();
-  }
-
-  /**
-   * Holds every exchange declaration from here on — a broker that has stopped
-   * answering. Called after `connect()`, which waits for a declaration of its own.
-   */
-  holdDeclarations(): void {
-    this.#holding = true;
-  }
-
-  /**
-   * Settles every held exchange declaration: accepted, or refused with `error`
-   * the way a lost connection refuses a pending call ("Channel ended, no reply
-   * will be forthcoming").
-   */
-  settleDeclarations(error?: Error): void {
-    const held = this.#declarations;
-    this.#declarations = [];
-    for (const settle of held) settle(error ?? null);
   }
 
   #listeners = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -202,9 +175,8 @@ export class FakeAmqpChannel {
    * whose message was written therefore sees the drained callback FIRST.
    */
   closeWithDrain(): void {
-    const pending = this.#withheld;
-    this.#withheld = [];
-    for (const confirm of pending) confirm(new Error('channel closed'));
+    this.#withheld = 0;
+    for (const confirm of this.#confirms.splice(0)) confirm(new Error('channel closed'));
     this.emitClose();
   }
 
@@ -225,9 +197,11 @@ export class FakeAmqpChannel {
 
   /** Delivers every withheld confirm (as accepted). */
   releaseConfirms(): void {
-    const pending = this.#withheld;
-    this.#withheld = [];
-    for (const confirm of pending) confirm(this.#options.confirmError ?? null);
+    const accepted = this.#withheld;
+    this.#withheld = 0;
+    for (const confirm of this.#confirms.splice(0, accepted)) {
+      confirm(this.#options.confirmError ?? null);
+    }
   }
 
   assertQueue(queue: string, _options?: unknown): Promise<{ queue: string }> {
@@ -252,6 +226,7 @@ export class FakeAmqpChannel {
     confirm?: (err: unknown) => void,
   ): boolean {
     this.#assertOpen();
+    if (this.confirmMode && confirm !== undefined) this.#confirms.push(confirm);
     // Faithful to amqplib: the frame codec requires a Node Buffer and throws
     // for a string or a Uint8Array (Buffer.isBuffer(new Uint8Array()) === false).
     if (!Buffer.isBuffer(content)) {
@@ -279,12 +254,8 @@ export class FakeAmqpChannel {
       if (this.#options.returnMandatory && (properties as { mandatory?: boolean })?.mandatory) {
         queueMicrotask(() => this.emitReturn({ content, properties }));
       }
-      const deliver: (err: unknown) => void = (err) => confirm(err);
-      if (this.#options.withholdConfirms) {
-        this.#withheld.push(deliver);
-      } else {
-        queueMicrotask(() => deliver(error));
-      }
+      if (this.#options.withholdConfirms) this.#withheld++;
+      else queueMicrotask(() => this.#confirms.shift()?.(error));
     }
     return true;
   }
@@ -298,11 +269,6 @@ export class FakeAmqpChannel {
     this.#record('consume', [queue, typeof callback, _options]);
     const consumerTag = `consumer-${this.#consumerTagCounter++}`;
     this.#consumers.push({ queue, callback, consumerTag });
-
-    // Deliver null message for consumer-cancel notification
-    if (this.#options.deliverNull) {
-      callback(null);
-    }
 
     // Deliver seeded messages
     if (this.#options.seededMessages) {
@@ -325,19 +291,29 @@ export class FakeAmqpChannel {
     content: string,
     properties: Record<string, unknown> = {},
     queue?: string,
+    fields?: { exchange?: string; routingKey?: string },
   ): Promise<void> {
     for (const consumer of this.#consumers) {
       if (queue === undefined || queue === consumer.queue) {
-        await consumer.callback(createFakeMessage(content, properties));
+        await consumer.callback(createFakeMessage(content, properties, fields));
       }
     }
   }
 
+  /** Ends a queue's consumers as the server does when the queue is deleted. */
+  endConsumers(queue: string): void {
+    const ended = this.#consumers.filter((consumer) => consumer.queue === queue);
+    this.#consumers = this.#consumers.filter((consumer) => consumer.queue !== queue);
+    for (const { callback } of ended) callback(null);
+  }
+
   ack(msg: unknown): void {
+    this.#assertOpen();
     this.#record('ack', [msg]);
   }
 
   nack(msg: unknown, allUpTo: boolean, requeue: boolean): void {
+    this.#assertOpen();
     this.#record('nack', [msg, allUpTo, requeue]);
   }
 
@@ -359,8 +335,14 @@ export class FakeAmqpChannel {
    * Records the close. The fake hands out one shared channel, so closing does
    * not invalidate it; tests that need a closed channel's behaviour emit it.
    */
+  /** Whether the channel was closed, by either side. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
   close(): Promise<void> {
     this.#record('close', []);
+    this.#closed = true;
     return Promise.resolve();
   }
 }
@@ -373,6 +355,11 @@ export class FakeAmqpConnection {
   #channel: FakeAmqpChannel | null = null;
   /** Every channel this connection handed out, in creation order. */
   #channels: FakeAmqpChannel[] = [];
+  /**
+   * Acknowledgements lost because the connection was closed while their channel was open.
+   * RabbitMQ 4 drops them (measured with amqplib 0.10.x), and delivers their messages again.
+   */
+  lostAcks = 0;
 
   constructor(options: FakeAmqpOptions = {}) {
     this.#options = options;
@@ -381,6 +368,11 @@ export class FakeAmqpConnection {
       // the way the broker does — a facade that lacks the member.
       Object.defineProperty(this, 'createConfirmChannel', { value: undefined });
     }
+  }
+
+  /** Whether its channels hold back confirms from now on. */
+  set withholdConfirms(value: boolean) {
+    this.#options.withholdConfirms = value;
   }
 
   /** Every channel handed out so far, in creation order (M149 D8). */
@@ -412,6 +404,11 @@ export class FakeAmqpConnection {
   }
 
   close(): Promise<void> {
+    for (const channel of this.#channels) {
+      if (!channel.closed) {
+        this.lostAcks += channel.calls.filter(({ method }) => method === 'ack').length;
+      }
+    }
     this.#channel = null;
     return Promise.resolve();
   }
@@ -420,11 +417,15 @@ export class FakeAmqpConnection {
 /**
  * Helper to create a fake AMQP message.
  */
-function createFakeMessage(content: string, properties: Record<string, unknown>): unknown {
+function createFakeMessage(
+  content: string,
+  properties: Record<string, unknown>,
+  fields: { exchange?: string; routingKey?: string } = { routingKey: 'test-topic' },
+): unknown {
   return {
     // Real amqplib delivers message content as a Node Buffer.
     content: Buffer.from(content, 'utf8'),
-    fields: { routingKey: 'test-topic' },
+    fields,
     properties,
   };
 }

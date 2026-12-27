@@ -30,8 +30,7 @@ describe('corsMiddleware', () => {
       });
       expect(nextCalled).toHaveLength(1);
       expect(response.headers.get('access-control-allow-origin')).toBe('https://example.com');
-      const vary = response.appendedHeaders.get('vary');
-      expect(Array.isArray(vary) && vary.includes('Origin')).toBe(true);
+      expect(response.headers.get('vary')).toBe('Origin');
     });
 
     it('origin: false denies all', async () => {
@@ -233,8 +232,7 @@ describe('corsMiddleware', () => {
       expect(nextCalled).toHaveLength(0);
       expect(response.statuses).toContain(204);
       expect(response.headers.get('access-control-allow-origin')).toBe('https://example.com');
-      const varyValues = response.appendedHeaders.get('vary');
-      expect(Array.isArray(varyValues) && varyValues.includes('Origin')).toBe(true);
+      expect(response.headers.get('vary')).toBe('Origin');
     });
 
     it('preflight sets Access-Control-Allow-Methods and Access-Control-Allow-Headers', async () => {
@@ -440,8 +438,7 @@ describe('corsMiddleware', () => {
       });
       const mw = corsMiddleware({ origin: 'https://example.com' });
       await mw(ctx, async () => {});
-      const varyValues = response.appendedHeaders.get('vary');
-      expect(varyValues).toContain('Origin');
+      expect(response.headers.get('vary')).toBe('Origin');
     });
   });
 
@@ -458,8 +455,23 @@ describe('corsMiddleware', () => {
       // must not reuse it for an allowed origin (or the reverse).
       expect(nextCalled).toHaveLength(1);
       expect(response.headers.get('access-control-allow-origin')).toBeUndefined();
-      expect(response.appendedHeaders.get('vary')).toEqual(['Origin']);
+      expect(response.headers.get('vary')).toBe('Origin');
     });
+
+    it.each([true, '*', 'https://good.test', ['https://good.test'], []])(
+      'sets Vary: Origin on a request without an Origin, for origin %j',
+      async (origin) => {
+        const { ctx, nextCalled, response } = createFakeContext({ request: { method: 'GET' } });
+        await corsMiddleware({ origin })(ctx, async () => {
+          nextCalled.push(true);
+        });
+        // Without it a shared cache could serve this copy, which has no CORS
+        // headers, to an allowed origin.
+        expect(nextCalled).toHaveLength(1);
+        expect(response.headers.get('vary')).toBe('Origin');
+        expect([...response.headers.keys()]).toEqual(['vary']);
+      },
+    );
 
     it('sets Vary: Origin exactly once on an allowed request', async () => {
       const { ctx, response } = createFakeContext({
@@ -467,7 +479,7 @@ describe('corsMiddleware', () => {
       });
       const mw = corsMiddleware({ origin: ['https://good.test'] });
       await mw(ctx, async () => {});
-      expect(response.appendedHeaders.get('vary')).toEqual(['Origin']);
+      expect(response.headers.get('vary')).toBe('Origin');
     });
 
     it('sets Vary: Origin on a denied preflight', async () => {
@@ -483,7 +495,7 @@ describe('corsMiddleware', () => {
       const mw = corsMiddleware({ origin: ['https://good.test'] });
       await mw(ctx, async () => {});
       expect(response.statuses).toContain(204);
-      expect(response.appendedHeaders.get('vary')).toEqual(['Origin']);
+      expect(response.headers.get('vary')).toBe('Origin');
     });
   });
 });

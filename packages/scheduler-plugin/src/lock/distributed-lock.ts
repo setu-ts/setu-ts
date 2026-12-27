@@ -78,8 +78,8 @@ export function resolveLockTimeouts(options: DistributedLockOptions | undefined)
  *
  * @param options - Plugin options containing lock configuration
  * @param runtime - Runtime services (needed for MemoryLock clock)
- * @param connectionErrorReporter - Receives a BUILT Redis lock client's
- *   connection errors; unused for an injected lock or client and for
+ * @param connectionErrorReporter - Receives the connection errors of the Redis
+ *   lock's client, also of an injected one; unused for an injected lock and for
  *   `MemoryLock`
  * @returns The resolved lock implementation
  * @throws {Error} If `distributedLock.storage` is not `'redis'` and no lock is injected

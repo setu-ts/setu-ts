@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./body-stream": "./src/body-stream.ts",
     "./breaker-window": "./src/services/breaker-window.ts",
+    "./response-cache": "./src/http/response-cache/index.ts",
     "./retry-delay": "./src/services/retry-delay.ts",
     "./trace-headers": "./src/trace-headers.ts"
   },

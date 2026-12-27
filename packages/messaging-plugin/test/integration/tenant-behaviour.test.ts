@@ -140,6 +140,8 @@ function createHarness(service: IMultiTenancyService): Harness {
     },
     lifecycle: {
       onClose: (): void => {},
+      onStopping: (): void => {},
+      onShutdown: (): void => {},
       onInit: (hook: () => void | Promise<void>): void => {
         initHooks.push(hook);
       },

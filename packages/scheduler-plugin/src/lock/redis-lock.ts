@@ -1,13 +1,18 @@
 /**
  * Redis distributed lock implementation.
  *
- * Uses `SET key token NX PX ttl` for acquire and a token-checked
+ * Uses `SET key token PX ttl NX` for acquire and a token-checked
  * delete for release, following the inject-or-lazy pattern from
  * `packages/queue-plugin/src/adapters/redis-queue.ts`.
  *
  * @module
  */
-import { attachConnectionErrorReporter, watchConnection } from '@setu-ts/common';
+import {
+  attachConnectionErrorReporter,
+  closeOwnedRedisClient,
+  closesGivenRedisClient,
+  watchConnection,
+} from '@setu-ts/common';
 import type { ConnectionWatch } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ConnectionErrorReporter } from '@setu-ts/common';
@@ -173,7 +178,7 @@ async function resolveClient(
 /**
  * Redis-backed distributed lock.
  *
- * Acquires with `SET key token NX PX ttl` and releases with a
+ * Acquires with `SET key token PX ttl NX` and releases with a
  * token-checked delete (the standard Redis lock pattern).
  */
 export class RedisLock implements IDistributedLock {
@@ -230,8 +235,14 @@ export class RedisLock implements IDistributedLock {
     const watch = this.#watch;
     this.#watch = undefined;
     try {
-      if (this.#client !== null) {
-        await this.#client.quit();
+      // A client this lock built from a URL, or one a factory created, is ours
+      // to close. A client the application passed in stays open for the
+      // application; only our listener comes off.
+      if (
+        this.#client !== null &&
+        (this.#options.client === undefined || closesGivenRedisClient(this.#client))
+      ) {
+        await closeOwnedRedisClient(this.#client);
       }
     } finally {
       watch?.detach();
@@ -264,7 +275,7 @@ export class RedisLock implements IDistributedLock {
   /**
    * Attempt to acquire the lock.
    *
-   * Uses `SET key token NX PX ttl` — returns the token if acquired,
+   * Uses `SET key token PX ttl NX` — returns the token if acquired,
    * `null` if another instance holds the lock.
    *
    * A `SET` whose command promise REJECTS — a client-side `commandTimeout`
@@ -290,10 +301,12 @@ export class RedisLock implements IDistributedLock {
     const token = crypto.randomUUID();
     let result: string | null;
     try {
-      // C2 FIX: Use 'NX', 'PX', ttlMs format that real ioredis expects.
-      // Redis refuses a non-integer PX, and a fractional delayMs makes the
-      // one-shot slot TTL fractional, so round up (never shorten the lease).
-      result = await client.set(key, token, 'NX', 'PX', Math.ceil(ttlMs));
+      // The flags are spelled in the order ioredis types them (PX before NX),
+      // so a real ioredis client is assignable without a cast; Redis accepts
+      // them in any order. Redis refuses a non-integer PX, and a fractional
+      // delayMs makes the one-shot slot TTL fractional, so round up (never
+      // shorten the lease).
+      result = await client.set(key, token, 'PX', Math.ceil(ttlMs), 'NX');
     } catch (error) {
       try {
         await client.eval(RELEASE_SCRIPT, 1, key, token);

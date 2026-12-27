@@ -26,7 +26,7 @@ function outcome(promise: Promise<void>, ms: number): Promise<string> {
 
 describe('REAL RabbitMqBroker confirm window (guarded)', () => {
   it(
-    'refuses an unencodable message id and topic without shifting later confirms',
+    'refuses an unencodable header name and topic without shifting later confirms',
     {
       skip: url === undefined,
     },
@@ -37,11 +37,11 @@ describe('REAL RabbitMqBroker confirm window (guarded)', () => {
       });
       await broker.connect();
       try {
-        // The payload `messageId` route predates M106; a 256-byte topic is the
-        // routing key. Both exceed AMQP's 255-byte short string.
+        // A 256-byte topic is the routing key. Both exceed AMQP's 255-byte
+        // short string.
         await expect(
-          broker.publish('m106.confirm', { messageId: 'm'.repeat(256) }),
-        ).rejects.toThrow('message id exceeds');
+          broker.publishWithHeaders('m106.confirm', { n: 0 }, { ['h'.repeat(256)]: 'v' }),
+        ).rejects.toThrow('header name exceeds');
         await expect(broker.publish('t'.repeat(256), { n: 0 })).rejects.toThrow(
           'routing key (the topic) exceeds',
         );

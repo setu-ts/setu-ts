@@ -194,6 +194,8 @@ describe('Service Bus missing reply inbox recovery', () => {
       openInbox,
       publish: () => Promise.resolve(),
       subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => clock.runtime.uuid(),
       setTimeout: (fn, ms) => clock.runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => clock.runtime.clearTimeout(handle),

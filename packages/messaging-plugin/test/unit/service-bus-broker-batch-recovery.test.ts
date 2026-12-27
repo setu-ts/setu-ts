@@ -159,10 +159,32 @@ describe('ServiceBusBroker.subscribeBatch recovery', () => {
     expect(await h.broker.reachability()).toBe(false);
 
     await h.advance(1000);
+    // The client also answers with no messages when Service Bus never replied.
+    h.batches[0]!.push([]);
+    await flush();
+    expect(await h.broker.reachability()).toBe(false);
     h.batches[0]!.push([batchMsg({ n: 1 }).message]);
     await flush();
     // Pre-fix the batch path never recorded its own recovery, so with no
     // management probe the broker read as unreachable for good.
+    expect(await h.broker.reachability()).toBe(true);
+    await h.broker.disconnect();
+  });
+
+  it('a subscription that ends takes its outage with it', async () => {
+    const h = harness();
+    h.transport.openBatch = vi.fn(() =>
+      Promise.resolve({
+        receive: () => Promise.reject(new Error('link detached')),
+        close: () => Promise.resolve(),
+      }),
+    );
+    await h.broker.connect();
+    const subscription = await h.broker.subscribeBatch('orders', () => {});
+    await flush();
+    expect(await h.broker.reachability()).toBe(false);
+    await subscription.unsubscribe();
+    await h.broker.publish('orders', 1);
     expect(await h.broker.reachability()).toBe(true);
     await h.broker.disconnect();
   });

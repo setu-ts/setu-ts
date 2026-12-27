@@ -169,8 +169,8 @@ function cacheKeyOf<A extends unknown[]>(
  * transaction rules (a loader inside a transaction caches only after commit),
  * and `null` results, which read back as a miss so the method runs again
  * (with a stale window they are never stored). An `undefined` result is
- * refused at COMPILE time — the stores have no JSON form for it — and the
- * stores' runtime `TypeError` stays as the backstop for untyped code.
+ * refused at COMPILE time, because it has no JSON form. In untyped code it is
+ * returned without being stored, so the method runs again at the next call.
  *
  * @typeParam A - The decorated method's argument tuple, mirrored by `key`
  * @param options - The key function, the TTL and stale window, and the named

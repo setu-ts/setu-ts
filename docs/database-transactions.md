@@ -306,7 +306,9 @@ transaction and never reaches the transaction's caller.
 `isOpen()` reports — registering nothing — whether any live service has an open (not `done`)
 transaction in the calling async context, so a caller that must choose its path before doing the
 work can ask first: the cache's `getOrSet` takes the joined loader path when it answers true and the
-coalesced path when it does not. No context is ever cleared and no `run` chain is built: a
+coalesced path when it does not. `openTransactions()`, an optional member since 0.15.0, returns one
+object for each such transaction, the same object at every call, so a caller can keep what it knows
+about a transaction in a `WeakMap`. No context is ever cleared and no `run` chain is built: a
 transaction ends on its own terms, and the callback is owed that moment.
 
 Reach for it when work a caller's request triggered must run AFTER that caller's transaction rather

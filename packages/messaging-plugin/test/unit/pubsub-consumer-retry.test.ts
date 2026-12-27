@@ -226,11 +226,15 @@ describe('Pub/Sub consumer retry and dead-letter policy', () => {
     if (created === undefined) delete h.response.created;
     else h.response.created = created;
     await h.broker.connect();
-    await h.broker.subscribe('orders', () => {});
-    await h.broker.subscribe('orders', () => {});
+    await h.broker.subscribe('orders', () => {}, { queue: 'a' });
+    await h.broker.subscribe('orders', () => {}, { queue: 'b' });
     expect(h.transport.topicExists).not.toHaveBeenCalled();
     expect(h.transport.topicHasSubscriptions).not.toHaveBeenCalled();
-    expect(h.logger.warn).toHaveBeenCalledOnce();
+    expect(h.logger.warn.mock.calls).toEqual(
+      ['a', 'b'].map((queue): unknown[] => [
+        expect.stringContaining(`"${queue}" retry policy could not be applied or differs`),
+      ]),
+    );
     await h.broker.disconnect();
   });
 

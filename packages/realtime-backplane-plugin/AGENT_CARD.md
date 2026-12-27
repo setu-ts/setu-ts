@@ -37,12 +37,11 @@ export function registerDeployRoutes(router: IRouterApi): void {
 - `'memory'` is process-local, bus `default`. Supply Redis `client`/`subscriber` together, or omit
   both to build an `ioredis` pair. node-redis:
   `client: nodeRedisClient(url), subscriber: nodeRedisClient(url)`.
-- Once the backplane installs its connected pair, any close UNSUBSCRIBEs then QUITs both clients
-  (disconnect on failed QUIT), even after a later plugin fails or `app.stop()` cancels start. Retry
-  with a new app and clients.
-- Failed/cancelled/timed-out backplane opens never QUIT/disconnect injected clients; own
-  listeners/watches come off, and late subscriptions are undone unless a newer open uses the
-  subscriber. Owned clients force-close on cancelled SUBSCRIBE.
+- Close leaves the topic and QUITs a pair the plugin built (disconnect on failed QUIT). An injected
+  pair stays open: close it yourself, except `fromNodeRedis(() => ...)`, which the plugin closes.
+- After a failed/cancelled/timed-out open, own listeners/watches come off, and late subscriptions
+  are undone unless a newer open uses the subscriber. Owned clients force-close on cancelled
+  SUBSCRIBE.
 - Replicas share `topic` (default `setu-ts.realtime`); generated `origin` prevents self-replay.
 - Broadcasts fan out; membership stays local; the indicator stays `up` in an outage. On
   `'messaging'` a broker outage takes `/ready` to 503 (`readiness.exclude` opts out); inspect

@@ -8,6 +8,7 @@ import type {
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
+import type { DrainPhase } from './handler-drain.ts';
 
 /**
  * Internal broker adapter interface extending IMessageBroker with readiness check.
@@ -107,4 +108,20 @@ export interface MessageBrokerAdapter extends IMessageBroker {
    * @since 0.1.0
    */
   reachability(): Promise<boolean | undefined>;
+  /**
+   * Stops taking new messages for the subscriptions of one
+   * {@linkcode DrainPhase} and waits for the deliveries of that phase that are
+   * already running, their settlement included.
+   *
+   * The reply inbox keeps running, and `publish`, `request` and replies keep
+   * working: a handler that is still running may need them. May be called
+   * more than once, and again with the same phase.
+   *
+   * @param phase - Which subscriptions stop
+   * @param timeoutMs - The longest wait; `0` does not wait
+   * @returns How many deliveries of the phase still run
+   * @throws Never
+   * @since 0.15.0
+   */
+  drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number>;
 }

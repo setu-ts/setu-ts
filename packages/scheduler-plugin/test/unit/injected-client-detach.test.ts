@@ -26,6 +26,13 @@ function quitEmitsError<T extends EventEmitter & Record<string, unknown>>(client
   return client;
 }
 
+/** Marks a client the way `fromNodeRedis(() => ...)` does: the component closes it. */
+function createdByFactory<T extends object>(client: T): T {
+  return Object.defineProperty(client, Symbol.for('@setu-ts/common.redis.created-by-factory'), {
+    value: true,
+  });
+}
+
 describe('RedisLock injected client', () => {
   it('reports its errors while connected and detaches on disconnect', async () => {
     const client = eventClient(['set', 'quit', 'eval']);
@@ -42,8 +49,8 @@ describe('RedisLock injected client', () => {
     expect(client.listenerCount('error')).toBe(0);
   });
 
-  it('keeps its error listener through QUIT, then detaches (N-4)', async () => {
-    const client = quitEmitsError(eventClient(['set', 'quit', 'eval']));
+  it('keeps its error listener through the QUIT of a client it owns, then detaches (N-4)', async () => {
+    const client = createdByFactory(quitEmitsError(eventClient(['set', 'quit', 'eval'])));
     const reporter = { report: vi.fn(), recovered: vi.fn() };
     const lock = new RedisLock({
       url: 'redis://127.0.0.1:1',

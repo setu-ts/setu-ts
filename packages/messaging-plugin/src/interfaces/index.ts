@@ -30,15 +30,20 @@ import type { ISerializer } from '../serializers/serializer.ts';
  * @since 0.1.0
  */
 export interface IRedisStreamsClient {
-  /** Add a message to a stream. */
-  xadd(name: string, id: string, data: string | Array<string>, ...args: string[]): Promise<string>;
-  /** Create or manage consumer groups. */
+  /** Adds a message to a stream; `null` when `NOMKSTREAM` found no stream. */
+  xadd(name: string, ...args: string[]): Promise<string | null>;
+  /** Creates a consumer group, and the stream when it is missing. */
   xgroup(
-    command: 'CREATE' | 'DELETE' | 'SETID' | 'DELCONSUMER',
-    ...args: string[]
-  ): Promise<string | number>;
+    command: 'CREATE',
+    name: string,
+    group: string,
+    id: string,
+    makeStream: 'MKSTREAM',
+  ): Promise<unknown>;
+  /** Removes one consumer from its group. */
+  xgroup(command: 'DELCONSUMER', name: string, group: string, consumer: string): Promise<unknown>;
   /** Read messages from consumer groups. */
-  xreadgroup(...args: string[]): Promise<unknown[][] | null>;
+  xreadgroup(...args: string[]): Promise<unknown>;
   /**
    * Reads independently of consumer groups; required only for fanOut subscriptions.
    * @param args - Positional XREAD arguments
@@ -49,28 +54,60 @@ export interface IRedisStreamsClient {
   xread?(...args: string[]): Promise<unknown[][] | null>;
   /**
    * Captures the last stream ID at fanOut subscription time.
-   * @param args - Positional XREVRANGE arguments
+   * @param name - The stream
+   * @param end - The newest ID to read
+   * @param start - The oldest ID to read
+   * @param countToken - `COUNT`
+   * @param count - The most entries to return
    * @returns Entries in reverse order
    * @throws {Error} When the Redis command fails
    * @since 0.14.0
    */
-  xrevrange?(...args: string[]): Promise<Array<[string, string[]]>>;
-  /** Extended PEL query: [id, owner, idle milliseconds, delivery count]. */
-  xpending(...args: string[]): Promise<Array<[string, string, number, number]>>;
+  xrevrange?(
+    name: string,
+    end: string,
+    start: string,
+    countToken: 'COUNT',
+    count: string,
+  ): Promise<Array<[string, string[]]>>;
+  /** Pending entries: [id, owner, idle milliseconds, delivery count]. */
+  xpending(
+    name: string,
+    group: string,
+    idleToken: 'IDLE',
+    minIdleMs: string,
+    start: string,
+    end: string,
+    count: string,
+  ): Promise<unknown[]>;
+  /** The pending entries of one consumer, in the same shape. */
+  xpending(
+    name: string,
+    group: string,
+    start: string,
+    end: string,
+    count: string,
+    consumer: string,
+  ): Promise<unknown[]>;
   /** Atomically claims idle entries, returning [id, field/value list]. */
-  xclaim(...args: string[]): Promise<Array<[string, string[]] | null>>;
-  /** Consumer information as alternating field/value arrays (ioredis RESP2). */
-  xinfo(...args: string[]): Promise<unknown[][]>;
+  xclaim(name: string, ...args: string[]): Promise<unknown[]>;
+  /** The consumers of a group, as alternating field/value arrays (ioredis RESP2). */
+  xinfo(command: 'CONSUMERS', name: string, group: string): Promise<unknown>;
+  /** What a stream holds, as one alternating field/value array. */
+  xinfo(command: 'STREAM', name: string): Promise<unknown>;
+  /** The groups of a stream, as alternating field/value arrays. */
+  xinfo(command: 'GROUPS', name: string): Promise<unknown>;
   /**
-   * Optional ioredis command surface, used for an atomic foreign-consumer sweep.
-   * Without it, foreign consumers are retained: a snapshot followed by
-   * DELCONSUMER could drop work delivered in between. Self-cleanup still runs.
+   * Optional ioredis command surface, used to remove idle consumers, to trim
+   * handled messages and to expire reply streams. Without it none of the three
+   * happens: a snapshot followed by a deletion could drop work delivered in
+   * between.
    */
   call?(command: string, ...args: string[]): Promise<unknown>;
   /** Acknowledge processed messages. */
   xack(name: string, group: string, ...ids: string[]): Promise<number>;
   /** Quit/close the connection. */
-  quit(): Promise<void>;
+  quit(): Promise<unknown>;
   /** Connect to the server (optional, for lazy clients). */
   connect?(): Promise<void>;
   /**
@@ -178,24 +215,11 @@ export interface INatsConnection {
    */
   rtt?(): Promise<number>;
   /**
-   * Connection status (optional, M70c). nats reports an enum such as
-   * `CONNECTED` or `DISCONNECTED`.
+   * Reports connection changes as an async iterable of `{ type }`; the broker
+   * reads `disconnect` and `reconnect`. The real client implements it. Without
+   * it a lost connection shows only in the health probe.
    */
-  status?(): unknown;
-  /**
-   * Registers a connection event listener (optional, M70c).
-   *
-   * The broker's reconnect supervisor listens on `Disconnect`/`Reconnect`
-   * so `isHealthy` is truthful during the outage window. nats reconnects
-   * itself; the supervisor only observes.
-   */
-  on?(event: string, listener: (...args: unknown[]) => void): void;
-  /**
-   * Removes a connection event listener (optional, M70c). Paired with
-   * {@linkcode on}; the supervisor's `stop()` calls it so a reconnect cycle
-   * accumulates no listeners. The real nats adapter implements it.
-   */
-  off?(event: string, listener: (...args: unknown[]) => void): void;
+  status?(): AsyncIterable<{ readonly type: string }>;
 }
 
 /**
@@ -347,6 +371,24 @@ export interface MessagingCommonOptions {
    */
   readonly chainReadyTimeoutMs?: number;
   /**
+   * How long a stop waits for message handlers that are already running, in
+   * milliseconds. Default `5000`; `0` does not wait.
+   *
+   * While the application still serves requests, subscriptions without `fanOut`
+   * stop taking messages and their running handlers finish. After the last
+   * request, `fanOut` subscriptions, responders, RabbitMQ subscriptions
+   * without a `queue` and everything on the memory broker follow. Both waits share this one bound. A handler may still
+   * publish and send requests. When handlers are left at the bound, one
+   * warning gives their number and the stop goes on.
+   *
+   * Add it to the time your platform gives the process before killing it.
+   *
+   * @throws {RangeError} From `MessagingPlugin(...)` when it is not a whole
+   *   number from 0 to 2147483647
+   * @since 0.15.0
+   */
+  readonly drainTimeoutMs?: number;
+  /**
    * The transactional outbox (M107). When set, the plugin registers an
    * {@linkcode IOutbox} under `CAPABILITIES.OUTBOX` (`outbox.<name>` for a
    * named instance) and an `outbox` health indicator. At `onInit` it resolves
@@ -466,7 +508,8 @@ export interface MemoryMessagingOptions extends MessagingCommonOptions {
 
 /**
  * Consumer delivery budget, tiered delays, and application failure classification.
- * Defaults and delivery lease semantics depend on the broker.
+ * The defaults depend on the broker. Used by RabbitMQ, Redis Streams, Kafka, NATS, Pub/Sub and
+ * Service Bus.
  * @since 0.9.0
  */
 export interface ConsumerRetryOptions {
@@ -476,7 +519,7 @@ export interface ConsumerRetryOptions {
    * @since 0.9.0
    */
   readonly maxAttempts?: number;
-  /** Nonempty, nondecreasing integer milliseconds. RabbitMQ and Redis require positive delays ≤2147483647; Pub/Sub accepts one or two bounds from 0 to 600000, and Service Bus requires delays below 240000. @since 0.9.0 */
+  /** Nonempty, nondecreasing integer milliseconds. RabbitMQ, Redis, Kafka and NATS require positive delays ≤2147483647; Pub/Sub accepts one or two bounds from 0 to 600000, and Service Bus requires delays below 240000. @since 0.9.0 */
   readonly delaysMs?: readonly number[];
   /**
    * False dead-letters immediately; a throwing classifier is logged and retries. Pub/Sub refuses
@@ -515,9 +558,35 @@ export interface RedisStreamsMessagingOptions extends MessagingCommonOptions {
   deadLetterMaxLen?: number;
   /** Foreign-consumer inactivity in positive integer ms ≤2147483647. Default 3600000. @since 0.9.0 */
   consumerIdleSweepMs?: number;
-
+  /**
+   * Remove the messages every consumer group of a stream has finished with, at
+   * most once a minute per stream. A message stays for an hour, and for as
+   * long as any group, a stopped one included, has not read or not
+   * acknowledged it. A stream without groups is left alone, so one that only
+   * `fanOut` subscriptions read needs `maxStreamLength`. `false` keeps every
+   * message.
+   *
+   * @defaultValue true
+   * @throws {TypeError} At construction for a value that is not a boolean
+   * @since 0.15.0
+   */
+  trimHandled?: boolean;
+  /**
+   * The most messages a stream keeps, approximately; whole number of at least
+   * 1, no limit when absent. The oldest are removed at publish **whether or
+   * not they were handled**.
+   *
+   * @throws {RangeError} At construction for any other number
+   * @since 0.15.0
+   */
+  maxStreamLength?: number;
   broker: 'redis-streams';
   url?: string;
+  /**
+   * An open or lazy Redis client, such as `new Redis()` from `ioredis`. The
+   * application closes it: the broker closes only the connections it made
+   * itself, and a client that `fromNodeRedis` creates through a factory.
+   */
   client?: IRedisStreamsClient;
   defaultQueue?: string;
   /**
@@ -618,6 +687,24 @@ export interface NatsMessagingOptions extends MessagingCommonOptions {
    */
   reconnect?: { maxAttempts?: number; waitMs?: number };
 
+  /**
+   * What happens to a message whose handler fails; see
+   * {@linkcode NatsOptions.consumerRetry}.
+   *
+   * @throws {RangeError} At construction for an invalid retry policy
+   * @since 0.15.0
+   */
+  consumerRetry?: false | ConsumerRetryOptions;
+  /**
+   * How many handlers one subscription runs at once; see
+   * {@linkcode NatsOptions.concurrency}.
+   *
+   * @defaultValue 32
+   * @throws {RangeError} At construction for a number out of range
+   * @since 0.15.0
+   */
+  concurrency?: number;
+
   broker: 'nats';
   url?: string;
   client?: INatsConnection;
@@ -676,6 +763,15 @@ export interface KafkaMessagingOptions extends MessagingCommonOptions {
   /** Publish bound in ms, default 15000; 0 disables it. A timeout may still deliver. @since 0.10.0 */
   publishTimeoutMs?: number;
 
+  /**
+   * What happens to a message whose handler fails; see
+   * {@linkcode KafkaOptions.consumerRetry}.
+   *
+   * @throws {RangeError} At construction for an invalid retry policy
+   * @since 0.15.0
+   */
+  consumerRetry?: false | ConsumerRetryOptions;
+
   broker: 'kafka';
   brokers?: readonly string[];
   client?: IKafkaFactory;
@@ -709,6 +805,15 @@ export interface PubSubMessagingOptionsInjected extends MessagingCommonOptions {
    * @since 0.14.0
    */
   deadLetterTopic?: string;
+
+  /**
+   * How many handlers one subscription runs at once, default 32. As many messages are held in this
+   * process, or `maxSize` for a batch subscription when that is larger. Order per ordering key is
+   * kept.
+   * @throws {RangeError} At construction when it is not a whole number from 1 to 10,000
+   * @since 0.15.0
+   */
+  concurrency?: number;
 
   /**
    * Publish bound in ms, default 15000; 0 disables it, except for the terminal dead-letter forward,
@@ -757,6 +862,15 @@ export interface PubSubMessagingOptionsProduction extends MessagingCommonOptions
    * @since 0.14.0
    */
   deadLetterTopic?: string;
+
+  /**
+   * How many handlers one subscription runs at once, default 32. As many messages are held in this
+   * process, or `maxSize` for a batch subscription when that is larger. Order per ordering key is
+   * kept.
+   * @throws {RangeError} At construction when it is not a whole number from 1 to 10,000
+   * @since 0.15.0
+   */
+  concurrency?: number;
 
   /**
    * Publish bound in ms, default 15000; 0 disables it, except for the terminal dead-letter forward,
@@ -944,6 +1058,15 @@ export interface ICustomMessageBroker extends IMessageBroker {
     headers: Readonly<Record<string, string>>,
     options?: RequestOptions,
   ): Promise<TRes>;
+  /**
+   * Stops taking new messages and waits for running handlers. Called once when
+   * the application stops, before `disconnect()`; publishing must keep working.
+   * @param timeoutMs - The longest wait; `0` means do not wait
+   * @returns Resolves when no handler is running, or the bound has passed
+   * @throws A rejection is logged and does not hold up the stop
+   * @since 0.15.0
+   */
+  drain?(timeoutMs: number): Promise<void>;
 }
 
 /**
@@ -989,8 +1112,12 @@ export interface RedisStreamsOptions {
   consumerIdleSweepMs?: number;
   /** Redis connection URL. */
   url?: string;
-  /** Injected Redis client. */
+  /** Injected Redis client; see RedisStreamsMessagingOptions for who closes it. */
   client?: IRedisStreamsClient;
+  /** Remove handled messages; see RedisStreamsMessagingOptions. */
+  trimHandled?: boolean;
+  /** Most messages a stream keeps; see RedisStreamsMessagingOptions. */
+  maxStreamLength?: number;
   /** Default consumer group name. */
   defaultQueue?: string;
   /** Poll interval in milliseconds; see RedisStreamsMessagingOptions. */
@@ -1048,7 +1175,11 @@ export interface RabbitMqOptions {
    */
   publishTimeoutMs?: number;
   /** Optional logger for error reporting; `warn` is used when present. */
-  logger?: { error: (msg: string) => void; warn?: (msg: string) => void };
+  logger?: {
+    error: (msg: string) => void;
+    warn?: (msg: string) => void;
+    info?: (msg: string) => void;
+  };
 }
 
 /**
@@ -1057,6 +1188,31 @@ export interface RabbitMqOptions {
  * @since 0.1.0
  */
 export interface NatsOptions {
+  /**
+   * What happens to a message whose handler fails; on by default. Five
+   * attempts, with 1, 5, 30 and 120 seconds between them, then a copy under
+   * `_setu_dead.<stream>.<subject>.<consumer>`. A stream the broker creates
+   * captures that subject; an existing one needs `_setu_dead.<stream>.>` added,
+   * and until then the message is delivered again at the last delay.
+   *
+   * `false` retries for ever at the last delay and keeps no copy. Not applied
+   * to `fanOut` subscriptions.
+   *
+   * @throws {RangeError} At construction for an invalid retry policy
+   * @since 0.15.0
+   */
+  consumerRetry?: false | ConsumerRetryOptions;
+  /**
+   * How many handlers one subscription runs at once, a whole number from 1 to
+   * 10000. Messages above it wait in this process. A batch subscription handles
+   * one batch at a time.
+   *
+   * @defaultValue 32
+   * @throws {RangeError} At construction for a number out of range
+   * @since 0.15.0
+   */
+  concurrency?: number;
+
   /**
    * Publish acknowledgement bound in ms, from 0 through 2147483647.
    * Zero disables the bound; an expired publish may still be delivered.
@@ -1098,7 +1254,11 @@ export interface NatsOptions {
    */
   defaultQueue?: string;
   /** Optional logger for error reporting. */
-  logger?: { error: (msg: string) => void };
+  logger?: {
+    error: (msg: string) => void;
+    warn?: (msg: string) => void;
+    info?: (msg: string) => void;
+  };
 }
 
 /** Public members used from NATS `MsgHdrs`. */
@@ -1117,6 +1277,21 @@ export interface INatsHeaders {
  * @since 0.1.0
  */
 export interface KafkaOptions {
+  /**
+   * What happens to a message whose handler fails; on by default. Five
+   * attempts, with 1, 5, 30 and 120 seconds between them, then a copy in the
+   * topic `<topic>.dead.<group>`. That topic must exist, or
+   * `auto.create.topics.enable` must be on: without it the message holds its
+   * partition and the broker reports down.
+   *
+   * Only the failing partition waits. `false` retries for ever at the last
+   * delay and keeps no copy. Not applied to `fanOut` subscriptions.
+   *
+   * @throws {RangeError} At construction for an invalid retry policy
+   * @since 0.15.0
+   */
+  consumerRetry?: false | ConsumerRetryOptions;
+
   /** Publish bound in ms, default 15000; 0 disables it. A timeout may still deliver. @since 0.10.0 */
   publishTimeoutMs?: number;
 
@@ -1183,7 +1358,11 @@ export interface KafkaOptions {
    * Fresh-group initialization failures use `warn` when supplied, else `error`,
    * and name the topic and group. The subscription remains active.
    */
-  logger?: { error: (msg: string) => void; warn?: (msg: string) => void };
+  logger?: {
+    error: (msg: string) => void;
+    warn?: (msg: string) => void;
+    info?: (msg: string) => void;
+  };
 }
 
 /**
@@ -1395,11 +1574,22 @@ export interface OutboxSweepResult {
   readonly poisoned: number;
   /**
    * Why the sweep ended: every store's lap reached its end (`complete`), a
-   * budget ran out, a store call rejected (`store-failure`), or the outbox is
-   * closing.
+   * budget ran out, a store call rejected (`store-failure`), the outbox is
+   * closing, or the broker was unreachable (`broker-unavailable`).
+   *
+   * `broker-unavailable` means a publish failed while the broker was
+   * unreachable: the row keeps its attempt count and stays `pending`, and no
+   * further row is published in that sweep. A `dispatch` sweep that ends this
+   * way queues no follow-up.
    */
   readonly endedBy:
-    'complete' | 'scan-limit' | 'publish-limit' | 'deadline' | 'store-failure' | 'closing';
+    | 'complete'
+    | 'scan-limit'
+    | 'publish-limit'
+    | 'deadline'
+    | 'store-failure'
+    | 'closing'
+    | 'broker-unavailable';
 }
 
 /**
@@ -1434,6 +1624,9 @@ export interface IOutbox {
    * @param payload - The event payload
    * @param input - Metadata, publish options and tenant
    * @returns The envelope id
+   * @throws {TypeError} As a rejected promise when `scope` is the database
+   *   service rather than a unit of work — the service's repository writes
+   *   outside the caller's transaction
    */
   write<T>(
     scope: IOutboxWriteScope,
@@ -1480,6 +1673,24 @@ export interface IOutbox {
     action: 'retry' | 'discard',
     options?: { readonly tenantId?: string },
   ): Promise<void>;
+
+  /**
+   * Releases every `failed` row: `retry` returns each to `pending`; `discard`
+   * settles each without publishing. The action, not-ready and tenant rules
+   * are the same as {@linkcode release}. Takes effect for the relay at its next
+   * lap. An operator capability: the application gates the route that calls it.
+   *
+   * @param action - `retry` or `discard`
+   * @param options - The tenant, required with per-tenant `stores`
+   * @returns The number of rows released
+   * @throws {OutboxReleaseFailedUnsupportedError} As a rejected promise when the
+   *   selected store does not implement `releaseFailed`
+   * @since 0.15.0
+   */
+  releaseFailed(
+    action: 'retry' | 'discard',
+    options?: { readonly tenantId?: string },
+  ): Promise<number>;
 }
 
 /**

@@ -1,12 +1,19 @@
 /** Shared client matrix for the guarded real-Redis suites (REDIS_URL). */
 import { Redis } from 'ioredis';
 import { createClient } from 'redis';
+import { afterAll } from 'vitest';
 import { fromNodeRedis } from '../../src/index.ts';
 import type { ConnectionErrorReporter, NodeRedisAdapter } from '../../src/index.ts';
 
 /** The protocol variants must execute exactly the same assertions. */
 export const REDIS_CLIENTS = ['ioredis', 'node-redis RESP3', 'node-redis RESP2'] as const;
 export type RedisClientCase = (typeof REDIS_CLIENTS)[number];
+
+/** Closes what `nodeClient` built: a plugin leaves a client it was given open. */
+const closers: (() => void)[] = [];
+afterAll(() => {
+  for (const close of closers.splice(0)) close();
+});
 
 /** Builds a caller-owned node-redis adapter with a recovery-aware reporter when supplied. */
 export function nodeClient(
@@ -18,10 +25,14 @@ export function nodeClient(
   const raw =
     variant === 'node-redis RESP2' ? createClient({ url, RESP: 2 }) : createClient({ url });
   if (reporter !== undefined) raw.on('ready', () => reporter.recovered());
-  return fromNodeRedis(raw, {
+  const client = fromNodeRedis(raw, {
     commandTimeoutMs: timeoutMs,
     ...(reporter === undefined ? {} : { onError: (error: unknown) => reporter.report(error) }),
   });
+  closers.push(() => {
+    if (raw.isOpen) client.disconnect();
+  });
+  return client;
 }
 
 /** Leaves ioredis's built-client path intact; injects an adapter for each node-redis arm. */

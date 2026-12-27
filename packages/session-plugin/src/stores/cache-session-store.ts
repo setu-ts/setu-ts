@@ -60,7 +60,13 @@ export class CacheSessionStore implements ISessionStore {
     // ICacheStore's TTL is in SECONDS while ISessionStore's is in milliseconds.
     // Rounded up so a sub-second remainder never truncates to a 0 TTL, which
     // several cache backends read as "no expiry" rather than "already expired".
-    await this.#cache.set(this.#key(id), data, Math.max(1, Math.ceil(ttlMs / 1000)));
+    const ttlSeconds = Math.max(1, Math.ceil(ttlMs / 1000));
+    // At once, as outside a transaction: `set` would wait for the commit.
+    if (this.#cache.setNow !== undefined) {
+      await this.#cache.setNow(this.#key(id), data, ttlSeconds);
+    } else {
+      await this.#cache.set(this.#key(id), data, ttlSeconds);
+    }
   }
 
   async destroy(id: string): Promise<boolean> {

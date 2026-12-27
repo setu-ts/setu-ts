@@ -191,6 +191,16 @@ export interface OutboxStoreStats {
  */
 export interface IOutboxWriteScope {
   /**
+   * A write scope is a unit of work, never the database service: the service
+   * also has `getRepository`, but its repository writes outside the caller's
+   * transaction. The service's `transaction` is a function, so this `never`
+   * member makes passing the service a compile error, while a unit of work —
+   * which has no `transaction` member — still satisfies the interface.
+   *
+   * @since 0.15.0
+   */
+  readonly transaction?: never;
+  /**
    * Returns the transaction-scoped repository for an entity.
    *
    * @param entity - The entity name
@@ -330,6 +340,25 @@ export interface IOutboxStore {
    * @returns `applied`, `missing`, or `not-failed`
    */
   release(id: string, action: 'retry' | 'discard', now: number): Promise<OutboxTransition>;
+
+  /**
+   * Releases every `failed` row of this store's kind, in ascending `position`
+   * order, with the same guarded transition {@linkcode release} applies to one
+   * row. `retry` returns each to `pending`; `discard` settles each without
+   * publishing. A row another operator released meanwhile is not counted and
+   * is no error; a row that fails again during the call is not released a
+   * second time.
+   *
+   * Optional: a custom store that does not implement it makes
+   * `IOutbox.releaseFailed` reject with a named error saying the store must add
+   * it.
+   *
+   * @param action - `retry` or `discard`
+   * @param now - Epoch milliseconds
+   * @returns The number of rows released
+   * @since 0.15.0
+   */
+  releaseFailed?(action: 'retry' | 'discard', now: number): Promise<number>;
 
   /**
    * Counts pending and failed rows and reads the oldest pending row's age.

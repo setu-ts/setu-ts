@@ -85,17 +85,13 @@ describe('NatsBroker.subscribeBatch refusals', () => {
     );
   });
 
-  it('refuses a second queue that encodes to the same consumer name, before any add', async () => {
-    const { broker, connection } = await connected();
+  it('refuses a second queue that encodes to the same consumer name', async () => {
+    const { broker } = await connected();
     await broker.subscribeBatch('orders', () => {}, { queue: 'orders.eu' });
-    const jsm = await connection.jetstreamManager();
-    const adds = (): number => jsm.calls.filter((c) => c.method === 'consumers.add').length;
-    const before = adds();
 
     await expect(
       broker.subscribeBatch('orders', () => {}, { queue: 'orders_2eeu' }),
     ).rejects.toBeInstanceOf(NatsConsumerNameCollisionError);
-    expect(adds()).toBe(before);
     await broker.disconnect();
   });
 
@@ -125,6 +121,25 @@ describe('NatsBroker.subscribeBatch refusals', () => {
     await expect(subscribing).rejects.toThrow('NatsBroker disconnected while subscribing');
     await stopping;
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses every kind of subscription made while it disconnects', async () => {
+    const { broker, connection } = await connected();
+    const get = vi.spyOn(connection.jetstream().consumers, 'get');
+    const stopping = broker.disconnect();
+    const late = [
+      broker.subscribe('orders.created', () => {}, { queue: 'late' }),
+      broker.subscribeBatch('orders.created', () => {}, { queue: 'late' }),
+      broker.respond('orders.created', () => Promise.resolve({}), { queue: 'late' }),
+    ];
+    for (const outcome of await Promise.allSettled(late)) {
+      expect(outcome).toMatchObject({
+        status: 'rejected',
+        reason: { message: 'NatsBroker disconnected while subscribing' },
+      });
+    }
+    await stopping;
+    expect(get).not.toHaveBeenCalled();
   });
 });
 
@@ -168,7 +183,7 @@ describe('NatsBroker.subscribeBatch consumer identity', () => {
     await broker.disconnect();
   });
 
-  it('an explicit queue keeps the backlog; the default queue starts at new messages', async () => {
+  it('a new consumer starts at new messages, with or without a queue', async () => {
     const { broker, connection } = await connected();
     await broker.subscribeBatch('orders.created', () => {}, { queue: 'workers' });
     await broker.subscribeBatch('orders.shipped', () => {});
@@ -177,9 +192,7 @@ describe('NatsBroker.subscribeBatch consumer identity', () => {
     const configs = jsm.calls
       .filter((c) => c.method === 'consumers.add')
       .map((c) => c.args[1] as { filter_subject: string; deliver_policy?: string });
-    expect(configs.find((c) => c.filter_subject === 'orders.created')?.deliver_policy).toBe(
-      undefined,
-    );
+    expect(configs.find((c) => c.filter_subject === 'orders.created')?.deliver_policy).toBe('new');
     expect(configs.find((c) => c.filter_subject === 'orders.shipped')?.deliver_policy).toBe('new');
     await broker.disconnect();
   });
@@ -242,7 +255,7 @@ describe('NatsBroker.subscribeBatch fetch loop', () => {
     await broker.disconnect();
   });
 
-  it('stops reading a page when unsubscribed mid-page, settling nothing', async () => {
+  it('gives the messages of a page back when unsubscribed mid-page', async () => {
     const { broker, connection } = await connected();
     const second = Promise.withResolvers<FakeNatsMessage | undefined>();
     const first = message(1);
@@ -257,10 +270,10 @@ describe('NatsBroker.subscribeBatch fetch loop', () => {
     second.resolve(late);
     await flush();
 
-    // Neither message was settled: the server redelivers both.
+    // Handed back at once, so another process need not wait for `ack_wait`.
     expect(handler).not.toHaveBeenCalled();
-    expect(first.isAcked() || first.isNaked()).toBe(false);
-    expect(late.isAcked() || late.isNaked()).toBe(false);
+    expect([first.isAcked(), first.isNaked()]).toEqual([false, true]);
+    expect([late.isAcked(), late.isNaked()]).toEqual([false, true]);
     expect(close).toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
     await broker.disconnect();

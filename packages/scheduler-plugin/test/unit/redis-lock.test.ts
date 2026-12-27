@@ -83,12 +83,12 @@ describe('RedisLock', () => {
     await lock.disconnect();
   });
 
-  it('disconnect calls client.quit()', async () => {
+  it('disconnect leaves a client the application passed in open', async () => {
     const fake = new FakeRedisClient();
     const lock = new RedisLock({ url: 'redis://localhost:6379', client: fake });
     await lock.connect();
     await lock.disconnect();
-    expect(fake.calls.some((c) => c.method === 'quit')).toBe(true);
+    expect(fake.calls.some((c) => c.method === 'quit')).toBe(false);
   });
 
   it('release does nothing when not connected', async () => {
@@ -398,11 +398,11 @@ describe('RedisLock command bound (M101a V8-24)', () => {
     override async set(
       key: string,
       value: string,
-      option: string,
       pxFlag: string,
       ttl: number,
+      option: string,
     ): Promise<string | null> {
-      await super.set(key, value, option, pxFlag, ttl);
+      await super.set(key, value, pxFlag, ttl, option);
       throw new Error('Command timed out');
     }
   }

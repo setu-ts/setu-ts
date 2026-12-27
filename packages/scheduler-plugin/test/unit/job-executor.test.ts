@@ -25,7 +25,7 @@ describe('JobExecutor.run', () => {
         signal: controller.signal,
       },
     );
-    expect(outcome).toBe('cancelled');
+    expect(outcome).toBe('not-started');
     expect(calls).toBe(0);
     expect(runtime.getPendingTimerCount()).toBe(0);
   });
@@ -33,6 +33,8 @@ describe('JobExecutor.run', () => {
   it('aborting during a failing handler settles without arming backoff', async () => {
     const runtime = new FakeRuntime();
     const controller = new AbortController();
+    const lines: unknown[][] = [];
+    const logger = { warn: (...line: unknown[]) => lines.push(line) } as unknown as ILogger;
     const pending = run(
       'id1',
       'cancelled',
@@ -42,10 +44,17 @@ describe('JobExecutor.run', () => {
       },
       undefined,
       { limit: 3, delay: 1000, backoff: 'fixed' },
-      { runtime, signal: controller.signal },
+      { runtime, logger, signal: controller.signal },
     );
     expect(runtime.getPendingTimerCount()).toBe(0);
     await expect(pending).resolves.toBe('cancelled');
+    // The handler's error is nowhere else to be seen.
+    expect(lines).toEqual([
+      [
+        "Job 'cancelled' attempt 1 failed and is not retried",
+        { error: 'failed after cancellation', reason: 'the job or the scheduler was stopped' },
+      ],
+    ]);
   });
 
   it('runs handler successfully', async () => {

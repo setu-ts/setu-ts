@@ -110,19 +110,23 @@ describe('cache entries per locale', () => {
 });
 
 describe('documented limitations (pinned, not claimed to work)', () => {
-  it('a global cache BELOW priority 45 keys before the locale exists and shares one entry', async () => {
+  it('a global cache BELOW priority 45 stores nothing, because the locale comes after its lookup', async () => {
     await start({ placement: { kind: 'global', priority: 30 } });
     expect(await body({ 'accept-language': 'de' })).toBe('Warenkorb');
-    // The German body is served to an English request: exactly why the
-    // README says a global cache must sit above 45.
-    expect(await body({ 'accept-language': 'en' })).toBe('Warenkorb');
-    expect(origin).toBe(1);
+    expect(await body({ 'accept-language': 'en' })).toBe('Cart');
+    expect(await body({ 'accept-language': 'de' })).toBe('Warenkorb');
+    // Nothing is stored: exactly why the README says a global cache must sit above 45.
+    expect(origin).toBe(3);
   });
 
-  it('a handler-time replaceLocale runs after the lookup and shares one entry', async () => {
+  it('a handler-time replaceLocale is not stored, but is answered from the entry of the first locale', async () => {
     await start({ placement: { kind: 'route' }, preferenceInHandler: true });
     expect(await body({ 'x-user-locale': 'fr' })).toBe('Panier');
-    expect(await body({})).toBe('Panier');
-    expect(origin).toBe(1);
+    expect(await body({})).toBe('Cart');
+    expect(origin).toBe(2);
+    // The stored English body answers before the handler can apply the preference: why the
+    // README says such a route must not be response-cached.
+    expect(await body({ 'x-user-locale': 'fr' })).toBe('Cart');
+    expect(origin).toBe(2);
   });
 });

@@ -31,7 +31,8 @@ import type {
   SubscribeOptions,
   TimerHandle,
 } from '@setu-ts/common';
-import { composeBehaviorChain } from '@setu-ts/common';
+import { checkMessageHandler, checkMessageTopic, composeBehaviorChain } from '@setu-ts/common';
+import type { DrainPhase } from '../brokers/handler-drain.ts';
 import type { MessageBrokerAdapter } from '../brokers/message-broker.ts';
 import { ChainGateTimeoutError } from '../errors.ts';
 
@@ -142,11 +143,13 @@ export class PipelinedBroker implements MessageBrokerAdapter {
     this.#subscriptionIdPrefix = subscriptionIdPrefix;
     const subscribeBatch = broker.subscribeBatch;
     if (subscribeBatch !== undefined) {
-      this.subscribeBatch = <T>(
+      this.subscribeBatch = async <T>(
         topic: string,
         handler: BatchMessageHandler<T>,
         options?: BatchSubscribeOptions,
       ): Promise<ISubscription> => {
+        checkMessageTopic(topic);
+        checkMessageHandler(handler);
         const consumer =
           options?.queue ?? `subscription:${this.#subscriptionIdPrefix}:${++this.#subscriptions}`;
 
@@ -167,7 +170,7 @@ export class PipelinedBroker implements MessageBrokerAdapter {
           );
         };
 
-        return subscribeBatch.call(
+        return await subscribeBatch.call(
           broker,
           topic,
           (messages: readonly BatchMessage<unknown>[]) => {
@@ -205,6 +208,10 @@ export class PipelinedBroker implements MessageBrokerAdapter {
 
   reachability(): Promise<boolean | undefined> {
     return this.#broker.reachability();
+  }
+
+  drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    return this.#broker.drainHandlers(phase, timeoutMs);
   }
 
   isHealthy(): Promise<boolean> {
@@ -245,11 +252,14 @@ export class PipelinedBroker implements MessageBrokerAdapter {
    * lie (M86 §3.3). The wrapped handler keeps its native
    * `(message, metadata)` signature; only the chain sees the envelope.
    */
-  subscribeWithHeaders<T>(
+  async subscribeWithHeaders<T>(
     topic: string,
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
+    // Checked before the handler is put in a closure, which hides its type.
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
     // The consumer identity is minted ONCE per subscription (M109a §3.19): the
     // subscription's `queue` when given — a competing-consumer group shared
     // across replicas — otherwise a per-process id unique to this subscription,
@@ -274,7 +284,7 @@ export class PipelinedBroker implements MessageBrokerAdapter {
       );
     };
 
-    return this.#broker.subscribeWithHeaders(
+    return await this.#broker.subscribeWithHeaders(
       topic,
       (message, metadata) => {
         // Read the gate PER DELIVERY: it is cleared once the chain is final,

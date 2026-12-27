@@ -26,8 +26,9 @@ const DEFAULT_ABORT_MESSAGE = 'The operation was aborted';
  * A signal aborted through `controller.abort(new TimeoutError())` carries that
  * error and it is returned untouched, which is what preserves a single error
  * identity for a timeout. A signal aborted with no argument, or with a
- * non-`Error` value, yields an `Error` instead, so a caller's `catch` never
- * receives a bare string.
+ * non-`Error` value, yields an `Error` named `AbortError` instead, so a
+ * rejection made here is never a bare string and still tells of a cancellation: Node's
+ * server aborts the signal of a request whose client has gone with a text.
  *
  * @param signal - The aborted signal
  * @returns The reason as an `Error`
@@ -38,9 +39,14 @@ export function abortReasonOf(signal: AbortSignal): Error {
     return reason;
   }
   if (reason === undefined) {
-    return new Error(DEFAULT_ABORT_MESSAGE);
+    return abortError(DEFAULT_ABORT_MESSAGE);
   }
-  return new Error(String(reason));
+  return abortError(String(reason));
+}
+
+/** An error that says, as a platform's own does, that the work was cancelled. */
+function abortError(message: string): Error {
+  return Object.assign(new Error(message), { name: 'AbortError' });
 }
 
 /**

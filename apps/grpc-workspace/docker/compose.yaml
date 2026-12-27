@@ -52,7 +52,7 @@ services:
     # Honoured because the generated entry installs a SIGTERM handler; without one
     # the process dies from the signal in milliseconds and this window is
     # decorative.
-    stop_grace_period: 30s
+    stop_grace_period: 45s
 
   orders:
     # Compose's own <project>-<service> default, and the name the Kubernetes
@@ -98,7 +98,7 @@ services:
     # Honoured because the generated entry installs a SIGTERM handler; without one
     # the process dies from the signal in milliseconds and this window is
     # decorative.
-    stop_grace_period: 30s
+    stop_grace_period: 45s
 
 # Passes the build secret every install step mounts. From an environment
 # variable, not a file: unset, it is empty and the build is unchanged; a file

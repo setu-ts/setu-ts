@@ -115,3 +115,25 @@ export function resolveServiceBusRetry(
     maxDelay: 239999,
   });
 }
+
+/**
+ * Resolves Kafka policy bounds at both the plugin and direct broker entry points.
+ * @param value - Consumer retry policy
+ * @returns The validated policy snapshot
+ * @throws {RangeError} For an invalid budget, delay sequence or classifier
+ * @since 0.15.0
+ */
+export function resolveKafkaRetry(value?: false | ConsumerRetryOptions): ResolvedConsumerRetry {
+  return resolveConsumerRetry(value, 'KafkaBroker', { defaults: [1000, 5000, 30000, 120000] });
+}
+
+/**
+ * Resolves NATS policy bounds at both the plugin and direct broker entry points.
+ * @param value - Consumer retry policy
+ * @returns The validated policy snapshot
+ * @throws {RangeError} For an invalid budget, delay sequence or classifier
+ * @since 0.15.0
+ */
+export function resolveNatsRetry(value?: false | ConsumerRetryOptions): ResolvedConsumerRetry {
+  return resolveConsumerRetry(value, 'NatsBroker', { defaults: [1000, 5000, 30000, 120000] });
+}
