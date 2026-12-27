@@ -54,6 +54,7 @@ describe('full-stack app files', () => {
     // `g module` that writes an API controller.
     expect(section).toContain('Routes `setu generate module` writes are behind sign-in');
     expect(section).toContain('requireSignedIn');
+    expect(section).toContain('`authenticationFailureInit(ctx)`');
     expect(section).toContain('The shipped `/api/products` route is open');
     expect(section).toContain('`src/shared/require-signed-in.ts`');
     expect(section).not.toContain('not behind sign-in');
