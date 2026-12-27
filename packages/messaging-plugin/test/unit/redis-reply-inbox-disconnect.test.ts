@@ -54,7 +54,9 @@ class BlockingReads extends FakeRedisStreamsClient {
     if (found !== null || at < 0) return found;
     this.waiting++;
     await new Promise<void>((resolve) => {
-      this.runtime.setTimeout(resolve, Number(args[at + 1]));
+      const blockMs = Number(args[at + 1]);
+      // Redis reads 0 as "without a limit".
+      if (blockMs > 0) this.runtime.setTimeout(resolve, blockMs);
     });
     this.waiting--;
     return null;
