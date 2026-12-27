@@ -68,16 +68,31 @@ describe('QueueService — refusing an unusable job name at registration', () =>
       client: createFakeAmqpConnection(),
     });
     const service = new QueueService(adapter, new FakeRuntimeServices());
-    const name = 'n'.repeat(241);
-    let message = '';
-    try {
-      service.process(name, () => {});
-    } catch (error) {
-      message = (error as Error).message;
+    for (const [length, text] of [
+      [241, "its queue names exceed AMQP's 255 UTF-8 byte limit"],
+      [240, 'its encoded name exceeds 199 UTF-8 bytes'],
+      [200, 'its encoded name exceeds 199 UTF-8 bytes'],
+    ] as const) {
+      const name = 'n'.repeat(length);
+      let problem: unknown;
+      try {
+        service.process(name, () => {});
+      } catch (error) {
+        problem = error;
+      }
+      expect(problem).toBeInstanceOf(RangeError);
+      expect((problem as Error).message).toContain(text);
+      expect((problem as Error).message).not.toContain(name);
     }
-    expect(message).toContain("exceed AMQP's 255 UTF-8 byte limit");
-    expect(message).not.toContain(name);
-    expect(() => service.process('n'.repeat(240), () => {})).not.toThrow();
+    expect(() => service.process('n'.repeat(199), () => {})).not.toThrow();
+    const longPrefixService = new QueueService(
+      new RabbitMqQueue(new FakeRuntimeServices(), { prefix: 'p'.repeat(235) }),
+      new FakeRuntimeServices(),
+    );
+    expect(() => longPrefixService.process('n'.repeat(13), () => {})).not.toThrow();
+    expect(() => longPrefixService.process('n'.repeat(14), () => {})).toThrow(
+      "its queue names exceed AMQP's 255 UTF-8 byte limit",
+    );
   });
 });
 

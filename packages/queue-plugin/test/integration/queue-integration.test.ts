@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueuePlugin } from '../../src/plugin/queue-plugin.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import { createFakeAmqpConnection } from '../fixtures/fake-amqplib-client.ts';
@@ -296,6 +296,13 @@ describe('QueuePlugin integration', () => {
     // Trigger the TTL expiry to simulate delay queue expiry
     // The job should have been requeued to the delay queue with backoff
     const channel = await fakeConn.createChannel();
+    await vi.waitFor(() => {
+      expect(
+        [...fakeConn.broker.queues].some(
+          ([queue, entries]) => queue.startsWith('test.retry.delay.') && entries.length === 1,
+        ),
+      ).toBe(true);
+    });
     channel.expireDelayed('test.retry.retry-job.ready');
 
     // Advance for second delivery (attempt 2)
@@ -303,6 +310,13 @@ describe('QueuePlugin integration', () => {
     expect(attempts).toEqual([1, 2]);
 
     // Trigger TTL expiry again for third attempt
+    await vi.waitFor(() => {
+      expect(
+        [...fakeConn.broker.queues].some(
+          ([queue, entries]) => queue.startsWith('test.retry.delay.') && entries.length === 1,
+        ),
+      ).toBe(true);
+    });
     channel.expireDelayed('test.retry.retry-job.ready');
 
     // Advance for third delivery (attempt 3 - success)
@@ -338,6 +352,13 @@ describe('QueuePlugin integration', () => {
 
     // Trigger TTL expiry for second attempt
     const channel = await fakeConn.createChannel();
+    await vi.waitFor(() => {
+      expect(
+        [...fakeConn.broker.queues].some(
+          ([queue, entries]) => queue.startsWith('test.dlq.delay.') && entries.length === 1,
+        ),
+      ).toBe(true);
+    });
     channel.expireDelayed('test.dlq.dlq-job.ready');
     await runtime.advanceMs(POLL_MS * 2);
     expect(attempts).toEqual([1, 2]);

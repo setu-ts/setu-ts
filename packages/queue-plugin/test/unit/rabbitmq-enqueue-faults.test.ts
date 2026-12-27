@@ -8,20 +8,29 @@ import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
 import { FakeAmqpQueueConnection } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
+function interceptDeclarations(client: FakeAmqpQueueConnection, error: Error, queue?: string) {
+  const open = client.createChannel.bind(client);
+  client.createChannel = async () => {
+    const channel = await open();
+    const original = channel.assertQueue.bind(channel);
+    vi.spyOn(channel, 'assertQueue').mockImplementation((name, options) =>
+      queue === undefined || name === queue ? Promise.reject(error) : original(name, options),
+    );
+    return channel;
+  };
+}
+
 describe('RabbitMQ enqueue faults', () => {
-  it.each(['ready', 'delay', 'dead'])(
+  it.each(['ready', 'dead'])(
     'names a rejected %s declaration before enqueue without claiming a publish',
     async (suffix) => {
       const client = new FakeAmqpQueueConnection();
       const queue = new RabbitMqQueue(new FakeRuntimeServices(0), { client });
       await queue.connect();
-      const channel = await client.createChannel();
+      const channel = client.publisher;
       const driverError = new Error('declaration refused');
       const physicalQueue = `he.queue.build.${suffix}`;
-      const assertQueue = channel.assertQueue.bind(channel);
-      vi.spyOn(channel, 'assertQueue').mockImplementation((name, options) =>
-        name === physicalQueue ? Promise.reject(driverError) : assertQueue(name, options),
-      );
+      interceptDeclarations(client, driverError, physicalQueue);
       const publish = vi.spyOn(channel, 'publish');
       try {
         const error: unknown = await queue
@@ -53,9 +62,9 @@ describe('RabbitMQ enqueue faults', () => {
     const client = new FakeAmqpQueueConnection();
     const queue = new RabbitMqQueue(new FakeRuntimeServices(0), { client });
     await queue.connect();
-    const channel = await client.createChannel();
+    const channel = client.publisher;
     const driverError = new Error('reserve declaration refused');
-    vi.spyOn(channel, 'assertQueue').mockRejectedValue(driverError);
+    interceptDeclarations(client, driverError);
     try {
       await expect(queue.reserve('build', 1, 0)).rejects.toBe(driverError);
       expect(channel.calls.filter((call) => call.method === 'publish')).toHaveLength(0);
@@ -70,7 +79,7 @@ describe('RabbitMQ enqueue faults', () => {
       const client = new FakeAmqpQueueConnection();
       const queue = new RabbitMqQueue(runtime, { client, publishTimeoutMs: 25 });
       await queue.connect();
-      const channel = await client.createChannel();
+      const channel = client.publisher;
       const cause =
         rendering === 'toString'
           ? {
@@ -113,7 +122,7 @@ describe('RabbitMQ enqueue faults', () => {
     },
   );
   it.each(['enqueue', 'requeue', 'dead-letter', 'quarantine'] as const)(
-    'labels %s faults at every shared publish path and keeps the original claim unacked',
+    'labels %s faults at every shared publish path and returns only the failed delivery',
     async (operation) => {
       for (const failure of ['nack', 'close', 'closed-callback', 'timeout', 'throw'] as const) {
         const runtime = new FakeRuntimeServices(0);
@@ -121,7 +130,7 @@ describe('RabbitMQ enqueue faults', () => {
         const reportWarning = vi.fn();
         const queue = new RabbitMqQueue(runtime, { client, publishTimeoutMs: 25, reportWarning });
         await queue.connect();
-        const channel = await client.createChannel();
+        const channel = client.publisher;
         const job = {
           id: 'j',
           name: 'build',
@@ -133,11 +142,11 @@ describe('RabbitMQ enqueue faults', () => {
         await queue.enqueue(job);
         const reserved = (await queue.reserve('build', 1, 0))[0]!;
         if (operation === 'quarantine')
-          channel.publish('', 'he.queue.build.ready', Buffer.from('unreadable'));
+          client.consumer.publish('', 'he.queue.build.ready', Buffer.from('unreadable'));
         const original = new Error(
           failure === 'closed-callback' ? 'channel closed' : 'message nacked',
         );
-        vi.spyOn(channel, 'publish').mockImplementation(
+        vi.spyOn(channel, 'publish').mockImplementationOnce(
           (_exchange, _key, _body, _options, confirm) => {
             if (failure === 'throw') throw original;
             if (failure === 'nack' || failure === 'closed-callback')
@@ -154,12 +163,16 @@ describe('RabbitMQ enqueue faults', () => {
                 ? queue.deadLetter('build', reserved.id, 0, reserved.claimToken!)
                 : queue.reserve('build', 1, 0)
         ).catch((error: unknown) => error);
-        for (let n = 0; n < 40; n++) await Promise.resolve();
+        await vi.waitFor(() => expect(channel.publish).toHaveBeenCalled());
         if (failure === 'close') channel.emitClose();
         if (failure === 'timeout') await runtime.advanceMs(25);
         const error = await result;
         const target =
-          operation === 'enqueue' ? 'ready' : operation === 'requeue' ? 'delay' : 'dead';
+          operation === 'enqueue'
+            ? 'he.queue.build.ready'
+            : operation === 'requeue'
+              ? 'he.queue.delay.3'
+              : 'he.queue.build.dead';
         if (operation === 'quarantine') {
           expect(error).toEqual([]);
           expect(reportWarning).toHaveBeenCalledWith(
@@ -173,12 +186,14 @@ describe('RabbitMQ enqueue faults', () => {
           );
           expect(error).toMatchObject({
             source: `queue-plugin: rabbitmq ${operation}`,
-            cause: { message: expect.stringContaining(`he.queue.build.${target}`) },
+            cause: { message: expect.stringContaining(target) },
           });
           if (['nack', 'closed-callback', 'throw'].includes(failure))
             expect((error as Error).cause).toMatchObject({ cause: original });
         }
-        expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(0);
+        expect(client.consumer.calls.filter((call) => call.method === 'ack')).toHaveLength(
+          operation === 'requeue' || operation === 'dead-letter' ? 1 : 0,
+        );
         await queue.disconnect();
       }
     },
@@ -203,12 +218,11 @@ describe('RabbitMQ enqueue faults', () => {
     });
     const queue = new RabbitMqQueue(runtime, { client, publishTimeoutMs: 25 });
     if (path !== 'not-connected') await queue.connect();
-    const channel = await client.createChannel();
-    if (path === 'assert')
-      vi.spyOn(channel, 'assertQueue').mockRejectedValue(new Error('assert failed'));
+    const channel = client.publisher;
+    if (path === 'assert') interceptDeclarations(client, new Error('assert failed'));
     if (path === 'faulted') {
       // ReconnectSupervisor listens on the connection before any channel I/O.
-      channel.emitClose();
+      client.consumer.emitClose();
     }
     const result = queue
       .enqueue({
@@ -220,7 +234,10 @@ describe('RabbitMQ enqueue faults', () => {
         availableAtMs: 0,
       })
       .catch((error: unknown) => error);
-    for (let i = 0; i < 30; i++) await Promise.resolve();
+    if (path === 'close' || path === 'timeout')
+      await vi.waitFor(() =>
+        expect(channel.calls.some(({ method }) => method === 'publish')).toBe(true),
+      );
     if (path === 'close') channel.emitClose();
     if (path === 'timeout') await runtime.advanceMs(25);
     const error = await result;

@@ -3,7 +3,7 @@ import { BackendUnavailableError } from '@setu-ts/common';
 import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
 import { RabbitMqQueueRefusedError } from '../../src/errors.ts';
 import { QueueService } from '../../src/services/queue-service.ts';
-import { FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
+import { FakeAmqpBroker, FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
 const job = (name: string) => ({
@@ -23,8 +23,9 @@ const refusal = (code: number, classId = 50) =>
 async function connected(answer: (queue: string) => Promise<void>, publishTimeoutMs = 1000) {
   const runtime = new FakeRuntimeServices(0);
   const channels: FakeAmqpQueueChannel[] = [];
+  const broker = new FakeAmqpBroker();
   const open = () => {
-    const channel = new FakeAmqpQueueChannel();
+    const channel = new FakeAmqpQueueChannel({}, broker);
     const assertQueue = channel.assertQueue.bind(channel);
     channel.assertQueue = async (queue, options) => {
       const declared = await assertQueue(queue, options);
@@ -55,7 +56,6 @@ describe('declaring the RabbitMQ queues of a job name', () => {
       'ready',
       /"he\.queue\.old\.ready" \(406\).*x-max-priority 9.*delete it once it is empty.*make classic the default/,
     ],
-    [406, 'delay', /"he\.queue\.old\.delay" \(406\).*dead-lettering to "he\.queue\.old\.ready"/],
     [403, 'dead', /"he\.queue\.old\.dead" \(403\).*permission/],
   ])('names the queue of a %i on .%s', async (code, suffix, message) => {
     const cause = refusal(code);
@@ -70,7 +70,7 @@ describe('declaring the RabbitMQ queues of a job name', () => {
     }
     // The publishing channel took no part, so another name still works.
     await queue.enqueue(job('new'));
-    expect(channels[0].calls.map(({ method }) => method)).toEqual(['publish']);
+    expect(channels[1].calls.map(({ method }) => method)).toEqual(['publish']);
   });
 
   it.each([

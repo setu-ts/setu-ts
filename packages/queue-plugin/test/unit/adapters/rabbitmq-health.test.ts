@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { IAmqpQueueChannel, IAmqpQueueConnection } from '../../../src/interfaces/index.ts';
+import type { IAmqpQueueConnection } from '../../../src/interfaces/index.ts';
 import { RabbitMqQueue } from '../../../src/adapters/rabbitmq-queue.ts';
+import { FakeAmqpQueueChannel } from '../../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../../fixtures/fake-runtime.ts';
 
 /**
@@ -13,11 +14,8 @@ function makeConnection(withOn: boolean): {
   fire: (event: string) => void;
 } {
   const listeners = new Map<string, Array<(err?: unknown) => void>>();
-  const channel = {
-    close: () => Promise.resolve(),
-  } as unknown as IAmqpQueueChannel;
   const connectionObj: Record<string, unknown> = {
-    createChannel: () => Promise.resolve(channel),
+    createChannel: () => Promise.resolve(new FakeAmqpQueueChannel()),
     close: () => Promise.resolve(),
   };
   if (withOn) {
@@ -89,13 +87,10 @@ describe('RabbitMqQueue health (M70c)', () => {
     // asserting the ordering directly.
     const flags = { errorListenerAttached: false };
     let observedBeforeCreateChannel: boolean | undefined;
-    const channel = {
-      close: () => Promise.resolve(),
-    } as unknown as IAmqpQueueChannel;
     const connectionObj: Record<string, unknown> = {
       createChannel: () => {
         observedBeforeCreateChannel = flags.errorListenerAttached;
-        return Promise.resolve(channel);
+        return Promise.resolve(new FakeAmqpQueueChannel());
       },
       close: () => Promise.resolve(),
       on: (event: string): void => {
@@ -113,11 +108,12 @@ describe('RabbitMqQueue health (M70c)', () => {
     // After a real backend outage amqplib has already torn the channel and
     // connection down, so `close()` on each throws `IllegalOperationError`.
     // `disconnect()` must swallow both and still clear the lifecycle.
-    const channel = {
-      close: () => Promise.reject(new Error('Channel closed')),
-    } as unknown as IAmqpQueueChannel;
+    const channel = () =>
+      Object.assign(new FakeAmqpQueueChannel(), {
+        close: () => Promise.reject(new Error('Channel closed')),
+      });
     const connectionObj: Record<string, unknown> = {
-      createChannel: () => Promise.resolve(channel),
+      createChannel: () => Promise.resolve(channel()),
       close: () => Promise.reject(new Error('Connection closed')),
       on: (): void => {},
     };

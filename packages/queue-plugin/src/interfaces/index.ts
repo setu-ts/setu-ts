@@ -138,6 +138,20 @@ export interface IAmqpQueueConnection {
 export interface IAmqpQueueChannel {
   /** Assert a queue. */
   assertQueue(queue: string, options?: unknown): Promise<{ queue: string }>;
+  /** Assert an exchange. @since 0.15.0 */
+  assertExchange(exchange: string, type: string, options?: unknown): Promise<unknown>;
+  /** Bind a queue to an exchange. @since 0.15.0 */
+  bindQueue(queue: string, source: string, pattern: string): Promise<unknown>;
+  /** Bind an exchange to an exchange. @since 0.15.0 */
+  bindExchange(destination: string, source: string, pattern: string): Promise<unknown>;
+  /** Read a queue's message count without declaring it. @since 0.15.0 */
+  checkQueue(queue: string): Promise<{ messageCount: number }>;
+  /** Reject one delivery and optionally return it to the queue. @since 0.15.0 */
+  nack(message: unknown, allUpTo?: boolean, requeue?: boolean): void;
+  /** Observe a channel event, including a returned mandatory publish. @since 0.15.0 */
+  on(event: 'return' | 'error' | 'close', listener: (value: unknown) => void): unknown;
+  /** Remove a channel event listener. @since 0.15.0 */
+  off?(event: 'return' | 'error' | 'close', listener: (value: unknown) => void): unknown;
   /**
    * Publish a message. On a confirm channel `confirm` is called once the
    * broker has accepted (`null`) or refused (an error) the message.
@@ -376,7 +390,7 @@ export interface QueuePluginOptions {
    * dead-letter time — and deletes every entry older than this, so a queue that
    * keeps failing still drops its oldest payloads. Setting it also relocates a
    * dead job's payload from `queue:<name>:jobs`, which holds every queued job's
-   * payload for that name, into `queue:<name>:dead:jobs`.
+   * payload for that name, into `queue:<name>:dead-jobs`.
    *
    * The retention it delivers is a bound rather than a deadline: AT LEAST this
    * long, and AT MOST this long past the LAST dead-letter on the queue — so a

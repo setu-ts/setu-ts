@@ -1,5 +1,5 @@
 /**
- * Queue plugin errors. StaleClaimError is internal; the others are public.
+ * Queue plugin errors. StaleClaimError and RabbitMqMessageTooLargeError are internal.
  *
  * @module
  */
@@ -74,7 +74,7 @@ export class SqsDeadLetterTargetMissingError extends Error {
 }
 
 /**
- * RabbitMQ refused to declare a queue this plugin needs: one of that name exists
+ * RabbitMQ refused a queue, exchange or binding this plugin needs: one of that name exists
  * with other settings, or the server's default queue type does not support them
  * (`406`), or the user may not configure it (`403`). Not an outage, so repeating
  * the call does not help. It stops the start for a processor in `processors`,
@@ -84,31 +84,60 @@ export class SqsDeadLetterTargetMissingError extends Error {
  * @since 0.15.0
  */
 export class RabbitMqQueueRefusedError extends Error {
-  /** The RabbitMQ queue. */
+  /** The RabbitMQ queue or exchange involved. */
   readonly queue: string;
   /** RabbitMQ's reply code, `403` or `406`. */
   readonly code: number;
 
   /**
-   * @param queue - The RabbitMQ queue
+   * @param queue - The RabbitMQ queue or exchange
    * @param code - RabbitMQ's reply code
    * @param settings - The settings it was declared with, for the message
    * @param cause - The driver's error
+   * @param kind - The topology resource RabbitMQ refused
+   * @since 0.15.0
    */
-  constructor(queue: string, code: number, settings: string, cause: unknown) {
+  constructor(
+    queue: string,
+    code: number,
+    settings: string,
+    cause: unknown,
+    kind: 'queue' | 'exchange' | 'binding' | 'delay queue' = 'queue',
+  ) {
     super(
-      `RabbitMQ refused queue ${JSON.stringify(queue)} (${code}): ` +
+      `RabbitMQ refused ${kind} ${JSON.stringify(queue)} (${code}): ` +
         (code === 403
           ? 'the user lacks the permission to declare it.'
-          : `it exists with other settings than ${settings}, or the server's default queue type ` +
-            'does not support them. If it exists, delete it once it is empty and restart the ' +
-            'application, or use another prefix. If it does not, make classic the default queue ' +
-            'type of the virtual host.'),
+          : kind === 'queue'
+            ? `it exists with other settings than ${settings}, or the server's default queue type ` +
+              'does not support them. If it exists, delete it once it is empty and restart the ' +
+              'application, or use another prefix. If it does not, make classic the default queue ' +
+              'type of the virtual host.'
+            : kind === 'binding'
+              ? `the broker refused ${settings}. Check the bound resources and their permissions, or use another prefix.`
+              : `it exists with other settings than ${settings}. Delete it when the delay queues are empty, or use another prefix.`),
       { cause },
     );
     this.name = 'RabbitMqQueueRefusedError';
     this.queue = queue;
     this.code = code;
+  }
+}
+
+/**
+ * A publish exceeds the broker's message size limit.
+ * @since 0.15.0
+ */
+export class RabbitMqMessageTooLargeError extends RangeError {
+  /** Stable reason for the refusal. @since 0.15.0 */
+  readonly code = 'MESSAGE_TOO_LARGE';
+
+  /**
+   * @param limit - The broker's limit in bytes
+   * @since 0.15.0
+   */
+  constructor(limit: number) {
+    super(`RabbitMQ cannot publish a job larger than the server's ${limit} bytes`);
   }
 }
 

@@ -83,8 +83,7 @@ async function rabbitQueueNames(
   const token = options.name === undefined ? 'queue' : `queue.${options.name}`;
   await registered.get(token)!.add(job, {});
   for (const fn of close) await fn();
-  const channel = await connection.createChannel();
-  return channel.calls
+  return connection.calls
     .filter((call) => call.method === 'assertQueue')
     .map((call) => call.args[0] as string)
     .sort();
@@ -117,24 +116,24 @@ describe('the prefix a named queue uses', () => {
 
   it('no name and no prefix keeps the he.queue queue names', async () => {
     expect(await rabbitQueueNames({})).toEqual([
+      'he.queue.delay.undeliverable',
       'he.queue.work.dead',
-      'he.queue.work.delay',
       'he.queue.work.ready',
     ]);
   });
 
   it('a named instance derives he.queue@<name>:', async () => {
     expect(await rabbitQueueNames({ name: 'billing' })).toEqual([
+      'he.queue@billing:.delay.undeliverable',
       'he.queue@billing:.work.dead',
-      'he.queue@billing:.work.delay',
       'he.queue@billing:.work.ready',
     ]);
   });
 
   it('a name beside a given prefix declares under the prefix as written', async () => {
     expect(await rabbitQueueNames({ name: 'billing', prefix: 'he.queue' })).toEqual([
+      'he.queue.delay.undeliverable',
       'he.queue.work.dead',
-      'he.queue.work.delay',
       'he.queue.work.ready',
     ]);
   });
@@ -178,11 +177,11 @@ describe('the length a name may have', () => {
     expect(() => QueuePlugin({ adapter: 'redis', name: 'a'.repeat(121) })).not.toThrow();
   });
 
-  it('refuses a name whose derived RabbitMQ prefix leaves no room for a job name at the call', () => {
-    // he.queue@ + name + : + .x.ready must stay within 255 UTF-8 bytes.
-    expect(() => QueuePlugin({ adapter: 'rabbitmq', name: 'a'.repeat(238) })).toThrow(
+  it('refuses a name whose derived RabbitMQ prefix leaves no room for delay resources at the call', () => {
+    // he.queue@ + name + : + .delay.undeliverable must stay within 255 UTF-8 bytes.
+    expect(() => QueuePlugin({ adapter: 'rabbitmq', name: 'a'.repeat(226) })).toThrow(
       /255 UTF-8 bytes/,
     );
-    expect(() => QueuePlugin({ adapter: 'rabbitmq', name: 'a'.repeat(237) })).not.toThrow();
+    expect(() => QueuePlugin({ adapter: 'rabbitmq', name: 'a'.repeat(225) })).not.toThrow();
   });
 });
