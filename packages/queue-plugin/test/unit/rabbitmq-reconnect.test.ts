@@ -6,7 +6,10 @@ import { StaleClaimError } from '../../src/errors.ts';
 import { FakeAmqpBroker, FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
-const factory = vi.hoisted(() => ({ connect: vi.fn<() => Promise<IAmqpQueueConnection>>() }));
+const factory = vi.hoisted(() => ({
+  connect:
+    vi.fn<(url: string, options: { signal: AbortSignal }) => Promise<IAmqpQueueConnection>>(),
+}));
 vi.mock('amqplib', () => ({ connect: factory.connect }));
 
 class Connection extends EventEmitter {
@@ -85,7 +88,7 @@ describe('RabbitMQ queue reconnect', () => {
     // Each attempt carries amqplib's socket timeout, so a broker that accepts
     // TCP and never answers fails the attempt instead of hanging it (audit L1).
     for (const call of factory.connect.mock.calls as unknown[][])
-      expect(call[1]).toEqual({ timeout: 10_000, noDelay: true });
+      expect(call[1]).toEqual({ timeout: 10_000, noDelay: true, signal: expect.any(AbortSignal) });
     await queue.disconnect();
     const late = new Connection();
     opening.resolve(late);
@@ -277,6 +280,28 @@ describe('RabbitMQ queue reconnect', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(late.closes).toBe(1);
     expect(late.channels).toHaveLength(0);
+  });
+
+  it('never ends the socket of a connection that opened within the limit', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const opening = Promise.withResolvers<IAmqpQueueConnection>();
+    factory.connect.mockReset();
+    factory.connect.mockImplementationOnce(() => opening.promise);
+    const queue = new RabbitMqQueue(runtime);
+    const connecting = queue.connect();
+    while (factory.connect.mock.calls.length === 0)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const { signal } = factory.connect.mock.calls[0][1];
+    await runtime.advanceMs(9_999);
+    const connection = new Connection();
+    opening.resolve(connection);
+    await connecting;
+    await runtime.advanceMs(60_000);
+    expect(signal.aborted).toBe(false);
+    expect(connection.closes).toBe(0);
+    await queue.disconnect();
+    expect(signal.aborted).toBe(false);
+    expect(connection.closes).toBe(1);
   });
 
   it('closes a channel that finishes opening after disconnect', async () => {

@@ -572,6 +572,8 @@ All notable changes to this project are documented here. The format follows
 - **queue-plugin, common** (PR pending) — `getJob` reads `waiting` for a delayed job whose time has
   come.
 - **scheduler-plugin** (PR pending) — A delayed job is not claimed twice by one scheduler process.
+- **queue-plugin** (PR pending) — A RabbitMQ connection attempt that reaches its 10-second limit
+  closes its socket.
 - **queue-plugin** (PR pending) — A refused RabbitMQ retry or dead letter is tried again and never
   runs past `maxAttempts`.
 - **database-plugin** (#661) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take text or a

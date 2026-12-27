@@ -108,20 +108,24 @@ async function resolveClient(
   const amqplib = await loadAmqplib();
   // amqplib's socket `timeout` is an IDLE timeout, armed until the AMQP open
   // handshake ends. A peer that keeps sending bytes can extend the idle wait.
-  // The deadline bounds the whole attempt. The supervisor closes connections
-  // that finish opening after that deadline.
-  const attempt = amqplib.connect(url, {
+  // The deadline bounds the whole attempt and ends its socket. Where the runtime
+  // ignores `signal`, a connection that still opens is closed below.
+  const ending = new AbortController();
+  const socketOptions = {
     timeout: CONNECT_TIMEOUT_MS,
     // Without it the socket holds a small frame back until the previous one is
     // acknowledged, up to 40 ms, on every enqueue and settle.
     noDelay: true,
-  }) as unknown as Promise<IAmqpQueueConnection>;
+    signal: ending.signal,
+  };
+  const attempt = amqplib.connect(url, socketOptions) as unknown as Promise<IAmqpQueueConnection>;
   let expired = false;
   try {
     return await withDeadline(() => attempt, {
       timeoutMs: CONNECT_TIMEOUT_MS,
       onTimeout: () => {
         expired = true;
+        ending.abort();
         return new Error(
           `RabbitMQ did not complete the connection within ${CONNECT_TIMEOUT_MS} ms`,
         );
