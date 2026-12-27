@@ -308,15 +308,17 @@ export function createDenoRuntimeServices(
   // itself. SIGTERM cannot be passed on the same way, because the watcher sends
   // SIGTERM before each restart, so the first edit would end it.
   const exit = (code?: number): never => {
-    if (hungUp && host.kill !== undefined && host.pid !== undefined && signalsItself(host)) {
+    if (hungUp && host.kill !== undefined && host.pid !== undefined) {
       try {
-        for (const listener of hangUpListeners.splice(0)) {
-          host.removeSignalListener?.('SIGHUP', listener);
+        if (signalsItself(host)) {
+          for (const listener of hangUpListeners.splice(0)) {
+            host.removeSignalListener?.('SIGHUP', listener);
+          }
+          host.kill(host.pid, 'SIGHUP');
+          // The signal reaches another thread first. Without this wait the exit below
+          // sometimes won, and the exit status differed from run to run.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HANG_UP_WAIT_MS);
         }
-        host.kill(host.pid, 'SIGHUP');
-        // The signal reaches another thread first. Without this wait the exit below
-        // sometimes won, and the exit status differed from run to run.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HANG_UP_WAIT_MS);
       } catch {
         // The plain exit below still ends a program that is not watched.
       }

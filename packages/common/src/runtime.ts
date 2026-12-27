@@ -653,7 +653,9 @@ export interface IRuntimeServices {
    * On Deno, `exit()` after a `SIGHUP` ends the process with that signal, so a
    * shell reports 129 and not the given code: `deno run --watch` would otherwise
    * keep running after its terminal closed. `unload` listeners do not run then,
-   * and a `SIGHUP` listener added on `Deno` itself keeps the plain exit.
+   * and a `SIGHUP` listener added on `Deno` itself keeps the plain exit. Before
+   * Deno 2.9, ending with the signal needs `--allow-run`; without it, the given
+   * code is used.
    *
    * @param signal - The signal to listen for
    * @param handler - Invoked when the signal arrives; must not throw

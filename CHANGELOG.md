@@ -78,9 +78,10 @@ All notable changes to this project are documented here. The format follows
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
-- **BREAKING — runtime** (#PENDING) — On Deno 2.9 or newer, an application that stops on `SIGHUP`
-  ends with that signal, so its exit status is 129 whatever code it passes to `runtime.exit()`, and
-  `deno run --watch` no longer keeps running after its terminal closes
+- **BREAKING — runtime** (#PENDING) — On Deno 2.9 or newer (older with `--allow-run`), an
+  application that stops on `SIGHUP` ends with that signal, so its exit status is 129 whatever code
+  it passes to `runtime.exit()`, and `deno run --watch` no longer keeps running after its terminal
+  closes
   ([upgrade step](docs/upgrading.md#a-deno-application-ends-with-sighup-after-its-terminal-closes)).
 
 ### Added

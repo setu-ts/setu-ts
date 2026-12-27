@@ -444,6 +444,24 @@ describe('createDenoRuntimeServices | onSignal', () => {
     });
   }
 
+  it('still exits when the run permission cannot be read', () => {
+    const { host, listeners, calls } = signalHost(() => {}, {
+      version: { deno: '2.8.5' },
+      permissions: {
+        querySync: () => {
+          throw new Error('no permissions here');
+        },
+      },
+    });
+    const services = createDenoRuntimeServices(host);
+    services.onSignal?.('SIGHUP', () => {});
+
+    for (const { handler } of [...listeners]) handler();
+    expect(() => services.exit(4)).toThrow('exit 4');
+
+    expect(calls).toEqual(['exit 4']);
+  });
+
   it('exits plainly after SIGHUP on a host that cannot send signals', () => {
     const listeners: (() => void)[] = [];
     const services = createDenoRuntimeServices(

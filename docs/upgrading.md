@@ -467,8 +467,8 @@ another file reads.
 After a `SIGHUP`, `runtime.exit()` now ends the process with that signal, whatever code you pass: a
 shell reports 129 for a clean stop (was 0) and for a failed one (was 1). Accept 129 and read the log
 to tell them apart, or send `SIGTERM`, which keeps the exit code. `unload` listeners no longer run
-on this path. A `SIGHUP` listener you add on `Deno` yourself keeps the plain exit code. Deno before
-2.9 needs `--allow-run` for this, and exits with your code without it.
+on this path. A `SIGHUP` listener you add on `Deno` yourself keeps the plain exit code. Before Deno
+2.9, ending with the signal needs `--allow-run`; without it, your code is used.
 
 ### `serverBuild` and `serverBuildPath` are checked at start
 
