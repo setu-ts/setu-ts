@@ -1953,7 +1953,7 @@ function checkOwnColumns(
   fields: PrismaFields | undefined,
   data: Readonly<Record<string, unknown>>,
 ): void {
-  // Prisma reads `undefined` as an absent field.
+  // Prisma leaves out a field set to `undefined`, or refuses it with `strictUndefinedChecks`.
   const names = Object.keys(data).filter((name) => data[name] !== undefined);
   if (fields !== undefined) {
     checkColumns(entity, fields, names);
