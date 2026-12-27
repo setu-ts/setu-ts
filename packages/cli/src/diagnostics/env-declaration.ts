@@ -21,9 +21,7 @@
  * file ends with an answer.
  *
  * NOT exported from `src/index.ts`: internal command machinery, read by
- * [`commands/add.ts`](../commands/add.ts),
- * [`commands/credentials.ts`](../commands/credentials.ts) and the dotenv
- * planners.
+ * every command that must know which dotenv file a project loads.
  *
  * @module
  */
@@ -96,7 +94,7 @@ interface ImportedLocals {
 /** The follow limit, so chains and cycles end (`const a = b; const b = a`). */
 const FOLLOW_LIMIT = 8;
 
-/** How many spreads, and members they read, one file may cost before the reader refuses. */
+/** How many options, spreads and list entries one file may cost before the reader refuses. */
 const SPREAD_WORK_LIMIT = 10_000;
 
 /** How deep the spread analysis may follow nested literals before refusing. */
@@ -172,7 +170,7 @@ interface WalkFacts {
   readonly calls: RecognizedCall[];
   /** The nodes of those calls. */
   readonly callNodes: Set<AstNode>;
-  /** Spreads resolved so far, held under {@linkcode SPREAD_WORK_LIMIT}. */
+  /** Options, spreads and list entries read so far, held under {@linkcode SPREAD_WORK_LIMIT}. */
   spreadWork: number;
   /** A configuration package or a project module is loaded in a way the reader does not follow. */
   delegated: boolean;
@@ -852,7 +850,8 @@ function declaredPaths(node: AstNode, facts: WalkFacts): EnvFileDeclaration {
   }
   if (value.node.type === 'ArrayExpression') {
     const elements = Array.isArray(value.node.elements) ? value.node.elements : [];
-    if (elements.length === 0) return { kind: 'unreadable' };
+    // Every call that names the list reads it again.
+    if (elements.length === 0 || !withinWork(value.node, facts)) return { kind: 'unreadable' };
     const paths: string[] = [];
     for (const element of elements) {
       if (!isNode(element) || element.type === 'SpreadElement') return { kind: 'unreadable' };
@@ -914,7 +913,7 @@ function isUndefinedValue(entry: AstNode): boolean {
 /** Charges one more reading of a literal, and says whether the limit still allows it. */
 function withinWork(literal: AstNode, facts: WalkFacts): boolean {
   if (facts.spreadWork > SPREAD_WORK_LIMIT) return false;
-  facts.spreadWork += 1 + nodeList(literal.properties).length;
+  facts.spreadWork += 1 + nodeList(literal.properties ?? literal.elements).length;
   return facts.spreadWork <= SPREAD_WORK_LIMIT;
 }
 
@@ -1109,6 +1108,7 @@ function answerOfProp(reading: ObjectReading['prop'], facts: WalkFacts): CallAns
 
 /** The answer of one object of loading options. */
 function answerOfOptions(literal: AstNode, facts: WalkFacts): CallAnswer {
+  if (!withinWork(literal, facts)) return { kind: 'unreadable' };
   const reading = readObject(literal, 'envFilePath', facts, 0);
   if (reading.instance === 'set')
     return {
@@ -1141,6 +1141,7 @@ function resolveCall(call: RecognizedCall, facts: WalkFacts): CallAnswer {
   if (!isStarter(call.name)) {
     return answerOfOptions(options.literal, facts);
   }
+  if (!withinWork(options.literal, facts)) return { kind: 'unreadable' };
   const config = readObject(options.literal, 'config', facts, 0);
   if (config.prop.kind === 'unknown') return { kind: 'unreadable' };
   if (config.prop.kind === 'clear') return { kind: 'absent' };

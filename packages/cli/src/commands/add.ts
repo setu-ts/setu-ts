@@ -6392,8 +6392,8 @@ async function addOne(
       deps.log(
         !testAddress
           ? configText !== undefined && configNamesEnvTest(configText)
-            ? '  The tests have no database of their own while setu.config.ts names .env.test.'
-            : '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
+            ? '  The tests have no database of their own while setu.config.ts names .env.test: those that start the application stop with an error.'
+            : '  The tests have no database of their own until .env.test names one as DATABASE_URL: those that start the application stop with an error. Then run db:migrate:test before them, and again after every new migration.'
           : `  The tests have their own database, ${
               // A project's own address may hold a real password.
               testAddress === testUrl

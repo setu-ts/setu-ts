@@ -998,6 +998,25 @@ describe('the walk ends on hostile shapes', () => {
     expect(await envFileDeclaration(source)).toEqual(UNREADABLE);
   });
 
+  // Each call reads its options, and the list they name, again.
+  it.each([
+    ['options', 'const w = { MANY };', 'ConfigPlugin(w);'],
+    ['a list of paths', 'const w = { envFilePath: [LIST] };', 'ConfigPlugin(w);'],
+    ['the options of a starter', 'const w = { MANY };', 'createRestApp(w);'],
+    [
+      'the config of a starter',
+      'const c = { MANY }; const w = { config: c };',
+      'createRestApp(w);',
+    ],
+  ])('refuses %s read again by many calls', async (_what, declared, call) => {
+    const source = (calls: number): string =>
+      `${CONFIG_ONLY_IMPORT}\nimport { createRestApp } from '@setu-ts/rest-starter';\n` +
+      declared.replace('MANY', 'x, '.repeat(3_000)).replace('LIST', "'a.env', ".repeat(3_000)) +
+      call.repeat(calls);
+    expect((await envFileDeclaration(source(1))).kind).not.toBe('unreadable');
+    expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
+  });
+
   it('answers a chain in which each constant names the one before it twice', async () => {
     const lines = [CONFIG_ONLY_IMPORT, 'const c0 = { x: 1 };'];
     for (let index = 1; index < 60; index++)

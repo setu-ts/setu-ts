@@ -115,7 +115,9 @@ describe('setu add database and the test database', () => {
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.read('.env.test')).toBe('OTHER=1\n');
     expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there.\n`);
-    expect(p.out.join('\n')).toContain('no database of their own until .env.test names one');
+    expect(p.out.join('\n')).toContain(
+      'no database of their own until .env.test names one as DATABASE_URL: those that start the application stop with an error.',
+    );
     expect(p.out.join('\n')).not.toContain('The tests have their own database');
   });
 
@@ -168,7 +170,9 @@ describe('setu add database and the test database', () => {
     expect(p.read('setu.config.ts')).not.toBe(config);
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.has('.env.test')).toBe(false);
-    expect(p.out.join('\n')).toContain('no database of their own while setu.config.ts names');
+    expect(p.out.join('\n')).toContain(
+      'no database of their own while setu.config.ts names .env.test: those that start the application stop with an error.',
+    );
     expect(p.out.join('\n')).toContain(
       'Take it out of setu.config.ts, then run this command again.',
     );
