@@ -476,7 +476,8 @@ await app.start({ port, hostname, drainTimeoutMs: 10_000 });
 
 To open the server from another device or a container, set `DEV_HOST=0.0.0.0`, on a network you
 trust. Sign-in over plain HTTP from there also needs `cookie: { secure: 'auto' }` in the `session`
-options; behind an HTTPS proxy, production then needs `TRUSTED_PROXIES`.
+options; behind an HTTPS proxy, production then needs `TRUSTED_PROXIES`, which
+[older projects do not read yet](#generated-projects-csrf-and-setu-add-defaults).
 
 Then add `isAllowedHost` and the `development-hosts` middleware from
 [the development guide](react-router-dev.md#4-add-the-host-check-and-the-proxy-route) before the
