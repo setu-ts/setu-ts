@@ -1,3 +1,9 @@
+import { once, EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { finished } from 'node:stream/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { QueueShutdownError } from '@setu-ts/common';
+import { AttemptTimeout } from '../../src/processors/job-timeout.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runJob } from '../../src/processors/job-processor.ts';
 import type { IJob, JobProgress } from '@setu-ts/common';
@@ -500,4 +506,216 @@ it('reports an intentional discard only after the final settlement resolves', as
   pending.resolve('discarded');
   await completion;
   expect(observed).toHaveBeenCalledExactlyOnceWith('terminal-error', 'discarded');
+});
+
+/**
+ * A rejection counts as stopped by the drain only when BOTH hold: this
+ * attempt's own signal was aborted by the drain — not by its time limit —
+ * and the rejection is the answer to that abort. Everything else is a normal
+ * failure.
+ */
+
+/** The job every recognition row runs. */
+const stoppedJob: StoredJob = {
+  id: '1',
+  name: 'test',
+  data: {},
+  attempts: 1,
+  maxAttempts: 3,
+  availableAtMs: 0,
+};
+
+/** An adapter that records every settle call with all its arguments. */
+function recordingAdapter() {
+  return {
+    ack: vi.fn(async (..._args: unknown[]) => {}),
+    requeue: vi.fn(async (..._args: unknown[]) => {}),
+    deadLetter: vi.fn(async (..._args: unknown[]) => {}),
+  };
+}
+
+/** Wraps a chain of `depth` errors around the given reason. */
+function wrapped(depth: number, reason: unknown): unknown {
+  let error: Error = reason as Error;
+  for (let link = 0; link < depth; link++) error = new Error('outer', { cause: error });
+  return error;
+}
+
+describe('runJob stopped by the drain', () => {
+  const each = async (
+    run: (live: IJob, timeout: AttemptTimeout) => unknown,
+  ): Promise<{
+    adapter: ReturnType<typeof recordingAdapter>;
+    onFailed: ReturnType<typeof vi.fn>;
+  }> => {
+    const runtime = new FakeRuntime();
+    const adapter = recordingAdapter();
+    const onFailed = vi.fn();
+    const timeout = new AttemptTimeout({
+      runtime,
+      timeoutMs: undefined,
+      jobId: stoppedJob.id,
+      jobName: stoppedJob.name,
+      warn: () => {},
+    });
+    const hooks = { timeout, updateProgress: async (): Promise<void> => {}, onFailed };
+    await runJob(
+      runtime,
+      adapter as never,
+      stoppedJob,
+      (live) => run(live, timeout),
+      undefined,
+      hooks as never,
+    );
+    return { adapter, onFailed };
+  };
+
+  const expectGivenBack = ({
+    adapter,
+    onFailed,
+  }: {
+    adapter: ReturnType<typeof recordingAdapter>;
+    onFailed: ReturnType<typeof vi.fn>;
+  }): void => {
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    // The attempt is not spent, and the job waits none.
+    expect(adapter.requeue.mock.calls[0]).toEqual(['test', '1', expect.any(Number), 1, '1', 0]);
+    expect(adapter.ack).not.toHaveBeenCalled();
+    expect(adapter.deadLetter).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  };
+
+  it('gives the job back for the reason of the signal itself', async () => {
+    const result = await each((live, timeout) => {
+      timeout.abortForShutdown();
+      throw live.signal.reason;
+    });
+    expectGivenBack(result);
+  });
+
+  it.each(['timers', 'events', 'streams'])(
+    'gives the job back for the abort error of node %s, given the signal',
+    async (kind) => {
+      const result = await each(async (live, timeout) => {
+        timeout.abortForShutdown();
+        if (kind === 'timers') await sleep(60_000, undefined, { signal: live.signal });
+        else if (kind === 'events')
+          await once(new EventEmitter(), 'never', { signal: live.signal });
+        else await finished(new PassThrough(), { signal: live.signal });
+      });
+      expectGivenBack(result);
+    },
+  );
+
+  it('gives the job back for the reason wrapped in one error and in eight', async () => {
+    for (const depth of [1, 8]) {
+      const result = await each((_live, timeout) => {
+        timeout.abortForShutdown();
+        throw wrapped(depth, timeout.signal.reason);
+      });
+      expectGivenBack(result);
+    }
+  });
+
+  it('gives the job back for an own AbortError thrown after the drain aborted the signal', async () => {
+    const result = await each(async (live, timeout) => {
+      timeout.abortForShutdown();
+      await new Promise<void>((done) => {
+        if (live.signal.aborted) done();
+        else live.signal.addEventListener('abort', () => done());
+      });
+      throw new DOMException('stopped by my own abort error', 'AbortError');
+    });
+    expectGivenBack(result);
+  });
+
+  it('spends the attempt for the reason wrapped in nine errors', async () => {
+    const { adapter, onFailed } = await each((_live, timeout) => {
+      timeout.abortForShutdown();
+      throw wrapped(9, timeout.signal.reason);
+    });
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    // A normal failure: the next attempt number, and the default backoff.
+    expect(adapter.requeue.mock.calls[0]![3]).toBe(2);
+    expect(adapter.requeue.mock.calls[0]![5]).toBe(2000);
+    expect(adapter.ack).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('spends the attempt for an unrelated error after the drain aborted the signal', async () => {
+    const { adapter } = await each((_live, timeout) => {
+      timeout.abortForShutdown();
+      throw new Error('disk full');
+    });
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    expect(adapter.requeue.mock.calls[0]![3]).toBe(2);
+  });
+
+  it('spends the attempt for an unrelated error while nothing has aborted the signal', async () => {
+    const { adapter } = await each(() => {
+      throw new Error('disk full');
+    });
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    expect(adapter.requeue.mock.calls[0]![3]).toBe(2);
+  });
+
+  it('spends the attempt for an own AbortError while nothing stops the attempt', async () => {
+    const { adapter } = await each(() => {
+      throw new DOMException('my own abort', 'AbortError');
+    });
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    expect(adapter.requeue.mock.calls[0]![3]).toBe(2);
+  });
+
+  it.each([
+    {
+      label: 'a cause chain that loops',
+      make: (_live: IJob, timeout: AttemptTimeout): unknown => {
+        timeout.abortForShutdown();
+        const loop = new Error('loop');
+        loop.cause = loop;
+        return loop;
+      },
+    },
+    {
+      label: 'a value that throws when it is read',
+      make: (_live: IJob, timeout: AttemptTimeout): unknown => {
+        timeout.abortForShutdown();
+        const revoked = Proxy.revocable({}, {});
+        revoked.revoke();
+        return revoked.proxy;
+      },
+    },
+  ])('spends the attempt for $label, without hanging', async ({ make }) => {
+    const { adapter } = await each((live, timeout) => {
+      throw make(live, timeout);
+    });
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    expect(adapter.requeue.mock.calls[0]![3]).toBe(2);
+  });
+
+  it('records a success when the handler catches the abort and returns', async () => {
+    const { adapter, onFailed } = await each(async (live, timeout) => {
+      timeout.abortForShutdown();
+      await new Promise<void>((done) => {
+        if (live.signal.aborted) done();
+        else live.signal.addEventListener('abort', () => done());
+      });
+      // The abort was caught: the handler ends normally.
+      return 'settled anyway';
+    });
+    expect(adapter.ack).toHaveBeenCalledTimes(1);
+    expect(adapter.requeue).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('spends the attempt for a shutdown error thrown while nothing stops the attempt', async () => {
+    const { adapter, onFailed } = await each(() => {
+      throw new QueueShutdownError();
+    });
+    expect(adapter.requeue).toHaveBeenCalledTimes(1);
+    expect(adapter.requeue.mock.calls[0]![3]).toBe(2);
+    expect(adapter.deadLetter).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
 });

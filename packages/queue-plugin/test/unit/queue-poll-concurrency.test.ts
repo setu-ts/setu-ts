@@ -62,7 +62,7 @@ describe('Queue per-name polling', () => {
       expect(logger.error).not.toHaveBeenCalled();
     },
   );
-  it('does not report a reserve rejected by disconnect', async () => {
+  it('reports a reserve rejected at the stop once, and finishes', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
     const pending = Promise.withResolvers<readonly StoredJob[]>();
@@ -78,7 +78,7 @@ describe('Queue per-name polling', () => {
     const stopped = service.disconnect();
     pending.reject(new Error('aborted'));
     await stopped;
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
 

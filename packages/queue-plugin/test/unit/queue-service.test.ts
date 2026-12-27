@@ -755,10 +755,10 @@ describe('QueueService drain (D8, D9)', () => {
     await service.disconnect();
   });
 
-  it('a job dispatched during the drain settles, with its ack recorded, before drain() resolves', async () => {
+  it('a reserve that answers during the drain gives its jobs back before drain() resolves', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
-    const ack = vi.spyOn(adapter, 'ack');
+    const requeue = vi.spyOn(adapter, 'requeue');
     const pending = Promise.withResolvers<readonly StoredJob[]>();
     vi.spyOn(adapter, 'reserve').mockImplementation(() => pending.promise);
     const processor = vi.fn();
@@ -775,9 +775,11 @@ describe('QueueService drain (D8, D9)', () => {
       { id: 'late', name: 'slow', data: {}, attempts: 0, maxAttempts: 3, availableAtMs: 0 },
     ]);
     await draining;
-    expect(processor).toHaveBeenCalledTimes(1);
-    expect(processor).toHaveBeenCalledWith(expect.objectContaining({ id: 'late', name: 'slow' }));
-    expect(ack).toHaveBeenCalledTimes(1);
+    // The job was taken but never started: it goes back with its own attempt
+    // number and no wait, and the handler never runs.
+    expect(processor).not.toHaveBeenCalled();
+    expect(requeue).toHaveBeenCalledTimes(1);
+    expect(requeue.mock.calls[0]).toEqual(['slow', 'late', expect.any(Number), 0, 'late', 0]);
     await service.disconnect();
   });
 
@@ -972,12 +974,12 @@ describe('QueueService drain (D8, D9)', () => {
     expect(disconnected).toHaveBeenCalledTimes(1);
   });
 
-  it('disconnect() waits for a reserve task that finishes during the drain, then disconnects', async () => {
+  it('disconnect() waits for a reserve that gives its jobs back during the drain, then disconnects', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
     const order: string[] = [];
-    vi.spyOn(adapter, 'ack').mockImplementation(() => {
-      order.push('ack');
+    vi.spyOn(adapter, 'requeue').mockImplementation(() => {
+      order.push('requeue');
       return Promise.resolve();
     });
     vi.spyOn(adapter, 'disconnect').mockImplementation(() => {
@@ -1000,8 +1002,9 @@ describe('QueueService drain (D8, D9)', () => {
       { id: 'late', name: 'slow', data: {}, attempts: 0, maxAttempts: 3, availableAtMs: 0 },
     ]);
     await stopped;
-    expect(processor).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['ack', 'disconnect']);
+    expect(processor).not.toHaveBeenCalled();
+    // The jobs are back before the store closes.
+    expect(order).toEqual(['requeue', 'disconnect']);
   });
 
   it('connect() after disconnect() drains again on the next stop', async () => {

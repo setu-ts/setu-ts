@@ -327,7 +327,14 @@ export class QueueService implements IQueue {
    * failure run, so a loop reports once per state change rather than per poll.
    */
   #loopFailing = new Map<string, number>();
-  readonly #reserveTasks = new Set<Promise<void>>();
+  #reserveTasks = new Set<Promise<void>>();
+  /**
+   * The give-backs of reserves that answered after intake stopped: each job
+   * goes back through `requeue` before the store closes. The disconnect
+   * waits for them only up to its bound, so a store that never answers
+   * cannot hold the stop.
+   */
+  #giveBacks = new Set<Promise<void>>();
   /** Per name, the timer of a reserve that continues at once instead of at the next poll. */
   readonly #continuations = new Map<string, TimerHandle>();
   readonly #health: { probeCacheMs: number; probeTimeoutMs: number };
@@ -530,6 +537,10 @@ export class QueueService implements IQueue {
     // claimed its jobs can still dispatch and its ack still lands. The
     // generation is not bumped until the drain has settled.
     await this.drain();
+    // A reserve still open answers into the stop, and its jobs go back
+    // before the store closes. The wait is bounded, so a store that never
+    // answers cannot hold the stop past it.
+    await this.#awaitOpenReserves();
     this.#generation++;
     this.#connected = false;
     // The store closes below, so its job records are gone; reads refuse.
@@ -568,16 +579,77 @@ export class QueueService implements IQueue {
     // only on what it dispatched itself, recurring ticks included.
     this.#running = new Set();
     this.#recurringTicks = new Set();
+    // A reserve that never answered must not keep its name from being polled
+    // on the next connection.
+    this.#reserveTasks = new Set();
+    this.#giveBacks = new Set();
+    for (const reg of this.#processors.values()) reg.reserveInProgress = false;
+    // Cleared now, not when a late preparation settles: by then the next
+    // connection can have started its own.
+    this.#preparations.clear();
+    this.#preparationRefused.clear();
+    this.#preparationReported.clear();
+    this.#preparationRetry.clear();
 
+    await this.#adapter.disconnect();
+  }
+
+  /**
+   * Waits for the open reserves and the give-backs they started, so their
+   * jobs are back in the store before it closes. A reserve that answers during
+   * the wait starts give-backs, which are waited for too. At most
+   * `SHUTDOWN_ABORT_LEAD_MS` past the drain, also with a `drainTimeoutMs` of
+   * zero; when nothing is open, no timer is armed at all.
+   */
+  async #awaitOpenReserves(): Promise<void> {
+    if (this.#reserveTasks.size === 0 && this.#giveBacks.size === 0) return;
+    const { promise: bound, resolve: resolveBound } = Promise.withResolvers<void>();
+    let expired = false;
+    const timer = this.#runtime.setTimeout(() => {
+      expired = true;
+      resolveBound();
+    }, SHUTDOWN_ABORT_LEAD_MS);
     try {
-      await this.#adapter.disconnect();
+      while (!expired && this.#reserveTasks.size + this.#giveBacks.size > 0) {
+        await Promise.race([
+          Promise.allSettled([...this.#reserveTasks, ...this.#giveBacks]),
+          bound,
+        ]);
+      }
     } finally {
-      await Promise.allSettled(this.#reserveTasks);
-      await Promise.allSettled(this.#preparations.values());
-      this.#preparations.clear();
-      this.#preparationRefused.clear();
-      this.#preparationReported.clear();
-      this.#preparationRetry.clear();
+      this.#runtime.clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Gives a reserve's jobs back before they started: each through `requeue`
+   * with wait 0 and its own attempt number, so no attempt is spent. The
+   * requeues run beside the reserve task; each failure is reported once, and
+   * a store that never answers cannot hold the stop past the disconnect's
+   * bound.
+   *
+   * @param name - The job name the reserve answered for
+   * @param jobs - The jobs the reserve took
+   */
+  #giveBack(name: string, jobs: readonly StoredJob<unknown>[]): void {
+    const giveBacks = this.#giveBacks;
+    for (const job of jobs) {
+      const given: Promise<void> = Promise.resolve()
+        .then(() =>
+          this.#adapter.requeue(
+            name,
+            job.id,
+            this.#runtime.now(),
+            job.attempts,
+            job.claimToken ?? job.id,
+            0,
+          ),
+        )
+        .catch((error: unknown) => {
+          this.#report('queue reserve job give-back failed', error, { job: job.id, name });
+        });
+      giveBacks.add(given);
+      void given.finally(() => giveBacks.delete(given));
     }
   }
 
@@ -1164,6 +1236,8 @@ export class QueueService implements IQueue {
           }
           if (!this.#connected || generation !== this.#generation) return;
           this.#preparationRetry.delete(name);
+          // Nothing is taken once intake has stopped; it would only go back.
+          if (this.#intakeStopped) return;
         }
         let jobs: readonly StoredJob<unknown>[];
         try {
@@ -1175,20 +1249,28 @@ export class QueueService implements IQueue {
           );
         } catch (error) {
           // One name's failure must not stop the names after it this tick
-          // (M106 audit R4-1); it is reported and retried on the next tick.
-          // A reserve the drain cancelled is not a failure.
+          // (M106 audit R4-1); it is reported once per failure episode, also
+          // while the stop is running, and the stop goes on. A long poll the
+          // drain cancelled is not a failure.
+          if (!this.#connected || generation !== this.#generation) return;
           reg.foundWork = false;
-          if (this.#connected && generation === this.#generation && !this.#intakeStopped)
+          if (!this.#intakeStopped || this.#adapter.abortReserves === undefined)
             this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
           return;
         }
 
         if (!this.#connected || generation !== this.#generation) return;
-        // After the drain starts a reserve answers no jobs, which says
-        // nothing about the backend: no recovery is reported then.
-        if (!this.#intakeStopped) {
-          this.#loopRecovered(`reserve:${name}`, 'queue reserve recovered', { name });
+        // A reserve that answered after intake stopped gives its jobs back
+        // before they started: each through `requeue` with wait 0 and its own
+        // attempt number, so no attempt is spent, and before the store
+        // closes. Once the store is closed, the jobs stay for their lease to
+        // end.
+        if (this.#intakeStopped) {
+          reg.foundWork = false;
+          this.#giveBack(name, jobs);
+          return;
         }
+        this.#loopRecovered(`reserve:${name}`, 'queue reserve recovered', { name });
 
         reg.foundWork = jobs.length > 0;
         for (const storedJob of jobs) {
@@ -1205,17 +1287,20 @@ export class QueueService implements IQueue {
           this.#dispatchJob(jobWithAttempts, reg as ProcessorRegistration<unknown>);
         }
       } finally {
-        reg.reserveInProgress = false;
-        // An adapter may return fewer jobs than were free to run (SQS gives at
-        // most ten), so a reserve that found some and left slots free goes on.
-        if (reg.inFlight < reg.concurrency) this.#continueSoon(name, reg);
+        if (generation === this.#generation) {
+          reg.reserveInProgress = false;
+          // An adapter may return fewer jobs than were free to run (SQS gives at
+          // most ten), so a reserve that found some and left slots free goes on.
+          if (reg.inFlight < reg.concurrency) this.#continueSoon(name, reg);
+        }
       }
     })().catch((error: unknown) => {
       if (this.#connected && generation === this.#generation)
         this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
     });
-    this.#reserveTasks.add(task);
-    void task.finally(() => this.#reserveTasks.delete(task));
+    const tasks = this.#reserveTasks;
+    tasks.add(task);
+    void task.finally(() => tasks.delete(task));
   }
 
   /**

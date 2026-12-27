@@ -53,7 +53,8 @@ async function setup(options: { drainTimeoutMs?: number; jobs?: number; name?: s
   });
   await service.connect();
   for (let n = 0; n < (options.jobs ?? 0); n++) await service.add(options.name ?? 'build', { n });
-  return { runtime, adapter, reserve, logger, service };
+  const requeue = vi.spyOn(adapter, 'requeue');
+  return { runtime, adapter, reserve, requeue, logger, service };
 }
 
 describe('a worker with work waiting', () => {
@@ -217,14 +218,13 @@ describe('the end of a drain', () => {
     expect(runtime.timerCount).toBe(0);
   });
 
-  it('starts a job aborted when its reserve answers after the abort', async () => {
-    const { runtime, reserve, service } = await setup({ drainTimeoutMs: 2000 });
+  it('gives a job back when its reserve answers after the abort', async () => {
+    const { runtime, reserve, requeue, service } = await setup({ drainTimeoutMs: 2000 });
     const answer = Promise.withResolvers<readonly StoredJob[]>();
     reserve.mockImplementation((() => answer.promise) as never);
     const aborted: number[] = [];
     service.process('build', stops(runtime, aborted, 100));
     await runtime.advanceMs(POLL_MS);
-    const start = runtime.now();
     const stopped = service.disconnect();
     await runtime.advanceMs(1500);
     answer.resolve([
@@ -232,9 +232,12 @@ describe('the end of a drain', () => {
     ]);
     await runtime.advanceMs(500);
     await stopped;
-    expect(aborted).toHaveLength(1);
-    expect(aborted[0]! - start).toBeGreaterThanOrEqual(1500);
-    expect(aborted[0]! - start).toBeLessThan(2000);
+    // The job was taken but never started: it goes back with its own attempt
+    // number and no wait, and no handler ever runs to be aborted.
+    expect(aborted).toEqual([]);
+    expect(requeue).toHaveBeenCalledTimes(1);
+    expect(requeue.mock.calls[0]![3]).toBe(1);
+    expect(requeue.mock.calls[0]![5]).toBe(0);
   });
 
   it('runs jobs unaborted after the next connect', async () => {
