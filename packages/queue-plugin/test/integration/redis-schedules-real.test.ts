@@ -438,9 +438,16 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
     },
   );
 
-  it.skipIf(url === undefined).each([false, true])(
-    'reads the schedules after the ones another instance fired, without eval: %s',
-    async (plain) => {
+  it
+    .skipIf(url === undefined)
+    .each(
+      (['fired', 'fired into the past', 'set aside', 'removed'] as const).flatMap((how) => [
+        [how, false] as const,
+        [how, true] as const,
+      ]),
+    )(
+    'reads the schedules after the ones another instance %s, without eval: %s',
+    async (how, plain) => {
       await withRedis(variant, async ({ inspect, prefix, make, now }) => {
         const [a, b] = [make(plain), make(plain)];
         await a.connect();
@@ -455,16 +462,24 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
         await b.fetchRecurringDue(0, () => 'epoch', active);
         expect(due).toHaveLength(100);
         for (const [i, one] of due.entries()) {
-          const next = { job: job(`job-${one.id}`), nextRunAtMs: time + 60_000 };
+          const nextRunAtMs = how === 'fired' ? time + 60_000 : time - 500;
+          const next = how === 'set aside' ? null : { job: job(`job-${one.id}`), nextRunAtMs };
           const [first, second] = i % 2 === 0 ? [a, b] : [b, a];
-          expect(await first.fireRecurring(one, next, active)).toBe(true);
+          if (how === 'removed') {
+            await inspect.hdel(prefix + 'schedules', one.id);
+            await inspect.zrem(prefix + 'schedules.due', one.id);
+          }
+          expect(await first.fireRecurring(one, next, active)).toBe(how !== 'removed');
           expect(await second.fireRecurring(one, next, active)).toBe(false);
         }
         for (const store of [a, b]) {
           const rest = (await store.fetchRecurringDue(0, () => 'epoch', active)).due;
-          expect([rest.length, rest[0]?.id]).toEqual([60, 's100']);
+          expect([rest.length, rest[0]?.id]).toEqual([
+            how === 'fired into the past' ? 100 : 60,
+            's100',
+          ]);
         }
-        expect(await inspect.zcard(prefix + 'beat:ready')).toBe(100);
+        expect(await inspect.zcard(prefix + 'beat:ready')).toBe(how.startsWith('fired') ? 100 : 0);
       });
     },
   );

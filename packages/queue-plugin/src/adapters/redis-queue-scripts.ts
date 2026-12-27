@@ -515,15 +515,15 @@ return found
 
 /**
  * Compares the digest of the original body and its score, then fires or sets aside one occurrence.
- * Returns 1 when it did, 2 when the schedule has moved to a later time, and 0 otherwise.
+ * Returns 1 when it did, 2 when the schedule was removed or moved to a later time, and 0 otherwise.
  * @since 0.15.0
  */
 export const FIRE_SCHEDULE_SCRIPT: string = `${WRITE_READY_JOB}${SERVER_TIME}
 local body = redis.call('HGET', KEYS[1], ARGV[1])
 local due = redis.call('ZSCORE', KEYS[2], ARGV[1])
-if not due then return 0 end
+if not due then return 2 end
 if due ~= ARGV[4] and tonumber(due) ~= tonumber(ARGV[4]) then
-  if tonumber(due) > now then return 2 end
+  if tonumber(due) > tonumber(ARGV[4]) then return 2 end
   return 0
 end
 if ARGV[2] == '0' then

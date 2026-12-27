@@ -548,32 +548,39 @@ it.each(['with', 'without'])('reads past schedules that cannot be fired, %s eval
   expect((await read())[0]!.id).toBe('s040');
 });
 
-it.each(['with', 'without'])(
-  'does not step over rows another instance fired, %s eval',
-  async (kind) => {
-    const fake = kind === 'with' ? new FakeEvalRedisClient() : new FakeRedisClient();
-    await fake.connect();
-    for (let i = 0; i < 160; i++) {
-      const id = `s${String(i).padStart(3, '0')}`;
-      await fake.call('HSET', KEYS[0], id, body(id));
-      await fake.call('ZADD', KEYS[1], i - 160, id);
-    }
-    const [a, b] = [new RedisSchedules('q:', () => {}), new RedisSchedules('q:', () => {})];
-    const jobKeys = ['q:jobs', 'q:ready', ''] as const;
-    const next = (id: string) => ({
-      job: { ...job, id: `job-${id}` },
-      nextRunAtMs: fake.serverNowMs + 60_000,
-    });
-    const page = (await a.due(fake, () => 'e', active)).due;
-    expect((await b.due(fake, () => 'e', active)).due).toEqual(page);
-    for (const [i, row] of page.entries()) {
-      const [first, second] = i % 2 === 0 ? [a, b] : [b, a];
-      expect(await first.fire(fake, row, next(row.id), active, jobKeys)).toBe(true);
-      expect(await second.fire(fake, row, next(row.id), active, jobKeys)).toBe(false);
-    }
-    for (const store of [a, b]) {
-      const rest = (await store.due(fake, () => 'e', active)).due;
-      expect([rest.length, rest[0]!.id]).toEqual([60, 's100']);
-    }
-  },
-);
+it.each(
+  ['with', 'without'].flatMap((kind) =>
+    (['fired', 'fired into the past', 'set aside', 'removed'] as const).map(
+      (how) => [how, kind] as const,
+    ),
+  ),
+)('does not step over rows another instance %s, %s eval', async (how, kind) => {
+  const fake = kind === 'with' ? new FakeEvalRedisClient() : new FakeRedisClient();
+  await fake.connect();
+  for (let i = 0; i < 160; i++) {
+    const id = `s${String(i).padStart(3, '0')}`;
+    await fake.call('HSET', KEYS[0], id, body(id));
+    await fake.call('ZADD', KEYS[1], i - 160, id);
+  }
+  const [a, b] = [new RedisSchedules('q:', () => {}), new RedisSchedules('q:', () => {})];
+  const jobKeys = ['q:jobs', 'q:ready', ''] as const;
+  const next = (id: string) =>
+    how === 'set aside'
+      ? null
+      : {
+          job: { ...job, id: `job-${id}` },
+          nextRunAtMs: how === 'fired' ? fake.serverNowMs + 60_000 : 0,
+        };
+  const page = (await a.due(fake, () => 'e', active)).due;
+  expect((await b.due(fake, () => 'e', active)).due).toEqual(page);
+  for (const [i, row] of page.entries()) {
+    const [first, second] = i % 2 === 0 ? [a, b] : [b, a];
+    if (how === 'removed') await first.remove(fake, row.id, active);
+    expect(await first.fire(fake, row, next(row.id), active, jobKeys)).toBe(how !== 'removed');
+    expect(await second.fire(fake, row, next(row.id), active, jobKeys)).toBe(false);
+  }
+  for (const store of [a, b]) {
+    const rest = (await store.due(fake, () => 'e', active)).due;
+    expect([rest.length, rest[0]!.id]).toEqual([how === 'fired into the past' ? 100 : 60, 's100']);
+  }
+});

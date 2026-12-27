@@ -268,7 +268,7 @@ export class RedisSchedules {
     jobKeys: readonly [string, string, string],
   ): Promise<boolean> {
     const outcome = await this.#fireRow(client, row, next, active, jobKeys);
-    // A row that another process moved on has left the due set as well.
+    // A row that another process moved on or removed has left its place as well.
     if (outcome !== 'unfired' && this.#unfired > 0) this.#unfired--;
     return outcome === 'fired';
   }
@@ -311,12 +311,14 @@ export class RedisSchedules {
       return reply === 1 ? 'fired' : 'unfired';
     }
     const stored = await this.#readBody(client, jobs, id);
-    if (!active() || stored !== raw) return 'unfired';
+    if (!active()) return 'unfired';
     const observed = await this.#command(client, 'ZSCORE', due, id);
-    if (!active() || observed === null) return 'unfired';
+    if (!active()) return 'unfired';
+    if (observed === null) return 'moved';
     const dueMs = score(observed);
     // The next time is always after the one that was read.
     if (dueMs !== nextRunAtMs) return dueMs > nextRunAtMs ? 'moved' : 'unfired';
+    if (stored !== raw) return 'unfired';
     if (next === null) {
       await this.#command(client, 'ZREM', due, id);
     } else {

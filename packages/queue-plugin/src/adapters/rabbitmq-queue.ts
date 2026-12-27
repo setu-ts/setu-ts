@@ -1733,7 +1733,7 @@ export class RabbitMqQueue implements QueueAdapter {
 
   /**
    * A dead letter that RabbitMQ refused or left unanswered is tried again, so
-   * the dead queue can hold a copy twice. One that is too large never fits.
+   * each lost answer can leave another copy. One that is too large never fits.
    */
   #planDeadLetterRetry(entry: HeldMessage, nowMs: number, error: unknown): boolean {
     if (error instanceof RabbitMqMessageTooLargeError) return false;

@@ -468,8 +468,8 @@ export class FakeRedisClient implements IRedisQueueClient {
       case FIRE_SCHEDULE_SCRIPT: {
         const observed =
           args[3] === '-inf' ? -Infinity : args[3] === 'inf' ? Infinity : Number(args[3]);
-        if (score === undefined || score === null) return 0;
-        if (score !== observed) return score > this.serverNowMs ? 2 : 0;
+        if (score === undefined || score === null) return 2;
+        if (score !== observed) return score > observed ? 2 : 0;
         if (digest(stored) !== args[2]) return 0;
         if (args[4] === '') {
           void this.zrem(due, id);
