@@ -62,6 +62,8 @@ export interface DenoHost {
   pid?: number;
   /** Sends a signal to a process; optional for legacy injected hosts. @since 0.15.0 */
   kill?(pid: number, signal: RuntimeSignal): void;
+  /** Reads a permission without asking; optional for legacy injected hosts. @since 0.15.0 */
+  permissions?: { querySync(descriptor: { name: 'run' }): { readonly state: string } };
   /** Read file as bytes. */
   readFile(path: string): Promise<Uint8Array>;
   /** Resolve a path to its canonical absolute form, following symlinks. */
@@ -113,6 +115,16 @@ export interface DenoDirEntry {
 
 /** How long an exit after SIGHUP waits for the signal to end the process. */
 const HANG_UP_WAIT_MS = 250;
+
+/**
+ * Whether a process may signal itself without Deno asking the user first. Before
+ * Deno 2.9 that needed `--allow-run`, and the question would hold up the exit.
+ */
+function signalsItself(host: DenoHost): boolean {
+  const [major = 0, minor = 0] = host.version.deno.split('.').map(Number);
+  if (major > 2 || (major === 2 && minor >= 9)) return true;
+  return host.permissions?.querySync({ name: 'run' }).state === 'granted';
+}
 
 /**
  * Creates {@linkcode IRuntimeServices} backed by Deno APIs.
@@ -296,7 +308,7 @@ export function createDenoRuntimeServices(
   // itself. SIGTERM cannot be passed on the same way, because the watcher sends
   // SIGTERM before each restart, so the first edit would end it.
   const exit = (code?: number): never => {
-    if (hungUp && host.kill !== undefined && host.pid !== undefined) {
+    if (hungUp && host.kill !== undefined && host.pid !== undefined && signalsItself(host)) {
       try {
         for (const listener of hangUpListeners.splice(0)) {
           host.removeSignalListener?.('SIGHUP', listener);

@@ -317,11 +317,12 @@ describe('createDenoRuntimeServices — mtime null branch', () => {
 // ---------------------------------------------------------------------------
 
 /** A host that keeps its signal listeners as Deno does, and records how the process ends. */
-function signalHost(onKill: () => void = () => {}) {
+function signalHost(onKill: () => void = () => {}, overrides: Partial<DenoHost> = {}) {
   const listeners: { signal: RuntimeSignal; handler: () => void }[] = [];
   const calls: string[] = [];
   const host = createFakeDenoHost({
     pid: 42,
+    version: { deno: '2.9.0' },
     addSignalListener: (signal, handler) => void listeners.push({ signal, handler }),
     removeSignalListener: (signal, handler) => {
       const at = listeners.findIndex((one) => one.signal === signal && one.handler === handler);
@@ -336,6 +337,7 @@ function signalHost(onKill: () => void = () => {}) {
       calls.push(`exit ${code}`);
       throw new Error(`exit ${code}`);
     },
+    ...overrides,
   });
   return { host, listeners, calls };
 }
@@ -415,6 +417,29 @@ describe('createDenoRuntimeServices | onSignal', () => {
     expect(() => services.exit(1)).toThrow('exit 1');
 
     expect(calls).toEqual(['exit 1']);
+  });
+
+  // Deno before 2.9 asks for the run permission even for the process's own id.
+  it.each([
+    ['2.8.5', undefined, false],
+    ['2.8.5', 'prompt', false],
+    ['2.8.5', 'denied', false],
+    ['2.8.5', 'granted', true],
+    ['2.9.0', 'prompt', true],
+    ['2.10.1', 'prompt', true],
+    ['3.0.0', undefined, true],
+  ])('on Deno %s with the run permission %s, signals itself: %s', (deno, state, signals) => {
+    const { host, listeners, calls } = signalHost(() => {}, {
+      version: { deno },
+      ...(state === undefined ? {} : { permissions: { querySync: () => ({ state }) } }),
+    });
+    const services = createDenoRuntimeServices(host);
+    services.onSignal?.('SIGHUP', () => {});
+
+    for (const { handler } of [...listeners]) handler();
+    expect(() => services.exit(0)).toThrow('exit 0');
+
+    expect(calls).toEqual([...(signals ? ['kill 42 SIGHUP, listeners left: '] : []), 'exit 0']);
   });
 
   it('exits plainly after SIGHUP on a host that cannot send signals', () => {
