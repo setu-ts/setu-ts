@@ -375,7 +375,6 @@ export class RedisLock implements IDistributedLock {
     claim.releasing = withDeadline(
       async (deadline) => {
         const signal = AbortSignal.any([claim.stop.signal, deadline]);
-        if (signal.aborted) return;
         const stopped = Promise.withResolvers<void>();
         const onAbort = (): void => {
           if (deadline.aborted) stopped.reject(deadline.reason);

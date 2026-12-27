@@ -649,4 +649,87 @@ describe('RedisLock uncertain claims', () => {
       client.reset();
     }
   });
+
+  it('an acquire that waits for an old release rejects when the lock is disconnected', async () => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    const set = vi.spyOn(client, 'set').mockRejectedValueOnce(new Error('SET did not answer'));
+    vi.spyOn(client, 'eval').mockImplementation(() => new Promise(() => {}));
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+    await lock.connect();
+    await expect(lock.acquire('key', 5000)).rejects.toThrow('SET did not answer');
+    const acquiring = expect(lock.acquire('key', 5000)).rejects.toThrow('not connected');
+    await lock.disconnect();
+    await acquiring;
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(runtime.getPendingTimerCount()).toBe(0);
+  });
+
+  it('a SET that fails after the lock was disconnected starts no recovery', async () => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    const answer = Promise.withResolvers<'OK' | null>();
+    vi.spyOn(client, 'set').mockReturnValueOnce(answer.promise);
+    const release = vi.spyOn(client, 'eval');
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+    await lock.connect();
+    const acquiring = expect(lock.acquire('key', 5000)).rejects.toThrow('Connection closed');
+    await lock.disconnect();
+    answer.reject(new Error('Connection closed'));
+    await acquiring;
+    expect(release).not.toHaveBeenCalled();
+    expect(runtime.getPendingTimerCount()).toBe(0);
+  });
+
+  it.each([undefined, '', 'QUEUED', 1, true])(
+    'treats the SET answer %j as a failed acquire and releases the claim',
+    async (answer) => {
+      const runtime = new FakeRuntime();
+      const client = new FakeRedisClient();
+      vi.spyOn(client, 'set').mockResolvedValueOnce(answer as never);
+      const release = vi.spyOn(client, 'eval');
+      const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+      await lock.connect();
+      await expect(lock.acquire('key', 5000)).rejects.toThrow('unusable answer');
+      expect(release).toHaveBeenCalledTimes(1);
+      await lock.disconnect();
+    },
+  );
+
+  it('sends the release again when its answer cannot be used', async () => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    vi.spyOn(client, 'set').mockRejectedValueOnce(new Error('SET did not answer'));
+    const release = vi.spyOn(client, 'eval').mockResolvedValueOnce('?' as never);
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client });
+    await lock.connect();
+    await expect(lock.acquire('key', 5000)).rejects.toThrow('SET did not answer');
+    await runtime.advanceTo(runtime.now() + 1000);
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(runtime.getPendingTimerCount()).toBe(0);
+    await lock.disconnect();
+  });
+
+  it.each([
+    [{ acquireTimeoutMs: 100, commandTimeoutMs: 700 }, 100],
+    [{ acquireTimeoutMs: 0, commandTimeoutMs: 700 }, 700],
+    [{ acquireTimeoutMs: 0, commandTimeoutMs: 0 }, 5000],
+  ])('bounds the release of a lost claim with %j to %i ms', async (bounds, limit) => {
+    const runtime = new FakeRuntime();
+    const client = new FakeRedisClient();
+    vi.spyOn(client, 'set').mockRejectedValueOnce(new Error('SET did not answer'));
+    vi.spyOn(client, 'eval').mockImplementation(() => new Promise(() => {}));
+    const lock = new RedisLock({ runtime, url: 'redis://localhost:6379', client, ...bounds });
+    await lock.connect();
+    await expect(lock.acquire('key', 60_000)).rejects.toThrow('SET did not answer');
+    const settled = vi.fn();
+    const acquiring = expect(lock.acquire('key', 60_000).finally(settled)).rejects.toThrow(
+      'release timed out',
+    );
+    await runtime.advanceTo(runtime.now() + limit - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await runtime.advanceTo(runtime.now() + 1);
+    await acquiring;
+    await lock.disconnect();
+  });
 });
