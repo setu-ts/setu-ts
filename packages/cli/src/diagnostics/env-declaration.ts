@@ -26,7 +26,14 @@
  * @module
  */
 import type { AstNode } from './ast.ts';
-import { identifierName, isNode, nodeList, stringValue, unwrapValue } from './ast.ts';
+import {
+  identifierName,
+  isNode,
+  nodeList,
+  stringValue,
+  unwrapValue,
+  VALUE_WRAPPERS,
+} from './ast.ts';
 import { loadConfigParser, parseFile } from './config-ast.ts';
 import { DEVTOOL_SOURCES_MODULE, GENERATED_PLUGIN_LISTS } from '../constants.ts';
 import { findDelegatedCreateApp } from './delegated-create-app.ts';
@@ -99,6 +106,12 @@ const SPREAD_WORK_LIMIT = 10_000;
 
 /** How deep the spread analysis may follow nested literals before refusing. */
 const SPREAD_DEPTH_LIMIT = 64;
+
+/** How many type wrappers (`x!`, `x as T`) one value may stand in, since each reading passes them all. */
+const WRAPPER_LIMIT = 64;
+
+/** The longest dotenv path read, since each call that names one checks it again. */
+const PATH_LENGTH_LIMIT = 1_024;
 
 /** Whether a recognised factory is a starter, so its options live at `config`. */
 function isStarter(name: string): boolean {
@@ -186,7 +199,7 @@ interface WalkFacts {
   devtoolParameter: boolean;
   /** Whether a devtool value is used in a way the CLI never writes, which could change it. */
   devtoolChangeable: boolean;
-  /** A recognised function was used in a way that could alias it. */
+  /** A recognised function could be aliased, or a value stands in too many type wrappers. */
   misused: boolean;
   /** Where the name `envFilePath` occurs outside a type: the node holding each use. */
   readonly nameUses: Set<AstNode>;
@@ -233,6 +246,8 @@ interface WalkFrame {
   readonly constKind: string | undefined;
   /** The `for … of` loops around this node, innermost first. */
   readonly loop: LoopScope | undefined;
+  /** How many type wrappers directly hold this node. */
+  readonly wrappers: number;
 }
 
 /** The name a `for … of` loop binds and the list it reads. */
@@ -261,6 +276,7 @@ function rootFrame(program: AstNode): WalkFrame {
     inOptions: false,
     constKind: undefined,
     loop: undefined,
+    wrappers: 0,
   };
 }
 
@@ -441,6 +457,7 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
       inspectText(frame, facts);
     }
 
+    if (frame.wrappers > WRAPPER_LIMIT) facts.misused = true;
     collectComposition(frame, facts);
     facts.devtoolChangeable ||= changesDevtoolValue(frame);
 
@@ -461,6 +478,7 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
             ? node.kind
             : frame.constKind,
         loop: field === 'body' ? loopScope(node, frame.loop) : frame.loop,
+        wrappers: VALUE_WRAPPERS.has(node.type) ? frame.wrappers + 1 : 0,
       };
       if (Array.isArray(value)) {
         for (const child of nodeList(value)) stack.push({ node: child, ...common });
@@ -649,7 +667,7 @@ function isLocalList(
   depth: number,
 ): boolean {
   const node = unwrapValue(value);
-  facts.spreadWork += 1;
+  facts.spreadWork += 1 + nodeList(node?.elements).length;
   if (node === undefined || depth > SPREAD_DEPTH_LIMIT || facts.spreadWork > SPREAD_WORK_LIMIT)
     return false;
   const every = (parts: readonly unknown[]): boolean =>
@@ -822,12 +840,17 @@ function templateCooked(node: AstNode): string | undefined {
   return typeof cooked?.cooked === 'string' ? cooked.cooked : undefined;
 }
 
+/** One declared path when it is valid. */
+function validPath(value: string): string | undefined {
+  if (value.length > PATH_LENGTH_LIMIT) return undefined;
+  const read = readEnvFilePath(value);
+  return read.ok ? read.path : undefined;
+}
+
 /** One path as a declaration: validated, or `unreadable` when refused. */
 function pathDeclaration(value: string): EnvFileDeclaration {
-  const read = readEnvFilePath(value);
-  return read.ok && read.path !== undefined
-    ? { kind: 'paths', paths: [read.path] }
-    : { kind: 'unreadable' };
+  const path = validPath(value);
+  return path === undefined ? { kind: 'unreadable' } : { kind: 'paths', paths: [path] };
 }
 
 /**
@@ -864,9 +887,9 @@ function declaredPaths(node: AstNode, facts: WalkFacts): EnvFileDeclaration {
             ? templateCooked(entry.node)
             : undefined;
       if (text === undefined) return { kind: 'unreadable' };
-      const read = readEnvFilePath(text);
-      if (!read.ok || read.path === undefined) return { kind: 'unreadable' };
-      paths.push(read.path);
+      const path = validPath(text);
+      if (path === undefined) return { kind: 'unreadable' };
+      paths.push(path);
     }
     return { kind: 'paths', paths };
   }
@@ -1249,8 +1272,12 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
     (local) => facts.declarations.get(local)?.count !== 1,
   );
   if (facts.misused || shadowed) return { kind: 'unreadable' };
-  const answers = facts.calls.map((call) => resolveCall(call, facts));
-  if (answers.some((answer) => answer.kind === 'unreadable')) return { kind: 'unreadable' };
+  const answers: CallAnswer[] = [];
+  for (const call of facts.calls) {
+    const answer = resolveCall(call, facts);
+    if (answer.kind === 'unreadable') return { kind: 'unreadable' };
+    answers.push(answer);
+  }
   const definite = answers.filter(
     (answer): answer is Definite => answer.kind === 'paths' || answer.kind === 'absent',
   );

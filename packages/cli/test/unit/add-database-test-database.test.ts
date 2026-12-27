@@ -116,7 +116,7 @@ describe('setu add database and the test database', () => {
     expect(p.read('.env.test')).toBe('OTHER=1\n');
     expect(p.out.join('\n')).toContain(`add DATABASE_URL=${POSTGRES} there.\n`);
     expect(p.out.join('\n')).toContain(
-      'no database of their own until .env.test names one as DATABASE_URL: those that start the application stop with an error.',
+      'no database of their own until .env.test names one as DATABASE_URL: those that use test/support/app.ts or test/support/server.ts stop with an error.',
     );
     expect(p.out.join('\n')).not.toContain('The tests have their own database');
   });
@@ -130,7 +130,17 @@ describe('setu add database and the test database', () => {
       expect(p.out.join('\n')).toContain(
         'when .env.test names no DATABASE_URL, its address contains ${, or process.env.DATABASE_URL is another address.',
       );
+      const other = file === APP_SUPPORT_PATH ? TEST_SERVER_PATH : APP_SUPPORT_PATH;
+      expect(p.out.join('\n')).toContain(`: those that use ${other} stop with an error.`);
     }
+  });
+
+  it('promises no stop when no support file checks the address', async () => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) await p.write(file, 'export {};\n');
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out.join('\n')).toContain('until .env.test names one as DATABASE_URL. Then run');
   });
 
   it.each(['#DATABASE_URL=', 'DATABASE_URL= # '])(
@@ -171,7 +181,7 @@ describe('setu add database and the test database', () => {
     expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
     expect(p.has('.env.test')).toBe(false);
     expect(p.out.join('\n')).toContain(
-      'no database of their own while setu.config.ts names .env.test: those that start the application stop with an error.',
+      'no database of their own while setu.config.ts names .env.test: those that use test/support/app.ts or test/support/server.ts stop with an error.',
     );
     expect(p.out.join('\n')).toContain(
       'Take it out of setu.config.ts, then run this command again.',

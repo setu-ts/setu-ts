@@ -1017,6 +1017,30 @@ describe('the walk ends on hostile shapes', () => {
     expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
   });
 
+  it('reads a path of 1,024 characters and refuses a longer one', async () => {
+    for (const value of ['envFilePath: P', 'envFilePath: [P]']) {
+      const source = (length: number): string =>
+        `${CONFIG_ONLY_IMPORT}\nconst P = '${'a'.repeat(length)}';\nConfigPlugin({ ${value} });`;
+      expect((await envFileDeclaration(source(1_024))).kind).toBe('paths');
+      expect(await envFileDeclaration(source(1_025))).toEqual(UNREADABLE);
+    }
+  });
+
+  it('reads a value inside 64 type wrappers and refuses one inside more', async () => {
+    const source = (count: number): string =>
+      `${CONFIG_ONLY_IMPORT}\nConfigPlugin({ envFilePath: '.env.local'${'!'.repeat(count)} });`;
+    expect(await envFileDeclaration(source(64))).toEqual(PATHS_LOCAL);
+    expect(await envFileDeclaration(source(65))).toEqual(UNREADABLE);
+  });
+
+  it('refuses a long list scanned again by many register() calls', async () => {
+    const source = (calls: number): string =>
+      `const list = [${'1, '.repeat(3_000)}];\n` +
+      `for (const plugin of list) { ${'app.register(plugin);'.repeat(calls)} }`;
+    expect(await envFileDeclaration(source(1))).toEqual({ kind: 'absent' });
+    expect(await envFileDeclaration(source(4))).toEqual(UNREADABLE);
+  });
+
   it('answers a chain in which each constant names the one before it twice', async () => {
     const lines = [CONFIG_ONLY_IMPORT, 'const c0 = { x: 1 };'];
     for (let index = 1; index < 60; index++)
