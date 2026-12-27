@@ -25,15 +25,26 @@ import type {
   SubscribeOptions,
   TimerHandle,
 } from '@setu-ts/common';
+import { checkMessageTopic } from '@setu-ts/common';
 import type { OpenInbox, ReplyInbox } from './inbox.ts';
 import { RemoteHandlerError, RequestTimeoutError } from '../errors.ts';
 import { describeError, describeLogText } from './describe-error.ts';
+import { SerializedMessage } from './serialized-message.ts';
 
 /** Default reply wait budget when {@link RequestOptions.timeoutMs} is omitted. */
 const DEFAULT_TIMEOUT_MS = 5000;
 
 /** Opens a request may try before refusing, when each inbox it gets is retired first. */
 const MAX_INBOX_ACQUIRE_ATTEMPTS = 3;
+
+/**
+ * How far a responder's clock may be past a request's expiry before the
+ * request is dropped. It absorbs ordinary clock differences between machines.
+ */
+const EXPIRY_TOLERANCE_MS = 5000;
+
+/** What the caller learns when the responder's result cannot be sent. */
+const UNSERIALIZABLE_RESULT = 'The responder returned a result that cannot be serialized';
 
 /**
  * Prefix separating the RPC channel from plain pub/sub on the same topic.
@@ -44,7 +55,7 @@ const MAX_INBOX_ACQUIRE_ATTEMPTS = 3;
 const RR_REQUEST_PREFIX = 'rr.req.';
 
 /** Derives the RPC channel a request travels on from its caller-facing topic. */
-function requestChannel(topic: string): string {
+export function requestChannel(topic: string): string {
   return `${RR_REQUEST_PREFIX}${topic}`;
 }
 
@@ -53,6 +64,11 @@ interface RequestEnvelope {
   readonly kind: 'rr-request';
   readonly correlationId: string;
   readonly replyTo: string;
+  /**
+   * Wall-clock milliseconds after which the caller has given up. Absent from a
+   * request sent by an older version, which then never expires.
+   */
+  readonly expiresAt?: number;
   readonly payload: unknown;
 }
 
@@ -87,12 +103,35 @@ export interface RequestReplyDeps {
     message: unknown,
     headers?: Readonly<Record<string, string>>,
   ): Promise<void>;
+  /**
+   * Sends a serialized reply to a reply address. Left out, `publish` does; a
+   * broker supplies it when publishing would create a missing address.
+   */
+  publishReply?(address: string, reply: SerializedMessage): Promise<void>;
+  /**
+   * Whether a request's reply address can be one of this broker's: a reply
+   * inbox, or a valid topic where the requester's configuration names it.
+   */
+  isReplyAddress?(address: string): boolean;
+  /**
+   * Whether a reply could not be sent because of an outage, or was refused for a
+   * reason that will pass. Only then does the request come back; any other
+   * failure would repeat with every attempt.
+   */
+  isOutage?(error: unknown): Promise<boolean>;
   /** Subscribe to a topic (the broker's own `subscribe`). */
   subscribe(
     topic: string,
     handler: (message: unknown, metadata: MessageMetadata) => void | Promise<void>,
     options?: SubscribeOptions,
   ): Promise<ISubscription>;
+  /**
+   * Serializes a reply with the broker's serializer, before it is published,
+   * so a result that cannot be written is told apart from a transport failure.
+   */
+  serialize(message: unknown): string;
+  /** Wall clock in milliseconds (the broker's `runtime.now`). */
+  now(): number;
   /** Correlation-id source (the broker's `runtime.uuid`). */
   uuid(): string;
   /** Timer scheduling (the broker's `runtime.setTimeout`). */
@@ -119,6 +158,26 @@ function isRequestEnvelope(value: unknown): value is RequestEnvelope {
     typeof value === 'object' &&
     value !== null &&
     (value as { kind?: unknown }).kind === 'rr-request'
+  );
+}
+
+/**
+ * Whether the fields a responder acts on have the shape a request has. The
+ * reply address in particular comes from the message, so it is checked before
+ * the handler runs.
+ */
+function isAnswerable(envelope: RequestEnvelope): boolean {
+  const { correlationId, replyTo, expiresAt } = envelope as {
+    readonly correlationId: unknown;
+    readonly replyTo: unknown;
+    readonly expiresAt?: unknown;
+  };
+  return (
+    typeof correlationId === 'string' &&
+    correlationId !== '' &&
+    typeof replyTo === 'string' &&
+    replyTo !== '' &&
+    (expiresAt === undefined || (typeof expiresAt === 'number' && Number.isFinite(expiresAt)))
   );
 }
 
@@ -170,6 +229,7 @@ export class RequestReplyCore {
    * @param message - The request payload
    * @param options - Reply timeout behavior
    * @returns The reply payload
+   * @throws {TypeError} When the topic is not a non-empty string
    * @throws {RequestTimeoutError} When no reply arrives within `timeoutMs` of
    *   this call, which covers opening the reply inbox and publishing
    * @throws {Error} When `close()` runs before the reply arrives
@@ -183,7 +243,9 @@ export class RequestReplyCore {
     options?: RequestOptions,
     headers?: Readonly<Record<string, string>>,
   ): Promise<TRes> {
+    checkMessageTopic(topic);
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const expiresAt = this.#deps.now() + timeoutMs;
     let correlationId: string | undefined = undefined;
 
     // The deadline runs from this call, so a reply inbox that never finishes
@@ -231,6 +293,7 @@ export class RequestReplyCore {
       kind: 'rr-request',
       correlationId,
       replyTo: inbox.address,
+      expiresAt,
       payload: message,
     };
 
@@ -281,6 +344,14 @@ export class RequestReplyCore {
    * RequestReplyDeps.warn} in the responder's own process — one line naming
    * the topic and the failure, when a reporter is configured.
    *
+   * The handler does not run for a request whose caller gave up more than
+   * five seconds ago, whose envelope is malformed, or whose reply address
+   * cannot be used: each finishes with one warning and no reply. A result that
+   * cannot be serialized is answered once, as a failure. A reply the broker
+   * refuses ends the request with one warning. Only an outage while the reply
+   * is sent, or a refusal that will pass, makes the transport deliver the request
+   * again.
+   *
    * @param topic - The request topic to respond on
    * @param handler - Invoked per request; its result is returned to the caller
    * @param options - Consumer group behavior (load-balance competing responders)
@@ -314,7 +385,23 @@ export class RequestReplyCore {
         if (!isRequestEnvelope(message)) {
           return;
         }
-        const { correlationId, replyTo, payload } = message;
+        if (!isAnswerable(message)) {
+          this.#warn(`Messaging responder ignored a malformed request on topic "${topic}"`);
+          return;
+        }
+        const { correlationId, replyTo, payload, expiresAt } = message;
+        if (this.#deps.isReplyAddress?.(replyTo) === false) {
+          this.#warn(
+            `Messaging responder ignored a request on topic "${topic}": its reply address cannot be used`,
+          );
+          return;
+        }
+        if (expiresAt !== undefined && this.#deps.now() > expiresAt + EXPIRY_TOLERANCE_MS) {
+          this.#warn(
+            `Messaging responder skipped an expired request on topic "${topic}": its caller stopped waiting`,
+          );
+          return;
+        }
         let response: ReplyEnvelope;
         try {
           const result = await handler(payload, metadata);
@@ -328,20 +415,54 @@ export class RequestReplyCore {
           // The topic is application text, so the whole line goes through the
           // same normalising bound the dead-letter lines use; the reply
           // envelope is built above and is unchanged by a reporter that throws.
-          try {
-            this.#deps.warn?.(
-              describeLogText(
-                `Messaging responder failed on topic "${topic}": ${describeError(err)}`,
-              ),
-            );
-          } catch {
-            /* Reporting cannot prevent the reply. */
-          }
+          this.#warn(`Messaging responder failed on topic "${topic}": ${describeError(err)}`);
         }
-        await this.#deps.publish(replyTo, response);
+        const text = this.#writeReply(topic, response);
+        if (text === undefined) return;
+        try {
+          if (this.#deps.publishReply !== undefined) await this.#deps.publishReply(replyTo, text);
+          else await this.#deps.publish(replyTo, text);
+        } catch (err) {
+          if (this.#deps.isOutage === undefined || (await this.#deps.isOutage(err))) throw err;
+          this.#warn(
+            `Messaging responder on topic "${topic}" could not send its reply: ${describeError(err)}`,
+          );
+        }
       },
       competing,
     );
+  }
+
+  /**
+   * Serializes a reply. A result that cannot be written becomes a failed
+   * reply; when even that cannot be written there is nothing to send, and the
+   * caller's own deadline ends its wait.
+   */
+  #writeReply(topic: string, response: ReplyEnvelope): SerializedMessage | undefined {
+    try {
+      return new SerializedMessage(this.#deps.serialize(response));
+    } catch (err) {
+      this.#warn(
+        `Messaging responder on topic "${topic}" returned a result that cannot be serialized: ${describeError(err)}`,
+      );
+    }
+    const { kind, correlationId } = response;
+    try {
+      return new SerializedMessage(
+        this.#deps.serialize({ kind, correlationId, ok: false, error: UNSERIALIZABLE_RESULT }),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Reports one line; a reporter that throws changes nothing. */
+  #warn(text: string): void {
+    try {
+      this.#deps.warn?.(describeLogText(text));
+    } catch {
+      /* Reporting cannot change a delivery. */
+    }
   }
 
   /**

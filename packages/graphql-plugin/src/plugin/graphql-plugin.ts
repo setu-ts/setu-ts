@@ -6,6 +6,7 @@
 
 import type {
   ICacheStore,
+  ILogger,
   IPlugin,
   IPluginContext,
   IRuntimeServices,
@@ -191,9 +192,16 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
         const cacheStore = ctx.services.has(CAP.CACHE)
           ? ctx.services.get<ICacheStore>(CAP.CACHE)
           : null;
-        const apqOpts: { ttlSeconds?: number; maxEntries?: number } = {};
+        const apqOpts: {
+          ttlSeconds?: number;
+          maxEntries?: number;
+          logger?: Pick<ILogger, 'warn'>;
+        } = {};
         if (apq.ttlSeconds !== undefined) apqOpts.ttlSeconds = apq.ttlSeconds;
         if (apq.maxEntries !== undefined) apqOpts.maxEntries = apq.maxEntries;
+        // A persisted query the cache store cannot take is reported through
+        // the logger the route handler uses.
+        if (logger !== undefined) apqOpts.logger = logger;
         apqResolver = new ApqResolver(cacheStore, runtimeServices.subtle, apqOpts);
       }
 

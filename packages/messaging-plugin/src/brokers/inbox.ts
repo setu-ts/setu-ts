@@ -19,6 +19,19 @@ import type { ISubscription, MessageMetadata, SubscribeOptions } from '@setu-ts/
 /** Prefix of every reply-inbox topic {@link createTopicInbox} mints. */
 const TOPIC_INBOX_PREFIX = 'rr.inbox.';
 
+/** One such address. It comes back in a request, so no other character may be in it. */
+const TOPIC_INBOX = /^rr\.inbox\.[\w-]{1,64}$/;
+
+/**
+ * Whether an address has the form {@linkcode createTopicInbox} gives.
+ *
+ * @param address - The reply address of a request
+ * @returns `true` for the address of a reply inbox
+ */
+export function isTopicInboxAddress(address: string): boolean {
+  return TOPIC_INBOX.test(address);
+}
+
 /**
  * The marker that a subscription is the broker's OWN reply inbox — transient
  * (exclusive + auto-delete), never durable.

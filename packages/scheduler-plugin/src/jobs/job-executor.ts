@@ -188,8 +188,11 @@ interface RunOptions {
   attempts?: SchedulerAttemptObserver | undefined;
 }
 
-/** Internal fire result; exhausted retries still reject and are classified by the caller. */
-export type RunOutcome = 'succeeded' | 'failed' | 'cancelled';
+/**
+ * Internal fire result; exhausted retries still reject and are classified by the caller.
+ * `not-started` means the signal came before the handler's first call.
+ */
+export type RunOutcome = 'succeeded' | 'failed' | 'cancelled' | 'not-started';
 
 /**
  * Runs a handler with retry and backoff.
@@ -200,7 +203,8 @@ export type RunOutcome = 'succeeded' | 'failed' | 'cancelled';
  * @param data - Optional payload
  * @param retry - Optional retry configuration
  * @param options - Runtime and optional logger
- * @returns `succeeded`, or `cancelled` before a final outcome
+ * @returns `succeeded`; `cancelled` when stopped before a final outcome; `not-started` when stopped
+ *   before the first attempt
  * @throws The handler's error when retries are exhausted (the `failed` outcome)
  */
 export async function run<T = unknown>(
@@ -245,7 +249,13 @@ export async function run<T = unknown>(
       return 'succeeded';
     } catch (error) {
       if (attempt < limit) {
-        if (signal?.aborted) return 'cancelled';
+        if (signal?.aborted) {
+          logger?.warn(`Job '${jobName}' attempt ${attempt} failed and is not retried`, {
+            error: error instanceof Error ? error.message : String(error),
+            reason: 'the job or the scheduler was stopped',
+          });
+          return 'cancelled';
+        }
         const backoffMs = retry !== undefined ? computeBackoffMs(attempt, retry) : 1000;
         logger?.warn(`Job '${jobName}' attempt ${attempt} failed, retrying in ${backoffMs}ms`, {
           error: error instanceof Error ? error.message : String(error),
@@ -259,7 +269,7 @@ export async function run<T = unknown>(
       }
     }
   }
-  return 'cancelled';
+  return attempt === 0 ? 'not-started' : 'cancelled';
 }
 
 /**

@@ -26,7 +26,7 @@ spec:
     spec:
       serviceAccountName: setu-setu-ts
       automountServiceAccountToken: true
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         fsGroup: 1000

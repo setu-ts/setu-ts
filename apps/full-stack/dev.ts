@@ -28,6 +28,8 @@ const BASE = '/__vite/';
 const runtime: IRuntimeServices = createRuntimeServices();
 const port = Number(runtime.env.PORT || '3000');
 const vitePort = Number(runtime.env.VITE_PORT || '5173');
+// This machine only. DEV_HOST=0.0.0.0 opens the port to a network you trust.
+const hostname = runtime.env.DEV_HOST || '127.0.0.1';
 
 // A file module always has a directory; the fallback only satisfies the type.
 const root = import.meta.dirname ?? '.';
@@ -72,6 +74,18 @@ try {
 
 const viteServer = server;
 
+// Allows what Vite allows on its own port: localhost, an IP address, or a name in
+// server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.
+function isAllowedHost(host: string): boolean {
+  const allowed = viteServer.config.server.allowedHosts ?? [];
+  if (allowed === true || host === 'localhost' || host.endsWith('.localhost')) return true;
+  // A URL writes an IPv4 host as four numbers and an IPv6 host in brackets.
+  if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) return true;
+  return allowed.some((name) =>
+    name.startsWith('.') ? host === name.slice(1) || host.endsWith(name) : host === name,
+  );
+}
+
 // Re-read on every request, so an edited route is served without a restart.
 const loadServerBuild = async (): Promise<ServerBuild> =>
   (await viteServer.ssrLoadModule('virtual:react-router/server-build')) as ServerBuild;
@@ -95,6 +109,18 @@ async function boot() {
       });
     },
   });
+
+  app.middleware.add(
+    (ctx, next) => {
+      const host = new URL(ctx.request.url).hostname;
+      if (isAllowedHost(host)) return next();
+      ctx.response
+        .status(403)
+        .text(`Host ${JSON.stringify(host)} is not in server.allowedHosts (vite.config.ts).`);
+      return Promise.resolve();
+    },
+    { priority: -1, name: 'development-hosts' },
+  );
 
   app.router.get(`${BASE}*`, async (ctx) => {
     const url = new URL(ctx.request.url);
@@ -132,7 +158,7 @@ async function boot() {
     });
   }
 
-  await app.start({ port, drainTimeoutMs: 10_000 });
+  await app.start({ port, hostname, drainTimeoutMs: 10_000 });
   // The same seed as main.ts, after start() connects the database.
   await seedProducts(app.services.get<IDatabaseService>(CAPABILITIES.DATABASE));
   console.log(`Listening on http://localhost:${port}/`);

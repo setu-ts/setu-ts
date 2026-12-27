@@ -15,11 +15,13 @@ import type {
   PathPattern,
 } from '@setu-ts/common';
 import {
+  appendVary,
   createPathMatcher,
   replaceTenant,
   respondWithError,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
+  TENANT_HEADERS_STATE_KEY,
   tenantBindingMismatch,
 } from '@setu-ts/common';
 import { REGISTRY_UNAVAILABLE_DETAIL, REGISTRY_UNAVAILABLE_TITLE } from '../errors.ts';
@@ -89,6 +91,38 @@ interface TenantMiddlewareOptions {
 }
 
 /**
+ * The `Vary` names for every length of a resolver chain.
+ *
+ * Entry `n` lists the headers the first `n` resolvers declare through
+ * {@linkcode ITenantResolver.varyHeaders}, each once (names compare
+ * case-insensitively and the first spelling is kept), and is absent when none
+ * of them declares a header. Entry `0` is always absent.
+ *
+ * @param declarations - What each resolver of the chain declares, in order
+ * @returns One entry per chain length, from zero to the whole chain
+ */
+function varyNamesByChainLength(
+  declarations: readonly ITenantResolver['varyHeaders'][],
+): (readonly string[] | undefined)[] {
+  const byLength: (readonly string[] | undefined)[] = [];
+  const seen = new Set<string>();
+  let names: readonly string[] | undefined;
+  byLength.push(names);
+  for (const declared of declarations) {
+    if (declared !== undefined) {
+      for (const header of declared) {
+        const key = header.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        names = names === undefined ? [header] : [...names, header];
+      }
+    }
+    byLength.push(names);
+  }
+  return byLength;
+}
+
+/**
  * Factory that creates a middleware function resolving the tenant and attaching
  * it to `ctx.request.tenant`.
  *
@@ -103,6 +137,16 @@ interface TenantMiddlewareOptions {
  *
  * A throwing resolver is caught, warned (when logger is present), treated as
  * `none()`, and the chain continues to the next resolver.
+ *
+ * Every resolver the chain consulted read its headers to answer, found or
+ * not, so before the middleware answers or calls `next()` it names in `Vary`
+ * each consulted resolver's {@linkcode ITenantResolver.varyHeaders}, keeping
+ * what was already named there. When the resolver that answered declares one header, and that header
+ * held the tenant id and nothing else, its name is recorded under `TENANT_HEADERS_STATE_KEY` for a
+ * response cache that keys on the tenant. A resolver after the one that answered was not
+ * consulted and adds nothing, an excluded path adds nothing, and a resolver
+ * without the member adds nothing. The names are resolved from the chain once
+ * here, not per request.
  *
  * With a `check` (the plugin's `tenants` registry, M127) the FIRST resolved id
  * is checked before the request carries it — the chain is not re-entered on a
@@ -130,6 +174,8 @@ export function tenantMiddleware({
   // loop this middleware used to run, and owns the `lastIndex` reset a
   // `g`/`y`-flagged pattern needs (see `@setu-ts/common`).
   const isExcluded = createPathMatcher(options?.exclude ?? DEFAULT_EXCLUDED_PATHS);
+  const declarations = resolvers.map((resolver) => resolver.varyHeaders);
+  const varyByConsulted = varyNamesByChainLength(declarations);
 
   return async (ctx: IRequestContext, next: NextFunction) => {
     // Excluded paths skip the middleware body entirely — no resolver runs, no
@@ -143,8 +189,10 @@ export function tenantMiddleware({
 
     // Resolve tenant by chaining resolvers; first `Some` wins.
     let resolved: ITenant | undefined;
+    let consulted = 0;
 
     for (let i = 0; i < resolvers.length; i++) {
+      consulted = i + 1;
       const resolver = resolvers[i];
       try {
         const result = await resolver.resolve(ctx.request);
@@ -159,6 +207,23 @@ export function tenantMiddleware({
             error: String(err),
           });
         }
+      }
+    }
+
+    // Every answer below depends on the headers the consulted resolvers read,
+    // whichever way it goes.
+    const vary = varyByConsulted[consulted];
+    if (vary !== undefined) {
+      for (const header of vary) appendVary(ctx.response, header);
+      // Of several headers, only the resolver knows which one it took the tenant from.
+      const [source, ...others] = declarations[consulted - 1] ?? [];
+      if (
+        resolved !== undefined &&
+        source !== undefined &&
+        others.length === 0 &&
+        ctx.request.headers.get(source) === resolved.id
+      ) {
+        ctx.state.set(TENANT_HEADERS_STATE_KEY, [source.toLowerCase()]);
       }
     }
 

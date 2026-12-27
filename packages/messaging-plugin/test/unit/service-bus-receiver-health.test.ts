@@ -8,7 +8,7 @@ import { serviceBusSdk } from '../fixtures/service-bus-sdk.ts';
 import { flushCloud, serviceBusTransport } from '../fixtures/cloud-transports.ts';
 
 describe('Service Bus receiver health', () => {
-  it('runs an application delivery while disconnect drains, without recording evidence', async () => {
+  it('gives back a delivery that arrives after disconnect began, without recording evidence', async () => {
     const clock = clockRuntime();
     const sdk = serviceBusSdk();
     const closeEntered = Promise.withResolvers<void>();
@@ -42,11 +42,10 @@ describe('Service Bus receiver health', () => {
       await closeEntered.promise;
       await application.processMessage({ body: '{}' });
       expect(await broker.reachability()).toBe(false);
-      // Settled normally: abandoning here would hand it straight back to this
-      // receiver and spend its delivery count on every round.
-      expect(handler).toHaveBeenCalledOnce();
-      expect(sdk.completeMessage).toHaveBeenCalledOnce();
-      expect(sdk.abandonMessage).not.toHaveBeenCalled();
+      // The receiver takes no further message, so it does not come back to this one.
+      expect(handler).not.toHaveBeenCalled();
+      expect(sdk.completeMessage).not.toHaveBeenCalled();
+      expect(sdk.abandonMessage).toHaveBeenCalledOnce();
     } finally {
       closeGate.resolve();
       await (closing ?? broker.disconnect());
@@ -55,7 +54,7 @@ describe('Service Bus receiver health', () => {
     }
   });
 
-  it('acknowledges a handler that finishes while disconnect waits for the reply inbox to close', async () => {
+  it('acknowledges a handler that finishes while disconnect waits for it', async () => {
     const clock = clockRuntime();
     const sdk = serviceBusSdk();
     const closeEntered = Promise.withResolvers<void>();
@@ -85,9 +84,10 @@ describe('Service Bus receiver health', () => {
       await flushCloud();
       expect(handler).toHaveBeenCalledOnce();
       closing = broker.disconnect();
-      await closeEntered.promise;
+      await flushCloud();
       release.resolve();
       await delivery;
+      await closeEntered.promise;
       expect(sdk.completeMessage).toHaveBeenCalledOnce();
       expect(sdk.abandonMessage).not.toHaveBeenCalled();
     } finally {
@@ -99,7 +99,7 @@ describe('Service Bus receiver health', () => {
     }
   });
 
-  it('settles a retry wait that ends while disconnect waits for the reply inbox to close', async () => {
+  it('gives a message that waits for its next attempt back at once when it disconnects', async () => {
     const clock = clockRuntime();
     const fake = serviceBusTransport();
     const broker = new ServiceBusBroker(clock.runtime, new JsonSerializer(), {
@@ -124,13 +124,11 @@ describe('Service Bus receiver health', () => {
         deadLetter: vi.fn(),
       });
       await flushCloud();
+      expect(nack).not.toHaveBeenCalled();
       closing = broker.disconnect();
+      await delivery;
       await flushCloud();
       expect(inbox!.close).toHaveBeenCalledOnce();
-      // Still waiting on its retry delay, so the settle below is the wait ending.
-      expect(nack).not.toHaveBeenCalled();
-      await clock.advance(100);
-      await delivery;
       expect(nack).toHaveBeenCalledOnce();
     } finally {
       closeGate.resolve();

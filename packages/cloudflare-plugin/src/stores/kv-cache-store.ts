@@ -102,6 +102,11 @@ export class KvCacheStore implements ICacheStore {
     this.#defaultTtlSeconds = options?.defaultTtlSeconds;
   }
 
+  /** The configured default TTL in seconds, if any. @since 0.15.0 */
+  get defaultTtlSeconds(): number | undefined {
+    return this.#defaultTtlSeconds;
+  }
+
   async get<T>(key: string): Promise<T | null> {
     const read = await this.#read<T>(key);
 

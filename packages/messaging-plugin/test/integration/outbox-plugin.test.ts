@@ -358,6 +358,36 @@ describe('MessagingPlugin outbox wiring', () => {
     expect(broker.calls.length).toBe(1);
   });
 
+  it.each(['before', 'after'] as const)(
+    'a stop ends the scheduled sweep after its current row, with the scheduler listed %s messaging',
+    async (position) => {
+      const broker = new RecordingBroker();
+      let release!: () => void;
+      broker.behaviour = () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      const app = buildApp({
+        outbox: { store: createDatabaseOutboxStore(), relay: { intervalMs: 20 } },
+        messaging: { broker: 'custom', instance: broker },
+        ...(position === 'after' ? { scheduler: false, extra: [SchedulerPlugin()] } : {}),
+      });
+      await app.start();
+      const db = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+      const outbox = app.services.get<IOutbox>(CAPABILITIES.OUTBOX);
+      // One transaction, so one page of the sweep holds all three rows.
+      await db.transaction(async (uow) => {
+        for (const n of [1, 2, 3]) await outbox.write(uow, orderPlaced, { n });
+      });
+      await waitFor(() => broker.calls.length === 1, 'the scheduled publish');
+      const stopping = app.stop();
+      await settle(30);
+      release();
+      await stopping;
+      expect(broker.calls.length).toBe(1);
+    },
+  );
+
   it('a publish rejected after the drain began records no attempt', async () => {
     const store = capturedStore();
     const broker = new RecordingBroker();

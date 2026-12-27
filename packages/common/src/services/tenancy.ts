@@ -187,6 +187,21 @@ export interface IMultiTenancyService {
  */
 export interface ITenantResolver {
   /**
+   * The request headers this resolver's answer depends on.
+   *
+   * The multi-tenancy plugin's middleware names them in the response's `Vary`
+   * header for every request on which it consulted the resolver, whether or
+   * not a tenant was found, so a shared cache keeps the answers to two values
+   * of a header apart. Leave it off a resolver that reads no request header
+   * (one that reads the URL). A resolver that reads `Authorization` can leave it
+   * off too: a shared cache stores such an answer only when the response says
+   * `public`, `s-maxage` or `must-revalidate`, and then the URL or host has to
+   * name the tenant.
+   *
+   * @since 0.15.0
+   */
+  readonly varyHeaders?: readonly string[];
+  /**
    * Resolves the request's tenant.
    *
    * @param request - The incoming request

@@ -43,9 +43,13 @@ describe('RedisStore injected client', () => {
   });
 
   it('keeps its error listener through QUIT, then detaches (N-4)', async () => {
-    const client = quitEmitsError(
+    const raw = quitEmitsError(
       eventClient(['get', 'set', 'del', 'exists', 'scan', 'quit', 'ping']),
     );
+    // Marked as made by a factory, so the store closes it.
+    const client = Object.assign(raw, {
+      [Symbol.for('@setu-ts/common.redis.created-by-factory')]: true,
+    });
     const reporter = { report: vi.fn(), recovered: vi.fn() };
     const store = new RedisStore('p', {
       client: client as never,

@@ -35,7 +35,7 @@ import type {
 import { resolveLock, resolveLockTimeouts } from '../lock/distributed-lock.ts';
 import type { ILifecyclableLock } from '../lock/distributed-lock.ts';
 import { withIngressBehaviors } from '../jobs/job-executor.ts';
-import { SchedulerService } from '../services/scheduler-service.ts';
+import { SchedulerService, resolveDrainTimeoutMs } from '../services/scheduler-service.ts';
 import type { SchedulerServiceOptions } from '../services/scheduler-service.ts';
 import {
   attachSchedulerCollector,
@@ -84,6 +84,8 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
   // M101a V8-24: both lock bounds are refused here, before any application
   // exists, rather than at `start()`.
   const { acquireTimeoutMs } = resolveLockTimeouts(options?.distributedLock);
+  // The drain bound is refused here for the same reason.
+  const drainTimeoutMs = resolveDrainTimeoutMs(options?.drainTimeoutMs);
 
   // The registration arms are split ONCE, here at plugin construction, so
   // `register` and the `onInit` hook each read a single list (the M70d arm
@@ -180,6 +182,27 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
         }),
       );
 
+      // Before anything opens: when a later step of the start fails, a refused declared job
+      // included, the kernel runs the close hooks registered so far. Such a start never ran
+      // `onStopping`, so the drain runs here first; after a normal stop it is the same, already
+      // settled drain. The collector is detached after it: an outcome recorded during the drain is
+      // still observed. M98k: detach FIRST, then clear collector state, so no late fire or attempt
+      // is observed and nothing repopulates a cleared collector.
+      let opened: SchedulerService | undefined = undefined;
+      let collector: SchedulerObservationCollector | null = null;
+      ctx.lifecycle.onClose(async () => {
+        if (opened !== undefined) {
+          await opened.drain();
+          detachSchedulerCollector(opened);
+          collector?.close();
+          await opened.disconnect();
+        }
+        const lifecycleLock = lock as ILifecyclableLock;
+        if (typeof lifecycleLock.disconnect === 'function') {
+          await lifecycleLock.disconnect();
+        }
+      });
+
       // Connect Redis lock if needed
       if (
         options?.distributedLock?.enabled &&
@@ -204,6 +227,7 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
         ttlMs: options?.distributedLock?.ttlMs,
         acquireTimeoutMs,
         defaultTimeZone,
+        drainTimeoutMs,
       };
       const service = declaredBehaviors
         ? new BehaviorChainSchedulerService(
@@ -214,6 +238,8 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
             behaviorFactories.length === 0 ? undefined : chainReady,
           )
         : new SchedulerService(ctx.runtime, lock, serviceOptions);
+
+      opened = service;
 
       // Connect the service
       await service.connect();
@@ -227,7 +253,7 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
       // replacement of the scheduler token is outside its coverage. Not
       // opted in, the source is inert (`disabled`) and nothing is attached:
       // every fire runs the pre-M98k path.
-      const collector =
+      collector =
         diagnostics === null
           ? null
           : new SchedulerObservationCollector(
@@ -265,20 +291,10 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
       const healthIndicator: HealthIndicatorFn = service.createHealthIndicator();
       ctx.health.register('scheduler', healthIndicator);
 
-      // Register lifecycle hook for cleanup. M98k: detach FIRST, then clear
-      // collector state — no late fire or attempt is observed and nothing
-      // repopulates a cleared collector.
-      ctx.lifecycle.onClose(async () => {
-        detachSchedulerCollector(service);
-        collector?.close();
-        await service.disconnect();
-
-        // Disconnect Redis lock if needed
-        const lifecycleLock = lock as ILifecyclableLock;
-        if (typeof lifecycleLock.disconnect === 'function') {
-          await lifecycleLock.disconnect();
-        }
-      });
+      // From the moment the application begins to stop, no job fires again,
+      // and the fires still running are waited for here, while requests are
+      // still served. The service disconnects at onClose, after the drain.
+      ctx.lifecycle.onStopping(() => service.drain());
 
       // Factory entries resolve at `onInit` — the first phase at which the
       // registry holds every capability, and still before the application

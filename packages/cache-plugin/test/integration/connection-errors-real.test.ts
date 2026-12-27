@@ -94,6 +94,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           expect(handle.listenerCount()).toBe(before + 1);
         } finally {
           await app.stop();
+          handle.disconnect();
         }
       },
     );

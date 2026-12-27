@@ -13,7 +13,10 @@ import { PUBLISH_REQUIRE_ROUTE } from '../brokers/publish-options.ts';
  * has exhausted the budget: the publish happened, and recording its outcome
  * is that row's work. A sweep that overran by a pause can therefore outlive
  * `sweepDeadlineMs` by at most one `storeTimeoutMs`; the drain on shutdown
- * waits for the in-flight sweep, so its bound grows by the same amount.
+ * waits for the in-flight sweep, so its bound grows by the same amount. The
+ * question whether the broker is reachable, asked after an uncertain publish,
+ * takes only time that is left before the deadline and before the row's lease
+ * must cover the status write.
  *
  * Every status write is a conditional transition (the store writes only from
  * the expected status). A rejected or expired store call ends the sweep with
@@ -49,6 +52,7 @@ import { describeError } from '../brokers/describe-error.ts';
 import { OutboxLap } from './lap.ts';
 import type { ResolvedOutboxOptions } from './options.ts';
 import { blockKey } from './position.ts';
+import { isBrokerOutage } from './publish-failure.ts';
 import type { DecodedOutboxRow } from './record-codec.ts';
 import { claimStateOf, decodeOutboxRecord } from './record-codec.ts';
 
@@ -56,12 +60,25 @@ import { claimStateOf, decodeOutboxRecord } from './record-codec.ts';
 const MAX_LAST_ERROR = 1024;
 
 /**
+ * The ceiling on an outage's retry wait. An outage adds no attempt, so the wait
+ * does not grow while it lasts: it is what the row's earlier attempts give, and
+ * never longer than this, so a row is sent soon after the broker returns.
+ */
+const OUTAGE_BACKOFF_CAP_MS = 60_000;
+
+/**
  * Why one store's part of a sweep ended.
  *
  * @internal
  */
 export type StoreSweepEnd =
-  'lap-complete' | 'scan-limit' | 'publish-limit' | 'deadline' | 'store-failure' | 'closing';
+  | 'lap-complete'
+  | 'scan-limit'
+  | 'publish-limit'
+  | 'deadline'
+  | 'store-failure'
+  | 'closing'
+  | 'broker-unavailable';
 
 /**
  * What a sweep reports as it goes — the hooks the outbox service records for
@@ -75,8 +92,18 @@ export interface OutboxRelayObserver {
   published(topic: string): void;
   /** A publish failed and the failure was recorded (or the store refused it). */
   publishFailed(topic: string): void;
-  /** A row became `failed`; `topic` is absent for an undecodable row. */
-  poisoned(topic: string | undefined): void;
+  /**
+   * A row became `failed`; `topic` is absent for an undecodable row. `row`
+   * carries the row id and its attempt count so the service can log one line
+   * naming the row, never its envelope or the error text.
+   *
+   * @param topic - The row's topic, absent for an undecodable row
+   * @param row - The row's id and attempt count
+   */
+  poisoned(
+    topic: string | undefined,
+    row: { readonly id: string; readonly attempts: number },
+  ): void;
   /**
    * A relay was fenced, lost its held claim, or found a published row already sent.
    */
@@ -136,6 +163,14 @@ export interface RelayContext {
   readonly isClosing: () => boolean;
   readonly observer: OutboxRelayObserver;
   readonly budget: SweepBudget;
+  /**
+   * Asks the broker whether it is reachable, for classifying an uncertain
+   * publish outcome. Absent when the broker cannot be questioned; an uncertain
+   * outcome with no probe is treated as an outage.
+   *
+   * @since 0.15.0
+   */
+  readonly reachable?: () => Promise<boolean | undefined>;
 }
 
 /**
@@ -312,6 +347,10 @@ interface SettlementObservation {
   readonly topic?: string;
   /** Whether the `markFailure` write carried `status: 'failed'`. */
   readonly madeFailed?: boolean;
+  /** The row's id, reported through `poisoned` when it became `failed`. */
+  readonly rowId?: string;
+  /** The attempt count reported through `poisoned` when the row became `failed`. */
+  readonly attempts?: number;
 }
 
 /**
@@ -388,8 +427,10 @@ function observeSettlement(
     transition.outcome === 'applied'
   ) {
     if (!observation.late) ctx.budget.poisoned += 1;
-    const topic = observation.topic;
-    if (topic !== undefined) observe(() => ctx.observer.poisoned(topic));
+    const { topic, rowId, attempts } = observation;
+    if (rowId !== undefined && attempts !== undefined) {
+      observe(() => ctx.observer.poisoned(topic, { id: rowId, attempts }));
+    }
   }
 }
 
@@ -442,7 +483,7 @@ async function examine(
     }
     if (transition.outcome === 'applied') {
       budget.poisoned += 1;
-      ctx.observer.poisoned(undefined);
+      ctx.observer.poisoned(undefined, { id: record.id, attempts: attemptsOf(record) });
     }
     return undefined;
   }
@@ -537,9 +578,35 @@ async function examine(
   if (!publishInvoked) return 'deadline';
   budget.failures += 1;
   ctx.observer.publishFailed(topic);
-  const attempts = attemptsOf(record) + 1;
-  const status = attempts >= options.maxAttempts ? 'failed' : 'pending';
-  const backoff = Math.min(options.baseBackoffMs * 2 ** (attempts - 1), options.maxBackoffMs);
+  // An outage must not use up the row's attempts: a long broker outage would
+  // otherwise mark every healthy row `failed` for good. The claim is still
+  // released and `lastError` still tells the operator, but the attempt count
+  // stays, the row stays `pending`, and the sweep ends so no further row is
+  // published while the broker is unreachable.
+  const outage = await isBrokerOutage(
+    failure.error,
+    failure.error instanceof RelayCallTimeoutError,
+    ctx.reachable,
+    runtime,
+    Math.min(
+      options.storeTimeoutMs,
+      budget.remaining(),
+      leaseUntil - runtime.now() - options.storeTimeoutMs - options.maxClockSkewMs,
+    ),
+  );
+  // The reachability question is async: the application may have begun stopping
+  // while it ran. A failure while closing writes nothing, as before the probe.
+  if (ctx.isClosing()) return 'closing';
+  const priorAttempts = attemptsOf(record);
+  const attempts = outage ? priorAttempts : priorAttempts + 1;
+  const status = outage ? 'pending' : attempts >= options.maxAttempts ? 'failed' : 'pending';
+  const backoff = outage
+    ? Math.min(
+        options.baseBackoffMs * 2 ** priorAttempts,
+        options.maxBackoffMs,
+        OUTAGE_BACKOFF_CAP_MS,
+      )
+    : Math.min(options.baseBackoffMs * 2 ** (attempts - 1), options.maxBackoffMs);
   const markFailure = (): Promise<OutboxTransition> =>
     store.markFailure(record.id, {
       claimVersion,
@@ -562,6 +629,8 @@ async function examine(
             late: true,
             topic,
             madeFailed: status === 'failed',
+            rowId: record.id,
+            attempts,
           }),
         () => {},
       );
@@ -574,7 +643,10 @@ async function examine(
     ...(key !== undefined ? { key } : {}),
     topic,
     madeFailed: status === 'failed',
+    rowId: record.id,
+    attempts,
   });
+  if (outage) return 'broker-unavailable';
   return failure.error instanceof RelayCallTimeoutError ? 'deadline' : undefined;
 }
 

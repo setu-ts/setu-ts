@@ -7,6 +7,7 @@
 import {
   CAPABILITIES,
   respondWithError,
+  markAccessDecided,
   respondWithAuthorizationFailure,
   usablePrincipal,
   withSecurityMetadata,
@@ -238,6 +239,7 @@ export function requirePolicy<A extends string, T>(
       );
       return;
     }
+    markAccessDecided(ctx);
     await next();
   };
 

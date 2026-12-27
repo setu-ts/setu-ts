@@ -15,6 +15,10 @@ proxy route forwards client URLs under `/__vite/`. Route edits reach the next re
 restarting the application; the browser gets Hot Module Replacement and React Fast Refresh. No
 production build runs in this loop.
 
+Both ports answer only on this machine. `DEV_HOST=0.0.0.0` opens the application port to your
+network, project source included, so use it on a network you trust. A host name other than
+`localhost` or an IP address needs `server.allowedHosts` in `vite.config.ts`.
+
 For production, Node runs `npm run build` then `npm start`; Bun runs `bun run build` then
 `bun run start`. Deno runs `deno task build` then `deno task start`. These entries use the compiled
 frontend; Node also builds the service entry.
@@ -202,9 +206,34 @@ plugin then refuses to start without it, because it cannot match a request to a 
 build React Router serves. Return it whenever the seam can, so adding a page policy later needs no
 change here.
 
-#### 4. Add the single proxy route
+#### 4. Add the host check and the proxy route
+
+The middleware applies Vite's own `server.allowedHosts` rule to the application port, and `hostname`
+keeps that port on this machine, which is where Vite listens by default too.
 
 ```typescript
+function isAllowedHost(host: string): boolean {
+  const allowed = viteServer.config.server.allowedHosts ?? [];
+  if (allowed === true || host === 'localhost' || host.endsWith('.localhost')) return true;
+  // A URL writes an IPv4 host as four numbers and an IPv6 host in brackets.
+  if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) return true;
+  return allowed.some((name) =>
+    name.startsWith('.') ? host === name.slice(1) || host.endsWith(name) : host === name,
+  );
+}
+
+app.middleware.add(
+  (ctx, next) => {
+    const host = new URL(ctx.request.url).hostname;
+    if (isAllowedHost(host)) return next();
+    ctx.response
+      .status(403)
+      .text(`Host ${JSON.stringify(host)} is not in server.allowedHosts (vite.config.ts).`);
+    return Promise.resolve();
+  },
+  { priority: -1, name: 'development-hosts' },
+);
+
 app.router.get(`${BASE}*`, async (ctx) => {
   const url = new URL(ctx.request.url);
   const upstream = await fetch(`http://localhost:${VITE_PORT}${url.pathname}${url.search}`, {
@@ -221,8 +250,11 @@ app.router.get(`${BASE}*`, async (ctx) => {
   return ctx.response.stream(upstream.body!);
 });
 
-await app.start({ port: 5299 });
+await app.start({ port: 5299, hostname: '127.0.0.1' });
 ```
+
+In a container, or to open the application from another device, listen on `'0.0.0.0'` instead, on a
+network you trust, and list any host name you use in `server.allowedHosts`.
 
 `/__vite/*` carries one static segment while the plugin's `/*` catch-all carries none, so it
 outranks it under the precedence rules in PUBLIC_API.md — registering it _after_ `ReactRouterPlugin`
@@ -241,8 +273,10 @@ being explicit about:
 
 - No `IHttpAdapter.setUpgradeRouter` involvement, so **no conflict with `WebSocketPlugin`** — the
   adapter exposes a single upgrade-router slot, and the WebSocket plugin claims it.
-- If the browser cannot reach Vite's port directly (containers, remote dev), set `server.hmr.port` /
-  `server.hmr.clientPort` in the Vite config rather than trying to route the socket through the app.
+- A browser on another device or outside the container cannot reach Vite's port, which listens on
+  this machine only: reload the page there after an edit. To get hot updates, change `server.host`
+  and `server.hmr` where `createServer` is called. In a scaffolded project that is `dev.ts`, whose
+  values win over `vite.config.ts`.
 
 <!-- version:history -->
 

@@ -288,4 +288,31 @@ describe('asBrokerAdapter', () => {
     expect(adapter.subscribeBatch).toBeUndefined();
     expect('subscribeBatch' in adapter).toBe(false);
   });
+
+  it('warns once, however many messages leave their headers behind', async () => {
+    const warnings: string[] = [];
+    const adapter = asBrokerAdapter(createMinimalBroker(), (line) => warnings.push(line));
+    await adapter.publishWithHeaders('t', 1, { traceparent: 'a' });
+    await adapter.requestWithHeaders('t', 1, { traceparent: 'b' });
+    expect(warnings).toEqual([expect.stringContaining('no framework header channel')]);
+  });
+
+  it('leaves both phases of the stop to an instance that knows them', async () => {
+    const asked: unknown[] = [];
+    const instance = createMinimalBroker({
+      busy: 2,
+      drainHandlers(this: { busy: number }, ...args: unknown[]) {
+        asked.push(args);
+        return Promise.resolve(this.busy);
+      },
+      drain: () => Promise.reject(new Error('not asked')),
+    });
+    const adapter = asBrokerAdapter(instance);
+    await expect(adapter.drainHandlers!('shared', 50)).resolves.toBe(2);
+    await expect(adapter.drainHandlers!('rest', 20)).resolves.toBe(2);
+    expect(asked).toEqual([
+      ['shared', 50],
+      ['rest', 20],
+    ]);
+  });
 });

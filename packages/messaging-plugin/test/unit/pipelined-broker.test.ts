@@ -135,6 +135,7 @@ function createFakeAdapter(options?: {
       return Promise.resolve();
     },
     isReady: () => options?.ready ?? true,
+    drainHandlers: () => Promise.resolve(0),
     reachability: () => Promise.resolve(options?.reachable ?? true),
     ...(options?.withIsHealthy
       ? { isHealthy: () => Promise.resolve(options.healthy ?? true) }

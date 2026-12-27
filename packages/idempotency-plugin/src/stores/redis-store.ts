@@ -9,6 +9,7 @@
  *
  * @module
  */
+import { closeOwnedRedisClient, closesGivenRedisClient } from '@setu-ts/common';
 import type {
   IdempotencyClaimRequest,
   IdempotencyClaimResult,
@@ -160,8 +161,9 @@ export class RedisIdempotencyStore implements IIdempotencyStore {
   /** @inheritdoc */
   async disconnect(): Promise<void> {
     this.#onDisconnect?.();
-    if (this.#ownsClient) {
-      await this.#client.quit();
+    // One a factory made for this store has nobody else to close it.
+    if (this.#ownsClient || closesGivenRedisClient(this.#client)) {
+      await closeOwnedRedisClient(this.#client);
     }
   }
 

@@ -23,12 +23,14 @@ function assess(overrides: {
   readonly status?: number;
   readonly headers?: Record<string, string>;
   readonly cacheableStatuses?: readonly number[];
+  readonly localeInKey?: boolean;
 }): readonly string[] {
   return assessCacheability({
     method: overrides.method ?? 'GET',
     status: overrides.status ?? 200,
     headers: new Headers(overrides.headers ?? {}),
     cacheableStatuses: overrides.cacheableStatuses ?? [200],
+    ...(overrides.localeInKey === undefined ? {} : { localeInKey: overrides.localeInKey }),
   });
 }
 
@@ -61,7 +63,7 @@ describe('assessCacheability', () => {
     // passes, and only this rule stops the platform throwing.
     expect(assess({ status: 206, cacheableStatuses: [200, 206] })).toEqual(['partial-content']);
     // Outside the set it is refused twice, for two separate reasons.
-    expect(assess({ status: 206 })).toEqual(['status', 'partial-content']);
+    expect(assess({ status: 206 })).toEqual(['partial-content', 'status']);
   });
 
   it('refuses Vary: *', () => {
@@ -74,8 +76,18 @@ describe('assessCacheability', () => {
     expect(assess({ headers: { vary: ' * ' } })).toEqual(['vary-star']);
   });
 
-  it('allows a Vary listing real field names', () => {
-    expect(assess({ headers: { vary: 'Accept-Encoding, Accept-Language' } })).toEqual([]);
+  it.each<[Record<string, string>, boolean, readonly string[]]>([
+    [{ vary: 'Accept-Encoding' }, false, []],
+    [{ vary: 'Cookie, Authorization, X-API-Key' }, false, []],
+    [{ vary: 'Accept-Encoding', 'content-encoding': 'gzip' }, false, ['vary']],
+    [{ vary: 'Accept-Language' }, false, ['vary']],
+    [{ vary: 'accept-encoding, ACCEPT-LANGUAGE' }, true, []],
+    [{ vary: 'Accept' }, true, ['vary']],
+    [{ vary: 'Origin' }, true, ['vary']],
+    [{ 'cache-control': 'no-cache' }, false, ['no-cache']],
+    [{ 'cache-control': 'public, no-cache="x-a"' }, false, ['no-cache']],
+  ])('judges %j with the locale in the key: %s', (headers, localeInKey, refusals) => {
+    expect(assess({ headers, localeInKey })).toEqual(refusals);
   });
 
   it('refuses a response carrying Set-Cookie', () => {
@@ -117,6 +129,6 @@ describe('assessCacheability', () => {
         status: 206,
         headers: { vary: '*', 'set-cookie': 'a=1' },
       }),
-    ).toEqual(['method', 'status', 'partial-content', 'vary-star', 'set-cookie']);
+    ).toEqual(['method', 'partial-content', 'status', 'vary-star', 'set-cookie']);
   });
 });

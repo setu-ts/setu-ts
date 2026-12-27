@@ -1354,7 +1354,7 @@ writes rows through the database capability, and checks the sorted API response 
 also completes a `<Form>` login whose CSRF token round-trips through the session plugin.
 
 ```bash
-pnpm --dir apps/full-stack run start:dev        # Vite in middleware mode, on PORT or 3000
+pnpm --dir apps/full-stack run start:dev        # Vite on its own port, the app on PORT or 3000
 pnpm --dir apps/full-stack run build            # then `start` runs the built dist/main.js
 ```
 

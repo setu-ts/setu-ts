@@ -69,6 +69,7 @@ export type { ISerializer } from './serializers/serializer.ts';
 export {
   ChainGateTimeoutError,
   CloudBrokerUnavailableError,
+  CustomBrokerMissingError,
   IntegrationEventRejectedError,
   JetStreamStreamError,
   JetStreamUnavailableError,
@@ -76,9 +77,12 @@ export {
   MessagingNotSupportedError,
   NatsConsumerNameCollisionError,
   PubSubSubscriptionBoundElsewhereError,
+  DeadLetterTopicNameError,
+  QueueTopicConflictError,
   RemoteHandlerError,
   ReplyInboxUnavailableError,
   RequestTimeoutError,
+  SharedDefaultQueueError,
   PublishTimeoutError,
 } from './errors.ts';
 export type { IntegrationEventRejectionReason } from './errors.ts';
@@ -102,6 +106,7 @@ export {
   OutboxEnvelopeTooLargeError,
   OutboxNotReadyError,
   OutboxRelayUnscheduledError,
+  OutboxReleaseFailedUnsupportedError,
   OutboxRowStateError,
   OutboxStoreVerifyTimeoutError,
   OutboxUnknownTenantError,

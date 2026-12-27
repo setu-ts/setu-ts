@@ -25,6 +25,10 @@ export function normalizeHeaderTenant(raw: string): string | null {
 /**
  * Resolves the tenant id from an HTTP header.
  *
+ * The answer depends on the configured header alone, so the resolver declares
+ * it in {@linkcode ITenantResolver.varyHeaders} and the plugin's middleware
+ * names it in `Vary`.
+ *
  * @example
  * ```typescript
  * const resolver = new HeaderResolver({ name: 'x-tenant-id' });
@@ -35,8 +39,17 @@ export function normalizeHeaderTenant(raw: string): string | null {
 export class HeaderResolver implements ITenantResolver {
   private readonly headerName: string;
 
+  /**
+   * The header the tenant id is read from, as the resolver was configured to
+   * name it.
+   *
+   * @since 0.15.0
+   */
+  readonly varyHeaders: readonly string[];
+
   constructor(options?: HeaderResolverOptions) {
     this.headerName = options?.name ?? 'x-tenant-id';
+    this.varyHeaders = [this.headerName];
   }
 
   /**

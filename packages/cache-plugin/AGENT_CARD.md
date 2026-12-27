@@ -34,26 +34,29 @@ const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSec
 
 ## Behaviour the types do not show
 
-- The middleware sets `X-Cache`: `MISS` (handler ran), `HIT` (replayed), `COALESCED` (concurrent
-  miss shared one run).
-- Caches GET and HEAD only, status `200` — never a stream, cookie-setting, private, no-store,
-  malformed, `Vary: *` or session-flagged one. Vary Cookie/Authorization or a session read: only
-  without either. Credentialed: public only. Key: method, URL, tenant, locale.
-- `get` returns `null` for an absent or expired key, never `undefined`; memory values are JSON
-  copies.
-- `ttlSeconds` is seconds; omitted, `defaultTtl` applies; 0 or less stores nothing; NaN throws.
+- `X-Cache`: `MISS` (handler ran), `HIT` (replayed), `COALESCED` (shared a run).
+- Caches GET and HEAD, status `200`, 60 seconds by default. Never a stream, a cookie-setting,
+  private, no-store, no-cache or `Vary: *` response. One entry per Vary variant.
+- Put it after the guard: a `HIT` runs nothing behind it. Callers with a credential get and store
+  only `public` responses.
+- Remove a stored response with `cache.delete(cachedResponseKey(fullUrl, { tenantId }))`.
+- `get` returns `null` for an absent or expired key; memory and Redis keep JSON copies.
+- Without `ttlSeconds`, `defaultTtl` applies; without both, no expiry. 0 or less stores nothing.
+- In a DB transaction `set` waits for commit; `setNow` does not.
+- A failed `getOrSet` load rejects every waiting caller, unless the first was cancelled. Set
+  `joinTimeoutMs` (5000) above your slowest loader.
+- Redis keys start with `cache:default:`; `cache.clear()` rejects with `prefix: ''`.
 - `CAPABILITIES.CACHE` resolves only after `app.start()`.
 
 ## Other options
 
-- `CachePlugin({ store: 'redis', options: { url } })` uses Redis (install `ioredis`); node-redis via
-  a helper. `'noop'` disables caching.
-- Middleware options: `key(ctx)`, `vary(ctx)`, `bypass(ctx)`, named `store` and `credentialCookies`
-  (omitted: any cookie counts).
-- The registry returns `ICacheStore`. Check for `getOrSet` before using `ICacheService` from
-  @setu-ts/common. `CachePlugin` supplies it, while Workers KV supplies a plain store. The third
-  argument is TTL seconds or `GetOrSetOptions`. `staleSeconds` allows one background refresh.
-  Transactional misses cache only after commit. Stale refreshes wait until settlement.
-- `store: 'custom'` wraps an app-built `ICacheStore` supplied as `options.store`.
+- `CachePlugin({ store: 'redis', options: { url } })` needs `ioredis`; node-redis via a helper.
+  `'noop'` caches nothing.
+- Middleware: `key(ctx)`, `vary(ctx)`, `bypass(ctx)`, `store`, `credentialCookies` (omitted: any
+  cookie counts), `credentialHeaders`.
+- The registry returns `ICacheStore`: check for `getOrSet` before using `ICacheService`. Workers KV
+  has none. `getOrSet` takes TTL seconds or `GetOrSetOptions` third; `staleSeconds` allows one
+  background refresh.
+- `store: 'custom'` wraps an app-built `ICacheStore` given as `options.store`.
 
 <!-- card-allow: X MISS HIT COALESCED key vary bypass -->

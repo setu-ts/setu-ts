@@ -1,45 +1,71 @@
-import { wantsFanOut, markFanOut, fanOutName } from './fan-out.ts';
-import { createCachedProbe, withDeadline, resolveProbeTiming } from '@setu-ts/common';
+import {
+  checkMessageHandler,
+  checkMessageTopic,
+  createCachedProbe,
+  OptionalDependencyUnavailableError,
+  parseBatchSubscribeOptions,
+  ReconnectSupervisor,
+  resolveProbeTiming,
+  ScheduledDeliveryUnsupportedError,
+  withDeadline,
+} from '@setu-ts/common';
 import type {
   BatchMessage,
   BatchMessageHandler,
   BatchSubscribeOptions,
+  IRuntimeServices,
   ISubscription,
   MessageHandler,
-  MessageMetadata,
   PublishOptions,
   RequestHandler,
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
-import { parseBatchSubscribeOptions, ScheduledDeliveryUnsupportedError } from '@setu-ts/common';
-import type { IRuntimeServices } from '@setu-ts/common';
-import { OptionalDependencyUnavailableError } from '@setu-ts/common';
-import type { ISerializer } from '../serializers/serializer.ts';
-import type { MessageBrokerAdapter } from './message-broker.ts';
-import { createTopicInbox, REPLY_INBOX_TRANSIENT } from './inbox.ts';
-import type { InternalSubscribeOptions } from './inbox.ts';
-import {
-  buildTransportHeaders,
-  scheduledInstant,
-  validatePublishOptions,
-} from './publish-options.ts';
-import { RequestReplyCore } from './request-reply-core.ts';
-import { ReconnectSupervisor } from '@setu-ts/common';
-import type { INatsConnection, INatsHeaders, NatsOptions } from '../interfaces/index.ts';
 import {
   JetStreamStreamError,
   JetStreamUnavailableError,
   NatsConsumerNameCollisionError,
   PublishTimeoutError,
 } from '../errors.ts';
+import type { INatsConnection, INatsHeaders, NatsOptions } from '../interfaces/index.ts';
+import type { ISerializer } from '../serializers/serializer.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
+import { resolveConcurrency } from './concurrency.ts';
+import { resolveNatsRetry } from './consumer-retry.ts';
+import type { ResolvedConsumerRetry } from './consumer-retry.ts';
 import { describeError } from './describe-error.ts';
+import { isFailureHeader } from './failure-policy.ts';
+import { fanOutName, markFanOut, wantsFanOut } from './fan-out.ts';
+import { type DrainPhase, HandlerDrain } from './handler-drain.ts';
+import { createTopicInbox, isTopicInboxAddress, REPLY_INBOX_TRANSIENT } from './inbox.ts';
+import type { InternalSubscribeOptions } from './inbox.ts';
+import type { MessageBrokerAdapter } from './message-broker.ts';
 import { toJetStreamConsumerName } from './nats-consumer-name.ts';
-
-import { resolvePublishTimeoutMs } from './publish-timeout.ts';
+import { NatsDeliveries, type NatsDelivery } from './nats-delivery.ts';
 import { INBOX_INACTIVE_THRESHOLD_NS, sweepLeakedConsumers } from './nats-leaked-consumers.ts';
 import type { ILeakedConsumerManager } from './nats-leaked-consumers.ts';
+import { classifyPublishFailure } from './nats-publish-failure.ts';
+import {
+  deadSubjects,
+  shortenSubject,
+  type DeadLetterSupport,
+  isReservedSubject,
+  readDeadLetterSupport,
+  refuseReservedSubject,
+  refuseWhiteSpace,
+  scheduleSubjects,
+  subjectCovers,
+} from './nats-subjects.ts';
+import {
+  buildTransportHeaders,
+  scheduledInstant,
+  validatePublishOptions,
+} from './publish-options.ts';
+import { resolvePublishTimeoutMs } from './publish-timeout.ts';
+import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
+import { serializeMessage } from './serialized-message.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
+import { isReplyOutage } from './reply-outage.ts';
 
 /** Consumer metadata key recording the raw queue a consumer was created for (M101b). */
 const QUEUE_METADATA_KEY = 'setu.queue';
@@ -61,29 +87,14 @@ const CONSUMER_EXISTS_ERR_CODE = 10148;
  */
 const NATS_MIN_FETCH_EXPIRES_MS = 1000;
 
-/**
- * The subject space JetStream message schedules occupy for ONE stream (M149
- * D7 R7, I9): `_setu_sched.<stream>.`. A delayed publish goes to its OWN
- * subject here, never to the topic itself, so a consumer filtered on the topic
- * never sees the scheduling message. The space is per stream because NATS
- * refuses two streams whose subjects overlap: one fixed `_setu_sched.>` let
- * only one broker-created stream exist per server. A stream name cannot
- * contain `.`, `*`, `>`, `/`, `\` or whitespace (nats.js refuses them before the wire,
- * and so does the server), so `<stream>` is always one subject token.
- *
- * @param streamName - The broker's JetStream stream name
- * @returns The stream's wildcard (what the stream captures) and the subject
- *   builder for one delayed publish (`_setu_sched.<stream>.<topic>.<uuid>`)
- * @since 0.14.1
- * @internal
- */
-export function scheduleSubjects(streamName: string): {
-  readonly wildcard: string;
-  readonly subject: (topic: string, id: string) => string;
-} {
-  const space = `_setu_sched.${streamName}.`;
-  return { wildcard: `${space}>`, subject: (topic, id) => `${space}${topic}.${id}` };
-}
+/** The acknowledgement wait of a consumer whose config does not say: the server's default. */
+const DEFAULT_ACK_WAIT_MS = 30_000;
+
+/** How long `disconnect()` waits for handlers that are still running. */
+const HANDLER_RELEASE_TIMEOUT_MS = 5_000;
+
+/** How long the server may take to say which stream captures a subject. */
+const STREAM_LOOKUP_TIMEOUT_MS = 2_000;
 
 /** The JetStream header carrying the schedule trigger. @since 0.14.1 */
 const NATS_SCHEDULE_HEADER = 'Nats-Schedule';
@@ -111,6 +122,15 @@ interface ConsumerIdentity {
   readonly durable_name?: string;
   readonly filter_subject?: string;
   readonly metadata?: Readonly<Record<string, string>>;
+  /** In nanoseconds. */
+  readonly ack_wait?: number;
+}
+
+/** The JetStream manager's consumer calls this broker uses. */
+interface ConsumerManager {
+  add(stream: string, config: unknown): Promise<unknown>;
+  info(stream: string, name: string): Promise<{ config: ConsumerIdentity }>;
+  delete(stream: string, name: string): Promise<unknown>;
 }
 
 /**
@@ -239,36 +259,35 @@ export function resolveNatsReconnect(options: NatsOptions = {}): {
   return { maxReconnectAttempts, reconnectTimeWait };
 }
 
-/**
- * Internal consumer entry.
- */
+/** One open subscription. */
 interface ActiveConsumer {
-  id: string;
-  consumer: unknown;
-  subscription: unknown;
-  active: boolean;
-  cancelRetry?: () => void;
-  close: () => Promise<void>;
+  /** When its handlers are awaited at stop; `null` for the reply inbox. */
+  readonly phase: DrainPhase | null;
+  /** Takes no further message; what is held and not handled goes back. */
+  readonly stopReceiving: () => Promise<void>;
+  /** Ends the subscription. A second call returns the first one's promise. */
+  readonly close: () => Promise<void>;
+  /** Ends what is left of it when the connection closes. */
+  readonly abandon: () => void;
 }
 
-/**
- * Describes a publish JetStream did not acknowledge. The client's own message
- * is bare (`503`, `TIMEOUT`), so this names the subject and, for `503` — the
- * code a subject no stream captures is refused with (measured on nats 2.29) —
- * the remedy.
- */
-function describePublishRefusal(topic: string, error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (code === '503') {
-    return (
-      `NATS JetStream refused the message published to ${JSON.stringify(topic)}: no ` +
-      "stream captures this subject. Add it to the stream's subjects " +
-      '(NatsOptions.streamSubjects when the broker creates the stream).'
-    );
-  }
-  return `NATS JetStream did not acknowledge the message published to ${JSON.stringify(topic)}: ${describeError(
-    error,
-  )}`;
+/** What one subscription delivers to, and when it stops. */
+interface ConsumeRules {
+  readonly phase: DrainPhase | null;
+  readonly handle: (items: readonly BatchMessage<unknown>[]) => void | Promise<void>;
+}
+
+/** A consumer that exists on the server. */
+interface OpenConsumer {
+  readonly name: string;
+  /** Whether it exists only for this subscription and is deleted with it. */
+  readonly transient: boolean;
+  readonly ackWaitMs: number;
+  /** Creates it again, or adopts it; the same checks as when it was opened. */
+  readonly ensure: () => Promise<number>;
+  readonly get: () => Promise<unknown>;
+  /** Deletes a transient consumer; a failure is reported. */
+  readonly remove: () => Promise<void>;
 }
 
 /**
@@ -319,8 +338,24 @@ export class NatsBroker implements MessageBrokerAdapter {
   #connection: INatsConnection | null = null;
   #js: unknown | null = null;
   #ready = false;
-  #activeConsumers: Map<string, ActiveConsumer>;
+  readonly #activeConsumers = new Set<ActiveConsumer>();
+  readonly #registry = new SubscriptionRegistry();
+  readonly #running: HandlerDrain;
+  /** Phases a stop has already given up waiting for. */
+  readonly #abandoned = new Set<DrainPhase>();
+  readonly #consumerRetry: ResolvedConsumerRetry;
+  readonly #concurrency: number;
+  /** Unsubscribed, with a message still held for a running handler. */
+  readonly #unsubscribed = new Set<NatsDeliveries>();
+  /** Reads the client's connection events; `null` when it offers none. */
+  #connectionEvents: { stop(): void } | null = null;
+  #onDisconnected: (() => void) | null = null;
+  #onReconnected: (() => void) | null = null;
+  #deadLetters: DeadLetterSupport = { keeps: undefined, workQueue: false };
+  #warnedDeadLetters = false;
   #generation = 0;
+  /** How many `disconnect()` calls are running. */
+  #disconnecting = 0;
   /**
    * Whether the stream allows scheduled delivery (M149 D7, R7): `supported`
    * only when the config of the stream the SERVER created — read from the
@@ -330,8 +365,6 @@ export class NatsBroker implements MessageBrokerAdapter {
    * connect, read at publish — an existing stream is never updated in place.
    */
   #scheduleSupport: 'supported' | 'unsupported' = 'unsupported';
-  /** Consumer name → raw queue for this broker's own subscriptions (M101b collision refusal). */
-  #consumerQueues = new Map<string, string>();
   #rr: RequestReplyCore;
   #supervisor: ReconnectSupervisor;
   #probe: () => Promise<boolean>;
@@ -342,7 +375,8 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param runtime - Runtime services for uuid, timestamps, and timers
    * @param serializer - Serializer for message payloads
    * @param options - NATS connection and configuration options
-   * @throws {RangeError} If a reconnect or publish bound is invalid
+   * @throws {RangeError} If a reconnect or publish bound, `consumerRetry` or
+   *   `concurrency` is invalid
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: NatsOptions) {
     this.#reconnect = resolveNatsReconnect(options);
@@ -356,24 +390,47 @@ export class NatsBroker implements MessageBrokerAdapter {
     this.#streamSubjects = options?.streamSubjects;
     this.#headersFactory = options?.headersFactory;
     this.#logger = guardLogger(options?.logger);
-    this.#activeConsumers = new Map();
+    this.#consumerRetry = resolveNatsRetry(options?.consumerRetry);
+    this.#concurrency = resolveConcurrency(options?.concurrency, 'NatsBroker');
+    this.#running = new HandlerDrain({
+      setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
+      clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+    });
     this.#rr = new RequestReplyCore({
       warn: (message) => this.#logger?.warn(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
-      subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
+      subscribe: (topic, handler, options) =>
+        this.#consumeMessages(topic, handler, options, 'rest'),
+      serialize: (message) => serializeMessage(this.#serializer, message),
+      now: () => this.#runtime.now(),
       uuid: () => this.#runtime.uuid(),
       setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+      isReplyAddress: isTopicInboxAddress,
+      isOutage: (error) => isReplyOutage(error, () => this.reachability(), this.#runtime),
       openInbox: createTopicInbox({
-        subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
+        subscribe: (topic, handler, options) =>
+          this.#consumeMessages(topic, handler, options, null),
         uuid: () => this.#runtime.uuid(),
       }),
     });
     this.#supervisor = new ReconnectSupervisor({
       runtime,
       mode: 'observe',
-      attachFaultListener: (onFault) => this.#attachEvent('Disconnect', onFault),
-      attachRecoveryListener: (onRecovered) => this.#attachEvent('Reconnect', onRecovered),
+      attachFaultListener: (onFault) => {
+        this.#onDisconnected = onFault;
+        return () => {
+          this.#onDisconnected = null;
+        };
+      },
+      attachRecoveryListener: (onRecovered) => {
+        this.#onReconnected = onRecovered;
+        return () => {
+          this.#onReconnected = null;
+        };
+      },
+      onLost: () => this.#logger?.warn('NATS connection lost; the client reconnects by itself'),
+      onRestored: () => this.#logger?.info('NATS connection restored'),
     });
     // Built once so the TTL cache and coalescing persist across health
     // scrapes (M70c §3.3). The inner probe performs only the I/O half of the
@@ -435,7 +492,9 @@ export class NatsBroker implements MessageBrokerAdapter {
       throw err;
     }
     this.#ready = true;
+    this.#abandoned.clear();
     this.#supervisor.start();
+    this.#connectionEvents = this.#readConnectionEvents(resolved.connection);
   }
 
   /**
@@ -505,9 +564,13 @@ export class NatsBroker implements MessageBrokerAdapter {
         added = await jsmTyped.streams.add({
           name: this.#streamName,
           // M149 D7 (R7): a stream THIS broker creates captures the schedule
-          // subject space and allows message schedules, so a delayed publish
-          // works without any out-of-band stream setup.
-          subjects: [...this.#streamSubjects, scheduleSubjects(this.#streamName).wildcard],
+          // and dead-letter subject spaces and allows message schedules, so
+          // both work without any out-of-band stream setup.
+          subjects: [
+            ...this.#streamSubjects,
+            scheduleSubjects(this.#streamName).wildcard,
+            deadSubjects(this.#streamName).wildcard,
+          ],
           allow_msg_schedules: true,
         });
       } catch (err) {
@@ -519,11 +582,12 @@ export class NatsBroker implements MessageBrokerAdapter {
       // `_setu_sched.<stream>.*` subject forever. `add` resolves to a StreamInfo
       // carrying a config; a result with no config falls back to one
       // `streams.info` read.
-      const addedConfig = (added as { config?: unknown } | null)?.config;
-      this.#scheduleSupport =
-        addedConfig === undefined
-          ? streamScheduleSupport(await jsmTyped.streams.info(this.#streamName), this.#streamName)
-          : streamScheduleSupport(added, this.#streamName);
+      const created =
+        (added as { config?: unknown } | null)?.config === undefined
+          ? await jsmTyped.streams.info(this.#streamName)
+          : added;
+      this.#scheduleSupport = streamScheduleSupport(created, this.#streamName);
+      this.#deadLetters = readDeadLetterSupport(created, this.#streamName);
     } else {
       // M149 D7 (R7): an EXISTING stream is never updated in place — an
       // update would enable rollup and clear `DenyPurge`. Whether scheduled
@@ -531,6 +595,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       // delayed publish refuses with the named error when both settings are
       // absent. An app that never delays is unaffected either way.
       this.#scheduleSupport = streamScheduleSupport(existingInfo, this.#streamName);
+      this.#deadLetters = readDeadLetterSupport(existingInfo, this.#streamName);
     }
 
     // Get JetStream instance unconditionally
@@ -574,19 +639,47 @@ export class NatsBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Disconnects from NATS.
+   * Disconnects from NATS. Handlers that are running get up to five seconds to
+   * end and acknowledge, unless the application's stop already waited for them.
    *
    * @returns Resolves when disconnected
    * @since 0.1.0
    */
   async disconnect(): Promise<void> {
+    this.#disconnecting++;
+    try {
+      await this.#disconnect();
+    } finally {
+      this.#disconnecting--;
+    }
+  }
+
+  async #disconnect(): Promise<void> {
     this.#generation++;
     this.#supervisor.stop();
     if (this.#sweepActive) this.#sweepActive.active = false;
+    const consumers = [...this.#activeConsumers];
+    await Promise.all(
+      consumers.filter(({ phase }) => phase !== null).map((consumer) => consumer.stopReceiving()),
+    );
+    const left = await Promise.all(
+      (['shared', 'rest'] as const)
+        .filter((phase) => !this.#abandoned.has(phase))
+        .map((phase) => this.#running.wait(phase, HANDLER_RELEASE_TIMEOUT_MS)),
+    );
+    if (left.some((count) => count > 0)) {
+      this.#logger?.warn(
+        'NATS stopped waiting for a message handler that is still running; its message is delivered again',
+      );
+    }
     await this.#rr.close();
-    await Promise.all([...this.#activeConsumers.values()].map((consumer) => consumer.close()));
-    this.#activeConsumers.clear();
-    this.#consumerQueues.clear();
+    await Promise.all([...this.#activeConsumers].map((consumer) => consumer.close()));
+    for (const consumer of consumers) consumer.abandon();
+    for (const deliveries of this.#unsubscribed) deliveries.abandon();
+    this.#unsubscribed.clear();
+    this.#registry.clear();
+    this.#connectionEvents?.stop();
+    this.#connectionEvents = null;
     if (this.#connection) {
       const realConn = this.#connection as unknown as { close(): void };
       realConn.close();
@@ -594,6 +687,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     this.#connection = null;
     this.#js = null;
     this.#ready = false;
+    this.#warnedDeadLetters = false;
   }
 
   /**
@@ -607,10 +701,30 @@ export class NatsBroker implements MessageBrokerAdapter {
   }
 
   /**
+   * Stops receiving for the subscriptions of one phase and waits for the
+   * handlers that are running. Messages waiting for a free slot go back to the
+   * server at once. @internal
+   *
+   * @param phase - Which subscriptions stop
+   * @param timeoutMs - The longest wait; `0` does not wait
+   * @returns How many deliveries still run
+   */
+  async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    await Promise.all(
+      [...this.#activeConsumers]
+        .filter((consumer) => consumer.phase === phase)
+        .map((consumer) => consumer.stopReceiving()),
+    );
+    const left = await this.#running.wait(phase, timeoutMs);
+    if (left > 0) this.#abandoned.add(phase);
+    return left;
+  }
+
+  /**
    * Tri-state backend reachability (M70c).
    *
    * nats reconnects itself, so the broker runs the supervisor in **observe**
-   * mode: `Disconnect`/`Reconnect` events mark the fault window, and the
+   * mode: the client's `disconnect`/`reconnect` status events mark the fault window, and the
    * probe is `isClosed() === false` **and** `rtt()` resolving. `true` when
    * both hold, `false` when the window is active or the connection reports
    * closed, `undefined` when the injected client exposes neither member (a
@@ -649,24 +763,34 @@ export class NatsBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Attaches a connection event listener and returns a disposer that removes
-   * it. A client without an event surface (a minimal injected fake) returns a
-   * no-op disposer.
+   * Follows the client's connection status, which it reports only through the
+   * async iterable `status()` returns.
+   *
+   * @param connection - The open connection, the application's own included
+   * @returns Ends the reading; `null` for a client that reports no status
    */
-  #attachEvent(event: string, onEvent: () => void): () => void {
-    const connection = this.#connection;
-    if (connection === null || typeof connection.on !== 'function') {
-      return () => {};
-    }
-    const listener = (...args: unknown[]): void => {
-      void args;
-      onEvent();
+  #readConnectionEvents(connection: INatsConnection): { stop(): void } | null {
+    if (typeof connection.status !== 'function') return null;
+    const events = connection.status() as AsyncIterable<{ readonly type: string }> & {
+      stop?(): void;
     };
-    connection.on(event, listener);
-    return (): void => {
-      if (typeof connection.off === 'function') {
-        connection.off(event, listener);
+    let active = true;
+    const read = async (): Promise<void> => {
+      for await (const { type } of events) {
+        if (!active) return;
+        if (type === 'disconnect') this.#onDisconnected?.();
+        else if (type === 'reconnect') this.#onReconnected?.();
       }
+    };
+    void read().catch((error: unknown) => {
+      if (active) this.#reportLifecycleError('connection status', error);
+    });
+    return {
+      stop: (): void => {
+        active = false;
+        // The client's iterable waits for the next event until it is stopped.
+        events.stop?.();
+      },
     };
   }
 
@@ -686,7 +810,13 @@ export class NatsBroker implements MessageBrokerAdapter {
    *   and delay
    * @returns Resolves when published
    * @throws {PublishTimeoutError} When the acknowledgement exceeds publishTimeoutMs;
-   *   the message may still be delivered
+   *   the message may still be delivered (504)
+   * @throws {BackendUnavailableError} When NATS or its JetStream is not
+   *   available, so nothing was stored (503)
+   * @throws {BackendOutcomeUnknownError} When the connection ended before the
+   *   acknowledgement, so the message may be stored (504)
+   * @throws {TypeError} When the topic is not a non-empty string, has white space
+   *   or starts with `_setu_sched.` or `_setu_dead.`
    * @throws {ScheduledDeliveryUnsupportedError} When `delayMs` is above 0 and
    *   the stream does not both capture `_setu_sched.<stream>.>` and allow message schedules
    * @throws {RangeError} As a rejected promise when `delayMs` puts the scheduled
@@ -713,6 +843,8 @@ export class NatsBroker implements MessageBrokerAdapter {
     headers: Readonly<Record<string, string>>,
     options?: PublishOptions,
   ): Promise<void> {
+    checkMessageTopic(topic);
+    refuseReservedSubject(topic);
     if (!this.#connection) {
       throw new Error('NatsBroker is not connected');
     }
@@ -743,30 +875,13 @@ export class NatsBroker implements MessageBrokerAdapter {
       };
     }
     const wireHeaders = buildTransportHeaders(validated, frameworkHeaders);
-    const serialized = this.#serializer.serialize(message);
-    const encoder = new TextEncoder();
-    const data = encoder.encode(serialized);
-
-    // `js.publish` answers with a promise of the server's PubAck. Awaiting it
-    // is what makes a resolved publish mean "stored": unawaited, a refusal
-    // resolved as a success and escaped as an unhandled rejection, which
-    // terminates a Deno or Node process. M119a bounds the wait by
-    // `publishTimeoutMs`, passed to the client as its own `timeout` and held
-    // by `withDeadline` as well (the client's default was a fixed 5 s).
-    const realJs = this.#js as unknown as {
-      publish(
-        subject: string,
-        data: Uint8Array,
-        options: { timeout: number; headers?: INatsHeaders; msgID?: string },
-      ): Promise<unknown>;
-    };
-    const natsHeaders = this.#headersFactory?.();
+    const data = new TextEncoder().encode(serializeMessage(this.#serializer, message));
     // A delayed publish is meaningless without the header channel: the
     // schedule trigger and target ride `Nats-Schedule`/`Nats-Schedule-Target`,
     // and an injected client with no `headersFactory` cannot carry them, so the
     // message would be stored on a `_setu_sched.<stream>.*` subject no consumer filters
     // and never redelivered. Refuse rather than lose it silently.
-    if (validated.delayMs !== undefined && natsHeaders === undefined) {
+    if (validated.delayMs !== undefined && this.#headersFactory === undefined) {
       throw new ScheduledDeliveryUnsupportedError(
         'nats',
         'an injected NATS client without a headersFactory cannot carry the Nats-Schedule ' +
@@ -774,17 +889,49 @@ export class NatsBroker implements MessageBrokerAdapter {
           '`() => nats.headers()`)',
       );
     }
+    await this.#store(topic, publishSubject, data, wireHeaders, validated.deduplicationId);
+  }
+
+  /**
+   * Hands one message to JetStream and waits for its acknowledgement.
+   *
+   * `js.publish` answers with a promise of the server's PubAck. Awaiting it is
+   * what makes a resolved publish mean "stored". M119a bounds the wait by
+   * `publishTimeoutMs`, passed to the client as its own `timeout` and held by
+   * `withDeadline` as well (the client's default was a fixed 5 s).
+   *
+   * @param topic - The topic, for error texts
+   * @param subject - The subject stored under
+   * @param data - The payload
+   * @param headers - The transport headers
+   * @param messageId - The id JetStream de-duplicates by
+   */
+  async #store(
+    topic: string,
+    subject: string,
+    data: Uint8Array,
+    headers: Readonly<Record<string, string>>,
+    messageId: string | undefined,
+  ): Promise<void> {
+    if (this.#js === null) throw new Error('NatsBroker is not connected');
+    refuseWhiteSpace(subject);
+    const realJs = this.#js as {
+      publish(
+        subject: string,
+        data: Uint8Array,
+        options: { timeout: number; headers?: INatsHeaders; msgID?: string },
+      ): Promise<unknown>;
+    };
+    const natsHeaders = this.#headersFactory?.();
     const publishOptions: { timeout: number; headers?: INatsHeaders; msgID?: string } = {
       timeout: this.#publishTimeoutMs || 2147483647,
     };
     if (natsHeaders) {
-      for (const [key, value] of Object.entries(wireHeaders)) natsHeaders.set(key, value);
+      for (const [key, value] of Object.entries(headers)) natsHeaders.set(key, value);
       // NATS's native mapping: the server de-duplicates within the stream's
       // `duplicate_window` from this header. Framework-written, because the
       // `nats-` prefix is reserved for callers.
-      if (validated.deduplicationId !== undefined) {
-        natsHeaders.set(NATS_MSG_ID_HEADER, validated.deduplicationId);
-      }
+      if (messageId !== undefined) natsHeaders.set(NATS_MSG_ID_HEADER, messageId);
       publishOptions.headers = natsHeaders;
     } else {
       // No `MsgHdrs` factory: an injected connection carries no nats module,
@@ -794,8 +941,8 @@ export class NatsBroker implements MessageBrokerAdapter {
       // publish. The de-duplication id survives: nats.js's own `msgID`
       // option builds the `Nats-Msg-Id` header internally, so the server
       // still de-duplicates.
-      this.#reportMissingHeaderChannel(wireHeaders);
-      if (validated.deduplicationId !== undefined) publishOptions.msgID = validated.deduplicationId;
+      this.#reportMissingHeaderChannel(headers);
+      if (messageId !== undefined) publishOptions.msgID = messageId;
     }
     const timeoutError = (): PublishTimeoutError =>
       new PublishTimeoutError(
@@ -803,7 +950,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         { topic, timeoutMs: this.#publishTimeoutMs },
       );
     try {
-      await withDeadline(() => realJs.publish(publishSubject, data, publishOptions), {
+      await withDeadline(() => realJs.publish(subject, data, publishOptions), {
         timeoutMs: this.#publishTimeoutMs,
         onTimeout: timeoutError,
         timing: resolveProbeTiming(this.#runtime),
@@ -811,24 +958,71 @@ export class NatsBroker implements MessageBrokerAdapter {
     } catch (error) {
       if (error instanceof PublishTimeoutError) throw error;
       if ((error as { code?: unknown } | null)?.code === 'TIMEOUT') throw timeoutError();
-      throw new Error(describePublishRefusal(topic, error), { cause: error });
+      throw await classifyPublishFailure(topic, error, () => this.#isCaptured(subject));
+    }
+  }
+
+  /**
+   * Asks the server whether a stream captures a subject.
+   *
+   * @param subject - The subject a publish was refused for
+   * @returns `false` when none does, or when the client cannot ask;
+   *   `undefined` when the server does not answer
+   */
+  async #isCaptured(subject: string): Promise<boolean | undefined> {
+    const connection = this.#connection;
+    if (connection === null) return undefined;
+    try {
+      return await withDeadline(
+        async () => {
+          const { streams } = (await connection.jetstreamManager()) as {
+            streams: { find?(subject: string): Promise<string> };
+          };
+          if (typeof streams.find !== 'function') return false;
+          await streams.find(subject);
+          return true;
+        },
+        {
+          timeoutMs: STREAM_LOOKUP_TIMEOUT_MS,
+          onTimeout: () => new Error('NATS did not answer'),
+          timing: resolveProbeTiming(this.#runtime),
+        },
+      );
+    } catch (error) {
+      // nats 2.29.3 `findStream`: the one sentence for "the server answered: none".
+      return error instanceof Error && error.message === 'no stream matches subject'
+        ? false
+        : undefined;
     }
   }
 
   /**
    * Subscribes through a durable JetStream group. Without an explicit queue,
-   * replicas share `<defaultQueue>.<topic>`, starting at new messages when the
-   * group is first created. Explicit queues retain the server's delivery policy.
-   * Internal reply inboxes use ephemeral consumers and recover deleted handles.
+   * replicas share `<defaultQueue>.<topic>`. A group that is new on the server
+   * starts at new messages; an existing one keeps its position and settings.
+   *
+   * At most {@linkcode NatsOptions.concurrency} handlers run at once. A message
+   * whose handler fails is delivered again under
+   * {@linkcode NatsOptions.consumerRetry}, and then kept under
+   * `_setu_dead.<stream>.<subject>.<consumer>`. With `fanOut` it is logged and
+   * skipped. An attempt is a delivery, so one that ended with its process
+   * counts too.
    *
    * @typeParam T - The message payload type
-   * @param topic - The subject to subscribe to
-   * @param handler - The handler to invoke for each message
+   * @param topic - The subject to subscribe to; it may hold wildcards
+   * @param handler - The handler to invoke for each message;
+   *   `metadata.topic` is the message's own subject
    * @param options - Optional subscription options (queue for durable consumer name,
    *   encoded through `toJetStreamConsumerName`)
    * @returns The subscription handle
+   * @throws {TypeError} When the topic is not a non-empty string or starts with
+   *   `_setu_sched.` or `_setu_dead.`, has a `#` segment or white space, or the
+   *   handler is not a function
+   * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {SharedDefaultQueueError} When the topic already has a subscriber
+   *   without `queue` and `fanOut`
    * @throws {NatsConsumerNameCollisionError} When the queue's consumer name
-   *   already belongs to a different queue or topic
+   *   already belongs to a different queue or topic on the server
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -836,246 +1030,344 @@ export class NatsBroker implements MessageBrokerAdapter {
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    const independent = wantsFanOut(options);
-    const generation = this.#generation;
-    if (!this.#connection) {
-      throw new Error('NatsBroker is not connected');
-    }
+    this.#checkSubscribe(topic, handler);
+    const phase = wantsFanOut(options) ? 'rest' : 'shared';
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      this.#consumeMessages(topic, handler as MessageHandler<unknown>, options, phase),
+    );
+  }
 
-    const subscriptionId = this.#runtime.uuid();
-    // M101b (V8-6): the raw queue may contain characters the nats client
-    // refuses in a consumer name (the reply inbox's `rr.inbox.<uuid>` always
-    // does), so it is encoded; the SUBJECT filter below stays verbatim.
+  /** The argument checks `subscribe`, `subscribeBatch` and `respond` share. */
+  #checkSubscribe(topic: unknown, handler: unknown): void {
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    if (topic.split('.').includes('#')) {
+      throw new TypeError(
+        'NatsBroker does not know the wildcard "#"; use ">" for the rest of the subject',
+      );
+    }
+    refuseReservedSubject(topic);
+    refuseWhiteSpace(topic);
+    if (!this.#connection) throw new Error('NatsBroker is not connected');
+    if (this.#disconnecting > 0) throw new Error('NatsBroker disconnected while subscribing');
+  }
+
+  /**
+   * Creates the consumer of one subscription, or adopts the durable already
+   * holding its name when that belongs to the same queue and topic.
+   *
+   * M90d, probed against nats 2.29: consumer CREATION is a management
+   * operation on the JetStream MANAGER (`jsm.consumers.add`); the JetStream
+   * CLIENT exposes only `get`/`ordered`.
+   */
+  async #openConsumer(topic: string, options: SubscribeOptions | undefined): Promise<OpenConsumer> {
+    if (!this.#connection) throw new Error('NatsBroker is not connected');
+    const independent = wantsFanOut(options);
     const transient =
       independent ||
       (options as InternalSubscribeOptions | undefined)?.[REPLY_INBOX_TRANSIENT] === true;
+    // M101b (V8-6): the raw queue may contain characters the nats client
+    // refuses in a consumer name (the reply inbox's `rr.inbox.<uuid>` always
+    // does), so it is encoded; the SUBJECT filter below stays verbatim.
     const queue = independent
       ? fanOutName(this.#defaultQueue, this.#runtime.uuid())
       : (options?.queue ?? `${this.#defaultQueue}.${topic}`);
-    const consumerName = toJetStreamConsumerName(queue);
-    const mappedQueue = this.#consumerQueues.get(consumerName);
-    if (!transient && mappedQueue !== undefined && mappedQueue !== queue) {
-      throw new NatsConsumerNameCollisionError(queue, mappedQueue, consumerName);
-    }
-
-    const realJs = this.#js!;
-
-    // M90d, probed against nats 2.29: consumer CREATION is a management
-    // operation on the JetStream MANAGER (`jsm.consumers.add`); the JetStream
-    // CLIENT exposes only `get`/`ordered` — `js.consumers.add` is undefined.
-    // The pre-M90d code called it, so every real subscribe failed with
-    // `TypeError: realJsTyped.consumers.add is not a function` — invisible to
-    // any injected fake that modeled `add` on the client (X28's question: does
-    // the adapter read what its transport actually says).
-    const realConn = this.#connection as unknown as { jetstreamManager(): Promise<unknown> };
-    const jsm = await realConn.jetstreamManager();
-    const jsmTyped = jsm as unknown as {
-      consumers: {
-        add(stream: string, config: unknown): Promise<unknown>;
-        info(stream: string, name: string): Promise<{ config: ConsumerIdentity }>;
-        delete(stream: string, name: string): Promise<unknown>;
-      };
+    const name = toJetStreamConsumerName(queue);
+    const js = this.#js as {
+      consumers: { get(stream: string, consumer: string): Promise<unknown> };
     };
-
+    const { consumers } = (await this.#connection.jetstreamManager()) as {
+      consumers: ConsumerManager;
+    };
     // A group's consumer is durable and records its raw queue as metadata, so
-    // a later process can tell which queue created the name. A queue-less
-    // group (`<defaultQueue>.<topic>`, M119a) starts at new messages when it
-    // is first created, as a new Kafka group does; an explicit queue keeps the
-    // server's delivery policy. The reply inbox is ephemeral: unique per
-    // process, reaped by the server after `inactive_threshold`, deleted on close.
-    const consumerConfig = {
-      name: consumerName,
+    // a later process can tell which queue created the name. A transient one is
+    // unique per subscription, reaped by the server after `inactive_threshold`,
+    // and deleted on close.
+    const config = {
+      name,
       filter_subject: topic,
       ack_policy: 'explicit',
+      // A work-queue stream holds only messages nobody has handled, and the server
+      // refuses a consumer on it that would leave some of them out (error 10101).
+      deliver_policy: this.#deadLetters.workQueue && !transient ? 'all' : 'new',
       ...(transient
-        ? {
-            deliver_policy: 'new',
-            inactive_threshold: INBOX_INACTIVE_THRESHOLD_NS,
-          }
-        : {
-            durable_name: consumerName,
-            metadata: { [QUEUE_METADATA_KEY]: queue },
-            ...(options?.queue === undefined ? { deliver_policy: 'new' } : {}),
-          }),
+        ? { inactive_threshold: INBOX_INACTIVE_THRESHOLD_NS }
+        : { durable_name: name, metadata: { [QUEUE_METADATA_KEY]: queue } }),
     };
-    try {
-      await jsmTyped.consumers.add(this.#streamName, consumerConfig);
-    } catch (err) {
-      // The server answers an IDENTICAL config idempotently, so this arm is
-      // reached only when a consumer of this name exists with a different
-      // config — another queue, another topic, or one created before M101b
-      // without the metadata. Attaching blindly would let two independent
-      // queues (or two topics) split one consumer's deliveries.
-      if (transient || !isConsumerExistsError(err)) throw err;
-      const { config } = await jsmTyped.consumers.info(this.#streamName, consumerName);
-      const owner = config.metadata?.[QUEUE_METADATA_KEY] ?? config.durable_name ?? consumerName;
-      if (owner !== queue || config.filter_subject !== topic) {
-        throw new NatsConsumerNameCollisionError(queue, owner, consumerName);
+    const ensure = async (): Promise<number> => {
+      let found: { config?: ConsumerIdentity } | null;
+      try {
+        found = (await consumers.add(this.#streamName, config)) as typeof found;
+      } catch (err) {
+        // The server answers an IDENTICAL config idempotently, so this arm is
+        // reached only when a consumer of this name exists with a different
+        // config — another queue, another topic, or one created by an earlier
+        // version. Attaching blindly would let two independent queues (or two
+        // topics) split one consumer's deliveries.
+        if (transient || !isConsumerExistsError(err)) throw err;
+        const existing = await consumers.info(this.#streamName, name);
+        const owner =
+          existing.config.metadata?.[QUEUE_METADATA_KEY] ?? existing.config.durable_name ?? name;
+        if (owner !== queue || existing.config.filter_subject !== topic) {
+          throw new NatsConsumerNameCollisionError(queue, owner, name);
+        }
+        found = existing;
       }
-    }
-    if (!transient) this.#consumerQueues.set(consumerName, queue);
-
-    const realJsTyped = realJs as unknown as {
-      consumers: {
-        get(stream: string, consumer: string): Promise<unknown>;
-      };
+      const ackWait = found?.config?.ack_wait;
+      return typeof ackWait === 'number' && ackWait > 0 ? ackWait / 1e6 : DEFAULT_ACK_WAIT_MS;
     };
-
-    // Get consumer and start consuming
-    const consumer = await realJsTyped.consumers.get(this.#streamName, consumerName);
-    // M90d review, probed against the shipped nats 2.29.3 `.d.ts`:
-    // `Consumer.consume(opts?): Promise<ConsumerMessages>` — it RESOLVES to
-    // the stoppable handle. Storing the promise itself made `unsubscribe()`
-    // call `.stop()` on a `Promise` (a `TypeError` its `catch` swallowed), so
-    // the consumer callback stayed active after a caller cancelled it. `stop()`
-    // lives on `ConsumerMessages` (via `QueuedIterator`) and NOT on `Consumer`,
-    // which is why `disconnect()` stops this handle too.
-    const consumerTyped = consumer as unknown as {
-      consume(options: { callback: (msg: unknown) => void }): Promise<unknown>;
-    };
-
-    const consumeOptions = {
-      callback: (msg: unknown) => {
-        if (generation !== this.#generation) return;
-        const msgTyped = msg as unknown as {
-          data: Uint8Array;
-          seq: number;
-          // M90d, probed against nats 2.29: a real delivery's `info` carries
-          // `timestampNanos` (integer ns, above Number.MAX_SAFE_INTEGER) —
-          // NOT the `timestamp` string this cast claimed before, which turned
-          // every real delivery into `new Date(undefined)`, an Invalid Date.
-          info: { timestampNanos?: number | bigint };
-          headers: unknown;
-          ack(): void;
-          nak(): void;
-        };
-
-        // ONE disposition path for every failure shape, shared by the
-        // synchronous and asynchronous branches below.
-        //
-        // `nak()` REDELIVERS, so a message this consumer can never accept
-        // comes back for as long as the stream retains it. Discarding the
-        // error left that loop completely silent — the one broker that
-        // retries was the only one that reported nothing. Report first,
-        // then nak.
-        const fail = (error: unknown): void => {
-          this.#logger?.error(`Message handler failed: ${describeError(error)}`);
-          msgTyped.nak();
-        };
-
-        // `MessageHandler` returns `void | Promise<void>`, so a handler may
-        // throw SYNCHRONOUSLY — and deserializing a malformed payload throws
-        // earlier still. Either escaped this callback before `ack()` or
-        // `nak()` ran, leaving the message undisposed until the ack-wait
-        // timeout. The RabbitMQ adapter awaits inside a try/catch and never
-        // had this hole; NATS was the outlier.
+    return {
+      name,
+      transient,
+      ackWaitMs: await ensure(),
+      ensure,
+      get: () => js.consumers.get(this.#streamName, name),
+      remove: async (): Promise<void> => {
+        if (!transient) return;
         try {
-          const content = new TextDecoder().decode(msgTyped.data);
-          const deserialized = this.#serializer.deserialize<T>(content);
-
-          const metadata = natsDeliveryMetadata(topic, msgTyped);
-
-          const handlerResult = handler(deserialized, metadata);
-          if (handlerResult instanceof Promise) {
-            handlerResult
-              .then(() => {
-                msgTyped.ack();
-              })
-              .catch(fail);
-          } else {
-            msgTyped.ack();
-          }
+          await withDeadline(() => consumers.delete(this.#streamName, name), {
+            timeoutMs: 2000,
+            onTimeout: () => new Error('NATS consumer delete exceeded 2000 ms'),
+            timing: resolveProbeTiming(this.#runtime),
+          });
         } catch (error) {
-          fail(error);
+          this.#reportLifecycleError('consumer delete', error);
         }
       },
     };
-    const subscription = await consumerTyped.consume(consumeOptions);
+  }
 
-    const deleteConsumer = async (): Promise<void> => {
-      try {
-        await withDeadline(() => jsmTyped.consumers.delete(this.#streamName, consumerName), {
-          timeoutMs: 2000,
-          onTimeout: () => new Error('NATS inbox delete exceeded 2000 ms'),
-          timing: resolveProbeTiming(this.#runtime),
-        });
-      } catch (error) {
-        this.#reportLifecycleError('inbox delete', error);
-      }
-    };
-    const activeConsumer: ActiveConsumer = {
-      id: subscriptionId,
-      consumer,
-      subscription,
-      active: true,
-      close: async () => {
-        if (!activeConsumer.active) return;
-        activeConsumer.active = false;
-        activeConsumer.cancelRetry?.();
-        this.#stopConsumer(activeConsumer.subscription);
-        this.#activeConsumers.delete(subscriptionId);
-        if (transient) await deleteConsumer();
+  /** Builds the settlement rules of one subscription. */
+  #deliveriesOf(topic: string, consumer: OpenConsumer, rules: ConsumeRules): NatsDeliveries {
+    const { phase } = rules;
+    const policy = consumer.transient ? null : this.#consumerRetry;
+    const { keeps, workQueue } = this.#deadLetters;
+    // A subscription wide enough to receive its own copies would remove them
+    // from a work-queue stream. One like `*.*.eu.>` receives only some of them.
+    const copyOf = (subject: string): string =>
+      deadSubjects(this.#streamName).subject(subject, consumer.name);
+    const keepsCopy = (subject: string): boolean =>
+      keeps !== false && !(workQueue && subjectCovers(topic, copyOf(shortenSubject(subject))));
+    if (policy?.retry && !keepsCopy(topic) && !this.#warnedDeadLetters) {
+      this.#warnedDeadLetters = true;
+      this.#logger?.warn(
+        `NATS stream ${JSON.stringify(this.#streamName)} does not keep dead letters: a message that keeps failing ` +
+          `is delivered again without end. Add the subject ${JSON.stringify(deadSubjects(this.#streamName).wildcard)} to the stream ` +
+          '(with limits or work-queue retention), or set consumerRetry: false',
+      );
+    }
+    return new NatsDeliveries({
+      topic,
+      policy,
+      keepsCopy,
+      concurrency: this.#concurrency,
+      ackWaitMs: consumer.ackWaitMs,
+      clock: {
+        setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
+        clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+      },
+      logger: this.#logger,
+      read: (delivery) => this.#read(delivery),
+      handle: rules.handle,
+      copiesOf: (delivery, about) => this.#copiesOf(delivery, about, consumer.name),
+      track: (work) => (phase === null ? work : this.#running.track(phase, work)),
+    });
+  }
+
+  #read(delivery: NatsDelivery): BatchMessage<unknown> {
+    const nanos = delivery.info?.timestampNanos;
+    return {
+      message: this.#serializer.deserialize<unknown>(new TextDecoder().decode(delivery.data)),
+      metadata: {
+        topic: delivery.subject,
+        messageId: String(delivery.seq),
+        // Divide through BigInt: the nanosecond epoch exceeds the float
+        // safe-integer range, and an Invalid Date must never reach a
+        // handler as `metadata.timestamp`.
+        ...(nanos !== undefined ? { timestamp: new Date(Number(BigInt(nanos) / 1_000_000n)) } : {}),
+        headers: toHeaderRecord(delivery.headers),
       },
     };
-    this.#activeConsumers.set(subscriptionId, activeConsumer);
-    if (generation !== this.#generation) {
-      await activeConsumer.close();
-      throw new Error('NatsBroker disconnected while subscribing');
-    }
+  }
 
-    const startConsuming = async (): Promise<unknown> => {
-      const replacement = await realJsTyped.consumers.get(this.#streamName, consumerName);
-      return await (replacement as typeof consumerTyped).consume(consumeOptions);
+  /**
+   * The ways to store the copy of a spent message, each smaller than the one
+   * before. The first has an id of its own: with the original's, JetStream
+   * would take it for a duplicate and not store it.
+   */
+  #copiesOf(
+    delivery: NatsDelivery,
+    about: Readonly<Record<string, string>>,
+    consumerName: string,
+  ): (() => Promise<void>)[] {
+    const { subject, data, seq } = delivery;
+    let headers: [string, string][] = [];
+    try {
+      headers = Object.entries(toHeaderRecord(delivery.headers)).filter(
+        ([name]) => !isFailureHeader(name) && !name.toLowerCase().startsWith('nats-'),
+      );
+    } catch {
+      // Headers the client cannot read cannot be written either.
+    }
+    const kept = Object.fromEntries(headers);
+    const target = deadSubjects(this.#streamName).subject(shortenSubject(subject), consumerName);
+    return [
+      () =>
+        this.#store(
+          subject,
+          target,
+          data,
+          Object.fromEntries([...headers, ...Object.entries(about)]),
+          `setu-dead:${seq}:${consumerName}`,
+        ),
+      () => this.#store(subject, target, data, kept, undefined),
+      // Another client may have written the same headers in fewer bytes.
+      () => this.#store(subject, target, data, {}, undefined),
+    ];
+  }
+
+  /**
+   * Records an open subscription, or ends it when the broker disconnected
+   * while it was being opened.
+   */
+  async #activate(consumer: ActiveConsumer, generation: number): Promise<void> {
+    this.#activeConsumers.add(consumer);
+    if (generation === this.#generation) return;
+    await consumer.close();
+    throw new Error('NatsBroker disconnected while subscribing');
+  }
+
+  /** One handler call per message; responders and the reply inbox use it too. */
+  async #consumeMessages(
+    topic: string,
+    handler: MessageHandler<unknown>,
+    options: SubscribeOptions | undefined,
+    phase: DrainPhase | null,
+  ): Promise<ISubscription> {
+    const generation = this.#generation;
+    const consumer = await this.#openConsumer(topic, options);
+    const deliveries = this.#deliveriesOf(topic, consumer, {
+      phase,
+      handle: ([item]) => handler(item!.message, item!.metadata),
+    });
+    let receiving = true;
+    let cancelPause: (() => void) | undefined;
+
+    const consume = async (): Promise<unknown> => {
+      const handle = (await consumer.get()) as {
+        // Probed against the shipped nats 2.29.3 `.d.ts`: it RESOLVES to the
+        // stoppable `ConsumerMessages`; `stop()` does not exist on `Consumer`.
+        consume(options: { callback: (delivery: NatsDelivery) => void }): Promise<unknown>;
+      };
+      return await handle.consume({
+        callback: (delivery) => {
+          if (generation !== this.#generation) return;
+          // A subscription as wide as `>` also matches the framework's own
+          // subjects; those messages are not the application's.
+          if (isReservedSubject(delivery.subject)) delivery.ack();
+          else deliveries.accept(delivery);
+        },
+      });
     };
+
+    let messages = await consume();
+
     const recover = async (): Promise<void> => {
-      this.#stopConsumer(activeConsumer.subscription);
-      while (activeConsumer.active) {
+      this.#stopConsumer(messages);
+      while (receiving) {
         try {
-          await jsmTyped.consumers.add(this.#streamName, consumerConfig);
-          const replacement = await startConsuming();
-          if (!activeConsumer.active) {
+          await consumer.ensure();
+          const replacement = await consume();
+          if (!receiving) {
             this.#stopConsumer(replacement);
-            await deleteConsumer();
+            await consumer.remove();
             return;
           }
-          activeConsumer.subscription = replacement;
+          messages = replacement;
           void watch(replacement);
           return;
         } catch (error) {
-          this.#reportLifecycleError('inbox recovery', error);
-          if (!activeConsumer.active) return;
-          await new Promise<void>((resolve) => {
-            const timer = this.#runtime.setTimeout(() => {
-              delete activeConsumer.cancelRetry;
-              resolve();
-            }, this.#reconnect.reconnectTimeWait);
-            activeConsumer.cancelRetry = () => {
-              this.#runtime.clearTimeout(timer);
-              delete activeConsumer.cancelRetry;
-              resolve();
-            };
+          this.#reportLifecycleError('consumer recovery', error);
+          if (!receiving) return;
+          await this.#pause((cancel) => {
+            cancelPause = cancel;
           });
         }
       }
     };
     const watch = async (handle: unknown): Promise<void> => {
-      const messages = handle as { status?: () => Promise<AsyncIterable<{ type: string }>> };
-      if (typeof messages.status !== 'function') return;
+      const { status } = handle as { status?: () => Promise<AsyncIterable<{ type: string }>> };
+      if (typeof status !== 'function') return;
       try {
         // nats 2.29 resolves the status iterator asynchronously, just like consume().
-        for await (const event of await messages.status()) {
-          if (!activeConsumer.active || activeConsumer.subscription !== handle) return;
+        for await (const event of await status.call(handle)) {
+          if (!receiving || messages !== handle) return;
           if (event.type === 'consumer_not_found' || event.type === 'consumer_deleted') {
             await recover();
             return;
           }
         }
       } catch (error) {
-        this.#reportLifecycleError('inbox status', error);
+        this.#reportLifecycleError('consumer status', error);
       }
     };
-    if (transient) void watch(subscription);
-    return markFanOut({ unsubscribe: activeConsumer.close }, independent);
+
+    const stopReceiving = (): Promise<void> => {
+      if (receiving) {
+        receiving = false;
+        cancelPause?.();
+        this.#stopConsumer(messages);
+        deliveries.stop();
+      }
+      return Promise.resolve();
+    };
+    const active = this.#subscription(phase, consumer, deliveries, stopReceiving);
+    await this.#activate(active, generation);
+    if (consumer.transient) void watch(messages);
+    return markFanOut({ unsubscribe: active.close }, wantsFanOut(options));
+  }
+
+  /** The bookkeeping entry of one subscription. */
+  #subscription(
+    phase: DrainPhase | null,
+    consumer: OpenConsumer,
+    deliveries: NatsDeliveries,
+    stopReceiving: () => Promise<void>,
+  ): ActiveConsumer {
+    let closed: Promise<void> | undefined;
+    const entry: ActiveConsumer = {
+      phase,
+      stopReceiving,
+      close: () =>
+        (closed ??= (async (): Promise<void> => {
+          await stopReceiving();
+          this.#activeConsumers.delete(entry);
+          // Its handlers may still run. Their messages are kept from being delivered
+          // again until they end, or until the broker disconnects.
+          for (const ended of this.#unsubscribed) {
+            if (!ended.holding) this.#unsubscribed.delete(ended);
+          }
+          if (deliveries.holding) this.#unsubscribed.add(deliveries);
+          await consumer.remove();
+        })()),
+      abandon: () => deliveries.abandon(),
+    };
+    return entry;
+  }
+
+  /** Waits the reconnect interval before another attempt; the cancel ends it at once. */
+  #pause(expose: (cancel: (() => void) | undefined) => void): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const end = (): void => {
+        expose(undefined);
+        resolve();
+      };
+      const timer = this.#runtime.setTimeout(end, this.#reconnect.reconnectTimeWait);
+      expose(() => {
+        this.#runtime.clearTimeout(timer);
+        end();
+      });
+    });
   }
 
   /**
@@ -1118,33 +1410,26 @@ export class NatsBroker implements MessageBrokerAdapter {
    * Subscribes to a topic in batches through a pull consumer's `fetch`
    * (M149 D8). Each pass fetches up to `maxSize` messages with a server-bounded
    * wait of `maxWaitMs` (`expires`), so a partial batch is delivered after the
-   * wait instead of blocking until the batch is full. The server's
-   * `max_messages` bound — and the read loop's `maxSize` skip — keep every
-   * delivered batch within `maxSize`, so R6's splitter is not needed here.
+   * wait instead of blocking until the batch is full. One batch is handled at a
+   * time.
    *
-   * The consumer is filtered on the TOPIC subject only, so a message
-   * published through the stream's `_setu_sched.<stream>.*` schedule space (M149 D7, I9) never
-   * reaches it before its scheduled instant — the server redelivers a
-   * scheduled message to its `Nats-Schedule-Target` subject at the scheduled
-   * time, and only then does this consumer see it.
-   *
-   * Settlement is per batch: a resolved handler acknowledges every message; a
-   * throw (or an undecodable payload) fails every message through this
-   * broker's existing failure path — one error report, then `nak`, which
-   * redelivers while the stream retains the message.
+   * Settlement: a resolved handler acknowledges every message. When it throws,
+   * every message is delivered again under {@linkcode NatsOptions.consumerRetry},
+   * each by its own number of attempts, and a spent one is dead-lettered. A
+   * message that cannot be read is dead-lettered alone, and the handler
+   * receives the others.
    *
    * `maxWaitMs` must be at least 1000 on NATS: it is the fetch's `expires`,
    * and the nats client refuses an `expires` below 1000 ms. A shorter wait is
    * refused here, before anything subscribes, rather than accepted and then
    * never consuming.
    *
-   * The fetch loop recovers the way the per-message consumer does: a fetch
-   * that ends with an error (JetStream restarting, the consumer deleted) or a
-   * refused acknowledgement is reported, and after `reconnect.waitMs` the
-   * consumer is re-created and read again, until `unsubscribe` or
-   * `disconnect`. A `fanOut` subscription's consumer is transient, as
-   * `subscribe`'s is: ephemeral, reaped by the server once idle, and deleted
-   * on `unsubscribe`.
+   * The fetch loop recovers: a fetch that ends with an error (JetStream
+   * restarting, the consumer deleted) or a refused acknowledgement is
+   * reported, and after `reconnect.waitMs` the consumer is re-created and read
+   * again, until `unsubscribe` or `disconnect`. A `fanOut` subscription's
+   * consumer is transient, as `subscribe`'s is: ephemeral, reaped by the
+   * server once idle, and deleted on `unsubscribe`.
    *
    * @typeParam T - The message payload type
    * @param topic - The subject to subscribe to
@@ -1153,8 +1438,10 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @returns The subscription handle
    * @throws {RangeError} As a rejected promise when the batch bounds are out
    *   of range, or `maxWaitMs` is below 1000, before anything subscribes
-   * @throws {NatsConsumerNameCollisionError} When the queue's consumer name
-   *   already belongs to a different queue or topic
+   * @throws {TypeError} As {@linkcode subscribe}
+   * @throws {QueueTopicConflictError} As {@linkcode subscribe}
+   * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
+   * @throws {NatsConsumerNameCollisionError} As {@linkcode subscribe}
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1168,221 +1455,118 @@ export class NatsBroker implements MessageBrokerAdapter {
         `NatsBroker: batch subscribe options maxWaitMs must be at least ${NATS_MIN_FETCH_EXPIRES_MS} on NATS, the shortest JetStream fetch expiry`,
       );
     }
-    const independent = wantsFanOut(options);
-    const generation = this.#generation;
-    if (!this.#connection) {
-      throw new Error('NatsBroker is not connected');
-    }
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      this.#consumeBatches(topic, options, bounds, {
+        phase: wantsFanOut(options) ? 'rest' : 'shared',
+        handle: (items) => handler(items as readonly BatchMessage<T>[]),
+      }),
+    );
+  }
 
-    const subscriptionId = this.#runtime.uuid();
-    const queue = independent
-      ? fanOutName(this.#defaultQueue, this.#runtime.uuid())
-      : (options?.queue ?? `${this.#defaultQueue}.${topic}`);
-    const consumerName = toJetStreamConsumerName(queue);
-    const mappedQueue = this.#consumerQueues.get(consumerName);
-    if (!independent && mappedQueue !== undefined && mappedQueue !== queue) {
-      throw new NatsConsumerNameCollisionError(queue, mappedQueue, consumerName);
-    }
-
-    const realConn = this.#connection as unknown as { jetstreamManager(): Promise<unknown> };
-    const jsm = await realConn.jetstreamManager();
-    const jsmTyped = jsm as unknown as {
-      consumers: {
-        add(stream: string, config: unknown): Promise<unknown>;
-        info(stream: string, name: string): Promise<{ config: ConsumerIdentity }>;
-        delete(stream: string, name: string): Promise<unknown>;
-      };
-    };
-
-    // The same consumer shapes `subscribe` creates, read through `fetch`
-    // instead of a push callback: a group's consumer is durable, filtered on
-    // the topic, with explicit acks; a fan-out consumer is TRANSIENT exactly as
-    // `subscribe`'s is — ephemeral, reaped by the server after
-    // `inactive_threshold`, deleted on close, and never mapped to a queue — so
-    // each fan-out subscription leaves no durable consumer behind.
-    const consumerConfig = {
-      name: consumerName,
-      filter_subject: topic,
-      ack_policy: 'explicit',
-      ...(independent
-        ? { deliver_policy: 'new', inactive_threshold: INBOX_INACTIVE_THRESHOLD_NS }
-        : {
-            durable_name: consumerName,
-            metadata: { [QUEUE_METADATA_KEY]: queue },
-            ...(options?.queue === undefined ? { deliver_policy: 'new' } : {}),
-          }),
-    };
-    /**
-     * Creates the consumer, or for a group adopts the durable already holding
-     * the name, only when it belongs to the same queue and filters the same
-     * topic; anything else is a name collision. Both the subscribe and every
-     * recovery run this one check.
-     */
-    const ensureConsumer = async (): Promise<void> => {
-      try {
-        await jsmTyped.consumers.add(this.#streamName, consumerConfig);
-      } catch (err) {
-        if (independent || !isConsumerExistsError(err)) throw err;
-        const { config } = await jsmTyped.consumers.info(this.#streamName, consumerName);
-        const owner = config.metadata?.[QUEUE_METADATA_KEY] ?? config.durable_name ?? consumerName;
-        if (owner !== queue || config.filter_subject !== topic) {
-          throw new NatsConsumerNameCollisionError(queue, owner, consumerName);
-        }
-      }
-    };
-    await ensureConsumer();
-    if (!independent) this.#consumerQueues.set(consumerName, queue);
-
-    const realJsTyped = this.#js as unknown as {
-      consumers: { get(stream: string, consumer: string): Promise<unknown> };
-    };
+  /** Runs the fetch loop of one batch subscription. */
+  async #consumeBatches(
+    topic: string,
+    options: SubscribeOptions | undefined,
+    bounds: { readonly maxSize: number; readonly maxWaitMs: number },
+    rules: ConsumeRules,
+  ): Promise<ISubscription> {
     type Fetchable = {
       fetch(opts: { max_messages: number; expires: number }): Promise<NatsFetchHandle>;
     };
-    const consumer = await realJsTyped.consumers.get(this.#streamName, consumerName);
-    let fetchable = consumer as unknown as Fetchable;
-
-    let active = true;
+    const generation = this.#generation;
+    const consumer = await this.#openConsumer(topic, options);
+    const deliveries = this.#deliveriesOf(topic, consumer, rules);
+    let fetchable = (await consumer.get()) as Fetchable;
+    let receiving = true;
     let current: NatsFetchHandle | undefined;
-    let cancelRetry: (() => void) | undefined;
+    let cancelPause: (() => void) | undefined;
 
     const closeHandle = async (handle: NatsFetchHandle | undefined): Promise<void> => {
       if (handle === undefined) return;
       try {
         await handle.close();
       } catch {
-        // Best effort: the loop exits on `active` either way.
+        // Best effort: the loop exits on `receiving` either way.
       }
-    };
-
-    const deleteConsumer = async (): Promise<void> => {
-      try {
-        await withDeadline(() => jsmTyped.consumers.delete(this.#streamName, consumerName), {
-          timeoutMs: 2000,
-          onTimeout: () => new Error('NATS fan-out batch consumer delete exceeded 2000 ms'),
-          timing: resolveProbeTiming(this.#runtime),
-        });
-      } catch (error) {
-        this.#reportLifecycleError('fan-out batch consumer delete', error);
-      }
-    };
-
-    const settle = async (msgs: readonly NatsDelivery[]): Promise<void> => {
-      // ONE disposition path for the whole batch: one error report, then every
-      // message nacked — the per-message path's `fail`, applied per batch.
-      const failAll = (error: unknown): void => {
-        this.#logger?.error(
-          `Message batch handler failed for ${msgs.length} message(s) on ${JSON.stringify(
-            topic,
-          )}: ${describeError(error)}`,
-        );
-        for (const msg of msgs) msg.nak();
-      };
-      const batch: BatchMessage<unknown>[] = [];
-      try {
-        for (const msg of msgs) {
-          const content = new TextDecoder().decode(msg.data);
-          const deserialized = this.#serializer.deserialize<unknown>(content);
-          batch.push({ message: deserialized, metadata: natsDeliveryMetadata(topic, msg) });
-        }
-      } catch (error) {
-        failAll(error);
-        return;
-      }
-      try {
-        await handler(batch as readonly BatchMessage<T>[]);
-      } catch (error) {
-        failAll(error);
-        return;
-      }
-      // Acknowledged OUTSIDE the handler's `try`: an ack the connection
-      // refuses is a transport failure, never a handler failure, so it reaches
-      // the loop's recovery instead of nacking messages the handler processed.
-      for (const msg of msgs) msg.ack();
     };
 
     const loop = async (): Promise<void> => {
       // Termination argument: every pass awaits a `fetch` the SERVER bounds by
       // `expires` (= maxWaitMs, 1–60 s), so the loop either delivers a batch,
-      // re-enters after a bounded wait, or exits — `unsubscribe`/`disconnect`
-      // clear `active` and close the current handle, and the checks below end
-      // the loop. No pass spins in microtasks: the await is real I/O.
-      while (active) {
+      // re-enters after a bounded wait, or exits — stopping clears `receiving`
+      // and closes the current handle, and the checks below end the loop. No
+      // pass spins in microtasks: the await is real I/O.
+      while (receiving) {
         const handle = await fetchable.fetch({
           max_messages: bounds.maxSize,
           expires: bounds.maxWaitMs,
         });
-        if (!active) {
+        if (!receiving) {
           await closeHandle(handle);
           return;
         }
         current = handle;
-        const msgs: NatsDelivery[] = [];
+        const page: NatsDelivery[] = [];
         // Never `break` out of the page: nats 2.29's fetch `close()` never
         // resolves once its iterator was left early (measured against
-        // nats-server 2.14), which hung the loop before `settle` and hung
+        // nats-server 2.14), which hung the loop before the handler and hung
         // unsubscribe and disconnect. The page ends on its own — the server
-        // delivers at most `max_messages`, and a closed handle ends at once —
-        // so a delivery after unsubscribe, or past the bound, is skipped
-        // unsettled and redelivered after the ack wait.
-        for await (const msg of handle) {
-          if (!active || msgs.length >= bounds.maxSize) continue;
-          msgs.push(msg);
+        // delivers at most `max_messages`, and a closed handle ends at once.
+        try {
+          for await (const delivery of handle) {
+            if (isReservedSubject(delivery.subject)) {
+              delivery.ack();
+              continue;
+            }
+            deliveries.hold(delivery);
+            page.push(delivery);
+          }
+        } catch (error) {
+          // The page is incomplete and is read again; what it already gave is held
+          // here, and nothing else would settle it.
+          deliveries.giveBack(page);
+          throw error;
         }
         await closeHandle(handle);
         if (current === handle) current = undefined;
-        if (!active) return;
-        if (msgs.length === 0) continue;
-        await settle(msgs);
+        if (!receiving) {
+          deliveries.stop(page);
+          return;
+        }
+        if (page.length === 0) continue;
+        const work = deliveries.handle(page);
+        await (rules.phase === null ? work : this.#running.track(rules.phase, work));
       }
     };
 
-    /** Waits the reconnect interval before a recovery attempt; `close` ends it at once. */
-    const pause = (): Promise<void> =>
-      new Promise<void>((resolve) => {
-        const timer = this.#runtime.setTimeout(() => {
-          cancelRetry = undefined;
-          resolve();
-        }, this.#reconnect.reconnectTimeWait);
-        cancelRetry = (): void => {
-          this.#runtime.clearTimeout(timer);
-          cancelRetry = undefined;
-          resolve();
-        };
-      });
-
     /**
-     * Runs the fetch loop and RECOVERS it, as the per-message path's `consume`
-     * re-pulls: a fetch ended with an error (a 503 "no responders" while
-     * JetStream restarts, a 409 "consumer deleted"), a refused fetch, or a
-     * refused ack is reported, and after the reconnect interval the consumer
-     * is re-created — idempotent for an identical config — and read again.
-     * Only `unsubscribe`/`disconnect` end it.
+     * Runs the fetch loop and RECOVERS it: a fetch ended with an error (a 503
+     * "no responders" while JetStream restarts, a 409 "consumer deleted"), a
+     * refused fetch, or a refused ack is reported, and after the reconnect
+     * interval the consumer is re-created — idempotent for an identical config —
+     * and read again. Only stopping ends it.
      */
     const consume = async (): Promise<void> => {
       let recovering = false;
       // Termination argument: every failed pass waits `reconnectTimeWait`
-      // (a real timer) before the next, and `close` clears `active` and
+      // (a real timer) before the next, and stopping clears `receiving` and
       // releases the wait, which ends the loop.
-      while (active) {
+      while (receiving) {
         try {
           if (recovering) {
-            // A group's durable whose stored config differs (one created by an
-            // older version without the queue metadata, or one an operator
-            // tuned) answers "already exists" (10148). It is adopted only after
-            // the same owner and filter check the subscribe ran: the durable
-            // may have been deleted and re-created by another queue meanwhile.
-            // A refusal is reported, and the next pass tries again.
-            await ensureConsumer();
-            const replacement = await realJsTyped.consumers.get(this.#streamName, consumerName);
-            if (!active) {
-              // `close` ran while the consumer was being re-created: the
-              // re-created transient consumer is deleted here, as the
-              // per-message recovery deletes it, rather than left on the server.
-              if (independent) await deleteConsumer();
+            // The durable may have been deleted and re-created by another
+            // queue meanwhile: the same checks as at subscribe run again. A
+            // refusal is reported, and the next pass tries again.
+            await consumer.ensure();
+            const replacement = await consumer.get();
+            if (!receiving) {
+              // Stopped while the consumer was being re-created: a transient
+              // one is deleted here rather than left on the server.
+              await consumer.remove();
               return;
             }
-            fetchable = replacement as unknown as Fetchable;
+            fetchable = replacement as Fetchable;
             recovering = false;
           }
           await loop();
@@ -1392,41 +1576,28 @@ export class NatsBroker implements MessageBrokerAdapter {
           const failed = current;
           current = undefined;
           await closeHandle(failed);
-          if (!active) return;
+          if (!receiving) return;
           recovering = true;
-          await pause();
+          await this.#pause((cancel) => {
+            cancelPause = cancel;
+          });
         }
       }
     };
 
-    const activeConsumer: ActiveConsumer = {
-      id: subscriptionId,
-      consumer,
-      // A fetch loop has no push handle to stop: `close` (which `disconnect`
-      // also calls) ends the loop and closes the current page.
-      subscription: undefined,
-      active: true,
-      close: async (): Promise<void> => {
-        if (!activeConsumer.active) return;
-        activeConsumer.active = false;
-        active = false;
-        cancelRetry?.();
-        await closeHandle(current);
-        current = undefined;
-        this.#activeConsumers.delete(subscriptionId);
-        if (independent) await deleteConsumer();
-      },
-    };
-    this.#activeConsumers.set(subscriptionId, activeConsumer);
-    if (generation !== this.#generation) {
-      await activeConsumer.close();
-      throw new Error('NatsBroker disconnected while subscribing');
-    }
+    const active = this.#subscription(rules.phase, consumer, deliveries, async () => {
+      if (!receiving) return;
+      receiving = false;
+      cancelPause?.();
+      const handle = current;
+      current = undefined;
+      await closeHandle(handle);
+    });
+    await this.#activate(active, generation);
     // `consume` never rejects: every failure inside it is reported and
     // recovered, so nothing escapes as an unhandled rejection.
     void consume();
-
-    return markFanOut({ unsubscribe: activeConsumer.close }, independent);
+    return markFanOut({ unsubscribe: active.close }, wantsFanOut(options));
   }
 
   /**
@@ -1465,17 +1636,19 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @returns The active subscription
    * @since 0.1.0
    */
-  respond<TReq, TRes>(
+  async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return this.#rr.respond(
-      topic,
-      (message, metadata) => handler(message as TReq, metadata),
-      options,
+    this.#checkSubscribe(topic, handler);
+    return await this.#registry.open(
+      { topic: requestChannel(topic), kind: 'respond', options },
+      () =>
+        this.#rr.respond(topic, (message, metadata) => handler(message as TReq, metadata), options),
     );
   }
+
   /**
    * Reports, at most once, that headers were dropped for want of a `MsgHdrs`
    * factory. Silent when the caller supplied no headers, since nothing is lost.
@@ -1512,16 +1685,6 @@ function toHeaderRecord(headers: unknown): Readonly<Record<string, string>> {
   return Object.fromEntries(entries);
 }
 
-/** One JetStream delivery as the per-message and batch paths read it. */
-interface NatsDelivery {
-  data: Uint8Array;
-  seq: number;
-  info?: { timestampNanos?: number | bigint };
-  headers: unknown;
-  ack(): void;
-  nak(): void;
-}
-
 /**
  * One `fetch` page of a pull consumer: an async iterable of deliveries the
  * server bounds by `max_messages` and `expires`, closed once the page is done.
@@ -1529,25 +1692,4 @@ interface NatsDelivery {
 interface NatsFetchHandle {
   [Symbol.asyncIterator](): AsyncIterator<NatsDelivery>;
   close(): Promise<void | Error> | void;
-}
-
-/**
- * Builds the delivery metadata of one JetStream message — the ONE shape both
- * the per-message callback and the batch consumer hand a handler (M149 D8).
- *
- * @param topic - The subject filter the consumer was created with
- * @param msg - The delivery
- * @returns The metadata
- */
-function natsDeliveryMetadata(topic: string, msg: NatsDelivery): MessageMetadata {
-  const nanos = msg.info?.timestampNanos;
-  return {
-    topic,
-    messageId: String(msg.seq),
-    // Divide through BigInt: the nanosecond epoch exceeds the float
-    // safe-integer range, and an Invalid Date must never reach a
-    // handler as `metadata.timestamp`.
-    ...(nanos !== undefined ? { timestamp: new Date(Number(BigInt(nanos) / 1_000_000n)) } : {}),
-    headers: toHeaderRecord(msg.headers),
-  };
 }

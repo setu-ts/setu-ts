@@ -37,7 +37,11 @@ import type {
 import {
   BAGGAGE_HEADER,
   describeError,
+  checkMessageHandler,
+  checkMessageTopic,
+  checkSerializedMessage,
   parseBatchSubscribeOptions,
+  refuseTopicWildcard,
   parseBaggage,
   parsePublishOptions,
   parseTraceparentToContext,
@@ -320,8 +324,12 @@ export class WorkersBroker implements IMessageBroker {
    * @returns Resolves once the platform has accepted the message
    * @throws {RangeError} As a rejected promise when `delayMs` exceeds the
    *   platform's 24-hour ceiling once rounded up to whole seconds
+   * @throws {TypeError} As a rejected promise when the topic is not a
+   *   non-empty string, or the message has no JSON form
    */
   async publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
+    checkMessageTopic(topic);
+    checkSerializedMessage(JSON.stringify(message));
     const { delaySeconds, ...fields } = this.#optionFields(options);
     await this.#produce(`publish ${topic}`, topic, async (propagation) => {
       const envelope = encodePublishEnvelope(topic, this.#runtime.uuid(), message, {
@@ -441,14 +449,15 @@ export class WorkersBroker implements IMessageBroker {
    * @param options - `queue` load-balances across members of one group
    * @returns The active subscription
    */
-  subscribe<T>(
+  // Intentionally async: a refusal below must reject, not throw.
+  // eslint-disable-next-line require-await
+  async subscribe<T>(
     topic: string,
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return Promise.resolve(
-      this.#register(this.#subscribers, topic, handler as MessageHandler<unknown>, options),
-    );
+    checkSubscription(topic, handler);
+    return this.#register(this.#subscribers, topic, handler as MessageHandler<unknown>, options);
   }
 
   /**
@@ -486,6 +495,7 @@ export class WorkersBroker implements IMessageBroker {
     handler: BatchMessageHandler<T>,
     options?: BatchSubscribeOptions,
   ): Promise<ISubscription> {
+    checkSubscription(topic, handler);
     const bounds = parseBatchSubscribeOptions(options);
     return this.#register(
       this.#batchSubscribers,
@@ -509,6 +519,7 @@ export class WorkersBroker implements IMessageBroker {
    * @throws {CloudflareRemoteHandlerError} When the responder threw
    */
   async request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {
+    checkMessageTopic(topic);
     const inboxBinding = this.#requireReplyInbox('request');
     const generation = this.#generation;
     const inbox = await this.#openInbox(inboxBinding);
@@ -570,6 +581,7 @@ export class WorkersBroker implements IMessageBroker {
     // `=> Promise<ISubscription>`, and a caller writing
     // `broker.respond(...).catch(report)` would not catch a synchronous throw.
     // The same reasoning as `createQueueHandler`'s handler.
+    checkSubscription(topic, handler);
     this.#requireReplyInbox('respond');
     return this.#register(this.#responders, topic, handler as StoredResponder, options);
   }
@@ -963,6 +975,13 @@ export class WorkersBroker implements IMessageBroker {
 
     return this.#inboxInit;
   }
+}
+
+/** Refuses a topic or handler that could never receive a message. */
+function checkSubscription(topic: string, handler: unknown): void {
+  checkMessageTopic(topic);
+  checkMessageHandler(handler);
+  refuseTopicWildcard('The Cloudflare message broker', topic);
 }
 
 /** The messaging span attributes, as `messaging-plugin`'s `TracedBroker` writes them. */

@@ -40,7 +40,8 @@ export const audit = AuditPlugin({
 - File storage needs writable `runtime.fs` (else registration fails); writes serialize.
 - Database storage needs an injected `options.client`; no driver loads.
 - `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work (database
-  storage); others reject a scope with `AuditScopeUnsupportedError`.
+  storage); others reject a scope with `AuditScopeUnsupportedError`. Pass the unit of work, not the
+  database service.
 - `record.dataChanges` records listed entities' writes transactionally. Needs
   `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`. `connection` picks a named instance.
   Per-tenant services use the default. `before: true` reads one row per watched update or delete.

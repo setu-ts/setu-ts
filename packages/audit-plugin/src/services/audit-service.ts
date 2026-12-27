@@ -199,9 +199,26 @@ export class AuditService implements IAuditLogger {
    *
    * @param entry - The audit entry (without id/timestamp)
    * @param options - Optional caller transaction for an atomic database audit write
+   * @throws {TypeError} When `options.scope` is the database service rather than
+   *   a unit of work — the service's repository writes outside the caller's
+   *   transaction. Refused before anything is written or signed, whatever the
+   *   storage
    * @throws Propagates any storage rejection (never swallowed)
    */
   async log(entry: AuditEntry, options?: AuditLogOptions): Promise<void> {
+    const scope = options?.scope;
+    // The database service also has `getRepository`, but its repository writes
+    // outside the caller's transaction. Its `transaction` is a function; a unit
+    // of work has none. Refuse before anything is stamped, redacted or signed,
+    // and before the storage's scope-support check, whatever the storage.
+    if (
+      scope !== undefined &&
+      typeof (scope as { readonly transaction?: unknown }).transaction === 'function'
+    ) {
+      throw new TypeError(
+        'audit: log needs the unit of work the transaction(...) callback received, not the database service',
+      );
+    }
     const record: {
       -readonly [Key in keyof StoredAuditEntry]: StoredAuditEntry[Key];
     } = {
@@ -238,9 +255,9 @@ export class AuditService implements IAuditLogger {
       const signature = await signAuditEntry(frozen, current, keys[current], this.runtime.subtle);
       frozen = freezeAuditRecord({ ...frozen, integrity: signature });
     }
-    if (options?.scope !== undefined) {
+    if (scope !== undefined) {
       if (this.storage.appendIn === undefined) throw new AuditScopeUnsupportedError();
-      await this.storage.appendIn(options.scope, frozen);
+      await this.storage.appendIn(scope, frozen);
     } else {
       await this.storage.append(frozen);
     }

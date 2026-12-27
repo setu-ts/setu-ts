@@ -45,7 +45,7 @@
     "@opentelemetry/api": "npm:@opentelemetry/api@~1.10.0",
     "@opentelemetry/resources": "npm:@opentelemetry/resources@^3.1.2",
     "@opentelemetry/sdk-trace": "npm:@opentelemetry/sdk-trace@^3.1.2",
-    "amqplib": "npm:amqplib@0.10.x",
+    "amqplib": "npm:amqplib@^2.4.5",
     "ioredis": "npm:ioredis@5.x",
     "kafkajs": "npm:kafkajs@2.x",
     "mongodb": "npm:mongodb@^7.8.0",

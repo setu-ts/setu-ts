@@ -97,6 +97,25 @@ export function transactionContextCount(): number {
 }
 
 /**
+ * The states of the transactions open (not `done`) in the calling async context across the live
+ * services — the `ITransactionScope.openTransactions` member the `DatabasePlugin` registers. Each
+ * transaction is the same object until it ends.
+ *
+ * @returns The open states, in the order their services were created
+ * @since 0.15.0
+ */
+export function openTransactions(): readonly TxSettleState[] {
+  const open: TxSettleState[] = [];
+  for (const context of contexts) {
+    const state = context.get();
+    if (state !== undefined && !state.done) {
+      open.push(state);
+    }
+  }
+  return open;
+}
+
+/**
  * Registers `callback` on every transaction open (not `done`) in the
  * calling async context across the live services — the `ITransactionScope`
  * member the `DatabasePlugin` registers. None open: `false`, registering
@@ -114,13 +133,7 @@ export function transactionContextCount(): number {
  * @since 0.14.1
  */
 export function onSettled(callback: TxSettleListener): boolean {
-  const open: TxSettleState[] = [];
-  for (const context of contexts) {
-    const state = context.get();
-    if (state !== undefined && !state.done) {
-      open.push(state);
-    }
-  }
+  const open = openTransactions();
   if (open.length === 0) {
     // Nothing is open in the calling async context: the caller's work runs
     // immediately, exactly as on a runtime without `createAsyncContext`.

@@ -101,10 +101,14 @@ describe('InMemoryBroker publish resolves on dispatch hand-off (M89c §3.1)', ()
     const received: string[] = [];
     const { promise: slow, resolve: releaseSlow } = Promise.withResolvers<void>();
 
-    await broker.subscribe('fanout', () => slow);
-    await broker.subscribe('fanout', (message) => {
-      received.push(`sibling:${String(message)}`);
-    });
+    await broker.subscribe('fanout', () => slow, { fanOut: true });
+    await broker.subscribe(
+      'fanout',
+      (message) => {
+        received.push(`sibling:${String(message)}`);
+      },
+      { fanOut: true },
+    );
 
     await broker.publish('fanout', 'm');
 
@@ -140,12 +144,20 @@ describe('a rejected handler reaches onDispatchError and never the publish (M89c
       await broker.connect();
 
       const received: string[] = [];
-      await broker.subscribe('t', () => {
-        throw new Error('sync boom');
-      });
-      await broker.subscribe('t', (message) => {
-        received.push(`sibling:${String(message)}`);
-      });
+      await broker.subscribe(
+        't',
+        () => {
+          throw new Error('sync boom');
+        },
+        { fanOut: true },
+      );
+      await broker.subscribe(
+        't',
+        (message) => {
+          received.push(`sibling:${String(message)}`);
+        },
+        { fanOut: true },
+      );
 
       await expect(broker.publish('t', 'm')).resolves.toBeUndefined();
       await settle();
@@ -205,13 +217,21 @@ describe('a rejected handler reaches onDispatchError and never the publish (M89c
       await broker.connect();
 
       const received: string[] = [];
-      await broker.subscribe('t', () => {
-        throw new Error('sync boom'); // the synchronous-throw site
-      });
-      await broker.subscribe('t', () => Promise.reject(new Error('async boom'))); // the retained-promise site
-      await broker.subscribe('t', (message) => {
-        received.push(`sibling:${String(message)}`);
-      });
+      await broker.subscribe(
+        't',
+        () => {
+          throw new Error('sync boom'); // the synchronous-throw site
+        },
+        { fanOut: true },
+      );
+      await broker.subscribe('t', () => Promise.reject(new Error('async boom')), { fanOut: true }); // the retained-promise site
+      await broker.subscribe(
+        't',
+        (message) => {
+          received.push(`sibling:${String(message)}`);
+        },
+        { fanOut: true },
+      );
 
       await expect(broker.publish('t', 'm')).resolves.toBeUndefined();
       await settle();
@@ -316,6 +336,8 @@ describe('MessagingPlugin supplies the in-memory failure reporter (M89c §3.1b)'
       health: { register: (): void => {} },
       lifecycle: {
         onClose: (): void => {},
+        onStopping: (): void => {},
+        onShutdown: (): void => {},
         onInit: (): void => {},
       },
     } as unknown as IPluginContext;

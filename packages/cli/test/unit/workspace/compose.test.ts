@@ -724,7 +724,7 @@ describe('workspaceContainerFiles', () => {
         ),
         COMPOSE_FILE,
       );
-      expect(compose).toContain('stop_grace_period: 30s');
+      expect(compose).toContain('stop_grace_period: 45s');
       // The broker connection happens during plugin registration with no retry,
       // and the NATS image cannot be health-probed, so losing the race means the
       // member exits and Compose has to bring it back.

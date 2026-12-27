@@ -4,7 +4,10 @@ import { BackendUnavailableError } from '@setu-ts/common';
 import { RedisBackplane } from '../../src/transports/redis-backplane.ts';
 import type { IRedisBackplaneClient } from '../../src/interfaces/index.ts';
 
-function client(): IRedisBackplaneClient & { listenerCount(event: string): number } {
+function client(): IRedisBackplaneClient & {
+  listenerCount(event: string): number;
+  emit(event: string): boolean;
+} {
   return Object.assign(new EventEmitter(), {
     status: 'wait',
     connect: vi.fn(async () => {}),
@@ -15,6 +18,13 @@ function client(): IRedisBackplaneClient & { listenerCount(event: string): numbe
     disconnect: vi.fn(),
   });
 }
+/** Marks a client the way `fromNodeRedis(() => ...)` does: the component closes it. */
+function createdByFactory<T extends object>(client: T): T {
+  return Object.defineProperty(client, Symbol.for('@setu-ts/common.redis.created-by-factory'), {
+    value: true,
+  });
+}
+
 describe('Injected Redis pair connect', () => {
   afterEach(() => vi.useRealTimers());
   function assertDetached(...clients: ReturnType<typeof client>[]): void {
@@ -49,7 +59,7 @@ describe('Injected Redis pair connect', () => {
       'frames',
     );
     const old = backplane.connect();
-    expect(subscriber.subscribe).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(subscriber.subscribe).toHaveBeenCalledTimes(1));
     expect(subscribed).toBe(true);
     gate.resolve(1);
     // SUBSCRIBE wins its cancellation race before the old open resumes.
@@ -70,17 +80,13 @@ describe('Injected Redis pair connect', () => {
     await backplane.close();
     expect(subscribed).toBe(false);
     expect(subscriber.unsubscribe).toHaveBeenCalledTimes(1);
-    assertDetached(publisher, subscriber);
-    for (const connection of [publisher, subscriber]) {
-      expect(connection.quit).toHaveBeenCalledTimes(1);
-      expect(connection.disconnect).not.toHaveBeenCalled();
-    }
+    assertBorrowed(publisher, subscriber);
   });
   it.each(['unsubscribe', 'quit'] as const)(
-    'attempts every injected close step after %s fails, keeping watches until cleanup ends',
+    'attempts every close step of a pair it owns after %s fails, keeping watches until cleanup ends',
     async (firstFailure) => {
-      const publisher = Object.assign(client(), { status: 'ready' });
-      const subscriber = Object.assign(client(), { status: 'ready' });
+      const publisher = createdByFactory(Object.assign(client(), { status: 'ready' }));
+      const subscriber = createdByFactory(Object.assign(client(), { status: 'ready' }));
       const backplane = new RedisBackplane(
         { transport: 'redis', client: publisher, subscriber },
         'origin',
@@ -129,6 +135,8 @@ describe('Injected Redis pair connect', () => {
         'publisher quit',
         'publisher disconnect',
       ]);
+      // A client the transport ended keeps one quiet error listener until 'end'.
+      for (const connection of [publisher, subscriber]) connection.emit('end');
       assertDetached(publisher, subscriber);
       for (const connection of [publisher, subscriber]) {
         expect(connection.quit).toHaveBeenCalledTimes(1);

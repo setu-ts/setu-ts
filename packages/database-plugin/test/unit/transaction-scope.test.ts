@@ -529,4 +529,33 @@ describe('ITransactionScope — the onSettled seam', () => {
     expect(scope.isOpen()).toBe(false);
     await app.stop();
   });
+
+  it("the scope's openTransactions gives each open transaction as one lasting object", async () => {
+    const app = createApplication({
+      plugins: [runtimePlugin(true), DatabasePlugin(), DatabasePlugin({ name: 'other' })],
+    });
+    await app.start();
+    const db = app.services.get(CAPABILITIES.DATABASE);
+    const other = app.services.get('database.other') as typeof db;
+    const scope = app.services.get(CAPABILITIES.TRANSACTION_SCOPE);
+    const open = (): readonly object[] => scope.openTransactions?.() ?? [{}];
+    expect(open()).toEqual([]);
+    const seen: object[] = [];
+    for (let i = 0; i < 2; i++) {
+      await db.transaction(async (): Promise<void> => {
+        const [mine] = open();
+        seen.push(mine!);
+        await other.transaction((): Promise<void> => {
+          expect(open()).toHaveLength(2);
+          expect(open()).toContain(mine);
+          return Promise.resolve();
+        });
+        expect(open()).toHaveLength(1);
+        expect(open()[0]).toBe(mine);
+      });
+    }
+    expect(seen[0]).not.toBe(seen[1]);
+    expect(open()).toEqual([]);
+    await app.stop();
+  });
 });

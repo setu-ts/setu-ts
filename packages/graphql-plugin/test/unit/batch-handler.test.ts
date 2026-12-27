@@ -53,11 +53,9 @@ const createFakeSchema = (): GraphqlSchemaLike =>
   }) as unknown as GraphqlSchemaLike;
 
 function createMockResponse() {
-  const captures: {
-    status?: number;
-    headers: Map<string, string>;
-    body?: Uint8Array;
-  } = { headers: new Map() };
+  const captures: { status?: number; headers: Headers; body?: Uint8Array } = {
+    headers: new Headers(),
+  };
 
   const mock = {
     status: (s: number) => {
@@ -78,7 +76,12 @@ function createMockResponse() {
     json: () => mock,
     html: () => mock,
     text: () => mock,
-    snapshot: () => ({ streaming: false, body: null }),
+    snapshot: () => ({
+      streaming: false,
+      status: captures.status ?? 200,
+      headers: captures.headers,
+      body: null,
+    }),
   } as unknown as IResponse;
   return { mock, captures };
 }

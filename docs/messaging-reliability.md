@@ -32,8 +32,10 @@ The envelope's fields:
 what the producer put in. The string is the honest type. `correlationId`, `causationId` and
 `aggregateId` are strings; `aggregateVersion` is the only number, and it must be FINITE, because
 JSON serialization maps `NaN`/`Infinity` to `null` — a non-finite one would arrive as `null`. Each
-is checked on both sides: refused at the producer, and refused as a `malformed` rejection at the
-consumer.
+is checked on both sides: the producer throws a `TypeError` naming the field, `null` included, and
+the consumer refuses it as a `malformed` rejection. Leave out a field you have no value for. The
+producer also refuses a payload with no JSON form (`undefined`, a function or a symbol, or a
+`toJSON` that returns one); an event without a payload carries `null`.
 
 **Publish options.** `publishIntegrationEvent` takes the same `PublishOptions` as `broker.publish`
 as an optional sixth argument (after the causal metadata), with two defaults of its own:
@@ -669,22 +671,39 @@ carries across sweeps, so the scan moves past a blocked key's rows and reaches a
 behind them.
 
 A publish failure is retried with backoff (`baseBackoffMs` doubled per attempt up to
-`maxBackoffMs`); after `maxAttempts` (default 10) the row becomes `failed`. A row that cannot be
-decoded — its envelope is not JSON, too large or carries another id; its options are longer than any
-the outbox writes, fail validation or disagree with its `orderingKey` column; or its topic is empty,
-over 255 bytes or carries a control character — is `failed` at once with `lastError: 'invalid-row'`.
+`maxBackoffMs`); after `maxAttempts` (default 10) the row becomes `failed`.
+
+**A broker outage uses up no attempts.** When the broker is unreachable, the row keeps its attempt
+count and stays `pending`, the sweep ends with `endedBy: 'broker-unavailable'`, and the row is tried
+again after a backoff of at most 60 seconds. So it is when RabbitMQ ends the publish because another
+message was too large. When a publish times out or its outcome is unknown, the relay asks the broker
+whether it is reachable, within `storeTimeoutMs`; only a clear yes counts the attempt. A broker that
+cannot be asked counts as unreachable. A custom broker says so by rejecting with
+`BackendUnavailableError` (nothing was sent) or `BackendOutcomeUnknownError` (it may have been) from
+`@setu-ts/common`; any other rejection counts as an attempt.
+
+A row that cannot be decoded — its envelope is not JSON, too large or carries another id; its
+options are longer than any the outbox writes, fail validation or disagree with its `orderingKey`
+column; or its topic is empty, over 255 bytes or carries a control character — is `failed` at once
+with `lastError: 'invalid-row'`.
 
 Invalid claim fields also become `failed`: a stored version must be an integer in
 `[0, Number.MAX_SAFE_INTEGER - 1]`, and a lease must be a nonnegative safe integer no farther than
 `now + 3 660 000` ms. This global horizon accepts other replicas' longer leases during a rollout.
 `MAX_SAFE_INTEGER` is exhausted and never incremented; `MAX_SAFE_INTEGER - 1` is claimed normally.
 `markInvalid` preserves attempts, clears the lease and writes `invalid-row`. Either kind of failed
-row blocks its key until an operator calls `release`.
+row blocks its key until an operator calls `release` or `releaseFailed`. Each row that becomes
+`failed` logs one `error` line, `outbox: a row became failed`, with its id, its topic when known and
+its attempt count.
 
 **`release` carries no built-in authorization.** It is an operator capability: gate the route that
 calls it. `'retry'` returns the row to `pending` with zero attempts and `leaseUntil: 0`, keeping
 `claimVersion`; `'discard'` settles it without publishing (and the purge deletes it later). A
 release takes effect at the relay's next lap.
+
+`outbox.releaseFailed('retry')` does the same for every failed row and answers how many it released;
+with per-tenant `stores` it needs `{ tenantId }` and covers that tenant's store. It carries no
+authorization either.
 
 **One deadline per sweep.** `relay.sweepDeadlineMs` (default 30 000), on the monotonic clock, bounds
 the whole sweep and purge, EXCEPT that the status write settling an already-invoked publish runs to
@@ -726,10 +745,12 @@ On DynamoDB a stale GSI page cannot cause a publish: the claim's conditional wri
 base item. This follows AWS's documented model and is exercised against DynamoDB Local, not the
 service.
 
-On shutdown the relay drains in an `onShutdown` hook, before any `onClose` hook closes the broker or
-the database: the jobs are removed, `dispatch()` becomes a no-op, and the in-flight sweep finishes
-within its deadline plus, when a pause made it overrun, one `storeTimeoutMs`. A failure caused by
-the application stopping is never counted against `maxAttempts`.
+When the application begins to stop, a scheduled sweep ends after the row it is on, so a backlog
+does not hold up the scheduler's wait for running jobs. The rows left stay `pending`. The relay then
+drains in an `onShutdown` hook, before any `onClose` hook closes the broker or the database: the
+jobs are removed, `dispatch()` becomes a no-op, and the in-flight sweep finishes within its deadline
+plus, when a pause made it overrun, one `storeTimeoutMs`. A failure caused by the application
+stopping is never counted against `maxAttempts`.
 
 <!-- version:history -->
 
@@ -899,8 +920,11 @@ It must keep the bridge's contract: `append` writes inside the caller's scope; `
 `availableAt`; every transition atomically requires the discriminator and expected status; `claim`
 also compares the read version and increments it, while `markSent`/`markFailure` require the held
 version and answer `claim-lost` on a version miss; `markInvalid` uses a status-only guard and
-preserves attempts; `purge` deletes only settled rows older than the cutoff; `verify` rejects when
-the backend cannot serve the relay; and every method rejects rather than throwing synchronously.
+preserves attempts; `purge` deletes only settled rows older than the cutoff; the optional
+`releaseFailed(action, now)` applies `release` to every failed row and answers the count, and
+without it `IOutbox.releaseFailed` rejects with `OutboxReleaseFailedUnsupportedError`; `verify`
+rejects when the backend cannot serve the relay; and every method rejects rather than throwing
+synchronously.
 
 ## Consumer inbox
 

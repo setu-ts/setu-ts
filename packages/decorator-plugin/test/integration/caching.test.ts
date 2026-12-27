@@ -164,7 +164,7 @@ describe('@Cacheable', () => {
         // A lying annotation, on purpose: the decorator refuses `undefined`
         // in the DECLARED result type at compile time, so a method that
         // returns it anyway can only exist behind a cast — exactly the
-        // untyped-code case the store's runtime TypeError backstops.
+        // case of untyped code.
         return NullableReader.returns as string | null;
       }
     }
@@ -181,14 +181,12 @@ describe('@Cacheable', () => {
       await expect(reader.read()).resolves.toBeNull();
       await expect(reader.read()).resolves.toBeNull();
       expect(NullableReader.loads).toBe(2);
-      // An undefined result has no JSON form: the memory store refuses the
-      // write (its committed TypeError), so nothing is cached and the
-      // method runs again on the next call.
+      // An undefined result has no JSON form: it is returned but not cached,
+      // so the method runs again on the next call.
       NullableReader.returns = undefined;
-      await expect(reader.read()).rejects.toThrow('cache value has no JSON form (undefined)');
+      await expect(reader.read()).resolves.toBeUndefined();
       expect(await cache.get('maybe:null')).toBeNull();
-      NullableReader.returns = undefined;
-      await expect(reader.read()).rejects.toThrow('cache value has no JSON form (undefined)');
+      await expect(reader.read()).resolves.toBeUndefined();
       expect(NullableReader.loads).toBe(4);
     } finally {
       await app.stop();
@@ -274,12 +272,10 @@ describe('@Cacheable', () => {
           await expect(reader.read()).resolves.toBeNull();
           await expect(reader.read()).resolves.toBeNull();
           expect(RedisNulls.loads).toBe(2);
-          // Undefined: the Redis store refuses the write the same way, so the
-          // method runs again on the next call there too.
+          // Undefined: returned but not cached there either.
           RedisNulls.returns = undefined;
-          await expect(reader.read()).rejects.toThrow('cache value has no JSON form (undefined)');
-          RedisNulls.returns = undefined;
-          await expect(reader.read()).rejects.toThrow('cache value has no JSON form (undefined)');
+          await expect(reader.read()).resolves.toBeUndefined();
+          await expect(reader.read()).resolves.toBeUndefined();
           expect(RedisNulls.loads).toBe(4);
         } finally {
           await app.stop();

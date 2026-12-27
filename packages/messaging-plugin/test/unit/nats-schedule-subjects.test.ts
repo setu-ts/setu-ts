@@ -8,7 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import { ScheduledDeliveryUnsupportedError } from '@setu-ts/common';
 
-import { NatsBroker, scheduleSubjects } from '../../src/brokers/nats-broker.ts';
+import { NatsBroker } from '../../src/brokers/nats-broker.ts';
+import { scheduleSubjects } from '../../src/brokers/nats-subjects.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import type { INatsHeaders } from '../../src/interfaces/index.ts';
 import { FakeNatsConnection } from '../fixtures/fake-nats-client.ts';
@@ -69,10 +70,13 @@ describe('NatsBroker schedule subjects per stream', () => {
       .filter((c) => c.method === 'streams.add')
       .map((c) => c.args[0] as { name: string; subjects: string[] });
     expect(created).toEqual([
-      expect.objectContaining({ name: 'ORDERS', subjects: ['orders.>', '_setu_sched.ORDERS.>'] }),
+      expect.objectContaining({
+        name: 'ORDERS',
+        subjects: ['orders.>', '_setu_sched.ORDERS.>', '_setu_dead.ORDERS.>'],
+      }),
       expect.objectContaining({
         name: 'BILLING',
-        subjects: ['billing.>', '_setu_sched.BILLING.>'],
+        subjects: ['billing.>', '_setu_sched.BILLING.>', '_setu_dead.BILLING.>'],
       }),
     ]);
     const published = connection

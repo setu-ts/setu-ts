@@ -13,10 +13,22 @@
  * @module
  */
 
-import type { BatchMessageHandler, BatchSubscribeOptions, ISubscription } from '@setu-ts/common';
+import type {
+  BatchMessageHandler,
+  BatchSubscribeOptions,
+  IRuntimeServices,
+  ISubscription,
+} from '@setu-ts/common';
 import type { ICustomMessageBroker } from '../interfaces/index.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
-import { parseBatchSubscribeOptions } from '@setu-ts/common';
+import {
+  checkMessageHandler,
+  checkMessageTopic,
+  parseBatchSubscribeOptions,
+  resolveProbeTiming,
+  withDeadline,
+} from '@setu-ts/common';
+import { describeError, describeLogText } from './describe-error.ts';
 import {
   PUBLISH_REQUIRE_ROUTE,
   registerRoutedPublish,
@@ -29,30 +41,38 @@ import {
  * {@linkcode MessageBrokerAdapter} that satisfies the health indicator.
  *
  * @param instance - The custom broker instance
- * @param warn - Optional once-only missing-header-channel warning
+ * @param warn - Optional warning sink: a missing header channel (once), and a
+ *   `drain` that fails or passes its bound
+ * @param runtime - Timer source for the `drain` bound; without it `drain` has none
  * @returns A MessageBrokerAdapter wrapping the instance
  * @since 0.14.1
  */
 export function asBrokerAdapter(
   instance: ICustomMessageBroker,
   warn?: (message: string) => void,
+  runtime?: IRuntimeServices,
 ): MessageBrokerAdapter {
   const candidate = instance as unknown as {
     isReady?: unknown;
     isHealthy?: unknown;
+    drainHandlers?: unknown;
   };
   let connected = false;
   let warned = false;
+  let drained = false;
+  const report = (message: string): void => {
+    try {
+      warn?.(message);
+    } catch {
+      /* Reporting cannot change the shutdown. */
+    }
+  };
   const warnOnce = (): void => {
     if (warned) return;
     warned = true;
-    try {
-      warn?.(
-        'Custom broker has no framework header channel for this operation; traces will not cross this broker',
-      );
-    } catch {
-      /* Reporting cannot prevent transport operations. */
-    }
+    report(
+      'Custom broker has no framework header channel for this operation; traces will not cross this broker',
+    );
   };
 
   /**
@@ -90,6 +110,7 @@ export function asBrokerAdapter(
       await adapter.publishWithHeaders(topic, message, {}, options);
     },
     publishWithHeaders: async (topic, message, headers, options) => {
+      checkMessageTopic(topic);
       const requireRoute =
         (options as typeof options & { readonly [PUBLISH_REQUIRE_ROUTE]?: unknown })?.[
           PUBLISH_REQUIRE_ROUTE
@@ -105,16 +126,52 @@ export function asBrokerAdapter(
         await instance.publish(topic, message, validated);
       }
     },
-    subscribe: (topic, handler, options) => instance.subscribe(topic, handler, options),
-    subscribeWithHeaders: (topic, handler, options) => instance.subscribe(topic, handler, options),
-    requestWithHeaders: (topic, message, headers, options) => {
+    subscribe: async (topic, handler, options) => {
+      checkMessageTopic(topic);
+      checkMessageHandler(handler);
+      return await instance.subscribe(topic, handler, options);
+    },
+    subscribeWithHeaders: (topic, handler, options) => adapter.subscribe(topic, handler, options),
+    requestWithHeaders: async (topic, message, headers, options) => {
+      checkMessageTopic(topic);
       if (instance.requestWithHeaders !== undefined)
-        return instance.requestWithHeaders(topic, message, headers, options);
+        return await instance.requestWithHeaders(topic, message, headers, options);
       if (Object.keys(headers).length > 0) warnOnce();
-      return instance.request(topic, message, options);
+      return await instance.request(topic, message, options);
     },
     request: (topic, message, options) => adapter.requestWithHeaders(topic, message, {}, options),
-    respond: (topic, handler, options) => instance.respond(topic, handler, options),
+    respond: async (topic, handler, options) => {
+      checkMessageTopic(topic);
+      checkMessageHandler(handler);
+      return await instance.respond(topic, handler, options);
+    },
+    // A built-in broker passed as `instance` waits in both phases. An
+    // application's own broker does its waiting, once, in the first phase. It
+    // reports no count, so a wait that fails or passes the bound is reported
+    // here and never holds up the stop.
+    drainHandlers: async (phase, timeoutMs) => {
+      if (typeof candidate.drainHandlers === 'function') {
+        return await (candidate.drainHandlers as MessageBrokerAdapter['drainHandlers']).call(
+          instance,
+          phase,
+          timeoutMs,
+        );
+      }
+      if (instance.drain === undefined || drained) return 0;
+      drained = true;
+      try {
+        const waiting = withDeadline(async () => await instance.drain?.(timeoutMs), {
+          timeoutMs,
+          onTimeout: () => new Error(`no answer within ${timeoutMs} ms`),
+          ...(runtime !== undefined ? { timing: resolveProbeTiming(runtime) } : {}),
+        });
+        if (timeoutMs > 0) await waiting;
+        else waiting.catch(() => {});
+      } catch (error) {
+        report(describeLogText(`Custom message broker did not drain: ${describeError(error)}`));
+      }
+      return 0;
+    },
     isReady: (): boolean => {
       // Prefer the instance's own lifecycle signal when it has one; only fall
       // back to the tracked connect/disconnected flag for instances that lack
@@ -149,6 +206,8 @@ export function asBrokerAdapter(
       // refuse. The custom broker receives a frozen copy carrying the
       // validated bounds, never the caller's object: a getter could return
       // other bounds on a second read.
+      checkMessageTopic(topic);
+      checkMessageHandler(handler);
       const bounds = parseBatchSubscribeOptions(options);
       const validated = Object.freeze({
         ...options,

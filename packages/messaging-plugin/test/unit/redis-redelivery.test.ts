@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RedisStreamsBroker, validateClient } from '../../src/brokers/redis-streams-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { IntegrationEventRejectedError } from '../../src/errors.ts';
@@ -329,7 +329,13 @@ describe('Redis Streams redelivery', () => {
       },
       { queue: 'g' },
     );
-    await broker.publishWithHeaders('t', { m: 'm1' }, { traceparent: 'tp' });
+    // Another client can write any field, the broker's own names included.
+    await client.xadd(
+      't',
+      '*',
+      ...['payload', '{"m":"m1"}', 'x-setu-source-id', '9-9', 'x-setu-ordering-key', 'a'],
+      ...['X-Setu-Deliveries', '99'],
+    );
     await clock.advance(75);
     expect(calls).toBe(3);
     const writes = client.calls.filter((c) => c.method === 'xack' || c.method === 'xadd');
@@ -342,14 +348,156 @@ describe('Redis Streams redelivery', () => {
       '*',
       'payload',
       '{"m":"m1"}',
-      'traceparent',
-      'tp',
+      'x-setu-ordering-key',
+      'a',
       'x-setu-source-id',
       '0-0',
       'x-setu-deliveries',
       '3',
     ]);
     expect(await client.xpending('t', 'g', '-', '+', '10')).toEqual([]);
+    await broker.disconnect();
+  });
+
+  it.each([true, false])(
+    'dead-letters an entry with very many fields, with its payload alone: %s',
+    async (withPayload) => {
+      const warn = vi.fn();
+      const { clock, client, broker } = setup({
+        consumerRetry: { maxAttempts: 1, delaysMs: [20] },
+        logger: { error: () => {}, warn },
+      });
+      await broker.connect();
+      await broker.subscribe('t', () => Promise.reject(new Error('always')), { queue: 'g' });
+      const many = Array.from({ length: 20_002 }, (_, at) => (at % 2 === 0 ? `f${at}` : 'payload'));
+      const payload = withPayload ? ['payload', '1'] : [];
+      await client.xadd(...(['t', '*', ...many, ...payload] as Parameters<typeof client.xadd>));
+      await clock.advance(75);
+      const copy = client.calls.findLast((c) => c.method === 'xadd')!.args;
+      expect(copy.slice(5)).toEqual([
+        ...payload,
+        ...['x-setu-source-id', '0-0', 'x-setu-deliveries', '1'],
+      ]);
+      expect(warn.mock.calls.flat()).toContainEqual(
+        expect.stringMatching(/0-0 of "t".*lacks all but the payload/),
+      );
+      expect(await client.xpending('t', 'g', '-', '+', '10')).toEqual([]);
+      await broker.disconnect();
+    },
+  );
+
+  it('handles the entries behind one whose copy the server refuses', async () => {
+    const { clock, client, broker } = setup({ consumerRetry: { maxAttempts: 2, delaysMs: [20] } });
+    await broker.connect();
+    const seen: unknown[] = [];
+    await broker.subscribe(
+      't',
+      (message) => {
+        seen.push(message);
+        throw new Error('always');
+      },
+      { queue: 'g' },
+    );
+    await broker.publish('t', 'refused');
+    await broker.publish('t', 'later');
+    const { xadd } = client;
+    client.xadd = (...args: Parameters<typeof xadd>) =>
+      (args as string[]).includes('"refused"')
+        ? Promise.reject(new Error('ERR refused'))
+        : xadd.apply(client, args);
+    await clock.advance(200);
+    expect(seen.filter((message) => message === 'later')).toHaveLength(2);
+    expect(await client.xpending('t', 'g', '-', '+', '10')).toHaveLength(1);
+    await broker.disconnect();
+  });
+
+  it('hands a claimed batch to the handler also when a later entry ends the pass', async () => {
+    const { clock, client, broker } = setup({ consumerRetry: { maxAttempts: 3, delaysMs: [20] } });
+    await broker.connect();
+    const seen: unknown[] = [];
+    await broker.subscribeBatch(
+      't',
+      (messages) => {
+        seen.push(...messages.map(({ message }) => message));
+        throw new Error('always');
+      },
+      { queue: 'g' },
+    );
+    await broker.publish('t', 'kept');
+    await broker.publish('t', 'lost');
+    await clock.advance(5);
+    expect(seen).toEqual(['kept', 'lost']);
+    const { xclaim } = client;
+    let failed = false;
+    client.xclaim = (...args: Parameters<typeof xclaim>) => {
+      if (failed || args[4] !== '0-1') return xclaim.apply(client, args);
+      failed = true;
+      return Promise.reject(new Error('ERR lost'));
+    };
+    await clock.advance(500);
+    expect(failed).toBe(true);
+    // Three deliveries each: none was counted without the handler seeing it.
+    expect(seen.filter((message) => message === 'kept')).toHaveLength(3);
+    expect(seen.filter((message) => message === 'lost')).toHaveLength(3);
+    await broker.disconnect();
+  });
+
+  it('hands the rest of a batch over also when an unreadable entry cannot be dead-lettered', async () => {
+    const warn = vi.fn();
+    const { clock, client, broker } = setup({
+      consumerRetry: { maxAttempts: 2, delaysMs: [20] },
+      logger: { error: () => {}, warn },
+    });
+    await broker.connect();
+    const seen: unknown[][] = [];
+    await broker.subscribeBatch(
+      't',
+      (messages) => {
+        seen.push(messages.map(({ message }) => message));
+      },
+      { queue: 'g' },
+    );
+    const { xadd } = client;
+    await broker.publish('t', 'before');
+    await xadd.call(client, 't', '*', 'payload', '{not json');
+    await broker.publish('t', 'after');
+    let down = true;
+    client.xadd = (...args: Parameters<typeof xadd>) =>
+      down && args[0] === 't.dead.g'
+        ? Promise.reject(new Error('ERR dead-letter store'))
+        : xadd.apply(client, args);
+    await clock.advance(200);
+    expect(seen).toEqual([['before', 'after']]);
+    expect(await client.xpending('t', 'g', '-', '+', '10')).toHaveLength(1);
+    const texts = (): string[] => warn.mock.calls.map(([text]) => String(text));
+    expect(texts()).not.toEqual([]);
+    for (const text of texts()) expect(text).toMatch(/could not be read, nor dead-lettered yet$/);
+    down = false;
+    await clock.advance(200);
+    expect(await client.xpending('t', 'g', '-', '+', '10')).toEqual([]);
+    await broker.disconnect();
+  });
+
+  it('keeps to maxSize when it delivers a batch again', async () => {
+    const { clock, broker } = setup({ consumerRetry: { maxAttempts: 2, delaysMs: [20] } });
+    await broker.connect();
+    const seen: unknown[][] = [];
+    await broker.subscribeBatch(
+      't',
+      (messages) => {
+        seen.push(messages.map(({ message }) => message));
+        if (seen.length <= 3) throw new Error('once');
+      },
+      { queue: 'g', maxSize: 2 },
+    );
+    for (const message of [1, 2, 3, 4, 5, 6]) await broker.publish('t', message);
+    await clock.advance(500);
+    const batches = [
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ];
+    expect(seen).toEqual([...batches, ...batches]);
     await broker.disconnect();
   });
 
@@ -422,7 +570,8 @@ describe('Redis Streams redelivery', () => {
       );
       await clock.advance(5);
       expect(handled).toBe(kind === 'missing' || kind === 'malformed' ? 0 : 1);
-      expect(classified).toBe(handled);
+      // What no attempt can help is decided before the application is asked.
+      expect(classified).toBe(kind === 'classified' ? 1 : 0);
       expect(
         client.calls.filter(
           (c) => c.method === 'xadd' && c.args[0] === 't.dead.messaging-consumers',

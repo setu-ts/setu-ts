@@ -55,11 +55,50 @@ export interface IntegrationEventEnvelope<T = unknown> {
 }
 
 /**
+ * The envelope's optional text fields — the ONE list both directions read, so
+ * the producer cannot accept a value the consumer refuses, or the reverse.
+ *
+ * @internal
+ * @since 0.15.0
+ */
+export const ENVELOPE_TEXT_FIELDS = ['correlationId', 'causationId', 'aggregateId'] as const;
+
+/**
+ * Whether a value can be the envelope's `data` once the envelope is
+ * serialized as JSON. A JSON serializer drops a key whose value is
+ * `undefined`, a function or a symbol, and it calls a value's own `toJSON`
+ * before deciding — so a payload, or what its `toJSON` returns, of one of
+ * those kinds arrives at the consumer with no `data` at all. Every other
+ * value has a JSON form as far as this check is concerned: what a serializer
+ * does with a `bigint` is the serializer's business, not the envelope's.
+ *
+ * `toJSON` is called only when the payload has one, with the key the field is
+ * written under — the call a JSON serializer makes.
+ *
+ * @internal
+ * @param payload - The value about to be written as `data`
+ * @returns Whether the value survives serialization as a `data` field
+ */
+function hasJsonForm(payload: unknown): boolean {
+  let json = payload;
+  if ((typeof payload === 'object' && payload !== null) || typeof payload === 'function') {
+    const toJSON = (payload as { readonly toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') json = toJSON.call(payload, 'data') as unknown;
+  }
+  return json !== undefined && typeof json !== 'function' && typeof json !== 'symbol';
+}
+
+/**
  * Builds the outgoing envelope. Internal — the only writer, so the producer
  * side cannot drift from the documented field set.
  *
  * Optional causal fields are **omitted** when their metadata member is absent,
  * never written as `undefined` (`exactOptionalPropertyTypes`).
+ *
+ * The producer refuses what {@linkcode validateEnvelope} refuses: a text field
+ * that is present but not a string (`null` included; an empty string is legal
+ * on both sides), and a payload with no JSON form. A refusal names the field
+ * or the type — never the value received.
  *
  * @internal
  * @param runtime - Runtime services supplying `uuid()` and `now()`
@@ -67,6 +106,9 @@ export interface IntegrationEventEnvelope<T = unknown> {
  * @param payload - The caller's already-typed payload, carried verbatim
  * @param metadata - Optional causal metadata
  * @returns The envelope to publish
+ * @throws {TypeError} When a text field of `metadata` is present and not a
+ *   string, when `aggregateVersion` is not a finite number, or when the
+ *   payload has no JSON form
  */
 export function createEnvelope<T>(
   runtime: IRuntimeServices,
@@ -74,15 +116,26 @@ export function createEnvelope<T>(
   payload: T,
   metadata?: IntegrationEventMetadata,
 ): IntegrationEventEnvelope<T> {
-  // `data` is mandatory on the wire, and `JSON.stringify` DROPS a key whose
-  // value is `undefined` — so an `undefined` payload publishes cleanly and
-  // then arrives with no `data` at all, which every consumer refuses as
-  // malformed. On the default in-memory composition that refusal is reported
-  // and dropped, so the event vanishes silently. Refuse at the producer, and
-  // name the one-character remedy: a payloadless event carries `null`.
-  if (payload === undefined) {
+  // The declared type says a text field is a string; the check reads each one
+  // through a widened view, so a caller that bypassed the type is refused too.
+  const caused = metadata as { readonly [field: string]: unknown } | undefined;
+  for (const field of ENVELOPE_TEXT_FIELDS) {
+    const value = caused?.[field];
+    if (value !== undefined && typeof value !== 'string') {
+      throw new TypeError(
+        `publishIntegrationEvent: "${field}" must be a string when supplied; the consumer refuses any other value`,
+      );
+    }
+  }
+  // `data` is mandatory on the wire, and a JSON serializer DROPS a value with
+  // no JSON form — so such a payload publishes cleanly and then arrives with
+  // no `data` at all, which every consumer refuses as malformed. On the
+  // default in-memory composition that refusal is reported and dropped, so
+  // the event vanishes silently. Refuse at the producer, and name the
+  // one-character remedy: a payloadless event carries `null`.
+  if (!hasJsonForm(payload)) {
     throw new TypeError(
-      `publishIntegrationEvent: "${definition.type}" payload is undefined, which JSON drops — ` +
+      `publishIntegrationEvent: "${definition.type}" payload has no JSON form, so a serializer would drop it — ` +
         'a payloadless integration event must publish `null` instead',
     );
   }
@@ -224,8 +277,9 @@ export function validateEnvelope(
   // `IntegrationEventEnvelope`, and the consumer hands them to application code
   // (and to `causedBy`, which propagates `correlationId` into the NEXT event).
   // A foreign producer that sends the wrong primitive would otherwise make that
-  // declared type a lie, one hop before it is copied onward.
-  for (const field of ['correlationId', 'causationId', 'aggregateId'] as const) {
+  // declared type a lie, one hop before it is copied onward. The list is the
+  // one {@linkcode createEnvelope} checks, so the two cannot drift.
+  for (const field of ENVELOPE_TEXT_FIELDS) {
     if (envelope[field] !== undefined && typeof envelope[field] !== 'string') {
       throw malformed(definition, `the "${field}" field must be a string when present`);
     }

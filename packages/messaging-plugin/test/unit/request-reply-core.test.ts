@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ISubscription, MessageMetadata, SubscribeOptions } from '@setu-ts/common';
 import { RequestReplyCore } from '../../src/brokers/request-reply-core.ts';
+import { SerializedMessage } from '../../src/brokers/serialized-message.ts';
 import type { RequestReplyDeps } from '../../src/brokers/request-reply-core.ts';
 import { createTopicInbox } from '../../src/brokers/inbox.ts';
 import type { ReplyInbox } from '../../src/brokers/inbox.ts';
@@ -26,14 +27,26 @@ class FakeTransport implements RequestReplyDeps {
   unsubscribeCalls = 0;
   openInboxCalls = 0;
   publishError: Error | null = null;
+  /** The wall clock both sides read. */
+  clock = 1_000;
   /** The responder's own reporter; unset unless a test records through it. */
   warn?: (message: string) => void;
   #uuidN = 0;
 
-  async publish(topic: string, message: unknown): Promise<void> {
+  serialize(message: unknown): string {
+    return JSON.stringify(message);
+  }
+
+  now(): number {
+    return this.clock;
+  }
+
+  /** A reply arrives as text already serialized, as on every real broker. */
+  async publish(topic: string, body: unknown): Promise<void> {
     if (this.publishError) {
       throw this.publishError;
     }
+    const message: unknown = body instanceof SerializedMessage ? JSON.parse(body.text) : body;
     this.published.push({ topic, message });
     if (this.autoDeliver) {
       await this.deliver(topic, message);
@@ -275,6 +288,8 @@ describe('RequestReplyCore', () => {
       warn: (message) => warnings.push(message),
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -310,6 +325,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -339,6 +356,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -366,6 +385,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: () => new Promise<void>(() => {}),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -383,6 +404,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: () => new Promise<void>(() => {}),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -411,6 +434,8 @@ describe('RequestReplyCore', () => {
         return held;
       },
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -428,6 +453,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -623,6 +650,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -657,6 +686,8 @@ describe('RequestReplyCore', () => {
     const core: RequestReplyCore = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -691,6 +722,8 @@ describe('RequestReplyCore', () => {
     const core: RequestReplyCore = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -728,6 +761,8 @@ describe('RequestReplyCore', () => {
           releasePublish = reject;
         }),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -757,6 +792,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -996,6 +1033,8 @@ describe('RequestReplyCore', () => {
         return t.publish(topic, message);
       },
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),
@@ -1056,6 +1095,8 @@ describe('RequestReplyCore', () => {
     const core = new RequestReplyCore({
       publish: (topic, message) => t.publish(topic, message),
       subscribe: (topic, handler, options) => t.subscribe(topic, handler, options),
+      serialize: (message) => JSON.stringify(message),
+      now: () => 1_000,
       uuid: () => t.uuid(),
       setTimeout: (fn, ms) => t.setTimeout(fn, ms),
       clearTimeout: (handle) => t.clearTimeout(handle),

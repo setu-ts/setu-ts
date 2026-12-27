@@ -38,96 +38,60 @@ export interface PurgeCacheApiTarget {
   readonly locales?: readonly string[];
 }
 
-/**
- * The query parameters the default key appends for a request that carries a
- * resolved tenant and/or locale, in this order.
- *
- * Each is APPENDED to the request URL's own TEXT — never a re-serialized
- * query, and never a `set`. `set` would delete a client-supplied copy from
- * the key while the handler still sees it, letting any client fill the
- * canonical entry with a response reflecting its own input (web cache
- * poisoning); re-serializing the query would fold encoding variants together
- * (`?p=%32` with `?p=2`, `/page?&&` with `/page`), letting a client choose the
- * exact text a cached reflection of `ctx.request.url` carries. Concatenation
- * keeps every byte the client sent, and since an encoded value can contain
- * neither `&` nor `=`, the LAST occurrence of each name in a key always names
- * the request's own value: two different (URL, tenant, locale) triples never
- * share a key.
- */
-const KEY_DISCRIMINATORS: readonly {
-  readonly name: string;
-  readonly read: (input: CacheApiKeyInput) => string | undefined;
-}[] = [
-  { name: 'setu-cache-tenant', read: (input) => input.tenant },
-  { name: 'setu-cache-locale', read: (input) => input.locale },
-];
+/** The query parameters the key adds, in this order; the last one names the entry's format. */
+const TENANT = 'setu-cache-tenant';
+const LOCALE = 'setu-cache-locale';
+const VERSION = 'setu-cache-v';
+
+/** The format of stored entries. Another number leaves the entries of older releases unread. */
+const VERSION_VALUE = '1';
 
 /**
- * The default cache key: the request URL, carrying the resolved tenant and
- * locale when there are any (M103 added the locale; the tenant followed from
- * its audit). Without either the key is the URL unchanged, so an application
- * without multi-tenancy or localization keeps byte-identical keys.
+ * The default cache key: the request URL, then the resolved tenant and locale when there are any,
+ * then the version of the entry format.
  *
- * Answers `undefined` — the request is then served uncached — whenever no
- * key can keep that request apart from another:
+ * The parameters are appended to the URL's own TEXT. The query is never re-serialized: that would
+ * give `?p=%32` and `?p=2` one entry, whose response may repeat the exact text of either.
  *
- * - **the URL text is not in its parsed form.** Workers and Bun normalize the
- *   URL before the handler sees it, but Deno (and Node, for some targets)
- *   hand the handler the request target as sent — `/a/./b`, `/a\b`, a raw
- *   `"` or `<` in the query, an upper-case host — while the Cache API parses
- *   a key before it matches, so such a request would fill the entry its
- *   normalized sibling is served from with a response reflecting its own
- *   text. Comparing the text with its own serialization costs one URL parse.
- * - **the URL carries a fragment.** Deno, Node and Bun deliver one to the
- *   handler when a client sends it, while the Cache API ignores fragments when
- *   it matches, so `/page#x` would fill `/page`'s entry. A browser never
- *   sends a fragment, so nothing legitimate is lost; workerd strips it before
- *   the handler.
- * - **a tenant id or locale is not well-formed UTF-16** (a lone surrogate),
- *   which `encodeURIComponent` cannot encode. The two plugins only ever
- *   resolve ids and tags they were configured with; this guards a value an
- *   application sets through `replaceTenant` or `replaceLocale`.
- * - **the request lacks a tenant (or locale), but its URL already contains
- *   `setu-cache-tenant=` (or `setu-cache-locale=`).** Its key would be the
- *   URL itself, which is exactly a tenanted request's key
- *   (`/page?setu-cache-tenant=acme` is `/page` for `acme`). Every key for a
- *   request carrying the value contains the name, so a key for one that does
- *   not cannot match it. This arises only where an application resolves the
- *   tenant or locale on some requests and not others; both plugins' own
- *   middleware set theirs on every request they govern.
+ * Answers `undefined` — the request is then served uncached — whenever no key can keep that
+ * request apart from another:
  *
- * With those excluded, a key is the parsed URL's own text plus, in a fixed
- * order, the encoded value of each discriminator the request carries — so the
- * names present in a key are exactly the ones the request resolved, and two
- * keys match only when the URL, the tenant and the locale all do.
+ * - **the URL already contains one of the added parameters.**
+ * - **the URL text is not in its parsed form.** Workers and Bun normalize the URL before the
+ *   handler sees it, but Deno (and Node, for some targets) hand the handler the request target as
+ *   sent — `/a/./b`, `/a\b`, a raw `"` or `<` in the query, an upper-case host — while the Cache
+ *   API parses a key before it matches. Such a request would fill the entry of its normalized
+ *   sibling.
+ * - **the URL carries a fragment.** Deno, Node and Bun deliver one when a client sends it, while
+ *   the Cache API ignores fragments when it matches. A browser never sends one.
+ * - **a tenant id or locale is not well-formed UTF-16** (a lone surrogate), which
+ *   `encodeURIComponent` cannot encode.
  *
- * Exported so an application can name, and evict, exactly the entry the
- * middleware stored (see {@linkcode purgeCacheApi}); the middleware's default
- * key calls this function.
+ * Exported so an application can name, and evict, exactly the entry the middleware stored (see
+ * {@linkcode purgeCacheApi}); the middleware's default key calls this function.
  *
  * @param input - The request URL, and the resolved tenant id and locale, if any
  * @returns The key, or `undefined` when no key can keep the request apart
  * @example
  * ```typescript
  * cacheApiKey({ url: 'https://shop.example/catalog', locale: 'de' });
- * // → 'https://shop.example/catalog?setu-cache-locale=de'
+ * // → 'https://shop.example/catalog?setu-cache-locale=de&setu-cache-v=1'
  * ```
  * @since 0.14.0
  */
 export function cacheApiKey(input: CacheApiKeyInput): string | undefined {
-  const url = input.url;
-  if (url.includes('#') || !isParsedForm(url)) {
+  const { url, tenant, locale } = input;
+  const reserved = [TENANT, LOCALE, VERSION].some((name) => url.includes(`${name}=`));
+  if (reserved || url.includes('#') || !isParsedForm(url)) {
     return undefined;
   }
   let key = url;
-  for (const { name, read } of KEY_DISCRIMINATORS) {
-    const value = read(input);
-    if (value === undefined) {
-      if (url.includes(`${name}=`)) {
-        return undefined;
-      }
-      continue;
-    }
+  for (const [name, value] of [
+    [TENANT, tenant],
+    [LOCALE, locale],
+    [VERSION, VERSION_VALUE],
+  ] as const) {
+    if (value === undefined) continue;
     const encoded = encodeValue(value);
     if (encoded === undefined) {
       return undefined;
@@ -138,7 +102,49 @@ export function cacheApiKey(input: CacheApiKeyInput): string | undefined {
 }
 
 /**
- * Percent-encodes a discriminator value for the key, or `undefined` when it is
+ * Whether a key holds a tenant and a locale the way {@linkcode cacheApiKey} writes them. Internal:
+ * not exported from the package barrel.
+ *
+ * @param key - The key to read
+ * @param requestUrl - The URL of the request; one that names the parameters itself proves nothing
+ * @param scope - The tenant and the locale the key has to hold, if any
+ * @returns `true` when the key ends with exactly these parameters
+ */
+export function holdsScope(
+  key: string,
+  requestUrl: string,
+  scope: Omit<CacheApiKeyInput, 'url'>,
+): boolean {
+  if (namesParameters(requestUrl)) return false;
+  const base = 'https://key/';
+  const parameters = cacheApiKey({ ...scope, url: base })?.slice(base.length + 1);
+  return (
+    parameters !== undefined &&
+    [`?${parameters}`, `&${parameters}`].some((end) => key.endsWith(end))
+  );
+}
+
+/**
+ * Whether a URL holds the name of a parameter of the key, in any case and also percent-encoded: a
+ * key of the application may be built from decoded parts of it. A URL encoded more than three times
+ * counts as one that does.
+ */
+function namesParameters(url: string): boolean {
+  let text = url;
+  for (let pass = 0; pass <= 3; pass++) {
+    const lower = text.toLowerCase();
+    if ([TENANT, LOCALE, VERSION].some((name) => lower.includes(name))) return true;
+    const decoded = text.replace(/%([0-7][0-9a-f])/gi, (_match, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    if (decoded === text) return false;
+    text = decoded;
+  }
+  return true;
+}
+
+/**
+ * Percent-encodes a value for the key, or `undefined` when it is
  * not well-formed UTF-16 (`encodeURIComponent` throws `URIError` on a lone
  * surrogate). A `try` rather than `String.prototype.isWellFormed`, which Node
  * 18 lacks.

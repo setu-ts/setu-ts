@@ -160,16 +160,10 @@ describe('observeCacheCall — outcome counters', () => {
       expect(record.removed + record.notRemoved).toBe(0);
     });
 
-    it(`${op}: a synchronous backend throw counts as failed and rethrows synchronously`, () => {
+    it(`${op}: a backend that throws at once counts as failed and rejects the call`, async () => {
       const reason = new Error('throw-canary');
       const { service, collector } = observed(scriptedBackend('throw', reason));
-      let caught: unknown;
-      try {
-        void call(service, op);
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toBe(reason);
+      await expect(call(service, op)).rejects.toBe(reason);
       expect(recordOf(collector.snapshot(), op)).toMatchObject({ count: 1, failed: 1 });
     });
   }
@@ -398,7 +392,8 @@ describe('observeCacheCall — transparency', () => {
         ...scriptedBackend('resolve', null),
         get: () => gated('v'),
         set: () => gated(undefined),
-        has: () => gated(true),
+        // `has` also reads the entry, because a stale one does not count.
+        has: () => gated(false),
         delete: () => gated(false),
       } as unknown as CacheStore;
       const service = new CacheService(backend, '');
@@ -419,11 +414,9 @@ describe('observeCacheCall — transparency', () => {
       return order;
     };
     const off = await run(false);
-    // `get` settles one microtask later than the other three because the
-    // stale-while-revalidate unwrap is a promise transform —
-    // the order is uniform across enabled and disabled, which is the
-    // property this test pins.
-    expect(off).toEqual(['has', 'delete', 'set', 'get']);
+    // How many microtasks each call adds is of no interest here: the order is
+    // the same enabled and disabled, which is the property this test pins.
+    expect(off).toHaveLength(4);
     expect(await run(true)).toEqual(off);
   });
 

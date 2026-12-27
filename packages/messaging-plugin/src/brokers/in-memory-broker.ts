@@ -12,16 +12,25 @@ import type {
   SubscribeOptions,
   TimerHandle,
 } from '@setu-ts/common';
-import { parseBatchSubscribeOptions } from '@setu-ts/common';
+import {
+  checkMessageHandler,
+  checkMessageTopic,
+  parseBatchSubscribeOptions,
+  refuseTopicWildcard,
+} from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { InMemoryBrokerOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { writeLogLine } from './broker-logger.ts';
-import { createTopicInbox } from './inbox.ts';
+import { createTopicInbox, isTopicInboxAddress } from './inbox.ts';
 import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
-import { RequestReplyCore } from './request-reply-core.ts';
+import { HandlerDrain, type DrainPhase } from './handler-drain.ts';
+import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
+import { serializeMessage } from './serialized-message.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
 import { createBatchAccumulator, type BatchAccumulator } from './batch-accumulator.ts';
+import { UnreadableMessageError } from './failure-policy.ts';
 
 /**
  * Internal subscriber entry.
@@ -38,6 +47,15 @@ interface BatchSubscriber {
   handler: BatchMessageHandler<unknown>;
   queue?: string;
   accumulator: BatchAccumulator<BatchMessage<unknown>>;
+}
+
+/** One publish, as every subscriber's own copy is made from it. */
+interface PublishedMessage {
+  readonly topic: string;
+  readonly serialized: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly messageId: string;
+  readonly publishedAt: number;
 }
 
 /**
@@ -70,6 +88,10 @@ export class InMemoryBroker implements MessageBrokerAdapter {
   #rr: RequestReplyCore;
   /** Pending delayed-delivery timers, cleared on `disconnect()`. */
   #pendingDeliveries: Set<TimerHandle>;
+  readonly #registry = new SubscriptionRegistry();
+  readonly #running: HandlerDrain;
+  /** Set by `disconnect()`, cleared by `connect()`. */
+  #disconnected = false;
 
   /**
    * Creates a new in-memory broker.
@@ -87,15 +109,21 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     this.#queueCursors = new Map();
     this.#batchQueueCursors = new Map();
     this.#pendingDeliveries = new Set();
+    this.#running = new HandlerDrain(runtime);
     this.#rr = new RequestReplyCore({
       warn: (message) => writeLogLine(() => this.#options?.warn?.(message)),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
-      subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
+      subscribe: (topic, handler, options) =>
+        Promise.resolve(this.#attach(topic, handler, options)),
+      serialize: (message) => serializeMessage(this.#serializer, message),
+      now: () => this.#runtime.now(),
       uuid: () => this.#runtime.uuid(),
       setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+      isReplyAddress: isTopicInboxAddress,
       openInbox: createTopicInbox({
-        subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
+        subscribe: (topic, handler, options) =>
+          Promise.resolve(this.#attach(topic, handler, options)),
         uuid: () => this.#runtime.uuid(),
       }),
     });
@@ -109,6 +137,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    */
   // eslint-disable-next-line require-await
   async connect(): Promise<void> {
+    this.#disconnected = false;
     this.#ready = true;
   }
 
@@ -119,25 +148,76 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * fires after `disconnect()` would deliver into a broker the application
    * has stopped, so the set is cleared and no delivery follows.
    *
+   * Afterwards `publish`, `subscribe`, `subscribeBatch`, `request` and
+   * `respond` reject until `connect()` is called again.
+   *
    * @returns Resolves when disconnected
    * @since 0.1.0
    */
   async disconnect(): Promise<void> {
+    // First, so that nothing subscribes while the reply inbox closes and is then
+    // forgotten without a word.
+    this.#disconnected = true;
+    this.#ready = false;
     await this.#rr.close();
     for (const handle of this.#pendingDeliveries) {
       this.#runtime.clearTimeout(handle);
     }
     this.#pendingDeliveries.clear();
-    for (const entries of this.#batchSubscribers.values()) {
-      for (const entry of entries) {
-        entry.accumulator.dispose();
-      }
-    }
+    this.#disposeBatches();
     this.#subscribers.clear();
     this.#batchSubscribers.clear();
     this.#queueCursors.clear();
     this.#batchQueueCursors.clear();
-    this.#ready = false;
+    this.#registry.clear();
+  }
+
+  /**
+   * Waits for running handlers when the application stops. Nobody else will
+   * receive this broker's messages, so every subscription belongs to the
+   * second phase, and a message published while it waits, or one waiting in a
+   * batch, is still handled. A message published later is delivered too, but
+   * nothing waits for it. @internal
+   *
+   * @param phase - The phase being stopped
+   * @param timeoutMs - The bound; `0` does not wait
+   * @returns How many handlers still run
+   */
+  async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    if (phase === 'shared') return 0;
+    const started = this.#runtime.hrtime();
+    if (timeoutMs > 0) this.#flushBatches();
+    let left: number;
+    do {
+      const remaining = timeoutMs - (this.#runtime.hrtime() - started);
+      left = await this.#running.wait('rest', remaining);
+      // A batch that was waiting may have begun when the one before it ended.
+    } while (
+      left === 0 &&
+      timeoutMs > 0 &&
+      (this.#flushBatches() || this.#running.running('rest') > 0)
+    );
+    return left;
+  }
+
+  /** Hands every waiting partial batch to its handler. */
+  #flushBatches(): boolean {
+    let flushed = false;
+    for (const entries of this.#batchSubscribers.values()) {
+      for (const entry of entries) flushed = entry.accumulator.flush() || flushed;
+    }
+    return flushed;
+  }
+
+  #disposeBatches(): void {
+    for (const entries of this.#batchSubscribers.values()) {
+      for (const entry of entries) entry.accumulator.dispose();
+    }
+  }
+
+  /** Refuses use after `disconnect()`, as every other broker does. */
+  #requireConnected(): void {
+    if (this.#disconnected) throw new Error('InMemoryBroker is not connected');
   }
 
   /**
@@ -195,6 +275,12 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * too. Since M89c it also means one slow or throwing fan-out handler no
    * longer delays or aborts delivery to its siblings. A delayed publish
    * resolves once the delivery is SCHEDULED.
+   *
+   * Every subscriber gets its own copy of the message and of its metadata.
+   * `messageId` is the publish's `deduplicationId`, or one generated id shared
+   * by all subscribers; `timestamp` is when the message was published.
+   * @throws {TypeError} As a rejection, when the topic is not a non-empty
+   *   string or the message does not serialize to text
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -219,15 +305,24 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     headers: Readonly<Record<string, string>>,
     options?: PublishOptions,
   ): Promise<void> {
+    checkMessageTopic(topic);
+    this.#requireConnected();
     const validated = await validatePublishOptions(options);
     const wireHeaders = buildTransportHeaders(validated, headers);
     // Serialize NOW: the payload snapshot is what a delayed delivery carries,
     // so a caller mutating the object afterwards cannot change it.
-    const serialized = this.#serializer.serialize(message);
+    const serialized = serializeMessage(this.#serializer, message);
+    const publishedAt = this.#runtime.now();
+    const snapshot = (): PublishedMessage => ({
+      topic,
+      serialized,
+      headers: wireHeaders,
+      messageId: validated.deduplicationId ?? this.#runtime.uuid(),
+      publishedAt,
+    });
     if (validated.delayMs !== undefined) {
-      this.#scheduleDelivery(validated.delayMs, () =>
-        this.#deliverDelivered(topic, serialized, wireHeaders),
-      );
+      const published = snapshot();
+      this.#scheduleDelivery(validated.delayMs, () => this.#deliver(published));
       return;
     }
     const hasSubscribers =
@@ -236,7 +331,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     if (!hasSubscribers) {
       return;
     }
-    this.#deliverDelivered(topic, serialized, wireHeaders);
+    this.#deliver(snapshot());
   }
 
   /**
@@ -267,43 +362,22 @@ export class InMemoryBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * The ONE delivery path: deserializes the snapshot, builds the delivery
-   * metadata at DELIVERY time, and hands the message to the per-message and
-   * batch subscribers of the topic under the broker's recipient rule.
+   * The ONE delivery path: hands every per-message and batch subscriber of the
+   * topic its own copy, under the broker's recipient rule.
    *
-   * @param topic - The topic being delivered to
-   * @param serialized - The payload snapshot taken at publish time
-   * @param wireHeaders - The transport headers built at publish time
+   * @param published - The snapshot taken at publish time
    */
-  #deliverDelivered(
-    topic: string,
-    serialized: string,
-    wireHeaders: Readonly<Record<string, string>>,
-  ): void {
+  #deliver(published: PublishedMessage): void {
+    const { topic } = published;
     const subs = this.#subscribers.get(topic) ?? [];
     const batchSubs = this.#batchSubscribers.get(topic) ?? [];
-    if (subs.length === 0 && batchSubs.length === 0) {
-      return;
-    }
 
-    const deserialized = this.#serializer.deserialize<unknown>(serialized);
-
-    const metadata: MessageMetadata = {
-      topic,
-      messageId: this.#runtime.uuid(),
-      timestamp: new Date(this.#runtime.now()),
-      headers: wireHeaders,
-    };
-
-    // Deliver to all no-queue subscribers (fanout): INVOKE each, retain its
-    // promise, and move on — no await, so one handler's completion or failure
-    // never gates its siblings.
+    // INVOKE each, retain its promise, and move on — no await, so one
+    // handler's completion or failure never gates its siblings.
     const perMessage = this.#selectRecipients(topic, subs, (sub) => sub.queue, this.#queueCursors);
-    for (const sub of perMessage.fanout) {
-      this.#invoke(sub, deserialized, metadata);
-    }
-    for (const sub of perMessage.selected) {
-      this.#invoke(sub, deserialized, metadata);
+    for (const sub of [...perMessage.fanout, ...perMessage.selected]) {
+      const copy = this.#copy(published);
+      if (copy !== undefined) this.#invoke(sub, copy.message, copy.metadata);
     }
 
     // Batch subscribers get the same recipient rule with their OWN cursors;
@@ -315,12 +389,28 @@ export class InMemoryBroker implements MessageBrokerAdapter {
       (sub) => sub.queue,
       this.#batchQueueCursors,
     );
-    const item: BatchMessage<unknown> = { message: deserialized, metadata };
-    for (const sub of batched.fanout) {
-      sub.accumulator.add(item);
+    for (const sub of [...batched.fanout, ...batched.selected]) {
+      const copy = this.#copy(published);
+      if (copy !== undefined) sub.accumulator.add(copy);
     }
-    for (const sub of batched.selected) {
-      sub.accumulator.add(item);
+  }
+
+  /**
+   * One subscriber's own copy, as a message that crossed a network would be. A
+   * text that cannot be read goes to the failure path, like a failing handler.
+   */
+  #copy(published: PublishedMessage): BatchMessage<unknown> | undefined {
+    const metadata: MessageMetadata = {
+      topic: published.topic,
+      messageId: published.messageId,
+      timestamp: new Date(published.publishedAt),
+      headers: { ...published.headers },
+    };
+    try {
+      return { message: this.#serializer.deserialize<unknown>(published.serialized), metadata };
+    } catch (error) {
+      this.#reportDispatchError(new UnreadableMessageError(error), metadata);
+      return undefined;
     }
   }
 
@@ -390,7 +480,8 @@ export class InMemoryBroker implements MessageBrokerAdapter {
       this.#reportDispatchError(error, metadata);
       return;
     }
-    void Promise.resolve(result).catch((error: unknown) => {
+    if (result === undefined) return;
+    void this.#running.track('rest', Promise.resolve(result)).catch((error: unknown) => {
       this.#reportDispatchError(error, metadata);
     });
   }
@@ -428,19 +519,40 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @param handler - The handler to invoke for each message
    * @param options - Optional subscription options (queue for load balancing)
    * @returns The subscription handle
+   * @throws {TypeError} As a rejection, when the topic is not a non-empty
+   *   string or holds a wildcard, or the handler is not a function
+   * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {SharedDefaultQueueError} When the topic already has a subscriber
+   *   without `queue` and `fanOut`
    * @since 0.1.0
    */
-  // eslint-disable-next-line require-await
   async subscribe<T>(
     topic: string,
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    refuseTopicWildcard('InMemoryBroker', topic);
+    this.#requireConnected();
     const independent = wantsFanOut(options);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      Promise.resolve(
+        markFanOut(this.#attach(topic, handler as MessageHandler<unknown>, options), independent),
+      ),
+    );
+  }
+
+  /** Adds one per-message subscriber; the reply inbox and responders use it too. */
+  #attach(
+    topic: string,
+    handler: MessageHandler<unknown>,
+    options: SubscribeOptions | undefined,
+  ): ISubscription {
     const id = this.#runtime.uuid();
     const subscriber: Subscriber = {
       id,
-      handler: handler as MessageHandler<unknown>,
+      handler,
       ...(options?.queue && { queue: options.queue }),
     };
 
@@ -449,21 +561,14 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     }
     this.#subscribers.get(topic)!.push(subscriber);
 
-    return markFanOut(
-      {
-        // eslint-disable-next-line require-await
-        unsubscribe: async (): Promise<void> => {
-          const subs = this.#subscribers.get(topic);
-          if (subs) {
-            const idx = subs.findIndex((s) => s.id === id);
-            if (idx !== -1) {
-              subs.splice(idx, 1);
-            }
-          }
-        },
+    return {
+      unsubscribe: (): Promise<void> => {
+        const subs = this.#subscribers.get(topic);
+        const idx = subs?.findIndex((s) => s.id === id) ?? -1;
+        if (idx !== -1) subs?.splice(idx, 1);
+        return Promise.resolve();
       },
-      independent,
-    );
+    };
   }
 
   /** Subscribes through the header-aware internal path. @internal */
@@ -493,23 +598,42 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @returns The subscription handle
    * @throws {RangeError} As a rejected promise when the batch bounds are out
    *   of range, before anything subscribes
+   * @throws {TypeError} As {@linkcode subscribe}
+   * @throws {QueueTopicConflictError} As {@linkcode subscribe}
+   * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @since 0.14.0
    */
-  // Intentionally async: the bounds parse throws synchronously and the
-  // contract requires a rejected promise (M52b); accumulation is synchronous.
-  // eslint-disable-next-line require-await
   async subscribeBatch<T>(
     topic: string,
     handler: BatchMessageHandler<T>,
     options?: BatchSubscribeOptions,
   ): Promise<ISubscription> {
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    refuseTopicWildcard('InMemoryBroker', topic);
+    this.#requireConnected();
     const bounds = parseBatchSubscribeOptions(options);
     const independent = wantsFanOut(options);
+    return await this.#registry.open({ topic, kind: 'subscribe', options }, () =>
+      Promise.resolve(
+        markFanOut(
+          this.#attachBatch(topic, handler as BatchMessageHandler<unknown>, bounds, options),
+          independent,
+        ),
+      ),
+    );
+  }
+
+  #attachBatch(
+    topic: string,
+    handler: BatchMessageHandler<unknown>,
+    bounds: { readonly maxSize: number; readonly maxWaitMs: number },
+    options: BatchSubscribeOptions | undefined,
+  ): ISubscription {
     const id = this.#runtime.uuid();
-    const settled = handler as BatchMessageHandler<unknown>;
     const subscriber: BatchSubscriber = {
       id,
-      handler: settled,
+      handler,
       ...(options?.queue && { queue: options.queue }),
       accumulator: createBatchAccumulator<BatchMessage<unknown>>({
         clock: {
@@ -521,7 +645,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
         // The handler's promise is RETURNED, so the accumulator's serialized
         // drain waits for it: two batch-handler invocations never overlap on
         // one subscription, as on every other broker.
-        onFlush: (items) => this.#settleBatch(subscriber, items),
+        onFlush: (items) => this.#running.track('rest', this.#settleBatch(subscriber, items)),
       }),
     };
 
@@ -530,22 +654,14 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     }
     this.#batchSubscribers.get(topic)!.push(subscriber);
 
-    return markFanOut(
-      {
-        // eslint-disable-next-line require-await
-        unsubscribe: async (): Promise<void> => {
-          const subs = this.#batchSubscribers.get(topic);
-          if (subs) {
-            const idx = subs.findIndex((s) => s.id === id);
-            if (idx !== -1) {
-              const [removed] = subs.splice(idx, 1);
-              removed?.accumulator.dispose();
-            }
-          }
-        },
+    return {
+      unsubscribe: (): Promise<void> => {
+        const subs = this.#batchSubscribers.get(topic);
+        const idx = subs?.findIndex((s) => s.id === id) ?? -1;
+        if (idx !== -1) subs?.splice(idx, 1)[0]?.accumulator.dispose();
+        return Promise.resolve();
       },
-      independent,
-    );
+    };
   }
 
   /**
@@ -589,13 +705,15 @@ export class InMemoryBroker implements MessageBrokerAdapter {
   }
 
   /** Sends request-reply traffic with framework-owned headers. @internal */
-  requestWithHeaders<TReq, TRes>(
+  async requestWithHeaders<TReq, TRes>(
     topic: string,
     message: TReq,
     headers: Readonly<Record<string, string>>,
     options?: RequestOptions,
   ): Promise<TRes> {
-    return this.#rr.request<TRes>(topic, message, options, headers);
+    checkMessageTopic(topic);
+    this.#requireConnected();
+    return await this.#rr.request<TRes>(topic, message, options, headers);
   }
 
   /**
@@ -607,17 +725,23 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @param handler - Invoked per request; its result is returned to the caller
    * @param options - Consumer group behavior
    * @returns The active subscription
+   * @throws {TypeError} As {@linkcode subscribe}
+   * @throws {QueueTopicConflictError} When `queue` already serves another topic
    * @since 0.1.0
    */
-  respond<TReq, TRes>(
+  async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
-    return this.#rr.respond(
-      topic,
-      (message, metadata) => handler(message as TReq, metadata),
-      options,
+    checkMessageTopic(topic);
+    checkMessageHandler(handler);
+    refuseTopicWildcard('InMemoryBroker', topic);
+    this.#requireConnected();
+    return await this.#registry.open(
+      { topic: requestChannel(topic), kind: 'respond', options },
+      () =>
+        this.#rr.respond(topic, (message, metadata) => handler(message as TReq, metadata), options),
     );
   }
 }

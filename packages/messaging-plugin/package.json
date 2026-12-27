@@ -46,7 +46,7 @@
   "peerDependencies": {
     "@azure/service-bus": "^7",
     "@google-cloud/pubsub": "^6",
-    "amqplib": "0.10.x",
+    "amqplib": "^2.4.5",
     "ioredis": "5.x",
     "kafkajs": "2.x",
     "nats": "2.x"
@@ -88,9 +88,8 @@
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/scheduler-plugin": "workspace:^",
     "@setu-ts/testing": "workspace:^",
-    "@types/amqplib": "^0.10.8",
     "@types/node": "^24",
-    "amqplib": "0.10.x",
+    "amqplib": "^2.4.5",
     "ioredis": "5.x",
     "kafkajs": "2.x",
     "mongodb": "^7.8.0",

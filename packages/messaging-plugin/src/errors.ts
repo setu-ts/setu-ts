@@ -545,3 +545,101 @@ export class KafkaTopicUnavailableError extends Error {
     this.groupId = groupId;
   }
 }
+
+/**
+ * The dead-letter topic of a Kafka subscription would have a name longer than
+ * Kafka accepts, so a failed message could never be kept.
+ *
+ * Use a shorter topic or queue name, or set `consumerRetry: false`.
+ *
+ * @since 0.15.0
+ */
+export class DeadLetterTopicNameError extends Error {
+  /** The topic subscribed to. */
+  readonly topic: string;
+  /** The consumer group. */
+  readonly groupId: string;
+
+  /**
+   * @param topic - The topic subscribed to
+   * @param groupId - The consumer group
+   * @param length - The length the name would have
+   * @param limit - The longest name Kafka accepts
+   */
+  constructor(topic: string, groupId: string, length: number, limit: number) {
+    super(
+      `The dead-letter topic for topic ${JSON.stringify(topic)} and consumer group ` +
+        `${JSON.stringify(groupId)} would have ${length} characters, and Kafka accepts ${limit}. ` +
+        'Use a shorter topic or queue name, or set consumerRetry: false.',
+    );
+    this.name = 'DeadLetterTopicNameError';
+    this.topic = topic;
+    this.groupId = groupId;
+  }
+}
+
+/**
+ * A queue is already used for another topic.
+ *
+ * A queue holds one line of waiting messages. With two topics in it, a
+ * subscription would receive messages of the topic it did not ask for, so the
+ * second subscription is refused before anything is sent to the broker.
+ *
+ * @since 0.15.0
+ */
+export class QueueTopicConflictError extends Error {
+  /** The queue both subscriptions name. */
+  readonly queue: string;
+  /** The topic the queue already serves. */
+  readonly activeTopic: string;
+  /** The topic that was refused. */
+  readonly topic: string;
+
+  /**
+   * @param queue - The queue both subscriptions name
+   * @param activeTopic - The topic the queue already serves
+   * @param topic - The topic that was refused
+   */
+  constructor(queue: string, activeTopic: string, topic: string) {
+    super(
+      `Queue ${JSON.stringify(queue)} already serves topic ${JSON.stringify(activeTopic)} and cannot also serve ${JSON.stringify(topic)}; use one queue per topic`,
+    );
+    this.name = 'QueueTopicConflictError';
+    this.queue = queue;
+    this.activeTopic = activeTopic;
+    this.topic = topic;
+  }
+}
+
+/**
+ * A topic already has a subscriber without `queue` and without `fanOut`.
+ *
+ * Whether two such subscribers share the messages or each receive all of them
+ * differs between brokers, so the second one has to say which it wants.
+ *
+ * @since 0.15.0
+ */
+export class SharedDefaultQueueError extends Error {
+  /** The topic that already has a subscriber. */
+  readonly topic: string;
+
+  /** @param topic - The topic that already has a subscriber */
+  constructor(topic: string) {
+    super(
+      `Topic ${JSON.stringify(topic)} already has a subscriber without a queue; give each its own \`queue\`, or pass \`fanOut: true\` for its own copy of every message`,
+    );
+    this.name = 'SharedDefaultQueueError';
+    this.topic = topic;
+  }
+}
+
+/** `MessagingPlugin({ broker: 'custom' })` was given no broker. @since 0.15.0 */
+export class CustomBrokerMissingError extends Error {
+  /** Creates the error. */
+  constructor() {
+    super(
+      "MessagingPlugin({ broker: 'custom' }) needs your broker in the `instance` option: MessagingPlugin({ broker: 'custom', instance: myBroker })",
+    );
+    this.name = 'CustomBrokerMissingError';
+  }
+}
