@@ -106,13 +106,16 @@ describe('SchedulerService `every` grid alignment', () => {
     const service = new SchedulerService(runtime, new MemoryLock(runtime));
     await service.connect();
     let runs = 0;
-    await service.every('tick', INTERVAL, () => {
+    let during = 0;
+    await service.every('tick', INTERVAL, async () => {
       runs++;
+      during ||= await service.getNextRun('tick');
     });
 
     // The clock jumps, so the fire due at T0+1000 comes 2000 ms late.
     await runtime.advance(INTERVAL);
     expect(runs).toBe(1);
+    expect(during).toBe(1_700_000_007_000);
     const nextRun = await service.getNextRun('tick');
     expect(nextRun).toBe(1_700_000_007_000);
     await runtime.advance(1000);

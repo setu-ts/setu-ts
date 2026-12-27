@@ -190,7 +190,7 @@ export class SchedulerService implements IScheduler {
   /** The last queued claim for each delay name, including its cleanup. */
   #pendingDelayClaims = new Map<string, { entry: DelayRegistryEntry; claim: Promise<void> }>();
   /** Delays that are over or removed, while their slot is still being released. */
-  #ended = new WeakSet<DelayRegistryEntry>();
+  #ended = new WeakSet<RegistryEntry<unknown>>();
   /** Counts pause() calls per entry, so a resume can see a pause made during its await. */
   #pauseCount = new WeakMap<RegistryEntry<unknown>, number>();
   /** Set once a drain began: nothing arms a timer or starts a fire until the next connect(). */
@@ -820,8 +820,10 @@ export class SchedulerService implements IScheduler {
         if (running) throw new Error(`Job '${name}' is already running`);
         return now + Math.max(0, entry.dueAt - this.#runtime.hrtime());
       case 'every': {
-        const armed = now + (entry.dueAt - this.#runtime.hrtime());
-        if (!running && this.#connected && !this.#intakeStopped && armed > now) {
+        const mono = this.#runtime.hrtime();
+        const dueAt = running ? this.#planEvery(entry, now, mono).dueAt : entry.dueAt;
+        const armed = now + (dueAt - mono);
+        if (this.#connected && !this.#intakeStopped && armed > now) {
           return this.#plannedEveryRun(entry, now, armed);
         }
         return this.#gridAlignedNextRun(now, entry.intervalMs);
@@ -835,7 +837,23 @@ export class SchedulerService implements IScheduler {
 
   // --- Internal helpers ---
 
-  /** When the armed timer of an idle `every` job leads to a run. */
+  /** The next wait of an `every` job after the fire that set its last occurrence. */
+  #planEvery(
+    entry: EveryRegistryEntry<unknown>,
+    wall: number,
+    mono: number,
+  ): { nextRunAtMs: number; dueAt: number } {
+    let nextRunAtMs = this.#gridAlignedNextRun(wall, entry.intervalMs);
+    if (entry.realigns !== true) {
+      const intervals = Math.max(1, Math.floor((mono - entry.dueAt) / entry.intervalMs) + 1);
+      return { nextRunAtMs, dueAt: entry.dueAt + intervals * entry.intervalMs };
+    }
+    // Align the next wait after a clock step or a repeated rounded occurrence.
+    if (nextRunAtMs === entry.lastOccurrence) nextRunAtMs += entry.intervalMs;
+    return { nextRunAtMs, dueAt: mono + (nextRunAtMs - wall) };
+  }
+
+  /** When a timer of an `every` job armed for `armed` leads to a run. */
   #plannedEveryRun(entry: EveryRegistryEntry<unknown>, now: number, armed: number): number {
     const occurrence = Math.round(armed / entry.intervalMs) * entry.intervalMs;
     const early = occurrence - armed;
@@ -1169,6 +1187,7 @@ export class SchedulerService implements IScheduler {
       if (
         this.#connected &&
         !entry.paused &&
+        !this.#ended.has(entry) &&
         this.#registry.has(entry.name) &&
         this.#registry.get(entry.name) === entry
       ) {
@@ -1220,6 +1239,7 @@ export class SchedulerService implements IScheduler {
         entry.lastOccurrenceDueAt = entry.dueAt;
       }
       entry.lastOccurrence = occurrence;
+      entry.realigns = realign || Math.abs(now - occurrence) >= this.#ttlMs / 2;
       entry.highestOccurrence = Math.max(high ?? occurrence, occurrence);
     }
 
@@ -1245,16 +1265,7 @@ export class SchedulerService implements IScheduler {
     if (entry.kind === 'cron') {
       entry.nextRunAtMs = cronNextInZone(entry.compiled, entry.clock, wall);
     } else {
-      const mono = this.#runtime.hrtime();
-      entry.nextRunAtMs = this.#gridAlignedNextRun(wall, entry.intervalMs);
-      if (!realign && Math.abs(now - occurrence) < this.#ttlMs / 2) {
-        const intervals = Math.max(1, Math.floor((mono - entry.dueAt) / entry.intervalMs) + 1);
-        entry.dueAt += intervals * entry.intervalMs;
-      } else {
-        // Align the next wait after a clock step or a repeated rounded occurrence.
-        if (entry.nextRunAtMs === occurrence) entry.nextRunAtMs += entry.intervalMs;
-        entry.dueAt = mono + (entry.nextRunAtMs - wall);
-      }
+      Object.assign(entry, this.#planEvery(entry, wall, this.#runtime.hrtime()));
     }
     this.#armTimer(entry);
   }
@@ -1291,6 +1302,8 @@ export class SchedulerService implements IScheduler {
       if (entry.slotExpiresAt <= this.#runtime.hrtime() || entry.slotToken === null) {
         try {
           await this.#claimDelaySlot(entry, this.#ttlMs, signal);
+          // Given up without an answer: the job is being removed or stopped.
+          if (entry.slotToken === null) break;
           renewalFailed = false;
         } catch (error) {
           if (!renewalFailed) {

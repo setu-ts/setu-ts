@@ -776,6 +776,62 @@ describe('scheduler clock steps', () => {
     expect(release).toHaveBeenCalledExactlyOnceWith('scheduler:once:once', 'token');
   });
 
+  it.each([
+    ['forward', 1000, 700],
+    ['back', 60_000, -10_000],
+    ['far back', 60_000, -20_000],
+  ])('reports during a run after a step %s when the job runs next', async (_title, every, step) => {
+    const { runtime, service } = await setup();
+    const runs: number[] = [];
+    let predicted = 0;
+    const done = Promise.withResolvers<void>();
+    await service.every('tick', every, async () => {
+      runs.push(runtime.now());
+      if (runs.length > 1) return;
+      predicted = await service.getNextRun('tick');
+      done.resolve();
+    });
+    const first = await service.getNextRun('tick');
+    await runtime.advanceTo(first - 500);
+    runtime.setTime(runtime.now() + step);
+    await runtime.advanceTo(first + step);
+    await done.promise;
+    expect(predicted).toBeGreaterThan(runtime.now());
+    await runtime.advanceTo(predicted - 1);
+    expect(runs).toHaveLength(1);
+    await runtime.advanceTo(predicted);
+    expect(runs).toHaveLength(2);
+    await service.disconnect();
+  });
+
+  it('does not arm a removed delay again when its interrupted run ends', async () => {
+    const { service, runtime, lock } = await setup();
+    const releasing = Promise.withResolvers<void>();
+    const release = lock.release.bind(lock);
+    vi.spyOn(lock, 'release').mockImplementation(async (key, token) => {
+      if (key === 'scheduler:once:once') await releasing.promise;
+      return release(key, token);
+    });
+    const running = Promise.withResolvers<void>();
+    const handler = vi.fn(() => running.promise);
+    await service.delay('once', 0, handler, {
+      retry: { limit: 2, delay: 1000, backoff: 'fixed' },
+    });
+    await runtime.advanceTo(runtime.now());
+    expect(handler).toHaveBeenCalledTimes(1);
+    await service.pause('once');
+    await service.resume('once');
+    const removing = service.remove('once');
+    const timers = vi.spyOn(runtime, 'setTimeout');
+    running.reject(new Error('interrupted'));
+    await runtime.advanceTo(runtime.now() + 1000);
+    expect(timers.mock.calls.filter(([, delay]) => delay <= 1)).toEqual([]);
+    expect(handler).toHaveBeenCalledTimes(1);
+    releasing.resolve();
+    await removing;
+    await service.disconnect();
+  });
+
   it('cancels the timer of a delay whose claim was not sent before a disconnect', async () => {
     const { service, runtime } = await setup();
     const handler = vi.fn();

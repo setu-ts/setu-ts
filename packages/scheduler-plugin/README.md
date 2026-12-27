@@ -170,7 +170,8 @@ A zone the runtime does not recognise, an offset such as `'+01:00'`, or `null`, 
 `RangeError` itself; a `jobs` entry makes it reject with an `Error` naming the entry, which carries
 the `RangeError` as its `cause`. A fixed offset never follows daylight saving, so `'+01:00'` written
 for Berlin would be wrong half the year; use `'Europe/Berlin'`, or `'Etc/GMT-1'` if you really want
-a fixed offset. The old spelling `timezone` is refused with a `SchedulerOptionRenamedError`.
+a fixed offset. `SchedulerPlugin` refuses the old spelling `timezone` with a
+`SchedulerOptionRenamedError`; a job ignores it.
 
 Each runtime reads time-zone rules from its own bundled data, so run every replica of a service on
 the same runtime build: replicas that disagree about a zone's rules compute different fire times,
@@ -370,8 +371,8 @@ Without `distributedLock`, a process-local `MemoryLock` is used — fine for a s
   `<keyPrefix>scheduler:slot:<occurrence>:<job>` and `<keyPrefix>scheduler:once:<job>`, so a Redis
   user limited to a key pattern needs `<keyPrefix>scheduler:*`.
 - `ttlMs` (default `30000`) — longer than the longest run of a job, or a second replica can start it
-  while the first still holds the expired lock; and longer than the largest clock difference between
-  replicas, or an occurrence can run twice.
+  while the first still holds the expired lock. An occurrence can also run twice when the clocks of
+  two replicas differ by more than `ttlMs`, or when a replica freezes for longer than that.
 - `acquireTimeoutMs` (default `5000`) — bounds each lock acquire, and a release too. `0` waits
   indefinitely: a lock that never answers then also holds up every later claim of the same name.
 

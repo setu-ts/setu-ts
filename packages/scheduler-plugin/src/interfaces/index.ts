@@ -439,6 +439,8 @@ export interface EveryRegistryEntry<T = unknown> extends RegistryEntryBase<T> {
   lastOccurrence?: number;
   /** Monotonic deadline of the timer that selected the last occurrence. @since 0.15.0 */
   lastOccurrenceDueAt?: number;
+  /** Whether the wait after the last fire leads back to the grid. */
+  realigns?: boolean;
   /** Highest grid occurrence this entry has used. @since 0.15.0 */
   highestOccurrence?: number;
 }

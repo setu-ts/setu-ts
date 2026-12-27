@@ -26,8 +26,8 @@ export const scheduler = SchedulerPlugin({
 
 ## Behaviour the types do not show
 
-- Five-field cron uses the job or plugin `timeZone` (IANA, default UTC). The old timezone spelling
-  throws.
+- Five-field cron uses the job or plugin `timeZone` (IANA, default UTC). A job ignores the old
+  timezone spelling.
 - Jobs are process-local, not durable. Without a distributed lock, each replica runs its own copy.
   On Workers, registration throws `SchedulerUnavailableError`.
 - Reusing a scheduled name rejects. `pause` preserves configuration; resuming a delayed job re-arms
