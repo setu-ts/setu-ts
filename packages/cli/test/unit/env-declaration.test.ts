@@ -865,7 +865,7 @@ const RARE_READINGS: readonly ReadingRow[] = [
   ],
   [
     'a plugin list that spreads optional values written here',
-    `import { createApplication } from '@setu-ts/kernel';\nconst y = undefined;\ncreateApplication({ plugins: [...(x ? [a] : []), ...(y ?? [])] });`,
+    `import { createApplication } from '@setu-ts/kernel';\nconst y = undefined;\ncreateApplication({ plugins: [...((x && [a]) || []), ...((x ? [a] : null) ?? []), ...(y ?? [])] });`,
     ABSENT,
   ],
   [
