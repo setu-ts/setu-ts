@@ -34,7 +34,8 @@
  * spread/stamped LAST so a caller's filter or payload cannot override it, and
  * every `update` payload has the tenant column STRIPPED. `update` and
  * `delete` look the row up under the tenant, so a foreign tenant's id is a
- * no-op. In the schema and database arms a row simply does not exist in
+ * no-op. On Prisma a payload names the model's own columns only; a
+ * relation is refused. In the schema and database arms a row simply does not exist in
  * another tenant's schema or database, so the plain repository call is the
  * isolation.
  *
@@ -86,6 +87,7 @@ import type {
   RegistryFactory,
   WritePrecondition,
 } from '@setu-ts/common';
+import { TENANT_WRITE_CHECK, type WriteDataCheck } from '../query/field-names.ts';
 import { ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
 import {
   TenantColumnUnresolvedError,
@@ -95,6 +97,7 @@ import {
 } from '../errors.ts';
 import { CAPABILITIES, checkWritePrecondition, EntityNotFoundError } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
+import { checkWriteData } from '../query/query-input.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
 import { adapterInfoOf, repositoryAdapterOf } from '../services/database-service.ts';
 import { ExactText, matchesExactText } from './exact-text.ts';
@@ -331,6 +334,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   /** The column adopted from a `'column'` strategy via `useIsolation`, if any. */
   #resolvedColumn: string | undefined;
   readonly #fields = new Map<string, string>();
+  readonly #writeChecks = new Map<string, WriteDataCheck>();
   /**
    * The isolation arm adopted via {@linkcode useIsolation}; the column
    * arm until one is handed over.
@@ -446,6 +450,27 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     return field;
   }
 
+  /**
+   * Refuses write data that names a relation or an unknown field on Prisma, or the
+   * tenant column in another spelling on an adapter with `fieldKey`.
+   *
+   * @throws {UnknownPayloadFieldError} For that name (400)
+   */
+  #checkColumns(entity: string, data: Readonly<Record<string, unknown>>): void {
+    if (this.#parent !== undefined) return this.#parent.#checkColumns(entity, data);
+    let check = this.#writeChecks.get(entity);
+    if (check === undefined) {
+      const build = (
+        this.#service as IDatabaseService & {
+          [TENANT_WRITE_CHECK]?: (entity: string, tenantColumn: string) => WriteDataCheck;
+        }
+      )[TENANT_WRITE_CHECK];
+      check = build === undefined ? () => {} : build(entity, this.#column(entity));
+      this.#writeChecks.set(entity, check);
+    }
+    check(data);
+  }
+
   #configuredTenantColumn(): string {
     if (this.#parent !== undefined) return this.#parent.#configuredTenantColumn();
     if (this.#resolvedColumn !== undefined) return this.#resolvedColumn;
@@ -482,6 +507,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       }
       this.#resolvedColumn = column;
       this.#fields.clear();
+      this.#writeChecks.clear();
       this.#isolation = { kind: 'column' };
       return;
     }
@@ -684,6 +710,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     entity: string,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E> {
+    checkWriteData(data);
     const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
@@ -694,6 +721,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    // Read once: what is checked is what is written.
+    data = { ...data };
+    this.#checkColumns(entity, data);
     // The tenant column is stamped LAST so a caller's payload cannot override it.
     const created = await this.#repo(entity).create({ ...data, [col]: tenantId });
     return created as unknown as E;
@@ -705,6 +735,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     id: Id,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    checkWriteData(data);
     const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
@@ -715,6 +746,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    // Read once: what is checked is what is written.
+    data = { ...data };
+    this.#checkColumns(entity, data);
     const repo = this.#repo(entity);
     // Strip the tenant column from the payload so no update can move a row
     // between tenants.
@@ -811,6 +845,11 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * @throws {UnsupportedQueryFeatureError} When `where` names the tenant
    *   column (`'write-precondition'`, column arm), or the source has no
    *   conditional update
+   * @throws {InvalidQueryError} When `data` is not an object of fields, or names
+   *   more than 10,000
+   * @throws {UnknownPayloadFieldError} When `data` names a relation or an
+   *   unknown field on Prisma, or the tenant column in another spelling on an
+   *   adapter with `fieldKey` (column arm)
    */
   async updateWhere<E, Id>(
     tenantId: string,
@@ -819,6 +858,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     where: WritePrecondition,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
+    checkWriteData(data);
     const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, async (repo) => {
@@ -827,6 +867,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       });
     }
     const { col, where: checked } = this.#precondition(entity, where);
+    data = { ...data };
+    this.#checkColumns(entity, data);
     // `Object.fromEntries` defines own data properties: assigning an own
     // `__proto__` key from JSON would run the prototype setter and drop it,
     // where the repository's payload check must see it and refuse it.

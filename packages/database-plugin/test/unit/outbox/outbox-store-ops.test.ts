@@ -314,8 +314,8 @@ describe('DatabaseOutboxStore — markSent', () => {
   it('answers missing when the row vanishes between the read and the delete', async () => {
     const vanishing: IDatabaseService = {
       ...service,
-      getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-        const repo = service.getRepository<E, Id>(entity);
+      getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+        const repo = service.getRepository<E, Id, Create>(entity);
         return {
           ...repo,
           findById: repo.findById.bind(repo),
@@ -477,8 +477,8 @@ describe('DatabaseOutboxStore — purge', () => {
   it('counts a row already gone as zero', async () => {
     const gone: IDatabaseService = {
       ...service,
-      getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-        const repo = service.getRepository<E, Id>(entity);
+      getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+        const repo = service.getRepository<E, Id, Create>(entity);
         return { ...repo, findAll: repo.findAll.bind(repo), delete: () => Promise.resolve(false) };
       },
     };
@@ -489,8 +489,8 @@ describe('DatabaseOutboxStore — purge', () => {
     let deletes = 0;
     const failing: IDatabaseService = {
       ...service,
-      getRepository: <E, Id extends EntityKey = string>(entity: string) => {
-        const repo = service.getRepository<E, Id>(entity);
+      getRepository: <E, Id extends EntityKey = string, Create = Partial<E>>(entity: string) => {
+        const repo = service.getRepository<E, Id, Create>(entity);
         return {
           ...repo,
           findAll: repo.findAll.bind(repo),

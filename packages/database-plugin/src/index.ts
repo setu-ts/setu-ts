@@ -40,6 +40,8 @@ export type {
   DynamoAdapterOptions,
   DynamoAdapterOptionsBase,
   DynamoDatabaseOptions,
+  /** The field names `orderBy` and `select` take for an entity. @since 0.15.0 */
+  FieldOf,
   FindOptions,
   IDatabaseService,
   IRepository,
@@ -58,6 +60,8 @@ export type {
   PrismaSqlProvider,
   /** Opt-in write-stamp configuration. @since 0.14.0 */
   WriteStampOptions,
+  /** The equality conditions `where` takes for an entity. @since 0.15.0 */
+  WhereOf,
 } from './interfaces/index.ts';
 
 export {
@@ -118,16 +122,20 @@ export {
   DatabaseTimeoutError,
   /** Database integrity refusal. See docs/problem-types.md. @since 0.14.0 */
   ForeignKeyViolationError,
+  /** Database check refusal. See docs/problem-types.md. @since 0.15.0 */
+  CheckConstraintViolationError,
   /** Required value refusal. See docs/problem-types.md. @since 0.14.0 */
   NotNullViolationError,
   UnknownPayloadFieldError,
   MissingKeyColumnError,
   TenantColumnUnresolvedError,
   MongoTransactionUnavailableError,
+  /** Refused query option. @since 0.15.0 */
+  InvalidQueryError,
   /** Nested-transaction isolation refusal. @since 0.14.0 */
   NestedTransactionOptionsError,
   SerializationConflictError,
-  /** Rolled-back-after-nested-failure refusal. @since 0.14.0 */
+  /** Rolled-back-after-a-failure refusal: a nested failure, or a failed statement (since 0.15.0). @since 0.14.0 */
   TransactionRollbackOnlyError,
   /** One-transaction-one-tenant-schema refusal of the tenant data store. @since 0.14.0 */
   TenantSchemaConflictError,

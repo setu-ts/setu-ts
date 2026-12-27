@@ -3,6 +3,7 @@ import {
   DatabaseTimeoutError,
   DatabaseUnavailableError,
   ForeignKeyViolationError,
+  CheckConstraintViolationError,
   NotNullViolationError,
   SerializationConflictError,
   VersionConflictError,
@@ -57,6 +58,14 @@ export const errorProblems = [
     'not-null-violation',
     'Not Null Violation',
     'A required field has no value.',
+  ],
+  [
+    new CheckConstraintViolationError('private'),
+    400,
+    'Bad Request',
+    'check-violation',
+    'Check Violation',
+    'The write did not satisfy a database check constraint.',
   ],
   [
     new InvalidFieldValueError('private'),

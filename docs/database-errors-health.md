@@ -7,26 +7,28 @@ surface.
 
 ## What a driver condition returns to the client
 
-The classifier maps six driver conditions at `DatabaseService`. Repository input refusals also map
-to 400 when the call names an entity. The same status can require different client actions:
+The classifier maps seven driver conditions at `DatabaseService`. Repository input refusals also map
+to 400 when the call names an entity, and a refused query option answers 400 on every adapter. The
+same status can require different client actions:
 
-| Condition and driver signals                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Thrown as                                             | Served status |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------- |
-| Write conflict: SQLSTATE `40001`/`40P01`, Prisma `P2034`, mysql2 `ER_LOCK_DEADLOCK`, adapter kind `TransactionWriteConflict`, MongoDB `TransientTransactionError`, DynamoDB `TransactionConflictException`, Bigtable gRPC `10` (`ABORTED`), Cosmos `449`                                                                                                                                                                                                                                      | `SerializationConflictError`, reason `write-conflict` | 409           |
-| Lock wait timeout: `55P03`, `ER_LOCK_WAIT_TIMEOUT`, mariadb `1205` only inside Prisma's `kind: 'mysql'` adapter cause                                                                                                                                                                                                                                                                                                                                                                         | `SerializationConflictError`, reason `lock-timeout`   | 409           |
-| Unavailable: SQLSTATE class `08`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB network/server-selection/wait-queue/pool-cleared names, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError` and the connection-fault errno family                                                                                                                                                            | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                                                                                                                                                                             | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                                            | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
-| mysql2 pool refusal: `POOL_ENQUEUELIMIT` (queue full) or `POOL_CONNLIMIT` (`waitForConnections: false`, every connection busy), from mysql2 3.26.7, the first release with these codes; nothing was sent                                                                                                                                                                                                                                                                                      | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
-| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed                                                                                                                                                                                                                                                                                                                                                                                                        | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
-| New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                                      | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`                                                                                                                                                                                                                                                    | `DatabaseTimeoutError`, reason `bound`                | 504           |
-| Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, or `TimeoutError` with `ECONNRESET`/`EPIPE`                                                                                                                                                                                                                                                                    | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
-| Unconfirmed (since 0.15.0): MongoDB `MongoWriteConcernError`, whatever code it carries, unless the server also refused the write (that answers as the refusal), or `11601` (`Interrupted`)                                                                                                                                                                                                                                                                                                    | `DatabaseTimeoutError`, reason `unconfirmed`          | 504           |
-| Duplicate key: `23505`, `P2002`, adapter kind `UniqueConstraintViolation`, `ER_DUP_ENTRY`, MongoDB `11000`, Cosmos `409`, SQLite `UNIQUE constraint failed:` or `D1_ERROR: UNIQUE constraint failed:`                                                                                                                                                                                                                                                                                         | `DuplicateKeyError`                                   | 409           |
-| Foreign key / restrict: `23503`/`23001`, `P2003`, kinds `ForeignKeyConstraintViolation`/`RestrictViolation`, `ER_NO_REFERENCED_ROW_2`/`ER_ROW_IS_REFERENCED_2`, SQLite `FOREIGN KEY constraint failed` or `D1_ERROR: FOREIGN KEY constraint failed`                                                                                                                                                                                                                                           | `ForeignKeyViolationError`                            | 409           |
-| NOT NULL: `23502`, `P2011`, kind `NullConstraintViolation`, `ER_BAD_NULL_ERROR`/`ER_NO_DEFAULT_FOR_FIELD`, SQLite `NOT NULL constraint failed:` or `D1_ERROR: NOT NULL constraint failed:`                                                                                                                                                                                                                                                                                                    | `NotNullViolationError`                               | 400           |
-| Refused field value, on repository calls only: `22P02`, `22001`, `22003`, `22007`, `22008`; `PrismaClientValidationError`; `P2000`/`P2007`/`P2020` on `PrismaClientKnownRequestError`; kinds `LengthMismatch`/`ValueOutOfRange`; `ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`ER_WRONG_VALUE`/`WARN_DATA_TRUNCATED`; mariadb `1265` (since 0.15.0)/`1366`/`1292`/`1525` only inside Prisma's `kind: 'mysql'` adapter cause | `InvalidFieldValueError`                              | 400           |
+| Condition and driver signals                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Thrown as                                             | Served status |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------- |
+| Write conflict: SQLSTATE `40001`/`40P01`, Prisma `P2034`, mysql2 `ER_LOCK_DEADLOCK`, adapter kind `TransactionWriteConflict`, MongoDB `TransientTransactionError`, DynamoDB `TransactionConflictException`, Bigtable gRPC `10` (`ABORTED`), Cosmos `449`                                                                                                                                                                                                                                                                                                                                                                                                                                       | `SerializationConflictError`, reason `write-conflict` | 409           |
+| Lock wait timeout: `55P03`, `ER_LOCK_WAIT_TIMEOUT`, mariadb `1205` only inside Prisma's `kind: 'mysql'` adapter cause                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `SerializationConflictError`, reason `lock-timeout`   | 409           |
+| Unavailable: SQLSTATE class `08`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB network/server-selection/wait-queue/pool-cleared names, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError` and the connection-fault errno family                                                                                                                                                                                                                                                                                                                                                             | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| mysql2 pool refusal: `POOL_ENQUEUELIMIT` (queue full) or `POOL_CONNLIMIT` (`waitForConnections: false`, every connection busy), from mysql2 3.26.7, the first release with these codes; nothing was sent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`; a statement the database cancelled: PostgreSQL `57014` (`statement_timeout`), MySQL `ER_QUERY_TIMEOUT` (`max_execution_time`; `3024` only inside Prisma's adapter cause)                                                                                                                                                                                                                                                                           | `DatabaseTimeoutError`, reason `bound`                | 504           |
+| Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, or `TimeoutError` with `ECONNRESET`/`EPIPE`                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
+| Unconfirmed (since 0.15.0): MongoDB `MongoWriteConcernError`, whatever code it carries, unless the server also refused the write (that answers as the refusal), or `11601` (`Interrupted`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `DatabaseTimeoutError`, reason `unconfirmed`          | 504           |
+| Duplicate key: `23505`, `P2002`, adapter kind `UniqueConstraintViolation`, `ER_DUP_ENTRY`, MongoDB `11000`, Cosmos `409`, SQLite `UNIQUE constraint failed:` or `D1_ERROR: UNIQUE constraint failed:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `DuplicateKeyError`                                   | 409           |
+| Foreign key / restrict: `23503`/`23001`, `P2003`, kinds `ForeignKeyConstraintViolation`/`RestrictViolation`, `ER_NO_REFERENCED_ROW_2`/`ER_ROW_IS_REFERENCED_2`, SQLite `FOREIGN KEY constraint failed` or `D1_ERROR: FOREIGN KEY constraint failed`                                                                                                                                                                                                                                                                                                                                                                                                                                            | `ForeignKeyViolationError`                            | 409           |
+| NOT NULL: `23502`, `P2011`, kind `NullConstraintViolation`, `ER_BAD_NULL_ERROR`/`ER_NO_DEFAULT_FOR_FIELD`, SQLite `NOT NULL constraint failed:` or `D1_ERROR: NOT NULL constraint failed:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `NotNullViolationError`                               | 400           |
+| CHECK constraint: SQLSTATE `23514`, MySQL `ER_CHECK_CONSTRAINT_VIOLATED` and MariaDB `ER_CONSTRAINT_FAILED` (`3819` and `4025` only inside Prisma's adapter cause), SQLite `CHECK constraint failed` or `D1_ERROR: CHECK constraint failed`                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `CheckConstraintViolationError`                       | 400           |
+| Refused field value, on repository calls only: `22P02`, `22001`, `22003`, `22007`, `22008`, `22021`; `PrismaClientValidationError`; `P2000`/`P2007`/`P2020` on `PrismaClientKnownRequestError`; kinds `LengthMismatch`/`ValueOutOfRange`; `ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`ER_WRONG_VALUE`/`WARN_DATA_TRUNCATED`; since 0.15.0 a DynamoDB `ValidationException` that names a key of the wrong type, a Cosmos DB document id that is not text, and a value in a Bigtable key that is not text or a number; mariadb `1265` (since 0.15.0)/`1366`/`1292`/`1525` only inside Prisma's `kind: 'mysql'` adapter cause | `InvalidFieldValueError`                              | 400           |
 
 Numeric driver codes are read only in their backend's namespace. Prisma adapter kinds are read from
 `meta.driverAdapterError.cause`, even without `originalCode`. mariadb numeric strings are read only
@@ -58,7 +60,11 @@ Repository value refusals include SQLSTATE `22001`, Prisma `P2000`/`P2020` and
 `LengthMismatch`/`ValueOutOfRange`, and mysql2 length, range, wrong-type and wrong-value codes, as
 `InvalidFieldValueError`. See
 [Database problem types](https://github.com/setu-ts/setu-ts/blob/main/docs/problem-types.md) for all
-twelve types, titles and client actions.
+thirteen types, titles and client actions.
+
+A `CheckConstraintViolationError` answers with the problem type `check-violation`, the fixed detail
+`The write did not satisfy a database check constraint.`, and names no constraint. Its logged
+`cause` reads `CHECK constraint failed: <name>` with the constraint's name and no row data.
 
 `DuplicateKeyError` is exported from `@setu-ts/common`, not from this package, because more than one
 package raises or recognises it (the D1 adapter in `@setu-ts/cloudflare-plugin`, and any store that
@@ -75,11 +81,13 @@ write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB c
 `TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
 applies nothing when it refuses. Since 0.15.0 a memory or D1 commit whose conditional write no
 longer matches is the same error. Commit also maps serialization and lock conflicts, foreign-key
-violations, and NOT NULL violations: each is a server refusal. An `UnknownTransactionCommitResult`
-label passes through, as do unavailable and timeout failures, because their outcome can be unknown.
-Since 0.15.0 there is one exception: a MongoDB commit that failed its write concern
-(`MongoWriteConcernError`) or was interrupted (`11601`) is `DatabaseTimeoutError` (`504`) with
-reason `unconfirmed`, with or without the label. The transaction may be committed.
+violations, NOT NULL violations and CHECK violations: each is a server refusal. An
+`UnknownTransactionCommitResult` label passes through, as do unavailable and timeout failures,
+because their outcome can be unknown. Since 0.15.0 there is one exception: a MongoDB commit that
+failed its write concern (`MongoWriteConcernError`) or was interrupted (`11601`) is
+`DatabaseTimeoutError` (`504`) with reason `unconfirmed`, with or without the label. The transaction
+may be committed. A statement the database cancelled at the commit itself (`57014`, `3024`) stays
+unclassified for the same reason.
 
 <!-- version:history -->
 
@@ -145,20 +153,22 @@ fixed sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted t
 value), wrong-value (1525, and 1411 for a function), no-partition (1526), out-of-range expression
 (1690), character-set conversion (3854) and duplicate-entry (1062) causes are rebuilt from their
 code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A
-PostgreSQL data exception (SQLSTATE class 22) is rebuilt from its code too, and so is MongoDB's
-duplicate key (11000), which keeps the index name and loses `keyValue`. An input Prisma refuses
-itself gets a fixed message on a repository call; a native Prisma call inside `db.transaction` keeps
-Prisma's own message, which prints the call's arguments, so that value reaches the log. Any other
-driver error keeps the driver's message, on every database, and that message can itself quote a
-value: a trigger's own error text (`RAISE EXCEPTION`, `SIGNAL`), a PostgreSQL cast such as
-`$1::regclass`, or a MySQL syntax error, which quotes the statement near the fault. Drizzle's
-wrapper around such an error still loses its bound values. The driver's own fields, such as mysql2's
-`sql` and `sqlMessage` or PostgreSQL's `detail`, also stay on that `cause`: the framework's logger
-does not write them, so do not log the raw `cause` yourself. On Prisma, a `P2010` (raw statement) or
-`P2039` (model query) error, whose message embeds the driver's, is rebuilt when the driver error is
-one of the listed codes or a PostgreSQL data exception (SQLSTATE class 22). Prisma's own duplicate
-error, `P2002`, is not rebuilt: on MySQL its `meta.driverAdapterError` keeps the server's
-`Duplicate entry '<value>' …` text, which the framework's logger does not write either.
+CHECK refusal is rebuilt as `CHECK constraint failed` and the constraint's name, and a statement the
+database cancelled as `The database cancelled the statement.` A PostgreSQL data exception (SQLSTATE
+class 22) is rebuilt from its code too, and so is MongoDB's duplicate key (11000), which keeps the
+index name and loses `keyValue`. An input Prisma refuses itself gets a fixed message on a repository
+call; a native Prisma call inside `db.transaction` keeps Prisma's own message, which prints the
+call's arguments, so that value reaches the log. Any other driver error keeps the driver's message,
+on every database, and that message can itself quote a value: a trigger's own error text
+(`RAISE EXCEPTION`, `SIGNAL`), a PostgreSQL cast such as `$1::regclass`, or a MySQL syntax error,
+which quotes the statement near the fault. Drizzle's wrapper around such an error still loses its
+bound values. The driver's own fields, such as mysql2's `sql` and `sqlMessage` or PostgreSQL's
+`detail`, also stay on that `cause`: the framework's logger does not write them, so do not log the
+raw `cause` yourself. On Prisma, a `P2010` (raw statement) or `P2039` (model query) error, whose
+message embeds the driver's, is rebuilt when the driver error is one of the listed codes or a
+PostgreSQL data exception (SQLSTATE class 22). Prisma's own duplicate error, `P2002`, is not
+rebuilt: on MySQL its `meta.driverAdapterError` keeps the server's `Duplicate entry '<value>' …`
+text, which the framework's logger does not write either.
 
 A database reports a refused input and bad stored data with the same codes. On a repository call, a
 refused-value code that comes from a stored row or from a trigger therefore also answers `400`
@@ -176,6 +186,114 @@ no honest horizon for a pool's saturation. A native Drizzle error thrown outside
 still bypasses this classifier. Inside transaction work the database-specific rule above applies.
 
 ## What a refused query returns to the client
+
+`create` and `update` take an object of fields. Text, a list, bytes, `null` and `undefined` are
+refused with `InvalidQueryError` (400) and the fixed detail `The write is not an object of fields.`
+`updateVersioned` and `updateWhere` of `DatabaseTenantDataStore` refuse the same data. One write
+names at most 10,000 fields; more is refused with the detail `The write names too many fields.` An
+object in a field counts as one name. The tenant column, stamped fields, blind-index columns and the
+version field of `updateVersioned` that the framework adds count too. Validate a request body first.
+
+A query option that no adapter accepts is refused with `InvalidQueryError`, answered
+**`400 Bad Request`** with the fixed detail `The query options are not valid.`, on every adapter and
+before any query runs, except for a condition with too many values on Prisma for SQLite and SQL
+Server, where earlier reads of the same call may have run:
+
+- a `where` value that is `undefined`, `NaN`, an infinite number, an invalid `Date`, an array, a
+  plain object, a `Map`, a `Set`, a promise or an instance with a field that begins with `$`; on
+  Prisma also text that is not well-formed Unicode, and an instance that is not a `Date`, bytes, a
+  decimal, a `prisma.<model>.fields` reference, `Prisma.DbNull`, `Prisma.JsonNull` or
+  `Prisma.AnyNull`, and whose `toJSON()` does not return text, a finite number or a boolean (Prisma
+  takes the reference only in a `filter` with `gt`, `gte`, `lt` and `lte`, and the three null values
+  only in a `filter` with `eq` and `in` on a path inside a JSON field);
+- a `where`, `orderBy` or `select` with more than 1,000 fields; in the condition of `updateWhere`
+  and `deleteWhere` they are refused with `UnsupportedQueryFeatureError` (400);
+- a `filter` with another operator than `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, another
+  node type than `comparison`, `and` and `or`, a `contains` value that is not text, another value
+  that is not plain, more than 50 nested levels, the comparison included, or more than 1,000
+  comparisons and groups inside the outermost one (on Prisma each value of an `in` on a path inside
+  a JSON field counts as one more, and so does each whole number below -2,147,483,648 or above
+  2,147,483,647 in an `in` on an `Int` or `Float` field), or paths of more than 10,000 names
+  together below their fields;
+- a sort direction other than `'asc'` or `'desc'`;
+- a `where`, `orderBy`, `select`, `filter` or record-key field name that is empty, starts with `$`
+  or is a reserved name such as `__proto__` (in a `filter` path, the names after the first may start
+  with `$`);
+- a `limit` other than `-1` or a whole number: `0` or more for a list, `1` or more for a page;
+- a record key that is a boolean, a bigint, `null`, `undefined`, an array, a `Date`, bytes, a `Map`,
+  a `Set`, a promise, `NaN`, an infinite number or an instance with a field that begins with `$`, or
+  has a member `where` would refuse; on MongoDB also any record key on a collection with one key
+  column, and a member that is not text or a number. A member that is missing or `undefined` is left
+  to the adapter.
+
+Two adapters also refuse a condition with too many values: Drizzle on PostgreSQL, CockroachDB and
+MySQL above 65,000, where a path inside a document counts as one more value, and Prisma above
+10,000, counted in the same way over `where` and `filter`. Prisma has a lower bound of its own for
+one statement on SQLite (999 values) and SQL Server (2,098), the limit and the offset included.
+Above it, a `findAll` without a sort, a limit or an offset may run as several statements; any other
+read, `count` included, is refused with `InvalidQueryError` (400). Keep a query below the bound
+there. D1 refuses a read that binds more than 100 values, the limit and the offset included, with
+`CloudflareUnsupportedError`, a masked 500. Some databases take fewer than 1,000 conditions and
+answer a masked 500 above their own limit: SQLite about 1,000 in one group (the `where` fields are a
+group of their own), and DynamoDB 300 operators in one expression, which is about 150 conditions in
+an `or`, and 100 values in one `in`.
+
+Drizzle on MySQL compares a value in the type of its column, in `where`, a `filter`, a key and a
+write condition: a number, bigint or boolean is sent as text to a text column, and a number column
+refuses a `Date` and text that is not a number (a whole number for an integer column) with
+`InvalidFieldValueError` (400), before the statement runs. A `timestamp` or `datetime` column takes
+a `Date`, or text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any
+other value with a `TypeError`, a masked 500. A page cursor that holds a value of the wrong type for
+its column is refused with `InvalidCursorError` (400).
+
+On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
+field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
+`fields`. With such a client, check the names in `select` yourself.
+
+On Prisma the data of a write names the columns of the model; another name, such as a relation, is
+refused with `UnknownPayloadFieldError` (400), unless its value is `undefined` or `Prisma.skip`. A
+client whose models show no `fields` cannot tell a relation from a JSON column, so there an object
+or a function is refused as a value, but for a list, a time, bytes, a decimal, `Prisma.skip` and
+`Prisma.DbNull` and its like. Write a related record through its own repository, in the same
+transaction, or with your own client. A many-to-many relation without a model has no repository:
+link its records with your own client after the transaction, do the whole write in that client's
+`$transaction`, or give the join table a model.
+
+Prisma drops the fraction of a number it sends to an `Int` field, so a fraction there is refused
+with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition. In the data
+of a write Prisma still drops it: validate the input. A Prisma `Decimal` field takes at most 1,000
+digits on either side of the point, in a condition, a key and the data of a write; more is refused
+with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of a
+write, `NaN` and an infinite number. Validate the length of such input yourself, or write it with
+your own client. On a Prisma JSON field or a path inside one, `gt`, `gte`, `lt` and `lte` take text
+or a number; `null` and a boolean are refused with `InvalidFieldValueError` (400). The lists in the
+data of one write through Prisma hold at most 10,000 members together, and a `Date` in a condition,
+a key or the data has a year from 0000 to 9999; anything else is refused with
+`InvalidFieldValueError` (400). In the data of a write, a time that would not be read back is
+refused the same way: on MySQL one before the year 0100, and one that a column with fewer than three
+decimals would round to the year 10000 or, for `@db.Time` and `@db.Timetz`, to midnight. Within the
+years 0000 to 9999, the year does not matter to a `@db.Time` column, and a `@db.Date` column takes
+every time. The column is read from the schema the client carries; without it, only the rule for
+MySQL applies, to every column. What is inside a JSON value is not counted, and each member of a
+`Json[]` list counts as one; a `Date` there is not checked, so pass it as text. An object in the
+data of a write through Prisma may not have a reserved name at any depth; it is refused with
+`InvalidFieldValueError` (400). Prisma joins lookups made at the same moment into one query.
+`findById` refuses a `String`, `Int` or `BigInt` key of the wrong type or range before that, and
+before a client extension sees the key. Another key is checked by Prisma or the database, together
+with the lookups joined with it: a number outside the range of a PostgreSQL column, text that is not
+a UUID in a `uuid` column or an unknown enum value answers an error for each of them. Validate such
+a key first. On a Prisma model with one key column, `findById`, `exists`, `update` and `delete`
+answer 501 for a record key; `updateWhere` and `deleteWhere` take it.
+
+DynamoDB has one text for a lookup with a key of the wrong type and with a key name it does not
+know, so `findById`, `update` and `delete` with a wrong key name in the entity mapping also answer
+`InvalidFieldValueError` (400). DynamoDB Local has another text for the name, and the answer there
+is a masked 500. A `create` in a transaction with a key of the wrong type fails at the commit, with
+a masked 500. A bigint in a DynamoDB record key answers 501, and a `Date` without a declared
+encoding a masked 500.
+
+The refusal rejects the promise the method returns. The `message` names the option and the rule,
+never the field or the value.
 
 The three query-shape refusals — `UnsupportedQueryFeatureError`, `UnsupportedFilterOperatorError`
 and `UnsupportedRawQueryError` — are answered **`501 Not Implemented`** when `@setu-ts/exceptions`'
@@ -201,16 +319,20 @@ contract is for: an application that works on MongoDB will answer `501` on an or
 DynamoDB rather than the `500 Internal Server Error` it used to (M89b).
 
 A cursor the backend cannot use is not one of these. A `?cursor=` token that is malformed, that was
-made under a different sort (a sort-fingerprint mismatch), or whose decoded key-value list is the
-wrong shape for the target is refused with `InvalidCursorError` (from `@setu-ts/common`), answered
-**`400 Bad Request`** with the fixed detail `The pagination cursor is not valid for this query.`,
-before any backend call.
+made under a different sort (a sort-fingerprint mismatch), whose decoded key-value list is the wrong
+shape for the target, or whose value cannot be compared on its column (D1 refuses a `Date`) is
+refused with `InvalidCursorError` (from `@setu-ts/common`), answered **`400 Bad Request`** with the
+fixed detail `The pagination cursor is not valid for this query.`, before any backend call. On
+Prisma, when a sort time is finer than a millisecond and other rows share its millisecond, a cursor
+whose row is no longer side by side with the row recorded after it in the query's results is refused
+the same way, after the reads that look for it: start the walk again (see
+[Cursor paging](./database-backends.md#cursor-paging)).
 
 The error's `message` names the entity and which check failed, and never the token or its values. On
 Drizzle and Prisma, a cursor that decodes cleanly but carries a value of the wrong type for its sort
-column — PostgreSQL refuses it with `22P02`, `22003`, `22007` or `22008`, Prisma with its own
-validation error — is answered the same `400`; a page requested without a cursor keeps the driver's
-error. `501` remains for a backend that cannot page the query at all.
+column — PostgreSQL refuses it with a class 22 code other than `22012`, such as `22P02`, Prisma with
+its own validation error — is answered the same `400`; a page requested without a cursor answers as
+any other query does. `501` remains for a backend that cannot page the query at all.
 
 **The error's `message` is never served.** It is the full diagnostic — it names entities, columns
 and sort keys — and it reaches the log alone, where `errorHandler` records it unmasked along with
@@ -265,24 +387,30 @@ A call that hits the bound is answered `504 Gateway Timeout` with `DatabaseTimeo
 statement may have run, so a write's outcome is unknown and a retry of a write must be idempotent. A
 connection lost under a statement is answered the same way for the same reason, but its message says
 the connection closed before the call completed, so the log does not claim a bound fired (since
-0.13.0).
+0.13.0). A statement the database itself cancelled is answered the same way, with reason `bound`:
+PostgreSQL's `statement_timeout` (`57014`) and MySQL's `max_execution_time` (`3024`). At the commit
+itself these stay unclassified, because the outcome is unknown. When the work catches a failed
+statement on PostgreSQL or CockroachDB, or a deadlock or a full lock table (`1206`) on MySQL, and
+returns, `transaction()` rejects with `TransactionRollbackOnlyError`, a masked `500`; an error that
+leaves the work keeps its own status. See
+[A failed statement ends the transaction](./database-transactions.md#a-failed-statement-ends-the-transaction-since-0150).
 
 <!-- version:history -->
 
-| Adapter                                             | The driver's own call bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Status                         |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Drizzle on node-postgres                            | Set `query_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle                                                                                                                                                                                                                                                                                                                                                                                                                                          | **verified** (M113g)           |
-| Drizzle on mysql2                                   | None from a repository: mysql2's only call bound is a `timeout` on each query, which a repository call cannot set and the pool has no default for. It stops the wait of a query the application runs itself, not the wait for a connection. `queueLimit` bounds how many callers queue, not how long; a full queue (`POOL_ENQUEUELIMIT`) or a `POOL_CONNLIMIT` refusal answers 503 `database-pool-saturated` from mysql2 3.26.7. For reads, MySQL's own `max_execution_time` stops the `SELECT`, answered as a masked 500 | **measured** on MySQL 8.4      |
-| Prisma on PostgreSQL (`@prisma/adapter-pg`)         | no per-call option; set the same `pg` `Pool` options as above on the adapter                                                                                                                                                                                                                                                                                                                                                                                                                                              | **unverified**                 |
-| Prisma on MySQL (`@prisma/adapter-mariadb`)         | `acquireTimeout` in the pool config bounds the wait for a connection (default 10 s) and answers 503. **Do not set `queryTimeout` on MySQL:** it uses a MariaDB-only statement, so every connection fails and each call answers 503 after `acquireTimeout`. For reads set `sessionVariables: { max_execution_time: 5000 }`, answered as a masked 500. No option bounds a running write; one that waits for a lock ends at MySQL's `innodb_lock_wait_timeout` (409)                                                         | **measured** on MySQL 8.4      |
-| Drizzle on libsql, a local `file:` database         | `timeout` on `createClient`: how long a call waits for another process's lock (default 0, it fails at once), answered 503. The wait blocks the whole process, and a running statement has no bound                                                                                                                                                                                                                                                                                                                        | **measured**                   |
-| Drizzle's SQLite proxy over `node:sqlite`           | `timeout` on `new DatabaseSync(file, { timeout })`, with the same meaning, default and blocking wait as libsql, answered as a masked 500                                                                                                                                                                                                                                                                                                                                                                                  | **measured**                   |
-| Prisma on SQLite (`@prisma/adapter-better-sqlite3`) | `timeout` in the adapter's options: the wait for a lock (default 5 s), which blocks the whole process                                                                                                                                                                                                                                                                                                                                                                                                                     | **unverified**                 |
-| MongoDB                                             | `MongoClient`'s `timeoutMS` (client-side operation timeout), or a per-operation `maxTimeMS`                                                                                                                                                                                                                                                                                                                                                                                                                               | **unverified**                 |
-| DynamoDB                                            | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` on every `send`                                                                                                                                                                                                                                                                                                                                                                                                                                                   | **set by the plugin** (0.14.0) |
-| Cosmos DB                                           | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` in the request options of every call                                                                                                                                                                                                                                                                                                                                                                                                                              | **set by the plugin** (0.14.0) |
-| Bigtable                                            | `requestTimeoutMs`, default 15 000 ms: `gaxOptions.timeout` on every read and conditional write, and a whole-read deadline                                                                                                                                                                                                                                                                                                                                                                                                | **set by the plugin** (0.14.0) |
-| D1                                                  | none the binding exposes; only the platform's own query limits apply                                                                                                                                                                                                                                                                                                                                                                                                                                                      | **unverified**                 |
+| Adapter                                             | The driver's own call bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Status                         |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Drizzle on node-postgres                            | Set `query_timeout`, `statement_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle. A statement stopped by either timeout answers 504: the driver's `Query read timeout`, or PostgreSQL's `57014`                                                                                                                                                                                                                                                                                                                                          | **verified**                   |
+| Drizzle on mysql2                                   | None from a repository: mysql2's only call bound is a `timeout` on each query, which a repository call cannot set and the pool has no default for. It stops the wait of a query the application runs itself, not the wait for a connection. `queueLimit` bounds how many callers queue, not how long; a full queue (`POOL_ENQUEUELIMIT`) or a `POOL_CONNLIMIT` refusal answers 503 `database-pool-saturated` from mysql2 3.26.7. For reads, MySQL's own `max_execution_time` stops the `SELECT` (`3024`, `ER_QUERY_TIMEOUT`), answered 504 `database-timeout` | **measured** on MySQL 8.4      |
+| Prisma on PostgreSQL (`@prisma/adapter-pg`)         | no per-call option; set the same `pg` `Pool` options as above on the adapter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | **unverified**                 |
+| Prisma on MySQL (`@prisma/adapter-mariadb`)         | `acquireTimeout` in the pool config bounds the wait for a connection (default 10 s) and answers 503. **Do not set `queryTimeout` on MySQL:** it uses a MariaDB-only statement, so every connection fails and each call answers 503 after `acquireTimeout`. For reads set `sessionVariables: { max_execution_time: 5000 }`; a read it stops (`3024`) answers 504 `database-timeout`. No option bounds a running write; one that waits for a lock ends at MySQL's `innodb_lock_wait_timeout` (409)                                                              | **measured** on MySQL 8.4      |
+| Drizzle on libsql, a local `file:` database         | `timeout` on `createClient`: how long a call waits for another process's lock (default 0, it fails at once), answered 503. The wait blocks the whole process, and a running statement has no bound                                                                                                                                                                                                                                                                                                                                                            | **measured**                   |
+| Drizzle's SQLite proxy over `node:sqlite`           | `timeout` on `new DatabaseSync(file, { timeout })`, with the same meaning, default and blocking wait as libsql, answered as a masked 500                                                                                                                                                                                                                                                                                                                                                                                                                      | **measured**                   |
+| Prisma on SQLite (`@prisma/adapter-better-sqlite3`) | `timeout` in the adapter's options: the wait for a lock (default 5 s), which blocks the whole process                                                                                                                                                                                                                                                                                                                                                                                                                                                         | **unverified**                 |
+| MongoDB                                             | `MongoClient`'s `timeoutMS` (client-side operation timeout), or a per-operation `maxTimeMS`                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | **unverified**                 |
+| DynamoDB                                            | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` on every `send`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | **set by the plugin** (0.14.0) |
+| Cosmos DB                                           | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` in the request options of every call                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | **set by the plugin** (0.14.0) |
+| Bigtable                                            | `requestTimeoutMs`, default 15 000 ms: `gaxOptions.timeout` on every read and conditional write, and a whole-read deadline                                                                                                                                                                                                                                                                                                                                                                                                                                    | **set by the plugin** (0.14.0) |
+| D1                                                  | none the binding exposes; only the platform's own query limits apply                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | **unverified**                 |
 
 With Drizzle on node-postgres or mysql2, or with Drizzle's `poolStats` callback, `/ready` stays 200
 while calls wait for a connection, as long as calls keep completing; see

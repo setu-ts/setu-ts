@@ -27,6 +27,12 @@ import { dynamoFixture } from './conditional-dynamo.ts';
 /** The fake Drizzle expression grammar, evaluated by the recording instance. */
 export const operators: DrizzleOperators = {
   eq: (col, val) => ({ op: 'eq', col, val }),
+  or: (...exprs) => ({ op: 'or', exprs }),
+  gt: (col, val) => ({ op: 'gt', col, val }),
+  lt: (col, val) => ({ op: 'lt', col, val }),
+  isNull: (col) => ({ op: 'is-null', col }),
+  isNotNull: (col) => ({ op: 'not-null', col }),
+  jsonDialect: 'sqlite',
   and: (...exprs) => ({ op: 'and', exprs }),
   asc: (col) => ({ op: 'asc', col }),
   desc: (col) => ({ op: 'desc', col }),
@@ -70,7 +76,7 @@ export const sources: readonly {
         observe(fixture.db, calls),
         'user',
         { user: fixture.table },
-        operators,
+        { ...operators, jsonDialect: 'mysql' },
       );
     },
   },

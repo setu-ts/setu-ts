@@ -588,12 +588,12 @@ describe('DrizzleAdapter findPage — keyset predicate in emitted SQL', () => {
 
 describe('DrizzleAdapter findPage — tied-fixture three-page walk (P11)', () => {
   const fixture = [
-    { id: 'u1', created_at: 100 },
-    { id: 'u2', created_at: 100 },
-    { id: 'u3', created_at: 200 },
-    { id: 'u4', created_at: 200 },
-    { id: 'u5', created_at: 100 },
-    { id: 'u6', created_at: 200 },
+    { id: 'u1', created_at: '100' },
+    { id: 'u2', created_at: '100' },
+    { id: 'u3', created_at: '200' },
+    { id: 'u4', created_at: '200' },
+    { id: 'u5', created_at: '100' },
+    { id: 'u6', created_at: '200' },
   ];
 
   it('returns every row exactly once across three pages', async () => {

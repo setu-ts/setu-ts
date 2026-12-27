@@ -124,13 +124,15 @@ export class UnitOfWork implements IUnitOfWork {
   }
 
   /** @inheritdoc */
-  getRepository<Entity, Id extends EntityKey = string>(entity: string): IRepository<Entity, Id> {
+  getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
+    entity: string,
+  ): IRepository<Entity, Id, Create> {
     // The check precedes the factory: a repository built after the commit
     // would wrap a data source bound to a transaction that is over, and the
     // factory's `createDataSource` call would touch the adapter for it.
     if (ENDED.has(this)) {
       throw new Error(ENDED_MESSAGE);
     }
-    return this._repoFactory(entity) as IRepository<Entity, Id>;
+    return this._repoFactory(entity) as IRepository<Entity, Id, Create>;
   }
 }

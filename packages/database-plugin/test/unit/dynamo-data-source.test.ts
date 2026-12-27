@@ -114,6 +114,24 @@ describe('DynamoDB data source writes', () => {
       0,
     );
   });
+  it('refuses a key member that is not text, a number or bytes, before any call', async () => {
+    const client = new Proxy({} as IDynamoClient, {
+      get: () => () => Promise.reject(new Error('no call expected')),
+    });
+    const ds = createDynamoDataSource(client, 'Item', { Item: { partitionKey: 'pk' } });
+    for (const value of [true, null]) {
+      const calls: (() => Promise<unknown>)[] = [
+        () => ds.findById({ pk: value } as never),
+        () => ds.update({ pk: value } as never, { n: 1 }),
+        () => ds.delete({ pk: value } as never),
+      ];
+      for (const run of calls) {
+        await expect(Promise.resolve().then(run)).rejects.toMatchObject({
+          name: 'InvalidFieldValueError',
+        });
+      }
+    }
+  });
   it('uses conditional create, update and ALL_OLD delete', async () => {
     const calls: unknown[] = [];
     const client: IDynamoClient = {

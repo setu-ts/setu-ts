@@ -27,7 +27,7 @@ import { resolveCosmosTarget } from '../../src/adapters/cosmos/cosmos-mapping.ts
 import { PartitionKeyResolver } from '../../src/adapters/cosmos/cosmos-partition-key.ts';
 import { resolveBigtableTarget } from '../../src/adapters/bigtable/bigtable-mapping.ts';
 import { BigtableTransaction } from '../../src/adapters/bigtable/bigtable-transaction.ts';
-import { UnsupportedRelationModeError } from '../../src/errors.ts';
+import { InvalidQueryError, UnsupportedRelationModeError } from '../../src/errors.ts';
 import { KEY_COLUMNS } from '../../src/encryption/key-columns.ts';
 import { createFakeBigtableClient, FakeBigtableStore } from '../fixtures/fake-bigtable-client.ts';
 import { createFakeCosmosClient } from '../fixtures/fake-cosmos-client.ts';
@@ -522,11 +522,12 @@ describe('encryptingDataSource — audit hardening', () => {
     expect((error as Error).message).toContain('an unsupported operator');
   });
 
-  it('should keep an own __proto__ key in where as a key, never a prototype', async () => {
-    const { enc } = await seeded();
+  it('should refuse an own __proto__ key in where, exactly as without encryption', async () => {
+    const { enc, raw } = await seeded();
     const where = JSON.parse('{"__proto__": "x", "tenantId": "t1"}') as Record<string, unknown>;
-    // Matched as an unknown column (no row has it), exactly as without encryption.
-    expect(await enc.findAll(q({ where }))).toEqual([]);
+    // The rewrite keeps the key, so the source below still sees and refuses it.
+    await expect(enc.findAll(q({ where }))).rejects.toBeInstanceOf(InvalidQueryError);
+    await expect(raw.findAll(q({ where }))).rejects.toBeInstanceOf(InvalidQueryError);
   });
 
   it('should refuse moving an encrypted row to another tenant, and allow the same tenant', async () => {

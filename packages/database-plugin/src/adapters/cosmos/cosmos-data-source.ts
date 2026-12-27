@@ -1,3 +1,4 @@
+import { checkedSource, isWellFormedText } from '../../query/query-input.ts';
 import { CONDITIONAL_WRITES_EXCLUSIVE, KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { SerializationConflictError } from '../../errors.ts';
 /**
@@ -20,10 +21,12 @@ import {
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
   EntityNotFoundError,
+  InvalidFieldValueError,
 } from '@setu-ts/common';
 
 import type {
   CursorPayload,
+  KeysetClause,
   EntityKey,
   FilterExpression,
   IAdapterTransaction,
@@ -35,7 +38,8 @@ import type {
 import {
   checkWritePrecondition,
   decodeCursor,
-  keysetPredicate,
+  assertCursorKinds,
+  keysetAfter,
   mintNextCursor,
   resolveKeysetSort,
   sortFingerprint,
@@ -52,6 +56,7 @@ import {
   assertNoPrototypeField,
   ETAG_PROPERTY,
   fromDocument,
+  isHiddenProperty,
   readPath,
   toDocument,
 } from './cosmos-mapping.ts';
@@ -155,16 +160,17 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
    * @param value - The candidate id
    * @param operation - The calling member, for the message
    * @returns The id as a string
-   * @throws {Error} When the value is not a string
+   * @throws {InvalidFieldValueError} When the value is not a string
    */
   const requireStringId = (value: unknown, operation: string): string => {
     if (typeof value !== 'string') {
-      throw new Error(
-        `CosmosAdapter.${operation}: a Cosmos document id must be a string, but ` +
-          `'${String(value)}' is a ${typeof value}. The service refuses a non-string id ` +
-          "('Id must be a string.'), and converting it silently would return a key of a " +
-          'different type than the caller supplied.',
-      );
+      throw new InvalidFieldValueError(target.container, {
+        cause: new Error(
+          `CosmosAdapter.${operation}: a Cosmos document id must be a string, not a ` +
+            `${typeof value}. The service refuses a non-string id ('Id must be a string.'), and ` +
+            'converting it silently would return a key of a different type than the caller supplied.',
+        ),
+      });
     }
     return value;
   };
@@ -325,10 +331,14 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
    * Runs a query and maps every row out of the driver's document shape.
    *
    * @param query - The normalized query
+   * @param keyset - Optional continuation clauses
    * @returns The mapped rows
    */
-  const runQuery = async (query: NormalizedQuery): Promise<Record<string, unknown>[]> => {
-    const spec = buildQuery(query, target);
+  const runQuery = async (
+    query: NormalizedQuery,
+    keyset?: readonly (readonly KeysetClause[])[],
+  ): Promise<Record<string, unknown>[]> => {
+    const spec = buildQuery(query, target, keyset);
     const response = await container().items.query(spec).fetchAll();
     return response.resources.map((row) => fromDocument(row, target));
   };
@@ -473,7 +483,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
     );
   };
 
-  return {
+  return checkedSource({
     // A declared partition-key field is part of a document's address too:
     // encrypted, every update naming it would change the partition key.
     [KEY_COLUMNS]: [
@@ -705,29 +715,46 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       // order and directions followed by `id ASC`.
       const keyColumns = [target.primaryKey];
       const keysetSort = resolveKeysetSort(normalized.orderBy, keyColumns);
+      const nullable = (): boolean => true;
+      if (decoded !== null) {
+        if (
+          [...decoded.orderedValues, ...decoded.keyValues].some(
+            (value) => typeof value === 'string' && !isWellFormedText(value),
+          )
+        ) {
+          return Promise.reject(
+            new InvalidCursorError(`Entity '${target.container}': cursor text is not valid.`),
+          );
+        }
+        assertCursorKinds(decoded, normalized.orderBy, keyColumns, {
+          nullable,
+          missing: true,
+          scalar: (field, value) => field !== target.primaryKey || typeof value === 'string',
+        });
+      }
       const keyset =
         decoded === null
           ? undefined
-          : keysetPredicate(
-              decoded.orderedValues,
-              decoded.keyValues,
-              normalized.orderBy,
-              keyColumns,
-            );
-      const filter = conjoinFilters(normalized.filter, keyset);
+          : keysetAfter(decoded, normalized.orderBy, keyColumns, {
+              nulls: 'lowest',
+              nullable,
+              distinguishesMissing: true,
+            });
       // The projection is widened to the key and ordered columns so the probe
       // can mint a cursor, then narrowed back to what the caller asked for.
       const internalSelect =
         normalized.select.length > 0
           ? [...new Set([...normalized.select, ...keyColumns, ...Object.keys(normalized.orderBy)])]
           : [];
-      const rows = await runQuery({
-        ...normalized,
-        orderBy: keysetSort,
-        limit: normalized.limit > 0 ? normalized.limit + 1 : normalized.limit,
-        select: internalSelect,
-        ...(filter === undefined ? {} : { filter }),
-      });
+      const rows = await runQuery(
+        {
+          ...normalized,
+          orderBy: keysetSort,
+          limit: normalized.limit > 0 ? normalized.limit + 1 : normalized.limit,
+          select: internalSelect,
+        },
+        keyset,
+      );
 
       const hasMore = normalized.limit > 0 && rows.length > normalized.limit;
       const pageRows = hasMore ? rows.slice(0, normalized.limit) : rows;
@@ -737,6 +764,9 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         keyColumns,
         fingerprint,
         hasMore,
+        // A stored value the row does not carry stays `undefined`, refused by name.
+        (row, field) =>
+          row[field] === undefined && !isHiddenProperty(field, target) ? { t: 'U' } : row[field],
       );
       return {
         rows:
@@ -748,7 +778,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         nextCursor,
       };
     },
-  };
+  });
 }
 
 /**
@@ -815,25 +845,6 @@ export function partitionsByPrimaryKey(
   const path = resolved.paths[0] as readonly string[];
   if (path.length !== 1) return false;
   return path[0] === target.primaryKey || path[0] === DOCUMENT_ID_FIELD;
-}
-
-/**
- * Conjoin two optional portable filters, preferring the single expression when
- * only one is present — an `and` node with one child would be a shape the
- * caller never wrote.
- *
- * @param base - The caller's own filter, or `undefined`
- * @param extra - The keyset predicate, or `undefined` on the first page
- * @returns The conjoined expression, or `undefined` when neither is present
- * @since 0.2.0
- */
-export function conjoinFilters(
-  base: FilterExpression | undefined,
-  extra: FilterExpression | undefined,
-): FilterExpression | undefined {
-  if (base === undefined) return extra;
-  if (extra === undefined) return base;
-  return { type: 'and', filters: [base, extra] };
 }
 
 /**

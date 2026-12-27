@@ -14,6 +14,7 @@
  * @module
  */
 import type { EntityKey } from '@setu-ts/common';
+import { checkKeyValue } from './query-input.ts';
 
 /**
  * Normalise a public primary-key shape to the internal `readonly string[]`
@@ -62,6 +63,7 @@ export function resolveKeyColumns(primaryKey: string | readonly string[]): reado
  * @param operation - The repository operation being performed (for the error message)
  * @returns The key values in column order
  * @throws {Error} When the key shape does not match the target
+ * @throws {InvalidQueryError} When a record member is not a plain value
  * @since 0.2.0
  */
 export function keyValues(
@@ -88,6 +90,7 @@ export function keyValues(
         `Database ${operation}: composite key is missing required column '${column}'.`,
       );
     }
+    checkKeyValue(value);
     values.push(value);
   }
   return values;

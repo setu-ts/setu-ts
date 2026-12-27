@@ -15,6 +15,7 @@
 import { assertFieldKeyIds, type IFieldKeyring } from '@setu-ts/common';
 
 import type { DatabaseEncryptionOptions } from '../interfaces/index.ts';
+import { isWellFormedText } from '../query/query-input.ts';
 import { FieldDecryptionError, FieldEncryptionConfigError } from './errors.ts';
 
 /** The prefix every encrypted value carries. */
@@ -149,17 +150,6 @@ function canonicalBlindValue(entity: string, field: string, value: unknown): str
       `string, a finite number, a boolean or a valid Date; configure blindIndex.normalize for this value`,
     entity,
   );
-}
-
-/**
- * Whether text holds no lone surrogate. A lone surrogate encodes to U+FFFD, so
- * two different names would otherwise bind to the same bytes.
- *
- * @param text - A name bound into the additional data or a blind index
- * @returns `true` for well-formed Unicode text
- */
-export function isWellFormedText(text: string): boolean {
-  return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
 }
 
 /** The crypto sources the cipher needs, from `IRuntimeServices`. */

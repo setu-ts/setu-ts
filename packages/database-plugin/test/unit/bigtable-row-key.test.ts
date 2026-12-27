@@ -4,6 +4,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { InvalidFieldValueError } from '@setu-ts/common';
 import { resolveBigtableTarget } from '../../src/adapters/bigtable/bigtable-mapping.ts';
 import {
   compareRowKeys,
@@ -12,7 +13,6 @@ import {
   parseRowKey,
   prefixSuccessor,
 } from '../../src/adapters/bigtable/bigtable-row-key.ts';
-import { UnsupportedQueryFeatureError } from '../../src/errors.ts';
 
 const scalar = resolveBigtableTarget('User', undefined);
 const composite = resolveBigtableTarget('Order', {
@@ -58,14 +58,13 @@ describe('composeRowKey', () => {
   it('refuses a non-scalar or non-finite key segment', () => {
     // Driven through the exported entry point rather than the private renderer,
     // so the refusals asserted here are the ones a caller can actually reach.
-    expect(() => composeRowKeyFromFields(scalar, { id: {} }, 'create')).toThrow(
-      UnsupportedQueryFeatureError,
-    );
+    for (const id of [{}, null, true]) {
+      expect(() => composeRowKeyFromFields(scalar, { id }, 'create')).toThrow(
+        InvalidFieldValueError,
+      );
+    }
     expect(() => composeRowKeyFromFields(scalar, { id: Number.NaN }, 'create')).toThrow(
       /NaN or Infinity/,
-    );
-    expect(() => composeRowKeyFromFields(scalar, { id: null }, 'create')).toThrow(
-      /is missing from the key/,
     );
     expect(() => composeRowKeyFromFields(scalar, {}, 'create')).toThrow(/is missing from the key/);
   });
