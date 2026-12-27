@@ -55,6 +55,25 @@ it.each([
   },
 );
 
+it.each([{ t: 'U' }, { t: 'X', v: '2026-12-26 10:00:00.000123' }])(
+  'refuses to continue after the stored object %j',
+  async (rank) => {
+    const fixture = createFakeCosmosClient({
+      containers: { Tile: { partitionKeyPaths: ['/id'] } },
+      queryResults: [[{ id: 'a', rank }, { id: 'b' }]],
+    });
+    const database = fixture.client.database('db');
+    const source = createCosmosDataSource({
+      database,
+      target: resolveCosmosTarget('Tile', undefined),
+      partitionKeys: new PartitionKeyResolver(database),
+    });
+    await expect(
+      source.findPage!({ orderBy: { rank: 'asc' }, where: {}, select: [], limit: 1, offset: 0 }),
+    ).rejects.toThrow("field 'rank', which holds object");
+  },
+);
+
 it.each([
   {
     field: '_ts',

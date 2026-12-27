@@ -531,6 +531,10 @@ places nulls in its own order, and a walk follows that order:
 | Cosmos DB                   | A missing field, then null, first | Null, then a missing field, last |
 | Memory adapter              | Null and a missing field last     | Null and a missing field last    |
 
+In a field that holds both, the memory adapter sorts numbers before text, and text first in `desc`.
+Plain objects and lists have no order of their own: they follow text, in `desc` come before it, and
+keep the order of the next sort field or of the store.
+
 On PostgreSQL and CockroachDB the Drizzle adapter writes the null order into the statement. Through
 Prisma, CockroachDB uses its own default: leave its `null_ordered_last` setting off to page by a
 nullable field.

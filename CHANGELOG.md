@@ -8,73 +8,73 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
-- **BREAKING — database-plugin** (PR pending) — `where` refuses `undefined`, `NaN`, infinite
-  numbers, invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field
-  that begins with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot
-  send as one value. `filter` accepts known operators and 50 nested levels, `orderBy` only `'asc'`
-  or `'desc'` ([upgrade step](docs/upgrading.md#where-values-are-plain-values)).
-- **BREAKING — cloudflare-plugin** (PR pending) — The D1 data source refuses with a 400 an unknown
+- **BREAKING — database-plugin** (#661) — `where` refuses `undefined`, `NaN`, infinite numbers,
+  invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field that begins
+  with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot send as one
+  value. `filter` accepts known operators and 50 nested levels, `orderBy` only `'asc'` or `'desc'`
+  ([upgrade step](docs/upgrading.md#where-values-are-plain-values)).
+- **BREAKING — cloudflare-plugin** (#661) — The D1 data source refuses with a 400 an unknown
   `filter` operator or node type and an `orderBy` direction other than `'asc'` or `'desc'`
   ([upgrade step](docs/upgrading.md#d1s-data-source-checks-filter-and-orderby)).
-- **BREAKING — database-plugin, cloudflare-plugin** (PR pending) — `limit` is a whole number: `0`
-  returns no rows, `findPage` needs `1` or more, and `-1` keeps meaning no limit. Anything else is
-  refused with a 400 ([upgrade step](docs/upgrading.md#limit-is-a-whole-number)).
-- **BREAKING — database-plugin** (PR pending) — Drizzle on MySQL compares a value in the type of its
+- **BREAKING — database-plugin, cloudflare-plugin** (#661) — `limit` is a whole number: `0` returns
+  no rows, `findPage` needs `1` or more, and `-1` keeps meaning no limit. Anything else is refused
+  with a 400 ([upgrade step](docs/upgrading.md#limit-is-a-whole-number)).
+- **BREAKING — database-plugin** (#661) — Drizzle on MySQL compares a value in the type of its
   column: a number, bigint or boolean is sent as text to a text column, and a number column refuses
   a `Date` and text that is not a number (a whole number for an integer column) with
   `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#handle-invalidfieldvalueerror-from-mysql-comparisons)).
-- **BREAKING — database-plugin** (PR pending) — A Prisma `Int` field refuses a number that is not
-  whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
+- **BREAKING — database-plugin** (#661) — A Prisma `Int` field refuses a number that is not whole
+  with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition
   ([upgrade step](docs/upgrading.md#pass-whole-numbers-to-prisma-int-fields)).
-- **BREAKING — database-plugin** (PR pending) — The lists in the data of one Prisma write hold at
-  most 10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; what is inside
-  a JSON value is not counted
+- **BREAKING — database-plugin** (#661) — The lists in the data of one Prisma write hold at most
+  10,000 members together, and a `Date` for Prisma has a year from 0000 to 9999; what is inside a
+  JSON value is not counted
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
-- **BREAKING — database-plugin** (PR pending) — On Prisma, `create`, `update` and `updateWhere` of a
+- **BREAKING — database-plugin** (#661) — On Prisma, `create`, `update` and `updateWhere` of a
   repository and a tenant store take the model's own columns; a relation, or an object as a value
   when the client's models show no `fields`, is refused with `UnknownPayloadFieldError` (400)
   ([upgrade step](docs/upgrading.md#write-related-prisma-records-through-their-own-repositories)).
-- **BREAKING — database-plugin** (PR pending) — A time that a Prisma `DateTime` column would not
-  give back is refused with `InvalidFieldValueError` (400)
+- **BREAKING — database-plugin** (#661) — A time that a Prisma `DateTime` column would not give back
+  is refused with `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#write-times-that-a-prisma-datetime-column-can-give-back)).
-- **BREAKING — common, database-plugin, cloudflare-plugin** (PR pending) — On D1, a key, tenant,
-  stamped or encrypted column takes its configured spelling, and a write names a column once. A
-  custom adapter opts in with `IDatabaseAdapter.fieldKey`
+- **BREAKING — common, database-plugin, cloudflare-plugin** (#661) — On D1, a key, tenant, stamped
+  or encrypted column takes its configured spelling, and a write names a column once. A custom
+  adapter opts in with `IDatabaseAdapter.fieldKey`
   ([upgrade step](docs/upgrading.md#spell-field-names-on-d1-as-they-are-configured-and-implement-fieldkey-in-a-custom-adapter)).
-- **BREAKING — database-plugin, cloudflare-plugin, multi-tenancy-plugin** (PR pending) — `create`,
+- **BREAKING — database-plugin, cloudflare-plugin, multi-tenancy-plugin** (#661) — `create`,
   `update` and `updateWhere` of a tenant store take an object of fields. Text, a list, bytes, `null`
   and `undefined` are refused with a 400
   ([upgrade step](docs/upgrading.md#pass-create-and-update-an-object-of-fields)).
-- **BREAKING — database-plugin** (PR pending) — One write names at most 10,000 fields, and Cloud
-  Bigtable refuses a column named like a member of every object, such as `toString`, with a 400
+- **BREAKING — database-plugin** (#661) — One write names at most 10,000 fields, and Cloud Bigtable
+  refuses a column named like a member of every object, such as `toString`, with a 400
   ([upgrade step](docs/upgrading.md#name-at-most-10000-fields-in-one-create-or-update)).
-- **BREAKING — database-plugin** (PR pending) — A Prisma `Decimal` field takes at most 1,000 digits
-  on either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
+- **BREAKING — database-plugin** (#661) — A Prisma `Decimal` field takes at most 1,000 digits on
+  either side of the point; more is refused with `InvalidFieldValueError` (400) in a condition, a
   key and the data of a write
   ([upgrade step](docs/upgrading.md#keep-prisma-decimal-values-within-1000-digits)).
-- **BREAKING — database-plugin** (PR pending) — On Prisma, `select` takes the columns of the model;
+- **BREAKING — database-plugin** (#661) — On Prisma, `select` takes the columns of the model;
   another name, such as a relation, is refused with `UnknownPayloadFieldError` (400), unless the
   client's models show no `fields`
   ([upgrade step](docs/upgrading.md#name-only-columns-in-a-prisma-select)).
-- **BREAKING — database-plugin** (PR pending) — A record key that is not text, a number or a record
-  is refused with `InvalidQueryError` (400), and a key type DynamoDB, Cosmos DB or Bigtable refuses
+- **BREAKING — database-plugin** (#661) — A record key that is not text, a number or a record is
+  refused with `InvalidQueryError` (400), and a key type DynamoDB, Cosmos DB or Bigtable refuses
   with `InvalidFieldValueError` (400)
   ([upgrade step](docs/upgrading.md#handle-invalidfieldvalueerror-for-a-key-of-the-wrong-type)).
-- **BREAKING — database-plugin** (PR pending) — A failed statement on PostgreSQL and CockroachDB,
-  and a deadlock or a full lock table (`1206`) on MySQL, end the transaction also when the work
-  catches the error: `transaction()` rejects with `TransactionRollbackOnlyError`,
+- **BREAKING — database-plugin** (#661) — A failed statement on PostgreSQL and CockroachDB, and a
+  deadlock or a full lock table (`1206`) on MySQL, end the transaction also when the work catches
+  the error: `transaction()` rejects with `TransactionRollbackOnlyError`,
   `reason: 'failed-statement'`
   ([upgrade step](docs/upgrading.md#handle-transactionrollbackonlyerror-at-the-commit)).
-- **BREAKING — database-plugin** (PR pending) — `FindOptions<Entity>`, `PageOptions<Entity>` and
+- **BREAKING — database-plugin** (#661) — `FindOptions<Entity>`, `PageOptions<Entity>` and
   `CountOptions<Entity>` check field names against the entity type, and `IRepository`, `IUnitOfWork`
   and `IDatabaseService` take a third type argument, `Create`
   ([upgrade step](docs/upgrading.md#query-options-of-irepository-are-checked-against-the-entity-type),
   [implementations](docs/upgrading.md#classes-that-implement-irepository-iunitofwork-or-idatabaseservice)).
-- **BREAKING — common** (PR pending) — `CursorValue` also covers `null`, an exact time and a missing
+- **BREAKING — common** (#661) — `CursorValue` also covers `null`, an exact time and a missing
   field; `keysetPredicate` refuses those with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
-- **BREAKING — react-router-plugin** (#PENDING) — The default `loadRequestHandler` refuses a
+- **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
@@ -84,49 +84,48 @@ All notable changes to this project are documented here. The format follows
 - **auth-plugin, common** — `auth-plugin`: `InvalidPrincipalError`. `common`: `usablePrincipal`,
   `authenticationFailureInit`, `AuthenticationFailure` and `AUTHENTICATION_FAILURE_STATE_KEY`, for
   middleware that answers `401` itself, and the address helpers `normalizeIp` and `ipv6ToBigInt`.
-- **database-plugin** (PR pending) — `InvalidQueryError` (400) answers a query option no adapter
-  accepts, before any query runs and on every adapter. It rejects the promise the method returns.
-- **database-plugin** (PR pending) — A condition with too many values is refused with
-  `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
-  where a path inside a document counts as one more value, and above 10,000 through Prisma
+- **database-plugin** (#661) — `InvalidQueryError` (400) answers a query option no adapter accepts,
+  on every adapter, and rejects the promise the method returns.
+- **database-plugin** (#661) — A condition with too many values is refused with `InvalidQueryError`
+  (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL, where a path inside a
+  document counts as one more value, and above 10,000 through Prisma
   ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
-- **database-plugin, common** (PR pending) — `where`, `orderBy`, `select` and a write condition name
-  up to 1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path
-  names. More is refused with a 400. On Prisma some `in` values count as one more each
+- **database-plugin, common** (#661) — `where`, `orderBy`, `select` and a write condition name up to
+  1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path names. More
+  is refused with a 400. On Prisma some `in` values count as one more each
   ([upgrade step](docs/upgrading.md#keep-a-filter-within-1000-conditions)).
-- **database-plugin** (PR pending) — On Prisma, a warning at start asks for
-  `queryPlanCacheMaxSize: 100` or less on the client, and values are sent in the type of their field
+- **database-plugin** (#661) — On Prisma, a warning at start asks for `queryPlanCacheMaxSize: 100`
+  or less on the client, and values are sent in the type of their field
   ([upgrade step](docs/upgrading.md#create-the-prisma-client-with-queryplancachemaxsize-100)).
-- **database-plugin** (PR pending) — `CheckConstraintViolationError` (400, type `check-violation`)
-  answers a refused CHECK constraint. The served detail names no constraint; the cause keeps its
-  name.
-- **database-plugin** (PR pending) — `WhereOf<Entity>` and `FieldOf<Entity>` are the field types
-  `where`, `orderBy` and `select` accept for an entity.
-- **common** (PR pending) — `keysetAfter`, `assertCursorKinds`, `KeysetClause`, `CursorExactTime`
-  and `CursorMissing` let a backend page through null sort values, missing fields and times finer
-  than a millisecond.
-- **cli** (#PENDING) — `setu g module --page` refuses a page name whose first path segment a plugin
+- **database-plugin** (#661) — `CheckConstraintViolationError` (400, type `check-violation`) answers
+  a refused CHECK constraint. The served detail names no constraint; the cause keeps its name.
+- **database-plugin** (#661) — `WhereOf<Entity>` and `FieldOf<Entity>` are the field types `where`,
+  `orderBy` and `select` accept for an entity.
+- **common** (#661) — `keysetAfter`, `assertCursorKinds`, `KeysetClause`, `CursorExactTime` and
+  `CursorMissing` let a backend page through null sort values, missing fields and times finer than a
+  millisecond.
+- **cli** (#660) — `setu g module --page` refuses a page name whose first path segment a plugin
   serves, or one the project's starter can register, such as `health` or `graphql`, instead of
   generating a page that never opens.
-- **cli** (#PENDING) — `setu check` reports a route file under `app/routes/` that `app/routes.ts`
-  does not read, as `setu.W010`, instead of leaving it silently unrouted.
-- **cli** (#PENDING) — Generated full-stack forms use styled labels and inputs and a shared
-  `Button`; while a submission is pending the button is disabled and shows a pending label, and the
-  generated page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
-- **cli** (#PENDING) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
+- **cli** (#660) — `setu check` reports a route file under `app/routes/` that `app/routes.ts` does
+  not read, as `setu.W010`, instead of leaving it silently unrouted.
+- **cli** (#660) — Generated full-stack forms use styled labels and inputs and a shared `Button`;
+  while a submission is pending the button is disabled and shows a pending label, and the generated
+  page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
+- **cli** (#660) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
   `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
   application against another database. Not breaking: a project keeps its files until it runs the
   command again, or `setu g module`, which adds the check to `test/support/server.ts`
   ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
-- **cli** (#PENDING) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
+- **cli** (#660) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
   full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
   matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include). Not breaking: an
   existing project keeps its files
   ([upgrade step](docs/upgrading.md#react-router-typegen-runs-before-check-and-build)).
-- **cli** (#PENDING) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each
-  text file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not
-  Workers), which the server sends in place of the larger file. Not breaking: an existing project
-  keeps its files
+- **cli** (#660) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each text
+  file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not Workers),
+  which the server sends in place of the larger file. Not breaking: an existing project keeps its
+  files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
 - **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
   default bearer header document guarded routes as `bearerAuth` automatically when the app and its
@@ -191,49 +190,48 @@ All notable changes to this project are documented here. The format follows
   declare. A processor in `processors` then fails the start; the publishing channel stays open.
 - **every published package** (#651) — Manifests carry a `funding` link to the maintainer's GitHub
   Sponsors page, so `npm fund` lists it.
-- **cli** (M152d, #656) — `setu generate subscription` and `setu generate responder` write a typed
-  message handler with its topic and a queue named after the service: `.subscription.ts` and
-  `.responder.ts` files a new `messageHandlers()` plugin registers, or `.ingress.ts` classes in a
-  class-based project.
-- **cli** (M152d, #656) — `setu add` writes the registration of http-security, config, exceptions,
+- **cli** (M152d) — `setu generate subscription` and `setu generate responder` write a typed message
+  handler with its topic and a queue named after the service: `.subscription.ts` and `.responder.ts`
+  files a new `messageHandlers()` plugin registers, or `.ingress.ts` classes in a class-based
+  project.
+- **cli** (M152d) — `setu add` writes the registration of http-security, config, exceptions,
   session, di and feature-flags instead of printing it, and of vector-store with the new
   `--dimensions <n>`.
-- **cli** (M152d, #656) — A project with a signing secret gets a committed `.env.test` with
-  test-only values, which only its tests load, so a fresh clone's tests run. `setu workspace deploy`
-  refuses such a value.
-- **cli** (M152d, #656) — `setu check` reports a workspace member that imports nothing from its
-  transport module (`setu.W009`), a barrel that registers an earlier layout's `.routes.ts` files
-  (`setu.E021`) and a class module's `index.ts` with no registrar (`setu.E022`); `setu sync` keeps
-  those barrels.
-- **cli** (M152d, #656) — `deploy.healthcheck.timeout` in `setu.workspace.json` sets a member's
-  Compose healthcheck timeout, and `deploy.dockerignore` adds rules to the root `.dockerignore`.
-- **cli** (M152d, #656) — `workingDirectoryRefusal` from `@setu-ts/cli/node-version` returns the
-  message for a deleted working directory, which `setu` and `npm create @setu-ts` print instead of a
-  stack trace.
-- **website** (M152d, #656) — `llms.txt` lists the example walkthroughs.
+- **cli** (M152d) — A project with a signing secret gets a committed `.env.test` with test-only
+  values, which only its tests load, so a fresh clone's tests run. `setu workspace deploy` refuses
+  such a value.
+- **cli** (M152d) — `setu check` reports a workspace member that imports nothing from its transport
+  module (`setu.W009`), a barrel that registers an earlier layout's `.routes.ts` files (`setu.E021`)
+  and a class module's `index.ts` with no registrar (`setu.E022`); `setu sync` keeps those barrels.
+- **cli** (M152d) — `deploy.healthcheck.timeout` in `setu.workspace.json` sets a member's Compose
+  healthcheck timeout, and `deploy.dockerignore` adds rules to the root `.dockerignore`.
+- **cli** (M152d) — `workingDirectoryRefusal` from `@setu-ts/cli/node-version` returns the message
+  for a deleted working directory, which `setu` and `npm create @setu-ts` print instead of a stack
+  trace.
+- **website** (M152d) — `llms.txt` lists the example walkthroughs.
 
 ### Changed
 
 - **auth-plugin** — Stricter validation of identity values, options, keys, and provider and store
   answers; `503` while a sign-in store is down.
-- **database-plugin** (PR pending) — A statement the database cancelled (PostgreSQL `57014`, MySQL
-  `3024`) answers 504 `database-timeout` with reason `bound` instead of a masked 500
+- **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
+  answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
-- **cli** (#PENDING) — `start:dev` restarts the full-stack server on edits under `src/` or
+- **cli** (#660) — `start:dev` restarts the full-stack server on edits under `src/` or
   `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
   `wrangler dev`. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
-- **cli** (#PENDING) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header
-  and sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route
-  errors. Not breaking: an existing project keeps its files
+- **cli** (#660) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header and
+  sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route errors.
+  Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
-- **cli** (#PENDING) — Generated full-stack module unit tests run through `withModuleContext` in
+- **cli** (#660) — Generated full-stack module unit tests run through `withModuleContext` in
   `test/support/context.ts`, which gives each test an empty in-memory database when
   `@setu-ts/database-plugin` is installed.
-- **cli** (#PENDING) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
+- **cli** (#660) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
   `radix-ui` in `optimizeDeps.include`, so the dev server no longer discovers them on the first page
   load and reloads it.
-- **common, static-plugin, react-router-plugin** (#PENDING) — Text file types are sent with
+- **common, static-plugin, react-router-plugin** (#660) — Text file types are sent with
   `charset=utf-8` (`text/*`, JavaScript, `application/json`), so a browser no longer guesses the
   encoding of a served file.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
@@ -281,44 +279,45 @@ All notable changes to this project are documented here. The format follows
   repeats the logger's own `hostname` field.
 - **cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other zero-configuration
   providers, and `setu check` reports an installed logger nothing registers (`setu.W006`).
-- **cli** (M152d, #656) — Every mail registration `setu add mail` writes carries a sender read from
+- **cli** (M152d) — Every mail registration `setu add mail` writes carries a sender read from
   `MAIL_FROM`, and `--provider ses` names the credentials it needs.
-- **cli** (M152d, #656) — Workers scaffolds pin Wrangler `~4.172.1` with `compatibility_date`
-  2026-12-07, and drop `enable_request_signal`, which that date turns on.
-- **cli** (M152d, #656) — `adopt`, `agents`, `client`, `credentials init`, `devtool enable` and the
+- **cli** (M152d) — Workers scaffolds pin Wrangler `~4.172.1` with `compatibility_date` 2026-12-07,
+  and drop `enable_request_signal`, which that date turns on.
+- **cli** (M152d) — `adopt`, `agents`, `client`, `credentials init`, `devtool enable` and the
   workspace broker, rpc and ports commands take the project's write lock, and `new` locks the folder
   it fills.
-- **cli** (M152d, #656) — A value on a flag that takes none (`--dry-run=true`) is refused with exit
-  `2`, as is `--dotenv .env.test`.
-- **cli** (M152d, #656) — `setu add database` without `--type` keeps the Drizzle or Prisma setup a
-  project has, and is refused when it has both.
-- **cli** (M152d, #656) — `add`, `generate`, `sync`, `devtool enable` and the workspace broker, rpc
-  and ports commands refresh the `setu agents` section of an up-to-date `AGENTS.md` in the same
-  write as their own files. A section edited by hand is left alone and named.
-- **cli** (M152d, #656) — Questions at a terminal offer only answers the command accepts beside the
-  flags given; when one is left, it is applied and named.
+- **cli** (M152d) — A value on a flag that takes none (`--dry-run=true`) is refused with exit `2`,
+  as is `--dotenv .env.test`.
+- **cli** (M152d) — `setu add database` without `--type` keeps the Drizzle or Prisma setup a project
+  has, and is refused when it has both.
+- **cli** (M152d) — `add`, `generate`, `sync`, `devtool enable` and the workspace broker, rpc and
+  ports commands refresh the `setu agents` section of an up-to-date `AGENTS.md` in the same write as
+  their own files. A section edited by hand is left alone and named.
+- **cli** (M152d) — Questions at a terminal offer only answers the command accepts beside the flags
+  given; when one is left, it is applied and named.
 
 ### Fixed
 
-- **database-plugin** (PR pending) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take
-  text or a number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
-- **database-plugin** (PR pending) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key
-  of the wrong type or range before the lookup, with `InvalidFieldValueError` (400). `create` sends
-  the own fields of its data.
-- **database-plugin, cloudflare-plugin** (PR pending) — `findPage` walks through null sort values
-  and times finer than a millisecond on every adapter that sorts by a field. On Prisma, when the
-  sort time is finer than that and other rows share its millisecond, a cursor whose row moved or
-  stopped matching is refused with `InvalidCursorError`
+- **database-plugin** (#661) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take text or a
+  number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
+- **database-plugin** (#661) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key of
+  the wrong type or range before the lookup, with `InvalidFieldValueError` (400). `create` sends the
+  own fields of its data.
+- **database-plugin, cloudflare-plugin** (#661) — `findPage` walks through null sort values and
+  times finer than a millisecond on every adapter that sorts by a field. On Prisma, when the sort
+  time is finer than that and other rows share its millisecond, a cursor whose row moved or stopped
+  matching is refused with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#restart-an-old-prisma-cursor-on-invalidcursorerror)).
-- **database-plugin** (PR pending) — On Drizzle, `where: { field: null }` matches the rows whose
-  field is null (`IS NULL`); it matched none.
-- **database-plugin** (PR pending) — The memory adapter matches a `Date` by its instant in `where`,
-  `eq` and `in`.
-- **cli** (#PENDING) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
+- **database-plugin** (#661) — On Drizzle, `where: { field: null }` matches the rows whose field is
+  null (`IS NULL`); it matched none.
+- **database-plugin** (#661) — The memory adapter matches a `Date` by its instant in `where`, `eq`
+  and `in`, and sorts numbers before text in a field that holds both, so `findPage` returns every
+  row once. Plain objects and lists come after text and are not sorted among themselves.
+- **cli** (#660) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
   500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
   Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
-- **cli** (#PENDING) — The generated page test looks for the record it created, by a unique value,
+- **cli** (#660) — The generated page test looks for the record it created, by a unique value,
   instead of the first list item, so records left by earlier runs no longer make it pass or fail.
 - **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
   options into a plugin call that holds a comment.
@@ -603,60 +602,60 @@ All notable changes to this project are documented here. The format follows
   subscription's `maxDeliveryCount`, as `subscribe` does, instead of without a limit.
 - **messaging-plugin** (#648) — The batch consumer span carries `messaging.batch.message_count`, the
   number of messages in the batch.
-- **cli** (M152d, #656) — `setu adopt` moves the project's own Docker files, ORM folders, `public/`
-  and credentials file with the member, repeats its `.gitignore` rules there when one is anchored to
+- **cli** (M152d) — `setu adopt` moves the project's own Docker files, ORM folders, `public/` and
+  credentials file with the member, repeats its `.gitignore` rules there when one is anchored to
   something that moves, records the broker its config names, and refuses to replace a file under
   `k8s/`.
-- **cli** (M152d, #656) — `setu adopt` keeps the project's `.dockerignore` rules working, those for
-  a root `libs/` folder too (`libsDockerignore`). It copies no broker address that may hold a
-  password, and leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place,
-  unless a folder around it moves.
-- **cli** (M152d, #656) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is
-  on a backend or connection of its own; the queue stays there.
-- **cli** (M152d, #656) — `setu generate module` with a name its template uses, such as `form`,
-  `card` or `query`, writes code that compiles.
-- **cli** (M152d, #656) — Files the CLI writes in a Deno project go through its `deno fmt`, and your
-  own file is formatted only when it already was.
-- **cli** (M152d, #656) — `setu add idempotency` on full-stack registers the plugin with its store
-  after the factory returns.
-- **cli** (M152d, #656) — The Node OpenTelemetry preload, `instrumentation.mjs`, hooks the `pg`,
-  `mysql2` and `mongodb` drivers a project declares, resolves its hook from the project, and does
-  nothing in worker threads.
-- **cli** (M152d, #656) — `setu add realtime-backplane --backplane messaging` writes the topic
+- **cli** (M152d) — `setu adopt` keeps the project's `.dockerignore` rules working, those for a root
+  `libs/` folder too (`libsDockerignore`). It copies no broker address that may hold a password, and
+  leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place, unless a
+  folder around it moves.
+- **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
+  backend or connection of its own; the queue stays there.
+- **cli** (M152d) — `setu generate module` with a name its template uses, such as `form`, `card` or
+  `query`, writes code that compiles.
+- **cli** (M152d) — Files the CLI writes in a Deno project go through its `deno fmt`, and your own
+  file is formatted only when it already was.
+- **cli** (M152d) — `setu add idempotency` on full-stack registers the plugin with its store after
+  the factory returns.
+- **cli** (M152d) — The Node OpenTelemetry preload, `instrumentation.mjs`, hooks the `pg`, `mysql2`
+  and `mongodb` drivers a project declares, resolves its hook from the project, and does nothing in
+  worker threads.
+- **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes the topic
   `app.realtime`, which NATS accepts.
-- **cli** (M152d, #656) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add`
-  stops before any write when `setu.config.ts` cannot be read.
-- **cli** (M152d, #656) — `setu generate plugin` refuses a plugin name or capability an installed
-  package, the starter or the application already uses.
-- **cli** (M152d, #656) — The full-stack development server serves `public/`, as production does.
-- **cli** (M152d, #656) — `setu check` no longer reports `setu.W005` for a function service without
-  a `describe` export, or `setu.E006` and `setu.W006` for a `createApp` another module builds.
-- **cli** (M152d, #656) — A terminal closed at a question ends the run with exit `129` after rolling
-  back, and a repeated SIGHUP no longer cuts the rollback short.
-- **cli** (M152d, #656) — A write that fails names its file, and a run of `setu new` that fails
-  removes the folders it created.
-- **cli** (M152d, #656) — `setu generate app --depends-on` registers service discovery on every
-  template, and `setu sync` writes nothing when a recorded member is missing.
-- **cli** (M152d, #656) — `setu workspace broker nats` finds topics behind type arguments, and
+- **cli** (M152d) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add` stops
+  before any write when `setu.config.ts` cannot be read.
+- **cli** (M152d) — `setu generate plugin` refuses a plugin name or capability an installed package,
+  the starter or the application already uses.
+- **cli** (M152d) — The full-stack development server serves `public/`, as production does.
+- **cli** (M152d) — `setu check` no longer reports `setu.W005` for a function service without a
+  `describe` export, or `setu.E006` and `setu.W006` for a `createApp` another module builds.
+- **cli** (M152d) — A terminal closed at a question ends the run with exit `129` after rolling back,
+  and a repeated SIGHUP no longer cuts the rollback short.
+- **cli** (M152d) — A write that fails names its file, and a run of `setu new` that fails removes
+  the folders it created.
+- **cli** (M152d) — `setu generate app --depends-on` registers service discovery on every template,
+  and `setu sync` writes nothing when a recorded member is missing.
+- **cli** (M152d) — `setu workspace broker nats` finds topics behind type arguments, and
   `setu workspace` without an operation lists every one.
-- **cli** (M152d, #656) — Generated broker guidance names every connection variable, a README names
-  only a dotenv file the project has, and `drizzle.config.ts` names `DATABASE_URL` when it is unset.
-- **cli** (M152d, #656) — The agent brief and the CLI guide say how one feature module calls another
-  in each project style.
-- **cli** (M152d, #656) — A command whose output is closed early, as in `setu adopt | head -1`, no
-  longer stops between two of its writes; it finishes and keeps its exit code.
-- **cli** (M152d, #656) — `setu add database --type prisma` prints its install line with version 7
-  of the Prisma packages.
-- **cli** (M152d, #656) — On Deno, `setu add database` writes the Drizzle or Prisma config and
-  prints commands that run, such as `deno run … npm:drizzle-kit@0.31 generate`; the bare ones were
-  not found.
-- **cli** (M152d, #656) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once
-  a service's command exits with an error or cannot start, stops waiting, and exits with that
+- **cli** (M152d) — Generated broker guidance names every connection variable, a README names only a
+  dotenv file the project has, and `drizzle.config.ts` names `DATABASE_URL` when it is unset.
+- **cli** (M152d) — The agent brief and the CLI guide say how one feature module calls another in
+  each project style.
+- **cli** (M152d) — A command whose output is closed early, as in `setu adopt | head -1`, no longer
+  stops between two of its writes; it finishes and keeps its exit code.
+- **cli** (M152d) — `setu add database --type prisma` prints its install line with version 7 of the
+  Prisma packages.
+- **cli** (M152d) — On Deno, `setu add database` writes the Drizzle or Prisma config and prints
+  commands that run, such as `deno run … npm:drizzle-kit@0.31 generate`; the bare ones were not
+  found.
+- **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
+  service's command exits with an error or cannot start, stops waiting, and exits with that
   service's code, or `1` when it has none. Closing the terminal stops the services on every runtime,
   under `nohup` too.
-- **cli** (M152d, #656) — An optional field of `setu generate module --fields` accepts `null` in a
-  request and a response. A database that returned `null` for one made a module with schemas answer
-  `500` after saving, and a PATCH could not clear it.
+- **cli** (M152d) — An optional field of `setu generate module --fields` accepts `null` in a request
+  and a response. A database that returned `null` for one made a module with schemas answer `500`
+  after saving, and a PATCH could not clear it.
 
 ## [0.14.1] — 2026-12-24
 

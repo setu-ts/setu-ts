@@ -854,7 +854,10 @@ function buildKeyWhere(
   return { [compoundKeyField]: record };
 }
 
-/** The largest `take` and `skip` Prisma keeps whole; it stores both in 32 bits. */
+/**
+ * The largest `take` and `skip` Prisma keeps whole; it stores both in 32 bits. A
+ * larger offset skips this many rows, so it finds nothing unless more rows match.
+ */
 const PRISMA_MAX_ROWS = 2_147_483_647;
 
 /**
@@ -1548,7 +1551,7 @@ function createPrismaDataSourceInner(
   return checkedSource({
     [KEY_COLUMNS]: keyColumns,
     [OWN_COLUMNS_ONLY]: (data: Readonly<Record<string, unknown>>) =>
-      checkOwnColumns(entity, delegate.fields, data),
+      checkOwnColumns(entity, delegate.fields, dropSkipped({ ...data })),
     async findById(id) {
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(
@@ -1939,17 +1942,18 @@ function fitsInt64(value: number | bigint): boolean {
 }
 
 /**
- * Refuses write data that names anything but a column of the model. A client
- * that does not list its fields cannot tell a relation from a JSON column, so
- * there an object or a function is refused as the value of either, one with a
- * `toJSON()` too, unless it is a time, bytes, a decimal, `Prisma.skip` or `Prisma.DbNull` and its like.
+ * Refuses write data that names anything but a column of the model, except a
+ * name set to `undefined`. A client that does not list its fields
+ * cannot tell a relation from a JSON column, so there an object or a function is
+ * refused as the value of either, one with a `toJSON()` too, unless it is a
+ * time, bytes, a decimal or `Prisma.DbNull` and its like.
  */
 function checkOwnColumns(
   entity: string,
   fields: PrismaFields | undefined,
   data: Readonly<Record<string, unknown>>,
 ): void {
-  // Prisma reads `undefined` as an absent field.
+  // Prisma leaves out a field set to `undefined`, or refuses it with `strictUndefinedChecks`.
   const names = Object.keys(data).filter((name) => data[name] !== undefined);
   if (fields !== undefined) {
     checkColumns(entity, fields, names);
@@ -1958,11 +1962,19 @@ function checkOwnColumns(
   const nested = names.find((name) => {
     const value = data[name];
     if (typeof value === 'function') return true;
-    if (typeof value !== 'object' || Array.isArray(value) || isOneValue(value)) return false;
-    // `isOneValue` takes `null`.
-    return !isMark(value as object, 'ifUndefined');
+    return typeof value === 'object' && !Array.isArray(value) && !isOneValue(value);
   });
   if (nested !== undefined) throw new UnknownPayloadFieldError(entity, nested);
+}
+
+/** Removes the fields set to `Prisma.skip`, which Prisma would leave out, from `copy`. */
+function dropSkipped(copy: Record<string, unknown>): Record<string, unknown> {
+  for (const [name, value] of Object.entries(copy)) {
+    if (typeof value === 'object' && value !== null && isMark(value, 'ifUndefined')) {
+      delete copy[name];
+    }
+  }
+  return copy;
 }
 
 /** Refuses a name that is no column of the model, such as a relation. */
@@ -2022,7 +2034,7 @@ function checkedData(
   const { client, entity, fields, provider } = target;
   const copy = { ...data };
   assertUnreserved(entity, copy);
-  checkOwnColumns(entity, fields, copy);
+  checkOwnColumns(entity, fields, dropSkipped(copy));
   let members = 0;
   const jsonMembers: [field: string, count: number][] = [];
   for (const [field, value] of Object.entries(copy)) {

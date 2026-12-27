@@ -195,8 +195,9 @@ object in a field counts as one name. The tenant column, stamped fields, blind-i
 version field of `updateVersioned` that the framework adds count too. Validate a request body first.
 
 A query option that no adapter accepts is refused with `InvalidQueryError`, answered
-**`400 Bad Request`** with the fixed detail `The query options are not valid.`, before any query
-runs and on every adapter:
+**`400 Bad Request`** with the fixed detail `The query options are not valid.`, on every adapter and
+before any query runs, except for a condition with too many values on Prisma for SQLite and SQL
+Server, where earlier reads of the same call may have run:
 
 - a `where` value that is `undefined`, `NaN`, an infinite number, an invalid `Date`, an array, a
   plain object, a `Map`, a `Set`, a promise or an instance with a field that begins with `$`; on
@@ -250,12 +251,13 @@ field, is refused with `UnknownPayloadFieldError` (400), unless the client's mod
 `fields`. With such a client, check the names in `select` yourself.
 
 On Prisma the data of a write names the columns of the model; another name, such as a relation, is
-refused with `UnknownPayloadFieldError` (400). A client whose models show no `fields` cannot tell a
-relation from a JSON column, so there an object or a function is refused as a value, but for a list,
-a time, bytes, a decimal, `Prisma.skip` and `Prisma.DbNull` and its like. Write a related record
-through its own repository, in the same transaction, or with your own client. A many-to-many
-relation without a model has no repository: link its records with your own client after the
-transaction, do the whole write in that client's `$transaction`, or give the join table a model.
+refused with `UnknownPayloadFieldError` (400), unless its value is `undefined` or `Prisma.skip`. A
+client whose models show no `fields` cannot tell a relation from a JSON column, so there an object
+or a function is refused as a value, but for a list, a time, bytes, a decimal, `Prisma.skip` and
+`Prisma.DbNull` and its like. Write a related record through its own repository, in the same
+transaction, or with your own client. A many-to-many relation without a model has no repository:
+link its records with your own client after the transaction, do the whole write in that client's
+`$transaction`, or give the join table a model.
 
 Prisma drops the fraction of a number it sends to an `Int` field, so a fraction there is refused
 with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition. In the data

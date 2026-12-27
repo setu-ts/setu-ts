@@ -87,8 +87,9 @@ export class UnsupportedIsolationLevelError extends Error {
  *   this too.
  *
  * The error stays a masked server failure. Let the database error leave the
- * callback. On PostgreSQL and CockroachDB you can also check before writing, or
- * run a savepoint through the native handle.
+ * callback. On PostgreSQL and CockroachDB you can also run a savepoint through
+ * the native handle; a check before the write avoids most failures, but not one
+ * another transaction causes in between.
  * @example
  * if (error instanceof TransactionRollbackOnlyError && error.reason === 'failed-statement') {
  *   reportAbortedTransaction();

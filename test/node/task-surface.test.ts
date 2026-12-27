@@ -25,7 +25,9 @@ it('keeps the package-suite and tooling-suite scripts distinct', () => {
     'SETU_TEST_MEMBER=tooling vitest run --coverage',
   );
   expect(pkg.scripts['test:deno-lane']).toBe('node scripts/test-deno-lane.ts');
-  expect(pkg.scripts.check).toBe('tsc -p tsconfig.check.json --noEmit');
+  expect(pkg.scripts.check).toBe(
+    'node --max-old-space-size=8192 node_modules/typescript/bin/tsc -p tsconfig.check.json --noEmit',
+  );
 });
 
 it('pins the package scripts that invoke deno directly', () => {

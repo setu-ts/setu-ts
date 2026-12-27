@@ -75,10 +75,11 @@ full lock table (`1206`) on MySQL, inside `transaction()` and keep going.
 
 The database has then ended the transaction. When the callback catches the error and returns,
 `transaction()` rejects with `TransactionRollbackOnlyError`, `reason: 'failed-statement'`, a
-masked 500. Let the error leave the callback. On PostgreSQL and CockroachDB you can also check
-before the write, or run a savepoint through the native Drizzle handle, as the
+masked 500. Let the error leave the callback. On PostgreSQL and CockroachDB you can also run a
+savepoint through the native Drizzle handle, as the
 [transactions guide](./database-transactions.md#a-failed-statement-ends-the-transaction-since-0150)
-shows. The other reason, `'nested-failure'`, is unchanged.
+shows; a check before the write misses what another transaction writes in between. The other reason,
+`'nested-failure'`, is unchanged.
 
 ```typescript
 // Refused at the commit

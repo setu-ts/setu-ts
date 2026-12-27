@@ -149,7 +149,13 @@ function overlayKeyPart(value: unknown): string {
   if (value === undefined) return 'u0:';
   // The text of a date stops at the second.
   if (value instanceof Date) return `d${value.getTime()}:`;
-  const text = String(value);
+  let text: string;
+  try {
+    text = String(value);
+  } catch {
+    // No text, such as `{ toString: 1 }`: a call cannot name this row by its key.
+    return 'o0:';
+  }
   return `x${text.length}:${text}`;
 }
 
