@@ -65,6 +65,9 @@ without a logger. Registering a logger selects it exclusively, including a no-op
 a console-logging application never pulls it in. You may also inject a pre-built factory via
 `PinoLoggerOptions` to skip the import entirely.
 
+Lines go to stdout through `console.log`. When the reader is far behind as the process exits, the
+last lines can be lost; inject a `pinoFactory` with your own Pino destination to choose otherwise.
+
 ## Custom logger
 
 <!-- version:history -->

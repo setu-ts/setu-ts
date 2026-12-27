@@ -32,6 +32,31 @@ interface PinoLoggerLike {
   child(bindings: LogMetadata): PinoLoggerLike;
 }
 
+/** Where Pino hands each finished line, its newline included. */
+interface PinoLineWriter {
+  write(line: string): void;
+}
+
+/** Pino's own factory, which also takes a destination. */
+type PinoModuleFactory = (
+  options: Parameters<PinoFactory>[0],
+  destination: PinoLineWriter,
+) => PinoLoggerLike;
+
+/**
+ * Writes Pino's lines through the console, as the `console` transport does.
+ *
+ * Pino's default destination writes its remaining lines while the process exits,
+ * and retries without end when nothing reads them any more, so a stopping
+ * application never ended.
+ */
+const CONSOLE_DESTINATION: PinoLineWriter = {
+  write(line) {
+    // eslint-disable-next-line no-console -- the logger's own output.
+    console.log(line.endsWith('\n') ? line.slice(0, -1) : line);
+  },
+};
+
 /**
  * Factory signature for creating a Pino logger instance. Matches the shape
  * of the `pino` default export and allows tests to inject a stub.
@@ -233,7 +258,8 @@ export class PinoLogger implements ILogger {
     try {
       // pino is an OPTIONAL heavy dep, lazily loaded (AI_GUIDELINES §12.2)
       const mod = await import('pino');
-      return normalizePinoFactory(mod);
+      const pino = normalizePinoFactory(mod) as PinoModuleFactory;
+      return (options) => pino(options, CONSOLE_DESTINATION);
     } catch {
       throw new Error(
         'PinoLogger requires Pino. Install it (npm i pino · bun add pino · deno add npm:pino) ' +
