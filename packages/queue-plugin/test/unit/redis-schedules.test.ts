@@ -586,34 +586,71 @@ it.each(
   }
 });
 
-it.each(['ZADD', 'HSET'])(
-  'a replacement without eval whose %s failed takes its new time at the next try',
-  async (failing) => {
+describe('a replacement without eval that lost a write', () => {
+  const start = Date.UTC(2026, 0, 2);
+  const crons = [
+    [everyMinute, '0 * * * *'], // The old time never fits the new schedule.
+    ['0 * * * *', everyMinute], // It fits, and is too late.
+    ['0 0 1 1 *', '*/5 * * * *'],
+    ['*/5 * * * *', '0 0 1 1 *'],
+    ['0 0 * * *', '0 * * * *'],
+  ] as const;
+  const cases = crons.flatMap(([old, changed]) =>
+    ['HSET', 'ZADD'].flatMap((failing) =>
+      [changed, old].map((retried) => [old, changed, failing, retried] as const),
+    ),
+  );
+
+  it.each(cases)('%s to %s, lost %s, then %s', async (old, changed, failing, retried) => {
     const fake = new FakeRedisClient();
     await fake.connect();
+    fake.serverNowMs = start;
     const store = new RedisSchedules('q:', () => {});
-    await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
-    const dueMs = async () => (await store.due(fake, () => 'e', active)).due[0]?.nextRunAtMs;
-    fake.serverNowMs = 60_000;
-    expect(await dueMs()).toBe(60_000);
-    const hourly = '0 * * * *';
-    const raw = body('a').replace(everyMinute, hourly);
+    const add = (cron: string) =>
+      store.store(fake, 'a', cron, body('a').replace(everyMinute, cron), 'e', active);
+    await add(old);
     const call = fake.call.bind(fake);
     const fail = vi.spyOn(fake, 'call').mockImplementation((command, ...args) => {
       if (command !== failing) return call(command, ...args);
       fail.mockRestore();
       return Promise.reject(new Error('lost'));
     });
-    await expect(store.store(fake, 'a', hourly, raw, 'e', active)).rejects.toThrow('lost');
-    // Whichever text is stored, a schedule never waits for the time of the other one.
-    expect(await dueMs()).toBe(60_000);
-    await store.store(fake, 'a', hourly, raw, 'e', active);
-    expect(await dueMs()).toBeUndefined();
-    fake.serverNowMs = 3_600_000;
-    expect(await dueMs()).toBe(3_600_000);
-    expect(await fake.hget(KEYS[0], 'a')).toBe(raw);
-  },
-);
+    await expect(add(changed)).rejects.toThrow('lost');
+    await add(retried);
+    expect(await store.list(fake, active)).toMatchObject([
+      { id: 'a', cron: retried, nextRunAt: new Date(nextRecurringTime(retried, start)) },
+    ]);
+  });
+});
+
+it('does not take back a run that another process did while the schedule was stored again', async () => {
+  const fake = new FakeRedisClient();
+  await fake.connect();
+  fake.serverNowMs = 59_999;
+  const store = new RedisSchedules('q:', () => {});
+  await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+  const call = fake.call.bind(fake);
+  const other = vi.spyOn(fake, 'call').mockImplementation(async (command, ...args) => {
+    if (command === 'ZSCORE') {
+      other.mockRestore();
+      fake.serverNowMs = 60_000;
+      await call('ZADD', KEYS[1], 120_000, 'a');
+    }
+    return call(command, ...args);
+  });
+  await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+  expect(await store.list(fake, active)).toMatchObject([{ id: 'a', nextRunAt: new Date(120_000) }]);
+});
+
+it('keeps the time of an overdue schedule that is stored again', async () => {
+  const fake = new FakeRedisClient();
+  await fake.connect();
+  const store = new RedisSchedules('q:', () => {});
+  await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+  fake.serverNowMs = 200_000;
+  await store.store(fake, 'a', everyMinute, body('a'), 'e', active);
+  expect(await store.list(fake, active)).toMatchObject([{ id: 'a', nextRunAt: new Date(60_000) }]);
+});
 
 it('knows the times a schedule can run at', () => {
   const hourly = '0 * * * *';

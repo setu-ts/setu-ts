@@ -323,7 +323,7 @@ export function messageOf(error: unknown): string {
   try {
     return error instanceof Error ? error.message : String(error);
   } catch {
-    return 'A non-Error value was thrown and could not be described.';
+    return 'The thrown value could not be described.';
   }
 }
 

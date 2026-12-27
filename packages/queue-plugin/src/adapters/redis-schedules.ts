@@ -507,15 +507,16 @@ export class RedisSchedules {
     } else {
       const oldTime = await this.#command(client, 'ZSCORE', due, id);
       if (!active()) return null;
+      const oldMs = oldTime === null ? NaN : score(oldTime);
+      // The clock is read again: another process may have run the schedule and
+      // moved it on since the first reading.
+      const nextMs = oldMs > next ? nextRecurringTime(cron, await this.#time(client)) : next;
+      if (!active()) return null;
       await this.#command(client, 'HSET', jobs, id, raw);
-      // An earlier try may have stored this text and not its time, so a time
-      // that the schedule never has moves as well.
-      if (
-        oldTime === null ||
-        readRecurring(id, prior)?.cron !== cron ||
-        !isTimeOf(cron, score(oldTime))
-      ) {
-        await this.#command(client, 'ZADD', due, next, id);
+      // An earlier try may have stored this text and not its time. So a time that
+      // the schedule never has, or one after its next run, moves as well.
+      if (readRecurring(id, prior)?.cron !== cron || !isTimeOf(cron, oldMs) || oldMs > nextMs) {
+        await this.#command(client, 'ZADD', due, nextMs, id);
       }
     }
     if (!active()) return null;

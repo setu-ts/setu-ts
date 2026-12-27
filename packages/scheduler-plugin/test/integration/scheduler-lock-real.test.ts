@@ -52,7 +52,7 @@ async function redisProxy(targetUrl: string) {
   await listening.promise;
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('Proxy did not bind TCP');
-  // The proxy speaks plain TCP on its own port; the rest of the URL stays.
+  // Only the address changes; credentials and database stay.
   const proxied = new URL(target);
   proxied.hostname = '127.0.0.1';
   proxied.port = String(address.port);
