@@ -12,7 +12,7 @@
  * application read of the session. A handler can replace the `Vary: Cookie` the plugin appended
  * and set `public` before a cache inside the session middleware captures the response;
  * `cacheMiddleware` reads this key as that lost `Vary: Cookie`: it stores the response only for a
- * request carrying no cookie and no `Authorization`, with `Cookie` added to the stored `Vary`.
+ * request carrying no cookie and no credential, with `Cookie` added to the stored `Vary`.
  *
  * @example
  * ```typescript

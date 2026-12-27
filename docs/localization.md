@@ -87,7 +87,8 @@ middleware. A global cache needs a higher priority number than that middleware's
 whatever `middleware.priority` is set to. Where the locale middleware is applied per route instead
 (`middleware.enabled: false`), a global cache runs before it, so the cache belongs on the same
 route, listed after `localeMiddleware`. A locale changed inside a handler happens after the cache
-lookup, so such a route must not be response-cached.
+lookup, so such a route must not be response-cached. A response whose locale changed after the
+lookup is not stored (since 0.15.0).
 
 ## Operations
 
