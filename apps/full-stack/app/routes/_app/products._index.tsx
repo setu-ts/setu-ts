@@ -1,4 +1,11 @@
-import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+import {
+  Form,
+  redirect,
+  useActionData,
+  useFormAction,
+  useLoaderData,
+  useNavigation,
+} from 'react-router';
 import { getService, pageAction } from '@setu-ts/react-router-plugin';
 
 import { Button } from '~/components/ui/button.tsx';
@@ -16,6 +23,10 @@ import { PRODUCTS } from '~kernel/modules/products/products.token.ts';
  * writes.
  */
 export const middleware = [requireUser];
+
+export function meta() {
+  return [{ title: 'Products' }];
+}
 
 /**
  * Loads the page on the server from the products kernel module.
@@ -63,6 +74,10 @@ function formatPrice(product: Product): string {
 export default function ProductsRoute() {
   const { products, total, signedInAs, csrfToken } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const formAction = useFormAction();
+  // Until the page has loaded again too, so a second click cannot send the form twice.
+  const submitting = navigation.formAction === formAction;
 
   return (
     <Card>
@@ -103,7 +118,9 @@ export default function ProductsRoute() {
               className="h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs"
             />
           </label>
-          <Button type="submit">Add product</Button>
+          <Button type="submit" disabled={submitting}>
+            {submitting ? 'Adding…' : 'Add product'}
+          </Button>
         </Form>
         {actionData?.error ? (
           <p role="alert" className="text-sm text-destructive">

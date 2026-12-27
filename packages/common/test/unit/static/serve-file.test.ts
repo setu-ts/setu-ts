@@ -115,7 +115,7 @@ describe('sendStaticFile', () => {
     const c = await send('GET', {});
     expect(c.status).toBe(200);
     expect(c.body?.length).toBe(20);
-    expect(c.headers.get('content-type')).toBe('text/javascript');
+    expect(c.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
     expect(c.headers.get('content-length')).toBe('20');
     expect(c.headers.get('accept-ranges')).toBe('bytes');
     expect(c.headers.get('etag')).toBe(`"20-${MTIME.getTime()}"`);
@@ -149,7 +149,7 @@ describe('sendStaticFile', () => {
     const c = await send('GET', { 'Accept-Encoding': 'br' }, { [PATH]: BYTES, [`${PATH}.br`]: br });
     expect(c.status).toBe(200);
     expect(c.headers.get('content-encoding')).toBe('br');
-    expect(c.headers.get('content-type')).toBe('text/javascript');
+    expect(c.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
     expect(c.body).toEqual(br);
   });
 

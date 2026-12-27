@@ -7,16 +7,16 @@ import {
 
 describe('content-types', () => {
   it('should return correct content type for known extensions', () => {
-    expect(contentTypeFor('test.js')).toBe('text/javascript');
-    expect(contentTypeFor('test.css')).toBe('text/css');
-    expect(contentTypeFor('test.html')).toBe('text/html');
-    expect(contentTypeFor('test.json')).toBe('application/json');
+    expect(contentTypeFor('test.js')).toBe('text/javascript; charset=utf-8');
+    expect(contentTypeFor('test.css')).toBe('text/css; charset=utf-8');
+    expect(contentTypeFor('test.html')).toBe('text/html; charset=utf-8');
+    expect(contentTypeFor('test.json')).toBe('application/json; charset=utf-8');
     expect(contentTypeFor('test.png')).toBe('image/png');
   });
 
   it('should be case-insensitive', () => {
-    expect(contentTypeFor('test.JS')).toBe('text/javascript');
-    expect(contentTypeFor('test.CSS')).toBe('text/css');
+    expect(contentTypeFor('test.JS')).toBe('text/javascript; charset=utf-8');
+    expect(contentTypeFor('test.CSS')).toBe('text/css; charset=utf-8');
   });
 
   it('should return octet-stream for unknown extensions', () => {

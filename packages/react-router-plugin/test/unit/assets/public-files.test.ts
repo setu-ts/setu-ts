@@ -149,7 +149,7 @@ describe('createPublicFileHandler', () => {
 
     expect(result).toEqual(mockResp.result);
     expect(mockResp.status).toBe(200);
-    expect(mockResp.headers.get('Content-Type')).toBe('text/plain');
+    expect(mockResp.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
     expect(mockResp.headers.get('Cache-Control')).toBe(MUST_REVALIDATE);
     expect(new TextDecoder().decode(mockResp.sentBody ?? new Uint8Array())).toBe('User-agent: *');
   });

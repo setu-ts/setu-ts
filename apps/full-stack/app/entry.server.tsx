@@ -62,16 +62,27 @@ export default async function handleRequest(
 /**
  * Reports a loader, action or render failure once, to the structured log.
  *
- * An unknown URL is a 404, not a fault, and an aborted request is the client
- * leaving: neither is logged. Everything else goes through the application
- * logger instead of a raw stack trace on stderr.
+ * A route error below 500 is an expected refusal, not a fault, and an aborted
+ * request is the client leaving: neither is logged. A route error of 500 or
+ * above is logged with its status and status text, not its data. Everything
+ * else goes through the application logger instead of a raw stack trace on
+ * stderr.
  */
 export function handleError(
   error: unknown,
   { request, context }: { request: Request; context: AppLoadContext },
 ): void {
   if (request.signal.aborted) return;
-  if (isRouteErrorResponse(error) && error.status === 404) return;
+  if (isRouteErrorResponse(error)) {
+    if (error.status < 500) return;
+    getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
+      path: new URL(request.url).pathname,
+      requestId: context.get(requestIdContext),
+      status: error.status,
+      statusText: error.statusText,
+    });
+    return;
+  }
   getService<ILogger>(context, CAPABILITIES.LOGGER).error('SSR request failed', {
     path: new URL(request.url).pathname,
     requestId: context.get(requestIdContext),

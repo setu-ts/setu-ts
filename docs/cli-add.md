@@ -92,6 +92,24 @@ setu add session --remember 2592000
   [password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
   recipe; the CLI generates no accounts, because the directory is the application's user table.
 
+## Document bearer sign-in
+
+In a project that registers its own plugins, `setu add auth` augments an existing `OpenApiPlugin`
+call. If auth is already registered, `setu add openapi` adds the same options when it writes or
+updates that call. The CLI declares `securitySchemes.bearerAuth` as an HTTP bearer scheme with JWT
+format and sets `deriveSecurity: { scheme: 'bearerAuth' }`.
+
+This requires a readable auth registration with `jwt` or a non-empty `issuers` list. The token must
+use `Authorization: Bearer`, and there must be no auth `session`, `signIn`, `apiKey`, or non-empty
+`strategies` option. The CLI leaves the security settings to you if you already set
+`securitySchemes`, `security`, or `deriveSecurity` on the call or any named document. It prints the
+options if the call cannot be safely edited or if it prints the auth registration. When a starter
+builds the app, its own OpenAPI defaults apply.
+
+For a project with a generated module or `test/support/app.ts`, `setu add auth` also links to
+[signing in inside the tests](./tutorial.md#sign-in-inside-the-tests). Full-stack projects already
+sign in within their generated API tests.
+
 ## Styled views (`setu add view`)
 
 ```bash
@@ -121,6 +139,15 @@ Drizzle adds `db:generate` and `db:migrate` with drizzle-kit, and `drizzle.confi
 `db:generate`, `db:migrate` and `db:deploy` with Prisma 7, and `prisma.config.ts`. You write the
 schema yourself, at `src/database/schema.ts` or `prisma/schema.prisma`; see the
 [database setup](../packages/database-plugin/README.md#prisma-7-setup).
+
+The tests get a database of their own, so they never write to the one you develop against. `add`
+puts its address in `.env.test` (`app_test` on the same PostgreSQL server, `<member>_test` for a
+workspace member, or the file `./test.db`) and adds `db:migrate:test`, which applies your migrations
+to it. Run that before the first test run and after each new migration; it creates a missing
+PostgreSQL database. It reads the address from `.env.test` alone. A test that boots the application
+stops with an error when `DATABASE_URL` in the environment differs from the address in `.env.test`,
+or when it is set and `.env.test` names none. To test against another database, such as one your CI
+starts, put its address in `.env.test`.
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
 name the permissions they use; the write one covers the config's `out` folder when `setu` can read
@@ -231,7 +258,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   without `--allow-read`: the call is printed with what to add. For a task of your own that names no
   read access, the call is written and the run asks you to check it.
 - `add` allows `.env.test` in `.gitignore` with `!/.env.test`; a `.env.test` you wrote yourself is
-  not changed. Tests load the dotenv file first and `.env.test` after it:
+  not changed, but the tests load it. One that `setu.config.ts` names is neither written nor
+  changed, because the application would load its values: take it out of `setu.config.ts` and run
+  `add` again. They load the dotenv file first and `.env.test` after it:
   - On Node and Deno through flags `add` puts into the generated `test` and `test:e2e` scripts (an
     edited script is named with the flag to add). A variable set in the shell wins over both files.
   - On Bun, `bun test` loads both files itself, so no script changes.
@@ -292,12 +321,15 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - The PostgreSQL arms add a `postgres` Compose service on host port 5432 (`${POSTGRES_PORT:-5432}`)
   that `DATABASE_URL` points at, and pin `@types/pg` at `^8.23.1`. Existing scripts and configs are
   kept.
-- Both configs read `DATABASE_URL` from `.env`. Commands that never connect run without it
-  (`generate`, `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job
-  that only generates need not set it.
-- A SQLite database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/`
-  output to `.prettierignore`. On Deno the config's `out` folder, or `drizzle/` when it names none,
-  is added to `fmt.exclude` in `deno.json` instead. That needs an `out` that `setu` can read: a
+- Both configs read `DATABASE_URL` from the dotenv files `envFilePath` lists, or from `.env` when it
+  lists none or the CLI cannot read it. Commands that never connect run without it (`generate`,
+  `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job that only
+  generates need not set it.
+- A SQLite database file is added to `.gitignore` and `.dockerignore`, and so is one your own
+  `.env.test` names by a relative path inside the project; for a name with other characters than
+  ASCII letters, digits and `_./-`, the run asks you to add it. Drizzle's `drizzle/` output is added
+  to `.prettierignore`. On Deno the config's `out` folder, or `drizzle/` when it names none, is
+  added to `fmt.exclude` in `deno.json` instead. That needs an `out` that `setu` can read: a
   relative path inside the project, of ASCII letters, digits and `_./-`.
 - With several dotenv files, `drizzle-kit` reads `.env` first by itself, so a `DATABASE_URL` there
   wins over one in the other files.

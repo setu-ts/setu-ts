@@ -1199,6 +1199,9 @@ export function renderAppTsconfig(app: string): string {
                 // main.ts imports the compiled React Router server build, as the
                 // scaffold's own tsconfig allows.
                 allowJs: true,
+                // The generated route types live under `.react-router/types`,
+                // beside the project's own roots.
+                rootDirs: ['.', './.react-router/types'],
                 paths: {
                   ...sourcePaths('../../'),
                   '~/*': ['./app/*'],
@@ -1210,7 +1213,9 @@ export function renderAppTsconfig(app: string): string {
         include: [
           '**/*.ts',
           '**/*.tsx',
-          ...(app === 'apps/full-stack' ? ['node_modules/vite/client.d.ts'] : []),
+          ...(app === 'apps/full-stack'
+            ? ['.react-router/types/**/*', 'node_modules/vite/client.d.ts']
+            : []),
         ],
       },
       null,

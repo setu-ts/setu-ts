@@ -72,6 +72,30 @@ it('returns no generated database config for an unsupported tool arm', () => {
   expect(databaseConfig('memory', 'postgresql')).toBeUndefined();
 });
 
+it('names only the file a project keeps its own values in when the URL is missing', () => {
+  for (const [files, where] of [
+    [['.env'], '.env (.env.example shows it) or in the environment.'],
+    [['.env.local', '.env', '.env.test'], '.env (.env.example shows it) or in the environment.'],
+    [['.env.test'], 'the environment.'],
+  ] as const)
+    expect(databaseConfig('drizzle', 'postgresql', files)!.contents, files.join()).toContain(
+      `"DATABASE_URL is not set: set it in ${where}"`,
+    );
+  // A project whose dotenv file the CLI cannot tell gets no example row.
+  expect(databaseConfig('drizzle', 'postgresql', ['.env'], 'node', false)!.contents).toContain(
+    '"DATABASE_URL is not set: set it in .env or in the environment."',
+  );
+  for (const [files, example, advice] of [
+    [['.env'], true, ': copy .env.example to .env. Prisma'],
+    [['config/a.env'], true, ': copy config/a.env.example to config/a.env. Prisma'],
+    [['.env'], false, ': set it in .env. Prisma'],
+    [['.env.test'], true, '. Prisma'],
+  ] as const)
+    expect(databaseConfig('prisma', 'postgresql', files, 'node', example)!.contents).toContain(
+      `// Unset in a fresh checkout${advice}`,
+    );
+});
+
 it.each(['optionalDependencies', 'peerDependencies'] as const)(
   'refuses Prisma pinned only in %s',
   async (field) => {

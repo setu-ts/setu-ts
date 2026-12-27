@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
@@ -29,6 +30,9 @@ import {
 } from '../diagnostics/config-ast.ts';
 import {
   drizzleOutput,
+  MIGRATE_TEST_PATH,
+  migrateTestScript,
+  testDatabaseUrl,
   existingDrizzleDialect,
   existingSchemaTool,
   type ExistingSchemaTool,
@@ -90,9 +94,11 @@ import {
   planSecretEnvFileGuards,
   readProjectText,
   withEnvVariable,
+  resolveEnvFile,
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
-import { planTestSecrets } from '../utils/test-secrets.ts';
+import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
+import { configNamesEnvTest } from '../templates/env-test-file.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -103,9 +109,17 @@ import {
   renderLocalTransportSection,
   resolveHost,
 } from '../templates/project-files.ts';
-import { APP_SUPPORT_PATH } from '../schematics/test-harness.ts';
+import {
+  APP_SUPPORT_PATH,
+  MODULE_CONTEXT_PATH,
+  renderModuleContextSupport,
+  renderTestAppSupport,
+  renderTestServer,
+  renderTestServerWithoutDatabaseCheck,
+  TEST_SERVER_PATH,
+} from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
-import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
+import { envFileDeclaration, isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
@@ -138,6 +152,8 @@ import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
+import { generatorMode } from '../utils/generator-mode.ts';
+import { scanModules } from '../utils/module-scanner.ts';
 import { siteUrl } from '../utils/repository-links.ts';
 import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { hostSeamSpecs } from '../seams/registry.ts';
@@ -1032,23 +1048,31 @@ function withCallArgumentEntries(
   // A comma boundary ends its entry one before the next start (the comma);
   // the last entry ends at the closing brace itself, `literalEnd`.
   const ends = [...starts.slice(1).map((start) => start - 1), literalEnd];
-  const entries = starts
-    .map((start, index) => source.slice(start, ends[index]).trim())
-    .filter((text) => text !== '');
   const visible = maskComments(source) ?? source;
+  // A piece holding only a comment is kept as it is: a comma after it would be a
+  // syntax error.
+  const entries = starts
+    .map((start, index) => ({
+      text: source.slice(start, ends[index]).trim(),
+      comma: visible.slice(start, ends[index]).trim() === '' ? '' : ',',
+    }))
+    .filter(({ text }) => text !== '');
   let merged: string;
   if (entries.length === 0 || !source.slice(at + 1, literalEnd).includes('\n')) {
     // A single-line (or empty) literal expands: its properties split onto lines
     // of their own, exactly as the starter-arm merge does.
-    const lines = [...entries.map((text) => `${padding}${text},`), ...rendered].join('\n');
+    const lines = [
+      ...entries.map(({ text, comma }) => `${padding}${text}${comma}`),
+      ...rendered,
+    ].join('\n');
     merged = `${source.slice(0, at)}{\n${lines}\n${' '.repeat(indent - 2)}}${source.slice(literalEnd + 1)}`;
   } else {
     // A multi-line literal keeps its body; a missing trailing comma is added
-    // before any end-of-line comment.
+    // before any end-of-line comment, unless the body holds comments only.
     let literalBody = source.slice(at + 1, literalEnd).trimEnd();
     let last = literalEnd - 1;
     while (last >= at + 1 && visible[last]!.trim() === '') last--;
-    if (visible[last] !== ',') {
+    if (last > at && visible[last] !== ',') {
       const relative = last + 1 - (at + 1);
       literalBody = `${literalBody.slice(0, relative)},${literalBody.slice(relative)}`;
     }
@@ -1223,6 +1247,40 @@ function printAccountFlowsRecipe(log: (line: string) => void): void {
     `  Password reset and email verification need an AccountDirectory over your own user table: ${siteUrl(
       'docs/auth-sign-in/#password-reset-and-email-verification',
     )}`,
+  );
+}
+
+/**
+ * Names the guide for signing in inside generated tests, which answer 401 once
+ * their route carries `requireAuth()`. A full-stack project is skipped: its
+ * generated `/api` tests already sign in.
+ *
+ * @param deps - The file system to look for generated tests in, and where guidance goes
+ * @param dir - The project directory
+ * @param installed - The framework packages the project has after this run
+ * @param source - The configuration source, when the project has one
+ */
+async function printGeneratedTestSignIn(
+  deps: Pick<AddCommandDependencies, 'fs' | 'log'>,
+  dir: string,
+  installed: ReadonlySet<string>,
+  source: string | undefined,
+): Promise<void> {
+  if (
+    installed.has('full-stack-starter') ||
+    (source !== undefined && composingStarter(source)?.pkg === 'full-stack-starter')
+  )
+    return;
+  const support = await readExistingText(deps.fs, joinPath(dir, APP_SUPPORT_PATH)).catch(
+    () => undefined,
+  );
+  if (
+    support === undefined &&
+    (await scanModules(deps.fs, dir, generatorMode(installed))).names.length === 0
+  )
+    return;
+  deps.log(
+    `  A route you guard with requireAuth() answers 401 in its generated tests until they sign in: ${siteUrl('docs/tutorial/#sign-in-inside-the-tests')}`,
   );
 }
 
@@ -2432,6 +2490,65 @@ function withCallImportsBefore(
     : `${merged.lines.map((line) => `${line}\n`).join('')}${edited}`;
 }
 
+/** The OpenApiPlugin options that document a JWT bearer token on guarded routes. */
+const BEARER_OPENAPI_OPTIONS = [
+  "securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } }",
+  "deriveSecurity: { scheme: 'bearerAuth' }",
+] as const;
+
+/** The edited configuration, or the reason to print the options instead. */
+interface BearerOpenApiEdit {
+  readonly source?: string;
+  readonly guidance: 'wired' | 'manual';
+}
+
+/** Plans the options on the same config text as the registration this run writes. */
+async function bearerOpenApiEdit(
+  source: string,
+  bare: string,
+  retargeted: boolean,
+  authWillBePrinted: boolean,
+): Promise<BearerOpenApiEdit | undefined> {
+  if (bare !== 'auth-plugin' && bare !== 'openapi-plugin') return undefined;
+  const ast = await parseConfigAst(source);
+  if (ast.starterCalls.length > 0 || composingStarter(source) !== undefined) return undefined;
+  if (ast.openApiSecurity === 'set' || ast.openApiSecurity === 'absent') return undefined;
+  const printed = authWillBePrinted && ast.authSignedValuesSource === 'none';
+  if (!ast.tokenOnlyAuth && !printed) return undefined;
+  const edited =
+    printed || retargeted || ast.openApiSecurity !== 'editable'
+      ? undefined
+      : withCallImportsBefore(
+          source,
+          'openapi-plugin',
+          { args: `{ ${BEARER_OPENAPI_OPTIONS.join(', ')} }`, imports: [], files: [] },
+          undefined,
+        );
+  // The edit is kept only when the parser finds the options in what it produced.
+  return edited === undefined || (await parseConfigAst(edited)).openApiSecurity !== 'set'
+    ? { guidance: 'manual' }
+    : { source: edited, guidance: 'wired' };
+}
+
+/** Reports the merged options, or prints them for a call the CLI cannot edit. */
+function printBearerOpenApiGuidance(
+  log: (line: string) => void,
+  edit: BearerOpenApiEdit | undefined,
+  dryRun: boolean,
+): void {
+  if (edit?.guidance === 'wired') {
+    log(
+      dryRun
+        ? 'would wire bearer sign-in in OpenApiPlugin in setu.config.ts'
+        : 'wired bearer sign-in in OpenApiPlugin in setu.config.ts',
+    );
+  } else if (edit?.guidance === 'manual') {
+    log('  To document bearer sign-in, add these OpenApiPlugin options in setu.config.ts:');
+    log(`    ${BEARER_OPENAPI_OPTIONS[0]},`);
+    log(`    ${BEARER_OPENAPI_OPTIONS[1]},`);
+  }
+}
+
 function withRegistration(
   source: string,
   bare: string,
@@ -3098,17 +3215,17 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
 };
 
 /**
- * The dotenv file a project's variables go in: the last one its configuration
- * lists, because ConfigPlugin lets an earlier file override a later one.
+ * The dotenv file a project's variables go in, by {@linkcode localDotenvPath}.
  *
  * @param configText - The configuration, or undefined for a project without one
  * @returns The file, `.env` without a configuration, or undefined when the
- *   configuration loads none or names it in a form the CLI cannot read
+ *   configuration loads none, loads `.env.test` alone, or names it in a form the
+ *   CLI cannot read
  */
 function dotenvFile(configText: string | undefined): string | undefined {
   if (configText === undefined) return '.env';
   const declaration = envFileDeclaration(configText);
-  return declaration.kind === 'paths' ? declaration.paths.at(-1) : undefined;
+  return declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
 }
 
 /**
@@ -5451,14 +5568,14 @@ async function addOne(
       if (signedValuesRequested) {
         deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
         signedValuesProblem =
-          "This project's config declares no dotenv file, so signedValues was not added.";
+          "This project's config names no dotenv file for its secrets, so signedValues was not added.";
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
     // A clone has no dotenv file, so its tests take their secrets from a committed
     // one that no start script loads.
     if (
-      !(await planTestSecrets(deps, {
+      (await planTestSecrets(deps, {
         dir,
         runtime,
         config: configText,
@@ -5466,7 +5583,7 @@ async function addOne(
         names: [variableName, ...(signedValuesRequested ? ['SIGNING_SECRET'] : [])],
         secret: deps.secret ?? generateSecret,
         edits,
-      }))
+      })) === undefined
     )
       return EXIT_ERROR;
     const workspace = await workspaceMemberOf(deps.fs, dir);
@@ -5558,7 +5675,10 @@ async function addOne(
   }
   // The account directory is the application's user table, so the
   // recipe is printed and the `accounts` option is never generated.
-  if (bare === 'auth-plugin') printAccountFlowsRecipe(deps.log);
+  if (bare === 'auth-plugin') {
+    printAccountFlowsRecipe(deps.log);
+    await printGeneratedTestSignIn(deps, dir, installedAfter, configText);
+  }
 
   // The complete registration this run can write for a backend it can build
   // whole: the call inserted into a non-starter config, the option value a
@@ -5614,6 +5734,10 @@ async function addOne(
       : false;
 
   let configSource: string | undefined;
+  let openApiEdit: BearerOpenApiEdit | undefined;
+  // Whether this run edited the package's own registration. The bearer options
+  // merged into an OpenApiPlugin call are reported apart from it.
+  let configWired = false;
   let configRetargeted = false;
   // Set when the run gave the CLI's own bare provider call the chosen options.
   let rewroteBareCall: string | undefined;
@@ -5632,6 +5756,8 @@ async function addOne(
       // A starter owns its auth arm and a retargeted import map or an
       // unconfirmed registration withholds every edit, so the merge is only
       // attempted where this command may write the configuration at all.
+      const existingOpenApi =
+        bare === 'openapi-plugin' ? (await parseConfigAst(config)).openApiSecurity : 'absent';
       const signedValuesEdit =
         signedValuesSeam === undefined ||
         configRetargeted ||
@@ -5641,6 +5767,7 @@ async function addOne(
           : withCallImportsBefore(config, bare, signedValuesSeam, undefined, 'AuthPlugin');
       const wired =
         configRetargeted ||
+        existingOpenApi !== 'absent' ||
         // An unconfirmed registration is not written to: the plugin may already
         // be registered somewhere the CLI cannot follow, and a second
         // registration fails at boot with a duplicate plugin name.
@@ -5733,8 +5860,17 @@ async function addOne(
       // a merge.
       if (signedValuesEdit !== undefined && imported === signedValuesEdit)
         signedValuesMerged = true;
-      if (imported !== undefined) edits.push({ path: configPath, contents: imported });
       configSource = imported ?? config;
+      openApiEdit = await bearerOpenApiEdit(
+        configSource,
+        bare,
+        configRetargeted,
+        bare === 'auth-plugin' && imported === undefined && installing,
+      ).catch(() => undefined);
+      const contents = openApiEdit?.source ?? imported;
+      if (contents !== undefined) edits.push({ path: configPath, contents });
+      configWired = imported !== undefined;
+      configSource = contents ?? config;
     }
   } catch {
     // `setu add` remains useful for non-scaffolded projects: a wiring step that
@@ -5777,13 +5913,6 @@ async function addOne(
     edits.push({ path: joinPath(root, file.path), contents: file.contents });
   }
 
-  // The barrels exist whether or not the config could be rewritten: the printed
-  // guidance names them, and an import of a missing module would not compile.
-  // Written on a real install, AND whenever the config was just wired to read
-  // them — re-adding an installed package to a config with no provider call
-  // still wires it, and that import must resolve. A re-add that edits nothing
-  // writes nothing.
-  const configWired = edits.some((edit) => edit.path === configPath);
   // Whether the option reached the configuration this run wrote: the merge into
   // the developer's call, the whole call this run inserted, or a starter arm this
   // run wrote carrying it. Read off the text this run produced or left, never by
@@ -5829,6 +5958,12 @@ async function addOne(
       edits.push({ path, contents: file.contents });
     }
   }
+  // The barrels exist whether or not the config could be rewritten: the printed
+  // guidance names them, and an import of a missing module would not compile.
+  // Written on a real install, AND whenever the config was just wired to read
+  // them — re-adding an installed package to a config with no provider call
+  // still wires it, and that import must resolve. A re-add that edits nothing
+  // writes nothing.
   for (const file of installing || configWired ? (seam?.files ?? []) : []) {
     const path = joinPath(dir, file.path);
     try {
@@ -5849,17 +5984,15 @@ async function addOne(
     // The dotenv pair `setu new --broker` writes, appended here only where the
     // variable is absent: an existing value (or a file the project removed) is the
     // developer's, and a re-add finds the row and writes nothing.
-    // The file the app loads, read from its configuration: the last listed one,
-    // because ConfigPlugin lets an earlier file override a later one, so a value
-    // written there never shadows one the developer set. A project with no
-    // configuration keeps the `.env` convention; a configuration that loads no
-    // dotenv file, or names it in a way the CLI cannot read, gets no guess.
+    // The file the app loads, read from its configuration (`localDotenvPath`). A
+    // project with no configuration keeps the `.env` convention; a configuration
+    // that loads no dotenv file but `.env.test`, or names it in a way the CLI
+    // cannot read, gets no guess.
     const declaration =
       configText !== undefined
         ? envFileDeclaration(configText)
         : ({ kind: 'paths', paths: ['.env'] } as const);
-    const envFile =
-      declaration.kind === 'paths' ? declaration.paths[declaration.paths.length - 1] : undefined;
+    const envFile = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
     const updated: string[] = [];
     const lacking: string[] = [];
     const variables = brokerEnvVariables(selected);
@@ -5905,11 +6038,13 @@ async function addOne(
         `  No ${lacking.join(' or ')} here; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
       );
     }
-    if (declaration.kind !== 'paths') {
+    if (envFile === undefined) {
       const reason =
         declaration.kind === 'absent'
           ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
-          : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
+          : declaration.kind === 'paths'
+            ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
+            : `${CONFIG_MODULE} names its dotenv file in a form the CLI cannot read`;
       deps.log(
         `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
       );
@@ -6137,6 +6272,18 @@ async function addOne(
   }
 
   if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
+    // The unit tests of a full-stack module take their context from one file.
+    const contextPath = joinPath(dir, MODULE_CONTEXT_PATH);
+    const context = await readExistingText(deps.fs, contextPath);
+    const withDatabase = renderModuleContextSupport(true);
+    if (context !== undefined && !sameButFormatted(context, withDatabase)) {
+      if (sameButFormatted(context, renderModuleContextSupport(false)))
+        edits.push({ path: contextPath, contents: withDatabase });
+      else if (!context.includes('DatabasePlugin'))
+        deps.log(
+          `  ${MODULE_CONTEXT_PATH} was edited, so it was left alone: start its test application with DatabasePlugin({ type: 'memory' }) for services that read the database.`,
+        );
+    }
     const config = databaseConfig(
       backendArm,
       // The dialect the project actually runs: a kept config's dialect wins over
@@ -6149,6 +6296,7 @@ async function addOne(
             return declaration.kind === 'paths' ? declaration.paths : ['.env'];
           })(),
       runtime,
+      resolveEnvFile(runtime, configText) !== undefined,
     );
     if (config !== undefined) {
       const env = await planAddEnvVariable(
@@ -6191,9 +6339,84 @@ async function addOne(
         )
           return EXIT_ERROR;
       }
-      // A file database lives in the project: never committed, never copied into an image.
-      if (config.localUrl.startsWith('file:')) {
-        const file = config.localUrl.slice('file:'.length).replace(/^\.\//, '');
+      // The tests write records, so they get a database of their own beside the developer's.
+      const testUrl = testDatabaseUrl(
+        config.localUrl,
+        (await workspaceMemberOf(deps.fs, dir))?.member.name,
+      );
+      const testValues = await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile: env.envFile,
+        names: [],
+        values: { DATABASE_URL: testUrl },
+        secret: deps.secret ?? generateSecret,
+        edits,
+      });
+      if (testValues === undefined) return EXIT_ERROR;
+      // Both files that start the application for tests check the address first.
+      for (const [file, written, checked] of [
+        [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
+        [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer(runtime)],
+      ] as const) {
+        const path = joinPath(dir, file);
+        const current = await readExistingText(deps.fs, path);
+        if (current === undefined || current.includes('assertTestDatabase')) continue;
+        // A formatter adds brackets too, so the text as the project lays it out counts as well.
+        const [laidOut] = await formatForTarget(
+          [{ path, contents: written }],
+          runtime,
+          dir,
+          () => {},
+          undefined,
+          deps,
+        );
+        if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text)))
+          edits.push({ path, contents: checked });
+        else
+          deps.log(
+            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when process.env.DATABASE_URL is not the address in .env.test.`,
+          );
+      }
+      const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
+      if ((await readExistingText(deps.fs, migratePath)) === undefined) {
+        createOnlyPaths.add(migratePath);
+        edits.push({
+          path: migratePath,
+          contents: migrateTestScript(backendArm, schemaDialect, runtime),
+        });
+      }
+      const testAddress = parseNodeEnv(testValues)['DATABASE_URL'];
+      deps.log(
+        !testAddress
+          ? configText !== undefined && configNamesEnvTest(configText)
+            ? '  The tests have no database of their own while setu.config.ts names .env.test: those that start the application stop with an error when DATABASE_URL is set.'
+            : '  The tests have no database of their own until .env.test names one as DATABASE_URL. Then run db:migrate:test before them, and again after every new migration.'
+          : `  The tests use their own database, ${
+              // A project's own address may hold a real password.
+              testAddress === testUrl
+                ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
+                : 'the one .env.test names'
+            }. Run db:migrate:test before them, and again after every new migration.`,
+      );
+      // A file database lives in the project: never committed, never copied into an image. The
+      // one a project's own .env.test names counts when it is a plain path inside the project.
+      const filePath = (url: string) => posix.normalize(url.slice('file:'.length).split('?')[0]!);
+      const files = config.localUrl.startsWith('file:')
+        ? new Set([config.localUrl, testUrl].map(filePath))
+        : new Set<string>();
+      if (files.size > 0 && testAddress?.startsWith('file:')) {
+        const own = filePath(testAddress);
+        if (!/^(?:\/|\.\.(?:\/|$)|\.$|:memory:$)/.test(own)) {
+          if (/^[\w./-]+$/.test(own)) files.add(own);
+          else
+            deps.log(
+              '  The file .env.test names was not added to .gitignore and .dockerignore: add it and its -* companions there.',
+            );
+        }
+      }
+      for (const file of files) {
         for (const ignore of ['.gitignore', '.dockerignore'] as const)
           if (
             !(await planIgnoreEntries(
@@ -6677,6 +6900,7 @@ async function addOne(
         );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
+    printBearerOpenApiGuidance(deps.log, openApiEdit, args.flags['dry-run'] === true);
     if (topicNote !== undefined) deps.log(topicNote);
     for (const line of readGrantNotes) deps.log(line);
     if (bare === 'exceptions') printErrorHandlerNote(configSource, deps.log);
@@ -6959,6 +7183,7 @@ async function addOne(
         '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
       );
     }
+    printBearerOpenApiGuidance(deps.log, openApiEdit, dryRun);
     // Both notes concern a Deno start task's permission flags; on another target
     // they describe nothing the developer can act on.
     if (runtime === 'deno') printPermissionNote(specifier, deps.log);
@@ -7226,7 +7451,7 @@ async function startTaskBlocks(
 
 /**
  * The line a run prints for a signing secret when the project loads no dotenv
- * file at all: where to set it instead, and why the CLI could not write it.
+ * file the CLI may write it in: where to set it instead, and why the CLI could not write it.
  *
  * @param declaration - What the configuration declares, when it could be read
  * @param variableName - The variable the line names
@@ -7239,7 +7464,9 @@ function secretEnvironmentLine(
   return declaration?.kind === 'absent'
     ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
         "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."
-    : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`;
+    : declaration?.kind === 'paths'
+      ? `Set ${variableName} in the environment: ${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests.`
+      : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`;
 }
 
 /**

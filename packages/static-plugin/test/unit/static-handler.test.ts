@@ -149,7 +149,7 @@ describe('createStaticHandler', () => {
 
     expect(result).toBeDefined();
     expect(ctx.response._status).toBe(200);
-    expect(ctx.response._headers.get('Content-Type')).toBe('text/plain');
+    expect(ctx.response._headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
   });
 
   it('should return 404 for a missing file', async () => {
@@ -399,7 +399,7 @@ describe('createStaticHandler', () => {
 
     expect(result).toBeDefined();
     expect(ctx.response._status).toBe(200);
-    expect(ctx.response._headers.get('Content-Type')).toBe('text/html');
+    expect(ctx.response._headers.get('Content-Type')).toBe('text/html; charset=utf-8');
     expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept, Accept-Encoding');
   });
 
@@ -774,7 +774,7 @@ describe('createStaticHandler', () => {
     expect(ctx.response._status).toBe(200);
     expect(ctx.response._headers.get('Content-Encoding')).toBe('br');
     expect(ctx.response._headers.get('Vary')).toBe('Accept-Encoding');
-    expect(ctx.response._headers.get('Content-Type')).toBe('text/plain');
+    expect(ctx.response._headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
   });
 
   it('should ignore a Range on HEAD for a large file and send the full headers', async () => {

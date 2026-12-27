@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
+import { localDotenvPath } from '../templates/env-file.ts';
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { escapeName } from '../utils/names.ts';
@@ -457,9 +458,14 @@ export function withDatabaseScripts(
           'db:migrate': 'prisma migrate dev',
           'db:deploy': 'prisma migrate deploy',
         };
+  const migrateTest =
+    runtime === 'deno'
+      ? `deno run -A ${MIGRATE_TEST_PATH}`
+      : `${runtime === 'bun' ? 'bun' : 'tsx'} ${MIGRATE_TEST_PATH}`;
   if (runtime === 'deno') {
     for (const [name, command] of Object.entries(commands))
       log(`${name}: ${denoCommand(command, dialect, output)}`);
+    log(`db:migrate:test: ${migrateTest}`);
     // Only a relative folder inside the project, and never the project itself, is left out.
     return type === 'drizzle' && output !== undefined && /^(?!\.\.?(\/|$)|\/)/.test(output)
       ? withoutDenoFormatting(source, output, dryRun ? () => {} : log)
@@ -480,7 +486,7 @@ export function withDatabaseScripts(
   }
   let changed = false;
   const next = { ...(scripts as Record<string, unknown> | undefined) };
-  for (const [name, command] of Object.entries(commands)) {
+  for (const [name, command] of Object.entries({ ...commands, 'db:migrate:test': migrateTest })) {
     if (Object.hasOwn(next, name)) log(`left package.json ${name} unchanged: already present.`);
     else {
       next[name] = command;
@@ -509,6 +515,89 @@ export function withDatabaseScripts(
   return changed ? JSON.stringify({ ...parsed, scripts: next }, null, 2) + '\n' : undefined;
 }
 
+/** The application-owned script `db:migrate:test` runs. */
+export const MIGRATE_TEST_PATH = 'test/support/migrate.ts';
+
+/**
+ * The address of the database the tests use, beside the local one the config names.
+ *
+ * Workspace members share one PostgreSQL server, and a schema tool skips a migration older
+ * than the last one it finds recorded, so each member's tests get a database of their own.
+ *
+ * @param localUrl - The local development address {@linkcode databaseConfig} gives
+ * @param member - The workspace member's name, when the project is one
+ * @returns The same server's `app_test` or `<member>_test` database, or a SQLite file
+ */
+export function testDatabaseUrl(localUrl: string, member?: string): string {
+  return localUrl.startsWith('file:')
+    ? 'file:./test.db'
+    : localUrl.replace(/\/app$/, `/${(member ?? 'app').replaceAll('-', '_')}_test`);
+}
+
+/**
+ * Renders the script that brings the test database up to date.
+ *
+ * It takes the address from `.env.test` alone, so a DATABASE_URL exported in the shell
+ * cannot send it to another database. drizzle-kit does not create a missing PostgreSQL
+ * database, so that arm creates it first; `prisma migrate deploy` does so itself.
+ *
+ * @param type - The backend arm
+ * @param dialect - The dialect the project runs
+ * @param runtime - The project's runtime
+ * @returns The script's contents
+ */
+export function migrateTestScript(type: string, dialect: string, runtime: TargetRuntime): string {
+  const creates = type === 'drizzle' && dialect === 'postgresql';
+  const command = type === 'drizzle' ? 'drizzle-kit migrate' : 'prisma migrate deploy';
+  const run = runtime === 'deno' ? denoCommand(command, dialect, undefined) : command;
+  // The CLI does not format a Deno project, so the overlong line is broken here.
+  const assigned = run.length > 80 ? `\n  '${run}'` : ` '${run}'`;
+  return `import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
+${creates ? "import pg from 'pg';\n" : ''}
+/**
+ * Applies the migrations to the test database, ${creates ? 'creating it first when it is missing' : 'the one `.env.test` names'}.
+ *
+ * The address comes from \`.env.test\` alone: a DATABASE_URL exported in the shell never
+ * decides which database this changes. Run it again after every new migration.
+ */
+const file = new URL('../../.env.test', import.meta.url);
+const url = parseEnv(readFileSync(fileURLToPath(file.href), 'utf8')).DATABASE_URL;
+if (!url) throw new Error('Set DATABASE_URL in .env.test to the address of the test database.');
+${
+  creates
+    ? `
+// Not new URL(): its error prints the address, and with it the password.
+const target = URL.parse(url);
+if (!target) throw new Error('DATABASE_URL in .env.test is not a valid address.');
+const name = decodeURIComponent(target.pathname.slice(1));
+target.pathname = '/postgres';
+const client = new pg.Client({ connectionString: target.href });
+await client.connect();
+try {
+  const found = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
+  if (found.rowCount === 0) {
+    await client.query('CREATE DATABASE "' + name.replaceAll('"', '""') + '"');
+  }
+} finally {
+  await client.end();
+}
+`
+    : ''
+}
+const command =${assigned};
+const result = spawnSync(command, {
+  shell: true,
+  stdio: 'inherit',
+  env: { ...process.env, DATABASE_URL: url },
+});
+process.exitCode = result.status ?? 1;
+`;
+}
+
 /**
  * Create-only config the chosen schema tool reads; schemas belong to the application.
  *
@@ -519,12 +608,20 @@ export function withDatabaseScripts(
  *
  * On Deno the drizzle config is a plain object: `drizzle-kit` is no dependency there, so
  * its `defineConfig` cannot be imported.
+ *
+ * @param type - The backend arm
+ * @param dialect - The SQL dialect
+ * @param envFiles - The dotenv files the config loads
+ * @param runtime - The project's target runtime
+ * @param example - Whether a committed example shows the variable
+ * @returns The config and what goes with it, or undefined for an arm without a schema tool
  */
 export function databaseConfig(
   type: string,
   dialect: string,
   envFiles: readonly string[] = ['.env'],
   runtime: TargetRuntime = 'node',
+  example = true,
 ):
   | {
       readonly path: string;
@@ -533,6 +630,8 @@ export function databaseConfig(
       readonly localUrl: string;
     }
   | undefined {
+  // The error names the file the project's own values go in, never the committed `.env.test`.
+  const local = localDotenvPath(envFiles);
   // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
   // against the file's database instead: there the file fills only what is unset.
   const loadEnv =
@@ -574,7 +673,7 @@ export default ${runtime === 'deno' ? '{' : 'defineConfig({'}
     get url() {
       const url = process.env.DATABASE_URL;
       if (url) return url;
-      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${envFiles.join(' or ')} (.env.example shows it) or in the environment.`)});
+      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${local === undefined ? '' : `${local}${example ? ` (${local}.example shows it)` : ''} or in `}the environment.`)});
     },
   },
 ${runtime === 'deno' ? '};' : '});'}
@@ -586,7 +685,7 @@ ${runtime === 'deno' ? '};' : '});'}
       schema: 'prisma/schema.prisma',
       localUrl: 'postgresql://postgres:postgres@127.0.0.1:5432/app',
       contents: `${loadEnv}
-// Unset in a fresh checkout: copy .env.example to .env. Prisma itself refuses a command that
+// Unset in a fresh checkout${local === undefined ? '' : `: ${example ? `copy ${local}.example to ${local}` : `set it in ${local}`}`}. Prisma itself refuses a command that
 // connects (\`migrate deploy\`, \`db push\`, \`generate --sql\`) when the URL is missing.
 const url = process.env.DATABASE_URL || undefined;
 export default {

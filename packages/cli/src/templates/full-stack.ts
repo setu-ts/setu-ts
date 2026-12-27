@@ -12,6 +12,8 @@
  * @module
  */
 
+import type { TargetRuntime } from '../constants.ts';
+import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { AppFactoryRenderContext, LocalImport, TemplateDefinition } from './registry.ts';
 import {
   seamFiles,
@@ -246,6 +248,20 @@ const FULL_STACK_SEAMS = seamsFor(new Set<string>()).filter(
   (spec) => spec.schematic !== 'controller',
 );
 
+/** The files the template emits on `runtime`; the platform serves the client files on Workers. */
+function fullStackFiles(runtime: TargetRuntime): readonly GeneratedFile[] {
+  return [
+    ...FULL_STACK_APP_FILES,
+    ...fullStackModuleFiles(),
+    ...FULL_STACK_UI_FILES,
+    ...buildFullStackBuildFiles(
+      FULL_STACK_APP_FRAMEWORK_PACKAGES,
+      runtime !== 'cloudflare-workers',
+    ),
+    ...seamFiles(FULL_STACK_SEAMS),
+  ];
+}
+
 /**
  * The `full-stack` template definition.
  *
@@ -281,7 +297,11 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
       purpose: 'a page behind sign-in (it redirects to `/login`) whose form adds a product',
     },
     { path: '/logout', purpose: 'the sign-out page; its form posts to its action' },
-    { path: '/login', purpose: 'the sign-in form' },
+    {
+      path: '/login',
+      purpose:
+        'the sign-in form, which accepts any password until the check in its action is replaced',
+    },
     { path: '/api/products', purpose: 'the products module API, the same service the page reads' },
   ],
   packageImports: [
@@ -300,13 +320,8 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
     // manifest must carry it even though setu.config.ts names no symbol.
     { pkg: 'react-router-plugin', symbols: ['type ReactRouterPluginOptions'] },
   ],
-  files: [
-    ...FULL_STACK_APP_FILES,
-    ...fullStackModuleFiles(),
-    ...FULL_STACK_UI_FILES,
-    ...buildFullStackBuildFiles(FULL_STACK_APP_FRAMEWORK_PACKAGES),
-    ...seamFiles(FULL_STACK_SEAMS),
-  ],
+  files: fullStackFiles('node'),
+  filesForRuntime: fullStackFiles,
   localImports: [...FULL_STACK_LOCAL_IMPORTS, ...seamLocalImports(FULL_STACK_SEAMS)],
   // Statements rather than plugin-array entries: this host composes through a
   // starter, so `plugins` must stay empty and there is nothing to spread into.
@@ -335,7 +350,19 @@ IPv4 or IPv6 addresses or CIDRs. Never use 0.0.0.0/0, which trusts every IPv4 cl
 headers, so any client can choose its own address and origin. ::/0 is just as wrong: it trusts
 every IPv6 client. ::ffff:0:0/96, an IPv4-mapped range, is just as wrong: it trusts every IPv4
 client.
-`),
+`) +
+      (runtime === 'cloudflare-workers'
+        ? ''
+        : `
+## Restarting in development
+
+An edit under \`src/\` or in \`setu.config.ts\` restarts the server, and records held in memory are lost. An edit under \`app/\` updates the page without a restart, except in a file \`setu.config.ts\` imports, such as \`app/server/context-keys.server.ts\`.
+`) +
+      `
+## Typed route modules
+
+Import a page's generated types as \`import type { Route } from './+types/<file>.ts'\`.
+`,
     envFilePath: '.env',
     // `fullStackArgs` emits `config.getOrThrow<string>('SESSION_SECRET')`, so
     // without this the template scaffolds a project that throws at startup.

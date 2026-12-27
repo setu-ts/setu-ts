@@ -3,8 +3,8 @@
  *
  * This test delegates classification and compilation to the shared fence engine
  * at test/fixtures/snippets/fence-engine.ts, which provides:
- *   - four explicit classifications (compile-complete, compile-fragment,
- *     external-source, non-runnable-pseudocode),
+ *   - five explicit classifications (compile-complete, compile-fragment,
+ *     compile-in-project, external-source, non-runnable-pseudocode),
  *   - a deterministic prelude for fragment compilation,
  *   - and the policy that a @setu-ts/ fence MUST compile (never auto-excluded).
  *
@@ -92,6 +92,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 16,
   },
+  'docs/tutorial.md': { total: 37, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 28 },
   'docs/programmatic-api.md': {
     total: 41,
     ts: 41,
@@ -334,9 +335,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 20,
-    ts: 18,
-    compile: 18,
+    total: 23,
+    ts: 21,
+    compile: 21,
     external: 0,
     pseudocode: 0,
     skipped: 2,
@@ -445,13 +446,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
   // class-based commands (+1 skipped shell fence) in docs/team-management.md.
   // docs/cli-generate.md gains its cross-module examples and joins (+3 compiling, +6 skipped).
+  // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
-  total: 494,
-  ts: 358,
-  compile: 325,
+  total: 534,
+  ts: 370,
+  compile: 328,
   external: 33,
   pseudocode: 0,
-  skipped: 136,
+  skipped: 164,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
@@ -554,6 +556,10 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     );
     expect(aggregate).toEqual(EXPECTED_AGGREGATE);
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
+    const projectFences = all.filter(({ kind }) => kind === 'compile-in-project');
+    expect(projectFences.map(({ fence }) => fence.guide)).toEqual(
+      Array(9).fill('docs/tutorial.md'),
+    );
   });
 
   it('compiles every docs page that carries a TypeScript fence, or names it as not yet gated', async () => {

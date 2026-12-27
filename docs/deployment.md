@@ -15,6 +15,7 @@ re-renders the Kubernetes manifests from the chart, and — with `--cluster` —
 - [Deploy a workspace](#deploy-a-workspace)
 - [Graceful shutdown](#graceful-shutdown)
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
+  - [Compress pages at the proxy](#compress-pages-at-the-proxy)
 - [Backup and restore](#backup-and-restore)
 - [Cloudflare Workers](#cloudflare-workers)
 - [Details: this repository's images and manifests](#details-this-repositorys-images-and-manifests)
@@ -734,6 +735,25 @@ Cloudflare Workers and plain `adapter.fetch()` calls have no socket peer. On Wor
 That header vouches for the client address only; the public origin comes from the request URL. Build
 security-sensitive links, including password resets, from a configured base URL, rather than a
 request-derived host.
+
+### Compress pages at the proxy
+
+On Node, Bun and Deno the full-stack build writes `.br` and `.gz` copies of its client files, and
+the server sends them. Nothing compresses HTML pages, React Router's `.data` answers or JSON; do
+that at the proxy or CDN.
+
+```nginx
+gzip on;
+gzip_types application/json text/x-script;
+```
+
+`text/html` is always on in nginx. nginx leaves a response that already has a `Content-Encoding`
+alone.
+
+Do not compress a page that holds a secret beside text taken from the request, such as a search term
+from the URL: an outsider who can choose that text and see the compressed size can work out the
+secret. The session plugin's CSRF token is such a secret, because it stays the same for the whole
+session. Turn compression off for a page that has both a form and such text.
 
 ## Backup and restore
 

@@ -82,6 +82,7 @@ export function fenceExtension(lang: string): 'ts' | 'tsx' {
 /** The curated guides whose copyable fences must compile or be classified. */
 export const GUIDES = [
   'docs/getting-started.md',
+  'docs/tutorial.md',
   'docs/programmatic-api.md',
   'docs/custom-plugins.md',
   'docs/cli-scaffolding.md',
@@ -119,9 +120,13 @@ export const GUIDES = [
 /** The committed snippet compiler configuration used for all fence compilation. */
 export const SNIPPET_CONFIG = 'test/fixtures/snippets/tsconfig.json';
 
-/** The four explicit classifications a TypeScript/TSX fence may receive. */
+/** How a TypeScript or TSX fence is verified. */
 export type Classification =
-  'compile-complete' | 'compile-fragment' | 'external-source' | 'non-runnable-pseudocode';
+  | 'compile-complete'
+  | 'compile-fragment'
+  | 'compile-in-project'
+  | 'external-source'
+  | 'non-runnable-pseudocode';
 
 /** The classification of a non-TypeScript fence (not subject to compilation). */
 export type SkipClassification = 'skip';
@@ -766,6 +771,15 @@ export function classify(fence: Fence): ClassifiedFence {
       fence,
       kind: 'skip',
       reason: `non-TS language "${fence.lang}"`,
+      wrapperId: null,
+    };
+  }
+
+  if (fence.guide === 'docs/tutorial.md') {
+    return {
+      fence,
+      kind: 'compile-in-project',
+      reason: 'tutorial-e2e applies the block and checks the installed app',
       wrapperId: null,
     };
   }

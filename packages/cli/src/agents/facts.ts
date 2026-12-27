@@ -87,6 +87,7 @@ export async function gatherFacts(fs: ICliFileSystem, dir: string): Promise<Proj
       'db:generate',
       'db:migrate',
       'db:deploy',
+      'db:migrate:test',
     ].filter((key) => Object.hasOwn(commandBodies, key)),
     commandBodies,
     schematics: availableSchematics(installed, messaging).map((entry) => entry.name),

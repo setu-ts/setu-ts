@@ -4011,6 +4011,9 @@ importers:
         specifier: workspace:^
         version: link:../../storage-plugin
     devDependencies:
+      '@setu-ts/auth-plugin':
+        specifier: workspace:^
+        version: link:../../auth-plugin
       '@setu-ts/decorator-plugin':
         specifier: workspace:^
         version: link:../../decorator-plugin
@@ -4057,6 +4060,9 @@ importers:
         specifier: workspace:^
         version: link:../../telemetry-plugin
     devDependencies:
+      '@setu-ts/auth-plugin':
+        specifier: workspace:^
+        version: link:../../auth-plugin
       '@setu-ts/validation-plugin':
         specifier: workspace:^
         version: link:../../validation-plugin

@@ -33,6 +33,7 @@ describe('loadRequestHandler — real import path', () => {
 export default {
   routes: {},
   entry: { module: { default: async () => {} } },
+  assets: {},
   mode: 'production',
   serverManifest: {},
   bootstrapModules: [],
@@ -59,6 +60,7 @@ export default {
 export const routes = {};
 export const mode = 'production';
 export const entry = { module: { default: async () => {} } };
+export const assets = {};
 `;
     const modulePath = `${tmpDir}/namespace-build.mjs`;
     await nodeFs.writeFile(modulePath, moduleContent);
@@ -85,6 +87,7 @@ export const entry = { module: { default: async () => {} } };
 export default {
   routes: {},
   entry: { module: { default: async () => {} } },
+  assets: {},
   mode: 'production',
   serverManifest: {},
   bootstrapModules: [],
@@ -111,6 +114,7 @@ export default {
 export default {
   routes: {},
   entry: { module: { default: async () => {} } },
+  assets: {},
   mode: 'production',
   serverManifest: {},
   bootstrapModules: [],
@@ -144,7 +148,7 @@ export default {
   });
 
   it('throws a version-naming error when the module has no RouterContextProvider', async () => {
-    const moduleContent = `export default { routes: {}, entry: { module: {} } };`;
+    const moduleContent = `export default { routes: {}, entry: { module: {} }, assets: {} };`;
     const modulePath = `${tmpDir}/no-provider-build.mjs`;
     await nodeFs.writeFile(modulePath, moduleContent);
 

@@ -62,6 +62,10 @@ All notable changes to this project are documented here. The format follows
   waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
   TTL, and `set` inside a database transaction writes after the commit
   ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
+- **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
+  `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
+  at start, naming the server file to use, instead of failing every request
+  ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 
 ### Added
 
@@ -114,6 +118,38 @@ All notable changes to this project are documented here. The format follows
 - **common** (PR pending) — `closesGivenRedisClient` and `openGivenRedisClient` tell a plugin
   whether to close, and when to open, a Redis client it was given; `closeOwnedRedisClient` closes
   one of its own.
+- **cli** (#660) — `setu g module --page` refuses a page name whose first path segment a plugin
+  serves, or one the project's starter can register, such as `health` or `graphql`, instead of
+  generating a page that never opens.
+- **cli** (#660) — `setu check` reports a route file under `app/routes/` that `app/routes.ts` does
+  not read, as `setu.W010`, instead of leaving it silently unrouted.
+- **cli** (#660) — Generated full-stack forms use styled labels and inputs and a shared `Button`;
+  while a submission is pending the button is disabled and shows a pending label, and the generated
+  page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
+- **cli** (#660) — `setu add database` gives tests a database of their own: `DATABASE_URL` in
+  `.env.test`, a `db:migrate:test` command, and a check that stops a test from booting the
+  application against another database. Not breaking: a project keeps its files until it runs the
+  command again, or `setu g module`, which adds the check to `test/support/server.ts`
+  ([upgrade step](docs/upgrading.md#a-test-database-of-its-own-envtest-dbmigratetest)).
+- **cli** (#660) — `check`, and `build` on Node and Bun, run `react-router typegen` first in
+  full-stack projects, so `./+types/…` imports type-check; `tsconfig.json` and `deno.json` gain the
+  matching `rootDirs` (and `tsconfig.json` the `.react-router/types` include). Not breaking: an
+  existing project keeps its files
+  ([upgrade step](docs/upgrading.md#react-router-typegen-runs-before-check-and-build)).
+- **cli** (#660) — The full-stack `vite.config.ts` writes `.br` and `.gz` copies beside each text
+  file of the client build through a `compressClientFiles` plugin (Node, Bun and Deno, not Workers),
+  which the server sends in place of the larger file. Not breaking: an existing project keeps its
+  files
+  ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
+- **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
+  default bearer header document guarded routes as `bearerAuth` automatically when the app and its
+  named documents leave security options unset.
+- **cli** (#659) — `setu add auth` and `setu add openapi` wire bearer sign-in into eligible OpenAPI
+  calls.
+- **cli** (#659) — `setu add auth` links to signed-in tests for projects with generated tests
+  outside the full-stack template.
+- **docs** (#659) — [Build your first app](docs/tutorial.md) walks through a shared bookmark list
+  with SQLite, sign-in, and tests.
 - **openapi-plugin** (M152c, #655) — `deriveSecurity.headerParameter` lists an API key's header as
   an optional parameter, so that Swagger UI shows a field for it.
 - **telemetry-plugin** (M152c, #655) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
@@ -227,6 +263,23 @@ All notable changes to this project are documented here. The format follows
   still runs when the cache store cannot save it.
 - **idempotency-plugin** (PR pending) — The Redis store closes a client made by
   `fromNodeRedis(() => ...)` when the application stops; it kept the process running.
+- **cli** (#660) — `start:dev` restarts the full-stack server on edits under `src/` or
+  `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
+  `wrangler dev`. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#startdev-restarts-on-server-edits)).
+- **cli** (#660) — The generated `AppLayout.tsx` lets the window scroll, with a sticky header and
+  sidebar, and generated pages set document titles through `meta`; `root.tsx` titles route errors.
+  Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#the-layout-scrolls-the-window-applayouttsx)).
+- **cli** (#660) — Generated full-stack module unit tests run through `withModuleContext` in
+  `test/support/context.ts`, which gives each test an empty in-memory database when
+  `@setu-ts/database-plugin` is installed.
+- **cli** (#660) — The full-stack `vite.config.ts` lists `class-variance-authority`, `cn` and
+  `radix-ui` in `optimizeDeps.include`, so the dev server no longer discovers them on the first page
+  load and reloads it.
+- **common, static-plugin, react-router-plugin** (#660) — Text file types are sent with
+  `charset=utf-8` (`text/*`, JavaScript, `application/json`), so a browser no longer guesses the
+  encoding of a served file.
 - **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
   fails and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records
@@ -295,6 +348,14 @@ All notable changes to this project are documented here. The format follows
   `Vary`, so a shared cache can keep tenants apart.
 - **secrets-plugin** (PR pending) — A read that overlaps a rotation no longer puts the old secret
   back in the cache.
+- **cli** (#660) — `handleError` in `entry.server.tsx` no longer logs a thrown route error below
+  500, such as a 403, as a failure; one of 500 or above is logged with its status and status text.
+  Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#handleerror-logs-route-errors-of-500-and-above)).
+- **cli** (#660) — The generated page test looks for the record it created, by a unique value,
+  instead of the first list item, so records left by earlier runs no longer make it pass or fail.
+- **cli** (#659) — `setu add` no longer writes a `setu.config.ts` that does not parse when it merges
+  options into a plugin call that holds a comment.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start

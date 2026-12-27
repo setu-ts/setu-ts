@@ -382,6 +382,13 @@ out of the OpenAPI document: it adds `react-router-plugin` to `openapi.excludeOw
 `/__vite/*` to `openapi.exclude`, merged with the lists you pass. Without your own `excludeOwners`,
 OpenApiPlugin's default `['health-plugin', 'metrics-plugin']` still applies.
 
+When `auth.jwt` or a non-empty `auth.issuers` is the only request credential and uses
+`Authorization: Bearer`, the starter declares the JWT scheme `bearerAuth` and derives security from
+route guards. The default applies when `auth.session`, `auth.signIn`, `auth.apiKey`, and non-empty
+`auth.strategies` are absent, and neither `openapi` nor any named document supplies
+`securitySchemes`, `security`, or `deriveSecurity`. A separate session plugin can still store
+session data.
+
 ## Decorator and DI at a Glance
 
 | Concern               | Setu-TS                                                         |

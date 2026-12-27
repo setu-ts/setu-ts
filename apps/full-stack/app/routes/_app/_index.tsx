@@ -4,6 +4,10 @@ import { Card, CardContent } from '~/components/ui/card.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getSession } from '~/server/session.server.ts';
 
+export function meta() {
+  return [{ title: 'Welcome' }];
+}
+
 /** Reads the session on the server, so the greeting reflects the cookie. */
 export function loader({ context }: { context: AppLoadContext }) {
   const session = getSession(context);
