@@ -685,7 +685,39 @@ const READINGS: readonly ReadingRow[] = [
       UNREADABLE,
     ],
   ),
-  ...['node:fs', '@setu-ts/logger-plugin'].map((specifier): ReadingRow => [
+  ...[
+    'devtool ??= shared;',
+    'devtool.plugins = shared;',
+    'fill(devtool);',
+    'const { plugins } = devtool;',
+  ].map((line): ReadingRow => [
+    `a devtool parameter after ${line}`,
+    `export function createApp(_env, devtool) {\n  ${line}\n  return createApplication({ plugins: [...(devtool?.plugins ?? [])] });\n}`,
+    UNREADABLE,
+  ]),
+  [
+    'a createApp the file calls itself',
+    `${SHARED_IMPORT}\nfunction createApp(devtool) {\n  return createApplication({ plugins: [...devtool.plugins] });\n}\nexport default createApp(shared);`,
+    UNREADABLE,
+  ],
+  ...[
+    "sources.config = { envFilePath: '.env.other' };",
+    "sources.config.envFilePath = '.env.other';",
+    'const own = sources.config;',
+    "Object.assign(DEVTOOL_SOURCES.config, { envFilePath: '.env.other' });",
+    "Object.assign(sources.config ?? {}, { envFilePath: '.env.other' });",
+    'fill(sources);',
+  ].map((line): ReadingRow => [
+    `development sources after ${line}`,
+    `${CONFIG_ONLY_IMPORT}\nimport { DEVTOOL_SOURCES } from './src/devtool/diagnostics.ts';\nconst sources = devtool === undefined ? {} : DEVTOOL_SOURCES;\n${line}\nConfigPlugin({ envFilePath: '.env.local', ...sources.config });`,
+    UNREADABLE,
+  ]),
+  [
+    'development sources only read',
+    `${CONFIG_ONLY_IMPORT}\nimport { DEVTOOL_SOURCES } from './src/devtool/diagnostics.ts';\nconst sources = devtool === undefined ? {} : DEVTOOL_SOURCES;\nConfigPlugin({ envFilePath: '.env.local', ...sources.config });`,
+    PATHS_LOCAL,
+  ],
+  ...['node:fs', 'bun:sqlite', '@setu-ts/logger-plugin'].map((specifier): ReadingRow => [
     `an import() of ${specifier}`,
     `await import('${specifier}');\ncreateApplication({ plugins: [] });`,
     ABSENT,

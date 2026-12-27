@@ -184,8 +184,10 @@ interface WalkFacts {
   readonly registered: Set<string>;
   /** Whether `DEVTOOL_SOURCES` is the CLI's own list of development sources. */
   readonly devtoolSources: boolean;
-  /** Whether `createApp` takes the `devtool` parameter the CLI writes. */
+  /** Whether a function `createApp` takes a parameter named `devtool`. */
   devtoolParameter: boolean;
+  /** Whether a devtool value is used in a way the CLI never writes, which could change it. */
+  devtoolChangeable: boolean;
   /** A recognised function was used in a way that could alias it. */
   misused: boolean;
   /** Where the name `envFilePath` occurs outside a type: the node holding each use. */
@@ -388,6 +390,7 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
     registered: new Set(),
     devtoolSources: imports.devtoolSources,
     devtoolParameter: false,
+    devtoolChangeable: false,
     misused: false,
     nameUses: new Set(),
     answered: new Set(),
@@ -441,6 +444,7 @@ function collectFacts(program: AstNode, imports: ImportedLocals): WalkFacts {
     }
 
     collectComposition(frame, facts);
+    facts.devtoolChangeable ||= changesDevtoolValue(frame);
 
     const subtreeInType = frame.inType || isTypeOnlyNode(node);
     for (const [field, value] of Object.entries(node)) {
@@ -527,22 +531,59 @@ const CALL_TYPES: ReadonlySet<string> = new Set(['CallExpression', 'OptionalCall
 
 /**
  * Whether a module loaded by `import()` can hold the configuration: any but a
- * Node module and the framework's packages without a factory the reader knows.
+ * `node:`, `bun:` or `cloudflare:` module and the framework's packages without a
+ * factory the reader knows.
  * A workspace library or a path alias looks like any other package.
  */
 function mayHoldConfiguration(source: AstNode): boolean {
   const specifier = stringValue(source) ?? templateCooked(source);
   if (specifier === undefined) return true;
   const name = packageOf(specifier);
-  if (specifier.startsWith('node:')) return false;
+  if (/^(?:node|bun|cloudflare):/.test(specifier)) return false;
   return !name.startsWith('@setu-ts/') || RECOGNIZED_EXPORTS.has(name);
+}
+
+/** The names the CLI gives the devtool's values in a configuration. */
+const DEVTOOL_NAMES: ReadonlySet<string> = new Set(['devtool', 'sources', 'DEVTOOL_SOURCES']);
+
+/** The object a member expression reads by a plain name, when it is one of the devtool's values. */
+function devtoolObject(node: AstNode | undefined): string | undefined {
+  if (node?.type !== 'MemberExpression' && node?.type !== 'OptionalMemberExpression')
+    return undefined;
+  const object = node.computed === true ? undefined : identifierName(node.object);
+  return object !== undefined && DEVTOOL_NAMES.has(object) ? object : undefined;
+}
+
+/**
+ * Whether a node uses a devtool value in a form the CLI does not write: it
+ * writes comparisons with `undefined`, the choice of `DEVTOOL_SOURCES`, and
+ * members that are spread, defaulted or given to an option. Anything else could
+ * change the value, as calling `createApp` in the file could supply another.
+ */
+function changesDevtoolValue({ node, parent, key, binding, insideImport }: WalkFrame): boolean {
+  if (CALL_TYPES.has(node.type)) return identifierName(node.callee) === 'createApp';
+  const object = devtoolObject(node);
+  if (object !== undefined) {
+    if (parent?.type === 'SpreadElement' || parent?.type === 'BinaryExpression') return false;
+    return !(
+      object === 'devtool' &&
+      (parent?.type === 'LogicalExpression' || parent?.type === 'ObjectProperty')
+    );
+  }
+  const name = identifierName(node);
+  if (name === undefined || !DEVTOOL_NAMES.has(name) || binding || insideImport) return false;
+  if (key === 'object' && devtoolObject(parent) !== undefined) return false;
+  if (key === 'key' || (key === 'property' && parent?.computed !== true)) return false;
+  if (parent?.type === 'BinaryExpression') return false;
+  return !(name === 'DEVTOOL_SOURCES' && parent?.type === 'ConditionalExpression');
 }
 
 /**
  * Whether an expression reads one member of a value only the CLI's development
  * entry supplies: `devtool.plugins`, the parameter `createApp` takes, or
  * `sources.config`, the constant the CLI sets to its own `DEVTOOL_SOURCES`.
- * Neither ever holds an `envFilePath` or a `ConfigPlugin`.
+ * Neither holds an `envFilePath` or a `ConfigPlugin`, as long as the file only
+ * reads them.
  */
 function isDevtoolMember(
   node: AstNode,
@@ -552,6 +593,7 @@ function isDevtoolMember(
 ): boolean {
   if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return false;
   if (
+    facts.devtoolChangeable ||
     node.computed === true ||
     identifierName(node.object) !== object ||
     identifierName(node.property) !== member ||
@@ -1137,7 +1179,8 @@ function sameDeclaration(left: Definite, right: Definite): boolean {
  * - `absent`: this file sets no `envFilePath` — it holds no recognised call,
  *   its calls set none, or one sets it explicitly to `undefined` — and it puts
  *   the application together itself: `createApp`, the options and every plugin
- *   list are written here or by the CLI. One plugin imported ready-made from
+ *   list are written here or by the CLI, and no `import()` loads a module that
+ *   could hold them. One plugin imported ready-made from
  *   another file still reads `absent`.
  * - `unreadable`: anything else. A value the reader cannot prove (a
  *   computed string, a name it cannot follow, a spread it cannot bound), a
