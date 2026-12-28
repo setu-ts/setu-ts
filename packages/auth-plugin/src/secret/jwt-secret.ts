@@ -1,6 +1,6 @@
 /** JWT key resolution and the RFC 7518 HS256 key floor. @module */
 import type { ILogger, IServiceRegistry } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import type { JwtOptions } from '../interfaces/index.ts';
 import { readManagedSecret, reportLocalSecret } from './managed-secret.ts';
@@ -18,8 +18,27 @@ export function jwtAlgorithm(options: JwtOptions): 'HS256' | 'RS256' {
   return options.privateKey !== undefined || options.publicKey !== undefined ? 'RS256' : 'HS256';
 }
 
-/** Refuses missing or short HS256 keys without including their value in the error. */
+/** Names a typed array's type, and gives `undefined` for anything else. */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Symbol.toStringTag,
+)!.get!;
+
+/**
+ * Refuses HS256 keys that are missing, short, or neither text nor a `Uint8Array`,
+ * without including their value in the error.
+ */
 export function validateJwtSecret(secret: string | Uint8Array | undefined): string | Uint8Array {
+  // The built-in getter, not `instanceof`: the key may come from another realm.
+  if (
+    secret !== undefined &&
+    typeof secret !== 'string' &&
+    typedArrayName.call(secret) !== 'Uint8Array'
+  ) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: jwt.secret must be text or a Uint8Array, got ${describeValueKind(secret)}.`,
+    );
+  }
   const length =
     typeof secret === 'string' ? new TextEncoder().encode(secret).byteLength : secret?.byteLength;
   if (length === undefined || length < 32) {

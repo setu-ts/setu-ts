@@ -38,7 +38,8 @@ export interface JwtOptions {
    */
   readonly tenantClaim?: string;
   /**
-   * HS256 key, at least 32 UTF-8 bytes (or raw bytes). If omitted, registration
+   * HS256 key: text of at least 32 UTF-8 bytes, or a `Uint8Array` of at least 32
+   * bytes. Another type is refused at registration. If omitted, registration
    * resolves JWT_SECRET from secrets, then config, then the runtime environment.
    * RS256 does not resolve this value.
    */

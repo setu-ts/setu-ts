@@ -1,8 +1,9 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { AuthPlugin, AuthPluginConfigurationError } from '../../src/index.ts';
+import { AuthPlugin, AuthPluginConfigurationError, requireAuth } from '../../src/index.ts';
 import { jwtAlgorithm, resolveJwtSecret, validateJwtSecret } from '../../src/secret/jwt-secret.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -231,6 +232,68 @@ describe('JWT_SECRET resolution', () => {
     });
     try {
       await expect(app.start()).rejects.toThrow(/JWT_SECRET/);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('the type of jwt.secret', () => {
+  const bytes = new Uint8Array(64).fill(7);
+  const secretApp = (secret: unknown) =>
+    createApplication({
+      plugins: [RuntimePlugin(), AuthPlugin({ jwt: { secret: secret as string } })],
+    });
+
+  it.each([
+    ['an ArrayBuffer', bytes.buffer, 'an object'],
+    ['a DataView', new DataView(bytes.buffer), 'an object'],
+    ['another typed array', new Uint32Array(bytes.buffer), 'an object'],
+    ['an object with only a byteLength', { byteLength: 64 }, 'an object'],
+    ['a list', Array.from(bytes), 'a list'],
+    ['a number', 64, 'a number'],
+    ['null', null, 'null'],
+  ])('refuses %s at start and names the option', async (_label, secret, kind) => {
+    const message = `auth-plugin: jwt.secret must be text or a Uint8Array, got ${kind}.`;
+    expect(() => validateJwtSecret(secret as never)).toThrow(
+      new AuthPluginConfigurationError(message),
+    );
+    const app = secretApp(secret);
+    try {
+      await expect(app.start()).rejects.toThrow(message);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it.each([
+    ['text', 'k'.repeat(64)],
+    ['a Uint8Array', bytes],
+    ['a Buffer', Buffer.from(bytes)],
+    ['a Uint8Array from another realm', runInNewContext('new Uint8Array(64).fill(7)')],
+  ])('accepts %s, and only tokens signed with it', async (_label, secret) => {
+    const app = secretApp(secret);
+    app.router.get('/me', {
+      middleware: [requireAuth()],
+      handler: (ctx) => ctx.response.json({ id: 'in' }),
+    });
+    await app.start();
+    try {
+      const get = async (token: string): Promise<number> =>
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/me',
+            headers: { authorization: `Bearer ${token}` },
+          })
+        ).statusCode;
+      const own = app.services.get(CAPABILITIES.JWT);
+      const other = new JwtService(app.services.get(CAPABILITIES.RUNTIME), {
+        algorithm: 'HS256',
+        secret: new Uint8Array(64),
+      });
+      expect(await get(await own.sign({ sub: 'u1' }))).toBe(200);
+      expect(await get(await other.sign({ sub: 'u1' }))).toBe(401);
     } finally {
       await app.stop();
     }
