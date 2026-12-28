@@ -69,7 +69,10 @@ export async function readMessagingHost(
     };
   const unread =
     ast === undefined || ast.undecidable !== undefined || composedElsewhere(ast) !== undefined;
-  if (unread && CONFIGURED_SOURCES.some((pkg) => installed.has(pkg)))
+  if (
+    ast?.undecidable?.timeout !== undefined ||
+    (unread && CONFIGURED_SOURCES.some((pkg) => installed.has(pkg)))
+  )
     return { state: 'unreadable', starter: false, ownsBarrel };
   const served = ast?.workers !== true && installed.has('messaging-plugin');
   return { state: served ? 'served' : 'absent', starter: false, ownsBarrel };

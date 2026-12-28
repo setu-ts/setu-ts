@@ -17,7 +17,12 @@
 
 import { CONFIG_MODULE } from '../constants.ts';
 import { identifierName, isNode, nodeList, stringValue, type AstNode } from '../diagnostics/ast.ts';
-import { CONFIG_PARSER_OPTIONS, type ConfigParser } from '../diagnostics/config-ast.ts';
+import { DEVTOOL_ENTRY_MODULE } from '../devtool/dev-entry.ts';
+import {
+  CONFIG_PARSER_OPTIONS,
+  ConfigParseTimeoutError,
+  type ConfigParser,
+} from '../diagnostics/config-ast.ts';
 import { NODE_REDIS_FACTORY } from '../templates/node-redis.ts';
 import { escapeName } from '../utils/names.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
@@ -538,12 +543,15 @@ function readCredentials(program: AstNode): CredentialsFact {
  * @param parser - The parser, from `loadConfigParser`
  * @param source - The `setu.config.ts` text
  * @returns The two registrations and the credentials file's path
+ * @throws {ConfigParseTimeoutError} When the project config cannot be parsed in time
  */
 export function readAdoptedConfig(parser: ConfigParser, source: string): AdoptedConfig {
   let program: AstNode;
   try {
     program = parser.parse(source, CONFIG_PARSER_OPTIONS).program as unknown as AstNode;
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigParseTimeoutError)
+      throw new ConfigParseTimeoutError(error.reason, 'setu.config.ts');
     const reason = 'setu.config.ts could not be parsed';
     return {
       messaging: { kind: 'undecided', reason },
@@ -832,12 +840,15 @@ export function planAdoptedBus(
  * @param parser - The parser, from `loadConfigParser`
  * @param source - The `main.dev.ts` text
  * @returns The literal port, or undefined when the entry does not state one
+ * @throws {ConfigParseTimeoutError} When the development entry cannot be parsed in time
  */
 export function readDevEntryPort(parser: ConfigParser, source: string): number | undefined {
   let program: AstNode;
   try {
     program = parser.parse(source, CONFIG_PARSER_OPTIONS).program as unknown as AstNode;
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigParseTimeoutError)
+      throw new ConfigParseTimeoutError(error.reason, DEVTOOL_ENTRY_MODULE);
     return undefined;
   }
   const names = importedNames(program, 'DiagnosticsPlugin', '@setu-ts/diagnostics-plugin');

@@ -9,7 +9,10 @@
  * @module
  */
 import { parse } from '@babel/parser';
+import { wrapConfigParser } from '../diagnostics/config-ast.ts';
 import type { GeneratedFile } from './file-writer.ts';
+
+const parser = wrapConfigParser({ parse });
 
 /** Renders a template's own identifiers around the names a file derives from its argument. */
 export interface TemplateIdentifiers {
@@ -66,7 +69,7 @@ function declarationOf(
  * @returns The duplicated name, or undefined when every name is declared once
  */
 export function duplicateIdentifier(file: GeneratedFile): string | undefined {
-  const program = parse(file.contents, {
+  const program = parser.parse(file.contents, {
     sourceType: 'module',
     // Babel throws on some duplicates and accepts others; this walk reports them all.
     errorRecovery: true,

@@ -259,7 +259,7 @@ async function readModule(state: FollowState, file: string): Promise<ModuleExpor
   const source = await readFollowedText(state, file);
   let exports: ModuleExports | undefined;
   if (source !== '' && reserveConfigParseBytes(state.budget, source)) {
-    const parsed = parseFile(state.parser, source);
+    const parsed = parseFile(state.parser, source, false, file);
     if (parsed !== undefined) exports = moduleExports(parsed.program);
   }
   state.modules.set(file, exports);
@@ -341,8 +341,9 @@ async function follow(
  * A binding must be used under its local name in the config's registration
  * facts. Only relative specifiers resolve, and any failure along a chain — a
  * missing file, a link outside the project, an oversized or unparsable file,
- * or a depth, file-count, visit-count, lookup or byte limit — stops that chain
- * without inventing another origin. Every direct import is resolved before any
+ * or a depth, file-count, visit-count, lookup or byte limit — stops that chain.
+ * A timeout reports the unreadable file because callers may use the result to
+ * rewrite wiring. Every direct import is resolved before any
  * chain is followed, so a long chain cannot spend the lookups a later direct
  * import needs. On a filesystem registered with {@linkcode shareImportOrigins},
  * the result is reused for the same project root and config source.
@@ -354,6 +355,7 @@ async function follow(
  * @param facts - The config's registration facts
  * @param parser - The loaded parser used to parse followed modules
  * @returns Origins keyed by project-relative file path
+ * @throws {ConfigParseTimeoutError} When a followed module cannot be parsed in time
  */
 export function importOrigins(
   fs: ICliFileSystem,

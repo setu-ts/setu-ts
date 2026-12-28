@@ -247,19 +247,21 @@ function orderedDifferences(
  * @param actual - The existing on-disk source
  * @param expected - The renderer's replacement source
  * @param budget - The diagnosis-wide parser budget
+ * @param pathOnTimeout - The path to name when either parse times out
  * @returns Same, edited statement lines, or an unparsable/budget result
  */
 export async function compareManagedFiles(
   actual: string,
   expected: string,
   budget: ConfigParseBudget,
+  pathOnTimeout?: string,
 ): Promise<ManagedFileComparison> {
   // Both inputs are charged together, or neither: a refusal leaves the budget as it was.
   if (!reserveConfigParseBytes(budget, `${actual}${expected}`))
     return { kind: 'unparsable', reason: 'too-large' };
   const parser = await loadConfigParser();
-  const actualFile = parseFile(parser, actual);
-  const expectedFile = parseFile(parser, expected);
+  const actualFile = parseFile(parser, actual, false, pathOnTimeout);
+  const expectedFile = parseFile(parser, expected, false, pathOnTimeout);
   if (actualFile === undefined || expectedFile === undefined)
     return { kind: 'unparsable', reason: 'unclassifiable' };
   let left: ComparedProgram;

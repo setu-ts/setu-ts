@@ -33,6 +33,7 @@
 import { build } from 'esbuild';
 import type { BuildOptions, BuildResult, Loader, Plugin } from 'esbuild';
 import type { IFileSystem } from '@setu-ts/common';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { builtinModules } from 'node:module';
 import {
   assertInsideProject,
@@ -197,6 +198,9 @@ export async function readPluginReach(
   registers: readonly string[] = [],
   bundle: ConfigBundler = build,
 ): Promise<PluginReach> {
+  // esbuild dispatches load callbacks through its shared service. Keep the
+  // parser's timeout allowance attached to the command that started this read.
+  const parseSource = AsyncLocalStorage.bind(parsesCleanly);
   let unresolved: string[] = [];
   // The package's other exports a module imports: each is added to the stand-in,
   // without the marker, after esbuild names it, and the bundle runs again.
@@ -260,7 +264,7 @@ export async function readPluginReach(
         const loader = loaderFor(args.path);
         const parsesAsSource =
           loader === 'ts' || loader === 'tsx' || loader === 'js' || loader === 'jsx';
-        if (parsesAsSource && !(await parsesCleanly(args.path, contents))) {
+        if (parsesAsSource && !(await parseSource(args.path, contents))) {
           unresolved.push(`${args.path} (does not parse, not read)`);
           return { contents: '', loader: 'empty' };
         }

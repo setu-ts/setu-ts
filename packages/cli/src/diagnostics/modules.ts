@@ -540,7 +540,7 @@ export async function moduleDeclarationFindings(
   const budget = parseBudget ?? createConfigParseBudget();
   const parser = await loadConfigParser(loader);
   const parsedDeclaration = reserveConfigParseBytes(budget, declaration.source)
-    ? parseFile(parser, declaration.source)
+    ? parseFile(parser, declaration.source, false, moduleFile)
     : undefined;
   if (parsedDeclaration === undefined) return [];
   const facts = moduleFacts(parsedDeclaration.program);
@@ -572,7 +572,7 @@ export async function moduleDeclarationFindings(
     const path = `${moduleDir}/${entry}`;
     const read = await readBarrel(fs, dir, joinPath(dir, path));
     if (read.kind !== 'source' || !reserveConfigParseBytes(budget, read.source)) continue;
-    const parsed = parseFile(parser, read.source);
+    const parsed = parseFile(parser, read.source, false, path);
     if (parsed === undefined) continue;
     const artifact = decoratedClasses(parsed.program, service ? 'Injectable' : 'Controller');
     for (const artifactClass of artifact) {

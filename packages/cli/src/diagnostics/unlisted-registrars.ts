@@ -219,7 +219,7 @@ async function readDirectory(
     if (!file.endsWith('.ts') || file.endsWith('.test.ts')) continue;
     const read = await readBarrel(fs, dir, joinPath(dir, `${directory}/${file}`));
     if (read.kind !== 'source' || !reserveConfigParseBytes(budget, read.source)) return undefined;
-    const parsed = parseFile(parser, read.source);
+    const parsed = parseFile(parser, read.source, false, `${directory}/${file}`);
     if (parsed === undefined) return undefined;
     const facts = safeFacts(parsed.program, directory);
     if (facts === undefined) return undefined;
@@ -259,7 +259,7 @@ export async function findUnlistedRegistrars(
   let configReaches: ReadonlySet<string> = new Set();
   if (config !== '') {
     const parsedConfig = reserveConfigParseBytes(budget, config)
-      ? parseFile(parser, config)
+      ? parseFile(parser, config, false, 'setu.config.ts')
       : undefined;
     const facts = parsedConfig === undefined ? undefined : safeFacts(parsedConfig.program, '.');
     if (facts === undefined) return [];

@@ -1,4 +1,6 @@
 /** Parser-backed, non-executing analysis of setu.config.ts. @module */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { runInNewContext } from 'node:vm';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ParserOptions, ParseResult } from '@babel/parser';
 import { isRecognizedSpecifier, UNDECIDABLE_IDENTIFIERS } from '../devtool/sources.ts';
@@ -15,11 +17,73 @@ import {
 } from './ast.ts';
 import { findDelegatedCreateApp, type DelegatedCreateApp } from './delegated-create-app.ts';
 import { collectPatternNames, valueImports } from './import-bindings.ts';
+import { escapeName } from '../utils/names.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** The Babel surface this module uses; tests may inject it at the loader seam. */
 export interface ConfigParser {
   parse(input: string, options?: ParserOptions): ParseResult;
+}
+
+const PARSE_TIMEOUT_MS = 5_000;
+const TIMEOUT_BUDGET_MS = 20_000;
+const parseTimeBudget = new AsyncLocalStorage<{ remainingMs: number }>();
+
+/** Runs one CLI invocation with its own allowance for timed-out parses. */
+export function withConfigParseTimeBudget<T>(run: () => T, limitMs: number = TIMEOUT_BUDGET_MS): T {
+  return parseTimeBudget.run({ remainingMs: limitMs }, run);
+}
+
+const PARSE_TIMEOUT_REASON = 'took longer than 5 seconds to parse';
+const PARSE_BUDGET_REASON = 'the command’s 20-second parse timeout budget was exhausted';
+
+export type ConfigParseTimeoutReason = typeof PARSE_TIMEOUT_REASON | typeof PARSE_BUDGET_REASON;
+
+/** The parse could not finish within the time available to this command. */
+export class ConfigParseTimeoutError extends SyntaxError {
+  readonly reason: ConfigParseTimeoutReason;
+  readonly path: string | undefined;
+
+  constructor(reason: ConfigParseTimeoutReason = PARSE_TIMEOUT_REASON, path?: string) {
+    super(path === undefined ? reason : `Cannot read ${escapeName(path)}: ${reason}.`);
+    this.name = 'ConfigParseTimeoutError';
+    this.reason = reason;
+    this.path = path;
+  }
+}
+
+/** Bounds each parse without passing project text to the VM as code. */
+export function wrapConfigParser(
+  parser: ConfigParser,
+  timeoutMs: number = PARSE_TIMEOUT_MS,
+): ConfigParser {
+  return {
+    parse(source, options): ParseResult {
+      const budget = parseTimeBudget.getStore();
+      const remaining = budget?.remainingMs ?? TIMEOUT_BUDGET_MS;
+      const timeout = Math.min(timeoutMs, Math.floor(remaining));
+      if (timeout < 1) throw new ConfigParseTimeoutError(PARSE_BUDGET_REASON);
+      const start = performance.now();
+      try {
+        return runInNewContext(
+          'parse()',
+          { parse: () => parser.parse(source, options) },
+          {
+            timeout,
+          },
+        ) as ParseResult;
+      } catch (error) {
+        // The VM's timeout error comes from a different realm.
+        if ((error as { readonly code?: unknown } | null)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT')
+          throw error;
+        if (budget !== undefined)
+          budget.remainingMs -= Math.max(timeout, performance.now() - start);
+        throw new ConfigParseTimeoutError(
+          timeout < timeoutMs ? PARSE_BUDGET_REASON : PARSE_TIMEOUT_REASON,
+        );
+      }
+    },
+  };
 }
 
 /** Loads the parser without resolving it from the checked project. */
@@ -29,6 +93,7 @@ export type ConfigParserLoader = () => Promise<ConfigParser>;
 export interface ConfigUndecidable {
   readonly reason: string;
   readonly line: number;
+  readonly timeout?: ConfigParseTimeoutReason;
 }
 
 /** A createApp export whose wiring lives in another module. */
@@ -246,11 +311,18 @@ export function reserveConfigParseBytes(budget: ConfigParseBudget, source: strin
  * Loads Babel lazily from the CLI's own dependency tree.
  *
  * @param loader - Internal test seam; the default is the literal package import
+ * @param timeoutMs - Internal test seam for the per-file allowance
  * @returns The parser API used by config analysis
  */
-export async function loadConfigParser(loader?: ConfigParserLoader): Promise<ConfigParser> {
+export async function loadConfigParser(
+  loader?: ConfigParserLoader,
+  timeoutMs: number = PARSE_TIMEOUT_MS,
+): Promise<ConfigParser> {
   try {
-    return loader === undefined ? await import('@babel/parser') : await loader();
+    return wrapConfigParser(
+      loader === undefined ? await import('@babel/parser') : await loader(),
+      timeoutMs,
+    );
   } catch (error) {
     throw new OptionalDependencyUnavailableError('@babel/parser', {
       requiredBy: '@setu-ts/cli',
@@ -1248,19 +1320,21 @@ export interface ParsedFile {
 
 /**
  * Parses one source for a structural comparison or scan, where any failure is
- * one outcome: a syntax error, a stack overflow on deep nesting (`RangeError`)
- * or a result with no program reads as unparsable, and anything else is a
- * defect that propagates.
+ * one outcome: a syntax error, a parse timeout, a stack overflow on deep
+ * nesting, or a result with no program reads as unparsable. Callers that have
+ * a fallback for ordinary syntax errors can opt to report timeouts separately.
  *
  * @param parser - The loaded parser
  * @param source - The source, already counted against the parse budget
  * @param jsx - Whether the file may hold JSX, which a `.ts` file cannot
+ * @param pathOnTimeout - When set, report a timeout for this path instead of returning undefined
  * @returns The program and comments, or undefined when the source cannot be parsed
  */
 export function parseFile(
   parser: ConfigParser,
   source: string,
   jsx = false,
+  pathOnTimeout?: string,
 ): ParsedFile | undefined {
   try {
     const options = jsx
@@ -1274,12 +1348,14 @@ export function parseFile(
       ? { program: file.program, comments: nodeList(file.comments) }
       : undefined;
   } catch (error) {
+    if (error instanceof ConfigParseTimeoutError && pathOnTimeout !== undefined)
+      throw new ConfigParseTimeoutError(error.reason, pathOnTimeout);
     if (error instanceof SyntaxError || error instanceof RangeError) return undefined;
     throw error;
   }
 }
 
-function failedAst(reason: string, line: number): ConfigAst {
+function failedAst(reason: string, line: number, timeout?: ConfigParseTimeoutReason): ConfigAst {
   return {
     references: new Set(),
     calls: new Set(),
@@ -1297,7 +1373,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     sessionOptions: unknownSessionOptions('unconfirmed'),
     tokenOnlyAuth: false,
     openApiSecurity: 'absent',
-    undecidable: { reason, line },
+    undecidable: { reason, line, ...(timeout === undefined ? {} : { timeout }) },
   };
 }
 
@@ -1312,16 +1388,16 @@ function starterOwnedPackages(state: WalkState): ReadonlySet<string> {
   return new Set(used.flatMap(({ arms }) => [...arms.keys()]));
 }
 
-function syntaxErrorLine(error: SyntaxError): number {
-  const loc = (error as SyntaxError & { readonly loc?: { readonly line?: unknown } }).loc;
-  return typeof loc?.line === 'number' ? loc.line : 1;
+function parseErrorLine(error: SyntaxError | RangeError, fallback: number): number {
+  const loc = (error as Error & { readonly loc?: { readonly line?: unknown } }).loc;
+  return typeof loc?.line === 'number' ? loc.line : fallback;
 }
 
 /**
  * Parses and analyses one config without executing it.
  *
- * The parse and every AST walk share one failure boundary so syntax and stack
- * failures become undecidable wiring data rather than a pass.
+ * Syntax and stack failures become undecidable wiring data. A timeout also
+ * marks the source unreadable so callers can report it or refuse an edit.
  *
  * @param source - The already bounded config source
  * @param budget - The diagnosis-wide byte budget
@@ -1390,8 +1466,9 @@ export async function parseConfigAst(
       ...(delegatedCreateApp === undefined ? {} : { delegatedCreateApp }),
     };
   } catch (error) {
+    if (error instanceof ConfigParseTimeoutError) return failedAst(error.reason, 1, error.reason);
     if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;
-    const line = error instanceof SyntaxError ? syntaxErrorLine(error) : state.currentLine;
+    const line = parseErrorLine(error, state.currentLine);
     return failedAst(`could not parse: ${error.message}`, line);
   }
 }

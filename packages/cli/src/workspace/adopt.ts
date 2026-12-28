@@ -27,7 +27,11 @@
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import { CONFIG_MODULE } from '../constants.ts';
-import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
+import {
+  ConfigParseTimeoutError,
+  loadConfigParser,
+  parseConfigAst,
+} from '../diagnostics/config-ast.ts';
 import { isCoveredDotenvName } from '../templates/env-file.ts';
 import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
 import {
@@ -303,7 +307,10 @@ export async function planAdoption(
     source = '';
   }
   const config = readAdoptedConfig(await loadConfigParser(), source);
-  const { emptyStaticDiscovery } = await parseConfigAst(source);
+  const ast = await parseConfigAst(source);
+  if (ast.undecidable?.timeout !== undefined)
+    throw new ConfigParseTimeoutError(ast.undecidable.timeout, 'setu.config.ts');
+  const { emptyStaticDiscovery } = ast;
   const credentials = credentialsEntry(config, memberRoot);
   if (credentials.note !== undefined) notes.push(credentials.note);
   const entries =

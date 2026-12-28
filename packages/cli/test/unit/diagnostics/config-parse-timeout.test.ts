@@ -1,0 +1,359 @@
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+import { runCli } from '../../../src/cli.ts';
+import {
+  CONFIG_PARSER_OPTIONS,
+  ConfigParseTimeoutError,
+  createConfigParseBudget,
+  loadConfigParser,
+  parseConfigAst,
+  parseFile,
+  withConfigParseTimeBudget,
+  type ConfigParser,
+} from '../../../src/diagnostics/config-ast.ts';
+import { detectMessagingHost } from '../../../src/diagnostics/messaging-host.ts';
+import { compareManagedFiles } from '../../../src/diagnostics/managed-files.ts';
+import { registrationFacts } from '../../../src/diagnostics/hand-registration.ts';
+import { parsesCleanly } from '../../../src/utils/esbuild-guard.ts';
+import { readImportSpecifiers } from '../../../src/utils/import-specifiers.ts';
+import { importOrigins } from '../../../src/utils/import-origins.ts';
+import { duplicateIdentifier } from '../../../src/utils/template-identifiers.ts';
+import { projectFiles, resolveHost } from '../../../src/templates/project-files.ts';
+import { CLASS_BASED_TEMPLATE } from '../../../src/templates/class-based.ts';
+import { REST_TEMPLATE } from '../../../src/templates/rest.ts';
+import { readPluginReach } from '../../../src/workspace/config-graph.ts';
+import { createFakeFs } from '../../fixtures/fake-fs.ts';
+
+const { heldSource, holdParse, clockShift, parseControl } = vi.hoisted(() => ({
+  heldSource: '/* wait for the parser */',
+  clockShift: { ms: 0, onNextHold: 0 },
+  parseControl: { canHold: (): boolean => true },
+  holdParse: (): undefined => {
+    const deadline = process.hrtime.bigint() + 250_000_000n;
+    while (process.hrtime.bigint() < deadline) {
+      // Keep doing synchronous work until the VM interrupts or the probe ends.
+    }
+    return undefined;
+  },
+}));
+
+vi.mock('node:vm', async (original) => {
+  const vm = await original<typeof import('node:vm')>();
+  return {
+    ...vm,
+    runInNewContext: vi.fn<typeof vm.runInNewContext>((code, context, options) =>
+      vm.runInNewContext(code, context, {
+        ...(typeof options === 'object' ? options : {}),
+        timeout: Math.min(50, typeof options === 'object' ? (options.timeout ?? 50) : 50),
+      }),
+    ),
+  };
+});
+
+vi.mock('@babel/parser', async (original) => {
+  const parser = await original<typeof import('@babel/parser')>();
+  return {
+    ...parser,
+    parse: vi.fn<ConfigParser['parse']>((source, options) => {
+      if (source.includes(heldSource) && parseControl.canHold()) {
+        clockShift.ms += clockShift.onNextHold;
+        clockShift.onNextHold = 0;
+        holdParse();
+      }
+      return parser.parse(source, options);
+    }),
+  };
+});
+
+const DIR = '/work/svc';
+const UNREADABLE = 'took longer than 5 seconds to parse';
+
+function project(files: Record<string, string>, template = REST_TEMPLATE) {
+  const scaffold = projectFiles('svc', 'node', resolveHost(template, 'node'));
+  const fs = createFakeFs({
+    ...Object.fromEntries(scaffold.map((file) => [`${DIR}/${file.path}`, file.contents])),
+    ...Object.fromEntries(
+      Object.entries(files).map(([path, source]) => [`${DIR}/${path}`, source]),
+    ),
+  });
+  const output: string[] = [];
+  return {
+    fs,
+    output,
+    run: (argv: readonly string[]) =>
+      runCli(argv, {
+        fs,
+        cwd: DIR,
+        now: () => 0,
+        log: (line) => void output.push(line),
+        error: (line) => void output.push(line),
+      }),
+  };
+}
+
+describe('config parser timeout', () => {
+  it('keeps the project source and parser options in the closure', async () => {
+    const source = 'export const message = "project text";';
+    const result = (await import('@babel/parser')).parse(source, CONFIG_PARSER_OPTIONS);
+    const parse = vi.fn<ConfigParser['parse']>(() => result);
+    const parser = await loadConfigParser(() => Promise.resolve({ parse }), 50);
+    expect(parser.parse(source, CONFIG_PARSER_OPTIONS)).toBe(result);
+    const [script, context, options] = vi.mocked(runInNewContext).mock.lastCall!;
+    expect(script).toBe('parse()');
+    expect(Object.keys(context ?? {})).toEqual(['parse']);
+    expect(context).toEqual({ parse: expect.any(Function) });
+    expect(options).toEqual({ timeout: 50 });
+    expect(parse).toHaveBeenCalledExactlyOnceWith(source, CONFIG_PARSER_OPTIONS);
+  });
+
+  it.each([SyntaxError, RangeError])('preserves the original %s and its line', async (Kind) => {
+    const original = Object.assign(new Kind('cannot parse'), { loc: { line: 4 } });
+    const loader = (): Promise<ConfigParser> =>
+      Promise.resolve({
+        parse: () => {
+          throw original;
+        },
+      });
+    const parser = await loadConfigParser(loader, 50);
+    try {
+      parser.parse('source');
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBe(original);
+      expect(error).toBeInstanceOf(Kind);
+      expect(error).toHaveProperty('loc.line', 4);
+    }
+    expect(parseFile(parser, 'source')).toBeUndefined();
+    await expect(parseConfigAst('source', undefined, loader)).resolves.toMatchObject({
+      undecidable: { line: 4 },
+    });
+  });
+
+  it('only spends the allowance on timed-out parses and stops before trying more files', async () => {
+    const { parse } = await import('@babel/parser');
+    let tick = 0;
+    const parser = await loadConfigParser(
+      () =>
+        Promise.resolve({
+          parse: (input, options) => {
+            tick += 30;
+            return parse(input, options);
+          },
+        }),
+      50,
+    );
+    withConfigParseTimeBudget(() => {
+      // Normal parsing spends 60 ms of clock time and keeps the whole timeout allowance.
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => tick);
+      try {
+        expect(parser.parse('const first = true;').program.body).toHaveLength(1);
+        expect(parser.parse('const second = true;').program.body).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(() => parser.parse(heldSource)).toThrow(ConfigParseTimeoutError);
+      const attempts = vi.mocked(runInNewContext).mock.calls.length;
+      expect(() => parser.parse('const third = true;')).toThrow(/budget was exhausted/);
+      expect(runInNewContext).toHaveBeenCalledTimes(attempts);
+    }, 40);
+    expect(parser.parse('const third = true;').program.body).toHaveLength(1);
+  });
+
+  it('names the config and reports the time in the existing check finding', async () => {
+    const p = project({ 'setu.config.ts': heldSource });
+    expect(await p.run(['check', '--json'])).toBe(1);
+    const output = p.output.join('\n');
+    expect(output).toContain('setu.E012');
+    expect(output).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+    expect(output).not.toMatch(/syntax error/i);
+  });
+
+  it('starts the timeout allowance again for a second CLI invocation', async () => {
+    const first = project({ 'setu.config.ts': heldSource });
+    const second = project({ 'setu.config.ts': heldSource });
+    clockShift.onNextHold = 21_000;
+    const actualNow = performance.now.bind(performance);
+    const clock = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => actualNow() + clockShift.ms);
+    try {
+      expect(await first.run(['check'])).toBe(1);
+      expect(first.output.join('\n')).toContain(UNREADABLE);
+      expect(await second.run(['check'])).toBe(1);
+      expect(second.output.join('\n')).toContain(UNREADABLE);
+    } finally {
+      clock.mockRestore();
+      clockShift.ms = 0;
+      clockShift.onNextHold = 0;
+    }
+  });
+
+  it('leaves test support unreadable while adding database support', async () => {
+    const path = 'test/support/app.ts';
+    const support = `assertTestDatabase();\n${heldSource}`;
+    const p = project({ [path]: support });
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.output.join('\n')).toContain(`${path} was edited, so it was left alone`);
+    expect(p.fs.read(`${DIR}/${path}`)).toBe(support);
+  });
+
+  it('refuses a kept Drizzle configuration it cannot read even with a dialect flag', async () => {
+    const p = project({ 'drizzle.config.ts': heldSource });
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes']),
+    ).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read drizzle.config.ts: ${UNREADABLE}.`);
+    expect(p.fs.read(`${DIR}/drizzle.config.ts`)).toBe(heldSource);
+    expect(p.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses to plan session settings from an unreadable configuration', async () => {
+    const p = project({ 'setu.config.ts': heldSource });
+    expect(await p.run(['add', 'session', '--yes'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+    expect(p.fs.projectWrites).toEqual([]);
+  });
+
+  it.each([
+    ['the bus configuration', 'setu.config.ts'],
+    ['the development entry', 'main.dev.ts'],
+  ])('refuses adoption when it cannot read %s', async (_label, path) => {
+    const p = project({ [path]: heldSource });
+    expect(await p.run(['adopt'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
+    expect(p.fs.read(`${DIR}/${path}`)).toBe(heldSource);
+    expect(p.fs.projectWrites).toEqual([]);
+  });
+
+  it.each([
+    ['the config', 'setu.config.ts', REST_TEMPLATE],
+    ['a module declaration', 'src/modules/accounts/accounts.module.ts', CLASS_BASED_TEMPLATE],
+  ] as const)(
+    'refuses module generation when it cannot read %s',
+    async (_label, path, template) => {
+      const p = project({ [path]: heldSource }, template);
+      expect(await p.run(['generate', 'module', 'orders'])).toBe(1);
+      expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
+      expect(p.fs.projectWrites).toEqual([]);
+    },
+  );
+
+  it('reports an unreadable config when it checks wiring after writing the first module', async () => {
+    const p = project({});
+    const path = `${DIR}/setu.config.ts`;
+    await p.fs.writeFile(path, new TextEncoder().encode(`${p.fs.read(path)}\n${heldSource}\n`));
+    const index = `${DIR}/src/modules/orders/index.ts`;
+    parseControl.canHold = () => p.fs.has(index);
+    try {
+      expect(await p.run(['generate', 'module', 'orders'])).toBe(1);
+      expect(p.fs.has(index)).toBe(true);
+      expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+    } finally {
+      parseControl.canHold = () => true;
+    }
+  });
+
+  it('leaves the barrels alone when sync cannot read the configuration', async () => {
+    const p = project({ 'setu.config.ts': heldSource });
+    expect(await p.run(['sync'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+    expect(p.fs.projectWrites).toEqual([]);
+  });
+
+  it('names a page that cannot be parsed before inspecting its imports', async () => {
+    const path = 'app/routes/held.tsx';
+    const p = project({ [path]: heldSource });
+    expect(await p.run(['check'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
+  });
+
+  it.each(['src/controllers/held.controller.ts', 'src/controllers/index.ts'])(
+    'reports an unreadable registrar source at %s',
+    async (path) => {
+      const p = project({ [path]: heldSource });
+      expect(await p.run(['check', '--json'])).toBe(1);
+      expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
+    },
+  );
+
+  it('reports a followed module instead of guessing which artifacts it registers', async () => {
+    const path = 'src/plugins.ts';
+    const p = project({
+      'setu.config.ts': "import { plugin } from './src/plugins.ts'; plugin();",
+      [path]: heldSource,
+    });
+    expect(await p.run(['check', '--json'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
+  });
+
+  it('cannot confirm the messaging host from an unreadable configuration', async () => {
+    const p = project({ 'setu.config.ts': heldSource });
+    await expect(
+      detectMessagingHost(p.fs, DIR, new Set(['messaging-plugin'])),
+    ).resolves.toMatchObject({
+      state: 'unreadable',
+    });
+  });
+
+  it('refuses to validate names in a file that times out', () => {
+    expect(() => duplicateIdentifier({ path: 'rendered.ts', contents: heldSource })).toThrow(
+      ConfigParseTimeoutError,
+    );
+  });
+
+  it('reports the managed file whose contents cannot be compared', async () => {
+    await expect(
+      compareManagedFiles(
+        heldSource,
+        'export {};',
+        createConfigParseBudget(),
+        'src/services/index.ts',
+      ),
+    ).rejects.toThrow(`Cannot read src/services/index.ts: ${UNREADABLE}.`);
+  });
+
+  it('reports the unreadable source when following import origins', async () => {
+    const source = "import { plugin } from './src/plugins.ts'; plugin();";
+    const path = 'src/plugins.ts';
+    const fs = createFakeFs({ [`${DIR}/${path}`]: heldSource });
+    const parser = await loadConfigParser();
+    const parsed = parseFile(parser, source);
+    const facts = registrationFacts(source, parsed);
+    await expect(importOrigins(fs, DIR, source, parsed, facts, parser)).rejects.toThrow(
+      `Cannot read ${path}: ${UNREADABLE}.`,
+    );
+  });
+
+  it('refuses to classify the imports of an unreadable file', async () => {
+    await expect(readImportSpecifiers(new Map([['held.ts', heldSource]]))).resolves.toEqual({
+      kind: 'unclassifiable',
+      path: 'held.ts',
+      reason: 'it does not parse',
+    });
+  });
+
+  it('keeps the command allowance in callbacks from the esbuild service', async () => {
+    const config = `${DIR}/setu.config.ts`;
+    const read = (source: string) =>
+      readPluginReach(
+        createFakeFs({ [config]: source }),
+        DIR,
+        config,
+        '@setu-ts/service-discovery-plugin',
+        'ServiceDiscoveryPlugin',
+      );
+    expect((await read('export {};')).unresolved).toEqual([]);
+    await withConfigParseTimeBudget(async () => {
+      const unreadable = [`${config} (does not parse, not read)`];
+      expect((await read(heldSource)).unresolved).toEqual(unreadable);
+      const attempts = vi.mocked(runInNewContext).mock.calls.length;
+      expect((await read('export {};')).unresolved).toEqual(unreadable);
+      expect(runInNewContext).toHaveBeenCalledTimes(attempts);
+    }, 40);
+  });
+
+  it('keeps unreadable source out of esbuild', async () => {
+    await expect(parsesCleanly('ok.ts', 'export const value = true;')).resolves.toBe(true);
+    await expect(parsesCleanly('held.ts', heldSource)).resolves.toBe(false);
+  });
+});

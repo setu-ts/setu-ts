@@ -32,6 +32,7 @@ import {
   type LexedImports,
 } from '../utils/import-specifiers.ts';
 import { maskComments } from '../devtool/sources.ts';
+import type { ConfigParseTimeoutReason } from './config-ast.ts';
 import { parsesCleanly, SILENCED_WARNINGS } from '../utils/esbuild-guard.ts';
 import { resolveListedDirectory, type ListedCache } from '../utils/listed-path.ts';
 import { memberPath } from '../utils/member-path.ts';
@@ -344,11 +345,16 @@ interface LexedPage {
  *
  * @param path - The page, for its loader
  * @param source - Its contents
+ * @param onTimeout - Records why a timed-out file could not be read
  * @returns The emitted code and its imports, or `unreadable` when the page does not parse or esbuild
  *   or the lexer refuses it
  */
-async function lexPage(path: string, source: string): Promise<LexedPage | 'unreadable'> {
-  if (!(await parsesCleanly(path, source))) return 'unreadable';
+async function lexPage(
+  path: string,
+  source: string,
+  onTimeout?: (path: string, reason: ConfigParseTimeoutReason) => void,
+): Promise<LexedPage | 'unreadable'> {
+  if (!(await parsesCleanly(path, source, undefined, onTimeout))) return 'unreadable';
   let emitted: string;
   let mappings: string;
   try {
@@ -703,9 +709,14 @@ export interface PageImportScan {
  *
  * @param fs - The filesystem to read through
  * @param dir - The project root
+ * @param onTimeout - Records the reason a timed-out page or shared module could not be read
  * @returns The violations and the unreadable pages
  */
-export async function scanPageImports(fs: IFileSystem, dir: string): Promise<PageImportScan> {
+export async function scanPageImports(
+  fs: IFileSystem,
+  dir: string,
+  onTimeout?: (path: string, reason: ConfigParseTimeoutReason) => void,
+): Promise<PageImportScan> {
   const violations: PageImportViolation[] = [];
   const fetches: PageApiFetch[] = [];
   const sharedQueue: SharedReach[] = [];
@@ -740,7 +751,7 @@ export async function scanPageImports(fs: IFileSystem, dir: string): Promise<Pag
     } catch {
       return undefined;
     }
-    return lexPage(path, source);
+    return lexPage(path, source, onTimeout);
   };
   for (const page of walk.pages.sort((a, b) => (a.path < b.path ? -1 : 1))) {
     const loading = shared.take(keyOf(page), () => load(page.path));
@@ -765,7 +776,7 @@ export async function scanPageImports(fs: IFileSystem, dir: string): Promise<Pag
       if (calls !== 'unreadable') append(fetches, calls);
     }
   }
-  const sharedScan = await scanShared(fs, dir, root, projectReal, sharedQueue);
+  const sharedScan = await scanShared(fs, dir, root, projectReal, sharedQueue, onTimeout);
   append(violations, sharedScan.violations);
   append(unreadable, sharedScan.unreadable);
   return { violations, fetches, unreadable };
@@ -1014,6 +1025,7 @@ async function resolveSharedFile(
  * @param root - The project's absolute directory
  * @param projectReal - The canonical project root, null on failure, undefined without realPath
  * @param reached - The imports pages made into `src/shared/`
+ * @param onTimeout - Records why a timed-out shared module could not be read
  * @returns Violations on the shared modules, and the modules it could not read
  */
 async function scanShared(
@@ -1022,6 +1034,7 @@ async function scanShared(
   root: string,
   projectReal: string | null | undefined,
   reached: readonly SharedReach[],
+  onTimeout: ((path: string, reason: ConfigParseTimeoutReason) => void) | undefined,
 ): Promise<{ readonly violations: PageImportViolation[]; readonly unreadable: string[] }> {
   const violations: PageImportViolation[] = [];
   const unreadable: string[] = [];
@@ -1116,7 +1129,7 @@ async function scanShared(
       unreadable.push(file);
       continue;
     }
-    const lexed = await lexPage(file, source);
+    const lexed = await lexPage(file, source, onTimeout);
     if (lexed === 'unreadable' || lexed.lexed.globs === 'unreadable') {
       unreadable.push(file);
       continue;

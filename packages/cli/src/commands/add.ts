@@ -22,6 +22,7 @@ import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
 import {
+  ConfigParseTimeoutError,
   loadConfigParser,
   parseFile,
   parseConfigAst,
@@ -61,6 +62,7 @@ import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
   refuseHeldModule,
   refuseLegacyRegistrations,
+  refuseParseTimeout,
   renderHeldBarrel,
 } from '../diagnostics/render.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
@@ -2512,6 +2514,14 @@ interface BearerOpenApiEdit {
   readonly guidance: 'wired' | 'manual';
 }
 
+/** Reads the config facts used to plan an edit, stopping if the parse times out. */
+async function parseAddConfigAst(source: string): ReturnType<typeof parseConfigAst> {
+  const ast = await parseConfigAst(source);
+  const timeout = ast.undecidable?.timeout;
+  if (timeout !== undefined) throw new ConfigParseTimeoutError(timeout, CONFIG_MODULE);
+  return ast;
+}
+
 /** Plans the options on the same config text as the registration this run writes. */
 async function bearerOpenApiEdit(
   source: string,
@@ -2520,7 +2530,7 @@ async function bearerOpenApiEdit(
   authWillBePrinted: boolean,
 ): Promise<BearerOpenApiEdit | undefined> {
   if (bare !== 'auth-plugin' && bare !== 'openapi-plugin') return undefined;
-  const ast = await parseConfigAst(source);
+  const ast = await parseAddConfigAst(source);
   if (ast.starterCalls.length > 0 || composingStarter(source) !== undefined) return undefined;
   if (ast.openApiSecurity === 'set' || ast.openApiSecurity === 'absent') return undefined;
   const printed = authWillBePrinted && ast.authSignedValuesSource === 'none';
@@ -2535,7 +2545,7 @@ async function bearerOpenApiEdit(
           undefined,
         );
   // The edit is kept only when the parser finds the options in what it produced.
-  return edited === undefined || (await parseConfigAst(edited)).openApiSecurity !== 'set'
+  return edited === undefined || (await parseAddConfigAst(edited)).openApiSecurity !== 'set'
     ? { guidance: 'manual' }
     : { source: edited, guidance: 'wired' };
 }
@@ -4169,11 +4179,11 @@ async function rememberOfferings(
   } catch {
     // A project whose configuration cannot be read keeps the plugin's default.
   }
-  // A `maxAge` the CLI cannot read offers the plugin's default floor: the CLI
-  // cannot prove a higher one, and the interactive list only narrows what
-  // `--remember` accepts on the command line.
+  // When the parse finishes but cannot confirm `maxAge`, use the plugin's
+  // default floor. The interactive list only narrows what `--remember`
+  // accepts on the command line.
   const reading =
-    config === undefined ? undefined : (await parseConfigAst(config)).sessionOptions.maxAge;
+    config === undefined ? undefined : (await parseAddConfigAst(config)).sessionOptions.maxAge;
   const maxAge = reading?.kind === 'seconds' ? reading.seconds : SESSION_DEFAULT_MAX_AGE_SECONDS;
   const allowed = REMEMBER_PRESETS.filter((preset) => preset.seconds >= maxAge);
   return allowed.length === 0 ? [] : ['unset', ...allowed.map((preset) => String(preset.seconds))];
@@ -5283,7 +5293,7 @@ async function addOne(
   // asks the same facts whether the registration is a direct call.
   const optionFacts =
     (bare === 'auth-plugin' || bare === 'session-plugin') && configText !== undefined
-      ? await parseConfigAst(configText)
+      ? await parseAddConfigAst(configText)
       : undefined;
   // Where the config AST found an auth or session registration: a direct call
   // or one it cannot read means the wiring note never names the starter's arm.
@@ -5747,7 +5757,7 @@ async function addOne(
   // config AST's fact and never by a separate text scan.
   const cloudflareMessaging =
     runtime === 'cloudflare-workers' && bare === 'messaging-plugin' && configText !== undefined
-      ? (await parseConfigAst(configText)).cloudflareMessaging
+      ? (await parseAddConfigAst(configText)).cloudflareMessaging
       : false;
 
   let configSource: string | undefined;
@@ -5774,7 +5784,7 @@ async function addOne(
       // unconfirmed registration withholds every edit, so the merge is only
       // attempted where this command may write the configuration at all.
       const existingOpenApi =
-        bare === 'openapi-plugin' ? (await parseConfigAst(config)).openApiSecurity : 'absent';
+        bare === 'openapi-plugin' ? (await parseAddConfigAst(config)).openApiSecurity : 'absent';
       const signedValuesEdit =
         signedValuesSeam === undefined ||
         configRetargeted ||
@@ -5945,7 +5955,7 @@ async function addOne(
     !signedValuesLanded &&
     !configRetargeted &&
     configSource !== undefined
-      ? await parseConfigAst(configSource)
+      ? await parseAddConfigAst(configSource)
       : undefined;
   const signedValuesFact: AuthSignedValuesState = signedValuesAst?.authSignedValues ?? 'absent';
   const signedValuesSource: FactSource = signedValuesAst?.authSignedValuesSource ?? 'none';
@@ -6607,6 +6617,7 @@ async function addOne(
     // The example page is a controller, so it follows the controller rule: a
     // flat project keeps it in src/controllers/, a modular one in a module.
     const diagnosis = await diagnoseProject(deps.fs, dir, await detectPlugins(deps.fs, dir));
+    if (refuseParseTimeout(diagnosis, deps.error)) return EXIT_ERROR;
     const module = typeof moduleFlag === 'string' ? moduleFlag : undefined;
     if (module !== undefined && diagnosis.modules.length === 0) {
       deps.error(
@@ -6675,8 +6686,14 @@ async function addOne(
       const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
       const same =
         read.kind === 'source' &&
-        (await compareManagedFiles(read.source, registration.contents, createConfigParseBudget()))
-          .kind === 'same';
+        (
+          await compareManagedFiles(
+            read.source,
+            registration.contents,
+            createConfigParseBudget(),
+            moduleIndexPath,
+          )
+        ).kind === 'same';
       if (read.kind !== 'source' || !same) {
         const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
         if (plan.kind === 'hold')
