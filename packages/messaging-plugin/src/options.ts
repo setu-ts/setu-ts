@@ -73,6 +73,28 @@ function checkName(name: string, value: unknown): void {
 }
 
 /**
+ * Refuses a queue name with half of a surrogate pair. Every such half is sent
+ * as the same replacement character, so the server would know another name than
+ * the application, and two names could become one group.
+ *
+ * @param name - What the caller calls it
+ * @param queue - The name
+ * @returns Nothing
+ * @throws {TypeError} When it is not well-formed Unicode
+ */
+export function checkQueueText(name: string, queue: string): void {
+  if (!queue.isWellFormed()) {
+    throw new TypeError(`messaging-plugin: '${name}' must be well-formed Unicode text`);
+  }
+}
+
+/** Checks the `defaultQueue` of an external broker. */
+function checkDefaultQueue(value: unknown): void {
+  const queue = checks.text('defaultQueue', value);
+  if (queue !== undefined) checkQueueText('defaultQueue', queue);
+}
+
+/**
  * Refuses subscription options of the wrong kind. Every broker's subscriptions
  * and responders go through here, before anything is declared.
  *
@@ -80,12 +102,15 @@ function checkName(name: string, value: unknown): void {
  * @param at - What the caller calls them, for the refusal text
  * @returns Nothing
  * @throws {TypeError} When the options are no object, `queue` is not a non-blank
- *   string, or `fanOut` is given and not `true`
+ *   string of well-formed Unicode, or `fanOut` is given and not `true`
  */
 export function checkSubscribeOptions(options: unknown, at = 'options'): void {
   const given = checks.object(at, options as { queue?: unknown; fanOut?: unknown } | undefined);
   if (given === undefined) return;
-  if (given.queue !== undefined) checkName(`${at}.queue`, given.queue);
+  if (given.queue !== undefined) {
+    checkName(`${at}.queue`, given.queue);
+    checkQueueText(`${at}.queue`, given.queue as string);
+  }
   if (given.fanOut !== undefined && given.fanOut !== true) {
     throw new TypeError(
       `messaging-plugin: '${at}.fanOut' must be true or left out; ` +
@@ -230,7 +255,7 @@ const REDIS_COUNTS = {
 export function checkRedisStreamsOptions(options: RedisStreamsOptions | undefined): void {
   const given = checks.object('options', options);
   checks.text('url', given?.url);
-  checks.text('defaultQueue', given?.defaultQueue);
+  checkDefaultQueue(given?.defaultQueue);
   checks.timerMs('pollIntervalMs', given?.pollIntervalMs);
   checks.timerMs('blockSizeMs', given?.blockSizeMs, { zero: true });
   for (const [name, most] of Object.entries(REDIS_COUNTS)) {
@@ -259,7 +284,7 @@ export function checkRabbitMqOptions(options: RabbitMqOptions | undefined): void
   const given = checks.object('options', options);
   checks.text('url', given?.url);
   checks.text('exchangeName', given?.exchangeName);
-  checks.text('defaultQueue', given?.defaultQueue);
+  checkDefaultQueue(given?.defaultQueue);
   checks.boolean('persistentMessages', given?.persistentMessages);
 }
 
@@ -274,7 +299,7 @@ export function checkRabbitMqOptions(options: RabbitMqOptions | undefined): void
 export function checkNatsOptions(options: NatsOptions | undefined): void {
   const given = checks.object('options', options);
   checks.text('url', given?.url);
-  checks.text('defaultQueue', given?.defaultQueue);
+  checkDefaultQueue(given?.defaultQueue);
   checks.text('streamName', given?.streamName);
   names('streamSubjects', given?.streamSubjects);
   checks.func('headersFactory', given?.headersFactory);
@@ -293,7 +318,7 @@ export function checkKafkaOptions(options: KafkaOptions | undefined): void {
   const given = checks.object('options', options);
   names('brokers', given?.brokers);
   checks.text('clientId', given?.clientId);
-  checks.text('defaultQueue', given?.defaultQueue);
+  checkDefaultQueue(given?.defaultQueue);
   checks.text('replyTopic', given?.replyTopic);
   checks.object('retry', given?.retry);
 }
@@ -318,7 +343,7 @@ export function checkPubSubOptions(options: PubSubOptions | undefined): void {
   const given = checks.object('options', options);
   checkCredential('projectId', given?.projectId);
   checks.text('deadLetterTopic', given?.deadLetterTopic);
-  checks.text('defaultQueue', given?.defaultQueue);
+  checkDefaultQueue(given?.defaultQueue);
   checks.text('replyTopic', given?.replyTopic);
   checks.boolean('enableMessageOrdering', given?.enableMessageOrdering);
 }
@@ -336,7 +361,7 @@ export function checkServiceBusOptions(options: ServiceBusOptions | undefined): 
   const given = checks.object('options', options);
   checkCredential('connectionString', given?.connectionString);
   checkCredential('adminConnectionString', given?.adminConnectionString);
-  checks.text('defaultQueue', given?.defaultQueue);
+  checkDefaultQueue(given?.defaultQueue);
   checks.text('replyTopic', given?.replyTopic);
   const retry = checks.object('retryOptions', given?.retryOptions);
   checks.oneOf('retryOptions.mode', retry?.mode, ['fixed', 'exponential']);

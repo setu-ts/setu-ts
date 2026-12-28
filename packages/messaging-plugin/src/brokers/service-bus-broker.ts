@@ -58,7 +58,7 @@ import {
   SHUTDOWN_DRAIN_MS,
 } from './handler-drain.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
-import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import { PublishTimeoutError, ReplyInboxUnavailableError } from '../errors.ts';
@@ -1159,7 +1159,6 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     this.#adminConnectionString = options?.adminConnectionString ?? options?.connectionString ?? '';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? DEFAULT_QUEUE;
-    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#logger = guardLogger(options?.logger);
     this.#retryOptions = options?.retryOptions;

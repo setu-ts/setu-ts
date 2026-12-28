@@ -212,7 +212,8 @@ connects.
 
 | Argument                                          | Accepted                               |
 | ------------------------------------------------- | -------------------------------------- |
-| a topic, and `queue` of a subscription            | non-blank text                         |
+| a topic                                           | non-blank text                         |
+| `queue` of a subscription, `defaultQueue`         | non-blank, well-formed Unicode text    |
 | `fanOut` of a subscription                        | `true`, or left out                    |
 | `timeoutMs` of `request`                          | a whole number from 1 to 2147483647    |
 | `streamSubjects` (NATS), `brokers` (Kafka)        | a list with at least one name          |

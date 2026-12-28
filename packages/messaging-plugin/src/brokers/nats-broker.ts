@@ -64,7 +64,7 @@ import {
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
 import { serializeMessage } from './serialized-message.ts';
-import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
 import { isReplyOutage } from './reply-outage.ts';
 
 /** Consumer metadata key recording the raw queue a consumer was created for (M101b). */
@@ -379,13 +379,13 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param options - NATS connection and configuration options
    * @throws {RangeError} If a reconnect or publish bound, `consumerRetry` or
    *   `concurrency` is invalid
-   * @throws {TypeError} If `defaultQueue` is not well-formed Unicode
+   * @throws {TypeError} If an option has the wrong type, or `defaultQueue` is not
+   *   well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: NatsOptions) {
     checkNatsOptions(options);
     this.#reconnect = resolveNatsReconnect(options);
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
-    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#runtime = runtime;
     this.#serializer = serializer;

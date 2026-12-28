@@ -73,7 +73,7 @@ import {
   SHUTDOWN_DRAIN_MS,
 } from './handler-drain.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
-import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import { ReconnectSupervisor } from '@setu-ts/common';
@@ -822,7 +822,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param runtime - Runtime services for uuid, timestamps, and timers
    * @param serializer - Serializer for message payloads
    * @param options - RabbitMQ connection and configuration options
-   * @throws {TypeError} If `defaultQueue` is not well-formed Unicode
+   * @throws {TypeError} If an option has the wrong type, or `defaultQueue` is not
+   *   well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RabbitMqOptions) {
     checkRabbitMqOptions(options);
@@ -834,7 +835,6 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     registerRoutedPublish(this, () => this.#confirmed && isCloseObservable(this.#channel));
     this.#exchangeName = options?.exchangeName ?? 'messaging';
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
-    checkQueueText(this.#defaultQueue, 'defaultQueue');
     // Refused here rather than at the first channel operation, which would
     // leave the channel waiting for a reply forever (see fitsAmqpShortString).
     if (!fitsAmqpShortString(this.#exchangeName)) {

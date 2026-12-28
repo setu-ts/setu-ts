@@ -338,6 +338,7 @@ describe('declared entries', () => {
     ['subscriptions[1].handler', { topic: 'orders' }],
     ['subscriptions[1].options', { ...entry, options: 'orders' }],
     ['subscriptions[1].options.queue', { ...entry, options: { queue: '' } }],
+    ['subscriptions[1].options.queue', { ...entry, options: { queue: 'a\ud800' } }],
     ['subscriptions[1].options.fanOut', { ...entry, options: { fanOut: 'true' } }],
   ])('refuses %s, whether given or made by a factory', async (name, wrong) => {
     const definition = wrong as SubscriptionDefinition;
@@ -347,6 +348,16 @@ describe('declared entries', () => {
     });
     await expect(app.start()).rejects.toThrow(`'${name}'`);
   });
+
+  it.each(['redis-streams', 'rabbitmq', 'nats', 'kafka', 'pubsub', 'service-bus'] as const)(
+    'refuse a defaultQueue for %s that is not well-formed text',
+    (broker) => {
+      const create = (defaultQueue: string): IPlugin =>
+        MessagingPlugin({ broker, defaultQueue, projectId: 'p' } as MessagingPluginOptions);
+      expect(() => create('a\ud800')).toThrow("'defaultQueue' must be well-formed Unicode text");
+      expect(() => create('caf\u00e9')).not.toThrow();
+    },
+  );
 
   it('refuses a behaviour without handle, whether given or made by a factory', async () => {
     const wrong = {} as never;
@@ -441,6 +452,7 @@ describe.each(callers)('subscribing and asking on %s', (_name, make) => {
       ['options', 'orders'],
       ['queue', ''],
       ['queue', ' '],
+      ['queue', 'a\ud800'],
       ['queue', 7],
       ['queue', null],
       ['fanOut', 'true'],

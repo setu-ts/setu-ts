@@ -53,7 +53,7 @@ import { createStreamReader, forceClose } from './redis-streams-reader.ts';
 import { trimHandledEntries } from './redis-streams-trim.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
 import { serializeMessage } from './serialized-message.ts';
-import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
 import { isReplyOutage } from './reply-outage.ts';
 
 /**
@@ -269,7 +269,6 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#url = options?.url ?? 'redis://localhost:6379';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
-    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#pollIntervalMs = options?.pollIntervalMs ?? 100;
     this.#blockSizeMs = options?.blockSizeMs ?? 100;
     this.#retry = resolveRedisRetry(options?.consumerRetry);

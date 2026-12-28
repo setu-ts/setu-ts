@@ -5,6 +5,7 @@
  *
  * @module
  */
+import { checkQueueText } from '../options.ts';
 import type { ISubscription, SubscribeOptions } from '@setu-ts/common';
 import { QueueTopicConflictError, SharedDefaultQueueError } from '../errors.ts';
 
@@ -19,21 +20,6 @@ export interface SubscriptionClaim {
   readonly kind: 'subscribe' | 'respond';
   /** The options the caller passed. */
   readonly options?: SubscribeOptions | undefined;
-}
-
-/**
- * Refuses a queue name with half of a surrogate pair. Every such half is sent
- * as the same replacement character, so the server would know another name than
- * the application, and two names could become one group.
- *
- * @param queue - The name
- * @param option - What the caller calls it
- * @throws {TypeError} When it is not well-formed Unicode
- */
-export function checkQueueText(queue: string, option: string): void {
-  if (!queue.isWellFormed()) {
-    throw new TypeError(`messaging: ${option} must be well-formed Unicode text`);
-  }
 }
 
 interface QueueOwner {
@@ -96,7 +82,7 @@ export class SubscriptionRegistry {
           'messaging: queue must be a non-empty string; leave it out for the default queue',
         );
       }
-      checkQueueText(queue, 'queue');
+      checkQueueText('queue', queue);
       let owner = this.#queues.get(queue);
       if (owner !== undefined && owner.topic !== topic) {
         throw new QueueTopicConflictError(queue, owner.topic, topic);

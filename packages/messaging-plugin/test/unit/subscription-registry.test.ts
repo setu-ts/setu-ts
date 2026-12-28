@@ -64,7 +64,7 @@ describe('subscription rules shared by the brokers', () => {
     const registry = new SubscriptionRegistry();
     for (const queue of ['\ud800', 'a\udc00b']) {
       expect(() => registry.claim(sub('a', { queue }))).toThrow(
-        new TypeError('messaging: queue must be well-formed Unicode text'),
+        new TypeError("messaging-plugin: 'queue' must be well-formed Unicode text"),
       );
     }
     expect(() => registry.claim(sub('a', { queue: 'caf\u00e9 \ud83d\ude00' }))).not.toThrow();
@@ -81,7 +81,7 @@ describe('subscription rules shared by the brokers', () => {
     const create = (defaultQueue: string): unknown =>
       new Broker(createFakeRuntime(), new JsonSerializer(), { defaultQueue, projectId: 'p' });
     expect(() => create('a\ud800')).toThrow(
-      new TypeError('messaging: defaultQueue must be well-formed Unicode text'),
+      new TypeError("messaging-plugin: 'defaultQueue' must be well-formed Unicode text"),
     );
     expect(() => create('a')).not.toThrow();
   });

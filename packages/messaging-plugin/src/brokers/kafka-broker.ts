@@ -47,7 +47,7 @@ import { classifyPublishFailure } from './kafka-faults.ts';
 import { deadTopicName, isMissingForGood, type KafkaDeadRecord } from './kafka-dead-topic.ts';
 import { type KafkaBatchRecord, KafkaDelivery, type KafkaEachBatchPage } from './kafka-delivery.ts';
 import { kafkaLogCreator } from './kafka-log.ts';
-import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
+import { SubscriptionRegistry } from './subscription-registry.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { ReconnectSupervisor } from '@setu-ts/common';
@@ -599,7 +599,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @param runtime - Runtime services for uuid, timestamps, and timers
    * @param serializer - Serializer for message payloads
    * @param options - Kafka connection and configuration options
-   * @throws {TypeError} If `defaultQueue` is not well-formed Unicode
+   * @throws {TypeError} If an option has the wrong type, or `defaultQueue` is not
+   *   well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: KafkaOptions) {
     checkKafkaOptions(options);
@@ -609,7 +610,6 @@ export class KafkaBroker implements MessageBrokerAdapter {
     this.#clientId = options?.clientId ?? 'messaging-client';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
-    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#retry = options?.retry;
     this.#subscribeRetry = resolveSubscribeRetry(options?.retry);
