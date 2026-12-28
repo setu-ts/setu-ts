@@ -48,6 +48,13 @@ function signsOutByClear(session: Session): boolean {
   return session.wasCleared && holdsOnlyReservedKeys(session.snapshot().data);
 }
 
+/** Whether the request signs a stored session out: `clear()` or a new id, and no key of its own left. */
+function signsOut(session: Session): boolean {
+  return (
+    (session.wasCleared || session.wasRegenerated) && holdsOnlyReservedKeys(session.snapshot().data)
+  );
+}
+
 /**
  * The two revocation marker kinds. `revoked` is written for a sign-out (`destroy()`, or a commit
  * that moves a stored session back into the cookie) and for a commit that reached its fence past
@@ -388,7 +395,11 @@ export class SessionService implements ISessionService {
           Promise.all([this.#hasMarker(source, ['revoked']), store.read(source)]),
         );
         // The row itself says so when a sign-out could not delete it.
-        if (revoked || row?.[MARKER_FIELD] === 'revoked') return this.#refused(ctx);
+        if (revoked || row?.[MARKER_FIELD] === 'revoked') {
+          // That sign-out may have failed before it reached a renewed session; this one retries.
+          if (signsOut(session)) await this.#revoke(source, 'revoked');
+          return this.#refused(ctx);
+        }
         // Another regeneration may have replaced the row. It writes its link before it deletes the
         // row, so the link is read after the row. A `superseded` marker alone does not show that:
         // a regeneration that failed writes one too.
@@ -724,13 +735,13 @@ export class SessionService implements ISessionService {
 
   /**
    * Awaits a store read a commit makes before it revokes anything. When the read fails and the
-   * request is a sign-out by `clear()`, the session is still revoked, and the read's error is thrown.
+   * request is a sign-out, the session is still revoked, and the read's error is thrown.
    */
   async #orSignOut<T>(session: Session, read: Promise<T>): Promise<T> {
     try {
       return await read;
     } catch (error) {
-      if (signsOutByClear(session)) {
+      if (signsOut(session)) {
         await this.#revoke(session.loadedId, 'revoked').catch(() => undefined);
       }
       throw error;

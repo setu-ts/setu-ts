@@ -99,6 +99,13 @@ const SIGN_OUTS: readonly [string, (request: Request) => void][] = [
       session.regenerate();
     },
   ],
+  [
+    'delete() and regenerate()',
+    ({ session }) => {
+      session.delete('userId');
+      session.regenerate();
+    },
+  ],
 ];
 
 const FAULTS: readonly [string, (step: Step, key: string) => boolean][] = [
@@ -266,6 +273,8 @@ describe('a commit whose first store read fails', () => {
     ['clear()', 'snapshot', 'row', row],
     ['clear() and regenerate()', 'changes', 'row', row],
     ['clear() and regenerate()', 'changes', 'marker', marker],
+    ['delete() and regenerate()', 'changes', 'row', row],
+    ['delete() and regenerate()', 'changes', 'marker', marker],
   ] as const)(
     'ends the session of a sign-out by %s (%s commits, %s read)',
     async (how, storeCommit, _read, fails) => {
@@ -303,6 +312,37 @@ describe('a commit whose first store read fails', () => {
     await expect(request.commit()).rejects.toThrow('read failed');
     f.store.fails = () => false;
     expect(await f.user(f.cookie)).toBe('u1');
+  });
+});
+
+describe('a sign-out after another one that could not reach the renewed session', () => {
+  it.each(SIGN_OUTS)('ends the renewed session (%s)', async (_name, act) => {
+    const f = await setUp();
+    const first = await f.open(f.cookie);
+    const second = await f.open(f.cookie);
+    const renewed = await renew(f, f.cookie);
+    first.session.destroy();
+    f.store.fails = (step, key) => step === 'destroy' || !isRow(key);
+    await expect(first.commit()).rejects.toThrow('failed');
+    f.store.fails = () => false;
+    expect(await f.user(renewed.cookie)).toBe('u1');
+    act(second);
+    await second.commit();
+    expect(await f.user(renewed.cookie)).toBeUndefined();
+  });
+
+  it('is not one when the second request only renews', async () => {
+    const f = await setUp();
+    const first = await f.open(f.cookie);
+    const second = await f.open(f.cookie);
+    const renewed = await renew(f, f.cookie);
+    first.session.destroy();
+    f.store.fails = (step, key) => step === 'destroy' || !isRow(key);
+    await expect(first.commit()).rejects.toThrow('failed');
+    f.store.fails = () => false;
+    second.session.regenerate();
+    expect(await second.commit()).toBe('refused');
+    expect(await f.user(renewed.cookie)).toBe('u1');
   });
 });
 

@@ -112,7 +112,9 @@ keeps its own and the user can try again. Its remaining steps are still attempte
   succeeds or its row expires. With `restoreRevocationCheck: true` a stored marker ends it too.
 
 A regeneration whose delete fails throws too, and ends only the old id, when the store accepts the
-overwrite. One that fails at a read before that leaves the old session valid.
+overwrite. When the store cannot be read before the renewal starts, the old session stays valid,
+unless the request is a sign-out. The steps run one after another, so a sign-out against a store
+that does not answer waits for its timeout several times.
 
 **Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
 Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
@@ -150,8 +152,8 @@ marker, but only the stores marked Yes give the full guarantee. Your own store s
 `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids, holding the payload
 `{ "__setu_marker": "revoked" }` (or `"superseded"`, with `"next": "<new id>"` when a regeneration
 replaced the id), or `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. A session id
-whose delete failed holds the first payload too. The cookie strategy has no row to revoke;
-`signIn.sessionStamp` (above) is its answer.
+whose delete failed holds `"revoked"` or `"superseded"` too, without `next`. The cookie strategy has
+no row to revoke; `signIn.sessionStamp` (above) is its answer.
 
 ### Concurrent requests
 
