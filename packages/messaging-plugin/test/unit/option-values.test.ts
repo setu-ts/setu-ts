@@ -512,7 +512,7 @@ describe('a custom broker', () => {
     const app = createApplication({
       plugins: [RuntimePlugin(), build(Object.assign((): void => {}, instance))],
     });
-    await expect(app.start()).resolves.toBeDefined();
+    await app.start();
     await app.stop();
   });
 

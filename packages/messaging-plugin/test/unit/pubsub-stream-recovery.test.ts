@@ -18,7 +18,7 @@ describe('a Pub/Sub client that is a function', () => {
     await broker.subscribe('orders', () => {});
     expect(h.opens).toHaveLength(1);
     await broker.disconnect();
-    expect(() => build(() => {})).toThrow("'client.publish'");
+    await expect(build(() => {}).connect()).rejects.toThrow("'client.publish'");
   });
 });
 
