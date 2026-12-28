@@ -217,10 +217,10 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 - To delete a stored response, use `cachedResponseKey` instead of a key you built; delete `HEAD`
   separately.
 - Code that builds a `CachedResponsePayload` needs its new required fields.
-- `cacheApiMiddleware` stores no response whose `Vary` names a request header beyond the ones
-  [its README](../packages/cloudflare-plugin/README.md) lists, such as `Origin` from CORS. Use
-  `cacheMiddleware` for those. Build a custom `key` with `cacheApiKey({ url, tenant, locale })`,
-  with parts of your own in the `url`.
+- Put `cacheApiMiddleware` in front of a middleware that opens a database transaction; inside one it
+  stores nothing.
+- For a `Vary` header [its README](../packages/cloudflare-plugin/README.md) does not list, such as
+  `Origin`, use `cacheMiddleware`. Build a custom `key` with `cacheApiKey({ url, tenant, locale })`.
 
 ### Check code that relies on `getOrSet` and transactions
 

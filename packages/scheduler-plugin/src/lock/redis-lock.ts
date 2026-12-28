@@ -247,12 +247,10 @@ export class RedisLock implements IDistributedLock {
         this.#watch = own = watch;
       },
     );
-    // A client built here is connecting already, so it is ended.
+    // A client built here is connecting already, so it is ended. A given one was not opened yet.
     if (this.#disconnects !== disconnects) {
       try {
-        if (this.#options.client === undefined || closesGivenRedisClient(client)) {
-          await closeOwnedRedisClient(client, false);
-        }
+        if (this.#options.client === undefined) await closeOwnedRedisClient(client, false);
       } finally {
         own?.detach();
         if (own !== undefined && this.#watch === own) this.#watch = undefined;

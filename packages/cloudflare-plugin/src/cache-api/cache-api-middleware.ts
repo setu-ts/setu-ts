@@ -156,9 +156,9 @@ function defaultKey(ctx: IRequestContext, scope: ResponseScope): string | undefi
  *
  * - the request is not a `GET` — the key is a URL string the Cache API resolves
  *   as a GET, so a `POST` could otherwise be answered from a cached `GET`;
- * - a transaction of the default database was open when the request arrived: a stored response is
- *   still replayed, but none is stored, with one warning. Register this middleware before the one
- *   that opens the transaction;
+ * - a database transaction was open when the request arrived: a stored response is still replayed,
+ *   but none is stored, with one warning. Register this middleware before the one that opens the
+ *   transaction. A transaction is not seen when every database instance has a name;
  * - `bypass` returned `true`;
  * - `key` answered `undefined`, as the default one does when no key can keep the request apart
  *   from another: see `cacheApiKey`;
@@ -356,7 +356,7 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
   };
 }
 
-/** Whether a transaction of the default database is open; a named database's is not seen. */
+/** Whether a database transaction is open; none is seen when every database instance has a name. */
 function inTransaction(ctx: IRequestContext): boolean {
   return (
     ctx.services.has(CAPABILITIES.TRANSACTION_SCOPE) &&

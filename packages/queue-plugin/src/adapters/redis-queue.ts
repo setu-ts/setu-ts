@@ -449,9 +449,7 @@ export class RedisQueue implements QueueAdapter {
     // Before the check below, which a second `connect()` triggers too and which stays silent.
     if (this.#disconnects !== disconnects) {
       try {
-        if (this.#injectedClient === undefined || closesGivenRedisClient(client)) {
-          await closeOwnedRedisClient(client, false);
-        }
+        if (this.#injectedClient === undefined) await closeOwnedRedisClient(client, false);
       } finally {
         watch.detach();
       }
@@ -491,7 +489,6 @@ export class RedisQueue implements QueueAdapter {
       if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
       throw error;
     }
-    // That `disconnect()` has already let go of the client and the watch.
     if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
     if (generation !== this.#scheduleConnection) return;
     this.#ready = true;
@@ -998,6 +995,8 @@ export class RedisQueue implements QueueAdapter {
 
     // Fetch current job
     const raw = await this.#client.hget(jobsKey, id);
+    // `disconnect()` may have run during the read.
+    if (!this.#client) throw new Error('RedisQueue is not connected');
     if (raw === null) {
       if (typeof this.#client.eval === 'function') throw new StaleClaimError();
       return;

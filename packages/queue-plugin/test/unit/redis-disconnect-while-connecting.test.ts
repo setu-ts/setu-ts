@@ -276,9 +276,8 @@ describe('RedisQueue disconnect while connecting', () => {
         expect(client.listenerCount('ready')).toBe(0);
       }
       if (raw !== undefined && adapter !== undefined) {
-        // The factory-made adapter is the queue's own and is ended; its raw
-        // client was never opened long enough to be quit.
-        expect(adapter.status).toBe('end');
+        // An adapter that was opening is ended; one not opened yet stays usable.
+        expect(adapter.status).toBe(holds ? 'end' : 'wait');
         expect(raw.isOpen).toBe(false);
         expect(raw.closeCount).toBe(0);
         // Only the adapter's own guard is left, on a client it created before the stop.
@@ -294,9 +293,8 @@ describe('RedisQueue disconnect while connecting', () => {
         expect(builtInstances[0]!.listenerCount('ready')).toBe(0);
       }
 
-      // A later connect works on the client the application still holds and on
-      // a fresh client built from the URL; the factory-made adapter is ended.
-      if (kind !== 'created by a factory') {
+      // A later connect works, except on a factory's adapter that was ended.
+      if (!(kind === 'created by a factory' && holds)) {
         builtState.open = undefined;
         await queue.connect();
         expect(queue.isReady()).toBe(true);
@@ -381,6 +379,27 @@ describe('RedisQueue disconnect while connecting', () => {
     await queue.disconnect();
     expect(client.listenerCount('error')).toBe(0);
   });
+
+  it.each([
+    ['a stored job', JSON.stringify({ id: 'j1', name: 'mail', data: {}, attempts: 1 })],
+    ['no job', null],
+  ])(
+    'a requeue that reads %s while the queue disconnects is refused by name',
+    async (_what, raw) => {
+      const read = Promise.withResolvers<string | null>();
+      const client = new FakeIoredis();
+      const zadd = vi.spyOn(client, 'zadd');
+      client.hget = () => read.promise;
+      const queue = new RedisQueue({ client: Object.assign(client, { eval: vi.fn() }) });
+      await queue.connect();
+      const requeued = queue.requeue('mail', 'j1', 0, 1, 'token');
+      const refused = expect(requeued).rejects.toThrow('RedisQueue is not connected');
+      await queue.disconnect();
+      read.resolve(raw);
+      await refused;
+      expect(zadd).not.toHaveBeenCalled();
+    },
+  );
 
   it('QueueService.connect() rejects when service.disconnect() runs meanwhile', async () => {
     const opening = Promise.withResolvers<void>();

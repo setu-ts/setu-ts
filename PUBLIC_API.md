@@ -21448,8 +21448,9 @@ validates its binding too, where the adapter is built.
   [Cache Middleware](#cache-middleware) for who counts as credentialed. The options
   `credentialCookies` and `credentialHeaders` (since 0.15.0) are the same. A response is not stored
   when the caller's authentication could not be checked, or gave an unusable user. Nor is it when
-  its tenant or locale changed after the lookup; one warning says so. `ttlSeconds` writes
-  `max-age=N` on the stored copy only, never `public`.
+  its tenant or locale changed after the lookup, or when a database transaction was open as the
+  request arrived (since 0.15.0; not seen when every database instance has a name); one warning says
+  so. `ttlSeconds` writes `max-age=N` on the stored copy only, never `public`.
 - **Checked values (0.15.0).** `cacheApiMiddleware` refuses an option of the wrong type with a
   `TypeError` when it is made. `key` and `bypass` may be asynchronous; `key` may return `undefined`
   to skip the cache for a request, and any other answer that is no text fails it.

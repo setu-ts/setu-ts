@@ -223,8 +223,8 @@ describe('RedisLock disconnect while connecting', () => {
         expect(client.listenerCount('ready')).toBe(0);
       }
       if (raw !== undefined && adapter !== undefined) {
-        // The factory-made adapter is the lock's own and is ended.
-        expect(adapter.status).toBe('end');
+        // Not opened yet, so it stays usable.
+        expect(adapter.status).toBe('wait');
         expect(raw.isOpen).toBe(false);
         expect(raw.closeCount).toBe(0);
         expect(raw.listenerCount('error')).toBe(0);
@@ -236,13 +236,10 @@ describe('RedisLock disconnect while connecting', () => {
         expect(builtInstances[0]!.disconnectCount).toBe(1);
       }
 
-      // A later connect works on the client the application still holds and on
-      // a fresh client built from the URL; the factory-made adapter is ended.
-      if (kind !== 'created by a factory') {
-        await lock.connect();
-        expect(await lock.isHealthy()).toBe(true);
-        await lock.disconnect();
-      }
+      // A later connect works.
+      await lock.connect();
+      expect(await lock.isHealthy()).toBe(true);
+      await lock.disconnect();
     },
   );
 });

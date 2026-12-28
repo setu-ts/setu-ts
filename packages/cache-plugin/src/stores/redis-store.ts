@@ -278,12 +278,10 @@ export class RedisStore implements CacheStore {
         this.#watch = own = watch;
       },
     );
-    // Nothing is opened, and a client that is this store's to close is ended.
+    // Nothing is opened; a given client, a factory's too, stays usable for a later `connect()`.
     if (this.#disconnects !== disconnects) {
       try {
-        if (this.#injectedClient === undefined || closesGivenRedisClient(client)) {
-          await closeOwnedRedisClient(client, false);
-        }
+        if (this.#injectedClient === undefined) await closeOwnedRedisClient(client, false);
       } finally {
         own?.detach();
         if (own !== undefined && this.#watch === own) this.#watch = undefined;
@@ -309,7 +307,6 @@ export class RedisStore implements CacheStore {
       if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
       throw error;
     }
-    // That `disconnect()` has already let go of the client and the watch.
     if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
     this.#ready = true;
   }

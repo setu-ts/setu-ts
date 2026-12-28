@@ -324,6 +324,48 @@ describe('cacheApiMiddleware with a database transaction open', () => {
     }
   });
 
+  it('stores the response when the cache is in front of the middleware that opens the transaction', async () => {
+    const cache = new FakeCacheApi();
+    const app = createApplication({ plugins: [RuntimePlugin(), DatabasePlugin()] });
+    app.router.get('/catalog', {
+      handler: (ctx) => ctx.response.json({ ok: true }),
+      middleware: [cacheApiMiddleware({ cache }), transactionAroundNext('commit')],
+    });
+    await app.start();
+    try {
+      await get(app, '/catalog');
+      expect(cache.puts).toHaveLength(1);
+      expect((await get(app, '/catalog')).headers.get('x-cache-api')).toBe('HIT');
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it.each([
+    ['beside a default one is seen', [DatabasePlugin(), DatabasePlugin({ name: 'reports' })], 0],
+    ['without a default one is not seen', [DatabasePlugin({ name: 'reports' })], 1],
+  ])('a transaction of a named database %s', async (_title, databases, puts) => {
+    const cache = new FakeCacheApi();
+    const app = createApplication({ plugins: [RuntimePlugin(), ...databases] });
+    app.router.get('/catalog', {
+      handler: (ctx) => ctx.response.json({ ok: true }),
+      middleware: [
+        async (ctx, next) => {
+          const db = ctx.services.get<IDatabaseService>('database.reports');
+          await db.transaction(async () => await next());
+        },
+        cacheApiMiddleware({ cache }),
+      ],
+    });
+    await app.start();
+    try {
+      await get(app, '/catalog');
+      expect(cache.puts).toHaveLength(puts);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('three requests inside transactions write exactly one warning, and it names cacheApiMiddleware', async () => {
     const logger = new RecordingLogger();
     const cache = new FakeCacheApi();

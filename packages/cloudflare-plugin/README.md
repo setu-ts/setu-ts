@@ -774,8 +774,8 @@ app.router.get('/invoices/:id', {
   (which reports under `X-Cache` and reads a store every colo shares) rather than colliding with it.
 - **Inside a database transaction that a middleware in front opened, nothing is stored.** One
   warning says so. Put `cacheApiMiddleware` in front of the middleware that opens the transaction
-  (globally: a LOWER priority number). Only the default database's transactions are seen, so with a
-  named database (`DatabasePlugin({ name })`) use that order yourself.
+  (globally: a LOWER priority number). When every database instance has a name, their transactions
+  are not seen, so use that order yourself.
 - **The default key carries the resolved tenant and locale.** The key is a URL string the platform
   matches with no request headers, so `Vary` cannot separate entries here; `ctx.request.tenant` and
   `ctx.request.locale` are appended to the URL text as `setu-cache-tenant` and `setu-cache-locale`

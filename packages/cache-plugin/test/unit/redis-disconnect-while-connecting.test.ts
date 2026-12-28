@@ -248,8 +248,8 @@ describe('RedisStore disconnect while connecting', () => {
         expect(client.listenerCount('ready')).toBe(0);
       }
       if (raw !== undefined && adapter !== undefined) {
-        // The factory-made adapter is the store's own and is ended.
-        expect(adapter.status).toBe('end');
+        // An adapter that was opening is ended; one not opened yet stays usable.
+        expect(adapter.status).toBe(holds ? 'end' : 'wait');
         expect(raw.isOpen).toBe(false);
         expect(raw.closeCount).toBe(0);
         // Only the adapter's own guard is left, on a client it created before the stop.
@@ -265,9 +265,8 @@ describe('RedisStore disconnect while connecting', () => {
         expect(builtInstances[0]!.status).toBe('end');
       }
 
-      // A later connect works on the client the application still holds and on
-      // a fresh client built from the URL; the factory-made adapter is ended.
-      if (kind !== 'created by a factory') {
+      // A later connect works, except on a factory's adapter that was ended.
+      if (!(kind === 'created by a factory' && holds)) {
         builtState.open = undefined;
         await store.connect();
         expect(store.isReady()).toBe(true);
