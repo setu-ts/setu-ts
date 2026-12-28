@@ -2127,9 +2127,10 @@ requested.
 `TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions & { actualColumn?: string })`
 names a tenant column that resolves to no property or multiple properties, or that the table lacks,
 and the table's own spelling when only the capitals differ. It is thrown before the statement on
-Drizzle, Prisma and D1. When D1 refuses the statement itself, that refusal is the error's `cause`.
-Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its own
-configured column to the Drizzle property once per entity; caller payload keys are never translated.
+Drizzle, Prisma and D1. If the table's columns can't be read on D1, it is thrown after D1 refuses
+the statement, with that refusal as its `cause`. Both configuration errors carry no HTTP hint
+(masked 500). The tenant bridge resolves its own configured column to the Drizzle property once per
+entity; caller payload keys are never translated.
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is
