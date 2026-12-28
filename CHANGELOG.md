@@ -468,7 +468,7 @@ All notable changes to this project are documented here. The format follows
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
   the variable for you to set.
-- **cli** (#PENDING) — Commands find the dotenv file in more configurations: the path or the
+- **cli** (#PENDING) — Commands find the dotenv file in more configurations: the plugin list or the
   application may come from a helper in `setu.config.ts`, and equal names in different functions are
   told apart. Where the application is passed to a function in another file and no path is written,
   they print the setting instead of using `.env`.
@@ -481,8 +481,8 @@ All notable changes to this project are documented here. The format follows
   is an absolute path inside the project or is written `FILE:`.
 - **cli** (#PENDING) — `setu adopt` names a nested `.env.test` that has to be moved by hand.
 - **cli** (#PENDING) — A project file that takes the parser longer than 5 seconds no longer holds a
-  command: `setu check` reports it as `setu.E012`, and a command that needs the file stops without
-  changing it.
+  command: `setu check` reports it as `setu.E012`, or `setu.E018` for a page, and commands that plan
+  edits from the parsed file, such as `setu sync` and `setu generate`, stop first.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in

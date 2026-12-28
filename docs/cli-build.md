@@ -75,8 +75,9 @@ setu credentials init --dir apps/api --dry-run
   (default `config/credentials.json`), and prints the `SecretsPlugin` registration line.
 - The key goes into the project's dotenv file and is not printed, except in a project that loads no
   dotenv file but `.env.test` (a Deno one with no `envFilePath`, for example) or whose `envFilePath`
-  the CLI finds it cannot read, where it is printed once; keep that output out of shared logs. Set
-  the key in your production secret store too.
+  the CLI finds it cannot read, or when a nested `.gitignore` brings that file back into Git. Then
+  it is printed once; keep that output out of shared logs. Set the key in your production secret
+  store too.
 - It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
   README.
 

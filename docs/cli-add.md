@@ -288,9 +288,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   the key to add. A starter's readable `auth` arm is told to add `signedValues: {}` inside it.
 - `--remember` takes a positive whole number of seconds (exit 2 otherwise), and is refused with exit
   1 before any write when shorter than the session's `maxAge` (from the call or the starter's
-  `session` arm), naming both numbers. A `maxAge` the CLI cannot read in a config it can parse is
-  not refused: the run prints "Could not confirm maxAge", because SessionPlugin checks the pair at
-  boot.
+  `session` arm), naming both numbers. A `maxAge` the CLI cannot read is not refused, unless the
+  config takes longer than 5 seconds to parse: the run prints "Could not confirm maxAge", because
+  SessionPlugin checks the pair at boot.
 - A `SessionPlugin` call that already sets `rememberMaxAge` keeps it; a different value is named and
   left. A starter `session` arm is told, inside the arm, to add `rememberMaxAge: <seconds>`; an arm
   written as `undefined`, `null` or `false` counts as not set. Every printed registration carries

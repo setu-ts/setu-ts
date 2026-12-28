@@ -79,7 +79,7 @@
   {
     "id": "setu.E012",
     "severity": "error",
-    "trigger": "`setu.config.ts` exists but cannot be read: a directory, a special file, a committed link, over 1 MiB, or no permission (a dangling link reads as absent); or it, or another file the check parses, takes longer than 5 seconds to parse",
+    "trigger": "`setu.config.ts` exists but cannot be read: a directory, a special file, a committed link, over 1 MiB, or no permission (a dangling link reads as absent); or it, or another file the check parses except a page or shared module, takes longer than 5 seconds to parse",
     "repair": "Make the file the finding names a regular, readable file under 1 MiB that parses within 5 seconds.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue012"
   },
@@ -121,8 +121,8 @@
   {
     "id": "setu.E018",
     "severity": "error",
-    "trigger": "A page under `app/` cannot be parsed or read safely (Babel or esbuild cannot parse it, over 1 MiB, compiled output over 16 MiB, too deep, a symlink leaving `app/`, an `app/` that resolves outside the project or a project whose real path cannot be resolved, or past 4,096 directories walked, each symlink path counted), so its kernel imports cannot be checked; a `.server` module confirmed inside `app/` is skipped, not reported. Also a shared module past the 512th, one a symlink places outside `src/shared/`, one deeper than 32 directories below `src/shared/`, or any shared module when `src/shared/` itself resolves outside the project, or when the real path of the project cannot be resolved",
-    "repair": "Fix what makes the page or shared module unreadable — a parse error, the size or depth limits, or a link leaving `app/` or `src/shared/` — or silence this finding when the layout is deliberate.",
+    "trigger": "A page under `app/` cannot be parsed or read safely (Babel or esbuild cannot parse it, it takes longer than 5 seconds to parse, over 1 MiB, compiled output over 16 MiB, too deep, a symlink leaving `app/`, an `app/` that resolves outside the project or a project whose real path cannot be resolved, or past 4,096 directories walked, each symlink path counted), so its kernel imports cannot be checked; a `.server` module confirmed inside `app/` is skipped, not reported. Also a shared module past the 512th, one a symlink places outside `src/shared/`, one deeper than 32 directories below `src/shared/`, or any shared module when `src/shared/` itself resolves outside the project, or when the real path of the project cannot be resolved",
+    "repair": "Fix what makes the page or shared module unreadable — a parse error, a parse longer than 5 seconds, the size or depth limits, or a link leaving `app/` or `src/shared/` — or silence this finding when the layout is deliberate.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue018"
   },
   {
