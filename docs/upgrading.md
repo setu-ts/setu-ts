@@ -14,13 +14,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ### Pass options of the documented type, not `process.env` text or `null`
 
-**Who:** applications that pass environment text, or `null` for an option left out, and those whose
-CORS `origin` holds `*` or `,`.
+**Who:** apps that pass environment text or `null` as an option, or a CORS `origin` that holds `*`
+or `,`.
 
-Plugin factories, exported classes and decorators refuse a value of the wrong type or outside the
-documented range when they receive it. Entries of `behaviors`, handler and `indicators` lists are
-checked too; the result of a factory entry is checked during `start()`. Convert environment text
-yourself, and leave an unused option out instead of passing `null`:
+- Convert environment text to a number or a boolean.
+- Leave out an option you don't use instead of passing `null`.
+- With `config-plugin`, use `z.coerce.number()` and `z.stringbool()` in the schema.
+- For CORS, list each origin in full, or pass a matcher function.
 
 ```typescript
 // Before
@@ -31,9 +31,6 @@ const smtp = {
   secure: process.env.SMTP_SECURE === 'true',
 };
 ```
-
-With `config-plugin`, use `z.coerce.number()` and `z.stringbool()` in the schema. For CORS, list
-each origin in full, or pass a matcher function.
 
 ### Give a route its complete `middleware` list when you register it
 

@@ -9,8 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Breaking changes
 
 - **BREAKING — common, kernel, runtime, sdk and most plugins** (PR pending) — An option of the wrong
-  type (`null`, or `process.env` text for a number) or outside its documented range is refused with
-  a message that names it, before the application serves requests. Callback answers are checked too
+  type or out of range is refused with an error that names it
   ([upgrade step](docs/upgrading.md#pass-options-of-the-documented-type-not-processenv-text-or-null)).
 - **BREAKING — kernel** (PR pending) — A route keeps the `middleware` and `middlewareGroups` lists
   it was registered with
