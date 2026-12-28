@@ -25,7 +25,7 @@ named database types and their titles. The table and each entry are frozen at ru
 | `database-pool-saturated` / Database Pool Saturated   | 503    | `DatabaseUnavailableError`, `reason: 'pool-saturated'`   | pg-pool timed out waiting for a client, mysql2's pool refused (`POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT`), or the per-tenant pool's bounded acquire wait ran out. The call was not applied; earlier writes outside its transaction stay. Back off, then retry the whole transaction as is. |
 | `database-timeout` / Database Timeout                 | 504    | `DatabaseTimeoutError`, `reason: 'bound'`                | A driver or SDK call timed out, or the database cancelled a statement. A write may have run. Its outcome is unknown: retry only idempotently or reconcile the stored result first.                                                                                                    |
 | `database-connection-lost` / Database Connection Lost | 504    | `DatabaseTimeoutError`, `reason: 'connection-lost'`      | The connection closed before the call completed (`ECONNRESET`, `EPIPE`, `ETIMEDOUT`, `MongoNetworkError`). The write outcome is unknown: retry only idempotently or reconcile it first.                                                                                               |
-| `database-unconfirmed` / Database Unconfirmed         | 504    | `DatabaseTimeoutError`, `reason: 'unconfirmed'`          | MongoDB did not meet the write concern, or interrupted the call. The write may already be stored: read it back or retry only idempotently. Since 0.15.0.                                                                                                                              |
+| `database-unconfirmed` / Database Unconfirmed         | 504    | `DatabaseTimeoutError`, `reason: 'unconfirmed'`          | MongoDB did not meet the write concern or interrupted the call, or PostgreSQL answered `08007`. The write may already be stored: read it back or retry only idempotently. Since 0.15.0.                                                                                               |
 
 `DuplicateKeyError`, `InvalidFieldValueError` and `SerializationConflictError` come from
 `@setu-ts/common` (`@setu-ts/database-plugin` exports the last one too). The other classes come from
@@ -63,8 +63,9 @@ because the commit outcome is unknown.
 
 Raw `query()` and native transaction work do not turn field-value refusals into 400: those mappings
 need a repository entity. Commit-time unavailable and timeout errors are not reclassified, because
-the commit outcome can be unknown. The types describe classified errors, not every possible driver
-rejection. See [upgrading](upgrading.md) for the application changes.
+the commit outcome can be unknown; only `database-unconfirmed` is answered at a commit too. The
+types describe classified errors, not every possible driver rejection. See [upgrading](upgrading.md)
+for the application changes.
 
 Resilience's default retry predicate skips 409. When using `wrap` or `@Retryable` for transaction
 retries, supply a predicate that selects the transaction faults you can safely retry.

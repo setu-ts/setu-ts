@@ -375,6 +375,23 @@ describe('classifyDriverError — unavailable signals (503)', () => {
     expect(classifyDriverError({ name: 'MongoServerSelectionError' })).toBe('unavailable');
   });
 
+  it('MongoDB server selection answers by its cause: a reset is a timeout, a refusal is not', async () => {
+    const { MongoNetworkError, MongoServerSelectionError } = await import('mongodb');
+    for (const [code, syscall, expected] of [
+      ['ECONNRESET', 'read', 'timeout'],
+      ['ECONNREFUSED', 'connect', 'unavailable'],
+    ] as const) {
+      const socket = Object.assign(new Error(code), { code, syscall });
+      for (const cause of [socket, new MongoNetworkError(code, { cause: socket })]) {
+        const real = new MongoServerSelectionError('Server selection timed out', {
+          error: cause,
+        } as never);
+        expect(real.cause).toBe(cause);
+        expect(classifyDriverError(real, 'mongodb'), `${code} under ${cause.name}`).toBe(expected);
+      }
+    }
+  });
+
   it('the AWS SDK network-error names', () => {
     expect(classifyDriverError({ name: 'TimeoutError' })).toBe('timeout');
     expect(classifyDriverError({ name: 'NetworkingError' })).toBe('unavailable');
@@ -387,6 +404,37 @@ describe('classifyDriverError — unavailable signals (503)', () => {
   it('Cosmos DB 429 and 503', () => {
     expect(classifyDriverError({ code: 429 }, 'cosmos')).toBe('unavailable');
     expect(classifyDriverError({ code: 503 }, 'cosmos')).toBe('unavailable');
+  });
+});
+
+describe('PostgreSQL transactions whose resolution is unknown', () => {
+  const prismaAdapterWith = (originalCode: string) => ({
+    code: 'P2039',
+    meta: { driverAdapterError: { cause: { kind: 'postgres', originalCode } } },
+  });
+
+  it('SQLSTATE 08007 (transaction resolution unknown) is an unconfirmed timeout', () => {
+    const shapes: unknown[] = [
+      { code: '08007' },
+      new Error('Failed query: insert into "accounts" …', { cause: { code: '08007' } }),
+      prismaAdapterWith('08007'),
+    ];
+    for (const error of shapes) {
+      expect(classifyDriverError(error)).toBe('timeout');
+      expect(isUnconfirmedCall(error)).toBe(true);
+    }
+  });
+
+  it('every other class 08 code stays unavailable', () => {
+    for (const code of ['08000', '08001', '08003', '08004', '08006', '08P01']) {
+      expect(classifyDriverError({ code })).toBe('unavailable');
+      expect(isUnconfirmedCall({ code })).toBe(false);
+    }
+  });
+
+  it('an application code such as 08007-X is not read', () => {
+    expect(classifyDriverError({ code: '08007-X' })).toBeNull();
+    expect(isUnconfirmedCall({ code: '08007-X' })).toBe(false);
   });
 });
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { DrizzleQueryError } from 'drizzle-orm';
 import { httpStatusHintOf, type IDataSource } from '@setu-ts/common';
 import type { DatabaseAdapterType } from '../../src/interfaces/index.ts';
 import { PrismaAdapter } from '../../src/adapters/prisma/prisma-adapter.ts';
@@ -90,6 +91,39 @@ describe('database outcome signals', () => {
     expect((thrown as Error).cause).not.toHaveProperty('message', expect.stringContaining(PRIVATE));
     expect(classifyDriverError(thrown, adapter)).toBeNull();
   });
+
+  it.each([
+    [
+      'Drizzle',
+      'drizzle',
+      new DrizzleQueryError('insert into "rows" values ($1)', [PRIVATE], driver('08007')),
+      'cause.cause.code',
+    ],
+    [
+      'Prisma PostgreSQL',
+      'prisma',
+      prisma('08007', 'postgres'),
+      'cause.meta.driverAdapterError.cause.originalCode',
+    ],
+  ] as const)(
+    'answers an unknown transaction resolution on %s with an unconfirmed timeout',
+    async (_label, adapter, error, causePath) => {
+      expect(classifyDriverError(error, adapter)).toBe('timeout');
+      const { db } = service(adapter, () => Promise.resolve(), error);
+      const thrown: unknown = await db
+        .getRepository('Row')
+        .create({ id: 'i' })
+        .catch((caught: unknown) => caught);
+      expect(thrown).toBeInstanceOf(DatabaseTimeoutError);
+      expect(thrown).toHaveProperty('reason', 'unconfirmed');
+      expect(httpStatusHintOf(thrown)).toMatchObject({
+        status: 504,
+        detail: 'The database did not confirm the call.',
+        problem: { type: 'https://setu-ts.dev/errors/database-unconfirmed' },
+      });
+      expect(thrown).toHaveProperty(causePath, '08007');
+    },
+  );
 
   it.each([
     ...([3819, 3024, 4025] as const).flatMap((code) =>

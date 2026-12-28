@@ -15,6 +15,7 @@ describe('real Drizzle diagnostics through a kernel error log', () => {
     ['40001', 409],
     ['23505', 409],
     ['08006', 503],
+    ['08007', 504],
   ] as const) {
     it(`keeps SQL and classification ${String(code)}, without values in message or stack`, async () => {
       const driver = Object.assign(

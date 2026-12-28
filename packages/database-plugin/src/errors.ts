@@ -880,8 +880,8 @@ export class DatabaseTimeoutError extends Error {
 
   /**
    * The unanswered-call condition. `'unconfirmed'` (since 0.15.0): MongoDB did
-   * not meet the write concern, or interrupted the call. See
-   * docs/problem-types.md.
+   * not meet the write concern or interrupted the call, or PostgreSQL answered
+   * `08007` (transaction resolution unknown). See docs/problem-types.md.
    * @since 0.14.0
    */
   readonly reason: 'bound' | 'connection-lost' | 'unconfirmed';

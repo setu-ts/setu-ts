@@ -84,7 +84,9 @@ const IN: readonly (readonly [string, unknown, number])[] = [
     'ER_TOO_MANY_USER_CONNECTIONS',
     'SQLITE_BUSY',
   ].map((code) => [code, { code }, 503] as const),
-  ...['P1017', 'P1008', 'PROTOCOL_CONNECTION_LOST'].map((code) => [code, { code }, 504] as const),
+  ...['08007', 'P1017', 'P1008', 'PROTOCOL_CONNECTION_LOST'].map(
+    (code) => [code, { code }, 504] as const,
+  ),
   ...[
     '23505',
     'P2002',
@@ -392,10 +394,27 @@ describe('transaction work classification', () => {
       expect(httpStatusHintOf(thrown)?.status).toBe(status);
     });
   }
+  it('a commit that fails with SQLSTATE 08007 gives the same unconfirmed timeout as a statement', async () => {
+    const error = { code: '08007' };
+    const thrown = await service(error)
+      .transaction(() => Promise.resolve())
+      .catch((value: unknown) => value);
+    expect(thrown).toMatchObject({
+      name: 'DatabaseTimeoutError',
+      reason: 'unconfirmed',
+      message: 'The database did not confirm the call; the outcome is unknown.',
+    });
+    expect(httpStatusHintOf(thrown)).toMatchObject({
+      status: 504,
+      detail: 'The database did not confirm the call.',
+      problem: { type: 'https://setu-ts.dev/errors/database-unconfirmed' },
+    });
+  });
   for (const error of [
     { code: 'ECONNRESET' },
     { code: 'P1017' },
     { code: '53300' },
+    { code: '08006' },
     { code: '40001', errorLabels: ['UnknownTransactionCommitResult'] },
     { code: '23503', cause: { errorLabels: ['UnknownTransactionCommitResult'] } },
   ]) {
