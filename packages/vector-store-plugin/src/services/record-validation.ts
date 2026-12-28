@@ -251,6 +251,15 @@ function validateMetadata(
     );
   }
   const keys = Object.keys(metadata);
+  // A promise passes the object check above and holds no own keys, so only an
+  // empty key list can hold one. Naming its kind reads its later failure; an
+  // object that is not a promise stays accepted as today.
+  if (keys.length === 0) {
+    const kind = describeValueKind(metadata);
+    if (kind === 'a promise') {
+      throw new VectorRecordError(`record metadata must be an object; received ${kind}`);
+    }
+  }
   const undeclared = keys.find((key) => !fields.has(key));
   if (undeclared !== undefined) {
     throw new VectorRecordError(

@@ -1,5 +1,5 @@
 /** Validated MCP options and declarations. @module */
-import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
 import { McpPluginConfigurationError } from './errors.ts';
 import { VERSION } from './version.ts';
 
@@ -56,13 +56,51 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Checks `allowedOrigins` and answers the checked copy, which the resolved
+ * options freeze. The caller's list is read once, by index, stopping at the
+ * first entry that is not a permitted origin; each entry read is the entry
+ * checked and kept, so a list whose entries change between reads cannot pass
+ * the check and hand another origin to the result.
+ *
+ * @param origins - The option as given
+ * @param fail - The refusal used by every other option check
+ * @returns The checked copy
+ */
+function checkedOrigins(origins: unknown, fail: (message: string) => never): readonly string[] {
+  const list: unknown = origins === undefined ? [] : origins;
+  if (!Array.isArray(list)) {
+    fail(`Invalid MCP allowedOrigins; received ${describeValueKind(list)}.`);
+  }
+  const checked: string[] = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const origin: unknown = Object.hasOwn(list, index) ? list[index] : undefined;
+    try {
+      const url = new URL(origin as string);
+      if (
+        typeof origin !== 'string' ||
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.origin !== origin
+      )
+        fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
+    } catch {
+      // One entry is named; the promises among all of them are observed.
+      observeRefusedInput(list);
+      fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
+    }
+    checked.push(origin);
+  }
+  return checked;
+}
+
 /** Refuses malformed options before any routes are registered. */
 export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
   const fail = (message: string): never => {
     throw new McpPluginConfigurationError(message);
   };
-  if (!isRecord(options))
-    fail(`MCP options must be an object; received ${describeValueKind(options)}.`);
+  optionChecks('mcp-plugin', {
+    error: (message) => new McpPluginConfigurationError(message),
+  }).required.object('options', options);
   const path = options.path === undefined ? '/mcp' : options.path;
   const validPath = (value: unknown): value is string =>
     typeof value === 'string' &&
@@ -147,25 +185,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
   const timeoutMs = options.timeoutMs === undefined ? 30000 : options.timeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000)
     fail(`Invalid MCP timeoutMs; received ${describeValueKind(timeoutMs)}.`);
-  const allowedOrigins = options.allowedOrigins === undefined ? [] : options.allowedOrigins;
-  if (!Array.isArray(allowedOrigins)) {
-    fail(`Invalid MCP allowedOrigins; received ${describeValueKind(allowedOrigins)}.`);
-  }
-  for (const origin of allowedOrigins) {
-    try {
-      const url = new URL(origin);
-      if (
-        typeof origin !== 'string' ||
-        !['http:', 'https:'].includes(url.protocol) ||
-        url.origin !== origin
-      )
-        fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
-    } catch {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput(allowedOrigins);
-      fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
-    }
-  }
+  const allowedOrigins = checkedOrigins(options.allowedOrigins, fail);
   return Object.freeze({
     tools: Object.freeze(tools),
     path,
@@ -173,7 +193,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     legacy,
     maxResultBytes,
     timeoutMs,
-    allowedOrigins: Object.freeze([...allowedOrigins]),
+    allowedOrigins: Object.freeze(allowedOrigins),
     ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
   });
 }

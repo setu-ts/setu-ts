@@ -65,6 +65,36 @@ describe('MCP options', () => {
       McpPluginConfigurationError,
     );
   });
+
+  it('refuses the options object itself when it is a promise', () => {
+    expect(() => resolveOptions(Promise.resolve({}) as unknown as McpPluginOptions)).toThrow(
+      McpPluginConfigurationError,
+    );
+  });
+
+  it('reads each origin once and freezes the checked copy into the result', () => {
+    const reads: number[] = [];
+    const origins: unknown[] = ['https://a.test', 'https://b.test'];
+    for (const index of [0, 1]) {
+      Object.defineProperty(origins, index, {
+        // The value changes on a second read, so a second pass over the
+        // caller's list would check one origin and hand another to the result.
+        get: () => {
+          reads.push(index);
+          if (index === 0 && reads.length > 1) return 'https://z.test';
+          return index === 0 ? 'https://a.test' : 'https://b.test';
+        },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    const resolved = resolveOptions({ tools: [declaration], allowedOrigins: origins as never });
+    // Each index was read once, and the value used is the value checked.
+    expect(reads).toEqual([0, 1]);
+    expect(resolved.allowedOrigins).toEqual(['https://a.test', 'https://b.test']);
+    expect(resolved.allowedOrigins).not.toBe(origins);
+    expect(Object.isFrozen(resolved.allowedOrigins)).toBe(true);
+  });
 });
 
 it('allows omitted and empty declarations so markers can supply tools at bootstrap', () => {

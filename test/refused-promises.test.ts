@@ -30,8 +30,13 @@ import {
 } from '@setu-ts/common';
 import {
   AuthPlugin,
+  createQuota,
   MemoryAccessTokenRevocationStore,
+  MemoryQuotaStore,
   PasswordHasher,
+  QuotaExceededError,
+  rateLimitMiddleware,
+  RefreshTokenService,
   requireAuth,
   requireScopes,
 } from '@setu-ts/auth-plugin';
@@ -39,6 +44,10 @@ import { DurableObjectLock, WorkersBroker } from '@setu-ts/cloudflare-plugin';
 import { CommandBus } from '@setu-ts/cqrs-plugin';
 import {
   BaseRepository,
+  createDatabaseGrantSource,
+  createDatabaseNotificationStore,
+  DatabaseService,
+  DatabaseTenantDataStore,
   deleteVersioned,
   MemoryAdapter,
   type DataSource,
@@ -98,6 +107,48 @@ const EVENT = (): ReturnType<typeof defineIntegrationEvent<{ id: string }>> =>
 
 const inbox = (): NotificationInboxService =>
   new NotificationInboxService(new MemoryNotificationStore({ now: () => 0 }));
+
+const quota = () =>
+  createQuota({
+    name: 'spend',
+    store: new MemoryQuotaStore({ now: () => 0 } as never),
+    limit: 10,
+    window: 60_000,
+    runtime: { now: () => 0, uuid: () => 'q-1', hrtime: () => 0 } as never,
+  });
+
+/** A refresh service whose store answers `record`; the paired store accepts everything. */
+const refreshTokenService = (record: Record<string, unknown>): RefreshTokenService =>
+  new RefreshTokenService({
+    jwt: {
+      sign: () => Promise.resolve('t'),
+      verify: () => Promise.resolve({ sub: 'u', type: 'refresh', jti: 'j' }),
+    },
+    store: {
+      get: () => Promise.resolve(record),
+      revokeFamily: () => Promise.resolve([record]),
+    },
+    runtime: { now: () => 0 },
+    resolvePrincipal: (stored: unknown) => stored,
+    accessTokenRevocationStore: { revoke: () => Promise.resolve() },
+  } as never);
+
+/** The notification bridge over a bare service; the refusals below precede any query. */
+const notificationStore = () =>
+  createDatabaseNotificationStore()({
+    has: () => true,
+    get: () => ({ now: () => 0, uuid: () => 'n-1', getRepository: () => undefined }),
+  } as never);
+
+const grantSource = () =>
+  createDatabaseGrantSource({ entity: 'grants' })({ get: () => undefined } as never);
+
+const tenantStore = () => new DatabaseTenantDataStore({} as never);
+
+const databaseService = (): DatabaseService => {
+  const adapter = new MemoryAdapter();
+  return new DatabaseService(adapter, (entity) => adapter.createDataSource(entity), 'memory');
+};
 
 const mailer = (): MailService =>
   new MailService({} as ConstructorParameters<typeof MailService>[0], new TemplateEngine(), {
@@ -218,6 +269,59 @@ const rows: readonly Row[] = [
     place: 'auth-plugin: signIn.sessionStamp',
     run: (value) => AuthPlugin({ signIn: { providers: [], sessionStamp: value } } as never),
   },
+  {
+    place: 'auth-plugin: rate-limit max',
+    run: (value) => rateLimitMiddleware({ windowMs: 60_000, max: value } as never),
+  },
+  {
+    place: 'auth-plugin: rate-limit windowMs',
+    run: (value) => rateLimitMiddleware({ windowMs: value, max: 1 } as never),
+  },
+  { place: 'auth-plugin: quota key', run: (value) => quota().usage(value as string) },
+  {
+    place: 'auth-plugin: quota amount',
+    run: (value) => quota().reserve('tenant-a', value as number),
+  },
+  {
+    place: 'auth-plugin: quota limit',
+    run: (value) =>
+      createQuota({
+        name: 'spend',
+        store: new MemoryQuotaStore({ now: () => 0 } as never),
+        limit: value as number,
+        window: 60_000,
+        runtime: { now: () => 0 } as never,
+      }),
+  },
+  {
+    place: 'auth-plugin: quota settle amount',
+    run: (value) => quota().settle({} as never, value as number),
+  },
+  {
+    place: 'auth-plugin: quota exceeded policyName',
+    run: (value) => new QuotaExceededError(value as string, 1),
+  },
+  {
+    place: 'auth-plugin: quota exceeded retryAfterSeconds',
+    run: (value) => new QuotaExceededError('spend', value as number),
+  },
+  {
+    place: 'auth-plugin: quota exceeded message',
+    run: (value) => new QuotaExceededError('spend', 1, value as string),
+  },
+  {
+    place: 'auth-plugin: paired access-token id',
+    run: (value) => refreshTokenService({ revoked: false, accessTokenJti: value }).revoke('r'),
+  },
+  {
+    place: 'auth-plugin: paired access-token expiry',
+    run: (value) =>
+      refreshTokenService({
+        revoked: false,
+        accessTokenJti: 'ok',
+        accessTokenExpiresAt: value,
+      }).revoke('r'),
+  },
   // cloudflare-plugin
   {
     place: 'cloudflare-plugin: DurableObjectLock ttlMs',
@@ -313,6 +417,43 @@ const rows: readonly Row[] = [
     run: (value) =>
       deleteVersioned({ deleteWhere: () => Promise.resolve(true) } as never, 'k', 1, {
         field: value,
+      } as never),
+  },
+  {
+    place: 'database-plugin: notification list limit',
+    run: (value) => notificationStore().list('recipient-1', { limit: value } as never),
+  },
+  {
+    place: 'database-plugin: notification recipient',
+    run: (value) => notificationStore().countUnread(value as string),
+  },
+  {
+    place: 'database-plugin: grant principal id',
+    run: (value) =>
+      grantSource().grantsFor(
+        { id: value } as never,
+        { kind: 'all' },
+        new AbortController().signal,
+      ),
+  },
+  {
+    place: 'database-plugin: grant scope value',
+    run: (value) =>
+      grantSource().grantsFor(
+        { id: 'user-1' },
+        { kind: 'chain', scopes: [{ type: value, id: 's' }] } as never,
+        new AbortController().signal,
+      ),
+  },
+  {
+    place: 'database-plugin: tenant filter value',
+    run: (value) => tenantStore().find('t', 'items', { name: value } as never),
+  },
+  {
+    place: 'database-plugin: transaction isolation',
+    run: (value) =>
+      databaseService().transaction(() => Promise.resolve(undefined), {
+        isolation: value,
       } as never),
   },
   // feature-flags-plugin
@@ -435,9 +576,7 @@ const rows: readonly Row[] = [
     run: (value) => mailer().send({ to: 'to@example.com', cc: ['a@example.com', value] } as never),
   },
   // mcp-plugin
-  // (`McpPlugin(<promise>)` is accepted today — `isRecord` reads a thenable as
-  // an options object — so the refusal of the options object itself has no
-  // promise row; the values it does refuse are all covered below.)
+  { place: 'mcp-plugin: options object', run: (value) => McpPlugin(value as McpPluginOptions) },
   { place: 'mcp-plugin: path', run: (value) => McpPlugin({ path: value } as McpPluginOptions) },
   { place: 'mcp-plugin: tools', run: (value) => McpPlugin({ tools: value } as McpPluginOptions) },
   {
@@ -737,6 +876,10 @@ const listRows: readonly { readonly place: string; readonly run: (list: unknown[
         repository().findAll({
           filter: { type: 'comparison', field: list, operator: 'eq', value: 1 },
         } as never),
+    },
+    {
+      place: 'database-plugin: tenant filter values',
+      run: ([a, b]) => tenantStore().find('t', 'items', { a, b } as never),
     },
     {
       place: 'feature-flags-plugin: flags users',

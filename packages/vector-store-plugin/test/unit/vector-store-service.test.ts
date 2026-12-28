@@ -402,13 +402,19 @@ describe('VectorStoreService names the kind of a refused value and reads its pro
   });
 
   it('names the kind of a replaceSource version of the wrong type', async () => {
-    // A promise options object is an object without a version, so the call is
-    // accepted as unversioned; a version of the wrong type is refused.
     const records = [{ id: 'r1', vector: [1, 0, 0], sourceId: 's1' }];
     await expectRefused(
       (service, late) =>
         service.replaceSource('documents', 't', 's1', records, { version: late } as never),
       'a replaceSource version must be a non-negative safe integer; received a promise',
+    );
+  });
+
+  it('names the kind of replaceSource options that are no object', async () => {
+    const records = [{ id: 'r1', vector: [1, 0, 0], sourceId: 's1' }];
+    await expectRefused(
+      (service, late) => service.replaceSource('documents', 't', 's1', records, late),
+      'replaceSource options must be an object; received a promise',
     );
   });
 });

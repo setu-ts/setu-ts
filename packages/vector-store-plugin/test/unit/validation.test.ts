@@ -312,6 +312,43 @@ describe('record validation', () => {
     expect(validateRecords([inherited], 3, FIELDS, 500, 'upsert')[0]!.metadata).toEqual({});
   });
 
+  it('refuses a promise as metadata with the object text and reads its failure', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const late = new Promise<never>((_resolve, reject) => {
+      setTimeout(() => reject(new Error('late')), 5);
+    });
+    try {
+      // A promise passes the object check and holds no own keys, so only an
+      // empty key list can hold one.
+      expect(() =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: late as never }],
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      ).toThrow('record metadata must be an object; received a promise');
+      // An explicit empty metadata object is not a promise and stays accepted.
+      expect(
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: {} }],
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        )[0]!.metadata,
+      ).toEqual({});
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it.each([
     [[1, 0], 'exactly 3 components'],
     ['abc', 'exactly 3 components'],

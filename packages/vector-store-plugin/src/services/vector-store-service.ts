@@ -208,7 +208,14 @@ function validateQuery(query: VectorQuery, resolved: ResolvedCollection): Vector
  */
 function validateVersion(options: VectorReplaceOptions | undefined): number | undefined {
   if (options === undefined) return undefined;
-  if (options === null || typeof options !== 'object') {
+  // A promise is taken for an options object here, as for a `query` above: an
+  // object that carries a version is never one. Naming the kind reads the
+  // promise's later failure.
+  if (
+    options === null ||
+    typeof options !== 'object' ||
+    (!('version' in options) && describeValueKind(options) === 'a promise')
+  ) {
     throw new VectorRecordError(
       `replaceSource options must be an object; received ${describeValueKind(options)}`,
     );

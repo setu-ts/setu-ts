@@ -13,7 +13,7 @@ import type {
 } from '@setu-ts/common';
 import { checks } from '../option-checks.ts';
 import { resolveListLimit } from '../stores/list-limit.ts';
-import { idsRefusal, recipientRefusal } from '../stores/recipient.ts';
+import { checkedIds, recipientRefusal } from '../stores/recipient.ts';
 
 /**
  * The read side of the store channel's {@linkcode INotificationStore}: every
@@ -103,9 +103,9 @@ export class NotificationInboxService implements INotificationInbox {
   markRead(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'NotificationInboxService.markRead');
     if (refusal !== undefined) return Promise.reject(refusal);
-    const idsRefusalError = idsRefusal(ids, 'NotificationInboxService.markRead');
-    if (idsRefusalError !== undefined) return Promise.reject(idsRefusalError);
-    return this.#store.markRead(recipient, ids);
+    const checked = checkedIds(ids, 'NotificationInboxService.markRead');
+    if (checked instanceof TypeError) return Promise.reject(checked);
+    return this.#store.markRead(recipient, checked);
   }
 
   /**
@@ -136,8 +136,8 @@ export class NotificationInboxService implements INotificationInbox {
   delete(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'NotificationInboxService.delete');
     if (refusal !== undefined) return Promise.reject(refusal);
-    const idsRefusalError = idsRefusal(ids, 'NotificationInboxService.delete');
-    if (idsRefusalError !== undefined) return Promise.reject(idsRefusalError);
-    return this.#store.delete(recipient, ids);
+    const checked = checkedIds(ids, 'NotificationInboxService.delete');
+    if (checked instanceof TypeError) return Promise.reject(checked);
+    return this.#store.delete(recipient, checked);
   }
 }

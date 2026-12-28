@@ -27,26 +27,36 @@ export function recipientRefusal(recipient: unknown, method: string): TypeError 
 }
 
 /**
- * The refusal for an `ids` value that is not a list of strings, checked
- * after the recipient and before the ids reach a store. An empty list is
- * legal. The refusal does not repeat the value.
+ * Checks an `ids` value and answers either the checked copy or the
+ * `TypeError` to reject with. The caller's list is read once, by index,
+ * stopping at the first entry that is not a string; each entry read is the
+ * entry checked and kept, so a list whose entries change between reads cannot
+ * pass the check and hand another value to the store. An empty list is legal.
+ * The refusal does not repeat the value.
  *
  * @param ids - The ids the caller passed
  * @param method - The refusing method, named in the message
- * @returns The `TypeError` to reject with, or `undefined` when `ids` is a
- *   list of strings
+ * @returns A fresh list of the entries read, or the `TypeError`
  * @since 0.15.0
  */
-export function idsRefusal(ids: unknown, method: string): TypeError | undefined {
-  if (Array.isArray(ids) && Array.from<unknown>(ids).every((id) => typeof id === 'string')) {
-    return undefined;
+export function checkedIds(ids: unknown, method: string): readonly string[] | TypeError {
+  if (!Array.isArray(ids)) {
+    observeRefusedInput(ids);
+    return new TypeError(
+      `${method}: ids must be a list of strings; received ${describeValueKind(ids)}`,
+    );
   }
-  // One entry is named; the promises among all of them are observed.
-  observeRefusedInput(ids);
-  const atFault = Array.isArray(ids)
-    ? Array.from<unknown>(ids).find((id) => typeof id !== 'string')
-    : ids;
-  return new TypeError(
-    `${method}: ids must be a list of strings; received ${describeValueKind(atFault)}`,
-  );
+  const checked: string[] = [];
+  for (let index = 0; index < ids.length; index += 1) {
+    const id: unknown = Object.hasOwn(ids, index) ? ids[index] : undefined;
+    if (typeof id !== 'string') {
+      // One entry is named; the promises among all of them are observed.
+      observeRefusedInput(ids);
+      return new TypeError(
+        `${method}: ids must be a list of strings; received ${describeValueKind(id)}`,
+      );
+    }
+    checked.push(id);
+  }
+  return checked;
 }

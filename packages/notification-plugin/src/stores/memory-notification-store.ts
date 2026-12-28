@@ -15,7 +15,7 @@ import type {
 import { decodeCursor, encodeCursor } from '@setu-ts/common';
 import { checks } from '../option-checks.ts';
 import { resolveListLimit } from './list-limit.ts';
-import { idsRefusal, recipientRefusal } from './recipient.ts';
+import { checkedIds, recipientRefusal } from './recipient.ts';
 
 /** One kept notification, with its insertion sequence for a stable order. */
 interface Entry {
@@ -219,12 +219,12 @@ export class MemoryNotificationStore implements INotificationStore {
   markRead(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'MemoryNotificationStore.markRead');
     if (refusal !== undefined) return Promise.reject(refusal);
-    const idsRefusalError = idsRefusal(ids, 'MemoryNotificationStore.markRead');
-    if (idsRefusalError !== undefined) return Promise.reject(idsRefusalError);
+    const checked = checkedIds(ids, 'MemoryNotificationStore.markRead');
+    if (checked instanceof TypeError) return Promise.reject(checked);
     const entries = this.#byRecipient.get(recipient);
     const now = this.#runtime.now();
     let changed = 0;
-    for (const id of ids) {
+    for (const id of checked) {
       const entry = entries?.get(id);
       if (entry !== undefined && entry.readAt === undefined) {
         entry.readAt = now;
@@ -264,11 +264,11 @@ export class MemoryNotificationStore implements INotificationStore {
   delete(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'MemoryNotificationStore.delete');
     if (refusal !== undefined) return Promise.reject(refusal);
-    const idsRefusalError = idsRefusal(ids, 'MemoryNotificationStore.delete');
-    if (idsRefusalError !== undefined) return Promise.reject(idsRefusalError);
+    const checked = checkedIds(ids, 'MemoryNotificationStore.delete');
+    if (checked instanceof TypeError) return Promise.reject(checked);
     const entries = this.#byRecipient.get(recipient);
     let deleted = 0;
-    for (const id of ids) {
+    for (const id of checked) {
       if (entries?.delete(id) === true) deleted++;
     }
     if (entries !== undefined && entries.size === 0) this.#byRecipient.delete(recipient);
