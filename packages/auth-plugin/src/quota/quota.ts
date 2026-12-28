@@ -1,6 +1,7 @@
 /** Weighted, reserve-then-settle quotas with epoch or UTC calendar windows. @module */
 import type { IRuntimeServices } from '@setu-ts/common';
 import { storeAnswer } from '../utils/store-answer.ts';
+import { callStore } from '../utils/store-fault.ts';
 import { QuotaExceededError } from './refusal.ts';
 
 /** An immutable receipt issued by one quota. @since 0.12.0 */
@@ -117,7 +118,10 @@ async function resolveLimit(
   limit: QuotaOptions['limit'],
   key: string,
 ): Promise<number | undefined> {
-  const resolved = typeof limit === 'function' ? await limit(key) : limit;
+  const resolved =
+    typeof limit === 'function'
+      ? await callStore('auth-plugin: quota limit', () => limit(key))
+      : limit;
   if (resolved !== undefined) validateAmount(resolved);
   return resolved;
 }
@@ -218,12 +222,14 @@ export function createQuota(options: QuotaOptions): IQuota {
     // The store is called inside an async function, so one that throws synchronously rejects
     // like one that returns a rejected promise.
     const attempt = (async (): Promise<void> => {
-      await store.adjust(
-        `${name}:${reservation.key}`,
-        reservation.windowId,
-        actual - reservation.amount,
-        receipt.expireAt,
-        receipt.adjustmentId,
+      await callStore('auth-plugin: quota store', () =>
+        store.adjust(
+          `${name}:${reservation.key}`,
+          reservation.windowId,
+          actual - reservation.amount,
+          receipt.expireAt,
+          receipt.adjustmentId,
+        ),
       );
     })();
     // Set synchronously, so a second call in the same microtask joins this one.
@@ -240,7 +246,9 @@ export function createQuota(options: QuotaOptions): IQuota {
       validateKey(key);
       const resolvedLimit = await resolveLimit(limit, key);
       const period = currentWindow(runtime.now(), window);
-      const used = await store.read(`${name}:${key}`, period.id);
+      const used = await callStore('auth-plugin: quota store', () =>
+        store.read(`${name}:${key}`, period.id),
+      );
       return {
         used,
         limit: resolvedLimit,
@@ -254,12 +262,8 @@ export function createQuota(options: QuotaOptions): IQuota {
       const resolvedLimit = await resolveLimit(limit, key);
       const now = runtime.now();
       const period = currentWindow(now, window);
-      const result = await store.reserve(
-        `${name}:${key}`,
-        period.id,
-        amount,
-        resolvedLimit,
-        period.expireAt,
+      const result = await callStore('auth-plugin: quota store', () =>
+        store.reserve(`${name}:${key}`, period.id, amount, resolvedLimit, period.expireAt),
       );
       if (!storeAnswer(result.admitted, 'IQuotaStore.reserve().admitted'))
         throw new QuotaExceededError(

@@ -12,6 +12,20 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Read an auth or session store error from `cause`
+
+**Who:** applications with their own session, TOTP, refresh-token, passkey, quota or rate-limit
+store, `IAccessTokenRevocationStore.revoke`, `AccountDirectory`, `local.verify`, quota `limit`,
+`rateLimitMiddleware`'s `keyGenerator`, passkey `userName`, or `resolvePrincipal` and session-stamp
+reader in `RefreshTokenService` and the account flows; and alerts on a masked `500` or the driver's
+error class.
+
+With `errorHandler`, expect `503` when it is known that nothing was sent, such as a refused
+connection, and `504` for any other lost connection or timeout, because the call may have been
+applied. The driver's `code` and `name` are on `error.cause`; in the `errorHandler` log line the
+driver's class moves from `cause.name` to `cause.cause.name`. An error that carries its own HTTP
+status, or that is not recognised as an outage, is unchanged.
+
 ### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's
@@ -386,6 +400,24 @@ field of a client extension, is refused with `UnknownPayloadFieldError` (400), u
 models show no `fields`. Read related rows through their own repository, or with your Prisma client.
 Leave `select` out to get the computed fields.
 
+### Name only columns of the table on D1 and in the memory adapter's `findPage`
+
+**Who:** applications that pass field names from a request, or misspelled ones, to a repository.
+
+A name that is no column is refused with `UnknownPayloadFieldError` (400): on D1 in `select`,
+`orderBy`, `where`, `filter` and a write condition, and in the memory adapter's `findPage` in
+`select` and `orderBy`. Correct the name, or check it against your own list first.
+
+### Keep JSON for Prisma within 1,000 levels, and `$type` out of `toJSON()` answers
+
+**Who:** applications that write JSON or class instances through Prisma.
+
+A field that nests more than 1,000 objects and lists is refused with `InvalidFieldValueError` (400),
+and so are an answer of `toJSON()` that holds an object with text in a `$type` key, a plain object
+whose `$type` is empty text, and an object with a `toStringTag` of `[object Decimal]` that holds no
+finite decimal. Store deeper data as text, and pass a plain object in place of the `toJSON()`: its
+`$type` key is stored as it is.
+
 ### Query options of `IRepository` are checked against the entity type
 
 **Who:** applications that call `getRepository` with an entity type and query by a field that type
@@ -442,7 +474,7 @@ getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
 **Who:** code that reads a `CursorValue` from `decodeCursor` and handles only `string`, `number` and
 `Date`.
 
-`CursorValue` also covers `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
+`CursorValue` also covers `boolean`, `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
 (`{ t: 'U' }`). Handle them with `keysetAfter`, or refuse them by name: `keysetPredicate` refuses
 them with `InvalidCursorError`.
 
@@ -459,7 +491,7 @@ function render(value: CursorValue): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return String(value);
   if (value instanceof Date) return value.toISOString();
-  if (value === null) return 'null';
+  if (value === null || typeof value === 'boolean') return String(value);
   return value.t === 'X' ? value.v : '';
 }
 ```

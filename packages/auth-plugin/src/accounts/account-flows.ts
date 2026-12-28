@@ -22,6 +22,7 @@ import { digestSessionStamp } from '../sign-in/session-stamp.ts';
 import type { SignedValuesService } from '../signing/signed-values.ts';
 import { hasSpaceOrControl } from '../signing/signed-url.ts';
 import { sendAccountMail } from './account-mail.ts';
+import { callStore } from '../utils/store-fault.ts';
 import type { ResolvedAccountFlow, ResolvedAccountFlows } from './config.ts';
 
 /** The reserved purpose of a reset token. */
@@ -209,16 +210,23 @@ export class AccountFlowsService implements IAccountFlows {
     // Conditional on the hash and the email the token was verified against
     // (M147 D15, D26): of two racing redemptions, only one can write, and an
     // email change that lands mid-flow refuses the write.
-    const written = await this.#deps.directory.setPasswordHash(
-      record.id,
-      hash,
-      { expectedHash: record.passwordHash, expectedEmail: record.email },
-      scope,
+    const written = await callStore('auth-plugin: account directory', () =>
+      this.#deps.directory.setPasswordHash(
+        record.id,
+        hash,
+        { expectedHash: record.passwordHash, expectedEmail: record.email },
+        scope,
+      ),
     );
     if (!wasWritten(written, 'setPasswordHash')) return { status: 'invalid' };
     // Read again, because the claims the stamp is derived from may have changed
     // with the password. An account gone by now has no session left to end.
-    const current = this.#accountOf(await this.#deps.directory.findById(record.id, scope), scope);
+    const current = this.#accountOf(
+      await callStore('auth-plugin: account directory', () =>
+        this.#deps.directory.findById(record.id, scope),
+      ),
+      scope,
+    );
     if (current === null) return { status: 'invalid' };
     const after = await this.#stamp(current);
     if (before === after) {
@@ -240,7 +248,12 @@ export class AccountFlowsService implements IAccountFlows {
     const scope = this.#issueScope(options);
     const record =
       typeof userId === 'string'
-        ? this.#accountOf(await this.#deps.directory.findById(userId, scope), scope)
+        ? this.#accountOf(
+            await callStore('auth-plugin: account directory', () =>
+              this.#deps.directory.findById(userId, scope),
+            ),
+            scope,
+          )
         : null;
     if (record === null) return 'unknown-account';
     if (isVerified(record)) return 'already-verified';
@@ -267,7 +280,9 @@ export class AccountFlowsService implements IAccountFlows {
     if (isVerified(record)) return { status: 'already-verified' };
     // Conditional on the address the token was verified against (M147 D26): an
     // email change between the lookup and this write refuses it.
-    const written = await this.#deps.directory.markEmailVerified(record.id, record.email, scope);
+    const written = await callStore('auth-plugin: account directory', () =>
+      this.#deps.directory.markEmailVerified(record.id, record.email, scope),
+    );
     if (!wasWritten(written, 'markEmailVerified')) return { status: 'invalid' };
     return { status: 'verified', userId: record.id };
   }
@@ -335,7 +350,9 @@ export class AccountFlowsService implements IAccountFlows {
   async #redeeming(token: string, scope: AccountScope): Promise<AccountRecord | null> {
     const id = subjectOf(this.#deps.signer.peek(token));
     if (id === undefined) return null;
-    const found = await this.#deps.directory.findById(id, scope);
+    const found = await callStore('auth-plugin: account directory', () =>
+      this.#deps.directory.findById(id, scope),
+    );
     try {
       return this.#accountOf(found, scope);
     } catch (error) {
@@ -374,7 +391,12 @@ export class AccountFlowsService implements IAccountFlows {
     scope: AccountScope,
     sending: () => void,
   ): Promise<void> {
-    const record = this.#accountOf(await this.#deps.directory.findByEmail(email, scope), scope);
+    const record = this.#accountOf(
+      await callStore('auth-plugin: account directory', () =>
+        this.#deps.directory.findByEmail(email, scope),
+      ),
+      scope,
+    );
     if (record === null) return;
     sending();
     await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE);
@@ -421,7 +443,11 @@ export class AccountFlowsService implements IAccountFlows {
     const read = this.#deps.flows.sessionStamp;
     // resolveAccountFlows refuses passwordReset without a stamp.
     return await digestSessionStamp(
-      { read: read as NonNullable<typeof read>, subtle: this.#deps.runtime.subtle },
+      {
+        read: (p) =>
+          callStore('auth-plugin: session stamp', () => (read as NonNullable<typeof read>)(p)),
+        subtle: this.#deps.runtime.subtle,
+      },
       { id: record.id, ...(record.claims === undefined ? {} : { claims: record.claims }) },
     );
   }

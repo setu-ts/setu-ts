@@ -1070,6 +1070,7 @@ function createDrizzleDataSourceInner(
     },
 
     async findAll(query) {
+      assertReadColumns(drizzleTable, entity, query);
       const fields = selectedColumns(drizzleTable, entity, query.select);
       let builder = instance.select(fields).from(drizzleTable);
       const predicate = predicateFor(drizzleTable, entity, query.where, operators, query.filter);
@@ -1231,6 +1232,7 @@ function createDrizzleDataSourceInner(
       return rows.length > 0;
     },
     async count(where, filter) {
+      assertConditionColumns(drizzleTable, entity, where, filter);
       // `count(*)` is selected so the database returns one aggregate row. A
       // bare `select()` would stream every matching row back just to measure
       // its length, which is the in-memory evaluation this adapter avoids.
@@ -1398,6 +1400,7 @@ async function findDrizzlePage(
     return Promise.reject(new InvalidCursorError(`Entity '${entity}': cursor key shape mismatch.`));
   }
 
+  assertReadColumns(table, entity, normalized);
   const keysetSort = resolveKeysetSort(normalized.orderBy, keyColumns);
   const columns = Object.keys(keysetSort).map(
     (field) => [field, cursorColumn(columnFor(table, entity, field))] as const,
@@ -1438,10 +1441,12 @@ async function findDrizzlePage(
       scalar: (field, value) => {
         if (dialect === undefined) return true;
         const type = cursorColumn(table[field]).dataType;
+        if (type === 'boolean') return typeof value === 'boolean';
+        if (typeof value === 'boolean') return false;
         if (type === 'date') return value instanceof Date;
         if (type === 'string') return typeof value === 'string';
         if (type === 'number') return typeof value === 'number';
-        if (type === 'boolean' || type === 'bigint' || type === 'array') return false;
+        if (type === 'bigint' || type === 'array') return false;
         return true;
       },
     });
@@ -1532,6 +1537,15 @@ async function findDrizzlePage(
               'Order and key columns must be non-null string, finite number or valid Date values.',
           );
         }
+        if (
+          typeof value === 'boolean' &&
+          dialect !== undefined &&
+          cursorColumn(table[field]).dataType !== 'boolean'
+        ) {
+          throw new Error(
+            `cursor-pagination: cannot mint a cursor from field '${field}', which holds a boolean but is not a boolean column.`,
+          );
+        }
         return value;
       }
       const text = row[alias];
@@ -1571,6 +1585,43 @@ function hasColumn(value: unknown, field: string): boolean {
     Object.prototype.hasOwnProperty.call(value, field) &&
     (value as Record<string, unknown>)[field] !== undefined
   );
+}
+
+/** Refuses the first field of a read, by clause, that is no column of the table. */
+function assertReadColumns(
+  table: DrizzleTable,
+  entity: string,
+  query: Pick<NormalizedQuery, 'select' | 'orderBy' | 'where' | 'filter'>,
+): void {
+  for (const field of [...query.select, ...Object.keys(query.orderBy)]) {
+    if (!hasColumn(table, field)) throw new UnknownPayloadFieldError(entity, field);
+  }
+  assertConditionColumns(table, entity, query.where, query.filter);
+}
+
+/** Refuses a condition of a read on no column of the table. A path starts with its column. */
+function assertConditionColumns(
+  table: DrizzleTable,
+  entity: string,
+  where: Record<string, unknown>,
+  filter: FilterExpression | undefined,
+): void {
+  for (const field of Object.keys(where)) {
+    if (!hasColumn(table, field)) throw new UnknownPayloadFieldError(entity, field);
+  }
+  if (filter === undefined) return;
+  const open: FilterExpression[] = [filter];
+  while (open.length > 0) {
+    const node = open.pop()!;
+    if (node.type !== 'comparison') {
+      for (const child of node.filters) open.push(child);
+      continue;
+    }
+    const field = Array.isArray(node.field) ? node.field[0] : node.field;
+    if (field !== undefined && !hasColumn(table, field)) {
+      throw new UnknownPayloadFieldError(entity, field);
+    }
+  }
 }
 
 /**

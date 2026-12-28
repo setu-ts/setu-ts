@@ -148,7 +148,13 @@ async function findD1Page(
   const keysetSort = resolveKeysetSort(query.orderBy, target.primaryKey);
   const nullable = (): boolean => true;
   if (decoded !== null) {
-    assertCursorKinds(decoded, query.orderBy, target.primaryKey, { nullable, date: false });
+    assertCursorKinds(decoded, query.orderBy, target.primaryKey, {
+      nullable,
+      date: false,
+      // D1/SQLite stores booleans as 0/1 numbers; a cursor carrying a boolean
+      // cannot have come from this source.
+      scalar: (_field, value) => typeof value !== 'boolean',
+    });
   }
   const keyset =
     decoded === null
@@ -172,7 +178,11 @@ async function findD1Page(
     select: effectiveSelect,
     limit: query.limit > 0 ? query.limit + 1 : query.limit,
   };
-  const result = await prepareStatement(db, buildSelect(target, probeQuery, keyset)).all();
+  const result = await refusedD1Read(
+    target,
+    () => readFields(query),
+    () => prepareStatement(db, buildSelect(target, probeQuery, keyset)).all(),
+  );
   const allRows = [...result.results];
 
   // 5. Probe outcome: more than `limit` rows means a next page exists and the
@@ -208,11 +218,56 @@ function projectD1Fields(
   return projected;
 }
 
-/** SQLite's two measured unknown-column message forms; internal test data. @since 0.11.0 */
+/** SQLite's two measured forms for an unknown column of a write's data; internal test data. @since 0.11.0 */
 export const D1_UNKNOWN_COLUMN_PATTERNS: readonly RegExp[] = [
   /has no column named ([A-Za-z_][A-Za-z0-9_]*)/,
-  /no such column: ([A-Za-z_][A-Za-z0-9_]*)/,
+  /no such column: ([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_.])/,
 ];
+
+/** SQLite's refusal of a column a statement reads, which the builders qualify. */
+const UNKNOWN_READ_COLUMN = /no such column: ([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/;
+
+/** The fields a read names: its projection, sort, conditions and filter. */
+function readFields(query: Partial<NormalizedQuery>): Set<string> {
+  const fields = new Set([
+    ...(query.select ?? []),
+    ...Object.keys(query.orderBy ?? {}),
+    ...Object.keys(query.where ?? {}),
+  ]);
+  const open = query.filter === undefined ? [] : [query.filter];
+  for (let node = open.pop(); node !== undefined; node = open.pop()) {
+    if (node.type !== 'comparison') open.push(...node.filters);
+    else if (typeof node.field === 'string') fields.add(node.field);
+  }
+  return fields;
+}
+
+/**
+ * Run a statement, and answer SQLite's refusal of a column with the named 400
+ * when the caller named that column. A missing key column is the
+ * configuration's fault, so that error stays as D1 raised it.
+ */
+async function refusedD1Read<T>(
+  target: D1Target,
+  fields: () => ReadonlySet<string>,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const [, table, field] =
+      (error instanceof Error && UNKNOWN_READ_COLUMN.exec(error.message)) || [];
+    if (
+      field !== undefined &&
+      table === target.table &&
+      !target.primaryKey.includes(field) &&
+      fields().has(field)
+    ) {
+      throw new UnknownPayloadFieldError(target.entity, field);
+    }
+    throw error;
+  }
+}
 
 /** The payload keys of one write, which a SQLite refusal may name. Internal. */
 export interface D1WriteContext {
@@ -308,7 +363,11 @@ async function refusedD1Write<T>(
 export function createD1DataSource(db: ID1Database, target: D1Target): IDataSource {
   return {
     async findAll(query: NormalizedQuery): Promise<Record<string, unknown>[]> {
-      const result = await prepareStatement(db, buildSelect(target, query)).all();
+      const result = await refusedD1Read(
+        target,
+        () => readFields(query),
+        () => prepareStatement(db, buildSelect(target, query)).all(),
+      );
       return [...result.results];
     },
 
@@ -361,19 +420,32 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
       assertD1WriteNames(target, data);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       return await refusedD1Write(target, data, () =>
-        prepareStatement(db, buildUpdateWhere(target, id, where, data)).first(),
+        refusedD1Read(
+          target,
+          () => readFields({ where }),
+          () => prepareStatement(db, buildUpdateWhere(target, id, where, data)).first(),
+        ),
       );
     },
     async deleteWhere(id, where) {
       const checked = checkWritePrecondition(where);
       if (!checked.ok) throw new CloudflareUnsupportedError(checked.problem);
       where = checked.where;
-      const result = await prepareStatement(db, buildDeleteWhere(target, id, where)).all();
+      const result = await refusedD1Read(
+        target,
+        () => readFields({ where }),
+        () => prepareStatement(db, buildDeleteWhere(target, id, where)).all(),
+      );
       return result.results.length > 0;
     },
 
     async count(where: Record<string, unknown>, filter?: FilterExpression): Promise<number> {
-      const row = await prepareStatement(db, buildCount(target, where, filter)).first();
+      const read = filter === undefined ? { where } : { where, filter };
+      const row = await refusedD1Read(
+        target,
+        () => readFields(read),
+        () => prepareStatement(db, buildCount(target, where, filter)).first(),
+      );
       return readCount(row);
     },
 
@@ -599,7 +671,11 @@ export function createD1TransactionDataSource(
       assertD1WriteNames(target, patch);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, patch);
       buffer.assertOpen();
-      const current = await prepareStatement(db, buildSelectWhere(target, id, condition)).first();
+      const current = await refusedD1Read(
+        target,
+        () => readFields({ where: condition }),
+        () => prepareStatement(db, buildSelectWhere(target, id, condition)).first(),
+      );
       if (current === null) return null;
       buffer.addConditional(
         buildUpdateWhere(target, id, condition, patch),
@@ -615,7 +691,11 @@ export function createD1TransactionDataSource(
       if (!checked.ok) throw new CloudflareUnsupportedError(checked.problem);
       const condition = checked.where;
       buffer.assertOpen();
-      const current = await prepareStatement(db, buildSelectWhere(target, id, condition)).first();
+      const current = await refusedD1Read(
+        target,
+        () => readFields({ where: condition }),
+        () => prepareStatement(db, buildSelectWhere(target, id, condition)).first(),
+      );
       if (current === null) return false;
       buffer.addConditional(
         buildDeleteWhere(target, id, condition),

@@ -32,24 +32,24 @@ describe('the statements a conditional write adds to the batch', () => {
     await users.deleteWhere!('b', { role: 'owner' });
     await tx.commit();
     const stored =
-      'SELECT CASE WHEN EXISTS (SELECT 1 FROM "users" WHERE "id" = ?1 ' +
-      `AND "role" = ?2 COLLATE BINARY) THEN 1 ELSE ${FAIL} END`;
+      'SELECT CASE WHEN EXISTS (SELECT 1 FROM "users" WHERE "users"."id" = ?1 ' +
+      `AND "users"."role" = ?2 COLLATE BINARY) THEN 1 ELSE ${FAIL} END`;
     expect(db.batches).toEqual([
       [
         { sql: stored, params: ['a', 'owner'] },
         { sql: stored, params: ['b', 'owner'] },
         {
-          sql: 'UPDATE "users" SET "name" = ?1 WHERE "id" = ?2 AND "role" = ?3 RETURNING *',
+          sql: 'UPDATE "users" SET "name" = ?1 WHERE "users"."id" = ?2 AND "users"."role" = ?3 RETURNING *',
           params: ['new', 'a', 'owner'],
         },
         {
           sql:
-            'SELECT CASE WHEN EXISTS (SELECT 1 FROM "users" WHERE "id" = ?1 ' +
-            `AND ("role" = ?2) IS NOT TRUE) THEN ${FAIL} ELSE 1 END`,
+            'SELECT CASE WHEN EXISTS (SELECT 1 FROM "users" WHERE "users"."id" = ?1 ' +
+            `AND ("users"."role" = ?2) IS NOT TRUE) THEN ${FAIL} ELSE 1 END`,
           params: ['b', 'owner'],
         },
         {
-          sql: 'DELETE FROM "users" WHERE "id" = ?1 AND "role" = ?2 RETURNING "id"',
+          sql: 'DELETE FROM "users" WHERE "users"."id" = ?1 AND "users"."role" = ?2 RETURNING "users"."id"',
           params: ['b', 'owner'],
         },
       ],

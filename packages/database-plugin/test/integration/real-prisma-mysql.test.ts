@@ -5,6 +5,7 @@ import type { EntityKey } from '@setu-ts/common';
 import { DatabaseService, PrismaAdapter } from '../../src/index.ts';
 import { mysqlHarness } from '../fixtures/mysql-harness.ts';
 import { mysqlConditionCells } from '../fixtures/mysql-condition-cells.ts';
+import { prismaDecimalCells } from '../fixtures/prisma-decimal-cells.ts';
 
 it(
   'mariadb serves FK, NOT NULL, length and lock timeout with rollback',
@@ -27,6 +28,18 @@ describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, ()
       expect(refused).toBeInstanceOf(InvalidFieldValueError);
       expect(String(refused)).not.toContain('broken');
       expect(await repo.findById('enum')).toMatchObject({ name: 'on' });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('stores a decimal object and refuses one that only resembles it', async () => {
+    const h = await mysqlHarness('prisma');
+    try {
+      await h.pool.query(
+        'CREATE TABLE amounts (id varchar(191) PRIMARY KEY, amount decimal(20,5))',
+      );
+      await prismaDecimalCells(h.database, 'Amount', { id: 'decimal' });
     } finally {
       await h.dispose();
     }
@@ -140,6 +153,26 @@ describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, ()
       await h.dispose();
     }
   });
+
+  it(
+    'stores JSON data with a marker key and as deep as MySQL allows, and reads both back',
+    { skip: !process.env['MYSQL_URL'] },
+    async () => {
+      const h = await mysqlHarness('prisma');
+      try {
+        const rows = h.database.getRepository<Record<string, unknown>>('Row');
+        const marked = { $type: 'Json', value: 'x' };
+        let value: Record<string, unknown> = {};
+        for (let level = 1; level < 100; level += 1) value = { a: value };
+        await rows.create({ id: 'marked-json', version: 1, balance: 1, profile: marked });
+        await rows.create({ id: 'deep-json', version: 1, balance: 1, profile: value });
+        expect(await rows.findById('marked-json')).toMatchObject({ profile: marked });
+        expect(await rows.findById('deep-json')).toMatchObject({ profile: value });
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
 
   it('conjoins composite keys and tenant predicates on root and transaction clients', async () => {
     const h = await mysqlHarness('prisma');

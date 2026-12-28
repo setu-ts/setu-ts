@@ -319,6 +319,57 @@ describe('accounts example', () => {
     }
   });
 
+  it('counts a signed-in caller of the password routes by client address', async () => {
+    const limited = await createTestApp({
+      app: createApp(undefined, {
+        credentialsFile: { path: credentialsPath },
+        rateLimit: { max: 3, windowMs: 60_000 },
+      }),
+    });
+    try {
+      const email = 'rate-limited@example.com';
+      const signedUp = await limited.inject({
+        method: 'POST',
+        url: '/accounts/sign-up',
+        body: { email, password: PASSWORD },
+      });
+      assert.equal(signedUp.statusCode, 201, signedUp.body ?? '');
+
+      const signedIn = await limited.inject({
+        method: 'POST',
+        url: '/accounts/sign-in',
+        body: { email, password: PASSWORD },
+      });
+      assert.equal(signedIn.statusCode, 200, signedIn.body ?? '');
+      const cookie = sessionCookie(signedIn);
+      assert.ok(cookie, 'sign-in set no session cookie');
+
+      const forgot = await limited.inject({
+        method: 'POST',
+        url: '/accounts/forgot-password',
+        body: { email },
+      });
+      assert.equal(forgot.statusCode, 202, forgot.body ?? '');
+
+      const refused = await limited.inject({
+        method: 'POST',
+        url: '/accounts/sign-in',
+        headers: { cookie },
+        body: { email, password: PASSWORD },
+      });
+      assert.equal(refused.statusCode, 429, refused.body ?? '');
+
+      const profile = await limited.inject({
+        method: 'GET',
+        url: '/accounts/me',
+        headers: { cookie },
+      });
+      assert.equal(profile.statusCode, 200, profile.body ?? '');
+    } finally {
+      await limited.stop();
+    }
+  });
+
   it('sets Max-Age on a remember-me cookie and none without it', async () => {
     await signUp('alice@example.com');
     const remembered = await call('/accounts/sign-in', {

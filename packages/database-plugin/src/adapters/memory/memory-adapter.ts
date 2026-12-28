@@ -13,7 +13,7 @@
  * @module
  */
 
-import { checkedSource } from '../../query/query-input.ts';
+import { checkedSource, isPlainObject } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -120,7 +120,7 @@ interface TransactionAdmission {
 }
 
 /**
- * Encode one component of an overlay key so the concatenation is injective.
+ * Encode one component of an overlay key. Text, numbers and missing values have an injective encoding.
  *
  * The component is written `<tag><length>:<text>`, which is self-delimiting —
  * so no value can forge a component boundary and no separator character is
@@ -147,13 +147,14 @@ function overlayKeyPart(value: unknown): string {
   // A column absent from the caller's key object. Tagged distinctly so a
   // partial key can never encode to the same string as a complete one.
   if (value === undefined) return 'u0:';
-  // The text of a date stops at the second.
+  // Dates encode their time in milliseconds.
   if (value instanceof Date) return `d${value.getTime()}:`;
+  if (Array.isArray(value) || isPlainObject(value)) return 'o0:';
   let text: string;
   try {
     text = String(value);
   } catch {
-    // No text, such as `{ toString: 1 }`: a call cannot name this row by its key.
+    // Values without usable text share the marker used for plain objects and lists.
     return 'o0:';
   }
   return `x${text.length}:${text}`;
@@ -162,13 +163,16 @@ function overlayKeyPart(value: unknown): string {
 /**
  * Compose a stable overlay key from an entity name and an {@linkcode EntityKey}.
  *
- * The key must agree with {@linkcode findRecordIndex}, which compares each
- * primary-key column with `===` in the mapping's declared order — so this reads
- * the same columns in the same order, and encodes each component with
- * {@linkcode overlayKeyPart} so that neither a type difference nor a delimiter
- * inside a value can collide. One exception: two `Date` objects with the same
- * time are different rows to `===` but share one key here, so a transaction
- * treats them as one row.
+ * Record lookup uses {@linkcode findRecordIndex}, which compares each primary-key column with
+ * `===` in the mapping's declared order. This reads the same columns in the same order.
+ * For text, numbers and missing values, {@linkcode overlayKeyPart} distinguishes types
+ * and preserves component boundaries even when a value contains a delimiter.
+ *
+ * Two `Date` objects with the same time share one key. Plain objects, lists and values without
+ * usable text share another marker, and other fallback values can share text. A shadow or
+ * tombstone applies to all rows sharing the overlay key. A raw source can address a row
+ * by its stored object reference. Repositories can also use accepted class-instance keys
+ * by reference. They reject list keys and copy plain key records.
  *
  * The previous encoding (`entity::scalar`, or `col=value` joined with `|`) had
  * both collisions, and both let ONE delete hide TWO rows inside a transaction
@@ -618,7 +622,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
         // Another request stored a row under a key this transaction created.
         // The commit refuses that duplicate; until then the transaction sees
         // its own row, so no condition is judged by the other one. The text
-        // key only narrows the search: two equal `Date` objects share it.
+        // key only narrows the search because different keys can share an encoding.
         if (
           createdKeys.has(key) &&
           findRecordIndexForRecords(created, store, recordKey(store, row)) !== -1
@@ -1079,6 +1083,11 @@ export class MemoryAdapter implements IDatabaseAdapter {
     const store = this.getStore(entity);
     const keyColumns = store.primaryKey;
 
+    // 0. Column check, as in `findAll`, against the rows this call sees.
+    const records = getRecords();
+    const columnError = unknownColumnError(entity, records, query);
+    if (columnError !== undefined) return Promise.reject(columnError);
+
     // 1. Decode cursor. A missing cursor means start of the walk.
     let decoded: CursorPayload | null = null;
     if (query.cursor !== undefined) {
@@ -1115,7 +1124,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
     //    `findPage({ where: { role: 'admin' } })` returned every row: a caller
     //    scoping a page by tenant, owner or role received rows outside its own
     //    criteria. Reproduced before the fix, on the public surface.
-    let results = getRecords();
+    let results = records;
     if (query.where && Object.keys(query.where).length > 0) {
       results = results.filter((row) => matchesWhere(row, query.where));
     }

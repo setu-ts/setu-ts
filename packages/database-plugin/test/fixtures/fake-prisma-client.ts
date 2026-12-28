@@ -193,6 +193,14 @@ function compareScalar(a: unknown, b: unknown): number {
  * @returns `true` when the operator matches
  */
 function compareOperator(actual: unknown, op: string, expected: unknown): boolean {
+  if (
+    ['gt', 'gte', 'lt', 'lte'].includes(op) &&
+    (typeof actual === 'boolean' || typeof expected === 'boolean')
+  ) {
+    throw Object.assign(new Error(`Invalid \`${op}\` filter on a Boolean field.`), {
+      name: 'PrismaClientValidationError',
+    });
+  }
   if (actual == null && ['gt', 'gte', 'lt', 'lte'].includes(op)) return false;
   switch (op) {
     case 'not':

@@ -131,7 +131,7 @@ export const sources: readonly {
       createD1DataSource(
         observe(
           new SqliteD1(
-            'CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, role TEXT, version INTEGER)',
+            'CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, role TEXT, version INTEGER, active INTEGER)',
           ),
           calls,
         ),
@@ -170,7 +170,7 @@ function makePrismaSource(
     for (const [field, value] of Object.entries(where)) {
       if (field === 'AND') {
         for (const clause of value as Record<string, unknown>[]) validate(clause);
-      } else if (!['id', 'role', 'name', 'version'].includes(field)) {
+      } else if (!['id', 'role', 'name', 'version', 'active'].includes(field)) {
         // Real Prisma's validation error is named so and renders the
         // whole query, values included — which is what M105 must not echo.
         const error = new Error(

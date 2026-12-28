@@ -130,6 +130,18 @@ session ids, holding the payload `{ "__setu_marker": "revoked" }` (or `"supersed
 `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. The cookie strategy has no row to
 revoke; `signIn.sessionStamp` (above) is its answer.
 
+A connection failure of `read`, `write` or `destroy` in your own `ISessionStore` is recognised by
+`toBackendFault`. A failure known to come before anything was sent, such as a refused connection,
+throws `BackendUnavailableError` (`503`). Any other lost connection or timeout, `ETIMEDOUT`
+included, may follow a call that was applied and throws `BackendOutcomeUnknownError` (`504`); a
+stopped Redis behind ioredis is usually this one. The original error is the `cause`. Clients see
+these statuses when `errorHandler` is registered. An error that carries its own HTTP status, and one
+that is not recognised, is thrown unchanged. The plugin sets no time limit on the call, so set one
+in your driver.
+
+`store: 'cache'` on Redis answers `503` for every connection failure, lost and timed-out ones
+included. Errors from `isHealthy` and `close` are unchanged.
+
 ### Concurrent requests
 
 A store commit to a restored session writes this request's changes, not its whole payload
@@ -690,4 +702,5 @@ MIT
 
 A cache-backed session inherits `CacheStoreUnavailableError` from Redis cache operations. With
 `errorHandler`, an outage answers 503 with value-free cache detail; the original driver failure
-stays in `cause`. Cookie-only sessions are unchanged.
+stays in `cause`. A connection failure in your own `ISessionStore` answers `503` when it was refused
+and `504` when the call may have been applied. Cookie-only sessions are unchanged.
