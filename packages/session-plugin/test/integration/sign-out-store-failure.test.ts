@@ -316,13 +316,22 @@ describe('a commit whose first store read fails', () => {
 });
 
 describe('a sign-out after another one that could not reach the renewed session', () => {
-  it.each(SIGN_OUTS)('ends the renewed session (%s)', async (_name, act) => {
+  const linkRead: FaultyStore['fails'] = (step, key) =>
+    step === 'read' && key.startsWith('successor:');
+  const allButRow: FaultyStore['fails'] = (step, key) => step === 'destroy' || !isRow(key);
+
+  it.each(
+    SIGN_OUTS.flatMap(([name, act]) => [
+      [name, 'marker', act, linkRead] as const,
+      [name, 'overwritten row', act, allButRow] as const,
+    ]),
+  )('ends the renewed session (%s, first left its %s)', async (_name, _left, act, fails) => {
     const f = await setUp();
     const first = await f.open(f.cookie);
     const second = await f.open(f.cookie);
     const renewed = await renew(f, f.cookie);
     first.session.destroy();
-    f.store.fails = (step, key) => step === 'destroy' || !isRow(key);
+    f.store.fails = fails;
     await expect(first.commit()).rejects.toThrow('failed');
     f.store.fails = () => false;
     expect(await f.user(renewed.cookie)).toBe('u1');
@@ -337,7 +346,7 @@ describe('a sign-out after another one that could not reach the renewed session'
     const second = await f.open(f.cookie);
     const renewed = await renew(f, f.cookie);
     first.session.destroy();
-    f.store.fails = (step, key) => step === 'destroy' || !isRow(key);
+    f.store.fails = allButRow;
     await expect(first.commit()).rejects.toThrow('failed');
     f.store.fails = () => false;
     second.session.regenerate();
