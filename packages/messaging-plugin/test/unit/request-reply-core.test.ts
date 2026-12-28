@@ -1406,6 +1406,29 @@ describe('a reply inbox with an open limit', () => {
     },
   );
 
+  it('keeps the inbox in use when an abandoned open fails late', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(1_000));
+    const refused = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    t.clock.advance(1_000);
+    await refused;
+    const second = core.request('orders', {}, { timeoutMs: 60_000 });
+    await flush();
+    t.settle(1);
+    await flush();
+    t.fail(0, new Error('the broker went away'));
+    await flush();
+    t.answer(1, 'second');
+    expect(await second).toBe('second');
+    // The next request uses the same inbox.
+    const third = core.request('orders', {}, { timeoutMs: 60_000 });
+    await flush();
+    expect(t.opened).toHaveLength(2);
+    t.answer(1, 'third');
+    expect(await third).toBe('third');
+  });
+
   it('contains a late open failure', async () => {
     const t = new DrivenOpenTransport();
     const core = new RequestReplyCore(t.deps(1_000));

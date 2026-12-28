@@ -560,6 +560,54 @@ describe('a reply inbox whose expiry the server refuses', () => {
     expect(clock.timerCount()).toBe(0);
   });
 
+  it('keeps the stream of an application subscription the stop crossed after its group was made', async () => {
+    const clock = clockRuntime();
+    const client = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
+    const broker = new RedisStreamsBroker(clock.runtime, new JsonSerializer(), {
+      client,
+      pollIntervalMs: 5,
+    });
+    await broker.connect();
+    await client.xadd('orders', '*', 'payload', '{"id":1}');
+    const create = client.xgroup.bind(client);
+    let stopped: Promise<void> | undefined;
+    vi.spyOn(client, 'xgroup').mockImplementation(async (...args) => {
+      const made = await create(...args);
+      stopped ??= broker.disconnect();
+      return made;
+    });
+    const subscribed = await broker
+      .subscribe('orders', () => {}, { queue: 'workers' })
+      .then(
+        () => 'subscribed',
+        () => 'refused',
+      );
+    await clock.finish(stopped!);
+    expect(subscribed).toBe('refused');
+    expect(client.entries('orders')).toHaveLength(1);
+    expect(client.calls.some(({ method, args }) => method === 'call' && args[0] === 'DEL')).toBe(
+      false,
+    );
+  });
+
+  it('keeps a stream whose group was there before the refused opening', async () => {
+    const clock = clockRuntime();
+    const { client, broker, call } = await refusedExpiry(clock);
+    vi.spyOn(client, 'xgroup').mockRejectedValue(
+      new Error('BUSYGROUP Consumer Group name already exists'),
+    );
+    const removed: unknown[] = [];
+    client.call = (...args: Parameters<typeof call>) => {
+      if (args[0] === 'DEL') removed.push(args[1]);
+      return args[0] === 'EXPIRE'
+        ? Promise.reject(new Error('NOPERM the expiry command is not allowed'))
+        : call(...args);
+    };
+    await expect(broker.request('price', {})).rejects.toThrow(ReplyInboxUnavailableError);
+    expect(removed).toEqual([]);
+    await clock.finish(broker.disconnect());
+  });
+
   it('the error without a reason keeps its message byte for byte', () => {
     expect(new ReplyInboxUnavailableError('messaging.replies').message).toBe(
       'Cannot create reply subscription on topic "messaging.replies" — ' +
