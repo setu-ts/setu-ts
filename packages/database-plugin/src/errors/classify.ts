@@ -448,7 +448,9 @@ export function isConnectionLostMidCall(
   return (
     mongoNetworkOutcome(candidates) === 'timeout' ||
     candidates.some((members) => {
-      const { code, namespace, message, kind } = members;
+      const { code, syscall, namespace, message, name, kind } = members;
+      // The driver's own bound; a socket that timed out names its `syscall`.
+      if (name === 'TimeoutError' && code === 'ETIMEDOUT' && syscall === undefined) return false;
       return (
         code === MYSQL_CONNECTION_LOST ||
         code === 'P1017' ||
