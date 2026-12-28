@@ -461,6 +461,9 @@ All notable changes to this project are documented here. The format follows
 - **common** (#PENDING) — `isPageNavigation` and `parsePagePath` tell a page load from an API call
   and check a configured page; `pageDataRequestOf`, with `PageDataRequest` and
   `PAGE_DATA_REQUEST_STATE_KEY`, names the page a React Router data request is for.
+- **static-plugin, react-router-plugin, common** (#PENDING) — The `dotfiles` option (default
+  `false`) sets whether files whose path has a segment starting with a dot are served.
+  `isHiddenPath` tells whether a path has one; `.well-known` as the first segment does not count.
 - **session-plugin, cli** (#PENDING) — `csrf.signInPage` sends a browser to the sign-in page with
   `303`, not a 403, when it submits a form after its session ended; new full-stack projects set it.
   Not breaking: without the option the answer stays 403
