@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import type { ISubscription, MessageMetadata, SubscribeOptions } from '@setu-ts/common';
+import type {
+  ISubscription,
+  MessageMetadata,
+  SubscribeOptions,
+  TimerHandle,
+} from '@setu-ts/common';
 import { RequestReplyCore } from '../../src/brokers/request-reply-core.ts';
 import { SerializedMessage } from '../../src/brokers/serialized-message.ts';
 import type { RequestReplyDeps } from '../../src/brokers/request-reply-core.ts';
 import { createTopicInbox } from '../../src/brokers/inbox.ts';
 import type { ReplyInbox } from '../../src/brokers/inbox.ts';
-import { RemoteHandlerError, RequestTimeoutError } from '../../src/errors.ts';
+import {
+  RemoteHandlerError,
+  ReplyInboxUnavailableError,
+  RequestTimeoutError,
+} from '../../src/errors.ts';
+import { unhandledDuring } from '../fixtures/rejecting-log.ts';
 
 type Handler = (message: unknown, metadata: MessageMetadata) => void | Promise<void>;
 
@@ -1137,5 +1147,409 @@ describe('RequestReplyCore', () => {
     expect(results[0].rejected).toBe(true);
     expect(results[1].rejected).toBe(true);
     expect(results[2].rejected).toBe(true);
+  });
+});
+
+/** A hand-driven clock: the test fires each timer itself. */
+class HandClock {
+  #timers = new Map<TimerHandle, { fn: () => void; ms: number; at: number }>();
+  #next = 1;
+  now = 0;
+
+  setTimeout(fn: () => void, ms: number): TimerHandle {
+    const handle = this.#next++ as TimerHandle;
+    this.#timers.set(handle, { fn, ms, at: this.now + ms });
+    return handle;
+  }
+
+  clearTimeout(handle: TimerHandle): void {
+    this.#timers.delete(handle);
+  }
+
+  /** How many timers are armed and neither fired nor cleared. */
+  get pending(): number {
+    return this.#timers.size;
+  }
+
+  /** The handle of a timer still armed with `ms`, when there is one. */
+  timerFor(ms: number): TimerHandle | undefined {
+    for (const [handle, timer] of this.#timers) if (timer.ms === ms) return handle;
+    return undefined;
+  }
+
+  /** Fires every timer that comes due within `ms`, earliest first. */
+  advance(ms: number): void {
+    const target = this.now + ms;
+    for (;;) {
+      let first: { handle: TimerHandle; at: number; fn: () => void } | undefined;
+      for (const [handle, timer] of this.#timers) {
+        if (timer.at > target) continue;
+        if (first === undefined || timer.at < first.at) {
+          first = { handle, at: timer.at, fn: timer.fn };
+        }
+      }
+      if (first === undefined) break;
+      this.now = Math.max(this.now, first.at);
+      this.#timers.delete(first.handle);
+      first.fn();
+    }
+    this.now = Math.max(this.now, target);
+  }
+}
+
+/** One inbox a driven open produced, counting its closes. */
+class DrivenInbox {
+  readonly address = 'rr.inbox.driven';
+  closes = 0;
+  close(): Promise<void> {
+    this.closes++;
+    return Promise.resolve();
+  }
+}
+
+/**
+ * A transport whose inbox opens only when the test settles it, over a hand
+ * clock, with the reply callback it captured kept for delivering by hand.
+ */
+class DrivenOpenTransport {
+  readonly clock = new HandClock();
+  readonly published: Array<Record<string, unknown>> = [];
+  readonly opened: Array<{
+    readonly onReply: (message: unknown) => void;
+    readonly inbox: DrivenInbox;
+    readonly resolve: (inbox: ReplyInbox) => void;
+    readonly reject: (error: unknown) => void;
+  }> = [];
+  /** When set, the transport's open throws at once. */
+  syncThrow: Error | null = null;
+  /** When set, the transport's open rejects at once. */
+  instantReject: Error | null = null;
+  #uuidN = 0;
+
+  serialize(message: unknown): string {
+    return JSON.stringify(message);
+  }
+
+  now(): number {
+    return this.clock.now;
+  }
+
+  uuid(): string {
+    return `inbox-${this.#uuidN++}`;
+  }
+
+  setTimeout(fn: () => void, ms: number): TimerHandle {
+    return this.clock.setTimeout(fn, ms);
+  }
+
+  clearTimeout(handle: TimerHandle): void {
+    this.clock.clearTimeout(handle);
+  }
+
+  publish(topic: string, body: unknown): Promise<void> {
+    void topic;
+    this.published.push(body as Record<string, unknown>);
+    return Promise.resolve();
+  }
+
+  subscribe(topic: string, handler: Handler): Promise<ISubscription> {
+    void topic;
+    void handler;
+    return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+  }
+
+  /** The transport's open: waits until the test settles it. */
+  openInbox(onReply: (message: unknown) => void): Promise<ReplyInbox> {
+    if (this.syncThrow !== null) throw this.syncThrow;
+    if (this.instantReject !== null) return Promise.reject(this.instantReject);
+    const inbox = new DrivenInbox();
+    return new Promise<ReplyInbox>((resolve, reject) => {
+      this.opened.push({ onReply, inbox, resolve, reject });
+    });
+  }
+
+  /** The deps the core takes, with the open limit when one is given. */
+  deps(openTimeoutMs?: number): RequestReplyDeps {
+    return {
+      publish: (topic, body) => this.publish(topic, body),
+      subscribe: (topic, handler) => this.subscribe(topic, handler),
+      serialize: (message) => this.serialize(message),
+      now: () => this.now(),
+      uuid: () => this.uuid(),
+      setTimeout: (fn, ms) => this.setTimeout(fn, ms),
+      clearTimeout: (handle) => this.clearTimeout(handle),
+      openInbox: (onReply) => this.openInbox(onReply),
+      ...(openTimeoutMs === undefined ? {} : { openTimeoutMs }),
+    };
+  }
+
+  /** The open at `at`. */
+  open(at: number): (typeof this.opened)[number] {
+    const entry = this.opened[at];
+    if (entry === undefined) throw new Error(`no open at ${at}`);
+    return entry;
+  }
+
+  /** Settles the open at `at` with its own inbox. */
+  settle(at: number): void {
+    this.open(at).resolve(this.open(at).inbox);
+  }
+
+  /** Rejects the open at `at` with `error`. */
+  fail(at: number, error: unknown): void {
+    this.open(at).reject(error);
+  }
+
+  /** Resolves the open at `at` with a reply for the request published last. */
+  answer(at: number, payload: unknown): void {
+    const envelope = this.published.at(-1)!;
+    this.open(at).onReply({ ...envelope, kind: 'rr-reply', ok: true, payload });
+  }
+}
+
+describe('a reply inbox with an open limit', () => {
+  const LIMIT = 30_000;
+
+  it('lets the open win, clears its limit timer, and changes nothing else', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(LIMIT));
+    const first = core.request('orders', {}, { timeoutMs: 60_000 });
+    await flush();
+    expect(t.clock.timerFor(LIMIT)).toBeDefined();
+    t.settle(0);
+    await flush();
+    // The limit timer is cleared the moment the open wins.
+    expect(t.clock.timerFor(LIMIT)).toBeUndefined();
+    // The first request is completed from the opened inbox.
+    const envelope = t.published.at(-1)!;
+    t.open(0).onReply({ ...envelope, kind: 'rr-reply', ok: true, payload: 'answer' });
+    expect(await first).toBe('answer');
+    // The open inbox is reused: a second request opens nothing.
+    const second = core.request('orders', {}, { timeoutMs: 60_000 });
+    await flush();
+    expect(t.opened).toHaveLength(1);
+    t.open(0).onReply({
+      ...t.published.at(-1)!,
+      kind: 'rr-reply',
+      ok: true,
+      payload: 'another',
+    });
+    expect(await second).toBe('another');
+  });
+
+  it('refuses the waiting requests when the limit passes, and opens a new inbox next', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(1_000));
+    const first = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    const second = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    expect(t.opened).toHaveLength(1);
+    t.clock.advance(1_000);
+    const refusal = (await first) as Error;
+    expect(refusal).toBeInstanceOf(ReplyInboxUnavailableError);
+    expect(refusal.message).toBe(
+      'Cannot open the reply inbox "rr.inbox": it did not open within 1000 ms',
+    );
+    expect(await second).toBe(refusal);
+    // The next request opens a new inbox and works on it.
+    const fresh = core.request('orders', {}, { timeoutMs: 60_000 });
+    await flush();
+    expect(t.opened).toHaveLength(2);
+    t.settle(1);
+    await flush();
+    t.answer(1, 'fresh');
+    expect(await fresh).toBe('fresh');
+  });
+
+  it('closes the late inbox once and ignores what arrives on it', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(1_000));
+    const refused = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    t.clock.advance(1_000);
+    await refused;
+    const fresh = core.request('orders', {}, { timeoutMs: 60_000 });
+    await flush();
+    expect(t.opened).toHaveLength(2);
+    t.settle(1);
+    await flush();
+    // What arrives on the abandoned inbox is ignored.
+    const envelope = t.published.at(-1)!;
+    t.open(0).onReply({ ...envelope, kind: 'rr-reply', ok: true, payload: 'from the late inbox' });
+    await flush();
+    // The same reply on the current inbox resolves the request.
+    t.answer(1, 'answer');
+    expect(await fresh).toBe('answer');
+    // The abandoned inbox was closed, once.
+    t.settle(0);
+    await flush();
+    expect(t.open(0).inbox.closes).toBe(1);
+  });
+
+  it.each(['settles', 'fails'] as const)(
+    'keeps the limit of the current open when an abandoned one %s late',
+    async (how) => {
+      const t = new DrivenOpenTransport();
+      const core = new RequestReplyCore(t.deps(1_000));
+      const ask = () => core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+      const first = ask();
+      await flush();
+      t.clock.advance(1_000);
+      await first;
+      const second = ask();
+      await flush();
+      if (how === 'settles') t.settle(0);
+      else t.fail(0, new Error('the broker went away'));
+      await flush();
+      t.clock.advance(1_000);
+      expect(await second).toBeInstanceOf(ReplyInboxUnavailableError);
+    },
+  );
+
+  it('contains a late open failure', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(1_000));
+    const refused = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    t.clock.advance(1_000);
+    await refused;
+    const unhandled = await unhandledDuring(async () => {
+      t.fail(0, new Error('the broker went away'));
+      await flush();
+    });
+    expect(unhandled).toEqual([]);
+    // The next request still opens a new inbox.
+    const fresh = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    expect(t.opened).toHaveLength(2);
+    t.settle(1);
+    await flush();
+    t.answer(1, 'ok');
+    expect(await fresh).toBe('ok');
+  });
+
+  it('close() clears the limit timer at once and closes the late inbox once', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(LIMIT));
+    void core.request('orders', {}, { timeoutMs: 60_000 }).catch(() => {});
+    await flush();
+    expect(t.clock.pending).toBeGreaterThan(0);
+    const closing = core.close();
+    let done = false;
+    void closing.then(() => {
+      done = true;
+    });
+    await flush();
+    // No timer of the core is left: the limit and the requests' deadlines are gone.
+    expect(t.clock.pending).toBe(0);
+    expect(t.clock.timerFor(LIMIT)).toBeUndefined();
+    // close waits for the retiring open.
+    expect(done).toBe(false);
+    t.settle(0);
+    await flush();
+    expect(t.open(0).inbox.closes).toBe(1);
+    await closing;
+    expect(done).toBe(true);
+  });
+  it.each(['invalidateInbox', 'discardInbox'] as const)(
+    '%s while opening clears the timer, closes the late inbox once, and opens anew',
+    async (method) => {
+      const t = new DrivenOpenTransport();
+      const core = new RequestReplyCore(t.deps(LIMIT));
+      void core.request('orders', {}, { timeoutMs: 60_000 }).catch(() => {});
+      await flush();
+      if (method === 'invalidateInbox') core.invalidateInbox(t.open(0).onReply);
+      else core.discardInbox();
+      expect(t.clock.timerFor(LIMIT)).toBeUndefined();
+      // A new request opens a new inbox.
+      const fresh = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+      await flush();
+      expect(t.opened).toHaveLength(2);
+      t.settle(1);
+      await flush();
+      t.answer(1, 'answer');
+      expect(await fresh).toBe('answer');
+      // The abandoned open, settling late, is closed once.
+      t.settle(0);
+      await flush();
+      expect(t.open(0).inbox.closes).toBe(1);
+    },
+  );
+
+  it('close with a bound still waits for, and is bounded on, the abandoned open', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(1_000));
+    void core.request('orders', {}, { timeoutMs: 60_000 }).catch(() => {});
+    await flush();
+    t.clock.advance(1_000);
+    await flush();
+    const closing = core.close({ retireBoundMs: 5_000 });
+    let done = false;
+    void closing.then(() => {
+      done = true;
+    });
+    await flush();
+    // The raced promise has settled already; close is waiting for the open.
+    expect(done).toBe(false);
+    // The bound ends it without the open.
+    t.clock.advance(5_000);
+    await flush();
+    expect(done).toBe(true);
+    // The open that settles after the close is still closed, once.
+    t.settle(0);
+    await flush();
+    expect(t.open(0).inbox.closes).toBe(1);
+  });
+  it('lets a request own deadline win when it is shorter than the open limit', async () => {
+    const t = new DrivenOpenTransport();
+    const core = new RequestReplyCore(t.deps(30_000));
+    const error = core.request('orders', {}, { timeoutMs: 500 }).catch((e: unknown) => e);
+    await flush();
+    t.clock.advance(500);
+    expect(await error).toBeInstanceOf(RequestTimeoutError);
+    // The limit timer is still armed: the open is not refused by the core.
+    expect(t.clock.timerFor(30_000)).toBeDefined();
+  });
+
+  it('lets a synchronous open failure through, as without a limit', async () => {
+    const t = new DrivenOpenTransport();
+    t.syncThrow = new Error('the transport refused the inbox at once');
+    const core = new RequestReplyCore(t.deps(LIMIT));
+    const error = await core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    expect(error).toBe(t.syncThrow);
+    // No limit timer was armed for the failed opening.
+    expect(t.clock.timerFor(LIMIT)).toBeUndefined();
+    // The next request tries the open again.
+    t.syncThrow = null;
+    const retry = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    expect(t.opened).toHaveLength(1);
+    t.settle(0);
+    await flush();
+    t.answer(0, 'ok');
+    expect(await retry).toBe('ok');
+  });
+
+  it('lets an open that rejects at once through, with nothing unhandled', async () => {
+    const t = new DrivenOpenTransport();
+    t.instantReject = new Error('the transport failed at once');
+    const core = new RequestReplyCore(t.deps(LIMIT));
+    const unhandled = await unhandledDuring(async () => {
+      const error = await core
+        .request('orders', {}, { timeoutMs: 60_000 })
+        .catch((e: unknown) => e);
+      expect(error).toBe(t.instantReject);
+      expect(t.clock.timerFor(LIMIT)).toBeUndefined();
+    });
+    expect(unhandled).toEqual([]);
+    // The next request tries the open again.
+    t.instantReject = null;
+    const retry = core.request('orders', {}, { timeoutMs: 60_000 }).catch((e: unknown) => e);
+    await flush();
+    expect(t.opened).toHaveLength(1);
+    t.settle(0);
+    await flush();
+    t.answer(0, 'ok');
+    expect(await retry).toBe('ok');
   });
 });

@@ -225,9 +225,11 @@ export class CloudBrokerUnavailableError extends Error {
 /**
  * Thrown by {@linkcode GcpPubSubBroker} and {@linkcode ServiceBusBroker} when
  * the per-instance RPC reply subscription cannot be created (missing `Manage`
- * right or the reply topic does not exist), and by
- * {@linkcode RedisStreamsBroker} when the server refuses the expiry a reply
- * inbox needs: allow `EXPIRE` and `DEL` for the user the broker connects as.
+ * right or the reply topic does not exist), by {@linkcode RedisStreamsBroker}
+ * when the server refuses the expiry a reply inbox needs (allow `EXPIRE` and
+ * `DEL` for the broker's user), and by {@linkcode NatsBroker},
+ * {@linkcode KafkaBroker} and {@linkcode GcpPubSubBroker} when a reply inbox
+ * does not open in time.
  *
  * @since 0.1.0
  */

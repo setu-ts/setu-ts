@@ -452,11 +452,11 @@ describe('a reply inbox whose expiry the server refuses', () => {
   it('still refuses with its own error when the removal is refused too, and leaves nothing unhandled', async () => {
     const clock = clockRuntime();
     const { client, broker, call } = await refusedExpiry(clock);
-    vi.spyOn(client, 'call').mockImplementation((...args: Parameters<typeof call>) =>
+    // Not a spy: vitest observes what a spy returns, which hides an unhandled one.
+    client.call = (...args: Parameters<typeof call>) =>
       args[0] === 'EXPIRE' || args[0] === 'DEL'
         ? Promise.reject(new Error('NOPERM the command is not allowed'))
-        : call(...args),
-    );
+        : call(...args);
     const unhandled = await unhandledDuring(async () => {
       await expect(broker.request('price', {})).rejects.toThrow(ReplyInboxUnavailableError);
     });
@@ -491,11 +491,11 @@ describe('a reply inbox whose expiry the server refuses', () => {
     vi.spyOn(client, 'xgroup').mockRejectedValue(
       new Error('NOPERM the group command is not allowed'),
     );
-    vi.spyOn(client, 'call').mockImplementation((...args: Parameters<typeof call>) =>
+    // Not a spy: vitest observes what a spy returns, which hides an unhandled one.
+    client.call = (...args: Parameters<typeof call>) =>
       args[0] === 'EXPIRE'
         ? Promise.reject(new Error('NOPERM the expiry command is not allowed'))
-        : call(...args),
-    );
+        : call(...args);
     const unhandled = await unhandledDuring(async () => {
       await expect(broker.request('price', {})).rejects.toThrow(
         'NOPERM the group command is not allowed',
@@ -516,11 +516,11 @@ describe('a reply inbox whose expiry the server refuses', () => {
       if (args[0] === 'CREATE') await created.promise;
       return await create(...args);
     });
-    vi.spyOn(client, 'call').mockImplementation((...args: Parameters<typeof call>) =>
+    // Not a spy: vitest observes what a spy returns, which hides an unhandled one.
+    client.call = (...args: Parameters<typeof call>) =>
       args[0] === 'EXPIRE'
         ? Promise.reject(new Error('NOPERM the expiry command is not allowed'))
-        : call(...args),
-    );
+        : call(...args);
     const request = broker.request('price', {}).catch((reason: unknown) => reason);
     expect(await unhandledDuring(flushCloud)).toEqual([]);
     created.resolve();

@@ -45,6 +45,7 @@ import type { MessageBrokerAdapter } from './message-broker.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
 import type { ReplyInbox } from './inbox.ts';
+import { REPLY_INBOX_OPEN_TIMEOUT_MS } from './inbox.ts';
 import {
   buildTransportHeaders,
   refuseScheduledDelivery,
@@ -154,6 +155,9 @@ const MAX_SUBSCRIPTION_NAME_LENGTH = 255;
 /** gRPC `ALREADY_EXISTS`. */
 const GRPC_ALREADY_EXISTS = 6;
 const PUBSUB_ADMIN_READ_TIMEOUT_MS = 1500;
+
+/** How long `disconnect()` waits for a reply inbox that is retiring. */
+const REPLY_INBOX_RETIRE_BOUND_MS = 5_000;
 
 /** What the service removes by itself once this process is gone. */
 const PRIVATE_SUBSCRIPTION: PubSubCreateOptions = {
@@ -947,6 +951,8 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
       clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
       isOutage: (error) => isReplyOutage(error, () => this.reachability(), this.#runtime),
       openInbox: (onReply) => this.#openReplyInbox(onReply),
+      openTimeoutMs: REPLY_INBOX_OPEN_TIMEOUT_MS,
+      inboxName: this.#replyTopic,
     });
   }
 
@@ -1085,7 +1091,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
     // Every subscription is closed even when one close fails; the first
     // failure is rethrown once the transport is closed too.
     const closes = await Promise.allSettled([
-      this.#rr.close(),
+      this.#rr.close({ retireBoundMs: REPLY_INBOX_RETIRE_BOUND_MS }),
       ...own.map((stream) => stream.finish()),
     ]);
     this.#streams.clear();

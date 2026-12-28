@@ -41,6 +41,7 @@ import {
   validatePublishOptions,
 } from './publish-options.ts';
 import type { ReplyInbox } from './inbox.ts';
+import { REPLY_INBOX_OPEN_TIMEOUT_MS } from './inbox.ts';
 import { type DrainPhase, HandlerDrain } from './handler-drain.ts';
 import { type ResolvedConsumerRetry, resolveKafkaRetry } from './consumer-retry.ts';
 import { classifyPublishFailure } from './kafka-faults.ts';
@@ -310,6 +311,12 @@ const HANDLER_RELEASE_TIMEOUT_MS = 5_000;
  */
 const PRODUCER_RELEASE_TIMEOUT_MS = 10_000;
 
+/** How long `disconnect()` waits for a reply inbox that is retiring. */
+const REPLY_INBOX_RETIRE_BOUND_MS = 10_000;
+
+/** How long `disconnect()` waits for the group admins to connect and close. */
+const GROUP_ADMIN_RELEASE_TIMEOUT_MS = 10_000;
+
 /** The part of that time messages waiting behind their ordering key may take. */
 const WAITING_SENDS_TIMEOUT_MS = PRODUCER_RELEASE_TIMEOUT_MS / 2;
 
@@ -411,6 +418,29 @@ export function resolveSubscribeRetry(retry: KafkaOptions['retry']): SubscribeRe
     refuse('factor', 'a finite number between 0 and 1');
   }
   return budget;
+}
+
+/** The largest wait a single timer accepts. */
+const MAX_OPEN_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * How long a reply inbox may take to open: every wait the subscribe-retry
+ * budget allows, plus {@link REPLY_INBOX_OPEN_TIMEOUT_MS}. `retries` has no
+ * upper limit, so 1,000 waits are walked and the rest count as `maxRetryTime`.
+ *
+ * @param budget - The validated subscribe-retry budget
+ * @returns The limit in whole milliseconds, at most what a timer accepts
+ */
+export function replyInboxOpenTimeoutMs(budget: SubscribeRetryBudget): number {
+  const walked = Math.min(budget.retries, 1_000);
+  let wait = budget.initialRetryTime;
+  let total = 0;
+  for (let at = 0; at < walked; at++) {
+    total += wait;
+    wait = Math.min(wait * budget.multiplier, budget.maxRetryTime);
+  }
+  total += (budget.retries - walked) * budget.maxRetryTime;
+  return Math.min(Math.ceil(total) + REPLY_INBOX_OPEN_TIMEOUT_MS, MAX_OPEN_TIMEOUT_MS);
 }
 
 /**
@@ -634,6 +664,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
       isReplyAddress: (address) => KAFKA_TOPIC.test(address),
       isOutage: (error) => isReplyOutage(error, () => this.reachability(), this.#runtime),
       openInbox: (onReply) => this.#openReplyInbox(onReply),
+      openTimeoutMs: replyInboxOpenTimeoutMs(this.#subscribeRetry),
+      inboxName: this.#replyTopic,
     });
     this.#supervisor = new ReconnectSupervisor({
       runtime,
@@ -822,23 +854,14 @@ export class KafkaBroker implements MessageBrokerAdapter {
     // is memoized, so it is still disconnected once. Neither `rr.close()` nor
     // a release rejects into here: both swallow their own failures.
     await Promise.allSettled([
-      this.#rr.close(),
+      this.#rr.close({ retireBoundMs: REPLY_INBOX_RETIRE_BOUND_MS }),
       ...[...this.#activeConsumers.values()].map((consumer) => this.#releaseConsumer(consumer)),
     ]);
     this.#activeConsumers.clear();
     this.#registry.clear();
 
     // A group admin may still be connecting for a subscribe racing shutdown.
-    await this.#groupAdminConnect?.catch(() => {});
-    const groupAdmin = this.#groupAdmin;
-    const reads = [...this.#groupReads];
-    await Promise.allSettled([this.#probeAdmin?.disconnect(), groupAdmin?.disconnect()]);
-    // A read still running makes kafkajs open a connection again. The stop does not wait for it.
-    if (reads.length > 0) {
-      void Promise.allSettled(reads)
-        .then(() => groupAdmin?.disconnect())
-        .catch(() => {});
-    }
+    await this.#releaseGroupAdmins();
     this.#probeAdmin = null;
     this.#groupAdmin = null;
     this.#groupAdminConnect = null;
@@ -861,6 +884,38 @@ export class KafkaBroker implements MessageBrokerAdapter {
     this.#factory = null;
     this.#ready = false;
     this.#lost = false;
+  }
+
+  /**
+   * Closes both admins, the group admin once its connect has settled. kafkajs
+   * limits neither step, so past the bound the stop goes on and they finish in
+   * the background. A later `connect()` has admins of its own by then, so only
+   * the ones found here are closed.
+   *
+   * @returns Resolves once the admins are closed, or the bound has passed
+   */
+  async #releaseGroupAdmins(): Promise<void> {
+    const groupAdmin = this.#groupAdmin;
+    const connecting = this.#groupAdminConnect;
+    const closeGroupAdmin = async (): Promise<void> => {
+      // An admin whose connect fails is disconnected by the subscribe that made it.
+      await connecting;
+      const reads = [...this.#groupReads];
+      await groupAdmin?.disconnect().catch(() => {});
+      // A read still running makes kafkajs open a connection again. The stop does not wait for it.
+      if (reads.length > 0) {
+        void Promise.allSettled(reads)
+          .then(() => groupAdmin?.disconnect())
+          .catch(() => {});
+      }
+    };
+    let timer: unknown;
+    const expired = new Promise<void>((resolve) => {
+      timer = this.#runtime.setTimeout(resolve, GROUP_ADMIN_RELEASE_TIMEOUT_MS);
+    });
+    const closed = Promise.allSettled([this.#probeAdmin?.disconnect(), closeGroupAdmin()]);
+    await Promise.race([closed, expired]);
+    this.#runtime.clearTimeout(timer);
   }
 
   /**

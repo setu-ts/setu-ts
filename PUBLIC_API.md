@@ -8682,6 +8682,9 @@ Provides message broker abstraction for cross-service integration events.
 
 ### Broker bounds and custom transport contract (0.14.0)
 
+- Since 0.15.0, `ReplyInboxUnavailableError(topic, { reason?, cause? })` is also thrown when a reply
+  inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus the waits `retry` allows on
+  Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox.
 - `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
   `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its
   status hint is
@@ -9665,7 +9668,7 @@ export {
   PublishTimeoutError,
   QueueTopicConflictError, // 0.15.0
   RemoteHandlerError,
-  ReplyInboxUnavailableError,
+  ReplyInboxUnavailableError, // (topic, { reason?, cause? }) since 0.15.0
   RequestTimeoutError,
   SharedDefaultQueueError, // 0.15.0
   UnroutableMessageError, // 0.14.0

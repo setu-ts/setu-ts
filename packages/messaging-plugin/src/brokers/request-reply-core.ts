@@ -28,12 +28,15 @@ import type {
 import { checkMessageTopic } from '@setu-ts/common';
 import { readRequestTimeout } from '../options.ts';
 import type { OpenInbox, ReplyInbox } from './inbox.ts';
-import { RemoteHandlerError, RequestTimeoutError } from '../errors.ts';
+import { RemoteHandlerError, ReplyInboxUnavailableError, RequestTimeoutError } from '../errors.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import { SerializedMessage } from './serialized-message.ts';
 
 /** Default reply wait budget when {@link RequestOptions.timeoutMs} is omitted. */
 const DEFAULT_TIMEOUT_MS = 5000;
+
+/** The inbox name an open-limit refusal carries when the broker names none. */
+const DEFAULT_INBOX_NAME = 'rr.inbox';
 
 /** Opens a request may try before refusing, when each inbox it gets is retired first. */
 const MAX_INBOX_ACQUIRE_ATTEMPTS = 3;
@@ -145,6 +148,19 @@ export interface RequestReplyDeps {
    * broker whose topics are durable cluster resources supplies its own.
    */
   openInbox: OpenInbox;
+  /**
+   * The longest an inbox may take to open, in milliseconds; left out, there is
+   * no limit. Past it the waiting requests get
+   * {@linkcode ReplyInboxUnavailableError}, the next request opens a new inbox,
+   * and an open that settles later is closed.
+   * @since 0.15.0
+   */
+  openTimeoutMs?: number;
+  /**
+   * The inbox's name in that error; left out, `rr.inbox`.
+   * @since 0.15.0
+   */
+  inboxName?: string;
 }
 
 /** A request awaiting its correlated reply. */
@@ -204,6 +220,13 @@ export class RequestReplyCore {
    * allocation that is still pending.
    */
   #inboxInit: Promise<ReplyInbox> | null = null;
+  /**
+   * The transport's own open. The cached promise can settle first, at the open
+   * limit, so this is the one that is followed to close the inbox.
+   */
+  #inboxOpening: Promise<ReplyInbox> | null = null;
+  /** The open limit's timer, while an open is racing it. */
+  #openTimer: TimerHandle | undefined;
   #inboxReply: ((message: unknown) => void) | null = null;
   readonly #retiringInboxes = new Set<Promise<void>>();
   /**
@@ -493,10 +516,12 @@ export class RequestReplyCore {
     // missed the case where `close()` lands while `openInbox` is still
     // pending: the open then resolved into a live subscription that nothing
     // owned, and a later `request()` would open a second one on top of it.
-    const init = this.#inboxInit;
+    const opening = this.#inboxOpening;
     this.#inboxInit = null;
+    this.#inboxOpening = null;
     this.#inboxReply = null;
-    if (init) this.#retireInbox(init);
+    this.#clearOpenLimit();
+    if (opening !== null) this.#retireInbox(opening);
     const retiring = Promise.all([...this.#retiringInboxes]);
     const bound = options?.retireBoundMs;
     if (bound === undefined) {
@@ -531,10 +556,12 @@ export class RequestReplyCore {
    */
   invalidateInbox(onReply: (message: unknown) => void): void {
     if (this.#inboxReply !== onReply) return;
-    const init = this.#inboxInit;
+    const opening = this.#inboxOpening;
     this.#inboxInit = null;
+    this.#inboxOpening = null;
     this.#inboxReply = null;
-    if (init) this.#retireInbox(init);
+    this.#clearOpenLimit();
+    if (opening !== null) this.#retireInbox(opening);
   }
 
   /**
@@ -547,21 +574,87 @@ export class RequestReplyCore {
    * @internal
    */
   discardInbox(): void {
-    const init = this.#inboxInit;
+    const opening = this.#inboxOpening;
     this.#inboxInit = null;
+    this.#inboxOpening = null;
     this.#inboxReply = null;
-    if (init) this.#retireInbox(init);
+    this.#clearOpenLimit();
+    if (opening !== null) this.#retireInbox(opening);
   }
 
-  /** Tracks detached opens through cleanup, without leaking a rejection. */
-  #retireInbox(init: Promise<ReplyInbox>): void {
-    const retiring = init
+  /**
+   * Tracks the transport's own open through cleanup, without leaking a
+   * rejection.
+   */
+  #retireInbox(opening: Promise<ReplyInbox>): void {
+    const retiring = opening
       .then((inbox) => inbox.close())
       .catch(() => {
         // An open or close failure must not prevent other inbox cleanup.
       })
       .finally(() => this.#retiringInboxes.delete(retiring));
     this.#retiringInboxes.add(retiring);
+  }
+
+  /** Cancels the open limit of the current open. */
+  #clearOpenLimit(): void {
+    if (this.#openTimer !== undefined) {
+      this.#deps.clearTimeout(this.#openTimer);
+      this.#openTimer = undefined;
+    }
+  }
+
+  /** Drops a cached open that is still the current one, so the next request starts anew. */
+  #forgetOpen(opening: Promise<ReplyInbox>): void {
+    if (this.#inboxOpening !== opening) return;
+    this.#inboxOpening = null;
+    this.#inboxInit = null;
+    this.#inboxReply = null;
+  }
+
+  /**
+   * Calls the transport's open once and returns the promise callers follow. It
+   * ends at {@linkcode RequestReplyDeps.openTimeoutMs}, when that is set.
+   *
+   * @param onReply - Where the inbox delivers what it receives
+   * @returns The open, or the open-limit refusal, whichever settles first
+   */
+  #openInbox(onReply: (message: unknown) => void): Promise<ReplyInbox> {
+    const opening = this.#deps.openInbox(onReply);
+    this.#inboxOpening = opening;
+    const limit = this.#deps.openTimeoutMs;
+    if (limit === undefined) {
+      return opening.catch((error: unknown) => {
+        this.#forgetOpen(opening);
+        throw error;
+      });
+    }
+    const refused = Promise.withResolvers<never>();
+    this.#openTimer = this.#deps.setTimeout(() => {
+      this.#openTimer = undefined;
+      this.#forgetOpen(opening);
+      this.#retireInbox(opening);
+      refused.reject(
+        new ReplyInboxUnavailableError(this.#deps.inboxName ?? DEFAULT_INBOX_NAME, {
+          reason: `it did not open within ${limit} ms`,
+        }),
+      );
+    }, limit);
+    return Promise.race([
+      opening.then(
+        (inbox) => {
+          // The timer belongs to the current open: an abandoned one leaves it.
+          if (this.#inboxOpening === opening) this.#clearOpenLimit();
+          return inbox;
+        },
+        (error: unknown) => {
+          if (this.#inboxOpening === opening) this.#clearOpenLimit();
+          this.#forgetOpen(opening);
+          throw error;
+        },
+      ),
+      refused.promise,
+    ]);
   }
 
   /**
@@ -592,14 +685,7 @@ export class RequestReplyCore {
         if (this.#inboxReply === onReply) this.#onReply(message);
       };
       this.#inboxReply = onReply;
-      const init = this.#deps.openInbox(onReply).catch((error: unknown) => {
-        if (this.#inboxInit === init) {
-          this.#inboxInit = null;
-          this.#inboxReply = null;
-        }
-        throw error;
-      });
-      this.#inboxInit = init;
+      this.#inboxInit = this.#openInbox(onReply);
     }
     const init = this.#inboxInit;
     return init.then((inbox) => ({
