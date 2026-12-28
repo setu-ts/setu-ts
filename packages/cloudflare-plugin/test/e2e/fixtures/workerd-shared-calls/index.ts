@@ -140,14 +140,19 @@ async function build(kind: string, provider: string): Promise<Handler> {
   const app = createApplication({
     plugins: [RuntimePlugin({ platform: 'cloudflare-workers' }), auth],
   });
-  app.router.get('/keys', {
-    middleware: [requireAuth()],
-    handler: (ctx) => ctx.response.text('ok'),
-  });
-  app.router.get('/orgs/:org', {
-    middleware: [requireScopedPermission('invoices:read', { scope: scopeFromParam('org', 'org') })],
-    handler: (ctx) => ctx.response.text('ok'),
-  });
+  if (kind === 'keys') {
+    app.router.get('/keys', {
+      middleware: [requireAuth()],
+      handler: (ctx) => ctx.response.text('ok'),
+    });
+  } else {
+    app.router.get('/orgs/:org', {
+      middleware: [
+        requireScopedPermission('invoices:read', { scope: scopeFromParam('org', 'org') }),
+      ],
+      handler: (ctx) => ctx.response.text('ok'),
+    });
+  }
   await app.start();
 
   return (request) => {
