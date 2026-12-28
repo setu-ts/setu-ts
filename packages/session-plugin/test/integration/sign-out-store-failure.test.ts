@@ -206,7 +206,7 @@ describe('a row that a failed delete overwrote', () => {
     const out = await f.open(f.cookie);
     out.session.destroy();
     // Without its marker, so only the row can refuse what follows.
-    f.store.fails = FAULTS[2]![1];
+    f.store.fails = FAULTS.at(-1)![1];
     await expect(out.commit()).rejects.toThrow('failed');
     f.store.fails = () => false;
     return { ...f, inFlight };
@@ -241,6 +241,69 @@ describe('a row that a failed delete overwrote', () => {
     expect(await f.inFlight.commit()).toBe('refused');
     expect(f.inFlight.cookies()).toEqual([]);
   });
+
+  it('refuses one in flight also when another had renewed the session', async () => {
+    const f = await setUp();
+    const inFlight = await f.open(f.cookie);
+    const out = await f.open(f.cookie);
+    await renew(f, f.cookie);
+    out.session.destroy();
+    f.store.fails = FAULTS.at(-1)![1];
+    await expect(out.commit()).rejects.toThrow('failed');
+    f.store.fails = () => false;
+    inFlight.session.regenerate();
+    expect(await inFlight.commit()).toBe('refused');
+    expect(inFlight.cookies()).toEqual([]);
+  });
+});
+
+describe('a commit whose first store read fails', () => {
+  const row: FaultyStore['fails'] = (step, key) => step === 'read' && isRow(key);
+  const marker: FaultyStore['fails'] = (step, key) => step === 'read' && key.startsWith('revoked:');
+
+  it.each([
+    ['clear()', 'changes', 'row', row],
+    ['clear()', 'snapshot', 'row', row],
+    ['clear() and regenerate()', 'changes', 'row', row],
+    ['clear() and regenerate()', 'changes', 'marker', marker],
+  ] as const)(
+    'ends the session of a sign-out by %s (%s commits, %s read)',
+    async (how, storeCommit, _read, fails) => {
+      const f = await setUp({ storeCommit });
+      const out = await f.open(f.cookie);
+      SIGN_OUTS.find(([name]) => name === how)![1](out);
+      f.store.fails = fails;
+      await expect(out.commit()).rejects.toThrow('read failed');
+      f.store.fails = () => false;
+      expect(out.cookies()).toEqual([]);
+      expect(await f.user(f.cookie)).toBeUndefined();
+    },
+  );
+
+  it('ends the renewed session too when only the first read of its link fails', async () => {
+    const f = await setUp();
+    const out = await f.open(f.cookie);
+    const renewed = await renew(f, f.cookie);
+    out.session.clear();
+    out.session.regenerate();
+    let failed = false;
+    f.store.fails = (step, key) => {
+      if (failed || step !== 'read' || !key.startsWith('successor:')) return false;
+      return (failed = true);
+    };
+    await expect(out.commit()).rejects.toThrow('read failed');
+    expect(await f.user(renewed.cookie)).toBeUndefined();
+  });
+
+  it('leaves the session alone when the failed commit was no sign-out', async () => {
+    const f = await setUp();
+    const request = await f.open(f.cookie);
+    request.session.set('cart', 1);
+    f.store.fails = (step) => step === 'read';
+    await expect(request.commit()).rejects.toThrow('read failed');
+    f.store.fails = () => false;
+    expect(await f.user(f.cookie)).toBe('u1');
+  });
 });
 
 describe('a regeneration while the store fails deletes', () => {
@@ -266,6 +329,20 @@ describe('a regeneration while the store fails deletes', () => {
     f.store.fails = () => false;
     expect(f.store.rows.get(f.id)?.data).toEqual({ __setu_marker: 'superseded' });
     expect(await f.user(f.cookie)).toBeUndefined();
+  });
+
+  it('refuses a second one that finds the overwritten row and no link', async () => {
+    const f = await setUp();
+    const late = await f.open(f.cookie);
+    const request = await f.open(f.cookie);
+    request.session.regenerate();
+    f.store.fails = (step, key) =>
+      step === 'destroy' || (step === 'write' && key.startsWith('successor:'));
+    await expect(request.commit()).rejects.toThrow('write failed: successor');
+    f.store.fails = () => false;
+    late.session.regenerate();
+    expect(await late.commit()).toBe('refused');
+    expect(late.cookies()).toEqual([]);
   });
 });
 

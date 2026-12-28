@@ -103,16 +103,16 @@ the store fails during one of them. A session it did not reach stays valid until
 a user for certain sets `signIn.sessionStamp` (below).
 
 **When the store fails during a sign-out.** The sign-out throws and sends no cookie, so the browser
-keeps its own and the user can try again. Every step is still attempted:
+keeps its own and the user can try again. Its remaining steps are still attempted:
 
 - The session ends when the store accepts either the delete or a write that overwrites the row.
 - A session a regeneration had moved to ends too, when the store can read the link to it.
-- When the store refuses the marker, a request that had already read the row can still write it
-  back.
-- When the store accepts nothing, the session stays valid until a sign-out succeeds or its row
-  expires.
+- When the store refuses the marker, a request already in flight can still keep the session.
+- When it refuses both the delete and the overwrite, the session stays valid until a sign-out
+  succeeds or its row expires. With `restoreRevocationCheck: true` a stored marker ends it too.
 
-A regeneration whose delete fails ends the old session the same way, and throws.
+A regeneration whose delete fails throws too, and ends only the old id, when the store accepts the
+overwrite. One that fails at a read before that leaves the old session valid.
 
 **Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
 Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
@@ -149,8 +149,9 @@ Since 0.15.0 a commit whose row is gone is refused in most cases even when the s
 marker, but only the stores marked Yes give the full guarantee. Your own store sees ids of the form
 `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids, holding the payload
 `{ "__setu_marker": "revoked" }` (or `"superseded"`, with `"next": "<new id>"` when a regeneration
-replaced the id), or `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. The cookie
-strategy has no row to revoke; `signIn.sessionStamp` (above) is its answer.
+replaced the id), or `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. A session id
+whose delete failed holds the first payload too. The cookie strategy has no row to revoke;
+`signIn.sessionStamp` (above) is its answer.
 
 ### Concurrent requests
 

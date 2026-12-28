@@ -78,6 +78,11 @@ const SUCCESSOR_FIELD = 'next';
  */
 const MARKER_TTL_MARGIN_MS = 1000;
 
+/** Whether no session is left in a row: it is absent, or a failed delete overwrote it. */
+function isGone(row: SessionData | null): boolean {
+  return row === null || MARKER_KINDS.some((kind) => row[MARKER_FIELD] === kind);
+}
+
 /** Whether an id is a marker id rather than a session id. */
 function isMarkerId(id: string): boolean {
   return [...MARKER_KINDS, SUCCESSOR_PREFIX].some((kind) => id.startsWith(`${kind}:`));
@@ -378,21 +383,25 @@ export class SessionService implements ISessionService {
       if (session.wasRegenerated) {
         // A regeneration whose source was signed out while this request ran must not carry that
         // session's data to a fresh id. The row is read too, because a store can lose a marker.
-        const [revoked, row] = await Promise.all([
-          this.#hasMarker(source, ['revoked']),
-          this.#readRow(source),
-        ]);
-        if (revoked) return this.#refused(ctx);
+        const [revoked, row] = await this.#orSignOut(
+          session,
+          Promise.all([this.#hasMarker(source, ['revoked']), store.read(source)]),
+        );
+        // The row itself says so when a sign-out could not delete it.
+        if (revoked || row?.[MARKER_FIELD] === 'revoked') return this.#refused(ctx);
         // Another regeneration may have replaced the row. It writes its link before it deletes the
         // row, so the link is read after the row. A `superseded` marker alone does not show that:
         // a regeneration that failed writes one too.
-        if (row === null && (await this.#successorOf(source)) === undefined) {
+        if (
+          isGone(row) &&
+          (await this.#orSignOut(session, this.#successorOf(source))) === undefined
+        ) {
           await this.revokeSuperseded(session);
           return this.#refused(ctx);
         }
       } else if (
         this.#config.storeCommit === 'snapshot' &&
-        (await this.#readRow(source)) === null
+        (await this.#orSignOut(session, this.#readRow(source))) === null
       ) {
         return await this.#refusedWithoutRow(ctx, session, source);
       }
@@ -416,7 +425,7 @@ export class SessionService implements ISessionService {
       !session.wasRegenerated &&
       this.#config.storeCommit === 'changes';
     if (mergesOntoRow) {
-      const current = await this.#readRow(source);
+      const current = await this.#orSignOut(session, this.#readRow(source));
       if (current === null) {
         return await this.#refusedWithoutRow(ctx, session, source);
       }
@@ -700,7 +709,7 @@ export class SessionService implements ISessionService {
     try {
       await store.destroy(id);
     } catch (error) {
-      // As long as a marker: a commit that finds this row is refused, so no cookie outlives it.
+      // As long as a marker, so no cookie outlives it.
       const ttlMs = this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS;
       await store.write(id, { [MARKER_FIELD]: kind }, ttlMs).catch(() => undefined);
       throw error;
@@ -710,7 +719,22 @@ export class SessionService implements ISessionService {
   /** Reads a session row; one that a failed delete overwrote with a marker counts as gone. */
   async #readRow(id: string): Promise<SessionData | null> {
     const row = await this.#store!.read(id);
-    return MARKER_KINDS.some((kind) => row?.[MARKER_FIELD] === kind) ? null : row;
+    return isGone(row) ? null : row;
+  }
+
+  /**
+   * Awaits a store read a commit makes before it revokes anything. When the read fails and the
+   * request is a sign-out by `clear()`, the session is still revoked, and the read's error is thrown.
+   */
+  async #orSignOut<T>(session: Session, read: Promise<T>): Promise<T> {
+    try {
+      return await read;
+    } catch (error) {
+      if (signsOutByClear(session)) {
+        await this.#revoke(session.loadedId, 'revoked').catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   /**
