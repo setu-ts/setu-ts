@@ -336,14 +336,6 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
   } catch (error) {
     throw new RangeError('publish options headers could not be read', { cause: error });
   }
-  return checkHeaders(names, values, symbolCount);
-}
-
-function checkHeaders(
-  names: readonly string[],
-  values: readonly unknown[],
-  symbolCount: number,
-): Readonly<Record<string, string>> {
   if (symbolCount > 0) {
     throw new RangeError('publish options headers must not contain symbol keys');
   }
