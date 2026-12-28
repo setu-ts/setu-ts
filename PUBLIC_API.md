@@ -17365,7 +17365,7 @@ document and `addSchema(name: string, schema: unknown): void` registers a named 
 `isConnectionFault(error: unknown): boolean` walks up to five cause objects, stops at cycles, and
 recognises the eight node/net connection-fault codes plus measured ioredis 5 outage rejections and,
 since M117, node-redis 6's: messages `The client is closed`, `The client is offline`,
-`Socket closed unexpectedly`, `Connection timeout`, and the pattern
+`Socket closed unexpectedly`, `Disconnects client`, `Connection timeout`, and the pattern
 `Socket timeout timeout. Expecting data, but didn't receive any in <n>ms.` (all `name: 'Error'`). It
 never mutates errors. Command errors such as WRONGTYPE remain unclassified.
 

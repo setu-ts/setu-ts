@@ -632,7 +632,8 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (PR pending) — A custom broker that is connected again is drained at each
   stop.
 - **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a
-  command that node-redis drops in `destroy()`.
+  command that node-redis drops in `destroy()`, and `isConnectionFault` recognises it, so the Redis
+  cache and rate-limit stores answer `503`.
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and

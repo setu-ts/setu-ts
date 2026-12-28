@@ -30,6 +30,7 @@ describe('isConnectionFault', () => {
     'The client is closed',
     'The client is offline',
     'Socket closed unexpectedly',
+    'Disconnects client',
     'Connection timeout',
     "Socket timeout timeout. Expecting data, but didn't receive any in 300ms.",
     "Socket timeout timeout. Expecting data, but didn't receive any in 1700ms.",

@@ -1433,8 +1433,8 @@ drifts.
 
 `isConnectionFault(error: unknown): boolean` walks up to five cause objects, stops at cycles, and
 recognises the eight node/net connection-fault codes plus measured ioredis 5 and node-redis 6 outage
-rejections (closed, offline, socket closed, connect timeout, socket timeout). It never mutates
-errors. Command errors such as WRONGTYPE remain unclassified.
+rejections (closed, offline, socket closed, destroyed, connect timeout, socket timeout). It never
+mutates errors. Command errors such as WRONGTYPE remain unclassified.
 
 `isConnectionFaultCode(code: unknown): boolean` returns true only for a string in the module-private
 set: `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EHOSTUNREACH`, `ENETUNREACH`, `ENOTFOUND`,
