@@ -7708,12 +7708,19 @@ function handsOnBuilder(node: AstNode, scope: ReturnType<typeof indexConfigBindi
     namesConfigModule(imported?.specifier) &&
     (imported?.imported === undefined || imported.imported === 'default')
   ) {
-    // Reading one member of the module is judged by that member's name.
+    // Reading named members of the module is judged by their names. A rest
+    // element takes the others too, and `call`, `apply` and `bind` use a default
+    // export as the function it is.
     const use = outsideValueWrappers(node, scope);
+    if (use?.key === 'object') {
+      const member = accessedMember(use.parent);
+      return member === undefined || ['call', 'apply', 'bind'].includes(member);
+    }
+    const target = use?.key === 'init' ? use.parent.id : undefined;
     return !(
-      use !== undefined &&
-      ((use.key === 'object' && accessedMember(use.parent) !== undefined) ||
-        (use.key === 'init' && isNode(use.parent.id) && use.parent.id.type === 'ObjectPattern'))
+      isNode(target) &&
+      target.type === 'ObjectPattern' &&
+      nodeList(target.properties).every((property) => property.type === 'ObjectProperty')
     );
   }
   return [accessedMember(node), identifierName(node), imported?.imported].some((name) =>

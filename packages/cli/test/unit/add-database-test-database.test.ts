@@ -288,6 +288,16 @@ describe('setu add database and the test database', () => {
       true,
     ],
     [
+      'bound from the default export',
+      "import build from '../setu.config.ts'; export const raw = build.bind(null);",
+      false,
+    ],
+    [
+      'left in a rest element',
+      "import * as config from '../setu.config.ts'; export const { host, ...builders } = config;",
+      false,
+    ],
+    [
       'exported while destructured',
       "export const { createTestHarness } = await import('../setu.config.ts');",
       false,
