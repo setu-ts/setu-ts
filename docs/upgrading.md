@@ -184,6 +184,13 @@ with an `orderingKey`.
 Messages every group has handled are now removed after an hour. Set `trimHandled: false` to keep
 them. A group nobody uses any more holds messages back: delete it with `XGROUP DESTROY`.
 
+### Allow `EXPIRE` and `DEL` for a limited Redis user
+
+**Who:** applications that call `request()` on `redis-streams` with a Redis user limited by an ACL.
+
+Allow both commands on `rr.inbox.*`. Without `EXPIRE`, `request()` fails with
+`ReplyInboxUnavailableError`.
+
 ### Give the process more time to stop (`drainTimeoutMs`)
 
 **Who:** applications deployed with manifests generated before this release.

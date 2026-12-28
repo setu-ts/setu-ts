@@ -753,7 +753,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
     } catch (error) {
       // kafkajs keeps the connection of a client whose connect() failed until
       // disconnect() is called, and that connection keeps the process running.
-      await this.#releaseFailedConnect(generation, producer);
+      await this.#releaseFailedConnect(producer);
       throw error;
     }
     await refuseStopped(producer);
@@ -763,7 +763,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
         await admin.connect();
       } catch (error) {
         // The producer is already connected, and the admin keeps its connection.
-        await this.#releaseFailedConnect(generation, producer, admin);
+        await this.#releaseFailedConnect(producer, admin);
         throw error;
       }
       await refuseStopped(producer, admin);
@@ -801,16 +801,12 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * fields back. The releases run side by side and their failures are ignored:
    * the original error is what the caller needs.
    *
-   * @param generation - The connection generation this `connect()` began in
-   * @param clients - The created clients to release
+   * @param clients - The created clients to release, the producer first
    */
-  async #releaseFailedConnect(
-    generation: number,
-    ...clients: Array<{ disconnect(): Promise<void> }>
-  ): Promise<void> {
+  async #releaseFailedConnect(...clients: Array<{ disconnect(): Promise<void> }>): Promise<void> {
     await Promise.allSettled(clients.map((client) => client.disconnect()));
-    // After a disconnect the fields may belong to a later connect already.
-    if (generation === this.#generation) {
+    // The fields may belong to another connect() already.
+    if (this.#producer === (clients[0] as unknown)) {
       this.#producer = null;
       this.#factory = null;
       this.#probeAdmin = null;
@@ -888,9 +884,9 @@ export class KafkaBroker implements MessageBrokerAdapter {
 
   /**
    * Closes both admins, the group admin once its connect has settled. kafkajs
-   * limits neither step, so past the bound the stop goes on and they finish in
-   * the background. A later `connect()` has admins of its own by then, so only
-   * the ones found here are closed.
+   * can take minutes for either, so past the bound the stop goes on and they
+   * finish in the background. A later `connect()` has admins of its own by
+   * then, so only the ones found here are closed.
    *
    * @returns Resolves once the admins are closed, or the bound has passed
    */
@@ -1951,6 +1947,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @param options - Reply timeout behavior
    * @returns The reply payload
    * @throws {RequestTimeoutError} When no reply arrives within `timeoutMs`
+   * @throws {ReplyInboxUnavailableError} When the reply inbox does not open in time
    * @throws {RemoteHandlerError} When the responder throws
    * @since 0.1.0
    */

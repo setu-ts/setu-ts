@@ -1681,6 +1681,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param message - The request payload
    * @param options - Reply timeout behavior
    * @returns The reply payload
+   * @throws {ReplyInboxUnavailableError} When the reply inbox does not open in time
    * @since 0.1.0
    */
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {

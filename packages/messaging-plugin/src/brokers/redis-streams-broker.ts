@@ -1148,6 +1148,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param message - The request payload
    * @param options - Reply timeout behavior
    * @returns The reply payload
+   * @throws {ReplyInboxUnavailableError} When the reply inbox cannot have an expiry
    * @since 0.1.0
    */
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {

@@ -61,6 +61,8 @@ async function startPubSub(clock: ReturnType<typeof clockRuntime>): Promise<Arm>
     opens++;
     return gate.promise;
   };
+  // As the real client: nothing can be deleted once it is closed.
+  vi.mocked(fake.transport.deleteSubscription).mockRejectedValue(new Error('closed'));
   const broker = new GcpPubSubBroker(clock.runtime, new JsonSerializer(), {
     client: fake.transport,
     projectId: 'test-project',
@@ -72,8 +74,7 @@ async function startPubSub(clock: ReturnType<typeof clockRuntime>): Promise<Arm>
     settleLate: async () => {
       gate.resolve(subscription);
       await flushCloud();
-      const deletes = vi.mocked(fake.transport.deleteSubscription).mock.calls;
-      return deletes.some(([name]) => String(name).startsWith('rr-inbox-'));
+      return vi.mocked(subscription.close).mock.calls.length > 0;
     },
     restore: () => {},
   };
