@@ -112,7 +112,11 @@ export async function closeOwnedRedisClient(
       ...(bound.timing === undefined ? {} : { timing: bound.timing }),
     });
   } catch (error) {
-    end?.();
+    try {
+      end?.();
+    } catch {
+      // The QUIT failure is the one to report.
+    }
     throw error;
   }
 }

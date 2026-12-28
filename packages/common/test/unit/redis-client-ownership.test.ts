@@ -131,6 +131,16 @@ describe('closeOwnedRedisClient on a server that does not answer', () => {
     expect(client.disconnect).toHaveBeenCalledOnce();
   });
 
+  it('reports the QUIT failure when disconnect() throws too', async () => {
+    const client = {
+      quit: () => Promise.reject(new Error('QUIT refused')),
+      disconnect: () => {
+        throw new Error('already ended');
+      },
+    };
+    await expect(closeOwnedRedisClient(client)).rejects.toThrow('QUIT refused');
+  });
+
   it('leaves no timer behind once QUIT was answered', async () => {
     await closeOwnedRedisClient({ quit: () => Promise.resolve('OK') });
     expect(vi.getTimerCount()).toBe(0);
