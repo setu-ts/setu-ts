@@ -14,7 +14,7 @@
  * path has ever had against a real broker.
  */
 import { describe, expect, it } from 'vitest';
-import type { Admin, ConsumerConfig } from 'kafkajs';
+import type { ConsumerConfig } from 'kafkajs';
 import type { IMessageBroker, MessageMetadata } from '@setu-ts/common';
 import type { IKafkaFactory } from '../../src/interfaces/index.ts';
 import { CAPABILITIES } from '@setu-ts/common';
@@ -22,6 +22,7 @@ import type { IPlugin } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { KafkaTopicUnavailableError, MessagingPlugin } from '../../src/index.ts';
+import { createServedTopics, fetchTopicOffsets } from '../fixtures/kafka-topics.ts';
 
 const kafkaBrokers = process.env['KAFKA_BROKERS'];
 
@@ -80,45 +81,6 @@ it(
   },
 );
 
-/**
- * Creates topics and waits until every partition is served. kafkajs's own
- * `waitForLeaders` retries only LEADER_NOT_AVAILABLE, while Kafka 4 (KRaft)
- * can briefly answer UNKNOWN_TOPIC_OR_PARTITION for a topic it just created;
- * polling `fetchTopicOffsets` retries every retriable error instead.
- */
-async function createServedTopics(
-  admin: Admin,
-  topics: Parameters<Admin['createTopics']>[0]['topics'],
-): Promise<void> {
-  // kafkajs defaults `waitForLeaders` to true; the poll below replaces that wait.
-  await admin.createTopics({ topics, waitForLeaders: false });
-  for (const { topic } of topics) await fetchTopicOffsets(admin, topic);
-}
-
-/** Waits for fresh-topic leaders to serve offsets, preserving permanent failures. */
-async function fetchTopicOffsets(
-  admin: Admin,
-  topic: string,
-): ReturnType<Admin['fetchTopicOffsets']> {
-  const deadline = performance.now() + 5_000;
-  for (;;) {
-    try {
-      return await admin.fetchTopicOffsets(topic);
-    } catch (error) {
-      if (
-        typeof error !== 'object' ||
-        error === null ||
-        !('retriable' in error) ||
-        error.retriable !== true ||
-        performance.now() >= deadline
-      ) {
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-}
-
 /** Polls a predicate until true or the deadline, without a fixed sleep. */
 async function waitFor(
   predicate: () => boolean,
@@ -147,7 +109,7 @@ function brokerProbe(capture: (broker: IMessageBroker) => void): IPlugin {
 
 describe(
   'REAL Kafka broker (guarded on KAFKA_BROKERS)',
-  { skip: kafkaBrokers === undefined },
+  { skip: kafkaBrokers === undefined, timeout: 180000 },
   () => {
     const brokers = (kafkaBrokers ?? '')
       .split(',')

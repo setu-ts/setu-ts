@@ -203,6 +203,20 @@ All notable changes to this project are documented here. The format follows
   production, returned as `pageRoutes`
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
 
+- **BREAKING — messaging-plugin** (PR pending) — On Redis Streams, a group with `dead` as a whole
+  part before another part, such as `a.dead.b`, keeps its failed messages in a stream of its own,
+  `<topic>.dead.a._64ead.b`
+  ([upgrade step](docs/upgrading.md#read-the-renamed-redis-dead-letter-streams-_64ead)).
+- **BREAKING — messaging-plugin** (PR pending) — NATS refuses a topic that begins with a wildcard on
+  a stream with work-queue retention
+  ([upgrade step](docs/upgrading.md#begin-nats-topics-on-a-work-queue-stream-with-a-fixed-part)).
+- **BREAKING — messaging-plugin** (PR pending) — A `queue`, or the `defaultQueue` of an external
+  broker, that is not well-formed Unicode text is refused
+  ([upgrade step](docs/upgrading.md#use-well-formed-text-for-queue-and-defaultqueue)).
+- **BREAKING — messaging-plugin** (PR pending) — Once the broker begins to stop, `subscribe`,
+  `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
+  ([upgrade step](docs/upgrading.md#subscribe-while-the-application-starts)).
+
 ### Added
 
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
@@ -570,6 +584,32 @@ All notable changes to this project are documented here. The format follows
 - **kernel** (PR pending) — An empty path in a group with an empty prefix is listed as `/`.
 - **sdk** (PR pending) — A realtime client answers a heartbeat, and takes the reply to a `request`,
   while an earlier frame is still being read.
+- **messaging-plugin** (PR pending) — On Redis Streams a message is not delivered again before its
+  `consumerRetry` delay when another process handled it meanwhile, nor twice when its group is
+  created again while it waits for its batch.
+- **messaging-plugin** (PR pending) — A Redis consumer group that is created again reads from its
+  old place, also when the first try fails, and no longer counts as unreachable when only the expiry
+  of a reply inbox could not be set.
+- **messaging-plugin** (PR pending) — A built-in broker closes a connection it made that opens after
+  the stop, and rejects a `subscribe` that is still opening when its kind of subscription stops.
+- **messaging-plugin** (PR pending) — A NATS handler that waits for a reply while the broker
+  disconnects still receives it.
+- **messaging-plugin** (PR pending) — A RabbitMQ connection attempt that is not complete after 10
+  seconds fails, and a connection that opens after the limit is closed at once.
+- **messaging-plugin** (PR pending) — On Redis Streams, NATS, Pub/Sub and Service Bus, a `connect()`
+  that a `disconnect()` overtakes closes the connection it made and rejects. On Redis Streams, a
+  handler's first request during a `disconnect()` still gets its reply.
+- **messaging-plugin** (PR pending) — A NATS `subscribe` or `respond` whose consumer is deleted
+  creates it again. Long handlers then follow the `ack_wait` of the consumer that exists. Kafka
+  compresses a dead-letter copy first when its key or headers are large.
+- **messaging-plugin** (PR pending) — A custom broker whose `drain()` fails is logged also with
+  `drainTimeoutMs: 0`.
+- **messaging-plugin** (PR pending) — A stop no longer waits without a limit when Redis or RabbitMQ
+  does not answer a reply inbox that is still opening.
+- **messaging-plugin** (PR pending) — A custom broker that is connected again is drained at each
+  stop.
+- **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a
+  command that node-redis drops in `destroy()`.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
   in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A file that
   a loaded dotenv file names is listed too, in a member and in a single project

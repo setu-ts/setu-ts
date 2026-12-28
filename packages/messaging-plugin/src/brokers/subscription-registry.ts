@@ -21,9 +21,36 @@ export interface SubscriptionClaim {
   readonly options?: SubscribeOptions | undefined;
 }
 
+/**
+ * Refuses a queue name with half of a surrogate pair. Every such half is sent
+ * as the same replacement character, so the server would know another name than
+ * the application, and two names could become one group.
+ *
+ * @param queue - The name
+ * @param option - What the caller calls it
+ * @throws {TypeError} When it is not well-formed Unicode
+ */
+export function checkQueueText(queue: string, option: string): void {
+  if (!queue.isWellFormed()) {
+    throw new TypeError(`messaging: ${option} must be well-formed Unicode text`);
+  }
+}
+
 interface QueueOwner {
   readonly topic: string;
   readonly holders: Set<symbol>;
+}
+
+/**
+ * Builds the error a broker refuses a new subscription with once the
+ * application has started stopping.
+ *
+ * @returns The refusal
+ */
+export function stoppingSubscriptionError(): Error {
+  return new Error(
+    'messaging: the application is stopping, so no new subscription is opened; subscribe while it starts',
+  );
 }
 
 /**
@@ -34,18 +61,32 @@ interface QueueOwner {
 export class SubscriptionRegistry {
   readonly #queues = new Map<string, QueueOwner>();
   readonly #defaults = new Map<string, symbol>();
+  #stopped = false;
+
+  /** Refuses new claims until {@linkcode reopen}; existing claims stay valid. */
+  stop(): void {
+    this.#stopped = true;
+  }
+
+  /** Accepts new claims again. A `connect()` calls it first, so a stop that begins meanwhile holds. */
+  reopen(): void {
+    this.#stopped = false;
+  }
 
   /**
    * Takes the claim for one subscription.
    *
    * @param claim - The topic, kind and options
    * @returns Gives the claim back; calling it again does nothing
-   * @throws {TypeError} When `queue` is given and is not a non-empty string
+   * @throws {Error} When the application is stopping
+   * @throws {TypeError} When `queue` is given and is not a non-empty string of
+   *   well-formed Unicode
    * @throws {QueueTopicConflictError} When the queue already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
    *   without `queue` and `fanOut`
    */
   claim(claim: SubscriptionClaim): () => void {
+    if (this.#stopped) throw stoppingSubscriptionError();
     const holder = Symbol('subscription');
     const { topic, options } = claim;
     const queue = options?.queue;
@@ -55,6 +96,7 @@ export class SubscriptionRegistry {
           'messaging: queue must be a non-empty string; leave it out for the default queue',
         );
       }
+      checkQueueText(queue, 'queue');
       let owner = this.#queues.get(queue);
       if (owner !== undefined && owner.topic !== topic) {
         throw new QueueTopicConflictError(queue, owner.topic, topic);
@@ -85,6 +127,7 @@ export class SubscriptionRegistry {
    * @param claim - The topic, kind and options
    * @param open - Subscribes on the transport
    * @returns The subscription; its other members are kept
+   * @throws {Error} When the application is stopping
    * @throws {TypeError} As {@linkcode claim}
    * @throws {QueueTopicConflictError} As {@linkcode claim}
    * @throws {SharedDefaultQueueError} As {@linkcode claim}

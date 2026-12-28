@@ -61,7 +61,7 @@ import { classifyPublishFailure } from './pubsub-faults.ts';
 import { MAX_ORDERING_KEYS, PubSubOrdering } from './pubsub-ordering.ts';
 import { PubSubStream } from './pubsub-stream.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
-import { SubscriptionRegistry } from './subscription-registry.ts';
+import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import {
@@ -885,6 +885,8 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   readonly #abandoned = new Set<DrainPhase>();
   /** How many `disconnect()` calls are running. */
   #disconnecting = 0;
+  /** How often this broker was disconnected: a connection still opening then is not kept. */
+  #generation = 0;
   #transport: IPubSubTransport | null = null;
   #ready = false;
   #rr: RequestReplyCore;
@@ -922,6 +924,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
       );
     }
     this.#defaultQueue = options?.defaultQueue ?? DEFAULT_QUEUE;
+    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#enableMessageOrdering =
       options?.enableMessageOrdering ??
@@ -1000,6 +1003,8 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
 
   async connect(): Promise<void> {
     if (this.#ready) return;
+    this.#registry.reopen();
+    const generation = this.#generation;
 
     assertNotCloudflareWorkers(this.#runtime, 'GCP Pub/Sub', '@google-cloud/pubsub');
 
@@ -1014,6 +1019,9 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
         );
       }
       const mod = await loadPubSubModule();
+      if (generation !== this.#generation) {
+        throw new Error('GcpPubSubBroker was disconnected while it was connecting');
+      }
       this.#transport = adaptPubSubModule(mod, {
         projectId: this.#projectId,
         credentials: this.#credentials,
@@ -1051,6 +1059,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#generation++;
     this.#disconnecting++;
     try {
       await this.#disconnect();
@@ -1099,6 +1108,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
 
   /** Waits for running deliveries when the application stops. @internal */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     for (const stream of this.#streams) {
       if (stream.phase === phase) stream.stop(timeoutMs);
     }
@@ -1199,6 +1209,11 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
     }
   }
 
+  /**
+   * Subscribes to a topic.
+   *
+   * @throws {Error} When the application is stopping
+   */
   async subscribe<T>(
     topic: string,
     handler: MessageHandler<T>,
@@ -1369,6 +1384,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
    * @returns The subscription handle
    * @throws {RangeError} When the batch bounds are out of range
    * @throws {TypeError} When the topic or the handler is not valid
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1526,6 +1542,11 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
     return this.#rr.request<TRes>(topic, message, options, headers);
   }
 
+  /**
+   * Registers a responder whose result is returned to the requesting caller.
+   *
+   * @throws {Error} When the application is stopping
+   */
   async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,

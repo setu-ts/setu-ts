@@ -78,10 +78,20 @@ export interface NatsDeliveriesOptions {
 /** The longest time between two "still working" answers. */
 const MAX_WORKING_INTERVAL_MS = 10_000;
 
+/**
+ * The interval between two "still working" answers for one acknowledgement
+ * wait: a third of it, bounded above.
+ *
+ * @param ackWaitMs - The consumer's acknowledgement wait, in ms
+ */
+function workingIntervalMs(ackWaitMs: number): number {
+  return Math.max(1, Math.min(MAX_WORKING_INTERVAL_MS, ackWaitMs / 3));
+}
+
 /** @internal */
 export class NatsDeliveries {
   readonly #options: NatsDeliveriesOptions;
-  readonly #intervalMs: number;
+  #intervalMs: number;
   /** Messages received and not settled. */
   readonly #held = new Set<NatsDelivery>();
   readonly #waiting: NatsDelivery[] = [];
@@ -92,7 +102,25 @@ export class NatsDeliveries {
   /** @param options - The subscription's rules and seams */
   constructor(options: NatsDeliveriesOptions) {
     this.#options = options;
-    this.#intervalMs = Math.max(1, Math.min(MAX_WORKING_INTERVAL_MS, options.ackWaitMs / 3));
+    this.#intervalMs = workingIntervalMs(options.ackWaitMs);
+  }
+
+  /**
+   * Uses the acknowledgement wait of the consumer that exists now: recovering
+   * a lost consumer can find one whose wait is shorter than the one this
+   * started with.
+   *
+   * @param ackWaitMs - The consumer's acknowledgement wait, in ms
+   */
+  setAckWait(ackWaitMs: number): void {
+    const intervalMs = workingIntervalMs(ackWaitMs);
+    if (intervalMs === this.#intervalMs) return;
+    this.#intervalMs = intervalMs;
+    // A pending timer means a message is held here: restart it, so the next
+    // answer comes at the new interval. With none held, none is started.
+    if (this.#timer === undefined) return;
+    this.#options.clock.clearTimeout(this.#timer);
+    this.#timer = this.#options.clock.setTimeout(() => this.#tick(), intervalMs);
   }
 
   /**

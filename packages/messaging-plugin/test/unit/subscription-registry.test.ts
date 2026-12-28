@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { SubscribeOptions } from '@setu-ts/common';
 import { SubscriptionRegistry } from '../../src/brokers/subscription-registry.ts';
-import { QueueTopicConflictError, SharedDefaultQueueError } from '../../src/index.ts';
+import {
+  GcpPubSubBroker,
+  KafkaBroker,
+  NatsBroker,
+  QueueTopicConflictError,
+  RabbitMqBroker,
+  RedisStreamsBroker,
+  ServiceBusBroker,
+  SharedDefaultQueueError,
+} from '../../src/index.ts';
+import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 const sub = (topic: string, options?: SubscribeOptions) =>
   ({ topic, kind: 'subscribe', options }) as const;
@@ -47,6 +58,32 @@ describe('subscription rules shared by the brokers', () => {
     expect(() => registry.claim(sub('other', { queue: 'q' }))).toThrow(QueueTopicConflictError);
     second();
     expect(() => registry.claim(sub('other', { queue: 'q' }))).not.toThrow();
+  });
+
+  it('refuses a queue that is not well-formed text, and holds nothing for it', () => {
+    const registry = new SubscriptionRegistry();
+    for (const queue of ['\ud800', 'a\udc00b']) {
+      expect(() => registry.claim(sub('a', { queue }))).toThrow(
+        new TypeError('messaging: queue must be well-formed Unicode text'),
+      );
+    }
+    expect(() => registry.claim(sub('a', { queue: 'caf\u00e9 \ud83d\ude00' }))).not.toThrow();
+  });
+
+  it.each([
+    ['RedisStreamsBroker', RedisStreamsBroker],
+    ['NatsBroker', NatsBroker],
+    ['RabbitMqBroker', RabbitMqBroker],
+    ['KafkaBroker', KafkaBroker],
+    ['GcpPubSubBroker', GcpPubSubBroker],
+    ['ServiceBusBroker', ServiceBusBroker],
+  ])('%s refuses such a defaultQueue when it is created', (_name, Broker) => {
+    const create = (defaultQueue: string): unknown =>
+      new Broker(createFakeRuntime(), new JsonSerializer(), { defaultQueue, projectId: 'p' });
+    expect(() => create('a\ud800')).toThrow(
+      new TypeError('messaging: defaultQueue must be well-formed Unicode text'),
+    );
+    expect(() => create('a')).not.toThrow();
   });
 
   it('refuses a second subscriber without queue and fanOut', () => {

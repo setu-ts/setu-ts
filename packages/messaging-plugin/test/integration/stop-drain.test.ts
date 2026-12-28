@@ -197,7 +197,12 @@ describe('stopping with a custom broker', () => {
     ['fails', () => Promise.reject(new Error('boom')), 50, [/did not drain: .*boom/]],
     ['never ends', () => new Promise<void>(() => {}), 50, [/no answer within 50 ms/]],
     ['never ends, with a bound of 0', () => new Promise<void>(() => {}), 0, []],
-    ['fails, with a bound of 0', () => Promise.reject(new Error('boom')), 0, []],
+    [
+      'fails, with a bound of 0',
+      () => Promise.reject(new Error('boom')),
+      0,
+      [/did not drain: .*boom/],
+    ],
   ])('stops when it %s', async (_label, drain, drainTimeoutMs, expected) => {
     const { instance, calls } = custom(drain);
     const { app, warnings } = await start({ broker: 'custom', instance, drainTimeoutMs });

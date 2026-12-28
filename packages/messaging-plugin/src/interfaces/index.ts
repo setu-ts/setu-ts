@@ -98,10 +98,12 @@ export interface IRedisStreamsClient {
   /** The groups of a stream, as alternating field/value arrays. */
   xinfo(command: 'GROUPS', name: string): Promise<unknown>;
   /**
-   * Optional ioredis command surface, used to remove idle consumers, to trim
-   * handled messages and to expire reply streams. Without it none of the three
-   * happens: a snapshot followed by a deletion could drop work delivered in
-   * between.
+   * Optional ioredis command surface. Without it idle consumers are not
+   * removed, handled messages are not trimmed, reply streams neither expire nor
+   * are deleted, and a group that another process created again is not moved
+   * back to an older position. A subscription that stops gives no message back:
+   * it is claimed again after its `consumerRetry` delay, and that attempt counts,
+   * so one on its last attempt is dead-lettered.
    */
   call?(command: string, ...args: string[]): Promise<unknown>;
   /** Acknowledge processed messages. */
@@ -1025,7 +1027,15 @@ export interface CustomMessagingOptions extends MessagingCommonOptions {
   instance: ICustomMessageBroker;
 }
 
-/** A custom broker with an optional framework trace-header channel. @since 0.14.1 */
+/**
+ * A custom broker with an optional framework trace-header channel.
+ *
+ * `disconnect()` is also called when `connect()` failed, and when the
+ * application stops while `connect()` still runs; if that connects after all,
+ * it is called once more.
+ *
+ * @since 0.14.1
+ */
 export interface ICustomMessageBroker extends IMessageBroker {
   /**
    * Carries framework headers to MessageMetadata.headers on delivery.

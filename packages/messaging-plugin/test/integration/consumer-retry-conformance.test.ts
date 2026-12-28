@@ -17,6 +17,7 @@ import { FakeRedisStreamsClient } from '../fixtures/fake-ioredis-client.ts';
 import { pubSubTransport, serviceBusTransport, flushCloud } from '../fixtures/cloud-transports.ts';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { untilReal } from '../fixtures/real-fan-out.ts';
+import { createServedTopics } from '../fixtures/kafka-topics.ts';
 
 const arms = ['rabbitmq', 'redis-streams', 'nats', 'kafka', 'pubsub', 'service-bus'] as const;
 const REAL_VARIABLES = {
@@ -60,9 +61,22 @@ for (const arm of arms) {
           reclaimIntervalMs: 150,
           blockSizeMs: 50,
         });
+        // The delay counts from the delivery, and a busy machine starts the
+        // handler later than that. The server says when it delivered.
+        const timed = async (): Promise<never> => {
+          const [time, pending] = (await admin
+            .multi()
+            .time()
+            .xpending(topic, queue, '-', '+', 1)
+            .exec())!;
+          const [seconds, micros] = time![1] as [string, string];
+          const [[, , idle]] = pending![1] as [[string, string, number, number]];
+          starts.push(Number(seconds) * 1000 + Number(micros) / 1000 - idle);
+          throw new Error('temporary');
+        };
         try {
           await broker.connect();
-          await broker.subscribe(topic, handler, { queue });
+          await broker.subscribe(topic, timed, { queue });
           await broker.publish(topic, payload);
           await untilReal(async () => (await admin.xlen(target)) === 1);
           const entries = await admin.xrange(target, '-', '+');
@@ -137,10 +151,10 @@ for (const arm of arms) {
         const broker = new KafkaBroker(runtime, serializer, { brokers, consumerRetry });
         try {
           await admin.connect();
-          await admin.createTopics({
-            waitForLeaders: true,
-            topics: [topic, target].map((name) => ({ topic: name, numPartitions: 1 })),
-          });
+          await createServedTopics(
+            admin,
+            [topic, target].map((name) => ({ topic: name, numPartitions: 1 })),
+          );
           await broker.connect();
           await broker.subscribe(topic, handler, { queue });
           await broker.publish(topic, payload);
@@ -229,10 +243,8 @@ for (const arm of arms) {
         expect(starts.length).toBeLessThanOrEqual(10);
       } else {
         expect(starts).toHaveLength(maxAttempts);
-        // Redis Streams redelivers once the server's idle time reaches the delay, counted from
-        // its delivery, not from the handler start measured here, so client scheduling jitter
-        // can show a shorter gap (399.58 ms was measured). A retry that ignores the delay
-        // lands near 0 ms and still fails.
+        // The margin is for clocks that round. A retry that ignores the delay comes at once, or on
+        // Redis with the next reclaim after 150 ms, and still fails.
         for (let index = 1; index < starts.length; index++)
           expect(starts[index]! - starts[index - 1]!).toBeGreaterThanOrEqual(delay - 25);
       }

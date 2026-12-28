@@ -53,7 +53,7 @@ import { createStreamReader, forceClose } from './redis-streams-reader.ts';
 import { trimHandledEntries } from './redis-streams-trim.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
 import { serializeMessage } from './serialized-message.ts';
-import { SubscriptionRegistry } from './subscription-registry.ts';
+import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
 import { isReplyOutage } from './reply-outage.ts';
 
 /**
@@ -156,6 +156,11 @@ async function resolveClient(
   return { client, watch: watchConnection(client, reporter) };
 }
 
+/** What a `connect()` that a `disconnect()` overtook rejects with. */
+function disconnectedWhileConnecting(): Error {
+  return new Error('RedisStreamsBroker was disconnected while it was connecting');
+}
+
 /** One open subscription, driven by the broker's two shared timers. */
 interface ActiveSubscription {
   /** When its handlers are awaited at stop; `null` for the reply inbox. */
@@ -240,6 +245,10 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   /** The one reclaim timer serving every subscription (M131a X88-7). */
   #reclaimTimer: TimerHandle | undefined;
   #generation = 0;
+  /** Counts how often the reply inbox was closed; one that was opening then is refused. */
+  #ended = 0;
+  /** From the close of the reply inbox to the next connection, no new one opens. */
+  #inboxClosed = false;
 
   /**
    * Creates a new Redis Streams broker.
@@ -249,7 +258,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param options - Redis connection and polling options
    * @throws {RangeError} If a retry, reclaim, retention, sweep, stream-length
    *   or publish bound is invalid
-   * @throws {TypeError} If another option has the wrong type
+   * @throws {TypeError} If another option has the wrong type, or `defaultQueue` is
+   *   not well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RedisStreamsOptions) {
     checkRedisStreamsOptions(options);
@@ -259,6 +269,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#url = options?.url ?? 'redis://localhost:6379';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? 'messaging-consumers';
+    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#pollIntervalMs = options?.pollIntervalMs ?? 100;
     this.#blockSizeMs = options?.blockSizeMs ?? 100;
     this.#retry = resolveRedisRetry(options?.consumerRetry);
@@ -321,9 +332,16 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     if (this.#ready) {
       return;
     }
+    this.#registry.reopen();
+    const generation = this.#generation;
     this.#disconnecting = false;
     const resolved = await resolveClient(this.#url, this.#injectedClient, this.#reporter);
     const { client, watch } = resolved;
+    if (generation !== this.#generation) {
+      if (this.#injectedClient === undefined) forceClose(client);
+      watch.detach();
+      throw disconnectedWhileConnecting();
+    }
     this.#client = client;
     // A watch left by an earlier or concurrent attempt is replaced, not
     // stacked: each attempt would otherwise add a listener pair (N-3).
@@ -333,6 +351,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       if (this.#injectedClient !== undefined) await openGivenRedisClient(client);
       else await client.connect?.();
     } catch (error) {
+      const stopped = generation !== this.#generation;
       // A client this component built keeps reconnecting after a failed
       // connect; stop it before its listener comes off, or every retry prints
       // to the console. An injected client stays the caller's (CodeRabbit #543).
@@ -343,7 +362,14 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       // with its own, which must stay attached (audit R3-2).
       watch.detach();
       if (this.#watch === watch) this.#watch = undefined;
+      if (stopped) throw disconnectedWhileConnecting();
       throw error;
+    }
+    if (generation !== this.#generation) {
+      if (this.#injectedClient === undefined) forceClose(client);
+      watch.detach();
+      if (this.#watch === watch) this.#watch = undefined;
+      throw disconnectedWhileConnecting();
     }
     // M131a X88-7: ONE poll timer and ONE reclaim timer, started here at
     // connect() (startup, no active span), serve every subscription. Creating
@@ -362,6 +388,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       }
     }, this.#reclaimIntervalMs);
     this.#abandoned.clear();
+    this.#inboxClosed = false;
     this.#ready = true;
   }
 
@@ -396,7 +423,12 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
           .catch(note),
       ),
     );
-    await this.#rr.close().catch(note);
+    this.#ended++;
+    this.#inboxClosed = true;
+    // Bounded, as Redis may no longer answer an inbox that is opening. Closing an
+    // open one waits up to 5 s for its blocking read.
+    const readMs = Math.min(this.#blockSizeMs || SHUTDOWN_DRAIN_MS, SHUTDOWN_DRAIN_MS);
+    await this.#rr.close({ retireBoundMs: readMs + CLEANUP_MS }).catch(note);
     if (this.#pollTimer !== undefined) this.#runtime.clearInterval(this.#pollTimer);
     this.#pollTimer = undefined;
     if (this.#reclaimTimer !== undefined) this.#runtime.clearInterval(this.#reclaimTimer);
@@ -449,6 +481,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
+    this.#running.stopOpening(phase);
     for (const subscription of this.#activeSubscriptions) {
       if (subscription.phase === phase) subscription.stopReceiving();
     }
@@ -605,6 +639,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
    *   without `queue` and `fanOut`
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -627,6 +662,23 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     refuseTopicWildcard('RedisStreamsBroker', topic);
     if (!this.#client) throw new Error('RedisStreamsBroker is not connected');
     if (this.#disconnecting) throw new Error('RedisStreamsBroker disconnected while subscribing');
+  }
+
+  /**
+   * Remembers where a subscription begins to open.
+   *
+   * @param phase - Its phase; `null` is the reply inbox, which no phase stops
+   * @returns Whether it was stopped since. The reply inbox stops when
+   *   `disconnect()` closes it, and a new one is refused until the next `connect()`
+   */
+  #opening(phase: DrainPhase | null): () => boolean {
+    const count = (): number => (phase === null ? this.#ended : this.#generation);
+    const begun = count();
+    const phaseStopped = this.#running.opening(phase);
+    return () =>
+      begun !== count() ||
+      phaseStopped() ||
+      (phase === null ? this.#inboxClosed : this.#disconnecting);
   }
 
   /** One handler call per message; responders and the reply inbox use it too. */
@@ -652,21 +704,22 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     rules: GroupRules,
   ): Promise<ISubscription> {
     const client = this.#client;
-    if (!client || this.#disconnecting) {
+    const { phase } = rules;
+    const isStopped = this.#opening(phase);
+    if (!client || isStopped()) {
       throw new Error('RedisStreamsBroker disconnected while subscribing');
     }
-    const generation = this.#generation;
     const groupId = options?.queue ?? this.#defaultQueue;
-    const { phase } = rules;
     // Read before the group exists, so the position a lost group goes back to
     // cannot be past a message published in between.
     const stream = await this.#describeStream(client, topic);
-    const created = await createGroup(client, topic, groupId, '$');
-    if (phase === null) await client.call?.('EXPIRE', topic, String(INBOX_EXPIRY_S));
-    // `disconnect()` may have run while the group was made: nothing would close
-    // a reader opened after it.
-    if (this.#disconnecting || generation !== this.#generation)
-      throw new Error('RedisStreamsBroker disconnected while subscribing');
+    if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
+    // Sent together: a stop between the two would leave the inbox stream for ever.
+    const [created] = await Promise.all([
+      createGroup(client, topic, groupId, '$'),
+      phase === null ? client.call?.('EXPIRE', topic, String(INBOX_EXPIRY_S)) : undefined,
+    ]);
+    if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
     if (created && stream.length > 0) {
       this.#logger?.info(
         `Redis consumer group ${JSON.stringify(groupId)} of ${JSON.stringify(topic)} is new and starts at new ` +
@@ -681,8 +734,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     }
 
     const position = created ? undefined : await this.#groupPosition(client, topic, groupId);
-    if (this.#disconnecting || generation !== this.#generation)
-      throw new Error('RedisStreamsBroker disconnected while subscribing');
+    if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
 
     const group = new StreamGroup({
       runtime: this.#runtime,
@@ -810,6 +862,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} As {@linkcode subscribe}
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -906,8 +959,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       throw new TypeError('RedisStreamsBroker fanOut requires client.xread');
     if (typeof client.xrevrange !== 'function')
       throw new TypeError('RedisStreamsBroker fanOut requires client.xrevrange');
+    const isStopped = this.#running.opening('rest');
     const latest = await client.xrevrange(topic, '+', '-', 'COUNT', '1');
-    if (this.#disconnecting || generation !== this.#generation)
+    if (this.#disconnecting || generation !== this.#generation || isStopped())
       throw new Error('RedisStreamsBroker disconnected while subscribing');
     let lastId = latest[0]?.[0] ?? '0-0';
     let stopped = false;
@@ -1074,6 +1128,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param handler - Invoked per request; its result is returned to the caller
    * @param options - Consumer group behavior
    * @returns The active subscription
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(

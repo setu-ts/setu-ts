@@ -34,7 +34,11 @@ describe('RabbitMqBroker publish declaration', () => {
       url: 'amqp://broker',
     });
     await broker.connect();
-    expect(amqplib.connect).toHaveBeenCalledExactlyOnceWith('amqp://broker', { noDelay: true });
+    expect(amqplib.connect).toHaveBeenCalledExactlyOnceWith('amqp://broker', {
+      timeout: 10000,
+      noDelay: true,
+      signal: expect.any(AbortSignal),
+    });
     await broker.disconnect();
   });
 });

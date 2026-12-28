@@ -633,27 +633,22 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         ctx.lifecycle.onClose(outboxDrain);
       }
 
-      // Connect the broker (async for Redis). A failed connect closes the
-      // Redis client a factory made for this broker, which nothing else closes.
-      try {
-        await broker.connect();
-      } catch (error) {
-        if (brokerType === 'redis-streams') await broker.disconnect().catch(() => undefined);
-        throw error;
-      }
-
-      // Register the close handler IMMEDIATELY after connecting (M101b). The
-      // kernel runs every close hook registered so far when startup fails,
-      // but only those — and a declared subscription below can now reject on
-      // purpose (`KafkaTopicUnavailableError`,
-      // `PubSubSubscriptionBoundElsewhereError`,
-      // `NatsConsumerNameCollisionError`). Registered after it, the hook never
-      // existed on that path, so the connected broker was never closed and the
-      // process could not exit. The closure reads `broker` at close time, so
-      // it reaches the decorators applied below.
+      // The close hook is registered BEFORE connecting. When startup fails or is
+      // stopped, the kernel runs the close hooks it knows: a connect that fails
+      // or takes long, and a declared subscription below that rejects, must
+      // each find this one, or the open connection keeps the process alive. It
+      // reads `broker` at close time, so it reaches the decorators applied below.
+      let isClosed = false;
       ctx.lifecycle.onClose(async () => {
+        isClosed = true;
         await broker.disconnect();
       });
+      await broker.connect();
+      if (isClosed) {
+        // The hook ran before there was a connection to close.
+        await broker.disconnect();
+        throw new Error('MessagingPlugin: the application stopped while the broker was connecting');
+      }
       if (brokerType !== 'memory') {
         writeLogLine(() =>
           ctx.logger?.info(connectionLine(pluginName, brokerType, options as ConnectionOptions)),

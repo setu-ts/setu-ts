@@ -58,7 +58,7 @@ import {
   SHUTDOWN_DRAIN_MS,
 } from './handler-drain.ts';
 import { requestChannel, RequestReplyCore } from './request-reply-core.ts';
-import { SubscriptionRegistry } from './subscription-registry.ts';
+import { checkQueueText, SubscriptionRegistry } from './subscription-registry.ts';
 import { serializeMessage } from './serialized-message.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import { PublishTimeoutError, ReplyInboxUnavailableError } from '../errors.ts';
@@ -1093,6 +1093,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   /** Ends each pending `maxDeliveryCount` read at once; `disconnect` calls them. */
   readonly #inspections = new Map<TimerHandle, () => void>();
   #generation = 0;
+  /** How often `disconnect()` ran: a connection still opening then is not kept. */
+  #connectStops = 0;
   /** How many `disconnect()` calls are running; a subscribe is refused above 0. */
   #disconnecting = 0;
   #transport: IServiceBusTransport | null = null;
@@ -1157,6 +1159,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     this.#adminConnectionString = options?.adminConnectionString ?? options?.connectionString ?? '';
     this.#injectedClient = options?.client;
     this.#defaultQueue = options?.defaultQueue ?? DEFAULT_QUEUE;
+    checkQueueText(this.#defaultQueue, 'defaultQueue');
     this.#replyTopic = options?.replyTopic ?? DEFAULT_REPLY_TOPIC;
     this.#logger = guardLogger(options?.logger);
     this.#retryOptions = options?.retryOptions;
@@ -1275,6 +1278,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   async connect(): Promise<void> {
     if (this.#ready) return;
+    this.#registry.reopen();
+    const connectStops = this.#connectStops;
 
     assertNotCloudflareWorkers(this.#runtime, 'Azure Service Bus', '@azure/service-bus');
 
@@ -1290,6 +1295,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         );
       }
       const mod = await loadServiceBusModule();
+      if (connectStops !== this.#connectStops) {
+        throw new Error('ServiceBusBroker was disconnected while it was connecting');
+      }
       this.#transport = adaptServiceBusModule(mod, {
         connectionString: this.#connectionString,
         adminConnectionString: this.#adminConnectionString,
@@ -1310,6 +1318,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#connectStops++;
     this.#disconnecting++;
     try {
       await this.#closeAll();
@@ -1374,6 +1383,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   /** Waits for running deliveries when the application stops. @internal */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
+    this.#running.stopOpening(phase);
     for (const subscription of this.#subscriptions.values()) {
       if (subscription.phase === phase) subscription.stop();
     }
@@ -1617,6 +1628,11 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       this.#recordDataPlaneOutcome(true);
   }
 
+  /**
+   * Subscribes to a topic.
+   *
+   * @throws {Error} When the application is stopping
+   */
   async subscribe<T>(
     topic: string,
     handler: MessageHandler<T>,
@@ -2319,6 +2335,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
    * @throws {Error} As a rejected promise when the injected transport has no
    *   batch receiver, or the broker is not connected or disconnects before
    *   the receiver is open
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -2362,6 +2379,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       this.#running.track(phase, running.track(phase, work));
     const active = (): boolean =>
       !ended && generation === this.#generation && transport === this.#transport;
+    const isStopped = this.#running.opening(phase);
     const warnings = independent ? new Set<string>() : this.#warnings;
     const warnOnce = (kind: string, message: string): void => {
       const key = kind + ':' + topic + '/' + queue;
@@ -2409,7 +2427,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       }
       if (!active()) throw new Error('ServiceBusBroker disconnected while subscribing');
       const opened = await openBatch(topic, queue);
-      if (!active() || this.#disconnecting > 0) {
+      if (!active() || this.#disconnecting > 0 || isStopped()) {
         await opened.close().catch(() => {});
         throw new Error('ServiceBusBroker disconnected while subscribing');
       }
@@ -2663,6 +2681,11 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     return this.#rr.request<TRes>(topic, message, options, headers);
   }
 
+  /**
+   * Registers a responder whose result is returned to the requesting caller.
+   *
+   * @throws {Error} When the application is stopping
+   */
   async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,

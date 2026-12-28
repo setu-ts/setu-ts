@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { asBrokerAdapter } from '../../src/brokers/custom-adapter.ts';
+import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import type {
   BatchMessage,
   BatchMessageHandler,
@@ -20,6 +21,50 @@ describe('asBrokerAdapter', () => {
       ...overrides,
     };
   }
+
+  it.each(['failed', 'still running'])(
+    'waits at most five seconds for the disconnect of a broker whose connect is %s',
+    async (state) => {
+      const clock = clockRuntime();
+      const adapter = asBrokerAdapter(
+        createMinimalBroker({
+          connect: () =>
+            state === 'failed' ? Promise.reject(new Error('refused')) : new Promise(() => {}),
+          disconnect: () => new Promise(() => {}),
+        }),
+        undefined,
+        clock.runtime,
+      );
+      const connecting = adapter.connect();
+      if (state === 'failed') await expect(connecting).rejects.toThrow('refused');
+      let outcome: unknown = 'waiting';
+      void adapter.disconnect().catch((error: unknown) => (outcome = error));
+      await clock.advance(4_999);
+      expect(outcome).toBe('waiting');
+      await clock.advance(1);
+      expect(outcome).toMatchObject({
+        message: 'Custom message broker did not disconnect in time',
+      });
+    },
+  );
+
+  it('waits for the disconnect of a connected broker without a bound', async () => {
+    const clock = clockRuntime();
+    const closed = Promise.withResolvers<void>();
+    const adapter = asBrokerAdapter(
+      createMinimalBroker({ disconnect: () => closed.promise }),
+      undefined,
+      clock.runtime,
+    );
+    await adapter.connect();
+    let isDone = false;
+    const closing = adapter.disconnect().then(() => (isDone = true));
+    await clock.advance(60_000);
+    expect(isDone).toBe(false);
+    closed.resolve();
+    await closing;
+    expect(isDone).toBe(true);
+  });
 
   it('wraps the full internal seam so caller validation cannot be bypassed', () => {
     const broker = createMinimalBroker({
@@ -314,5 +359,34 @@ describe('asBrokerAdapter', () => {
       ['shared', 50],
       ['rest', 20],
     ]);
+  });
+
+  it('reports a drain that fails when the stop does not wait for it', async () => {
+    const warnings: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const adapter = asBrokerAdapter(createMinimalBroker({ drain: () => gate.promise }), (line) =>
+      warnings.push(line),
+    );
+    await expect(adapter.drainHandlers!('shared', 0)).resolves.toBe(0);
+    expect(warnings).toEqual([]);
+    gate.reject(new Error('busy'));
+    await vi.waitFor(() => expect(warnings).toHaveLength(1));
+    expect(warnings[0]).toMatch(/^Custom message broker did not drain: .*busy/);
+  });
+
+  it('drains a custom broker again when it is connected a second time', async () => {
+    const drain = vi.fn((): Promise<void> => Promise.resolve());
+    const adapter = asBrokerAdapter(createMinimalBroker({ drain }));
+    const stop = async (): Promise<void> => {
+      await adapter.drainHandlers!('shared', 50);
+      await adapter.drainHandlers!('rest', 50);
+      await adapter.disconnect();
+    };
+    await adapter.connect();
+    await stop();
+    expect(drain).toHaveBeenCalledTimes(1);
+    await adapter.connect();
+    await stop();
+    expect(drain).toHaveBeenCalledTimes(2);
   });
 });
