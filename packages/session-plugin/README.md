@@ -85,14 +85,15 @@ writes `superseded:<old id>` and a link, `successor:<old id>`, that names the ne
 
 Markers and links expire one second after `maxAge`. A commit whose request loaded the session
 `maxAge` or more ago is refused; one that passes that limit while it writes ends the session, or for
-a regeneration only its new one. A sign-out without a stored session writes nothing.
+a regeneration only its new one. With `rememberMaxAge` set, both limits use it instead. A sign-out
+without a stored session writes nothing.
 
-**Parallel copies are not ended.** When two requests regenerate one session at once (a
-double-clicked sign-in), each gets its own session. A sign-out ends one of them. The other stays
-valid until it expires, and its cookie can reach the browser after the sign-out. With
-`rolling: true`, a session in use can also outlive the link from its old id. To end all of a user's
-sessions, set `signIn.sessionStamp` in `@setu-ts/auth-plugin` and change the stamp on the user
-record.
+**Parallel copies are not ended.** When requests regenerate one session at once (a double-clicked
+sign-in), each gets its own session. A sign-out ends one of them. The others stay valid until they
+expire, and their cookies can reach the browser after the sign-out. With three or more, one that
+regenerates after the sign-out can stay valid too. With `rolling: true`, a session in use can also
+outlive the link from its old id. To end all of a user's sessions, set `signIn.sessionStamp` in
+`@setu-ts/auth-plugin` and change the stamp on the user record.
 
 **When the store fails during a sign-out.** The sign-out throws and sends no cookie, so the browser
 keeps its own and the user can try again. Its remaining steps are still attempted:
@@ -108,6 +109,9 @@ overwrite. When a read fails before the renewal starts, the old session stays va
 request is a sign-out. A request whose session cannot be loaded fails before its handler runs, so
 its session stays valid. The steps run one after another: when the store stops answering after the
 load, a sign-out waits for its timeout several times.
+
+A regeneration that fails can also replace the link an earlier one wrote. A sign-out with the old
+cookie then misses the session the earlier one moved to; one with that session's own cookie ends it.
 
 **The one window.** A request that _starts_ during a racing commit, between that commit's write and
 its marker check, can restore the row for one store round trip. Set `restoreRevocationCheck: true`
@@ -268,7 +272,7 @@ its own new id and is not refused); on the cookie strategy the last response's c
 any payload. A request that throws saves nothing and keeps the old id. A session that never chooses
 keeps the `maxAge` cookie. `clear()` forgets the choice, so the next sign-in on that session starts
 again from `maxAge`. With `rememberMaxAge` set, sign-out markers live that long (one store row per
-sign-out or regeneration), so a sign-out still reaches every request on a remembered session.
+sign-out, two per regeneration), so a sign-out still reaches every request on a remembered session.
 
 ```typescript
 import { SessionPlugin, getSession } from '@setu-ts/session-plugin';

@@ -350,11 +350,11 @@ SessionPlugin({
 
 **KV is outside the session plugin's revocation guarantee.** Workers KV is eventually consistent:
 Cloudflare says a change "may take up to 60 seconds or more to be visible in other global network
-locations". The session plugin's revocation markers (`revoked:<id>`, `superseded:<id>`) are KV
-writes too, so a logout or `regenerate()` may not yet be visible to a request served elsewhere, and
-a revoked session can be used there for that long. Use a Durable Object-backed store where a logout
-must hold everywhere at once. `KvCacheStore` under `cacheMiddleware` has the same delay for replayed
-entries.
+locations". The session plugin's revocation markers and links (`revoked:<id>`, `superseded:<id>`,
+`successor:<id>`) are KV writes too, so a logout or `regenerate()` may not yet be visible to a
+request served elsewhere, and a revoked session can be used there for that long. Use a Durable
+Object-backed store where a logout must hold everywhere at once. `KvCacheStore` under
+`cacheMiddleware` has the same delay for replayed entries.
 
 ## D1
 

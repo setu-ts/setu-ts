@@ -161,9 +161,10 @@ Deleting the last key keeps the session in the store, empty, and is no sign-out.
 
 A request no longer writes back a session whose row is gone; the visitor is signed out. The
 exception is a request that calls `regenerate()` or `setPersistence()` itself after another one has
-already moved the session to a new id, when no sign-out there is seen. Also when another request
-called `regenerate()` and then failed, a second `regenerate()` is refused, and the visitor signs in
-again. Use Redis with `noeviction`, or a dedicated instance, so that no row disappears early.
+already moved the session to a new id, when no sign-out there is seen. If another request called
+`regenerate()` and its handler then threw, a second `regenerate()` is refused too, and the visitor
+signs in again. Use Redis with `noeviction`, or a dedicated instance, so that no row disappears
+early.
 
 ### `where` values are plain values
 

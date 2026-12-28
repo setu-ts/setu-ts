@@ -58,10 +58,11 @@ function signsOut(session: Session): boolean {
 /**
  * The two revocation marker kinds. `revoked` is written for a sign-out (`destroy()`, or a commit
  * that moves a stored session back into the cookie) and for a commit that kept its id and reached
- * its fence past every marker; `superseded` for the old id of a `regenerate()`, and, in the row
- * itself when its delete fails, for the id a commit wrote when its check failed or it stalled. A
- * marker lives under its own id, `<kind>:<session id>`, so a racing commit to the session id cannot
- * overwrite it. Session ids are UUIDs and never contain `:`.
+ * its fence past every marker; `superseded` for the old id of a `regenerate()`. A marker lives under
+ * its own id, `<kind>:<session id>`, so a racing commit to the session id cannot overwrite it.
+ * Session ids are UUIDs and never contain `:`. When a row's delete fails, its marker is written in
+ * the row itself too: there, `superseded` also stands for a regeneration's new id when its check
+ * threw or it stalled, and `revoked` for a commit that its check refused.
  */
 type MarkerKind = 'revoked' | 'superseded';
 
@@ -654,8 +655,9 @@ export class SessionService implements ISessionService {
    *
    * A regeneration also writes a successor link, `successor:<old>`, naming
    * its new id, before its fence (a regeneration the fence refuses leaves a
-   * link to the id it deleted, which a sign-out revokes harmlessly). A sign-out then reads its id's link and revokes the id
-   * it names, and so on along the whole chain: a regeneration writes its link
+   * link to the id it deleted, which a sign-out revokes harmlessly). A sign-out
+   * then reads its id's link and revokes the id it names, and so on for at most
+   * {@linkcode MAX_FOLLOWED_RENEWALS} links: a regeneration writes its link
    * before its fence reads `revoked`, and a sign-out writes `revoked` before
    * reading the link, so on a linearizable store one of them always sees the
    * other — the regeneration refuses, or the sign-out ends the new session. A

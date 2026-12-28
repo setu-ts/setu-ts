@@ -444,13 +444,14 @@ describe.each(CASES)(
       expect(await store.read(session.id)).toBeNull();
     });
 
-    it.each(['commits', 'fails'])(
+    it.each(['is refused', 'fails'])(
       'is not undone by a regenerate() after another that %s',
       async (outcome) => {
         const { service, cookie, slow, session, second, secondSession, id, store } =
           await signedOutBehind();
         session.regenerate();
-        if (outcome === 'commits') await service.commit(slow.ctx, session);
+        if (outcome === 'is refused')
+          expect(await service.commit(slow.ctx, session)).toBe('refused');
         else await service.revokeSuperseded(session);
         expect(await store.read(`superseded:${id}`)).not.toBeNull();
         secondSession.regenerate();

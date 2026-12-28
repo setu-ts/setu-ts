@@ -260,7 +260,7 @@ describe('revocation markers', () => {
     expect(store.rows.has('other')).toBe(true);
   });
 
-  it('a sign-out follows the whole chain of regenerations', async () => {
+  it('a sign-out follows the links of several regenerations', async () => {
     const store = new ScriptedStore();
     const { service } = await makeService(store);
     const { cookie, id } = await signedIn(service);

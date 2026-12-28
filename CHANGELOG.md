@@ -137,8 +137,8 @@ All notable changes to this project are documented here. The format follows
   production, returned as `pageRoutes`
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
 - **BREAKING — session-plugin** (PR pending) — A commit whose session row is gone is refused also
-  with `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` has already
-  moved the session to a new id and no sign-out there is seen
+  with `storeCommit: 'snapshot'`, and for `regenerate()`. A `regenerate()` still commits when
+  another one has already moved the session to a new id and no sign-out there is seen
   ([upgrade step](docs/upgrading.md#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
 - **BREAKING — session-plugin** (PR pending) — Deleting the last key of a stored session no longer
   ends it; `destroy()` does, and a `clear()`, `regenerate()` or `setPersistence()` that leaves no
