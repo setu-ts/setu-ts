@@ -490,7 +490,7 @@ All notable changes to this project are documented here. The format follows
   to the runtime's `waitUntil`.
 - **cli** (#PENDING) — A generated Worker's startup can finish after the request that began it, and
   a request that cannot wait for it lets the next one start the application again
-  ([upgrade step](docs/upgrading.md#let-a-workers-startup-finish-after-its-request)).
+  ([upgrade step](docs/upgrading.md#let-a-workers-startup-finish-with-waituntil)).
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
