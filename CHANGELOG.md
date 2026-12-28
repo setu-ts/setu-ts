@@ -460,17 +460,20 @@ All notable changes to this project are documented here. The format follows
 - **session-plugin** (PR pending) — A sign-out whose cookie names an id already replaced also ends
   the session it was replaced with, when the request commits its session, or throws after `clear()`
   and `regenerate()`.
-- **session-plugin** (PR pending) — A sign-out or `regenerate()` still attempts its remaining steps
-  when a store call fails, then throws the first error.
+- **session-plugin** (PR pending) — A sign-out, or a `regenerate()` whose delete of the old session
+  fails, still attempts its remaining steps, then throws the first error.
 - **session-plugin** (PR pending) — When two overlapping `regenerate()` calls renew one session, a
   sign-out reaches both renewed sessions (the README names the limits).
 - **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
   another `regenerate()` had renewed it.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
   store no response to a request whose authentication could not be checked.
-- **common, cache, queue, scheduler, idempotency, auth** (PR pending) — Closing a Redis client waits
-  at most 5 seconds for the answer to QUIT and then disconnects it, so a stop no longer hangs on a
-  server that does not answer. `closeOwnedRedisClient` takes another `timeoutMs` and `timing`.
+- **common, cache, queue, scheduler, idempotency, auth, realtime-backplane** (PR pending) — Closing
+  a Redis client waits at most 5 seconds for the answer to QUIT and then disconnects it, so a stop
+  no longer hangs on a server that does not answer. `closeOwnedRedisClient` takes another
+  `timeoutMs` and `timing`.
+- **queue-plugin** (PR pending) — The Redis queue no longer counts as connected after a close that
+  failed, so it can connect again.
 - **auth-plugin** (PR pending) — `RedisRateLimitStore.disconnect()` also closes a client whose first
   connection is still being opened.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
