@@ -223,7 +223,7 @@ export class CacheService implements ICacheService {
    * @param runtime - Clock, timers and transaction scope; the plugin builds it from `ctx.runtime`.
    *   Without it `getOrSet` with `staleSeconds` throws, and a wait for another caller's load has no
    *   bound.
-   * @throws {TypeError} When `backend` is no store, or `prefix` is no text
+   * @throws {TypeError} When `backend` is no object, or a function without `get`, or `prefix` is no text
    * @throws {RangeError} When `defaultTtl` is not finite or too large
    */
   constructor(
@@ -233,7 +233,7 @@ export class CacheService implements ICacheService {
     runtime?: CacheSwrRuntime | undefined,
   ) {
     // A function that carries the methods works and stays accepted.
-    if (typeof backend !== 'function') {
+    if (typeof backend !== 'function' || !('get' in backend)) {
       checks.required.object('backend', backend);
     }
     requiredText('prefix', prefix);

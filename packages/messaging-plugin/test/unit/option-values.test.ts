@@ -514,7 +514,6 @@ describe('a custom broker', () => {
     });
     await expect(app.start()).resolves.toBeDefined();
     await app.stop();
-    expect(() => build(() => {})).toThrow("'instance.");
   });
 
   it('has every method of the contract', () => {

@@ -605,6 +605,11 @@ class LocalProvider implements DiscoveryProvider {
 it('keeps a class-instance custom provider usable through its receiver', async () => {
   const provider = new LocalProvider();
   expect(() => ServiceDiscoveryPlugin({ provider: 'custom', discovery: provider })).not.toThrow();
+  // A function that carries the methods is a provider too; a bare one is not.
+  const build = (discovery: unknown) =>
+    ServiceDiscoveryPlugin({ provider: 'custom', discovery: discovery as DiscoveryProvider });
+  expect(() => build(Object.assign((): void => {}, validDiscovery))).not.toThrow();
+  expect(() => build(() => {})).toThrow("'discovery'");
   const service = new ServiceDiscoveryService(
     provider,
     createFakeRuntime(),

@@ -196,7 +196,7 @@ export function readList<T>(name: string, value: readonly T[] | undefined): read
  */
 export function checkCustomBroker(instance: ICustomMessageBroker): void {
   // A function that carries the methods works and stays accepted.
-  if (typeof instance !== 'function') {
+  if (typeof instance !== 'function' || !('connect' in instance)) {
     checks.required.object('instance', instance);
   }
   for (const method of BROKER_METHODS) checks.required.func(`instance.${method}`, instance[method]);
