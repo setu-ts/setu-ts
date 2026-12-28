@@ -323,7 +323,6 @@ describe.skipIf(url === undefined)('RabbitMQ shared delays', () => {
 
 async function crashWorker(prefix: string): Promise<number> {
   const modules = {
-    common: new URL('../../../common/src/index.ts', import.meta.url).href,
     runtime: new URL('../../../runtime/src/index.ts', import.meta.url).href,
     adapter: new URL('../../src/adapters/rabbitmq-queue.ts', import.meta.url).href,
     service: new URL('../../src/services/queue-service.ts', import.meta.url).href,
@@ -331,14 +330,12 @@ async function crashWorker(prefix: string): Promise<number> {
   const child = spawn(
     process.execPath,
     [
+      '--import',
+      new URL('../../../../scripts/lib/source-register.ts', import.meta.url).href,
       '--input-type=module',
       '--eval',
       `
-    import { registerHooks } from 'node:module';
     const modules = ${JSON.stringify(modules)};
-    registerHooks({ resolve(specifier, context, next) {
-      return next(specifier === '@setu-ts/common' ? modules.common : specifier, context);
-    } });
     const { createNodeRuntimeServices } = await import(modules.runtime);
     const { RabbitMqQueue } = await import(modules.adapter);
     const { QueueService } = await import(modules.service);
