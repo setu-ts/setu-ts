@@ -279,11 +279,12 @@ too.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
-waits add up, so count under hooks what your application uses. For example: an OTLP collector that
-does not answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens
-both), a mail event listener or an authentication event listener that hangs (twice
-`events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by default), and a password
-reset whose account lookup or mail hangs (10 s).
+waits add up, so count under hooks what your application uses. For example: a Kafka server that
+stops answering (about a minute), an OTLP collector that does not answer (up to 10 s for traces and
+20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an
+authentication event listener that hangs (twice `events.drainTimeoutMs` or
+`signIn.events.drainTimeoutMs`, 10 s each by default), and a password reset whose account lookup or
+mail hangs (10 s).
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -8703,8 +8704,8 @@ Provides message broker abstraction for cross-service integration events.
 ### Broker bounds and custom transport contract (0.14.0)
 
 - Since 0.15.0, `ReplyInboxUnavailableError(topic, { reason?, cause? })` is also thrown when a reply
-  inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus the waits `retry` allows on
-  Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox. A request
+  inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus twice the waits `retry` allows
+  on Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox. A request
   whose `timeoutMs` ends first gets `RequestTimeoutError`.
 - `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
   `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its

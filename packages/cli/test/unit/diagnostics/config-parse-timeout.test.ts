@@ -321,6 +321,30 @@ describe('config parser timeout', () => {
     expect(p.output.join('\n')).toContain(`Cannot read apps/svc/setu.config.ts: ${UNREADABLE}.`);
   });
 
+  it('names the config relative to the member however late its parse times out', async () => {
+    const p = project({});
+    expect(await p.run(['adopt'])).toBe(0);
+    const member = `${DIR}/apps/svc`;
+    const config = `${member}/setu.config.ts`;
+    await p.fs.writeFile(config, new TextEncoder().encode(p.fs.read(config) + heldSource));
+    let timedOut = 0;
+    try {
+      for (let nth = 1; ; nth++) {
+        let reads = 0;
+        parseControl.canHold = () => ++reads === nth;
+        p.output.length = 0;
+        await p.run(['check'], member);
+        if (reads < nth) break;
+        timedOut++;
+        const output = p.output.join('\n');
+        expect(output, `parse ${nth}`).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+      }
+    } finally {
+      parseControl.canHold = () => true;
+    }
+    expect(timedOut).toBeGreaterThan(1);
+  });
+
   it('prints the credentials key when it cannot read the dotenv destination in time', async () => {
     const p = project({ 'setu.config.ts': heldSource });
     expect(await p.run(['credentials', 'init'])).toBe(0);

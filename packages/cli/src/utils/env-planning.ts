@@ -159,15 +159,16 @@ type EnvVariablePlan =
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
- * @param envFile - The resolved dotenv file, or `undefined` when the project loads none
+ * @param envFile - The resolved dotenv file, or `undefined` when the project
+ *   loads none or the CLI cannot tell which
  * @param edits - The planned files, extended in place so a second variable in the
  *   same run extends the first one's text instead of replacing it
  * @param variable - The variable to write
  * @param value - Its local value, or the generator that makes one
  * @param keepLocal - Whether to leave the local file alone and plan only the example
- * @returns `ok` with the file the value landed in (`undefined` when the project
- *   loads no dotenv file) and whether the local file gained the row, or `false`
- *   after reporting an unreadable file
+ * @returns `ok` with the dotenv file (`undefined` when there is none to write) and
+ *   whether the local file gained the row, or `false` after reporting an
+ *   unreadable file
  */
 export async function planEnvVariableAt(
   deps: IEnvPlanningDependencies,

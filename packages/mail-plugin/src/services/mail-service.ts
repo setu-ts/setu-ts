@@ -908,9 +908,9 @@ function buildProbe(
     ttlMs: PROBE_TTL_MS,
     timeoutMs: PROBE_TIMEOUT_MS,
     ...timing,
-    // Named, because a spread skips what a class-based clock keeps on its prototype.
-    hrtime: timing.hrtime,
-    setTimer: timing.setTimer,
-    clearTimer: timing.clearTimer,
+    // Called on the clock itself: a class-based one keeps them on its prototype and may read `this`.
+    hrtime: () => timing.hrtime(),
+    setTimer: (fn, ms) => timing.setTimer(fn, ms),
+    clearTimer: (handle) => timing.clearTimer(handle),
   });
 }

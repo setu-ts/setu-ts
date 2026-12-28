@@ -126,10 +126,14 @@ describe('MailService.isHealthy', () => {
     expect(provider.probeCalls).toBe(1);
   });
 
-  it('uses a timing whose members are on its prototype', async () => {
+  it('calls a class-based timing on the instance, so its cached answer expires', async () => {
     class Timing {
+      #ms = 0;
+      advance(ms: number): void {
+        this.#ms += ms;
+      }
       hrtime(): number {
-        return 0;
+        return this.#ms;
       }
       setTimer(fn: () => void, ms: number): unknown {
         return setTimeout(fn, ms);
@@ -138,11 +142,16 @@ describe('MailService.isHealthy', () => {
         clearTimeout(handle as number);
       }
     }
-    const service = new MailService(new ProbingProvider(true), new TemplateEngine(), {
+    const provider = new ProbingProvider(true);
+    const timing = new Timing();
+    const service = new MailService(provider, new TemplateEngine(), {
       defaultFrom: 'x@y.com',
-      probeTiming: new Timing(),
+      probeTiming: timing,
     });
     expect(await service.isHealthy()).toBe(true);
+    timing.advance(5001);
+    expect(await service.isHealthy()).toBe(true);
+    expect(provider.probeCalls).toBe(2);
   });
 
   it('re-probes once the cache TTL has elapsed', async () => {

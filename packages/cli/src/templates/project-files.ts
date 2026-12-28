@@ -781,7 +781,8 @@ await startup;
  *
  * The socket entry sets `StartOptions.drainTimeoutMs` to 10 000 ms. The generated
  * grace period is 45 s: 5 s pre-stop, then queue 10 s, messaging 5 s, scheduler
- * 5 s, HTTP 10 s, and 10 s for the shutdown and close hooks.
+ * 5 s, HTTP 10 s, and 10 s for the shutdown and close hooks (on Node, up to 2 s of
+ * it for `flushOutput`).
  *
  * @param runtime - The selected runtime target
  * @param duringStartup - Install before start, when the logger may still be absent.

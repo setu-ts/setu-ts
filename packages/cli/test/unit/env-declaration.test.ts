@@ -231,6 +231,15 @@ createApplication({ plugins: [ConfigPlugin({ envFilePath: '.env.local' })] }); }
 export const createApp = (options) => createFullStackAppFromConfig(() => ({}), options);`,
     ],
     ['the loading options argument is missing', kernel('loadConfig(runtime)')],
+    ['a starter option has a computed key', rest("{ [config]: { envFilePath: '.env' } }")],
+    [
+      'the loading options spread an object that is only named sources',
+      kernel("ConfigPlugin({ ...sources.config, envFilePath: '.env' })"),
+    ],
+    [
+      'the starter options spread an object that is only named sources',
+      rest("{ config: { envFilePath: '.env' }, ...sources.app }"),
+    ],
     ['the key is computed', kernel("ConfigPlugin({ ['envFilePath']: '.env' })")],
     ['the key is a getter', kernel("ConfigPlugin({ get envFilePath() { return '.env'; } })")],
     [

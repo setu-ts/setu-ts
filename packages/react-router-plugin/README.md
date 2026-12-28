@@ -346,10 +346,11 @@ export const pages = ReactRouterPlugin({
 });
 ```
 
-A path with a segment that starts with a dot answers as if the file were missing, so the page routes
-handle it. The `.well-known` folder at the top does not count, for `security.txt` and certificate
-checks. Set `dotfiles: true` to serve them all. On Workers the platform serves these files, and a
-generated project's `public/.assetsignore` holds the same rule.
+A path with a segment that starts with a dot answers as if the file were missing: 404 under
+`assetUrlPrefix`, otherwise the page routes handle it. The `.well-known` folder at the top does not
+count, for `security.txt` and certificate checks. Set `dotfiles: true` to serve them all. On Workers
+the platform serves these files, and a generated project's `public/.assetsignore` holds the same
+rule for the client build root.
 
 On Node, Bun and Deno, the full-stack template's `vite.config.ts` writes the `.br`/`.gz` files
 itself, through a `compressClientFiles` plugin. An application that did not start from the template

@@ -426,8 +426,8 @@ const MAX_OPEN_TIMEOUT_MS = 2_147_483_647;
 /**
  * How long a reply inbox may take to open: every wait the subscribe-retry
  * budget allows, twice, plus {@link REPLY_INBOX_OPEN_TIMEOUT_MS}. The subscribe
- * and then the group's first offset read each retry on that budget. `retries` has
- * no upper limit, so 1,000 waits are walked and the rest count as `maxRetryTime`.
+ * and then, for a new group, the read of the topic's offsets each retry on that
+ * budget. `retries` has no upper limit, so 1,000 waits are walked and the rest count as `maxRetryTime`.
  *
  * @param budget - The validated subscribe-retry budget
  * @returns The limit in whole milliseconds, at most what a timer accepts

@@ -7314,6 +7314,7 @@ describe('account-flow choices', () => {
 
   describe('the registration the config AST names decides the guidance', () => {
     const authImport = "import { AuthPlugin } from '@setu-ts/auth-plugin';\n";
+    const devtoolImport = "import { DEVTOOL_SOURCES } from './src/devtool/diagnostics.ts';";
     const sessionImport = "import { SessionPlugin } from '@setu-ts/session-plugin';\n";
     // Arm wording a direct call must never carry: naming the starter's arm for a
     // call registration would point at a second one.
@@ -7421,7 +7422,7 @@ describe('account-flow choices', () => {
           'createRestApp',
           'rest-starter',
           '{ ...sources.options }',
-          '',
+          devtoolImport,
           undefined,
         ),
         rerun: false,
@@ -7436,7 +7437,7 @@ describe('account-flow choices', () => {
           'createRestApp',
           'rest-starter',
           '{ ...sources.options }',
-          authImport,
+          `${authImport}\n${devtoolImport}`,
           'AuthPlugin({ jwt: {} })',
         ),
         rerun: false,

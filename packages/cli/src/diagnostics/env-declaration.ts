@@ -105,8 +105,12 @@ function writtenPaths(value: unknown): readonly string[] | undefined {
   return paths;
 }
 
-/** Whether a spread is `...sources.<name>`, which the generated devtool code writes. */
-function generatedSpread(property: AstNode): boolean {
+/**
+ * Whether a spread is the `...sources.<name>` that the generated devtool code
+ * writes, in a file that imports the generated devtool module.
+ */
+function generatedSpread(property: AstNode, devtool: boolean): boolean {
+  if (!devtool) return false;
   const argument = unwrapValue(isNode(property.argument) ? property.argument : undefined);
   return argument?.type === 'MemberExpression' && identifierName(argument.object) === 'sources';
 }
@@ -121,11 +125,12 @@ function writtenOptions(call: AstNode, name: string): readonly AstNode[] | undef
   return options.every((option) => option.type === 'ObjectExpression') ? options : undefined;
 }
 
-/** A starter's `config` option, or `false` when a spread could replace it. */
-function starterConfig(options: readonly AstNode[]): AstNode | undefined | false {
+/** A starter's `config` option, or `false` when a spread or a computed key could be it. */
+function starterConfig(options: readonly AstNode[], devtool: boolean): AstNode | undefined | false {
   let config: AstNode | undefined;
   for (const property of options.flatMap((option) => nodeList(option.properties))) {
-    if (property.type === 'SpreadElement' && !generatedSpread(property)) return false;
+    if (property.type === 'SpreadElement' && !generatedSpread(property, devtool)) return false;
+    if (property.computed === true) return false;
     if ((identifierName(property.key) ?? stringValue(property.key)) === 'config')
       config = unwrapValue(isNode(property.value) ? property.value : undefined);
   }
@@ -137,6 +142,7 @@ function readOptions(
   options: AstNode | undefined,
   mentions: number,
   unseenModules: boolean,
+  devtool: boolean,
 ): EnvFileDeclaration {
   if (options !== undefined && options.type !== 'ObjectExpression') return UNREADABLE;
   let paths: readonly string[] | undefined;
@@ -148,7 +154,7 @@ function readOptions(
         : undefined;
     return argument?.type === 'ObjectExpression' ? nodeList(argument.properties) : [entry];
   })) {
-    if (property.type === 'SpreadElement' && !generatedSpread(property)) return UNREADABLE;
+    if (property.type === 'SpreadElement' && !generatedSpread(property, devtool)) return UNREADABLE;
     if (property.computed === true) return UNREADABLE;
     if ((identifierName(property.key) ?? stringValue(property.key)) !== PATH_KEY) continue;
     found++;
@@ -175,7 +181,9 @@ export async function envFileDeclaration(
   if (parsed === undefined) return UNREADABLE;
   const names = new Map<string, string>();
   let unseenModules = nodeList(parsed.program.body).some(runsUnseenModule);
+  let devtool = false;
   for (const { specifier, local, imported } of valueImports(parsed.program)) {
+    if (specifier === `./${DEVTOOL_SOURCES_MODULE}`) devtool = true;
     const framework = specifier.startsWith('@setu-ts/');
     if (imported === PATH_KEY || local === PATH_KEY || (framework && imported === undefined))
       return UNREADABLE;
@@ -238,10 +246,10 @@ export async function envFileDeclaration(
     const args = nodeList(loader.call.arguments);
     const options = unwrapValue(args[loader.argument]);
     if (options === undefined && args.length > 0) return UNREADABLE;
-    return readOptions(options, mentions, unseenModules);
+    return readOptions(options, mentions, unseenModules, devtool);
   }
-  const options = starter ? starterConfig(written) : undefined;
-  return options === false ? UNREADABLE : readOptions(options, mentions, unseenModules);
+  const options = starter ? starterConfig(written, devtool) : undefined;
+  return options === false ? UNREADABLE : readOptions(options, mentions, unseenModules, devtool);
 }
 
 /**
