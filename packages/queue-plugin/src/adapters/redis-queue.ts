@@ -482,7 +482,7 @@ export class RedisQueue implements QueueAdapter {
     const watch = this.#watch;
     this.#watch = undefined;
     // Cleared before the close, which can fail or take its whole time limit: either way this queue
-    // is no longer connected, and a later connect() starts afresh.
+    // is no longer connected, and a later connect() of a queue built from a URL opens a new client.
     const client = this.#client;
     const opened = this.#ready;
     this.#client = null;

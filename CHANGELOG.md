@@ -470,10 +470,10 @@ All notable changes to this project are documented here. The format follows
   store no response to a request whose authentication could not be checked.
 - **common, cache, queue, scheduler, idempotency, auth, realtime-backplane** (PR pending) — Closing
   a Redis client waits at most 5 seconds for the answer to QUIT and then disconnects it, so a stop
-  no longer hangs on a server that does not answer. `closeOwnedRedisClient` takes another
-  `timeoutMs` and `timing`.
-- **queue-plugin** (PR pending) — The Redis queue no longer counts as connected after a close that
-  failed, so it can connect again.
+  no longer hangs on a server that does not answer. The backplane limits UNSUBSCRIBE the same way.
+  `closeOwnedRedisClient` takes another `timeoutMs` and `timing`.
+- **queue-plugin** (PR pending) — A Redis queue built from a `url` no longer counts as connected
+  after a close that failed, so it can connect again.
 - **auth-plugin** (PR pending) — `RedisRateLimitStore.disconnect()` also closes a client whose first
   connection is still being opened.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,

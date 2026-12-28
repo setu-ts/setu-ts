@@ -6684,17 +6684,19 @@ pending transport waits and registers no service, health indicator or diagnostic
 An injected Redis pair's connect and first subscribe share `commandTimeoutMs` (default 15000 ms, 0
 unbounded); expiry fails as `BackendUnavailableError` with source
 `realtime-backplane-plugin: redis transport`. Close cancels that wait even with a finite bound. Once
-the Redis backplane's own open installs its connected pair, any close UNSUBSCRIBEs then QUITs both
-injected clients, with disconnect as the fallback if QUIT fails or is not answered within 5 seconds,
-as for built clients. This includes kernel cleanup after a later plugin fails or `stop()` cancels
-application start; retry startup in a new application with new injected clients. A failed, cancelled
-or timed-out backplane open never disconnects or QUITs injected clients. It stops waiting, removes
-the backplane's listeners and watches, and undoes late subscriptions unless a newer open is using
-the subscriber. `commandTimeoutMs` bounds built-client commands and an injected pair's whole
-backplane open (default 15000 ms, 0 disables); injected commands after connect retain their own
-settings. Owned clients are still force-disconnected when close cancels an in-flight SUBSCRIBE,
-including with a finite bound. Closing a messaging backplane during connect rejects the connect
-promise and cleans up a late subscription; the broker still owns its subscribe timeout.
+the Redis backplane's own open installs its connected pair, any close UNSUBSCRIBEs, waiting at most
+5 seconds, and then closes the clients the backplane created: QUIT, with disconnect if QUIT fails or
+is not answered within 5 seconds, or disconnect alone while a client is connecting. An injected pair
+stays open, except clients from `fromNodeRedis(() => client)`, which the backplane created. This
+includes kernel cleanup after a later plugin fails or `stop()` cancels application start; retry
+startup in a new application. A failed, cancelled or timed-out backplane open never disconnects or
+QUITs injected clients. It stops waiting, removes the backplane's listeners and watches, and undoes
+late subscriptions unless a newer open is using the subscriber. `commandTimeoutMs` bounds
+built-client commands and an injected pair's whole backplane open (default 15000 ms, 0 disables);
+injected commands after connect retain their own settings. Owned clients are still
+force-disconnected when close cancels an in-flight SUBSCRIBE, including with a finite bound. Closing
+a messaging backplane during connect rejects the connect promise and cleans up a late subscription;
+the broker still owns its subscribe timeout.
 
 ### Options
 

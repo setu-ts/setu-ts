@@ -229,11 +229,12 @@ On `'redis'`, a frame published while a connection is down is lost:
   `commandTimeoutMs: 0`.** It cancels the wait and force-disconnects owned connections. An open
   overtaken later, during the publisher-ready wait, bypasses waiting on UNSUBSCRIBE or QUIT only
   with `commandTimeoutMs: 0`. With a finite bound, it awaits unsubscribe and discards the owned
-  connections through QUIT, falling back to disconnect if QUIT fails or takes 5 seconds. An injected
-  pair is never disconnected or QUIT, except clients from `fromNodeRedis(() => client)`, which the
-  backplane created; the backplane removes its listeners and watches and undoes a late subscription
-  unless a newer open uses the subscriber. Redis `connect()` then resolves without a backplane
-  connection, as it does for any open a `close()` overtakes.
+  connections through QUIT, falling back to disconnect if QUIT fails or takes 5 seconds; a
+  connection that is not ready is disconnected at once. An injected pair is never disconnected or
+  QUIT, except clients from `fromNodeRedis(() => client)`, which the backplane created; the
+  backplane removes its listeners and watches and undoes a late subscription unless a newer open
+  uses the subscriber. Redis `connect()` then resolves without a backplane connection, as it does
+  for any open a `close()` overtakes.
 - **A timed-out publish may still be sent.** A publish rejected by the command timeout was already
   written to a connection that looked healthy, and can reach Redis afterward (measured against a
   paused server). A caller that retries a rejected publish may therefore deliver that frame twice;

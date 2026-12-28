@@ -61,7 +61,8 @@ export interface IRedisBackplaneClient {
   /**
    * Forcibly closes the connection without waiting for the server and stops
    * reconnecting. Optional; the real `ioredis` client exposes it. `close()`
-   * calls it when `quit()` fails or is not answered within 5 s, because a QUIT that
+   * calls it at once on a connection that is not ready, and when `quit()` fails or
+   * is not answered within 5 s, because a QUIT that
    * never reached the server does not stop `ioredis` reconnecting: without
    * it the connection comes back and re-subscribes after the application has
    * stopped. An injected client without it is left as `quit()` left it.
