@@ -480,15 +480,15 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (PR pending) — A Redis consumer group that is created again reads from its
   old place, also when the first try fails, and no longer counts as unreachable when only the expiry
   of a reply inbox could not be set.
-- **messaging-plugin** (PR pending) — A connection that opens after the broker was stopped is
-  closed, and a `subscribe` that is still opening when its kind of subscription stops is rejected.
+- **messaging-plugin** (PR pending) — A built-in broker closes a connection it made that opens after
+  the stop, and rejects a `subscribe` that is still opening when its kind of subscription stops.
 - **messaging-plugin** (PR pending) — A NATS handler that waits for a reply while the broker
   disconnects still receives it.
 - **messaging-plugin** (PR pending) — A RabbitMQ connection attempt that is not complete after 10
   seconds fails, and a connection that opens after the limit is closed at once.
 - **messaging-plugin** (PR pending) — On Redis Streams, NATS, Pub/Sub and Service Bus, a `connect()`
-  that a `disconnect()` overtakes closes what it opened and rejects. On Redis Streams, a handler's
-  first request during a `disconnect()` still gets its reply.
+  that a `disconnect()` overtakes closes the connection it made and rejects. On Redis Streams, a
+  handler's first request during a `disconnect()` still gets its reply.
 - **messaging-plugin** (PR pending) — A NATS `subscribe` or `respond` whose consumer is deleted
   creates it again. Long handlers then follow the `ack_wait` of the consumer that exists. Kafka
   compresses a dead-letter copy first when its key or headers are large.

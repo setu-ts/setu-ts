@@ -109,7 +109,7 @@ function brokerProbe(capture: (broker: IMessageBroker) => void): IPlugin {
 
 describe(
   'REAL Kafka broker (guarded on KAFKA_BROKERS)',
-  { skip: kafkaBrokers === undefined },
+  { skip: kafkaBrokers === undefined, timeout: 180000 },
   () => {
     const brokers = (kafkaBrokers ?? '')
       .split(',')
