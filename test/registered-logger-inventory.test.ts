@@ -156,7 +156,7 @@ function fixture(text: string): { reads: Read[]; visits: number } {
 }
 
 describe('registered logger reads', () => {
-  // It type-checks every package's source, which passed 60 s on a busy CI runner.
+  // It resolves types across every package's source, which took more than 60 s in CI.
   it('guards every executable registry read except the declared exceptions', () => {
     const files = readdirSync('packages', { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name !== 'starters')

@@ -33,7 +33,7 @@ const { heldSource, holdParse, clockShift, parseControl, vmCalls } = vi.hoisted(
   vmCalls: {
     sources: [] as string[],
     // Plain lists: the runner clears mocks between tests, and the context is made only once.
-    contexts: [] as object[],
+    contexts: [] as { parse?: unknown }[],
     run: vi.fn<(context: object, timeout: number | undefined) => void>(),
   },
   heldSource: '/* wait for the parser */',
@@ -200,8 +200,10 @@ describe('config parser timeout', () => {
       () =>
         Promise.resolve({
           parse: (input, options) => {
+            const own = { ...context };
+            expect(own).toEqual({ parse: expect.any(Function) });
             expect(inner.parse('const a = 1; const b = 2;').program.body).toHaveLength(2);
-            expect(context).toEqual({ parse: expect.any(Function) });
+            expect(context).toHaveProperty('parse', own.parse);
             return parse(input, options);
           },
         }),
