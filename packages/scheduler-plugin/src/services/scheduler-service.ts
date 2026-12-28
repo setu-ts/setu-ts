@@ -13,6 +13,7 @@
  * @module
  */
 import {
+  observeRefusedInput,
   callbackAnswers,
   createCachedProbe,
   deadlineRangeError,
@@ -45,7 +46,7 @@ import { DEFAULT_ACQUIRE_TIMEOUT_MS } from '../lock/distributed-lock.ts';
 import { JobRegistry } from '../jobs/job-registry.ts';
 import { copyJobData, messageOf, run } from '../jobs/job-executor.ts';
 import type { RunOutcome } from '../jobs/job-executor.ts';
-import { checkJob } from '../options.ts';
+import { checkJob, refusing } from '../options.ts';
 import { armAt, sleepUntil } from '../timers/bounded-timer.ts';
 import { SchedulerLockUnavailableError, SchedulerShutdownError } from '../errors.ts';
 import { MemoryLock } from '../lock/memory-lock.ts';
@@ -537,14 +538,16 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    checkJob(name, handler, options);
+    checkJob(name, handler, options, expression);
 
-    const clock = this.#clockFor(
-      options?.timeZone === undefined
-        ? this.#defaultTimeZone
-        : assertTimeZone(options.timeZone, `Job '${name}': timeZone`),
-    );
-    const compiled = compileCron(expression);
+    const { clock, compiled } = refusing([expression, options], () => ({
+      clock: this.#clockFor(
+        options?.timeZone === undefined
+          ? this.#defaultTimeZone
+          : assertTimeZone(options.timeZone, `Job '${name}': timeZone`),
+      ),
+      compiled: compileCron(expression),
+    }));
     const now = this.#runtime.now();
     const nextRunAtMs = cronNextInZone(compiled, clock, now);
 
@@ -591,8 +594,9 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    checkJob(name, handler, options);
+    checkJob(name, handler, options, intervalMs);
     if (!Number.isFinite(intervalMs) || intervalMs < 1) {
+      observeRefusedInput(intervalMs);
       throw new RangeError(`Job '${name}': intervalMs must be a finite number >= 1`);
     }
 
@@ -637,8 +641,9 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    checkJob(name, handler, options);
+    checkJob(name, handler, options, delayMs);
     if (!Number.isFinite(delayMs) || delayMs < 0) {
+      observeRefusedInput(delayMs);
       throw new RangeError(`Job '${name}': delayMs must be a finite number >= 0`);
     }
 

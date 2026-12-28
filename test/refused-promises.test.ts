@@ -23,9 +23,12 @@ import {
   parsePublishOptions,
   sendStaticFile,
   serializeCookie,
+  CAPABILITIES,
   type IFileSystem,
+  type IQueue,
   type IRequestContext,
   type IRuntimeServices,
+  type IScheduler,
   type StatResult,
 } from '@setu-ts/common';
 import {
@@ -41,7 +44,7 @@ import {
   requireScopes,
 } from '@setu-ts/auth-plugin';
 import { DurableObjectLock, WorkersBroker } from '@setu-ts/cloudflare-plugin';
-import { CommandBus } from '@setu-ts/cqrs-plugin';
+import { CommandBus, CqrsPlugin } from '@setu-ts/cqrs-plugin';
 import {
   BaseRepository,
   createDatabaseGrantSource,
@@ -61,12 +64,21 @@ import {
   requestSizeMiddleware,
 } from '@setu-ts/http-security-plugin';
 import { idempotent, idempotentIngress, IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
+import { createApplication } from '@setu-ts/kernel';
 import { MailPlugin, MailService, TemplateEngine } from '@setu-ts/mail-plugin';
 import { McpPlugin, type McpPluginOptions, type McpToolDeclaration } from '@setu-ts/mcp-plugin';
-import { defineIntegrationEvent, publishIntegrationEvent } from '@setu-ts/messaging-plugin';
+import {
+  defineIntegrationEvent,
+  InMemoryBroker,
+  MessagingPlugin,
+  publishIntegrationEvent,
+} from '@setu-ts/messaging-plugin';
 import { MetricsPlugin, MetricsService } from '@setu-ts/metrics-plugin';
 import { MemoryNotificationStore, NotificationInboxService } from '@setu-ts/notification-plugin';
 import { swaggerUiHtml } from '@setu-ts/openapi-plugin';
+import { QueuePlugin } from '@setu-ts/queue-plugin';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 import { createClient } from '@setu-ts/sdk';
 import { GcsProvider, S3Provider } from '@setu-ts/storage-plugin';
 import { SseService } from '@setu-ts/sse-plugin';
@@ -1048,4 +1060,140 @@ it.each(listRows)('reads the failure of every promise in a refused list at $plac
   // The `sdk` texts stay value-free and name no kind.
   if (!row.place.startsWith('sdk')) expect((refusal as Error).message).toContain('a promise');
   expect(unhandled).not.toHaveBeenCalled();
+});
+
+const broker = (): InMemoryBroker =>
+  new InMemoryBroker(
+    { now: () => 0, uuid: () => 'm-1' } as never,
+    { serialize: () => '', deserialize: () => null } as never,
+  );
+
+/** Two wrong values in one call: the refusal names one and reads the failures of both. */
+const pluginRows: readonly {
+  readonly place: string;
+  readonly run: (late: unknown[]) => unknown;
+}[] = [
+  { place: 'cqrs-plugin: behaviors', run: (behaviors) => CqrsPlugin({ behaviors } as never) },
+  {
+    place: 'cqrs-plugin: handlers of both lists',
+    run: ([a, b]) => CqrsPlugin({ commandHandlers: [a], queryHandlers: [b] } as never),
+  },
+  { place: 'queue-plugin: processors', run: (list) => QueuePlugin({ processors: list } as never) },
+  { place: 'queue-plugin: behaviors', run: (list) => QueuePlugin({ behaviors: list } as never) },
+  {
+    place: 'queue-plugin: two times',
+    run: ([a, b]) => QueuePlugin({ retryDelayMs: a, drainTimeoutMs: b } as never),
+  },
+  {
+    place: 'scheduler-plugin: jobs and zone',
+    run: ([a, b]) => SchedulerPlugin({ jobs: a, timeZone: b } as never),
+  },
+  {
+    place: 'scheduler-plugin: jobs and behaviors',
+    run: ([a, b]) => SchedulerPlugin({ jobs: a, behaviors: b } as never),
+  },
+  {
+    place: 'scheduler-plugin: behaviors',
+    run: (list) => SchedulerPlugin({ behaviors: list } as never),
+  },
+  {
+    place: 'messaging-plugin: subscriptions',
+    run: (list) => MessagingPlugin({ subscriptions: list } as never),
+  },
+  {
+    place: 'messaging-plugin: drain time and behaviors',
+    run: ([a, b]) => MessagingPlugin({ drainTimeoutMs: a, behaviors: b } as never),
+  },
+  {
+    place: 'messaging-plugin: subscribe options',
+    run: ([a, b]) => broker().subscribe('t', () => undefined, { queue: a, fanOut: b } as never),
+  },
+];
+
+it.each(pluginRows)('reads the failure of both promises refused at $place', async (row) => {
+  const { refusal, unhandled } = await refuse(2, row.run);
+  expect(refusal).toBeInstanceOf(Error);
+  expect(unhandled).not.toHaveBeenCalled();
+});
+
+/** Calls on the running services; each gets otherwise correct arguments. */
+const callRows: readonly {
+  readonly place: string;
+  /** How many promises the call takes; two when left out. */
+  readonly count?: number;
+  readonly run: (services: { queue: IQueue; scheduler: IScheduler }, late: unknown[]) => unknown;
+}[] = [
+  ...[
+    ['delay and timeout', (a: unknown, b: unknown) => ({ delayMs: a, timeoutMs: b })],
+    ['timeout and priority', (a: unknown, b: unknown) => ({ timeoutMs: a, priority: b })],
+    ['priority and an unread option', (a: unknown, b: unknown) => ({ priority: a, other: b })],
+    ['headers list', (a: unknown, b: unknown) => ({ headers: [a, b] })],
+    ['headers with a bad name', (a: unknown, b: unknown) => ({ headers: { a, b, ' c': 'x' } })],
+    [
+      'headers beside bad attempts',
+      (a: unknown, b: unknown) => ({ maxAttempts: 0, headers: { a, b } }),
+    ],
+    [
+      'headers that hold promises deeper',
+      (a: unknown, b: unknown) => ({ headers: { c: { a, b } } }),
+    ],
+  ].map(([option, options]) => ({
+    place: `queue add: ${option as string}`,
+    run: ({ queue }: { queue: IQueue }, [a, b]: unknown[]) =>
+      queue.add('j', {}, (options as (a: unknown, b: unknown) => never)(a, b)),
+  })),
+  {
+    place: 'queue addRecurring: id and cron',
+    run: ({ queue }, [a, b]) => queue.addRecurring('j', {}, { id: a, cron: b } as never),
+  },
+  {
+    place: 'queue process: two options',
+    run: ({ queue }, [a, b]) =>
+      queue.process('j', () => undefined, { timeoutMs: a, limiter: b } as never),
+  },
+  {
+    place: 'queue process: limiter values',
+    run: ({ queue }, [a, b]) =>
+      queue.process('j', () => undefined, { limiter: { max: a, durationMs: b } } as never),
+  },
+  {
+    place: 'scheduler cron: expression and zone',
+    run: ({ scheduler }, [a, b]) =>
+      scheduler.cron('j', a as string, () => undefined, { timeZone: b } as never),
+  },
+  {
+    place: 'scheduler every: interval and handler',
+    run: ({ scheduler }, [a, b]) => scheduler.every('j', a as number, b as never),
+  },
+  {
+    place: 'scheduler every: interval',
+    count: 1,
+    run: ({ scheduler }, [a]) => scheduler.every('j', a as number, () => undefined),
+  },
+  {
+    place: 'scheduler delay: delay',
+    count: 1,
+    run: ({ scheduler }, [a]) => scheduler.delay('j', a as number, () => undefined),
+  },
+  {
+    place: 'scheduler delay: retry',
+    run: ({ scheduler }, [a, b]) =>
+      scheduler.delay('j', 1, () => undefined, { retry: { delay: a, limit: b } } as never),
+  },
+];
+
+it.each(callRows)('reads the failures of the promises refused by $place', async (row) => {
+  const app = createApplication({ plugins: [RuntimePlugin(), QueuePlugin(), SchedulerPlugin()] });
+  await app.start();
+  try {
+    const queue = app.services.get(CAPABILITIES.QUEUE);
+    const scheduler = app.services.get(CAPABILITIES.SCHEDULER);
+    const { refusal, unhandled } = await refuse(row.count ?? 2, (late) =>
+      row.run({ queue, scheduler }, late),
+    );
+    expect(refusal).toBeInstanceOf(Error);
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    await app.stop();
+  }
 });

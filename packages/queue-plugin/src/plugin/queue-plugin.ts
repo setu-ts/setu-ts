@@ -49,7 +49,14 @@ import {
   resolveQueueServiceOptions,
   resolveTimeoutMs,
 } from '../services/queue-service.ts';
-import { checkJobName, checkProcessor, checks, MAX_JOB_ATTEMPTS, readList } from '../options.ts';
+import {
+  checkJobName,
+  checkProcessor,
+  checks,
+  MAX_JOB_ATTEMPTS,
+  readList,
+  refusing,
+} from '../options.ts';
 import { resolveResultsOptions } from '../state/job-record.ts';
 import { withIngressBehaviors } from '../processors/job-processor.ts';
 import { QueueCollector } from '../metrics/queue-collector.ts';
@@ -76,13 +83,15 @@ function checkDefinition(
   index: number,
 ): QueueProcessorDefinition {
   const at = `processors[${index}]`;
-  checks.required.object(at, definition);
-  checkJobName(definition.name, `${at}.name`);
-  checkProcessor(definition.processor, definition.options, `${at}.`);
-  const { timeoutMs, limiter } = definition.options ?? {};
-  if (timeoutMs !== undefined) resolveTimeoutMs(timeoutMs, `${at}.options.timeoutMs`);
-  if (limiter !== undefined) resolveLimiter(limiter, `${at}.options.limiter`);
-  return definition;
+  return refusing(definition, () => {
+    checks.required.object(at, definition);
+    checkJobName(definition.name, `${at}.name`);
+    checkProcessor(definition.processor, definition.options, `${at}.`);
+    const { timeoutMs, limiter } = definition.options ?? {};
+    if (timeoutMs !== undefined) resolveTimeoutMs(timeoutMs, `${at}.options.timeoutMs`);
+    if (limiter !== undefined) resolveLimiter(limiter, `${at}.options.limiter`);
+    return definition;
+  });
 }
 
 /**
@@ -122,6 +131,11 @@ function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehav
  * @since 0.1.0
  */
 export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
+  return refusing(options, () => createQueuePlugin(options));
+}
+
+/** Builds the plugin of {@linkcode QueuePlugin}, which reads the promises in refused options. */
+function createQueuePlugin(options?: QueuePluginOptions): IPlugin {
   checks.object('options', options);
   const adapterType: QueueAdapterType =
     checks.oneOf('adapter', options?.adapter, ['memory', 'redis', 'rabbitmq', 'sqs']) ?? 'memory';

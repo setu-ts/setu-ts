@@ -91,6 +91,7 @@ import {
   checks,
   checkSubscription,
   readList,
+  refusing,
 } from '../options.ts';
 import { VERSION } from '../version.ts';
 
@@ -190,6 +191,11 @@ function assertChainReadyTimeoutMs(value: number): number {
  * @since 0.1.0
  */
 export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
+  return refusing(options, () => createMessagingPlugin(options));
+}
+
+/** Builds the plugin of {@linkcode MessagingPlugin}, which reads the promises in refused options. */
+function createMessagingPlugin(options: MessagingPluginOptions): IPlugin {
   checks.required.object('options', options);
   const brokerType: MessagingBrokerType =
     checks.oneOf('broker', options.broker, BROKER_TYPES) ?? 'memory';

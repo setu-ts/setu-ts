@@ -46,6 +46,7 @@ import {
   checkJobData,
   checkJobName,
   checkProcessor,
+  refusing,
   checks,
   roundWaitMs,
 } from '../options.ts';
@@ -791,16 +792,18 @@ export class QueueService implements IQueue {
     const waitMs =
       options?.delayMs === undefined
         ? 0
-        : Math.max(0, roundWaitMs(resolveDelayMs(options.delayMs)));
+        : Math.max(0, roundWaitMs(refusing(options, () => resolveDelayMs(options.delayMs!))));
     const availableAtMs = options?.delayMs === undefined ? now : now + waitMs;
     // Whole 1–2147483647; refused before anything is enqueued (plan M149 D1).
     const timeoutMs =
       options?.timeoutMs === undefined
         ? undefined
-        : resolveTimeoutMs(options.timeoutMs, 'options.timeoutMs');
+        : refusing(options, () => resolveTimeoutMs(options.timeoutMs!, 'options.timeoutMs'));
     // Whole 0–9; refused before anything is enqueued (plan M149 D4).
     const priority =
-      options?.priority === undefined ? undefined : resolvePriority(options.priority);
+      options?.priority === undefined
+        ? undefined
+        : refusing(options, () => resolvePriority(options.priority!));
 
     const job: StoredJob<T> = {
       id,
@@ -898,9 +901,12 @@ export class QueueService implements IQueue {
     const timeoutMs =
       options?.timeoutMs === undefined
         ? undefined
-        : resolveTimeoutMs(options.timeoutMs, 'options.timeoutMs');
+        : refusing(options, () => resolveTimeoutMs(options.timeoutMs!, 'options.timeoutMs'));
     // Whole numbers of at least 1, refused at registration (plan M149 D5).
-    const limiter = options?.limiter === undefined ? undefined : resolveLimiter(options.limiter);
+    const limiter =
+      options?.limiter === undefined
+        ? undefined
+        : refusing(options, () => resolveLimiter(options.limiter!));
     if (limiter !== undefined && this.#adapter.supportsRateLimit === false) {
       throw new QueueRateLimitUnsupportedError(this.#adapterLabel());
     }
@@ -975,11 +981,13 @@ export class QueueService implements IQueue {
       throw new RecurringNotSupportedError(this.#adapterLabel());
     }
     this.#refuseUnusableName(name);
-    checks.required.object('options', options);
-    if (options.id !== undefined) checkJobName(options.id, 'options.id');
-    if (typeof options.cron !== 'string') {
-      throw new TypeError("queue-plugin: 'options.cron' must be text");
-    }
+    refusing(options, () => {
+      checks.required.object('options', options);
+      if (options.id !== undefined) checkJobName(options.id, 'options.id');
+      if (typeof options.cron !== 'string') {
+        throw new TypeError("queue-plugin: 'options.cron' must be text");
+      }
+    });
     const id = options.id ?? name;
     const cron = options.cron;
     checkJobData(data);

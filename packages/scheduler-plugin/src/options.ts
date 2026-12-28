@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
 import type { ScheduleOptions } from '@setu-ts/common';
 import type { DistributedLockOptions } from './interfaces/index.ts';
 import { LOCK_CLIENT_REFUSAL, validateClient } from './lock/redis-lock.ts';
@@ -12,6 +12,45 @@ import { LOCK_CLIENT_REFUSAL, validateClient } from './lock/redis-lock.ts';
 export const checks: ReturnType<typeof optionChecks> = optionChecks('scheduler-plugin');
 
 const CONTROL = /\p{Cc}/u;
+
+/**
+ * Runs a check. When it refuses, the later failures of the promises in the
+ * values it was given are read, because nobody else holds them.
+ *
+ * @param given - The values as given
+ * @param check - The check
+ * @returns What the check answers
+ * @throws What the check throws
+ */
+export function refusing<T>(given: unknown, check: () => T): T {
+  try {
+    return check();
+  } catch (refusal) {
+    observeRefusedInput(given);
+    throw refusal;
+  }
+}
+
+/**
+ * Reads an option that is a list; left out is an empty list.
+ *
+ * @param name - The option
+ * @param value - The option as given
+ * @returns The list
+ * @throws {TypeError} When the value is not a list
+ */
+export function readList<T>(
+  name: 'jobs' | 'behaviors',
+  value: readonly T[] | undefined,
+): readonly T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new TypeError(
+      `scheduler-plugin: '${name}' must be a list; received ${describeValueKind(value)}`,
+    );
+  }
+  return value;
+}
 
 /**
  * Whether a value can name a job: text that is not blank and holds no control
@@ -31,6 +70,7 @@ export function isJobName(name: unknown): name is string {
  * @param name - The job name as given
  * @param handler - The handler as given
  * @param options - The options as given; `timeZone` has its own check
+ * @param when - The cron expression, interval or delay, which the caller checks
  * @returns Nothing
  * @throws {TypeError} When the name is blank, holds a control character or is
  *   no text, the handler is no function, or an option is of the wrong type
@@ -38,6 +78,16 @@ export function isJobName(name: unknown): name is string {
  *   `0`, or `retry.limit` is not a whole number of at least `1`
  */
 export function checkJob(
+  name: unknown,
+  handler: unknown,
+  options: ScheduleOptions | undefined,
+  when: unknown,
+): void {
+  refusing([name, handler, options, when], () => checkJobParts(name, handler, options));
+}
+
+/** The checks of {@linkcode checkJob}. */
+function checkJobParts(
   name: unknown,
   handler: unknown,
   options: ScheduleOptions | undefined,

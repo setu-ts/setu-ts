@@ -15,6 +15,7 @@ import type {
 import {
   CAPABILITIES,
   describeValueKind,
+  observeRefusedInput,
   optionChecks,
   PLUGIN_PRIORITY,
   resolveRegistryEntry,
@@ -159,14 +160,20 @@ export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
   // a message naming the option and the entry's declared index. A factory
   // entry (a function) is checked when it is called at `onInit`, right after
   // it is resolved, so a wrong result still stops the start.
-  for (const [index, behavior] of behaviors.entries()) {
-    if (typeof behavior !== 'function') checkBehavior(behavior, index);
-  }
-  for (const [index, entry] of commandHandlers.entries()) {
-    checkHandlerEntry(entry, index, 'commandHandlers');
-  }
-  for (const [index, entry] of queryHandlers.entries()) {
-    checkHandlerEntry(entry, index, 'queryHandlers');
+  try {
+    for (const [index, behavior] of behaviors.entries()) {
+      if (typeof behavior !== 'function') checkBehavior(behavior, index);
+    }
+    for (const [index, entry] of commandHandlers.entries()) {
+      checkHandlerEntry(entry, index, 'commandHandlers');
+    }
+    for (const [index, entry] of queryHandlers.entries()) {
+      checkHandlerEntry(entry, index, 'queryHandlers');
+    }
+  } catch (refusal) {
+    // One entry is named; the promises among all of them are observed.
+    observeRefusedInput([behaviors, commandHandlers, queryHandlers]);
+    throw refusal;
   }
 
   // Split the two arms once, at plugin construction. Instances keep their

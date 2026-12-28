@@ -24,7 +24,7 @@ import {
   createConnectionErrorReporter,
   resolveRegistryEntry,
 } from '@setu-ts/common';
-import { checkJob, checkLockOptions, checks, isJobName } from '../options.ts';
+import { checkJob, checkLockOptions, checks, isJobName, readList, refusing } from '../options.ts';
 import { SchedulerOptionRenamedError, SchedulerUnavailableError } from '../errors.ts';
 import { assertTimeZone, DEFAULT_TIME_ZONE } from '../cron/time-zone.ts';
 import type {
@@ -49,22 +49,6 @@ import {
   SchedulerObservationCollector,
 } from '../diagnostics/scheduler-observations.ts';
 import { VERSION } from '../version.ts';
-
-/**
- * Reads `jobs` or `behaviors`, which are lists; left out is an empty list.
- *
- * @param name - The option
- * @param value - The option as given
- * @returns The list
- * @throws {TypeError} When the value is not a list
- */
-function readList<T>(name: 'jobs' | 'behaviors', value: readonly T[] | undefined): readonly T[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    throw new TypeError(`scheduler-plugin: '${name}' must be a list`);
-  }
-  return value;
-}
 
 /** Refuses a behavior that has no `handle` to call. */
 function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
@@ -96,6 +80,11 @@ function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehav
  * @since 0.1.0
  */
 export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
+  return refusing(options, () => createSchedulerPlugin(options));
+}
+
+/** Builds the plugin of {@linkcode SchedulerPlugin}, which reads the promises in refused options. */
+function createSchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
   // The option was `timezone` before 0.14.0. A caller that still passes it —
   // from JavaScript or built configuration, where the type cannot catch it —
   // is refused rather than silently given UTC.
@@ -435,7 +424,7 @@ class BehaviorChainSchedulerService extends SchedulerService {
     options?: CronScheduleOptions<T>,
   ): Promise<void> {
     // The wrapper is always a function, so the given handler is checked first.
-    checkJob(name, handler, options);
+    checkJob(name, handler, options, expression);
     await super.cron(
       name,
       expression,
@@ -460,7 +449,7 @@ class BehaviorChainSchedulerService extends SchedulerService {
     options?: ScheduleOptions<T>,
   ): Promise<void> {
     // The wrapper is always a function, so the given handler is checked first.
-    checkJob(name, handler, options);
+    checkJob(name, handler, options, intervalMs);
     await super.every(
       name,
       intervalMs,
@@ -485,7 +474,7 @@ class BehaviorChainSchedulerService extends SchedulerService {
     options?: ScheduleOptions<T>,
   ): Promise<void> {
     // The wrapper is always a function, so the given handler is checked first.
-    checkJob(name, handler, options);
+    checkJob(name, handler, options, delayMs);
     await super.delay(
       name,
       delayMs,
