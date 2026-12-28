@@ -481,25 +481,29 @@ export class RedisQueue implements QueueAdapter {
     // into this stopped component afterwards.
     const watch = this.#watch;
     this.#watch = undefined;
-    try {
-      // A client this component built from a URL, or one a factory created, is
-      // ours to close. A client the application passed in stays open for the
-      // application; only our listener comes off.
-      if (
-        this.#client &&
-        (this.#injectedClient === undefined || closesGivenRedisClient(this.#client))
-      ) {
-        await closeOwnedRedisClient(this.#client, this.#ready);
-      }
-    } finally {
-      watch?.detach();
-    }
+    // Cleared before the close, which can fail or take its whole time limit: either way this queue
+    // is no longer connected, and a later connect() starts afresh.
+    const client = this.#client;
+    const opened = this.#ready;
     this.#client = null;
     this.#ready = false;
     delete this.isHealthy;
     delete this.depths;
     delete this.getJobRecord;
     delete this.claimRenewal;
+    try {
+      // A client this component built from a URL, or one a factory created, is
+      // ours to close. A client the application passed in stays open for the
+      // application; only our listener comes off.
+      if (
+        client !== null &&
+        (this.#injectedClient === undefined || closesGivenRedisClient(client))
+      ) {
+        await closeOwnedRedisClient(client, opened);
+      }
+    } finally {
+      watch?.detach();
+    }
   }
 
   isReady(): boolean {
