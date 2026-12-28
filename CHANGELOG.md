@@ -8,9 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
-- **BREAKING — logger-plugin** (#PENDING) — With `transport: 'pino'`, lines go through
-  `console.log`, so an application whose output nobody reads any more exits when it stops. On Node,
-  a slow reader can now miss the last lines at exit; an injected `pinoFactory` keeps its own output
+- **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
+  an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
+  now miss the last lines at exit; an injected `pinoFactory` keeps its own output
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **BREAKING — database-plugin** (#661) — A condition with too many values is refused with
   `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
@@ -31,17 +31,17 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#give-a-route-its-complete-middleware-list-when-you-register-it)).
 - **BREAKING — health-plugin** (#669) — `endpoints` keeps the default path of every member you leave
   out ([upgrade step](docs/upgrading.md#set-the-health-endpoints-you-do-not-want-to-undefined)).
-- **BREAKING — database-plugin** (PR pending) — A connection lost during a call answers `504`
+- **BREAKING — database-plugin** (#671) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database-plugin** (PR pending) — A PostgreSQL transaction whose result is unknown
-  (`08007`) answers `504` `database-unconfirmed` instead of `503` or `500`
+- **BREAKING — database-plugin** (#671) — A PostgreSQL transaction whose result is unknown (`08007`)
+  answers `504` `database-unconfirmed` instead of `503` or `500`
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
-- **BREAKING — database, cloudflare** (PR pending) — A `tenantColumn` or `blindIndex.column` that
-  the table lacks is refused with a `500` on Drizzle, Prisma and D1
+- **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
+  table lacks is refused with a `500` on Drizzle, Prisma and D1
   ([upgrade step](docs/upgrading.md#correct-tenantcolumn-and-blindindexcolumn-names)).
-- **BREAKING — cloudflare-plugin** (PR pending) — A D1 write that names `rowid`, `oid` or `_rowid_`
-  is refused with a `400`
+- **BREAKING — cloudflare-plugin** (#671) — A D1 write that names `rowid`, `oid` or `_rowid_` is
+  refused with a `400`
   ([upgrade step](docs/upgrading.md#name-the-key-column-of-a-d1-table-not-rowid)).
 - **BREAKING — auth-plugin** (#667) — With `errorHandler`, a connection failure in your own
   refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
@@ -267,8 +267,8 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — messaging-plugin** (#669) — Once the broker begins to stop, `subscribe`,
   `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
   ([upgrade step](docs/upgrading.md#call-subscribe-while-the-application-starts)).
-- **BREAKING — messaging-plugin** (#PENDING) — On `redis-streams`, `request()` needs `EXPIRE` and
-  `DEL`: it fails with `ReplyInboxUnavailableError` when Redis refuses `EXPIRE`
+- **BREAKING — messaging-plugin** (#671) — On `redis-streams`, `request()` needs `EXPIRE` and `DEL`:
+  it fails with `ReplyInboxUnavailableError` when Redis refuses `EXPIRE`
   ([upgrade step](docs/upgrading.md#allow-expire-and-del-for-a-limited-redis-user)).
 - **BREAKING — database-plugin** (#661) — On Prisma, a warning at start asks for
   `queryPlanCacheMaxSize: 100` or less on the client, and values are sent in the type of their field
@@ -439,7 +439,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **common** (#PENDING) — `guardLogger` wraps a logger you read from the registry, so that a line it
+- **common** (#671) — `guardLogger` wraps a logger you read from the registry, so that a line it
   fails to write never reaches your code. `ctx.logger` is wrapped already.
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
   running handlers; a custom broker can add `drain(timeoutMs)`.
@@ -619,15 +619,15 @@ All notable changes to this project are documented here. The format follows
 - **scheduler-plugin** (#669) — `SchedulerLockUnavailableError` names a `delay` claim that failed;
   `SchedulerShutdownError` is the abort reason at a stop. A job takes `timeoutMs`, its handler gets
   `job.signal`, and the health data gains `overdue`.
-- **common** (#PENDING) — `isPageNavigation` and `parsePagePath` tell a page load from an API call
-  and check a configured page; `pageDataRequestOf`, with `PageDataRequest` and
+- **common** (#671) — `isPageNavigation` and `parsePagePath` tell a page load from an API call and
+  check a configured page; `pageDataRequestOf`, with `PageDataRequest` and
   `PAGE_DATA_REQUEST_STATE_KEY`, names the page a React Router data request is for.
-- **static-plugin, react-router-plugin, common** (#PENDING) — The `dotfiles` option (default
-  `false`) sets whether files whose path has a segment starting with a dot are served.
-  `isHiddenPath` tells whether a path has one; `.well-known` as the first segment does not count.
-- **session-plugin, cli** (#PENDING) — `csrf.signInPage` sends a browser to the sign-in page with
-  `303`, not a 403, when it submits a form after its session ended; new full-stack projects set it.
-  Not breaking: without the option the answer stays 403
+- **static-plugin, react-router-plugin, common** (#671) — The `dotfiles` option (default `false`)
+  sets whether files whose path has a segment starting with a dot are served. `isHiddenPath` tells
+  whether a path has one; `.well-known` as the first segment does not count.
+- **session-plugin, cli** (#671) — `csrf.signInPage` sends a browser to the sign-in page with `303`,
+  not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
+  breaking: without the option the answer stays 403
   ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
 
 ### Changed
@@ -733,16 +733,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **exceptions, logger-plugin, session-plugin and other packages** (#PENDING) — A registered logger
-  that throws or rejects no longer fails a request, stops `start()` or ends the process through the
-  lines a package writes itself. `audit.log()` still reports a failed audit record.
-- **common, auth, notification, multi-tenancy** (#PENDING) — On Cloudflare Workers, issuer keys,
-  role grants, health probes, FCM tokens and tenant lookups no longer wait for a call that another
+- **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
+  throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
+  a package writes itself. `audit.log()` still reports a failed audit record.
+- **common, auth, notification, multi-tenancy** (#671) — On Cloudflare Workers, issuer keys, role
+  grants, health probes, FCM tokens and tenant lookups no longer wait for a call that another
   request started.
-- **auth-plugin** (#PENDING) — On Cloudflare Workers, issuer key and discovery refreshes are handed
-  to the runtime's `waitUntil`.
-- **cli** (#PENDING) — A generated Worker's startup can finish after the request that began it, and
-  a request that cannot wait for it lets the next one start the application again. Not breaking: an
+- **auth-plugin** (#671) — On Cloudflare Workers, issuer key and discovery refreshes are handed to
+  the runtime's `waitUntil`.
+- **cli** (#671) — A generated Worker's startup can finish after the request that began it, and a
+  request that cannot wait for it lets the next one start the application again. Not breaking: an
   existing project keeps its file
   ([upgrade step](docs/upgrading.md#let-a-workers-startup-finish-with-waituntil)).
 - **common, static-plugin, react-router-plugin** (#669) — An `Accept-Encoding` quality of `0.`
@@ -776,15 +776,15 @@ All notable changes to this project are documented here. The format follows
 - **common** (#669) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a command that
   node-redis drops in `destroy()`, and `isConnectionFault` recognises it, so the Redis cache and
   rate-limit stores answer `503`.
-- **common, database-plugin** (PR pending) — A `503` or `504` error keeps the `{ retryable: false }`
-  hint of the driver error it wraps.
-- **common** (PR pending) — `toBackendFault` answers `504` for `EHOSTUNREACH` and `ENETUNREACH` on a
-  read or a write.
-- **database-plugin** (PR pending) — Prisma receives the `toJSON()` answers that were checked, and
-  each `toJSON()` is called once for a write.
-- **database-plugin** (PR pending) — JSON nested deeper than MySQL's 100 levels answers `400`.
-- **database-plugin** (PR pending) — The memory adapter sorts class instances that convert to
-  numbers before those that convert to text, whatever order they were stored in.
+- **common, database-plugin** (#671) — A `503` or `504` error keeps the `{ retryable: false }` hint
+  of the driver error it wraps.
+- **common** (#671) — `toBackendFault` answers `504` for `EHOSTUNREACH` and `ENETUNREACH` on a read
+  or a write.
+- **database-plugin** (#671) — Prisma receives the `toJSON()` answers that were checked, and each
+  `toJSON()` is called once for a write.
+- **database-plugin** (#671) — JSON nested deeper than MySQL's 100 levels answers `400`.
+- **database-plugin** (#671) — The memory adapter sorts class instances that convert to numbers
+  before those that convert to text, whatever order they were stored in.
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
@@ -802,46 +802,45 @@ All notable changes to this project are documented here. The format follows
   `setu.config.ts` writes it out in the one call that loads it. For anything else, such as
   `'.env.' + name` or plugins from another module, no secret goes to a file the application does not
   load.
-- **messaging-plugin** (#PENDING) — A stop ends a Redis Streams reply inbox at once and deletes its
+- **messaging-plugin** (#671) — A stop ends a Redis Streams reply inbox at once and deletes its
   stream, whatever `blockSizeMs` is.
-- **messaging-plugin** (#PENDING) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to
-  open, after which the next request opens a new one. A stop waits at most 5 seconds for it, 10 on
-  Kafka.
-- **messaging-plugin** (#PENDING) — A Kafka client whose connect fails is disconnected, so the
-  process can end.
-- **queue, cache, scheduler** (#PENDING) — A Redis `connect()` that a `disconnect()` overtakes
-  rejects with an error that says so, instead of reporting a connection. A `RedisQueue.requeue()` it
+- **messaging-plugin** (#671) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to open,
+  after which the next request opens a new one. A stop waits at most 5 seconds for it, 10 on Kafka.
+- **messaging-plugin** (#671) — A Kafka client whose connect fails is disconnected, so the process
+  can end.
+- **queue, cache, scheduler** (#671) — A Redis `connect()` that a `disconnect()` overtakes rejects
+  with an error that says so, instead of reporting a connection. A `RedisQueue.requeue()` it
   overtakes rejects with `RedisQueue is not connected`.
-- **cloudflare-plugin** (#PENDING) — `cacheApiMiddleware` stores nothing for a request that arrives
+- **cloudflare-plugin** (#671) — `cacheApiMiddleware` stores nothing for a request that arrives
   inside a database transaction, and says so once.
-- **react-router-plugin, auth-plugin** (#PENDING) — A redirect that middleware, a page policy or
+- **react-router-plugin, auth-plugin** (#671) — A redirect that middleware, a page policy or
   `requireAuth({ signInPage })` answers now also works for a link click and a form sent by React
   Router's client; before, the visitor saw an error page.
-- **react-router-plugin** (#PENDING) — A file in `public/` answers under the plugin's `basename`,
-  and a production start warns when the build still loads its files from `/`.
-- **react-router-plugin** (#PENDING) — A page response without a body no longer states a content
-  type, or a length of 0 for `HEAD`, that it was not given.
-- **cli** (#PENDING) — `setu add mail` and `setu add vector-store` name the variables they did not
-  write to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it
-  creates the tool's config and cannot tell which dotenv file the application loads.
-- **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
-  file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
-  variable to set. A usable secret already there is kept.
-- **cli** (#PENDING) — Generated tests stop when `DATABASE_URL` in `.env.test` is blank or is a
+- **react-router-plugin** (#671) — A file in `public/` answers under the plugin's `basename`, and a
+  production start warns when the build still loads its files from `/`.
+- **react-router-plugin** (#671) — A page response without a body no longer states a content type,
+  or a length of 0 for `HEAD`, that it was not given.
+- **cli** (#671) — `setu add mail` and `setu add vector-store` name the variables they did not write
+  to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it creates the
+  tool's config and cannot tell which dotenv file the application loads.
+- **cli** (#671) — `setu add` and `setu credentials init` do not write a secret into a dotenv file
+  that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the variable
+  to set. A usable secret already there is kept.
+- **cli** (#671) — Generated tests stop when `DATABASE_URL` in `.env.test` is blank or is a
   PostgreSQL address without a database name, which the driver would fill in from elsewhere.
-- **cli** (#PENDING) — `setu add database` lists a SQLite file in the ignore files when its address
-  is an absolute path inside the project or is written `FILE:`.
-- **cli** (#PENDING) — `setu adopt` names a nested `.env.test` that has to be moved by hand.
-- **cli** (#PENDING) — A project file that takes the parser longer than 5 seconds no longer holds a
+- **cli** (#671) — `setu add database` lists a SQLite file in the ignore files when its address is
+  an absolute path inside the project or is written `FILE:`.
+- **cli** (#671) — `setu adopt` names a nested `.env.test` that has to be moved by hand.
+- **cli** (#671) — A project file that takes the parser longer than 5 seconds no longer holds a
   command: `setu check` reports it as `setu.E012`, or `setu.E018` for a page, and commands that plan
   edits from the parsed file, such as `setu add`, `setu sync` and `setu generate`, stop first.
-- **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
-  and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
+- **cli** (#671) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop and
+  exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
   ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
-- **cli** (#PENDING) — On Node, the entry files of a new project call `flushOutput`, which waits up
-  to 2 seconds for stdout before they exit, so a slow log reader still gets the last lines
+- **cli** (#671) — On Node, the entry files of a new project call `flushOutput`, which waits up to 2
+  seconds for stdout before they exit, so a slow log reader still gets the last lines
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
-- **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
+- **cli** (#671) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
 - **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
   session it was replaced with, up to 16 `regenerate()` calls later, when the request commits its
