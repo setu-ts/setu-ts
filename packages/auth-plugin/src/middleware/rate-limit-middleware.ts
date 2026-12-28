@@ -193,9 +193,9 @@ export function serializeSfString(value: string): string {
  * @param options - The window, the budget and how requests are counted
  * @returns The middleware
  * @throws {RangeError} When `max`, `windowMs` or `ipv6Prefix` is out of range
- * @throws {TypeError} When `policyName`, `keyGenerator`, `message` or
- *   `standardHeaders` is not usable, or `ipv6Prefix` is set beside a
- *   `keyGenerator`
+ * @throws {TypeError} When `policyName`, `keyGenerator`, `message`,
+ *   `standardHeaders` or `exclude` is not usable, or `ipv6Prefix` is set beside
+ *   a `keyGenerator`
  */
 export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFunction {
   const { windowMs, max } = options;
