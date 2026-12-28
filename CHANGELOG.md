@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — logger-plugin** (#PENDING) — With `transport: 'pino'`, lines go through
+  `console.log`, so an application whose output nobody reads any more exits when it stops. On Node,
+  a slow reader can now miss the last lines at exit; an injected `pinoFactory` keeps its own output
+  ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
+- **BREAKING — database-plugin** (#661) — A condition with too many values is refused with
+  `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
+  where a path inside a document counts as one more value, and above 10,000 through Prisma
+  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
+- **BREAKING — cli** (#660) — `setu check` reports a route file under `app/routes/` that
+  `app/routes.ts` does not read, as `setu.W010`, so `setu check --strict` fails on one
+  ([upgrade step](docs/upgrading.md#add-the-route-files-setuw010-names)).
+- **BREAKING — rest-starter, microservice-starter, full-stack-starter** (#659) — The OpenAPI
+  document of a token-only application changes: guarded routes name `bearerAuth` when the app and
+  its named documents leave the security options unset. The routes answer as before
+  ([upgrade step](docs/upgrading.md#check-the-bearerauth-sign-in-in-your-starters-openapi-document)).
 - **BREAKING — common, kernel, runtime, sdk and most plugins** (#669) — An option of the wrong type,
   such as `process.env` text, or out of range is refused with an error that names it
   ([upgrade step](docs/upgrading.md#pass-options-of-the-documented-type-not-processenv-text-or-null)).
@@ -19,9 +34,8 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (PR pending) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database-plugin** (PR pending) — A write that MongoDB or PostgreSQL can't confirm
-  answers `504` `database-unconfirmed` instead of `503` or `500`; on PostgreSQL that is `08007`,
-  transaction resolution unknown
+- **BREAKING — database-plugin** (PR pending) — A PostgreSQL transaction whose result is unknown
+  (`08007`) answers `504` `database-unconfirmed` instead of `503` or `500`
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (PR pending) — A `tenantColumn` or `blindIndex.column` that
   the table lacks is refused with a `500` on Drizzle, Prisma and D1
@@ -220,8 +234,9 @@ All notable changes to this project are documented here. The format follows
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **BREAKING — cli** (#666) — Plugin commands, `setu commands` and `setu client` load no dotenv file
-  when `setu.config.ts` takes part of the application or its options from another file, or builds
-  them in a way the CLI cannot read; they say so on stderr
+  when the CLI cannot tell which one `setu.config.ts` loads, and say so on stderr. Examples: the
+  options come from another file, or no `envFilePath` is written and the file imports a package such
+  as `zod`
   ([upgrade step](docs/upgrading.md#when-plugin-commands-and-setu-commands-load-no-dotenv-file)).
 - **BREAKING — runtime** (#666) — On Deno 2.9 or newer (older with `--allow-run`), an application
   that stops on `SIGHUP` ends with that signal, so its exit status is 129 whatever code it passes to
@@ -488,10 +503,6 @@ All notable changes to this project are documented here. The format follows
   helpers `normalizeIp` and `ipv6ToBigInt`.
 - **database-plugin** (#661) — `InvalidQueryError` (400) answers a query option no adapter accepts,
   on every adapter, and rejects the promise the method returns.
-- **database-plugin** (#661) — A condition with too many values is refused with `InvalidQueryError`
-  (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL, where a path inside a
-  document counts as one more value, and above 10,000 through Prisma
-  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
 - **database-plugin** (#661) — `CheckConstraintViolationError` (400, type `check-violation`) answers
   a refused CHECK constraint. The served detail names no constraint; the cause keeps its name.
 - **database-plugin** (#661) — `WhereOf<Entity>` and `FieldOf<Entity>` are the field types `where`,
@@ -502,8 +513,6 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#660) — `setu g module --page` refuses a page name whose first path segment a plugin
   serves, or one the project's starter can register, such as `health` or `graphql`, instead of
   generating a page that never opens.
-- **cli** (#660) — `setu check` reports a route file under `app/routes/` that `app/routes.ts` does
-  not read, as `setu.W010`, instead of leaving it silently unrouted.
 - **cli** (#660) — Generated full-stack forms use styled labels and inputs and a shared `Button`;
   while a submission is pending the button is disabled and shows a pending label, and the generated
   page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
@@ -522,10 +531,6 @@ All notable changes to this project are documented here. The format follows
   which the server sends in place of the larger file. Not breaking: an existing project keeps its
   files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
-- **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
-  default bearer header document guarded routes as `bearerAuth` automatically when the app and its
-  named documents leave security options unset. Not breaking: the routes answer as before
-  ([upgrade step](docs/upgrading.md#check-the-bearerauth-sign-in-in-your-starters-openapi-document)).
 - **cli** (#659) — `setu add auth` and `setu add openapi` wire bearer sign-in into eligible OpenAPI
   calls.
 - **cli** (#659) — `setu add auth` links to signed-in tests for projects with generated tests
@@ -786,8 +791,6 @@ All notable changes to this project are documented here. The format follows
   a transaction treats list keys as it treats plain-object keys.
 - **database-plugin** (#667) — The memory adapter sorts bytes by their bytes, and the error for an
   unknown field lists at most 20 known columns.
-- **database-plugin** (#667) — On D1, `findAll`, `find` and `create` of the tenant store answer a
-  tenant column the table lacks with `TenantColumnUnresolvedError`, as on Drizzle.
 - **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
   shape Prisma 7 checks for.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
@@ -819,8 +822,8 @@ All notable changes to this project are documented here. The format follows
 - **react-router-plugin** (#PENDING) — A page response without a body no longer states a content
   type, or a length of 0 for `HEAD`, that it was not given.
 - **cli** (#PENDING) — `setu add mail` and `setu add vector-store` name the variables they did not
-  write to a dotenv file, and why. `setu add database` with Drizzle says so when the CLI cannot tell
-  which dotenv file the application loads.
+  write to a dotenv file, and why. `setu add database` says so when the CLI cannot tell which dotenv
+  file the application loads.
 - **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
   file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
   variable to set. A usable secret already there is kept.
@@ -832,16 +835,11 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — A project file that takes the parser longer than 5 seconds no longer holds a
   command: `setu check` reports it as `setu.E012`, or `setu.E018` for a page, and commands that plan
   edits from the parsed file, such as `setu add`, `setu sync` and `setu generate`, stop first.
-- **logger-plugin** (#PENDING) — With `transport: 'pino'`, an application whose output nobody reads
-  any more exits when it stops; on Node and Deno it kept running. Lines go through `console.log`, so
-  on Node a slow reader can miss the last ones at exit; an injected `pinoFactory` keeps its own
-  output.
 - **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
   and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
   ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
 - **cli** (#PENDING) — On Node, the entry files of a new project call `flushOutput`, which waits up
-  to 2 seconds for stdout before they exit, so a slow log reader still gets the last lines; they
-  were lost. Not breaking: an existing project keeps its files
+  to 2 seconds for stdout before they exit, so a slow log reader still gets the last lines
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.

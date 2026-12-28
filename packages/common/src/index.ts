@@ -2,8 +2,8 @@
  * @module
  *
  * Shared types, interfaces, and capability tokens for the Setu-TS
- * framework. This package has zero dependencies and no runtime behavior
- * beyond constants and pure type utilities.
+ * framework, with the small helpers that several packages share. This
+ * package has zero dependencies.
  *
  * Every export here is public API and documented in PUBLIC_API.md
  * (AI_GUIDELINES §10).

@@ -2625,7 +2625,7 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     expect(section).toContain('messaging: messagingOptions(config),');
     expect(section).toContain('queue: { ...queueOptions(config) },');
     expect(section).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
-    expect(section).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(section).toContain('csrf: { <its existing options>, exclude: [...csrfExclusions()] },');
     expect(section).toContain('serviceDiscovery: discoveryOptions(),');
     expect(section).toContain("import { discoveryOptions } from './src/discovery/services.ts';");
   });

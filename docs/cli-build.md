@@ -246,9 +246,10 @@ setu db:migrate -- --verbose --dry
   socket. Init and bootstrap hooks run, and the app is always stopped afterwards, including when a
   handler throws.
 - Before importing the configuration, `setu` loads the project's dotenv files — the paths
-  `envFilePath` declares, in order, or `.env` when it declares none; none on Workers, whose
-  `.dev.vars` Wrangler owns, and none on Deno when the configuration declares no dotenv file. When
-  it cannot read the declaration, as when `createApp` comes from another file, it says so on stderr
+  `envFilePath` declares, in order, or `.env` when it declares none and the CLI is sure of that;
+  none on Workers, whose `.dev.vars` Wrangler owns, and none on Deno when the configuration declares
+  no dotenv file. When it cannot read the declaration, as when `createApp` comes from another file,
+  or when the configuration names no path and imports a package such as `zod`, it says so on stderr
   and loads none. A variable already set in the shell wins over every file. On Bun only those files
   load, without the `.env.local`/`.env.<NODE_ENV>` auto-loading or `${VAR}` expansion Bun's own
   start applies.

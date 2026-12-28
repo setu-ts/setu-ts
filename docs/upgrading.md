@@ -806,6 +806,12 @@ option at that file instead of the client build or a wrong path. A build given a
 checked at a production start, and otherwise when it is called. If the function throws at start, the
 plugin logs a warning and starts, unless `pagePolicies` need the build.
 
+### Add the route files `setu.W010` names
+
+**Who:** full-stack projects that run `setu check --strict` (`@setu-ts/cli`).
+
+Add the file to `app/routes.ts`, move it into a folder that a `flatRoutes` call reads, or delete it.
+
 ### Check the `bearerAuth` sign-in in your starter's OpenAPI document
 
 **Who:** starter applications whose only sign-in is a JWT in `Authorization: Bearer`, with none of
@@ -839,7 +845,8 @@ proxy route.
 
 ### Keep the last log lines on Node with `flushOutput`
 
-**Who:** Node projects whose `main.ts` the CLI wrote earlier.
+**Who:** Node projects whose `main.ts` the CLI wrote earlier, above all with
+`LoggerPlugin({ transport: 'pino' })`, which kept these lines before.
 
 On Node, `runtime.exit()` drops stdout output that a slow log reader has not taken yet. From the
 entry in [the deployment guide](deployment.md#graceful-shutdown), copy `flushOutput`, the signal
@@ -1042,6 +1049,9 @@ Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are
 Such a request now gets a `400` on Node, Deno and Bun. Send a name or address with an optional port.
 
 ### Expect a different close code for a message over `maxMessageBytes` on Bun
+
+**Who:** WebSocket applications on Bun whose `onClose` reads the close code
+(`@setu-ts/websocket-plugin`).
 
 On Bun a message over `WebSocketPlugin`'s `maxMessageBytes` is now refused by the server itself, as
 on Node. The client still sees close code `1009`, but the route's `onClose` gets `1006` instead of

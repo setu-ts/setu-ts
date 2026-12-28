@@ -492,7 +492,12 @@ function missingCalls(
         : '...transportPlugins(),  // in the plugins array',
     ],
     ...(shape.csrf
-      ? [[TRANSPORT_EXPORTS.csrf, 'csrf: { exclude: [...csrfExclusions()] },'] as const]
+      ? [
+          [
+            TRANSPORT_EXPORTS.csrf,
+            'csrf: { <its existing options>, exclude: [...csrfExclusions()] },',
+          ] as const,
+        ]
       : []),
   ];
   // An unreadable or unclassifiable config counts as missing every call: the

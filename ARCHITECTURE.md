@@ -1237,7 +1237,7 @@ graph TB
 | **Dependencies**     | None                                                                                                                                 |
 | **Public API**       | All interfaces (`IPlugin`, `IPluginContext`, `ILogger`, `IConfig`, `IDatabaseService`, etc.); `CAPABILITIES` constant; utility types |
 | **Extension Points** | N/A (types only)                                                                                                                     |
-| **Rules**            | Zero dependencies; no runtime behavior beyond constants and pure type utilities                                                      |
+| **Rules**            | Zero dependencies; beyond contracts and constants, only small helpers that two or more packages need                                                      |
 
 #### @setu-ts/kernel
 

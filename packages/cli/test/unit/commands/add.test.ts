@@ -9208,6 +9208,7 @@ describe('a seam barrel `add` writes into an existing project (V12-85)', () => {
 describe('dotenv guidance for provider setup', () => {
   const notice = 'The CLI cannot tell which dotenv file setu.config.ts loads.';
   const drizzle = ['database', '--type', 'drizzle', '--dialect', 'sqlite'];
+  const prisma = ['database', '--type', 'prisma'];
   const smtp = ['mail', '--provider', 'smtp'];
   const drizzlePath = '/app/drizzle.config.ts';
   const setup = (path: string): ReturnType<typeof harness> =>
@@ -9250,23 +9251,31 @@ describe('dotenv guidance for provider setup', () => {
     expect(known.out.join('\n')).not.toMatch(/cannot tell which|loads no dotenv file/);
   });
 
-  it.each([false, true])('reports the Drizzle dotenv default with dry run %s', async (dryRun) => {
-    const h = setup('process.env.ENV_FILE');
-    expect(await h.run([...drizzle, ...(dryRun ? ['--dry-run'] : [])]), h.err.join('\n')).toBe(0);
-    expect(h.out.filter((line) => line.includes(notice))).toEqual([
-      `  ${notice} drizzle.config.ts ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
-    ]);
-    if (dryRun) {
-      expect(h.out.join('\n')).toContain('would create /app/drizzle.config.ts');
-      expect(h.fs.has(drizzlePath)).toBe(false);
-    } else {
-      expect(h.read(drizzlePath)).toMatch(/for \(const file of \[['"]\.env['"]\]\)/);
-      h.out.length = 0;
-      expect(await h.run(drizzle), h.err.join('\n')).toBe(0);
-      expect(h.out.join('\n')).toContain('left drizzle.config.ts unchanged');
-      expect(h.out.join('\n')).not.toContain(notice);
-    }
-  });
+  it.each([
+    ['drizzle.config.ts', drizzle, false],
+    ['drizzle.config.ts', drizzle, true],
+    ['prisma.config.ts', prisma, false],
+    ['prisma.config.ts', prisma, true],
+  ] as const)(
+    'reports the dotenv default of %s for %j with dry run %s',
+    async (name, command, dryRun) => {
+      const h = setup('process.env.ENV_FILE');
+      expect(await h.run([...command, ...(dryRun ? ['--dry-run'] : [])]), h.err.join('\n')).toBe(0);
+      expect(h.out.filter((line) => line.includes(notice))).toEqual([
+        `  ${notice} ${name} ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
+      ]);
+      if (dryRun) {
+        expect(h.out.join('\n')).toContain(`would create /app/${name}`);
+        expect(h.fs.has(`/app/${name}`)).toBe(false);
+      } else {
+        expect(h.read(`/app/${name}`)).toMatch(/for \(const file of \[['"]\.env['"]\]\)/);
+        h.out.length = 0;
+        expect(await h.run([...command]), h.err.join('\n')).toBe(0);
+        expect(h.out.join('\n')).toContain(`left ${name} unchanged`);
+        expect(h.out.join('\n')).not.toContain(notice);
+      }
+    },
+  );
 
   it('writes the SMTP variables and the Drizzle file for a known path without guidance', async () => {
     const h = setup("'.env'");

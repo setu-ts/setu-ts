@@ -6419,7 +6419,7 @@ async function addOne(
     if (declaration !== undefined) deps.log(unwrittenVariablesLine(declaration, unwritten));
   }
 
-  let defaultDrizzleConfig: string | undefined;
+  let defaultedConfig: { readonly name: string; readonly path: string } | undefined;
   if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
     // The unit tests of a full-stack module take their context from one file.
     const contextPath = joinPath(dir, MODULE_CONTEXT_PATH);
@@ -6672,8 +6672,7 @@ async function addOne(
       if (existingConfig === undefined) {
         createOnlyPaths.add(path);
         edits.push({ path, contents: config.contents });
-        if (backendArm === 'drizzle' && declared?.kind === 'unreadable')
-          defaultDrizzleConfig = path;
+        if (declared?.kind === 'unreadable') defaultedConfig = { name: config.path, path };
       } else {
         // Create-only, so a re-add never rewrites it; say so, and say when it
         // disagrees with this run's dialect, since the install line follows the run.
@@ -7427,9 +7426,9 @@ async function addOne(
       ? { original: originalConfig }
       : {}),
   }));
-  const printDrizzleDotenvNote = (dryRun: boolean): void => {
+  const printDefaultedDotenvNote = (path: string, dryRun: boolean): void => {
     deps.log(
-      `  The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads. drizzle.config.ts ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
+      `  The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads. ${path} ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
     );
   };
   if (args.flags['dry-run'] === true) {
@@ -7455,7 +7454,7 @@ async function addOne(
     }
     // The guidance comes from the same function the real run calls, with the
     // same options: the plan states each write it planned in the future tense.
-    if (defaultDrizzleConfig !== undefined) printDrizzleDotenvNote(true);
+    if (defaultedConfig !== undefined) printDefaultedDotenvNote(defaultedConfig.name, true);
     reportAddGuidance(true);
     return EXIT_OK;
   }
@@ -7489,8 +7488,8 @@ async function addOne(
   }
   for (const outcome of outcomes) {
     deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    if (outcome.path === defaultDrizzleConfig && outcome.outcome === 'created')
-      printDrizzleDotenvNote(false);
+    if (outcome.path === defaultedConfig?.path && outcome.outcome === 'created')
+      printDefaultedDotenvNote(defaultedConfig.name, false);
   }
   if (
     bigtableTelemetry &&
