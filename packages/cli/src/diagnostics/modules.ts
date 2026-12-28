@@ -498,6 +498,9 @@ function decoratedClasses(
   });
 }
 
+/** How many slow files of one module are waited for before its scan stops. */
+const MAX_MODULE_TIMEOUTS = 2;
+
 /**
  * Reports each `@Injectable` service or `@Controller` controller in a class-based
  * module's directory whose class the module's `@Module({ … })` does not list
@@ -527,7 +530,7 @@ function decoratedClasses(
  * @param parseBudget - The diagnosis's shared parse budget; a fresh one when absent
  * @param loader - Internal test seam for the parser
  * @param onTimeout - Told of each artifact that takes too long to parse, so the
- *   rest are still read; without it the timeout is thrown
+ *   rest are still read, up to {@linkcode MAX_MODULE_TIMEOUTS}; without it the timeout is thrown
  * @returns One finding per unlisted decorated class, in file order
  */
 export async function moduleDeclarationFindings(
@@ -556,6 +559,7 @@ export async function moduleDeclarationFindings(
     return [];
   }
   const findings: Finding[] = [];
+  let timeouts = 0;
   // The scanned artifact files: an import resolves only when it names exactly
   // one of these, so every other source leaves the listing undecidable.
   const artifacts = new Set(
@@ -582,6 +586,8 @@ export async function moduleDeclarationFindings(
     } catch (cause) {
       if (onTimeout === undefined || !(cause instanceof ConfigParseTimeoutError)) throw cause;
       onTimeout(cause);
+      // One module must not use up the time the others need.
+      if (++timeouts === MAX_MODULE_TIMEOUTS) break;
     }
     if (parsed === undefined) continue;
     const artifact = decoratedClasses(parsed.program, service ? 'Injectable' : 'Controller');

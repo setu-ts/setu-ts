@@ -846,7 +846,11 @@ function localRegistration(
 
 const PROMISE_MEMBERS: ReadonlySet<string> = new Set(['then', 'catch', 'finally']);
 
-function outsideValueWrappers(node: AstNode, scope: ConfigBindings): ConfigPosition | undefined {
+/** Where a value is used, looking through the wrappers that leave it as it is. */
+export function outsideValueWrappers(
+  node: AstNode,
+  scope: ConfigBindings,
+): ConfigPosition | undefined {
   let position = scope.positions.get(node);
   while (position?.key === 'expression' && VALUE_WRAPPERS.has(position.parent.type))
     position = scope.positions.get(position.parent);

@@ -287,6 +287,16 @@ describe('setu add database and the test database', () => {
       "import * as config from '../setu.config.ts'; export const name = config.APP_NAME; export * from './other.ts';",
       true,
     ],
+    [
+      'exported while destructured',
+      "export const { createTestHarness } = await import('../setu.config.ts');",
+      false,
+    ],
+    [
+      'reads a member through a default import or a type assertion',
+      "import app, * as config from '../setu.config.ts'; export const port = app.port; const { host } = app; export const name = (config as { NAME?: string }).NAME;",
+      true,
+    ],
     ['named only in a type', 'export type App = Awaited<ReturnType<typeof build>>;', true],
     [
       'handed on after the check',

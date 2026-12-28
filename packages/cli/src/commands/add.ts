@@ -146,6 +146,7 @@ import { isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
 import {
   envFileDeclaration,
   isTypeOnlyNode,
+  outsideValueWrappers,
   type EnvFileDeclaration,
 } from '../diagnostics/env-declaration.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
@@ -7673,7 +7674,8 @@ function namesConfigModule(specifier: string | undefined): boolean {
  * Whether the node hands on a builder: its name, a member of that name, a
  * destructured property given another name, or the configuration module's default
  * or whole export.
- * A destructured `createApp` that keeps its name only declares it.
+ * A destructured `createApp` that keeps its name only declares it, unless the
+ * declaration is exported.
  */
 function handsOnBuilder(node: AstNode, scope: ReturnType<typeof indexConfigBindings>): boolean {
   if (
@@ -7689,7 +7691,12 @@ function handsOnBuilder(node: AstNode, scope: ReturnType<typeof indexConfigBindi
     const target =
       isNode(node.value) && node.value.type === 'AssignmentPattern' ? node.value.left : node.value;
     const key = node.computed === true ? stringValue(node.key) : identifierName(node.key);
-    return TEST_APP_BUILDERS.has(key) && identifierName(target) !== key;
+    if (!TEST_APP_BUILDERS.has(key)) return false;
+    // Property, pattern, declarator, declaration, export.
+    let holder = parent;
+    for (let step = 0; step < 3 && holder !== undefined; step++)
+      holder = scope.positions.get(holder)?.parent;
+    return identifierName(target) !== key || holder?.type === 'ExportNamedDeclaration';
   }
   const declares =
     position?.key === 'params' ||
@@ -7697,14 +7704,18 @@ function handsOnBuilder(node: AstNode, scope: ReturnType<typeof indexConfigBindi
     (parent?.type === 'AssignmentPattern' && position?.key === 'left');
   if (declares) return false;
   const imported = scope.bindings.get(node)?.imported;
-  const ofConfig = namesConfigModule(imported?.specifier);
-  if (ofConfig && imported?.imported === 'default') return true;
-  if (ofConfig && imported?.imported === undefined)
+  if (
+    namesConfigModule(imported?.specifier) &&
+    (imported?.imported === undefined || imported.imported === 'default')
+  ) {
+    // Reading one member of the module is judged by that member's name.
+    const use = outsideValueWrappers(node, scope);
     return !(
-      parent !== undefined &&
-      ((position?.key === 'object' && accessedMember(parent) !== undefined) ||
-        (position?.key === 'init' && isNode(parent.id) && parent.id.type === 'ObjectPattern'))
+      use !== undefined &&
+      ((use.key === 'object' && accessedMember(use.parent) !== undefined) ||
+        (use.key === 'init' && isNode(use.parent.id) && use.parent.id.type === 'ObjectPattern'))
     );
+  }
   return [accessedMember(node), identifierName(node), imported?.imported].some((name) =>
     TEST_APP_BUILDERS.has(name),
   );

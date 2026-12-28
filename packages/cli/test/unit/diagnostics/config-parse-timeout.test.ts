@@ -356,9 +356,45 @@ describe('config parser timeout', () => {
       'Third',
     ]);
     expect(timedOut).toEqual(['src/modules/users/b.service.ts']);
+    await fs.writeFile(
+      `${folder}/a.service.ts`,
+      new TextEncoder().encode(`${heldSource}\n${service('First')}`),
+    );
+    timedOut.length = 0;
+    await expect(
+      moduleDeclarationFindings(
+        fs,
+        DIR,
+        'users',
+        undefined,
+        undefined,
+        (cause) => void timedOut.push(cause.path),
+      ),
+    ).resolves.toEqual([]);
+    expect(timedOut).toEqual(['src/modules/users/a.service.ts', 'src/modules/users/b.service.ts']);
     await expect(moduleDeclarationFindings(fs, DIR, 'users')).rejects.toBeInstanceOf(
       ConfigParseTimeoutError,
     );
+  });
+
+  it('checks the other files of a module and names the slow one', async () => {
+    const p = project({}, CLASS_BASED_TEMPLATE);
+    expect(await p.run(['generate', 'module', 'users']), p.output.join('\n')).toBe(0);
+    const folder = `${DIR}/src/modules/users`;
+    const write = (name: string, text: string): Promise<void> =>
+      p.fs.writeFile(`${folder}/${name}`, new TextEncoder().encode(text));
+    const service = (name: string): string =>
+      `import { Injectable } from '@setu-ts/decorator-plugin';\n@Injectable()\nexport class ${name} {}\n`;
+    await write('a-first.service.ts', service('AFirst'));
+    await write('b-second.service.ts', `${heldSource}\n${service('BSecond')}`);
+    await write('z-last.service.ts', service('ZLast'));
+    p.output.length = 0;
+    expect(await p.run(['check'])).toBe(1);
+    const output = p.output.join('\n');
+    expect(output).toContain('AFirst');
+    expect(output).toContain('ZLast');
+    expect(output).toContain('b-second.service.ts');
+    expect(output).toContain(UNREADABLE);
   });
 
   it('uses the Workers dotenv file without parsing the config for credentials', async () => {
