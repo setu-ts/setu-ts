@@ -1,0 +1,10 @@
+name = "workerd-shared-calls"
+main = "index.ts"
+compatibility_date = "2026-12-07"
+compatibility_flags = ["nodejs_compat"]
+
+[alias]
+"@setu-ts/common" = "../../../../../common/src/index.ts"
+"@setu-ts/common/body-stream" = "../../../../../common/src/body-stream.ts"
+"@setu-ts/kernel" = "../../../../../kernel/src/index.ts"
+"@setu-ts/runtime" = "../../../../../runtime/src/index.ts"

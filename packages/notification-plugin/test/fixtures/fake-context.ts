@@ -43,6 +43,7 @@ export function createFakeContext(services?: Readonly<Record<string, unknown>>):
   // plugin. Every member the contract declares that a caller may reach has to
   // be here.
   const runtime = {
+    platform: () => 'node',
     env: {},
     hrtime: (): number => performance.now(),
     now: (): number => Date.now(),

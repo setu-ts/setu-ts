@@ -127,6 +127,7 @@ async function setup(
   const closeHooks: (() => void | Promise<void>)[] = [];
   const ctx = {
     runtime: {
+      platform: () => 'node',
       uuid: (): string => 'uuid-1',
       hrtime: (): number => now,
       now: (): number => now,

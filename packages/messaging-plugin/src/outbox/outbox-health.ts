@@ -24,7 +24,7 @@ import type {
   IRuntimeServices,
   OutboxStoreStats,
 } from '@setu-ts/common';
-import { createCachedProbe } from '@setu-ts/common';
+import { createCachedProbe, resolveProbeTiming } from '@setu-ts/common';
 
 import type { OutboxCollector } from './outbox-collector.ts';
 import type { OutboxInstanceSignals } from './outbox-service.ts';
@@ -131,9 +131,7 @@ export function createOutboxHealthIndicator(deps: OutboxHealthDeps): HealthIndic
     fallback: undefined,
     ttlMs: STATS_TTL_MS,
     timeoutMs: STATS_TIMEOUT_MS,
-    hrtime: () => runtime.hrtime(),
-    setTimer: (fn, ms) => runtime.setTimeout(fn, ms),
-    clearTimer: (handle) => runtime.clearTimeout(handle),
+    ...resolveProbeTiming(runtime),
   });
 
   return async (): Promise<HealthCheckResult> => {

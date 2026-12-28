@@ -49,6 +49,7 @@ const toIpv4 = (url: string): string => url.replace(/localhost/, '127.0.0.1');
 
 function runtimePlugin(): IPlugin {
   const runtime = {
+    platform: () => 'node',
     hrtime: () => performance.now(),
     now: () => Date.now(),
     uuid: () => crypto.randomUUID(),

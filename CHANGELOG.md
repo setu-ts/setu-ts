@@ -483,6 +483,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, auth, notification** (#PENDING) — On Cloudflare Workers, issuer keys, role grants,
+  health probes and FCM tokens no longer wait for a call that another request started.
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and

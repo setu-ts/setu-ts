@@ -14,6 +14,7 @@ function createContext(): Harness {
   const health = new Map<string, () => Promise<HealthCheckResult>>();
   const ctx = {
     runtime: {
+      platform: () => 'node',
       uuid: (): string => 'fixed-origin',
       hrtime: (): number => performance.now(),
       setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),

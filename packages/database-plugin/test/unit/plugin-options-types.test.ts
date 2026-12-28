@@ -26,6 +26,7 @@ import {
   createFakeDrizzleTable,
 } from '../fixtures/fake-drizzle-instance.ts';
 import { createFakeBigtableClient, FakeBigtableStore } from '../fixtures/fake-bigtable-client.ts';
+import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 /**
  * A minimal plugin context recording what the plugin registered.
@@ -44,7 +45,7 @@ function createPluginContext(registered: Map<string, unknown>): IPluginContext {
     },
     health: { register: () => {} },
     lifecycle: { onClose: () => {} },
-    runtime: { hrtime: () => 0, env: {} },
+    runtime: createFakeRuntime(),
   } as unknown as IPluginContext;
 }
 

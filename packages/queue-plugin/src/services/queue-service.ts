@@ -10,6 +10,7 @@
 import {
   type AddJobOptions,
   createCachedProbe,
+  resolveProbeTiming,
   BackendUnavailableError,
   describeError,
   toBackendFault,
@@ -971,9 +972,7 @@ export class QueueService implements IQueue {
       fallback: undefined,
       ttlMs: this.#health.probeCacheMs,
       timeoutMs: this.#health.probeTimeoutMs,
-      hrtime: this.#runtime.hrtime.bind(this.#runtime),
-      setTimer: (fn, ms) => this.#runtime.setTimeout(fn, ms),
-      clearTimer: (handle) => this.#runtime.clearTimeout(handle),
+      ...resolveProbeTiming(this.#runtime),
     });
   }
 

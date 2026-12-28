@@ -1,6 +1,5 @@
 /**
- * Resolves the grants and custom roles a scoped check reads (M110b plan
- * §3.7, §3.11, §3.12, §3.13).
+ * Resolves the grants and custom roles a scoped check reads.
  *
  * Grants from every source are UNIONED; one source that rejects, throws,
  * answers a non-array or outlives the deadline fails the whole resolution.
@@ -16,6 +15,8 @@
  *   asked concurrently, share one call. A timed-out repository query is
  *   abandoned but keeps running on the database, so this is what stops a slow
  *   backend receiving one more copy of the same query per concurrent request.
+ *   Off on Cloudflare Workers, where a call ends with the request that started
+ *   it and must not be shared before it finishes.
  *
  * A custom source is handed only the principal's id and `iss` claim
  * ({@linkcode keyedPrincipal}), so the key describes everything it can read.
@@ -77,6 +78,8 @@ export interface GrantResolverDeps {
   readonly bounded: Bounded;
   /** The monotonic clock, in milliseconds (the cache's TTL clock). */
   readonly hrtime: () => number;
+  /** Only completed results may be shared between requests. */
+  readonly requestBound?: boolean;
 }
 
 /**
@@ -129,7 +132,7 @@ const requestMemos = new WeakMap<Map<string, unknown>, Map<string, Promise<unkno
 
 /**
  * Runs `compute` once per request for `key` (when there is a request), and
- * once per concurrent identical question across requests otherwise. A FAILED
+ * coalesces identical questions when an in-flight map is supplied. A failed
  * outcome is memoised for the rest of the request too, so an all-of check
  * over two abilities asks a failing source once. The memo is module-private
  * and keyed by the request's own `state` map, so no caller can supply one.
@@ -145,10 +148,11 @@ const requestMemos = new WeakMap<Map<string, unknown>, Map<string, Promise<unkno
 export function memoised<T>(
   context: IRequestContext | undefined,
   key: string,
-  inflight: Map<string, Promise<T>>,
+  inflight: Map<string, Promise<T>> | undefined,
   compute: () => Promise<T>,
 ): Promise<T> {
   const coalesced = (): Promise<T> => {
+    if (inflight === undefined) return compute();
     const running = inflight.get(key);
     if (running !== undefined) {
       return running;
@@ -219,8 +223,8 @@ export class GrantResolver {
     string,
     { readonly expiresAt: number; readonly grants: readonly ScopedGrant[] }
   >();
-  readonly #grantsInflight = new Map<string, Promise<GrantsOutcome>>();
-  readonly #rolesInflight = new Map<string, Promise<CustomRolesOutcome>>();
+  readonly #grantsInflight: Map<string, Promise<GrantsOutcome>> | undefined;
+  readonly #rolesInflight: Map<string, Promise<CustomRolesOutcome>> | undefined;
   #stored:
     | ((context: IRequestContext, principal: IPrincipal) => readonly ScopedGrant[] | null)
     | undefined;
@@ -232,6 +236,10 @@ export class GrantResolver {
   constructor(config: CompiledScopedRbac, deps: GrantResolverDeps) {
     this.#config = config;
     this.#deps = deps;
+    if (!deps.requestBound) {
+      this.#grantsInflight = new Map();
+      this.#rolesInflight = new Map();
+    }
   }
 
   /**

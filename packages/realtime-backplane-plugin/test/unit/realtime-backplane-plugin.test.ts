@@ -24,6 +24,7 @@ function createContext(): Harness {
 
   const ctx = {
     runtime: {
+      platform: () => 'node',
       // Honors the real contract: a fresh identifier per call, never a constant.
       uuid: (): string => `uuid-${++counter}`,
       hrtime: (): number => performance.now(),

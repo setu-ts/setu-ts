@@ -93,6 +93,7 @@ describe('a body that stalls after its headers is bounded (V13-216)', () => {
 
 describe('b2 with only an endpoint (V13-248)', () => {
   const runtime = {
+    platform: () => 'node',
     now: () => 0,
     hrtime: () => performance.now(),
     setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),

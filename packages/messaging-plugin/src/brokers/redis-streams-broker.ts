@@ -321,9 +321,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
         await ping.call(client);
         return true;
       },
-      hrtime: () => this.#runtime.hrtime(),
-      setTimer: (fn, ms) => this.#runtime.setTimeout(fn, ms),
-      clearTimer: (handle) => this.#runtime.clearTimeout(handle),
+      ...resolveProbeTiming(this.#runtime),
     });
   }
 

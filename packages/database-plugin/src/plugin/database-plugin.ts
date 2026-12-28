@@ -449,9 +449,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         probe: () => service.isHealthy(),
         ttlMs: PROBE_TTL_MS,
         timeoutMs: PROBE_TIMEOUT_MS,
-        hrtime: () => ctx.runtime.hrtime(),
-        setTimer: (fn, ms) => ctx.runtime.setTimeout(fn, ms),
-        clearTimer: (handle) => ctx.runtime.clearTimeout(handle),
+        ...resolveProbeTiming(ctx.runtime),
       });
 
       // M95b §3.5: the adapter's OWN liveness probe, cached and bounded like
@@ -467,9 +465,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         fallback: undefined,
         ttlMs: PROBE_TTL_MS,
         timeoutMs: PROBE_TIMEOUT_MS,
-        hrtime: () => ctx.runtime.hrtime(),
-        setTimer: (fn, ms) => ctx.runtime.setTimeout(fn, ms),
-        clearTimer: (handle) => ctx.runtime.clearTimeout(handle),
+        ...resolveProbeTiming(ctx.runtime),
       });
 
       // M101a review fix: a saturated pool reads `up` only while queries are

@@ -736,9 +736,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         fallback: undefined,
         ttlMs: INDICATOR_PROBE_TTL_MS,
         timeoutMs: INDICATOR_PROBE_TIMEOUT_MS,
-        hrtime: ctx.runtime.hrtime.bind(ctx.runtime),
-        setTimer: (fn, ms) => ctx.runtime.setTimeout(fn, ms),
-        clearTimer: (handle) => ctx.runtime.clearTimeout(handle),
+        ...resolveProbeTiming(ctx.runtime),
       });
       const healthIndicator: HealthIndicatorFn = async () => {
         if (!broker.isReady()) {

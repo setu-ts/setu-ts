@@ -90,6 +90,8 @@ const OUTAGE_REASONS: ReadonlySet<string> = new Set([
 export interface ScopedEvaluatorDeps {
   /** The grant and custom-role resolver. */
   readonly resolver: GrantResolver;
+  /** Only completed results may be shared between requests. */
+  readonly requestBound?: boolean;
   /** Runs a resolver call under the configured deadline. */
   readonly bounded: Bounded;
   /** Read at CALL time, so a logger registered later still receives reports. */
@@ -132,7 +134,7 @@ function readTarget(target: unknown): ReadTarget {
 export class ScopedEvaluator {
   readonly #config: CompiledScopedRbac;
   readonly #deps: ScopedEvaluatorDeps;
-  readonly #chainsInflight = new Map<string, Promise<ChainOutcome>>();
+  readonly #chainsInflight: Map<string, Promise<ChainOutcome>> | undefined;
   /**
    * Failures already logged. A memoised failure is the SAME object for every
    * check in one request, so an any-of guard reading it twice logs it once.
@@ -146,6 +148,7 @@ export class ScopedEvaluator {
   constructor(config: CompiledScopedRbac, deps: ScopedEvaluatorDeps) {
     this.#config = config;
     this.#deps = deps;
+    if (!deps.requestBound) this.#chainsInflight = new Map();
   }
 
   /**
@@ -255,8 +258,8 @@ export class ScopedEvaluator {
 
   /**
    * The chain for `scope`, walked once per request and coalesced across
-   * requests — a chain is not principal-specific, so concurrent requests
-   * asking about one scope share a walk.
+   * requests (except on Workers) — a chain is not principal-specific, so
+   * concurrent requests asking about one scope share a walk.
    */
   #chainFor(scope: ScopeRef, context: IRequestContext | undefined): Promise<ChainOutcome> {
     return memoised(context, `chain:${scopeKey(scope)}`, this.#chainsInflight, () =>
@@ -451,7 +454,8 @@ export function createScopedRbac(
       onTimeout: () => new ScopedDeadlineError(),
       timing,
     });
-  const resolver = new GrantResolver(config, { bounded, hrtime: timing.hrtime });
-  const evaluator = new ScopedEvaluator(config, { resolver, bounded, logger });
+  const requestBound = timing.requestBound === true;
+  const resolver = new GrantResolver(config, { bounded, hrtime: timing.hrtime, requestBound });
+  const evaluator = new ScopedEvaluator(config, { resolver, bounded, logger, requestBound });
   return { resolver, evaluator, policy: buildScopedPolicy(config, evaluator) };
 }
