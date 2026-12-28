@@ -354,6 +354,15 @@ async function refusedD1Write<T>(
   }
 }
 
+/** Reads the declared column names from the resolved D1 table. */
+export async function readTableColumns(db: ID1Database, table: string): Promise<readonly string[]> {
+  const { results } = await prepareStatement(db, {
+    sql: `PRAGMA table_xinfo(${quoteIdentifier(table, 'table name')})`,
+    params: [],
+  }).all();
+  return results.flatMap(({ name }) => (typeof name === 'string' ? [name] : []));
+}
+
 /** SQLite resolves these names to the hidden row number unless a column shadows them. */
 const ROW_NUMBER_NAMES: ReadonlySet<string> = new Set(['rowid', 'oid', '_rowid_']);
 
@@ -367,23 +376,16 @@ function rowNumberCheck(db: ID1Database, target: D1Target) {
       );
     });
     if (names.length === 0) return undefined;
-    return prepareStatement(db, {
-      sql: `PRAGMA table_xinfo(${quoteIdentifier(target.table, 'table name')})`,
-      params: [],
-    })
-      .all()
-      .then(({ results }) => {
-        if (results.length === 0) return;
-        for (const { name } of results) {
-          if (typeof name === 'string') {
-            const folded = foldName(name);
-            if (ROW_NUMBER_NAMES.has(folded)) found.add(folded);
-          }
-        }
-        for (const name of names) {
-          if (!found.has(foldName(name))) throw new UnknownPayloadFieldError(target.entity, name);
-        }
-      });
+    return readTableColumns(db, target.table).then((columns) => {
+      if (columns.length === 0) return;
+      for (const name of columns) {
+        const folded = foldName(name);
+        if (ROW_NUMBER_NAMES.has(folded)) found.add(folded);
+      }
+      for (const name of names) {
+        if (!found.has(foldName(name))) throw new UnknownPayloadFieldError(target.entity, name);
+      }
+    });
   };
 }
 

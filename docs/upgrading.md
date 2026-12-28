@@ -19,6 +19,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
 - Handle `DatabaseTimeoutError` with reason `connection-lost` as well.
 - After it, repeat a write only if the write is idempotent.
 
+### Correct `tenantColumn` and `blindIndex.column` names
+
+**Who:** apps that see `TenantColumnUnresolvedError` or `FieldEncryptionConfigError` in the log.
+
+- Write the name exactly as in the table; the log names it.
+- For encryption on Drizzle, write the property name.
+
 ### Name the key column of a D1 table, not `rowid`
 
 **Who:** apps on D1 that write `rowid`, `oid` or `_rowid_`.

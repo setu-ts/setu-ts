@@ -113,7 +113,7 @@ import {
   TRANSACTION_STATEMENT,
   type TransactionStatementProvider,
 } from '../../query/transaction-statement.ts';
-import { FIELD_FOR_COLUMN, fieldForColumn } from './field-for-column.ts';
+import { FIELD_FOR_COLUMN, fieldForColumn, type FieldForColumn } from './field-for-column.ts';
 import { readDrizzleDatabase } from '../../query/drizzle-database.ts';
 import type { DrizzleDatabaseIdentity } from '../../query/drizzle-database.ts';
 
@@ -989,7 +989,7 @@ function createDrizzleDataSourceInner(
   operators: DrizzleOperators,
   entities?: Readonly<Record<string, { primaryKey?: string | readonly string[] }>>,
   scope: 'root' | 'transaction' = 'root',
-): DataSource & { [FIELD_FOR_COLUMN]: (name: string) => string | undefined } {
+): DataSource & { [FIELD_FOR_COLUMN]: FieldForColumn } {
   const table = tables[entity];
   if (table == null || typeof table !== 'object') {
     throw new Error(
@@ -1058,7 +1058,8 @@ function createDrizzleDataSourceInner(
 
   return checkedSource({
     [KEY_COLUMNS]: keyColumns,
-    [FIELD_FOR_COLUMN]: (name: string) => fieldForColumn(drizzleTable, name),
+    [FIELD_FOR_COLUMN]: ((name, lookup) =>
+      fieldForColumn(drizzleTable, name, lookup)) satisfies FieldForColumn,
     async findById(id) {
       const values = keyValues(id, keyColumns, `findById on '${entity}'`);
       const predicates = keyColumns.map((col, i) =>

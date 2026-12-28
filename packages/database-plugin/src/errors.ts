@@ -1059,11 +1059,18 @@ export class TenantColumnUnresolvedError extends Error {
   /**
    * @param entity - The entity name
    * @param column - The configured tenant column
-   * @param options - The refusal it answers, as `cause`
+   * @param options - The refusal as `cause` or the spelling reported by the table
    */
-  constructor(entity: string, column: string, options?: ErrorOptions) {
+  constructor(
+    entity: string,
+    column: string,
+    options?: ErrorOptions & { readonly actualColumn?: string },
+  ) {
     super(
-      `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved; name the property on ColumnStrategy, or add the column to the table.`,
+      `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved. Check tenantColumn or ColumnStrategy.` +
+        (options?.actualColumn === undefined
+          ? ''
+          : ` The table uses ${renderDiagnosticName(options.actualColumn)}.`),
       options,
     );
   }

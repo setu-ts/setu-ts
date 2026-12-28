@@ -2104,11 +2104,14 @@ Update the table and entity together when upgrading.
 `MissingKeyColumnError(entity: string, column: string)` names a missing Drizzle primary-key column
 and the `entities.<Entity>.primaryKey` remedy. Explicit configured keys are checked at connect for
 registered tables; query-only tables without a key override are checked when a repository is
-requested. `TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions)`
-names a tenant column that resolves to no property or multiple properties, or that the table lacks
-when a call that names it runs (the refusal is then its `cause`), with a `ColumnStrategy` remedy.
-Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its own
-configured column to the Drizzle property once per entity; caller payload keys are never translated.
+requested.
+`TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions & { actualColumn?: string })`
+names a tenant column that resolves to no property or multiple properties, or that the table lacks,
+and the table's own spelling when only the capitals differ. It is thrown before the statement on
+Drizzle, Prisma and D1. When D1 cannot read its columns, the call runs, and a refusal of the column
+is the error's `cause`. Both configuration errors carry no HTTP hint (masked 500). The tenant bridge
+resolves its own configured column to the Drizzle property once per entity; caller payload keys are
+never translated.
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is
@@ -2128,7 +2131,10 @@ covered by the entry, and two entries with one key refuse start with `FieldEncry
 Drizzle keys a table object by its declared schema and name, so two objects for one SQLite or MySQL
 table that differ only in letter case get two keys and only the listed one is encrypted: declare
 each table once. On an adapter with `fieldKey`, such as D1, a name that reaches an encrypted,
-blind-index or tenant column in another spelling is refused with `UnknownPayloadFieldError` (400).
+blind-index or tenant column in another spelling is refused with `UnknownPayloadFieldError` (400). A
+configured `tenantColumn` or `blindIndex.column` that the table lacks is refused with
+`FieldEncryptionConfigError`: on Drizzle and Prisma when the repository is built, on D1 at its first
+call. On Drizzle the names are properties, not SQL columns.
 
 | Symbol                       | Kind      | Shape and behaviour                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

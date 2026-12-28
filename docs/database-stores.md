@@ -18,7 +18,10 @@ key equals the entry's is covered by the entry, and two entries with one key ref
 declared schema and name, so two objects for one SQLite or MySQL table that differ only in letter
 case get two keys and only the listed one is encrypted: declare each table once. On an adapter with
 `fieldKey`, such as D1, a name that reaches an encrypted, blind-index or tenant column in another
-spelling is refused with `UnknownPayloadFieldError` (400). A keyring and one encrypted entity:
+spelling is refused with `UnknownPayloadFieldError` (400). A configured `tenantColumn` or
+`blindIndex.column` that the table lacks is refused with `FieldEncryptionConfigError`: on Drizzle
+and Prisma when the repository is built, on D1 at its first call. On Drizzle, name the property, not
+the SQL column. A keyring and one encrypted entity:
 
 ```typescript
 import { createFieldKeyring } from '@setu-ts/common';
@@ -163,9 +166,10 @@ between tenants). The tenant column comes from that strategy — `'tenant_id'` b
 key go through the repository's own `findById`, so an entity whose primary key is not `id` (a
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back. A tenant column that a Drizzle, Prisma
-or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, but a D1 or Prisma call by
-key finds no row. A `create` in a D1 unit of work fails at commit instead, with
-`UnknownPayloadFieldError`.
+or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, on every call and before any
+statement; the log names the column, and its spelling in the table when only the capitals differ. D1
+reads the column names once per table with a `PRAGMA`, and again after a miss, so a migration needs
+no restart. When that read fails, the call runs without the check.
 
 On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
 `UnknownPayloadFieldError` (400) in every arm. In this arm the tenant column in other capitals on D1

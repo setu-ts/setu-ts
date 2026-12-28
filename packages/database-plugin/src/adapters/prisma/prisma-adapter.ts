@@ -11,6 +11,7 @@
  */
 
 import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
+import { FIELD_FOR_COLUMN, type FieldForColumn } from '../drizzle/field-for-column.ts';
 import { OWN_COLUMNS_ONLY } from '../../query/field-names.ts';
 import {
   checkValueCount,
@@ -1557,6 +1558,16 @@ function createPrismaDataSourceInner(
   };
   return checkedSource({
     [KEY_COLUMNS]: keyColumns,
+    [FIELD_FOR_COLUMN]: ((name, lookup) => {
+      const fields = target.fields;
+      if (fields === undefined) return name;
+      if (lookup?.ignoreCase !== true)
+        return fields[name]?.typeName === undefined ? undefined : name;
+      const matches = Object.keys(fields).filter(
+        (key) => key.toLowerCase() === name.toLowerCase() && fields[key]?.typeName !== undefined,
+      );
+      return matches.length === 1 ? matches[0] : undefined;
+    }) satisfies FieldForColumn,
     [OWN_COLUMNS_ONLY]: (data: Readonly<Record<string, unknown>>) =>
       checkOwnColumns(entity, delegate.fields, dropSkipped({ ...data })),
     async findById(id) {

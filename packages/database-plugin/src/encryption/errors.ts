@@ -14,7 +14,8 @@ import { renderKeyValue } from '../errors/diagnostic-name.ts';
  * encrypted key or tenant column, a
  * blind index with no blind-index key, a value the default blind-index
  * `normalize` cannot canonicalize, a blind-index value (after `normalize`)
- * that is not well-formed Unicode text, or an entity whose key is unknown.
+ * that is not well-formed Unicode text, an entity whose key is unknown, or a
+ * configured tenant or blind-index column absent from the entity.
  *
  * @since 0.14.1
  */
