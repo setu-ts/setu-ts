@@ -483,8 +483,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **common, auth, notification** (#PENDING) — On Cloudflare Workers, issuer keys, role grants,
-  health probes and FCM tokens no longer wait for a call that another request started.
+- **common, auth, notification, multi-tenancy** (#PENDING) — On Cloudflare Workers, issuer keys,
+  role grants, health probes, FCM tokens and tenant lookups no longer wait for a call that another
+  request started.
+- **auth-plugin** (#PENDING) — On Cloudflare Workers, issuer key and discovery refreshes are handed
+  to the runtime's `waitUntil`.
+- **cli** (#PENDING) — A generated Worker starts its application again on the next request when a
+  request could not wait for the startup
+  ([upgrade step](docs/upgrading.md#let-a-worker-start-its-application-again)).
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and

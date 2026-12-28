@@ -2,13 +2,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectFiles, resolveHost } from '../../../cli/src/templates/project-files.ts';
+import { REST_TEMPLATE } from '../../../cli/src/templates/rest.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, 'fixtures', 'workerd-shared-calls');
@@ -23,9 +25,13 @@ const endpoints = {
   grants: 'grants',
   probe: 'health',
   token: 'token',
+  tenant: 'tenants',
 } as const;
-const kinds = ['keys', 'discovery', 'grants', 'probe', 'token'] as const;
+const kinds = ['keys', 'discovery', 'grants', 'probe', 'token', 'tenant'] as const;
 const modes = ['reset', 'early'] as const;
+/** Whole Worker entries, each with a startup that calls the provider. */
+const entries = ['generated', 'example'] as const;
+const root = join(here, '..', '..', '..', '..');
 
 interface ProviderCase {
   readonly firstHit: ReturnType<typeof Promise.withResolvers<void>>;
@@ -37,6 +43,7 @@ interface ProviderCase {
 const cases = new Map<string, ProviderCase>();
 let providerUrl: string;
 let port: number;
+const entryPorts = new Map<string, number>();
 let workerd: ChildProcess | undefined;
 let stopped: Promise<unknown> | undefined;
 let directory: string | undefined;
@@ -103,8 +110,75 @@ async function issuerCredential(issuer: string) {
   };
 }
 
-async function resetFirstRequest(path: string, authorization: string, firstHit: Promise<void>) {
-  const socket = connect(port, host);
+/** Bundles one Worker folder into `<directory>/<name>/index.js`. */
+function bundle(cwd: string, outdir: string): void {
+  const result = spawnSync(wrangler, ['deploy', '--dry-run', '--outdir', outdir], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 18_000,
+    env: {
+      ...process.env,
+      WRANGLER_LOG_PATH: join(outdir, 'wrangler.log'),
+      WRANGLER_SEND_METRICS: 'false',
+    },
+  });
+  if (result.status !== 0)
+    throw new Error(
+      `wrangler bundle failed: ${result.error ?? ''}\n${result.stdout}\n${result.stderr}`,
+    );
+}
+
+/** Writes a Worker entry beside an application whose startup calls the provider. */
+async function writeEntry(name: (typeof entries)[number], folder: string): Promise<void> {
+  await mkdir(join(folder, 'src'), { recursive: true });
+  if (name === 'generated') {
+    const files = projectFiles(
+      'proj',
+      'cloudflare-workers',
+      resolveHost(REST_TEMPLATE, 'cloudflare-workers'),
+    );
+    const entry = files.find((file) => file.path === 'src/index.ts');
+    if (entry === undefined) throw new Error('the template has no Worker entry');
+    await writeFile(join(folder, 'src', 'index.ts'), entry.contents);
+  } else {
+    await cp(join(root, 'apps', 'cloudflare', 'worker.ts'), join(folder, 'index.ts'));
+  }
+  await writeFile(
+    join(folder, 'setu.config.ts'),
+    `export function createApp(env) {
+  return {
+    start: async () => { await (await fetch(env.PROVIDER + '/${name}/startup/boot')).text(); },
+    stop: () => Promise.resolve(),
+    fetch: () => Promise.resolve(new Response('ok')),
+  };
+}
+`,
+  );
+  await writeFile(
+    join(folder, 'wrangler.toml'),
+    `name = "${name}"
+main = "${name === 'generated' ? 'src/index.ts' : 'index.ts'}"
+compatibility_date = "2026-12-07"
+compatibility_flags = ["nodejs_compat"]
+
+[alias]
+"@setu-ts/common" = "${join(root, 'packages/common/src/index.ts')}"
+"@setu-ts/common/body-stream" = "${join(root, 'packages/common/src/body-stream.ts')}"
+"@setu-ts/common/response-cache" = "${join(root, 'packages/common/src/http/response-cache/index.ts')}"
+"@setu-ts/common/retry-delay" = "${join(root, 'packages/common/src/services/retry-delay.ts')}"
+"@setu-ts/common/trace-headers" = "${join(root, 'packages/common/src/trace-headers.ts')}"
+"@setu-ts/cloudflare-plugin" = "${join(root, 'packages/cloudflare-plugin/src/index.ts')}"
+`,
+  );
+}
+
+async function resetFirstRequest(
+  path: string,
+  authorization: string,
+  firstHit: Promise<void>,
+  target = port,
+) {
+  const socket = connect(target, host);
   try {
     await once(socket, 'connect');
     socket.write(
@@ -129,20 +203,21 @@ describe.skipIf(skip)('request-bound calls on workerd', () => {
     providerUrl = `http://${host}:${await listen(provider)}`;
     port = await freePort();
     directory = await mkdtemp(join(tmpdir(), 'workerd-shared-calls-'));
-    const bundle = spawnSync(wrangler, ['deploy', '--dry-run', '--outdir', directory], {
-      cwd: fixture,
-      encoding: 'utf8',
-      timeout: 18_000,
-      env: {
-        ...process.env,
-        WRANGLER_LOG_PATH: join(directory, 'wrangler.log'),
-        WRANGLER_SEND_METRICS: 'false',
-      },
-    });
-    if (bundle.status !== 0)
-      throw new Error(
-        `wrangler bundle failed: ${bundle.error ?? ''}\n${bundle.stdout}\n${bundle.stderr}`,
-      );
+    bundle(fixture, directory);
+    for (const name of entries) {
+      await writeEntry(name, join(directory, `${name}-source`));
+      bundle(join(directory, `${name}-source`), join(directory, name));
+      entryPorts.set(name, await freePort());
+    }
+    const worker = (name: string, script: string) => `(name = "${name}", worker = (
+      modules = [(name = "index.js", esModule = embed "${script}")],
+      compatibilityDate = "2026-12-07",
+      compatibilityFlags = ["nodejs_compat"],
+      globalOutbound = "net",
+      bindings = [(name = "PROVIDER", text = "${providerUrl}")]
+    )),`;
+    const socket = (name: string, at: number) =>
+      `(name = "${name}", address = "${host}:${at}", http = (), service = "${name}"),`;
     const requireHere = createRequire(import.meta.url);
     const requireFromWrangler = createRequire(requireHere.resolve('wrangler/package.json'));
     const binary = join(
@@ -156,16 +231,14 @@ describe.skipIf(skip)('request-bound calls on workerd', () => {
       `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
-    (name = "fixture", worker = (
-      modules = [(name = "index.js", esModule = embed "index.js")],
-      compatibilityDate = "2026-12-07",
-      compatibilityFlags = ["nodejs_compat"],
-      globalOutbound = "net",
-      bindings = [(name = "PROVIDER", text = "${providerUrl}")]
-    )),
+    ${worker('fixture', 'index.js')}
+    ${entries.map((name) => worker(name, `${name}/index.js`)).join('\n    ')}
     (name = "net", network = (allow = ["public", "private", "local"]))
   ],
-  sockets = [(name = "http", address = "${host}:${port}", http = (), service = "fixture")]
+  sockets = [
+    ${socket('fixture', port)}
+    ${entries.map((name) => socket(name, entryPorts.get(name)!)).join('\n    ')}
+  ]
 );
 `,
     );
@@ -193,7 +266,7 @@ const config :Workerd.Config = (
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     throw new Error(`workerd did not start:\n${output}`);
-  }, 25_000);
+  }, 60_000);
 
   afterAll(async () => {
     if (workerd?.pid !== undefined) {
@@ -222,6 +295,7 @@ const config :Workerd.Config = (
           grants: {},
           probe: {},
           token: { access_token: 'test-token', expires_in: 3600 },
+          tenant: {},
         };
         const current: ProviderCase = {
           endpoint: endpoints[kind],
@@ -252,4 +326,31 @@ const config :Workerd.Config = (
       6000,
     );
   });
+
+  it.each(entries)(
+    'starts the application again after a startup ended with its request (%s entry)',
+    async (name) => {
+      const current: ProviderCase = {
+        endpoint: 'boot',
+        reply: {},
+        hits: 0,
+        firstHit: Promise.withResolvers<void>(),
+      };
+      cases.set(`/${name}/startup`, current);
+      const target = entryPorts.get(name)!;
+      const request = () =>
+        fetch(`http://${host}:${target}/`, { signal: AbortSignal.timeout(2500) });
+      await resetFirstRequest('/', '', current.firstHit.promise, target);
+
+      // This request cannot wait for the lost startup; the next one starts again.
+      expect((await request()).status, output).toBeGreaterThanOrEqual(500);
+      expect(current.hits).toBe(1);
+      const recovered = await request();
+      expect(recovered.status, output).toBe(200);
+      expect(await recovered.text()).toBe('ok');
+      expect((await request()).status).toBe(200);
+      expect(current.hits).toBe(2);
+    },
+    8000,
+  );
 });

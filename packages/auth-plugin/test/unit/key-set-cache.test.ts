@@ -525,7 +525,11 @@ const KEY_RESPONSE = { status: 200, body: JSON.stringify({ keys: [KEY] }) };
 const DOCUMENT_RESPONSE = { status: 200, body: JSON.stringify(DOCUMENT) };
 const FAILED_RESPONSE = { status: 503, body: '' };
 
-function controlledIssuer(path: 'jwksUri' | 'discovery', platform: 'cloudflare-workers' | 'node') {
+function controlledIssuer(
+  path: 'jwksUri' | 'discovery',
+  platform: 'cloudflare-workers' | 'node',
+  minRefreshIntervalMs = 60_000,
+) {
   const runtime = { ...createFakeRuntime(), platform: () => platform, setTimeout: () => 1 };
   const endpoint = path === 'discovery' ? DISCOVERY : JWKS;
   const requests: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
@@ -533,7 +537,7 @@ function controlledIssuer(path: 'jwksUri' | 'discovery', platform: 'cloudflare-w
   const keySet = new IssuerKeySet(
     issuer({
       keys: path === 'discovery' ? { discovery: true } : { jwksUri: JWKS },
-      keySet: { ttlMs: 2000, minRefreshIntervalMs: 60_000, maxStaleMs: 120_000 },
+      keySet: { ttlMs: 2000, minRefreshIntervalMs, maxStaleMs: 120_000 },
     }),
     runtime,
     getOnly((url) => {
@@ -619,6 +623,72 @@ describe.each(['jwksUri', 'discovery'] as const)('issuer reads through %s', (pat
       t.finish(10);
       expect(await retry).toEqual(expected);
     });
+  });
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'hands a refresh to waitUntil only where it can be lost (%s)',
+    async (platform) => {
+      const t = controlledIssuer(path, platform);
+      const kept: Promise<unknown>[] = [];
+      Object.assign(t.runtime, { waitUntil: (work: Promise<unknown>) => void kept.push(work) });
+      const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+      void read(); // the request that started it leaves
+      expect(kept).toHaveLength(platform === 'node' ? 0 : 1);
+      t.finish(0);
+      await Promise.all(kept);
+      expect(await read()).not.toBeNull();
+      expect(t.requests).toHaveLength(1);
+    },
+  );
+
+  it('hands waitUntil a promise that does not reject, and reads when it throws', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const kept: Promise<unknown>[] = [];
+    Object.assign(t.runtime, {
+      waitUntil: (work: Promise<unknown>) => {
+        kept.push(work);
+        throw new Error('no request to extend');
+      },
+    });
+    const read = path === 'discovery' ? t.keySet.discovery() : t.keySet.keys();
+    t.requests[0].resolve(FAILED_RESPONSE);
+    expect(await read).toBeNull();
+    await expect(kept[0]).resolves.toBeUndefined();
+  });
+
+  it('keeps the newer answer when an older read finishes last', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+    const older = read();
+    t.runtime.setHrtime(200);
+    const newer = read();
+    t.finish(1);
+    const held = await newer;
+    expect(held).toEqual(path === 'discovery' ? DOCUMENT : [KEY]);
+    const stale = path === 'discovery' ? { ...DOCUMENT, jwks_uri: `${JWKS}/older` } : { keys: [] };
+    t.runtime.setHrtime(400);
+    t.requests[0].resolve({ status: 200, body: JSON.stringify(stale) });
+    expect(await older).toEqual(held);
+    expect(await read()).toEqual(held);
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ['cloudflare-workers', 2000],
+    ['node', 2500],
+  ] as const)('ages a slow answer on %s until %i ms', async (platform, until) => {
+    const t = controlledIssuer(path, platform, 100);
+    const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+    const first = read();
+    t.runtime.setHrtime(500);
+    t.finish(0);
+    await first;
+    t.runtime.setHrtime(until - 1);
+    await read();
+    expect(t.requests).toHaveLength(1);
+    t.runtime.setHrtime(until);
+    void read();
+    expect(t.requests).toHaveLength(2);
   });
 
   it('keeps the successful refresh interval measured from the start on Node', async () => {

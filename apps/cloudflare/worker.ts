@@ -40,27 +40,33 @@ export interface WorkerHandler {
 /**
  * Starts the application once per isolate and shares it between invocations.
  *
- * Concurrent callers share one start. A failed start is forgotten, so the next
- * request retries it instead of the isolate failing for its whole life.
+ * Concurrent callers share one start. A start a caller could not wait for is
+ * forgotten, so the next request starts again instead of the isolate failing for
+ * its whole life. If that start finishes anyway, its application is stopped.
  */
 export function createWorkerHandler(
   build: (env: WorkerEnvironment) => IKernelApplication = createApp,
 ): WorkerHandler {
   let started: Promise<IKernelApplication> | undefined;
 
+  const start = async (env: WorkerEnvironment): Promise<IKernelApplication> => {
+    const app = build(env);
+    await app.start();
+    return app;
+  };
+
   const application = (env: WorkerEnvironment): Promise<IKernelApplication> => {
-    if (started === undefined) {
-      const attempt = (async () => {
-        const app = build(env);
-        await app.start();
-        return app;
-      })();
-      started = attempt;
-      attempt.catch(() => {
-        started = undefined;
-      });
+    let attempt = started;
+    if (attempt === undefined) {
+      const created = start(env);
+      started = attempt = created;
+      // Forgotten while it was starting: no later request can reach it.
+      created.then((app) => (started === created ? undefined : app.stop())).catch(() => {});
     }
-    return started;
+    return attempt.catch((error: unknown) => {
+      if (started === attempt) started = undefined;
+      throw error;
+    });
   };
 
   return {

@@ -1311,8 +1311,8 @@ pnpm --dir apps/cloudflare run smoke            # needs `wrangler` on PATH
   and values module indexes activate their controllers.
 
 - [`worker.ts`](../apps/cloudflare/worker.ts) — createWorkerHandler shares one startup promise,
-  clears failed starts for retry, and supplies the same app to fetch and queue; scheduled writes its
-  run count to KV.
+  clears a startup that failed or could not be waited for, and supplies the same app to fetch and
+  queue; scheduled writes its run count to KV.
 - [`wrangler.toml`](../apps/cloudflare/wrangler.toml) — The configuration declares EXAMPLE_KV, the
   MESSAGES producer and consumer, the cron expression, and the `REPLY_INBOX` Durable Object binding
   — the messaging request/reply inbox class (`ReplyInboxObject`) with its migration.

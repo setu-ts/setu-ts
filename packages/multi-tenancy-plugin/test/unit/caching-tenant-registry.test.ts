@@ -290,6 +290,73 @@ describe('CachingTenantRegistry', () => {
     expect(cache.inFlight).toBe(0);
   });
 
+  describe('where I/O ends with its request', () => {
+    /** Lookups a test settles one by one, in any order. */
+    const controlled = (requestBound: boolean) => {
+      const c = clock();
+      const lookups: ReturnType<typeof Promise.withResolvers<Option<ITenant>>>[] = [];
+      const cache = new CachingTenantRegistry(
+        {
+          lookup: () => {
+            const lookup = Promise.withResolvers<Option<ITenant>>();
+            lookups.push(lookup);
+            return lookup.promise;
+          },
+        },
+        LIMITS,
+        c.now,
+        requestBound,
+      );
+      return { c, lookups, cache };
+    };
+
+    it('never waits for a lookup another request started, and shares the finished hit', async () => {
+      const { lookups, cache } = controlled(true);
+      void cache.lookup('acme'); // never answers
+      const second = cache.lookup('acme');
+      expect(lookups).toHaveLength(2);
+      expect(cache.inFlight).toBe(0);
+      lookups[1].resolve(some({ id: 'acme' }));
+      expect((await second).present).toBe(true);
+      expect((await cache.lookup('acme')).present).toBe(true);
+      expect(lookups).toHaveLength(2);
+    });
+
+    it('keeps the newer hit when an older lookup finishes last', async () => {
+      const { c, lookups, cache } = controlled(true);
+      const older = cache.lookup('acme');
+      c.advance(200);
+      const newer = cache.lookup('acme');
+      lookups[1].resolve(some({ id: 'acme', name: 'new' }));
+      await newer;
+      const bytes = cache.bytes;
+      c.advance(200);
+      lookups[0].resolve(some({ id: 'acme', name: 'a much older name' }));
+      await older;
+      const held = await cache.lookup('acme');
+      expect(held.present && held.value.name).toBe('new');
+      expect(cache.bytes).toBe(bytes);
+      expect(lookups).toHaveLength(2);
+    });
+
+    it.each([
+      [true, 1_000],
+      [false, 1_500],
+    ])('ages a slow hit (request-bound: %s) until %i ms', async (requestBound, until) => {
+      const { c, lookups, cache } = controlled(requestBound);
+      const first = cache.lookup('acme');
+      c.advance(500);
+      lookups[0].resolve(some({ id: 'acme' }));
+      await first;
+      c.advance(until - 501);
+      await cache.lookup('acme');
+      expect(lookups).toHaveLength(1);
+      c.advance(1);
+      void cache.lookup('acme');
+      expect(lookups).toHaveLength(2);
+    });
+  });
+
   it('the in-flight entry is removed when a lookup rejects', async () => {
     const cache = new CachingTenantRegistry(
       { lookup: () => Promise.reject(new Error('down')) },

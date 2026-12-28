@@ -1,18 +1,21 @@
 /**
  * Per-issuer key-set cache: discovery, fetch, rotation and bounds. Internal.
  *
- * Every timing is on the MONOTONIC clock (`runtime.hrtime()`). While usable
- * keys are held, an unknown `kid` triggers at most one refetch per
- * `minRefreshIntervalMs`. While nothing usable is held the wait after a
+ * Every timing is on the MONOTONIC clock (`runtime.hrtime()`). An unknown `kid`
+ * triggers at most one refetch per `minRefreshIntervalMs`, and concurrent
+ * refreshes share one in-flight fetch, so a stream of unknown `kid`s cannot turn
+ * requests into outbound fetches. While nothing usable is held the wait after a
  * failure starts at one second and doubles up to that interval, so one failed
- * first contact does not lock everybody out for a minute. On failure the last
- * good set stays usable for `maxStaleMs` after it was last confirmed; beyond
- * that it is dropped, so a key the provider removed cannot keep authenticating
- * while its endpoint is unreachable.
+ * first contact does not lock everybody out for a minute. On failure the last good set stays usable for
+ * `maxStaleMs` after it was last confirmed; beyond that it is dropped, so a key
+ * the provider removed cannot keep authenticating while its endpoint is
+ * unreachable.
  *
- * Concurrent refreshes share one in-flight fetch, except on a runtime whose
- * I/O ends with the request that started it (Cloudflare Workers): there each
- * request fetches for itself, and only finished results are shared.
+ * On a runtime whose I/O ends with the request that started it (Cloudflare
+ * Workers), requests share only finished answers: each one without a usable
+ * answer reads for itself until one attempt finishes. Such reads can finish out
+ * of order, so an answer ages from the start of its read, and one that started
+ * before the held answer's read is not stored.
  *
  * @module
  */
@@ -63,9 +66,6 @@ export interface RefreshFailureReporter {
 
 class RefreshError extends Error {}
 
-/** Another overlapping discovery attempt already recorded a completion. */
-class OverlappingDiscoveryFailure extends Error {}
-
 /** The wait after the first failure while nothing usable is held. */
 const FIRST_RETRY_MS = 1000;
 
@@ -84,15 +84,13 @@ export class IssuerKeySet {
   #keys: readonly Jwk[] | null = null;
   #confirmedAt = 0;
   #everFetched = false;
-  #keyStartedAt = -Infinity;
-  #keyFinishedAt = -Infinity;
+  #lastAttemptAt: number | null = null;
   /** Failed key-set reads since the last good one. */
   #failures = 0;
   #inflight: Promise<void> | null = null;
   #discovery: Readonly<Record<string, unknown>> | null = null;
   #discoveryAt = 0;
-  #discoveryStartedAt = -Infinity;
-  #discoveryFinishedAt = -Infinity;
+  #discoveryAttemptAt: number | null = null;
   /** Failed discovery reads since the last good one. */
   #discoveryFailures = 0;
   // The last discovery failure code, kept across a cooldown call so a sign-in
@@ -163,24 +161,18 @@ export class IssuerKeySet {
     const fresh =
       this.#keys !== null &&
       this.#runtime.hrtime() - this.#confirmedAt < this.#issuer.timings.ttlMs;
-    // A caller whose cached set is still fresh and who did not ask for a
-    // refresh never waits on someone else's: otherwise one unknown `kid`
-    // would park every valid request behind a slow or blocked fetch.
-    if (fresh && !force) return this.#usable();
-
-    if (!this.#requestBound && this.#inflight !== null) {
+    if (this.#inflight !== null) {
+      // A caller whose cached set is still fresh and who did not ask for a
+      // refresh never waits on someone else's: otherwise one unknown `kid`
+      // would park every valid request behind a slow or blocked fetch.
+      if (fresh && !force) {
+        return this.#usable();
+      }
       await this.#inflight;
-    } else if (
-      !this.#closed &&
-      this.#cooldownElapsed(
-        this.#keyStartedAt,
-        this.#keyFinishedAt,
-        this.#failures,
-        this.#usable() !== null,
-      )
-    ) {
+    } else if ((!fresh || force) && !this.#closed && this.#cooldownElapsed()) {
       const refresh = this.#refresh();
       if (this.#requestBound) {
+        this.#keepAlive(refresh);
         await refresh;
       } else {
         this.#inflight = refresh.finally(() => {
@@ -193,8 +185,10 @@ export class IssuerKeySet {
   }
 
   /**
-   * Stops refreshing and aborts shared fetches. Request-bound fetches keep
-   * their own deadline, and cached keys stay usable for draining requests.
+   * Stops refreshing and aborts any fetch in flight, so an application stop
+   * is not held open by a key-set request or its timeout timer. A cached set
+   * stays usable for requests still draining. A request-bound fetch belongs to
+   * its request and ends at its own timeout instead.
    */
   close(): void {
     this.#closed = true;
@@ -214,25 +208,35 @@ export class IssuerKeySet {
     return this.#keys;
   }
 
-  #cooldownElapsed(
-    startedAt: number,
-    finishedAt: number,
-    failures: number,
-    usable: boolean,
-    now = this.#runtime.hrtime(),
-  ): boolean {
-    // Request-bound work may disappear. A cold reader can retry after the
-    // last completion, even if another attempt never came back.
-    const lastAttempt =
-      this.#requestBound && !usable
-        ? finishedAt
-        : Math.max(startedAt, this.#requestBound || failures > 0 ? finishedAt : -Infinity);
-    return now - lastAttempt >= this.#waitMs(failures, usable);
+  /** Lets a request-bound read finish after its request, where the runtime can. */
+  #keepAlive(read: Promise<void>): void {
+    try {
+      this.#runtime.waitUntil?.(read.catch(() => undefined));
+    } catch {
+      // Outside a request there is nothing to extend; the read still runs.
+    }
   }
 
-  #countsFailure(startedAt: number, finishedAt: number): boolean {
-    // Same-tick starts can overlap, too.
-    return !this.#requestBound || startedAt > finishedAt;
+  /**
+   * When a read that starts now counts as an attempt: at once, except where it
+   * can be lost with its request and nothing usable is held. Then only a
+   * finished read counts, so a lost one cannot make later requests wait.
+   */
+  #attemptAt(previous: number | null, now: number, usable: boolean): number | null {
+    return this.#requestBound && !usable ? previous : now;
+  }
+
+  /** When an answer that has just arrived starts to age. */
+  #ageFrom(startedAt: number): number {
+    return this.#requestBound ? startedAt : this.#runtime.hrtime();
+  }
+
+  #cooldownElapsed(): boolean {
+    return (
+      this.#lastAttemptAt === null ||
+      this.#runtime.hrtime() - this.#lastAttemptAt >=
+        this.#waitMs(this.#failures, this.#usable() !== null)
+    );
   }
 
   /** How long to leave the provider alone after the last attempt. */
@@ -244,9 +248,10 @@ export class IssuerKeySet {
   }
 
   async #refresh(): Promise<void> {
-    const previousStartedAt = this.#keyStartedAt;
+    const previousAttemptAt = this.#lastAttemptAt;
     const startedAt = this.#runtime.hrtime();
-    this.#keyStartedAt = startedAt;
+    const attemptAt = this.#attemptAt(previousAttemptAt, startedAt, this.#usable() !== null);
+    this.#lastAttemptAt = attemptAt;
     try {
       const jwksUri = this.#issuer.jwksUri ?? (await this.#discover());
       const document = await this.#fetchJson(jwksUri);
@@ -260,28 +265,33 @@ export class IssuerKeySet {
       const readable = keys.filter(
         (key): key is Jwk => typeof key === 'object' && key !== null && !Array.isArray(key),
       );
-      this.#keys = readable.filter((key) => !isWeakRsaJwk(key));
-      this.#confirmedAt = this.#runtime.hrtime();
-      this.#keyFinishedAt = this.#confirmedAt;
+      if (this.#requestBound) this.#lastAttemptAt = this.#runtime.hrtime();
       this.#everFetched = true;
       this.#failures = 0;
       this.#report.recovered(this.#issuer.name);
+      const confirmedAt = this.#ageFrom(startedAt);
+      if (confirmedAt < this.#confirmedAt) return;
+      this.#keys = readable.filter((key) => !isWeakRsaJwk(key));
+      this.#confirmedAt = confirmedAt;
       const weak = readable.length - this.#keys.length;
       if (weak > 0) this.#report.weakKeys(this.#issuer.name, weak);
     } catch (error) {
       const reason = error instanceof RefreshError ? error.message : 'key-set-fetch-failed';
-      // A refusal inside the discovery wait asked nobody, and an overlapping
-      // discovery failure was already counted and reported.
-      if (reason === DISCOVERY_COOLDOWN || error instanceof OverlappingDiscoveryFailure) {
-        if (this.#keyStartedAt === startedAt) this.#keyStartedAt = previousStartedAt;
+      // A refusal inside the discovery wait asked nobody, so it is not an attempt.
+      // Its cause was reported when the read failed.
+      if (reason === DISCOVERY_COOLDOWN) {
+        if (this.#lastAttemptAt === attemptAt) this.#lastAttemptAt = previousAttemptAt;
         return;
       }
-      if (!this.#countsFailure(startedAt, this.#keyFinishedAt)) return;
+      // A read that started later has already answered.
+      if (this.#requestBound && startedAt < this.#confirmedAt) return;
+      this.#report.failed(this.#issuer.name, reason);
+      // Overlapping reads that fail together are one failure.
+      if (this.#lastAttemptAt !== attemptAt) return;
       this.#failures++;
       // The wait follows the failure: a provider that hangs until the timeout
       // would otherwise be asked again at once.
-      this.#keyFinishedAt = this.#runtime.hrtime();
-      this.#report.failed(this.#issuer.name, reason);
+      this.#lastAttemptAt = this.#runtime.hrtime();
     }
   }
 
@@ -312,85 +322,79 @@ export class IssuerKeySet {
       const reason = error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
       // A cooldown is not a new cause and asked nobody: keep the failure that
       // armed it, so the sign-in route reports the original code, and report nothing.
-      if (reason !== DISCOVERY_COOLDOWN && !(error instanceof OverlappingDiscoveryFailure)) {
-        if (!this.#requestBound) this.#discoveryFailure = reason;
+      if (reason !== DISCOVERY_COOLDOWN) {
+        this.#discoveryFailure = reason;
         this.#report.failed(this.#issuer.name, reason);
       }
     }
     // A failed or cooled-down refresh keeps serving the last issuer-checked
     // document for as long as the keys it produced would stay usable.
-    return this.#usableDiscovery() ? this.#discovery : null;
+    return this.#discoveryUsable(this.#runtime.hrtime()) ? this.#discovery : null;
   }
 
-  #usableDiscovery(now = this.#runtime.hrtime()): boolean {
+  #discoveryUsable(now: number): boolean {
     return this.#discovery !== null && now - this.#discoveryAt <= this.#issuer.timings.maxStaleMs;
   }
 
-  /** Fetches an issuer-checked discovery document when the cache needs one. */
+  /**
+   * Fetches the discovery document unless a fresh one is already held,
+   * de-duplicating concurrent readers onto one request.
+   */
   async #ensureDiscovery(): Promise<void> {
     const now = this.#runtime.hrtime();
     if (this.#discovery !== null && now - this.#discoveryAt < this.#issuer.timings.ttlMs) {
       return;
     }
-    if (!this.#requestBound && this.#discoveryInflight !== null) {
+    // Concurrent logins must not each fetch: one in-flight read is shared.
+    if (this.#discoveryInflight !== null) {
       await this.#discoveryInflight;
       return;
     }
     // The login route is unauthenticated, so it gets the key set's cooldown:
     // once an attempt has failed, a stream of logins cannot become a stream of
-    // fetches. Until then, request-bound logins that overlap each fetch.
-    const usable = this.#usableDiscovery(now);
+    // fetches.
+    const usable = this.#discoveryUsable(now);
     if (
-      !this.#cooldownElapsed(
-        this.#discoveryStartedAt,
-        this.#discoveryFinishedAt,
-        this.#discoveryFailures,
-        usable,
-        now,
-      )
+      this.#discoveryAttemptAt !== null &&
+      now - this.#discoveryAttemptAt < this.#waitMs(this.#discoveryFailures, usable)
     ) {
       if (this.#discovery === null || (this.#requestBound && !usable)) {
         throw new RefreshError(DISCOVERY_COOLDOWN);
       }
       return;
     }
-
-    const refresh = this.#refreshDiscovery(now);
-    if (this.#requestBound) {
-      await refresh;
-    } else {
-      this.#discoveryInflight = refresh.finally(() => {
-        this.#discoveryInflight = null;
-      });
-      await this.#discoveryInflight;
-    }
-  }
-
-  async #refreshDiscovery(startedAt: number): Promise<void> {
-    this.#discoveryStartedAt = startedAt;
-    try {
+    const attemptAt = this.#attemptAt(this.#discoveryAttemptAt, now, usable);
+    this.#discoveryAttemptAt = attemptAt;
+    const read = (async () => {
       const document = await this.#fetchJson(this.#issuer.discoveryUrl ?? '');
       // OpenID Connect Discovery §4.3: a mismatched issuer means a spoofed or
       // misrouted document.
       if (document.issuer !== this.#issuer.issuer) {
         throw new RefreshError('discovery-issuer-mismatch');
       }
-      this.#discovery = document;
-      this.#discoveryAt = this.#runtime.hrtime();
-      this.#discoveryFinishedAt = this.#discoveryAt;
+      if (this.#requestBound) this.#discoveryAttemptAt = this.#runtime.hrtime();
       this.#discoveryFailure = null;
       this.#discoveryFailures = 0;
+      const discoveryAt = this.#ageFrom(now);
+      if (discoveryAt < this.#discoveryAt) return;
+      this.#discovery = document;
+      this.#discoveryAt = discoveryAt;
+    })();
+    if (this.#requestBound) this.#keepAlive(read);
+    else this.#discoveryInflight = read;
+    try {
+      await read;
     } catch (error) {
-      if (!this.#countsFailure(startedAt, this.#discoveryFinishedAt)) {
-        throw new OverlappingDiscoveryFailure('discovery refresh failed', { cause: error });
-      }
-      this.#discoveryFailures++;
-      this.#discoveryFinishedAt = this.#runtime.hrtime();
-      if (this.#requestBound) {
-        this.#discoveryFailure =
-          error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
+      // A read that started later has already answered: use its document.
+      if (this.#requestBound && now < this.#discoveryAt) return;
+      // Overlapping reads that fail together are one failure.
+      if (this.#discoveryAttemptAt === attemptAt) {
+        this.#discoveryFailures++;
+        this.#discoveryAttemptAt = this.#runtime.hrtime();
       }
       throw error;
+    } finally {
+      this.#discoveryInflight = null;
     }
   }
 
@@ -431,7 +435,7 @@ export class IssuerKeySet {
       // the race settled would have no handler.
       controller.signal.removeEventListener('abort', onAbort);
       this.#runtime.clearTimeout(timer);
-      if (!this.#requestBound) this.#controllers.delete(controller);
+      this.#controllers.delete(controller);
     }
     if (response.status !== 200) {
       throw new RefreshError('http-status');

@@ -26,6 +26,31 @@ applied. The driver's `code` and `name` are on `error.cause`; in the `errorHandl
 driver's class moves from `cause.name` to `cause.cause.name`. An error that carries its own HTTP
 status, or that is not recognised as an outage, is unchanged.
 
+### Let a Worker start its application again
+
+**Who:** Cloudflare Workers projects generated before this release (`@setu-ts/cli`).
+
+`src/index.ts` is your file, so make two changes there. In `withApplication`, replace
+`const app = await booted.app;` with:
+
+```ts
+const app = await booted.app.catch((error: unknown) => {
+  if (apps.get(env) === booted) apps.delete(env);
+  throw error;
+});
+```
+
+In `acquire`, begin the first callback of `created.app.then(` with:
+
+```ts
+if (apps.get(env) !== created && !created.retired) {
+  stopQuietly(created);
+  return;
+}
+```
+
+When a request cannot wait for the startup, the next one now starts the application again.
+
 ### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's

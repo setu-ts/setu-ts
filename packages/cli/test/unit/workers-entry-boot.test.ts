@@ -185,7 +185,9 @@ export function createApp(env: Record<string, unknown>) {
   log.built.push(name);
   return Promise.resolve({
     start: () =>
-      env.FAIL_LATER
+      env.SLOW
+        ? new Promise<void>((resolve) => setTimeout(resolve, 20))
+        : env.FAIL_LATER
         ? new Promise<void>((_, reject) => setTimeout(() => reject(new Error('late')), 20))
         : env.FAIL
         ? Promise.reject(new Error('boot failed'))
@@ -368,6 +370,47 @@ describe('generated Workers entry keeps one app per binding environment', () => 
     expect((await first).status).toBe(503);
     expect(await body(worker, env)).toBe('x');
     expect(log.built).toEqual(['x', 'a', 'b', 'x']);
+  });
+});
+
+describe('a startup the request cannot wait for', () => {
+  /** Makes the next wait for a startup fail while the startup itself goes on. */
+  function loseNextWait(): void {
+    vi.spyOn(Promise.prototype, 'catch').mockImplementationOnce(function (
+      this: Promise<unknown>,
+      onRejected,
+    ) {
+      return Promise.reject(new Error('lost')).then(undefined, onRejected);
+    });
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is forgotten, so the next request starts again, and is stopped if it finishes', async () => {
+    expectedFailedBoots = 1;
+    const { worker, log } = await loadEntry();
+    const env: Record<string, unknown> = { NAME: 'x', SLOW: true };
+    loseNextWait();
+    expect((await worker.fetch(request(), env)).status).toBe(503);
+    expect(log.stopped).toEqual([]);
+    expect(await body(worker, env)).toBe('x');
+    expect(log.built).toEqual(['x', 'x']);
+    await settle();
+    // Only the forgotten one: the application now serving keeps running.
+    expect(log.stopped).toEqual(['x']);
+    expect(await body(worker, env)).toBe('x');
+    expect(log.built).toEqual(['x', 'x']);
+    expect(log.stopped).toEqual(['x']);
+  });
+
+  it('does not forget an application that a later request already replaced', async () => {
+    expectedFailedBoots = 1;
+    const { worker, log } = await loadEntry();
+    const env: Record<string, unknown> = { NAME: 'x', SLOW: true };
+    loseNextWait();
+    expect((await worker.fetch(request(), env)).status).toBe(503);
+    const next = [body(worker, env), body(worker, env)];
+    expect(await Promise.all(next)).toEqual(['x', 'x']);
+    expect(log.built).toEqual(['x', 'x']);
   });
 });
 

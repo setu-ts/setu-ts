@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveProbeTiming } from '@setu-ts/common';
 import type { ScopedRbacOptions } from '../../../src/interfaces/index.ts';
 import { compileScopedRbac } from '../../../src/scoped/options.ts';
@@ -58,4 +58,54 @@ describe.each(['grants', 'custom roles', 'scope chains'] as const)('%s', (lookup
       expect(await second).toBe(true);
     },
   );
+});
+
+it('keeps newer cached grants when an older lookup finishes last', async () => {
+  const runtime = { ...createFakeRuntime(), platform: () => 'cloudflare-workers' as const };
+  const lookups: Array<ReturnType<typeof Promise.withResolvers<(typeof grant)[]>>> = [];
+  const grantsFor = () => {
+    const lookup = Promise.withResolvers<(typeof grant)[]>();
+    lookups.push(lookup);
+    return lookup.promise;
+  };
+  const config = compileScopedRbac(
+    {
+      sources: [{ kind: 'custom', source: { name: 'grants', grantsFor } }],
+      customRoles: { name: 'roles', rolesFor: () => Promise.resolve([role]) },
+      timing: { kind: 'cache', ttlMs: 1000, maxEntries: 10 },
+    },
+    CATALOGUE,
+    true,
+    true,
+  );
+  const { resolver, evaluator } = createScopedRbac(
+    config,
+    resolveProbeTiming(runtime),
+    () => undefined,
+  );
+  resolver.bind({} as never);
+  const check = () =>
+    evaluator.allows(
+      principal(),
+      { scope, context: requestContext() },
+      { kind: 'permission', name: 'invoices:read' },
+    );
+
+  const older = check();
+  await vi.waitFor(() => expect(lookups).toHaveLength(1));
+  runtime.setHrtime(200);
+  const newer = check();
+  await vi.waitFor(() => expect(lookups).toHaveLength(2));
+  lookups[1].resolve([]);
+  expect(await newer).toBe(false);
+  runtime.setHrtime(400);
+  lookups[0].resolve([grant]);
+  expect(await older).toBe(true);
+  expect(await check()).toBe(false);
+  expect(lookups).toHaveLength(2);
+
+  // The held answer ages from the start of its read.
+  runtime.setHrtime(1200);
+  void check();
+  await vi.waitFor(() => expect(lookups).toHaveLength(3));
 });

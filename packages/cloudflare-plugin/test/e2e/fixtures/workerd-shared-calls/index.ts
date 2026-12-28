@@ -1,4 +1,4 @@
-import { createCachedProbe, resolveProbeTiming, scopeFromParam } from '@setu-ts/common';
+import { createCachedProbe, resolveProbeTiming, scopeFromParam, some } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { createCloudflareRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
@@ -12,6 +12,7 @@ import { IssuerKeySet } from '../../../../../auth-plugin/src/issuers/key-set-cac
 import { compileIssuers } from '../../../../../auth-plugin/src/issuers/trusted-issuer.ts';
 import { createDefaultAuthHttp } from '../../../../../auth-plugin/src/issuers/auth-http.ts';
 import { ServiceAccountTokenSource } from '../../../../../notification-plugin/src/providers/token-source.ts';
+import { MultiTenancyPlugin } from '../../../../../multi-tenancy-plugin/src/index.ts';
 import { resolveNotificationDeadline } from '../../../../../notification-plugin/src/http/bounded-http.ts';
 
 type Handler = (request: Request) => Promise<Response>;
@@ -84,6 +85,28 @@ async function build(kind: string, provider: string): Promise<Handler> {
       },
     });
     return async () => result((await tokens.getAccessToken()) === 'test-token');
+  }
+
+  if (kind === 'tenant') {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin({ platform: 'cloudflare-workers' }),
+        MultiTenancyPlugin({
+          resolver: 'header',
+          required: true,
+          tenants: {
+            async lookup(id) {
+              await (await fetch(`${provider}/tenants`)).text();
+              return some({ id });
+            },
+          },
+        }),
+      ],
+    });
+    app.router.get('/tenant', (ctx) => ctx.response.text('ok'));
+    await app.start();
+    return (request) =>
+      app.fetch(new Request(new URL('/tenant', request.url), { headers: { 'x-tenant-id': 'a' } }));
   }
 
   const auth =

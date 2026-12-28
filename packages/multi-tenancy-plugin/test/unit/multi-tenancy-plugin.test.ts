@@ -868,7 +868,7 @@ describe('multi tenancy plugin', () => {
     };
     const ctxWithClock = (): MockContext & { runtime: { hrtime(): number } } =>
       Object.assign(makeMockContext(), {
-        runtime: { uuid: () => 'u', hrtime: () => 0 },
+        runtime: { uuid: () => 'u', hrtime: () => 0, platform: () => 'node' },
       });
 
     it('a factory is resolved in onInit, shape-checked, and flips health from factory to custom', async () => {

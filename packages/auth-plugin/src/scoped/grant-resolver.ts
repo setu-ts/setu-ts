@@ -333,15 +333,19 @@ export class GrantResolver {
           }
         }
       }
+      const startedAt = this.#deps.hrtime();
       const outcome =
         this.#sharedSources === undefined
           ? unbound()
           : await this.#collect(keyed, query, this.#sharedSources);
       if (outcome.ok && timing.kind === 'cache') {
-        this.#cache.set(key, {
-          expiresAt: this.#deps.hrtime() + timing.ttlMs,
-          grants: outcome.grants,
-        });
+        // Request-bound reads can finish out of order, so they age from their
+        // start, and one that started before the held answer's read is not stored.
+        const expiresAt =
+          (this.#deps.requestBound ? startedAt : this.#deps.hrtime()) + timing.ttlMs;
+        const held = this.#cache.get(key);
+        if (held !== undefined && expiresAt < held.expiresAt) return outcome;
+        this.#cache.set(key, { expiresAt, grants: outcome.grants });
         while (this.#cache.size > timing.maxEntries) {
           this.#cache.delete(this.#cache.keys().next().value as string);
         }

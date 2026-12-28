@@ -1044,6 +1044,11 @@ function acquire(env: Record<string, unknown>): BootedApp {
     };
     created.app.then(
       () => {
+        // Forgotten while it was starting: no later request can reach it.
+        if (apps.get(env) !== created && !created.retired) {
+          stopQuietly(created);
+          return;
+        }
         created.started = true;
         retireStale(created);
       },
@@ -1084,7 +1089,11 @@ async function withApplication<T>(
 ): Promise<T> {
   const booted = acquire(env);
   try {
-    const app = await booted.app;
+    const app = await booted.app.catch((error: unknown) => {
+      // This request could not wait for the startup: the next one starts again.
+      if (apps.get(env) === booted) apps.delete(env);
+      throw error;
+    });
     return await use(app);
   } finally {
     release(booted);

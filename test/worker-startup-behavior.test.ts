@@ -1,5 +1,5 @@
 /** Behavioral tests for the actual production Worker startup seam. @module */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { createWorkerHandler } from '../apps/cloudflare/worker.ts';
 
@@ -114,5 +114,47 @@ describe('production Worker startup behavior', () => {
     expect((await handler.fetch(new Request('https://example.test/3'), env)).status).toBe(200);
     expect(starts).toBe(2);
     expect(fetches).toBe(2);
+  });
+
+  it('forgets a startup a request could not wait for, and stops it if it finishes', async () => {
+    const gate = deferred();
+    let starts = 0;
+    const stopped: number[] = [];
+    const handler = createWorkerHandler(() => {
+      const id = (starts += 1);
+      return {
+        ...fakeApp(
+          () => (id === 1 ? gate.promise : Promise.resolve()),
+          () => {},
+        ),
+        stop: () => {
+          stopped.push(id);
+          return Promise.resolve();
+        },
+      };
+    });
+    const original = Promise.prototype.catch;
+    // The second `catch` is the request's wait; the startup itself goes on.
+    let calls = 0;
+    const spy = vi.spyOn(Promise.prototype, 'catch').mockImplementation(function (
+      this: Promise<unknown>,
+      onRejected,
+    ) {
+      calls += 1;
+      return calls === 2
+        ? Promise.reject(new Error('lost')).then(undefined, onRejected)
+        : original.call(this, onRejected);
+    });
+    const first = handler.fetch(new Request('https://example.test/1'), env);
+    spy.mockRestore();
+    await expect(first).rejects.toThrow('lost');
+
+    expect((await handler.fetch(new Request('https://example.test/2'), env)).status).toBe(200);
+    expect(starts).toBe(2);
+    expect(stopped).toEqual([]);
+    gate.resolve();
+    await vi.waitFor(() => expect(stopped).toEqual([1]));
+    expect((await handler.fetch(new Request('https://example.test/3'), env)).status).toBe(200);
+    expect(starts).toBe(2);
   });
 });
