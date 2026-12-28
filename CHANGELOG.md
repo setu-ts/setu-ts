@@ -458,6 +458,13 @@ All notable changes to this project are documented here. The format follows
 - **scheduler-plugin** (#669) — `SchedulerLockUnavailableError` names a `delay` claim that failed;
   `SchedulerShutdownError` is the abort reason at a stop. A job takes `timeoutMs`, its handler gets
   `job.signal`, and the health data gains `overdue`.
+- **common** (#PENDING) — `isPageNavigation` and `parsePagePath` tell a page load from an API call
+  and check a configured page; `pageDataRequestOf`, with `PageDataRequest` and
+  `PAGE_DATA_REQUEST_STATE_KEY`, names the page a React Router data request is for.
+- **session-plugin, cli** (#PENDING) — `csrf.signInPage` sends a browser to the sign-in page with
+  `303`, not a 403, when it submits a form after its session ended; new full-stack projects set it.
+  Not breaking: without the option the answer stays 403
+  ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
 
 ### Changed
 
@@ -667,6 +674,13 @@ All notable changes to this project are documented here. The format follows
   overtakes rejects with `RedisQueue is not connected`.
 - **cloudflare-plugin** (#PENDING) — `cacheApiMiddleware` stores nothing for a request that arrives
   inside a database transaction, and says so once.
+- **react-router-plugin, auth-plugin** (#PENDING) — A redirect that middleware, a page policy or
+  `requireAuth({ signInPage })` answers now also works for a link click and a form sent by React
+  Router's client; before, the visitor saw an error page.
+- **react-router-plugin** (#PENDING) — A file in `public/` answers under the plugin's `basename`,
+  and a production start warns when the build still loads its files from `/`.
+- **react-router-plugin** (#PENDING) — A page response without a body no longer states a content
+  type, or a length of 0 for `HEAD`, that it was not given.
 - **cli** (#PENDING) — `setu add mail` and `setu add vector-store` name the variables they did not
   write to a dotenv file, and why. `setu add database` with Drizzle says so when the CLI cannot tell
   which dotenv file the application loads.

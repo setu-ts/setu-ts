@@ -797,6 +797,18 @@ On Node, `runtime.exit()` drops stdout output that a slow log reader has not tak
 entry in [the deployment guide](deployment.md#graceful-shutdown), copy `flushOutput`, the signal
 loop and the startup `catch` into your `main.ts`.
 
+### Send an expired form to the sign-in page (`csrf.signInPage`)
+
+**Who:** applications whose visitors sign in and submit forms, on `@setu-ts/session-plugin`.
+
+A form sent after the session ended still answers `403` until you name the sign-in page. In a
+full-stack project, add `signInPage` to the `csrf` block under `session` in `setu.config.ts`, and
+keep an `exclude` that is already there:
+
+```ts
+csrf: { signInPage: '/login' },
+```
+
 ### Let `dev.ts` finish its shutdown on `SIGTERM`
 
 **Who:** full-stack projects on Node, Bun or Deno, whose `dev.ts` the CLI wrote earlier.
