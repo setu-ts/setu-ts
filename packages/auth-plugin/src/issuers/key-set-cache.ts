@@ -349,9 +349,7 @@ export class IssuerKeySet {
       await this.#discoveryInflight;
       return;
     }
-    // The login route is unauthenticated, so it gets the key set's cooldown:
-    // once an attempt has failed, a stream of logins cannot become a stream of
-    // fetches.
+    // The login route shares the key set's cooldown.
     const usable = this.#discoveryUsable(now);
     if (
       this.#discoveryAttemptAt !== null &&

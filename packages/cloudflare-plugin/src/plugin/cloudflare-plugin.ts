@@ -55,7 +55,7 @@ const DEFAULT_REALTIME_TOPIC = 'realtime';
  *
  * const app = createApplication({
  *   plugins: [
- *     RuntimePlugin({ env }),
+ *     RuntimePlugin({ env, waitUntil }),
  *     CloudflarePlugin({
  *       env,
  *       waitUntil,

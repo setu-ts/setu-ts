@@ -64,7 +64,7 @@ export interface QueueHandlerOptions {
  * // binding for the dead-letter queue, or `false` to discard.
  * const app = createApplication({
  *   plugins: [
- *     RuntimePlugin({ env }),
+ *     RuntimePlugin({ env, waitUntil }),
  *     CloudflarePlugin({ env, queue: { binding: 'JOBS', deadLetterQueue: 'JOBS_DLQ' } }),
  *   ],
  * });

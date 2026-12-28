@@ -217,7 +217,7 @@ export interface WorkersBrokerOptions {
  * ```typescript
  * const app = createApplication({
  *   plugins: [
- *     RuntimePlugin({ env }),
+ *     RuntimePlugin({ env, waitUntil }),
  *     CloudflarePlugin({ env, messaging: { binding: 'MESSAGES' } }),
  *   ],
  * });

@@ -1112,8 +1112,8 @@ cancel-then-cleanup chain when a client leaves a streamed body, a late asynchron
 handler still running after an early response with its cleanups, and the cleanups of a request whose
 error responder threw. A missing or throwing `waitUntil` loses only the extension, never the
 cleanup. `CloudflarePlugin` uses it when its own `waitUntil` option is omitted; an explicit option
-wins. Trace exports, mail events, auth events, password reset mails and stale cache refreshes use it
-too.
+wins. Trace exports, mail events, auth events, password reset mails, stale cache refreshes and
+signing-key refreshes use it too.
 
 `onSignal` registers a process-termination handler so an application can run `app.stop()` — its
 shutdown hooks, discovery deregistration, and broker disconnects — before the process dies. Handlers
@@ -16438,7 +16438,7 @@ The discovery service caches reachability for 5 s, coalesces concurrent reads (e
 and bounds each probe at 2 s; a hung or rejecting probe reports `false`. Consul and Kubernetes probe
 requests carry an `AbortSignal` aborted after 2 s by runtime timers, cleared on completion. Health
 reads issue at most one backend probe request per 5 s window per service instance; on Workers, reads
-that overlap before the first answer each issue one. Before M113b, the detached provider call threw
+that overlap without a cached outcome each issue one. Before M113b, the detached provider call threw
 before I/O and issued none.
 
 Turns a logical service name into a reachable address, balances across the instances behind it, and

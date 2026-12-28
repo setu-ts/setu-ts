@@ -440,7 +440,7 @@ The discovery service caches reachability for 5 s, coalesces concurrent reads (e
 Workers), and bounds each probe at 2 s; a hung or rejecting probe reports `false`. Consul and
 Kubernetes probe requests carry an `AbortSignal` aborted after 2 s by runtime timers, cleared on
 completion. Health reads issue at most one backend probe request per 5 s window per service
-instance; on Workers, reads that overlap before the first answer each issue one. Before M113b, the
+instance; on Workers, reads that overlap without a cached outcome each issue one. Before M113b, the
 detached provider call threw before I/O and issued none.
 
 Watch lookup and cache ordering: DNS polling keeps at most one raw resolver lookup pending per

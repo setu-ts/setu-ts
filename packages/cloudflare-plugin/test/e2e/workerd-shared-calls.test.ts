@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { projectFiles, resolveHost } from '../../../cli/src/templates/project-files.ts';
 import { REST_TEMPLATE } from '../../../cli/src/templates/rest.ts';
@@ -350,6 +351,8 @@ const config :Workerd.Config = (
       await openingRequest('/', '', current.firstHit.promise, target);
 
       const waiting = request();
+      // Time for the request to arrive, so it waits for the startup.
+      await delay(200);
       release.resolve();
       const served = await waiting;
       expect(served.status, output).toBe(200);

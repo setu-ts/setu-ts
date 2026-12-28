@@ -22,7 +22,7 @@ const cron = new WorkersCron().on('*/5 * * * *', () => {
   return Promise.resolve();
 });
 
-const workerHandler = createWorkerHandler(createApp, waitUntil);
+const workerHandler = createWorkerHandler((env) => createApp(env, waitUntil), waitUntil);
 
 /**
  * The Durable Object that holds request/reply inboxes.

@@ -145,7 +145,7 @@ afterEach(() => {
  */
 async function loadEntry(
   queue = false,
-): Promise<{ worker: WorkerModule['default']; log: BootLog }> {
+): Promise<{ worker: WorkerModule['default']; log: BootLog; kept: readonly unknown[] }> {
   const dir = await tempDir({ prefix: 'workers-entry-' });
   tempDirs.push(dir);
   await nodeFs.mkdir(`${dir}/src`);
@@ -170,7 +170,7 @@ export const createMessagingHandler = createQueueHandler;
   await nodeFs.writeFile(`${dir}/src/index.ts`, rendered);
   await nodeFs.writeFile(
     `${dir}/src/cloudflare-workers-stub.mjs`,
-    'export function waitUntil() {}\n',
+    'export const kept = [];\nexport function waitUntil(promise) {\n  kept.push(promise);\n}\n',
   );
   await nodeFs.writeFile(
     `${dir}/setu.config.ts`,
@@ -212,7 +212,10 @@ export function createApp(env: Record<string, unknown>) {
   );
   const entry = (await import(`file://${dir}/src/index.ts`)) as WorkerModule;
   const config = (await import(`file://${dir}/setu.config.ts`)) as { log: BootLog };
-  return { worker: entry.default, log: config.log };
+  const platform = (await import(`file://${dir}/src/cloudflare-workers-stub.mjs`)) as {
+    kept: readonly unknown[];
+  };
+  return { worker: entry.default, log: config.log, kept: platform.kept };
 }
 
 /** Lets pending boots and best-effort `stop()` calls settle. */
@@ -371,6 +374,15 @@ describe('generated Workers entry keeps one app per binding environment', () => 
     expect(await body(worker, env)).toBe('x');
     expect(log.built).toEqual(['x', 'a', 'b', 'x']);
   });
+});
+
+it('hands each startup to waitUntil once', async () => {
+  const { worker, kept } = await loadEntry();
+  const env = { NAME: 'a', SLOW: true };
+  await Promise.all([body(worker, env), body(worker, env)]);
+  expect(kept).toHaveLength(1);
+  expect(await body(worker, { NAME: 'b' })).toBe('b');
+  expect(kept).toHaveLength(2);
 });
 
 describe('a startup the request cannot wait for', () => {
