@@ -392,7 +392,7 @@ All notable changes to this project are documented here. The format follows
 - **idempotency-plugin** (#663) — The Redis store closes a client made by `fromNodeRedis(() => ...)`
   when the application stops; it kept the process running.
 - **auth-plugin** (#662) — Stricter validation of identity values, options, keys, and provider and
-  store answers; `503` while a sign-in store is down.
+  store answers; `503` when a sign-in check cannot answer.
 - **cli** (#665) — In a new full-stack project, the sign-in guard and the README say how to answer
   `503` or `500` for a sign-in that could not be checked.
 - **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
