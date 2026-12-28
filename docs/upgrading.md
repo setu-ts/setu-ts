@@ -147,15 +147,14 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
   must pass on `setNow`.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
 
-### Sign out with destroy() or clear()
+### Sign out with `destroy()` or `clear()`
 
 **Who:** applications with `SessionPlugin({ store })` that sign out with `session.delete('user')`.
 
-Deleting the last key keeps the session in the store, empty. The session keeps its id, and a
-`regenerate()` running at the same time can keep the visitor signed in. To sign out, call
+Deleting the last key keeps the session in the store, empty, and is no sign-out. To sign out, call
 `destroy()`, or `clear()` without setting a key after it. `@setu-ts/auth-plugin` already does.
 
-### Keep sessions in a store that does not evict them
+### Keep `regenerate()` sessions in a store that does not evict them
 
 **Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'`, or call
 `regenerate()` or `setPersistence()`, directly or through `@setu-ts/auth-plugin` sign-in.
@@ -2536,7 +2535,7 @@ below 10 (or 125) if it must run first.
 
 - A commit writes this request's changes onto the current row; set `storeCommit: 'snapshot'` to keep
   writing the whole payload. A commit whose row is gone is refused (with `'snapshot'`, and for
-  `regenerate()`, [since 0.15.0](#keep-sessions-in-a-store-that-does-not-evict-them)).
+  `regenerate()`, [since 0.15.0](#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
 - A sign-out or regeneration writes a `revoked:<id>` or `superseded:<id>` marker beside the session
   rows, so a custom `ISessionStore` sees those ids; a commit finding its session revoked is refused
   and sends no cookie.

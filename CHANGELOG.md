@@ -139,7 +139,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — session-plugin** (PR pending) — A commit whose session row is gone is refused also
   with `storeCommit: 'snapshot'` and for `regenerate()`, unless another `regenerate()` has already
   moved the session to a new id and no sign-out there is seen
-  ([upgrade step](docs/upgrading.md#keep-sessions-in-a-store-that-does-not-evict-them)).
+  ([upgrade step](docs/upgrading.md#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
 - **BREAKING — session-plugin** (PR pending) — Deleting the last key of a stored session no longer
   ends it; `destroy()` does, and a `clear()`, `regenerate()` or `setPersistence()` that leaves no
   application key ([upgrade step](docs/upgrading.md#sign-out-with-destroy-or-clear)).
@@ -463,7 +463,7 @@ All notable changes to this project are documented here. The format follows
 - **session-plugin** (PR pending) — A sign-out, or a `regenerate()` whose delete of the old session
   fails, still attempts its remaining steps, then throws the first error.
 - **session-plugin** (PR pending) — When two overlapping `regenerate()` calls renew one session, a
-  sign-out reaches both renewed sessions (the README names the limits).
+  sign-out reaches both renewed sessions. At most 16 stay linked (the README names the limits).
 - **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
   another `regenerate()` had renewed it.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
