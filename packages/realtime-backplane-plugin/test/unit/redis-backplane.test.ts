@@ -1758,7 +1758,9 @@ describe('RedisBackplane owned publisher readiness (M139f X3-3)', () => {
       'the publisher was not ready within 20 ms',
     );
     expect(clients[0]!.eventListeners.get('ready')).toHaveLength(0);
-    expect(clients.map((client) => client.quitCount)).toEqual([1, 1]);
+    // The publisher never became ready, so it is disconnected without a QUIT.
+    expect(clients.map((client) => client.quitCount)).toEqual([0, 1]);
+    expect(clients.map((client) => client.disconnectCount)).toEqual([1, 0]);
   });
 
   it('fails the open when the built publisher has already ended (M139f re-audit L-4.1)', async () => {

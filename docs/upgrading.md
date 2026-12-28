@@ -230,6 +230,25 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
   must pass on `setNow`.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
 
+### Sign out with `destroy()` or `clear()`
+
+**Who:** applications with `SessionPlugin({ store })` that sign out with `session.delete('user')`.
+
+Deleting the last key keeps the session in the store, empty, and is no sign-out. To sign out, call
+`destroy()`, or `clear()` without setting a key after it. `@setu-ts/auth-plugin` already does.
+
+### Keep `regenerate()` sessions in a store that does not evict them
+
+**Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'`, or call
+`regenerate()` or `setPersistence()`, directly or through `@setu-ts/auth-plugin` sign-in.
+
+A request no longer writes back a session whose row is gone; the visitor is signed out. The
+exception is a request that calls `regenerate()` or `setPersistence()` itself after another one has
+already moved the session to a new id, when no sign-out there is seen. If another request called
+`regenerate()` and its handler then threw, a second `regenerate()` is refused too, and the visitor
+signs in again. Use Redis with `noeviction`, or a dedicated instance, so that no row disappears
+early.
+
 ### `where` values are plain values
 
 **Who:** applications that put an array, a plain object, a `Map`, a `Set`, a promise or un-awaited
@@ -2778,8 +2797,9 @@ below 10 (or 125) if it must run first.
 
 **Who:** applications on the session store strategy (`@setu-ts/session-plugin`).
 
-- A commit writes this request's changes onto the current row, and a commit whose row is gone is
-  refused; set `storeCommit: 'snapshot'` to keep writing the whole payload.
+- A commit writes this request's changes onto the current row; set `storeCommit: 'snapshot'` to keep
+  writing the whole payload. A commit whose row is gone is refused (with `'snapshot'`, and for
+  `regenerate()`, [since 0.15.0](#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
 - A sign-out or regeneration writes a `revoked:<id>` or `superseded:<id>` marker beside the session
   rows, so a custom `ISessionStore` sees those ids; a commit finding its session revoked is refused
   and sends no cookie.

@@ -445,12 +445,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     this.#watch = undefined;
     const client = this.#client;
     if (client && (this.#injectedClient === undefined || closesGivenRedisClient(client))) {
-      await withDeadline(() => closeOwnedRedisClient(client, this.#ready), {
+      await closeOwnedRedisClient(client, this.#ready, {
         timeoutMs: QUIT_MS,
-        onTimeout: () => {
-          forceClose(client);
-          return new Error(`Redis did not answer QUIT within ${QUIT_MS} ms`);
-        },
         timing: resolveProbeTiming(this.#runtime),
       }).catch(note);
     }

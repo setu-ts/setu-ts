@@ -14,6 +14,7 @@
 import type { ILogger, IRequestContext, IResponse, MiddlewareFunction } from '@setu-ts/common';
 import {
   accessWasDecided,
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   optionChecks,
@@ -165,7 +166,8 @@ function defaultKey(ctx: IRequestContext, scope: ResponseScope): string | undefi
  * - `assessCacheability` found a refusal: `put` would have thrown, or the response says that it
  *   must not be reused, or its `Vary` names a request header that neither the key nor the rule for
  *   credentials covers;
- * - the response belongs to one visitor, or the tenant or the locale changed after the lookup.
+ * - the response belongs to one visitor, or the tenant or the locale changed after the lookup;
+ * - the caller's authentication could not be checked on this request.
  *
  * Two platform properties are worth knowing before relying on this:
  * `caches.default` is **per-datacenter**, so it is a latency optimisation and
@@ -288,6 +290,7 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
       headers,
       judgement,
       perVisitor: ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true,
+      authenticationFailed: ctx.state.has(AUTHENTICATION_FAILURE_STATE_KEY),
       // How long an entry stays fresh is the platform's own rule.
       freshSeconds: undefined,
       credential: credentialOf(ctx),

@@ -232,6 +232,27 @@ describe('a client without duplicate() whose logger throws', () => {
   });
 });
 
+describe('a duplicate that does not answer QUIT', () => {
+  it('is disconnected once, after a second', async () => {
+    const { clock, main, broker } = await connected();
+    main.prepare = (reader) => {
+      reader.quit.mockImplementation(() => {
+        reader.closed.push('quit');
+        return new Promise<void>(() => {});
+      });
+    };
+    await broker.subscribe('t', () => {});
+    await clock.advance(100);
+    const closing = broker.disconnect();
+    main.readers[0]!.reads[0]!.answer.resolve(null);
+    await clock.advance(1);
+    expect(main.readers[0]!.closed).toEqual(['quit']);
+    await clock.advance(1000);
+    await closing;
+    expect(main.readers[0]!.closed).toEqual(['quit', 'disconnect']);
+  });
+});
+
 describe('a duplicate that has no disconnect()', () => {
   const quitOnly = (quit?: () => Promise<void>) => (reader: ReaderConnection) => {
     Object.defineProperty(reader, 'disconnect', { value: undefined });

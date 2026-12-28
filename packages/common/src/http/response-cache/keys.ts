@@ -14,6 +14,9 @@ const VARIANT_PREFIX = 'setu:response-variant:1|';
 /** The longest request value a variant may depend on. */
 const MAX_VARY_VALUE_LENGTH = 1_024;
 
+/** The HTTP token grammar: the only names `Headers.get` answers without throwing. */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
 /** A value that tells responses apart. */
 export type ResponseCacheVaryValue = string | number | boolean | undefined;
 
@@ -86,7 +89,8 @@ export function varyNames(vary: string | null, localeInKey = false): readonly st
  * @param names - The names, from {@linkcode varyNames}
  * @param headers - The request headers
  * @param subtle - Web Crypto, for the SHA-256 of the values
- * @returns The key, or `undefined` when a value is too long to depend on
+ * @returns The key, or `undefined` when a name is not a valid header name, or a value is too long
+ *   to depend on
  * @since 0.15.0
  */
 export async function variantKey(
@@ -98,6 +102,7 @@ export async function variantKey(
 ): Promise<string | undefined> {
   let material = `${names.length}|`;
   for (const name of names) {
+    if (!HEADER_NAME.test(name)) return undefined;
     const value = headers.get(name);
     if (value !== null && value.length > MAX_VARY_VALUE_LENGTH) return undefined;
     material += part(name) + part(value ?? undefined);

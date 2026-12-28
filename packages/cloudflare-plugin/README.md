@@ -354,11 +354,11 @@ SessionPlugin({
 
 **KV is outside the session plugin's revocation guarantee.** Workers KV is eventually consistent:
 Cloudflare says a change "may take up to 60 seconds or more to be visible in other global network
-locations". The session plugin's revocation markers (`revoked:<id>`, `superseded:<id>`) are KV
-writes too, so a logout or `regenerate()` may not yet be visible to a request served elsewhere, and
-a revoked session can be used there for that long. Use a Durable Object-backed store where a logout
-must hold everywhere at once. `KvCacheStore` under `cacheMiddleware` has the same delay for replayed
-entries.
+locations". The session plugin's revocation markers and links (`revoked:<id>`, `superseded:<id>`,
+`successor:<id>`) are KV writes too, so a logout or `regenerate()` may not yet be visible to a
+request served elsewhere, and a revoked session can be used there for that long. Use a Durable
+Object-backed store where a logout must hold everywhere at once. `KvCacheStore` under
+`cacheMiddleware` has the same delay for replayed entries.
 
 ## D1
 
@@ -810,9 +810,10 @@ app.router.get('/invoices/:id', {
   `X-API-Key`, a header named in `credentialHeaders`, a cookie (any by default; `credentialCookies`
   names the ones that count), a signed-in principal, or a guard's decision. A request carrying any
   cookie at all is never served an entry that varies on `Cookie`. A response the session plugin
-  marked as one visitor's is never stored. Because the key is the URL, `Vary` cannot keep entries
-  apart here, so the rule is checked when an entry is read as well as when it is written.
-  `ttlSeconds` adds `max-age` only, never `public`. Cloudflare's Cache API page suggests
+  marked as one visitor's is never stored, nor is one to a request whose authentication could not be
+  checked, or gave an unusable user. Because the key is the URL, `Vary` cannot keep entries apart
+  here, so the rule is checked when an entry is read as well as when it is written. `ttlSeconds`
+  adds `max-age` only, never `public`. Cloudflare's Cache API page suggests
   `Cache-Control: private=Set-Cookie` to cache a response that sets a cookie; here that response is
   not stored (any `private` refuses it), and the middleware warns once naming the header. Drop
   `Set-Cookie` from cacheable responses instead.

@@ -104,7 +104,8 @@ Connection errors of both built and injected Redis clients go to the application
 error of an outage at `warn`, identical repeats at `debug`, the recovery at `info` — instead of
 `ioredis` printing every reconnect failure to `console.error`. Both pairs get reporting watches,
 removed on close. Set `connectionErrorReporter` to route them elsewhere. `close()` leaves the topic,
-and QUITs a pair the plugin built; a failed QUIT falls back to `disconnect()`. An injected pair
+and QUITs a pair the plugin built; a QUIT that fails or is not answered within 5 seconds falls back
+to `disconnect()`, and a connection that is not ready is disconnected at once. An injected pair
 stays open for your application on every path, so close it yourself. The exception is
 `fromNodeRedis(() => ...)`: the plugin created that client, so it closes it. A cancelled, failed or
 timed-out open stops waiting, removes its own listeners and watches, and undoes a late subscription
@@ -224,23 +225,22 @@ On `'redis'`, a frame published while a connection is down is lost:
 - **A publish before `connect()` or after `close()` rejects** rather than resolving, so a frame sent
   nowhere reads as a failure. Earlier releases resolved it without sending.
 - **`close()` after a successful backplane open releases both clients the plugin created, even
-  during an outage.** Each step runs even when an earlier one fails, a connection whose QUIT fails
-  is force-closed through `disconnect()` (without it, ioredis reconnects and re-subscribes once an
-  unreachable server returns), and the first failure is rethrown afterwards, so a shutdown during an
-  outage is reported rather than leaving connections reconnecting behind it. For built clients,
-  against a silent server each step waits out the command timeout, so `close()` can take about three
-  of them (≈45 s at the default); lower `commandTimeoutMs` if that exceeds your shutdown grace
-  period. An injected client keeps its own command settings after connect, so this option does not
-  bound the UNSUBSCRIBE that `close()` sends on it.
+  during an outage.** Each step runs even when an earlier one fails, a connection whose QUIT fails,
+  or that is not ready, is force-closed through `disconnect()` (without it, ioredis reconnects and
+  re-subscribes once an unreachable server returns), and the first failure is rethrown afterwards,
+  so a shutdown during an outage is reported rather than leaving connections reconnecting behind it.
+  UNSUBSCRIBE and each QUIT wait at most 5 seconds (or `commandTimeoutMs`, when shorter, on a built
+  client), so `close()` takes at most about 15 seconds against a silent server.
 - **`close()` ends an open still waiting on SUBSCRIBE, with a finite bound or with
   `commandTimeoutMs: 0`.** It cancels the wait and force-disconnects owned connections. An open
   overtaken later, during the publisher-ready wait, bypasses waiting on UNSUBSCRIBE or QUIT only
   with `commandTimeoutMs: 0`. With a finite bound, it awaits unsubscribe and discards the owned
-  connections through QUIT, falling back to disconnect if QUIT fails. An injected pair is never
-  disconnected or QUIT, except clients from `fromNodeRedis(() => client)`, which the backplane
-  created; the backplane removes its listeners and watches and undoes a late subscription unless a
-  newer open uses the subscriber. Redis `connect()` then resolves without a backplane connection, as
-  it does for any open a `close()` overtakes.
+  connections through QUIT, falling back to disconnect if QUIT fails or takes 5 seconds; a
+  connection that is not ready is disconnected at once. An injected pair is never disconnected or
+  QUIT, except clients from `fromNodeRedis(() => client)`, which the backplane created; the
+  backplane removes its listeners and watches and undoes a late subscription unless a newer open
+  uses the subscriber. Redis `connect()` then resolves without a backplane connection, as it does
+  for any open a `close()` overtakes.
 - **A timed-out publish may still be sent.** A publish rejected by the command timeout was already
   written to a connection that looked healthy, and can reach Redis afterward (measured against a
   paused server). A caller that retries a rejected publish may therefore deliver that frame twice;

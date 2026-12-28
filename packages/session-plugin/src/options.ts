@@ -217,7 +217,8 @@ export interface SessionPluginOptions {
    * How a store commit writes a session restored from the store. `'changes'` (default) reads the
    * current row and writes it with this request's changes applied, so a concurrent request's keys
    * survive and a key it deleted stays deleted; a missing row refuses the commit. `'snapshot'`
-   * writes this request's whole payload, for an application whose keys must change together.
+   * writes this request's whole payload, for an application whose keys must change together; since
+   * 0.15.0 a missing row refuses that commit too.
    *
    * Neither mode is a transaction: concurrent changes to ONE key keep the last writer's, and two
    * commits that interleave between one's read and its write can still lose a key.

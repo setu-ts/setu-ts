@@ -9,10 +9,12 @@
 
 import {
   attachConnectionErrorReporter,
+  closeOwnedRedisClient,
   deadlineRangeError,
   isConnectionFault,
   OptionalDependencyUnavailableError,
   watchConnection,
+  withDeadline,
 } from '@setu-ts/common';
 import type { ConnectionWatch } from '@setu-ts/common';
 import type { ConnectionErrorReporter, IRuntimeServices } from '@setu-ts/common';
@@ -133,6 +135,8 @@ export class RedisRateLimitStore implements RateLimitStore {
   #watch: ConnectionWatch | undefined;
   /** The in-flight first resolution, shared by concurrent first requests. */
   #resolving: Promise<IRateLimitRedisClient> | undefined;
+  /** The in-flight close, shared by concurrent disconnect calls. */
+  #closing: Promise<void> | undefined;
   #url: string;
   #injectedClient: IRateLimitRedisClient | undefined;
   #runtime: IRuntimeServices;
@@ -213,11 +217,15 @@ export class RedisRateLimitStore implements RateLimitStore {
         this.#watch?.detach();
         this.#watch = watch;
       },
-    ).finally(() => {
-      this.#resolving = undefined;
-    });
-    this.#client = await this.#resolving;
-    return this.#client;
+    )
+      .then((client) => {
+        this.#client = client;
+        return client;
+      })
+      .finally(() => {
+        this.#resolving = undefined;
+      });
+    return await this.#resolving;
   }
 
   async increment(key: string, windowMs: number): Promise<RateLimitResult> {
@@ -263,21 +271,54 @@ export class RedisRateLimitStore implements RateLimitStore {
   }
 
   /**
-   * Close the Redis connection (calls QUIT).
+   * Closes the client this store has used, waiting up to 5000 ms for a first
+   * client still being resolved. An open client gets QUIT, and is ended with
+   * its `disconnect()` when it refuses that or does not answer within 5
+   * seconds. One that is not connected is ended at once. A resolution that
+   * fails leaves nothing to close, and a client that arrives after the 5000 ms
+   * is closed when it does. Concurrent calls share one close. A call after a
+   * finished close does nothing; one after the 5000 ms waits for the client again.
+   *
+   * @throws What QUIT rejected with, an error naming the 5 seconds, or an error
+   *   when the first client was not created within 5000 ms
    */
   async disconnect(): Promise<void> {
-    // Detached only after QUIT, in a finally: an ioredis client with no
-    // 'error' listener prints QUIT's EPIPE on an unreachable server to the
-    // console (M131a re-audit N-4), and a shared injected client must not report
-    // into this stopped component afterwards.
-    const watch = this.#watch;
-    this.#watch = undefined;
-    try {
-      if (this.#client !== null) {
-        await this.#client.quit();
-        this.#client = null;
+    this.#closing ??= this.#close().finally(() => {
+      this.#closing = undefined;
+    });
+    await this.#closing;
+  }
+
+  /** Closes the resolved client, or waits for a pending first resolution first. */
+  async #close(): Promise<void> {
+    const resolving = this.#resolving;
+    if (this.#client === null && resolving !== undefined) {
+      const timeoutError = new Error('The Redis client was not created within 5000 ms');
+      try {
+        await withDeadline(() => resolving, {
+          timeoutMs: 5_000,
+          onTimeout: () => timeoutError,
+        });
+      } catch (error) {
+        if (error !== timeoutError) {
+          // The first resolution rejected, so there is no client to close.
+          return;
+        }
+        // The client may still arrive later; close it then, since nobody else will.
+        void resolving.then(() => this.disconnect()).catch(() => undefined);
+        throw timeoutError;
       }
+    }
+    // Read after waiting: an injected client's watch is attached during resolution.
+    const watch = this.#watch;
+    const client = this.#client;
+    try {
+      if (client !== null) await closeOwnedRedisClient(client);
     } finally {
+      // The client stays until here so a request during the close cannot open another.
+      // Detach the watch only after QUIT, so a stopped component gets no further reports.
+      this.#client = null;
+      this.#watch = undefined;
       watch?.detach();
     }
   }

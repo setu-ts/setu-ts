@@ -100,4 +100,15 @@ describe('the key of a variant', () => {
     expect(await variant(['accept'], { accept: 'a'.repeat(1_024) })).toBeDefined();
     expect(await variant(['accept'], { accept: 'a'.repeat(1_025) })).toBeUndefined();
   });
+
+  it.each(['a b', 'ä', 'a:b', 'a\nb'])(
+    'is undefined for a name that is no header name %j',
+    async (name) => {
+      expect(await variant([name], {})).toBeUndefined();
+    },
+  );
+
+  it('still answers a valid name however unusual', async () => {
+    expect(await variant(['x-a!'], { 'x-a!': 'v' })).toBeDefined();
+  });
 });

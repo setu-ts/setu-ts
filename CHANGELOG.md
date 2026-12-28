@@ -221,6 +221,13 @@ All notable changes to this project are documented here. The format follows
   Router's `prerender` option in `react-router.config.ts`, given to the default loader or, in
   production, returned as `pageRoutes`
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
+- **BREAKING — session-plugin** (PR pending) — A commit whose session row is gone is refused also
+  with `storeCommit: 'snapshot'`, and for `regenerate()`. A `regenerate()` still commits when
+  another one has already moved the session to a new id and no sign-out there is seen
+  ([upgrade step](docs/upgrading.md#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
+- **BREAKING — session-plugin** (PR pending) — Deleting the last key of a stored session no longer
+  ends it; `destroy()` does, and a `clear()`, `regenerate()` or `setPersistence()` that leaves no
+  application key ([upgrade step](docs/upgrading.md#sign-out-with-destroy-or-clear)).
 
 - **BREAKING — messaging-plugin** (PR pending) — On Redis Streams, a group with `dead` as a whole
   part before another part, such as `a.dead.b`, keeps its failed messages in a stream of its own,
@@ -651,6 +658,23 @@ All notable changes to this project are documented here. The format follows
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
   the variable for you to set.
+- **session-plugin** (PR pending) — A sign-out whose cookie names an id already replaced also ends
+  the session it was replaced with, up to 16 `regenerate()` calls later, when the request commits
+  its session, or throws after `clear()` and `regenerate()`.
+- **session-plugin** (PR pending) — A sign-out, or a `regenerate()` whose delete of the old session
+  fails, still attempts its remaining steps, then throws the first error.
+- **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
+  another `regenerate()` had renewed it.
+- **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`
+  store no response to a request whose authentication could not be checked.
+- **common, cache, queue, scheduler, idempotency, auth, realtime-backplane** (PR pending) — Closing
+  a Redis client waits at most 5 seconds for the answer to QUIT and then disconnects it, so a stop
+  no longer hangs on a server that does not answer. The backplane also waits at most 5 seconds for
+  UNSUBSCRIBE. `closeOwnedRedisClient` takes another `timeoutMs` and `timing`.
+- **queue-plugin** (PR pending) — A Redis queue built from a `url` no longer counts as connected
+  after a close that failed, so it can connect again.
+- **auth-plugin** (PR pending) — `RedisRateLimitStore.disconnect()` also closes a client whose first
+  connection is still being opened.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in

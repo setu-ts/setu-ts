@@ -15,6 +15,7 @@
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
   accessWasDecided,
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   ifNoneMatchMatches,
@@ -40,10 +41,11 @@ import {
   servableTo,
 } from '@setu-ts/common/response-cache';
 import type { CachedResponsePayload, CacheMiddlewareOptions } from '../interfaces/index.ts';
+import type { FollowedTransaction } from '../services/cache-service.ts';
 import type { WriteTicket } from '../services/load-registry.ts';
 import { warnSafely } from '../services/write-attempts.ts';
 import type { Placed, Variants } from '../services/response-store.ts';
-import { loggerOf, ResponseStore } from '../services/response-store.ts';
+import { followTransaction, loggerOf, ResponseStore } from '../services/response-store.ts';
 import { requestCacheKey } from '../utils/cache-key.ts';
 import type { StoredResponse } from '../utils/cache-payload.ts';
 import { encodeBody } from '../utils/cache-payload.ts';
@@ -81,6 +83,8 @@ interface Exchange {
   readonly next: () => Promise<void>;
   readonly settings: Settings;
   readonly responses: ResponseStore;
+  /** The transaction the request came in; it may end before the lookup or the handler does. */
+  readonly transaction: FollowedTransaction | undefined;
   readonly key: string;
   /** The response headers set before the cache. */
   readonly before: Headers;
@@ -123,11 +127,16 @@ export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFun
   };
 
   const middleware: MiddlewareFunction = async (ctx, next) => {
+    if (!CACHEABLE_METHODS.has(ctx.request.method.toUpperCase())) {
+      await next();
+      return;
+    }
+    // Before the first wait: the transaction may end while a callback runs.
+    const transaction = followTransaction(ctx, token);
     if (
-      !CACHEABLE_METHODS.has(ctx.request.method.toUpperCase()) ||
-      (await rules.bypass(ctx, (message) =>
+      await rules.bypass(ctx, (message) =>
         warnSafely(loggerOf(ctx), message, { path: ctx.request.path }),
-      ))
+      )
     ) {
       await next();
       return;
@@ -138,6 +147,7 @@ export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFun
       next,
       settings,
       responses: new ResponseStore(ctx, token),
+      transaction,
       key,
       before: new Headers(ctx.response.snapshot().headers),
       scope,
@@ -223,9 +233,8 @@ async function runHandler(
   known: Variants | undefined,
   shared?: WriteTicket,
 ): Promise<Shareable | undefined> {
-  const { ctx, next, settings, responses, key, before, scope } = exchange;
+  const { ctx, next, settings, responses, transaction, key, before, scope } = exchange;
   return await responses.withTicket(key, async (own) => {
-    const transaction = responses.followTransaction();
     await next();
     const snapshot = ctx.response.snapshot();
     // Judged as varying on `Cookie` when a component said so; the live response is not changed.
@@ -243,6 +252,7 @@ async function runHandler(
       headers: snapshot.headers,
       judgement,
       perVisitor: ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true,
+      authenticationFailed: ctx.state.has(AUTHENTICATION_FAILURE_STATE_KEY),
       freshSeconds,
       credential: credentialOf(ctx, settings),
       credentialHeaders: settings.credentialHeaders,

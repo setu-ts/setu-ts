@@ -58,13 +58,13 @@ describe('cachedResponseKey', () => {
       cachedResponseKey(url, { tenantId: 'acme' }),
       cachedResponseKey(url, { tenantId: '' }),
       cachedResponseKey(url, { locale: 'acme' }),
-      cachedResponseKey(url, { vary: [] }),
       cachedResponseKey(url, { vary: ['acme'] }),
       cachedResponseKey(url, { vary: ['ac', 'me'] }),
       cachedResponseKey(url, { vary: [''] }),
     ];
+    expect(new Set(keys).size).toBe(keys.length);
     // An empty list and none are the same thing.
-    expect(new Set(keys).size).toBe(keys.length - 1);
+    expect(cachedResponseKey(url, { vary: [] })).toBe(cachedResponseKey(url));
   });
 
   it('gives a key of its own to every combination of values', () => {
