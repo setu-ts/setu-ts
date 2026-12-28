@@ -65,19 +65,19 @@ ends all of that user's sessions on the cookie strategy too. See the auth plugin
 ### Revocation under concurrency
 
 On the store strategy, `destroy()` and `regenerate()` stay in force whatever request on that session
-was already in flight. A `clear()` or a `regenerate()` that leaves no key of your own in a stored
-session counts as a sign-out too. A sign-out writes a marker, `revoked:<id>`, before it deletes the
-row; a regeneration writes `superseded:<old id>` (`revoked:<old id>` when it counts as a sign-out,
-so an in-flight regeneration on the old cookie is refused too). Every commit to a restored session
-writes its row and then reads the markers, and deletes its own write when one is present, so an
-in-flight request cannot put a signed-out session back. A refused commit sends no cookie. A
-regeneration whose source was signed out while it ran (a sign-in or step-up on another tab) is
-refused too, so it cannot carry the old session's data to a fresh id. So is one whose session
-another regeneration had already renewed, when that renewed session was signed out. A regeneration
-that stays in the store also writes a link, `successor:<old id>`, naming the new id, before its
-marker check (a regeneration refused there leaves a link to an id it deleted, which a sign-out
-revokes harmlessly), and a sign-out of the old id also revokes the id it names, along the whole
-chain: a sign-out that lands after a regeneration's marker check therefore still ends the
+was already in flight. A `clear()`, `regenerate()` or `setPersistence()` that leaves no key of your
+own in a stored session counts as a sign-out too. A sign-out writes a marker, `revoked:<id>`, before
+it deletes the row; a regeneration writes `superseded:<old id>` (`revoked:<old id>` when it counts
+as a sign-out, so an in-flight regeneration on the old cookie is refused too). Every commit to a
+restored session writes its row and then reads the markers, and deletes its own write when one is
+present, so an in-flight request cannot put a signed-out session back. A refused commit sends no
+cookie. A regeneration whose source was signed out while it ran (a sign-in or step-up on another
+tab) is refused too, so it cannot carry the old session's data to a fresh id. So is one whose
+session another regeneration had already renewed, when that renewed session was signed out. A
+regeneration that stays in the store also writes a link, `successor:<old id>`, naming the new id,
+before its marker check (a regeneration refused there leaves a link to an id it deleted, which a
+sign-out revokes harmlessly), and a sign-out of the old id also revokes the id it names, along the
+whole chain: a sign-out that lands after a regeneration's marker check therefore still ends the
 regenerated session. So does a sign-out (`destroy()`, or a `clear()` that leaves no key of your own,
 with or without `regenerate()`) whose cookie names an id that was replaced before the request
 arrived, until that cookie's own expiry. Such a cookie restores no session, so it reads nothing, and

@@ -895,7 +895,8 @@ export class SessionService implements ISessionService {
     const now = this.#deps.now();
     const stale = now - (this.#loadedAt.get(session) ?? now) >= this.#config.longestLifetimeMs;
     if (marked || (stale && session.wasRegenerated)) {
-      await this.#removeRow(written, 'revoked');
+      // A commit that only stalled is no sign-out: a sibling that reads the row must not take it so.
+      await this.#removeRow(written, marked ? 'revoked' : 'superseded');
     } else if (stale) {
       // The row is this session's own, shared by every request on it, and no marker can now say
       // whether it was signed out: end it under a `revoked` marker, which every commit and

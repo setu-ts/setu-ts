@@ -72,7 +72,7 @@ async function setUp(options: Partial<SessionPluginOptions> = {}) {
   signIn.session.set('userId', 'u1');
   await signIn.commit();
   const user = async (cookie: string) => (await open(cookie)).session.get('userId');
-  return { store, service, open, user, cookie: signIn.cookie(), id: signIn.session.id };
+  return { store, clock, service, open, user, cookie: signIn.cookie(), id: signIn.session.id };
 }
 
 type Fixture = Awaited<ReturnType<typeof setUp>>;
@@ -304,6 +304,27 @@ describe('a sign-out that left its marker only in the row', () => {
     request.session.set('__setu_marker', 'revoked');
     expect(await request.commit()).toBe('written');
     expect(await f.user(f.cookie)).toBe('u1');
+  });
+});
+
+describe('a regeneration that outlasts the session lifetime and cannot delete its row', () => {
+  it('does not end the session another regeneration had moved to', async () => {
+    const f = await setUp({ rolling: true });
+    const slow = await f.open(f.cookie);
+    f.clock.advance(1_000);
+    const renewed = await renew(f, f.cookie);
+    slow.session.regenerate();
+    const write = f.store.write.bind(f.store);
+    f.store.write = async (key, data, ttlMs) => {
+      await write(key, data, ttlMs);
+      if (key === slow.session.id && data['userId'] === 'u1') f.clock.advance(MAX_AGE_MS - 500);
+    };
+    f.store.fails = (step, key) => step === 'destroy' && key === slow.session.id;
+    await expect(slow.commit()).rejects.toThrow('destroy failed');
+    f.store.fails = () => false;
+    const again = await renew(f, renewed.cookie);
+    expect(await f.user(again.cookie)).toBe('u1');
+    expect(f.store.rows.get(slow.session.id)?.data).toEqual({ __setu_marker: 'superseded' });
   });
 });
 
