@@ -28,7 +28,11 @@ import {
 } from './ast.ts';
 import { findReexportedCreateApp, loadConfigParser, parseFile } from './config-ast.ts';
 import { DEVTOOL_SOURCES_MODULE, GENERATED_PLUGIN_LISTS } from '../constants.ts';
-import { APPLICATION_BUILDERS, applicationOrigin } from './delegated-create-app.ts';
+import {
+  APPLICATION_BUILDERS,
+  applicationOrigin,
+  promiseResolution,
+} from './delegated-create-app.ts';
 import {
   AST_METADATA,
   indexConfigBindings,
@@ -163,10 +167,10 @@ interface WalkFacts {
   readonly scope: ConfigBindings | undefined;
   /** The bindings used in a way that could change the object they hold. */
   readonly changeable: Set<ConfigBinding>;
-  /** The recognised factory calls. */
-  readonly calls: RecognizedCall[];
-  /** The nodes of those calls. */
+  /** The nodes of the recognised factory calls. */
   readonly callNodes: Set<AstNode>;
+  /** The same calls with their names and arguments, by node. */
+  readonly recognized: Map<AstNode, RecognizedCall>;
   readonly localPluginDeclarations: Map<AstNode, boolean>;
   readonly localLoops: Map<ConfigBinding, boolean>;
   /** Options, spreads and list entries read so far, held under {@linkcode SPREAD_WORK_LIMIT}. */
@@ -362,8 +366,8 @@ function collectFacts(
     scope,
     devtoolParameter: candidate === undefined ? undefined : scope?.bindings.get(candidate),
     changeable: new Set(),
-    calls: [],
     callNodes: new Set(),
+    recognized: new Map(),
     localPluginDeclarations: new Map(),
     localLoops: new Map(),
     spreadWork: 0,
@@ -397,10 +401,10 @@ function collectFacts(
           const [options] = call.args;
           if (options !== undefined) facts.appOptions.push(options);
         } else {
-          facts.calls.push(call);
           if (call.name === 'loadConfig') facts.loadCalls.add(node);
         }
         facts.callNodes.add(node);
+        facts.recognized.set(node, call);
       } else {
         const namespace = identifierName(node.callee);
         if (namespace !== undefined && namespaceLocals.has(namespace)) {
@@ -711,10 +715,14 @@ function forwardedOrigin(
 ): ReturnType<typeof applicationOrigin> {
   return findReexportedCreateApp(program, true) === undefined
     ? applicationOrigin(program, new Set(applications), indexed)
-    : 'elsewhere';
+    : { kind: 'elsewhere' };
 }
 
-/** The constructor and all instance members must be visible in this file. */
+/**
+ * Checks a local class declaration or constant class expression used for construction.
+ * Private members are allowed. The class has no superclass or decorators and its
+ * constructor returns no value. The caller checks that its arguments are constants.
+ */
 function isLocalPluginClass(
   declaration: AstNode,
   binding: ConfigBinding,
@@ -735,13 +743,17 @@ function isLocalPluginClass(
   return nodeList(declaration.body.body).every(
     (member) =>
       (member.type === 'ClassProperty' ||
-        (member.type === 'ClassMethod' && member.kind !== 'constructor')) &&
+        member.type === 'ClassPrivateProperty' ||
+        member.type === 'ClassMethod' ||
+        member.type === 'ClassPrivateMethod') &&
       nodeList(member.decorators).length === 0 &&
-      memberKey(member).constant,
+      memberKey(member).constant &&
+      (member.kind !== 'constructor' ||
+        (scope.returns.get(member) ?? []).every((returned) => returned.type === 'ReturnStatement')),
   );
 }
 
-/** Resolves only a direct local factory call or construction in a registration. */
+/** Resolves local factory calls and local construction with constant arguments. */
 function isLocalPluginConstruction(
   value: AstNode,
   scope: ConfigBindings,
@@ -753,8 +765,23 @@ function isLocalPluginConstruction(
   const constructs = value.type === 'NewExpression';
   const declaration = constructs ? binding.classDeclaration : localFunction(binding);
   if (declaration === undefined) return false;
-  if (constructs && (binding.values.length !== 0 || argumentNodes(value).length !== 0))
-    return false;
+  if (constructs) {
+    const ownValue = declaration.type === 'ClassExpression' ? 1 : 0;
+    if (
+      binding.values.length !== ownValue ||
+      !argumentNodes(value).every((arg) => {
+        const followed = followValue(arg, 0, facts);
+        return (
+          followed.kind === 'undefined' ||
+          (followed.kind === 'node' &&
+            CONSTANT_LITERALS.has(followed.node.type) &&
+            (followed.node.type !== 'TemplateLiteral' ||
+              templateCooked(followed.node) !== undefined))
+        );
+      })
+    )
+      return false;
+  }
   if (declaration.async === true || declaration.generator === true) return false;
 
   const cached = facts.localPluginDeclarations.get(declaration);
@@ -836,6 +863,10 @@ function trackedMember(
   const { name, constant } = memberKey(member);
   if (!constant || (name !== undefined && PROMISE_MEMBERS.has(name))) return false;
   const use = outsideValueWrappers(member, scope);
+  const written =
+    use?.parent.type === 'UpdateExpression' ||
+    (use?.parent.type === 'AssignmentExpression' && use.key === 'left') ||
+    (use?.parent.type === 'UnaryExpression' && use.parent.operator === 'delete');
   if (name === 'register') {
     if (
       use === undefined ||
@@ -843,14 +874,9 @@ function trackedMember(
       !localRegistration(use.parent, scope, facts, imports)
     )
       return false;
-    // Registration returns the same application.
     pending.push(use.parent);
   }
-  return (
-    use?.parent.type !== 'UpdateExpression' &&
-    !(use?.parent.type === 'AssignmentExpression' && use.key === 'left') &&
-    !(use?.parent.type === 'UnaryExpression' && use.parent.operator === 'delete')
-  );
+  return !written;
 }
 
 /** Schedules the results of direct calls and checks every other reference to the helper. */
@@ -889,6 +915,10 @@ function followReturnedApplication(
   if (fn.type === 'FunctionDeclaration' && self !== undefined) {
     return localFunction(self) === fn && followFunctionCalls(self, pending, scope, facts);
   }
+  if (outer !== undefined && isCalleeOf(outer.parent, outer.key)) {
+    pending.push(outer.parent);
+    return self === undefined || followFunctionCalls(self, pending, scope, facts);
+  }
   if (outer?.parent.type !== 'ExportDefaultDeclaration') {
     if (outer?.parent.type !== 'VariableDeclarator' || outer.key !== 'init') return false;
     const target = outer.parent.id;
@@ -925,10 +955,7 @@ function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: Imported
     }
     return true;
   };
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (value === undefined || seenNodes.has(value)) continue;
-    seenNodes.add(value);
+  const visit = (value: AstNode): boolean => {
     const position = scope.positions.get(value);
     if (position === undefined) return false;
     const { parent, key, index } = position;
@@ -951,10 +978,19 @@ function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: Imported
     ) {
       if (!trackedMember(parent, pending, scope, facts, imports)) return false;
     } else if (CALL_TYPES.has(parent.type) && key === 'arguments') {
+      if (promiseResolution(parent, scope) !== undefined) {
+        pending.push(parent);
+        return true;
+      }
       let call = localCalls.get(parent);
       if (call === undefined) {
         const callee = isNode(parent.callee) ? unwrapValue(parent.callee) : undefined;
-        const fn = callee === undefined ? undefined : localFunction(scope.bindings.get(callee));
+        const fn =
+          callee === undefined
+            ? undefined
+            : isFunctionNode(callee)
+              ? callee
+              : localFunction(scope.bindings.get(callee));
         if (fn === undefined || facts.argumentReaders.has(fn) || !Array.isArray(fn.params))
           return false;
         call = {
@@ -1003,6 +1039,13 @@ function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: Imported
       (parent.type === 'LogicalExpression' && key === 'left')
     ))
       return false;
+    return true;
+  };
+  while (pending.length > 0) {
+    const value = pending.pop()!;
+    if (seenNodes.has(value)) continue;
+    seenNodes.add(value);
+    if (!visit(value)) return false;
   }
   return true;
 }
@@ -1498,6 +1541,61 @@ function resolveCall(call: RecognizedCall, facts: WalkFacts): CallAnswer {
   return answerOfOptions(configLiteral.literal, facts);
 }
 
+/** Follows references from the exported entry and module-level setup. */
+function reachesNamedPath(
+  program: AstNode,
+  entry: AstNode | ConfigBinding,
+  scope: ConfigBindings,
+  facts: WalkFacts,
+  named: ReadonlySet<AstNode>,
+): boolean {
+  const pending: (AstNode | ConfigBinding)[] = [entry];
+  for (const statement of nodeList(program.body)) {
+    if (statement.type.endsWith('Statement')) pending.push(statement);
+    const declaration =
+      statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+    if (
+      !isNode(declaration) ||
+      declaration.type !== 'VariableDeclaration' ||
+      declaration.kind !== 'const'
+    )
+      continue;
+    for (const declarator of nodeList(declaration.declarations)) {
+      const init = isNode(declarator.init) ? unwrapValue(declarator.init) : undefined;
+      const call =
+        init?.type === 'AwaitExpression' && isNode(init.argument)
+          ? unwrapValue(init.argument)
+          : init;
+      if (call !== undefined && facts.loadCalls.has(call)) pending.push(call);
+    }
+  }
+  const seen = new Set<AstNode | ConfigBinding>();
+  while (pending.length > 0) {
+    const value = pending.pop()!;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (!isNode(value)) {
+      if (value.imported !== undefined) continue;
+      for (const node of value.values) pending.push(node);
+      if (value.fn !== undefined) pending.push(value.fn);
+      if (value.classDeclaration !== undefined) pending.push(value.classDeclaration);
+      continue;
+    }
+    if (isTypeOnlyNode(value)) continue;
+    if (named.has(value)) return true;
+    if (facts.valueReferences.has(value)) {
+      const binding = scope.bindings.get(value);
+      if (binding !== undefined) pending.push(binding);
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (AST_METADATA.has(key)) continue;
+      if (isNode(child)) pending.push(child);
+      else for (const node of nodeList(child)) pending.push(node);
+    }
+  }
+  return false;
+}
+
 /** An answer that is certain. */
 type Definite =
   { readonly kind: 'paths'; readonly paths: readonly string[] } | { readonly kind: 'absent' };
@@ -1523,8 +1621,9 @@ function sameDeclaration(left: Definite, right: Definite): boolean {
  *
  * - `paths` means the loading options establish the same validated literal
  *   path or ordered list, and the exported application, when present, can
- *   be followed to recognised builders called in this file. A possibly unset
- *   instance must have a matching fallback path.
+ *   be followed to recognised builders called here. A loading call naming the
+ *   path must be reachable from that entry or from module-level setup.
+ *   A possibly unset instance must have a matching fallback path.
  * - `absent` means the file is empty, or it builds the application here with
  *   visible options and plugin lists, and the loading calls establish no
  *   path. Application aliases and helper results may be used through visible
@@ -1625,12 +1724,15 @@ export async function envFileDeclaration(
   );
   if (facts.misused || shadowed) return { kind: 'unreadable' };
   const hasApplication = facts.applications.length > 0;
-  if (forwardedOrigin(parsed.program, facts.applications, indexed) !== 'local')
-    return { kind: 'unreadable' };
+  const origin = forwardedOrigin(parsed.program, facts.applications, indexed);
+  if (origin.kind !== 'local') return { kind: 'unreadable' };
   const answers: CallAnswer[] = [];
-  for (const call of facts.calls) {
+  const named = new Set<AstNode>();
+  for (const [node, call] of facts.recognized) {
+    if (call.name === 'createApplication') continue;
     const answer = resolveCall(call, facts);
     if (answer.kind === 'unreadable') return { kind: 'unreadable' };
+    if (answer.kind === 'paths') named.add(node);
     answers.push(answer);
   }
   const definite = answers.filter(
@@ -1673,6 +1775,13 @@ export async function envFileDeclaration(
       !usesAreLocal(indexed, facts, imports))
   )
     return { kind: 'unreadable' };
+  if (
+    result.kind === 'paths' &&
+    indexed !== undefined &&
+    origin.entry !== undefined &&
+    !reachesNamedPath(parsed.program, origin.entry, indexed, facts, named)
+  )
+    return { kind: 'unreadable' };
   // Another use of the name could change what the application loads, so it
   // forbids `absent` — only a certain `paths` answer may ignore it.
   if (result.kind !== 'paths' && [...facts.nameUses].some((use) => !facts.answered.has(use)))
@@ -1691,7 +1800,6 @@ export async function envFileDeclaration(
  * unexpected.
  *
  * @param configSource - The project's `setu.config.ts` text
- * @param pathOnTimeout - The file to name if the caller reports a timeout separately
  * @returns The validated relative path, or `undefined` when none, several, or
  *   an unusable one is declared
  */

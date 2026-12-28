@@ -78,7 +78,7 @@ function isInside(path: string, dir: string): boolean {
  * A brief is added when its file already holds a `setu agents` section, that section was up to date
  * (the version it is stamped with aside), and the planned files change what it says. Only the text
  * between its markers changes. A brief that cannot be read, compared or written is left out.
- * {@linkcode reportAgentsHint} reports stale sections when their facts can be read.
+ * {@linkcode reportAgentsHint} reports stale sections and skips the reminder after a configuration parse timeout.
  *
  * @param fs - The CLI's filesystem
  * @param dir - The project, member or workspace root the command works on (absolute)
@@ -139,11 +139,11 @@ export async function withRefreshedBriefs(
           managed: true,
         });
       } catch {
-        // Left alone; the reminder names the reason.
+        // A parse timeout leaves the brief alone and suppresses the reminder.
       }
     }
   } catch {
-    // The workspace itself cannot be read; the reminder names the reason.
+    // An unreadable workspace cannot be compared.
   }
   return [...files, ...briefs];
 }

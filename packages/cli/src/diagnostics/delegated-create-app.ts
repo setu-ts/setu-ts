@@ -217,10 +217,31 @@ function registrationReceiver(call: AstNode): AstNode | undefined {
   if (call.type !== 'CallExpression' || !isNode(call.callee)) return undefined;
   const member = unwrapValue(call.callee);
   if (member?.type !== 'MemberExpression' || !isNode(member.object)) return undefined;
-  const name =
-    member.computed === true ? stringValue(member.property) : identifierName(member.property);
-  return name === 'register' ? unwrapValue(member.object) : undefined;
+  return memberName(member) === 'register' ? unwrapValue(member.object) : undefined;
 }
+
+/** The value passed to the global promise constructor's resolution method. */
+export function promiseResolution(call: AstNode, scope: ConfigBindings): AstNode | undefined {
+  const callee = isNode(call.callee) ? unwrapValue(call.callee) : undefined;
+  if (
+    callee?.type !== 'MemberExpression' ||
+    memberName(callee) !== 'resolve' ||
+    !isNode(callee.object) ||
+    identifierName(callee.object) !== 'Promise' ||
+    scope.bindings.has(callee.object)
+  )
+    return undefined;
+  const args = nodeList(call.arguments);
+  return args.length === 1 && args[0]?.type !== 'SpreadElement' ? args[0] : undefined;
+}
+
+function memberName(member: AstNode): string | undefined {
+  return member.computed === true ? stringValue(member.property) : identifierName(member.property);
+}
+
+export type ApplicationOrigin =
+  | { readonly kind: 'local'; readonly entry?: AstNode | ConfigBinding }
+  | { readonly kind: 'elsewhere' | 'unknown' };
 
 /**
  * Proves the exported entry's results for dotenv selection. The separate
@@ -230,19 +251,21 @@ export function applicationOrigin(
   program: AstNode,
   builders: ReadonlySet<AstNode>,
   scope: ConfigBindings = indexConfigBindings(program),
-): 'local' | 'elsewhere' | 'unknown' {
+): ApplicationOrigin {
   const body = nodeList(program.body);
   const entry = exportedValue(body, scope);
+  let reachedBuilder = false;
+  const seenReturns = new Set<AstNode>();
   if (entry === undefined)
-    return body.some((node) => node.type === 'TSExportAssignment') ? 'unknown' : 'local';
+    return body.some((node) => node.type === 'TSExportAssignment')
+      ? { kind: 'unknown' }
+      : { kind: 'local' };
 
   const pending: { readonly value: Value; readonly entry: boolean }[] = [];
   const seen = [new Set<Value>(), new Set<Value>()] as const;
   const inputs = new Map<ConfigBinding, AstNode[]>();
   const minArguments = new Map<AstNode, number>();
   const usedParameters = new Set<ConfigBinding>();
-  const seenReturns = new Set<AstNode>();
-  let builtHere = false;
   let unknown = false;
   const add = (value: unknown, entry = false): void => {
     if (isNode(value)) pending.push({ value, entry });
@@ -252,7 +275,7 @@ export function applicationOrigin(
     if (seenReturns.has(fn)) return;
     seenReturns.add(fn);
     const values = scope.returns.get(fn) ?? [];
-    if (fn.generator === true || values.length === 0) unknown = true;
+    if (fn.generator === true) unknown = true;
     else for (const value of values) add(value);
   };
 
@@ -264,7 +287,7 @@ export function applicationOrigin(
     if (visited.has(value)) continue;
     visited.add(value);
     if (!isNode(value)) {
-      if (value.imported !== undefined) return 'elsewhere';
+      if (value.imported !== undefined) return { kind: 'elsewhere' };
       if (value.indirect === true || value.loopLists !== undefined) unknown = true;
       if (value.parameter !== undefined) {
         usedParameters.add(value);
@@ -274,6 +297,12 @@ export function applicationOrigin(
       continue;
     }
     if (VALUE_WRAPPERS.has(value.type)) add(value.expression, item.entry);
+    else if (
+      value.type === 'NullLiteral' ||
+      value.type === 'ReturnStatement' ||
+      (identifierName(value) === 'undefined' && !scope.bindings.has(value))
+    )
+      continue;
     else if (value.type === 'AwaitExpression') add(value.argument, item.entry);
     else if (value.type === 'ConditionalExpression') {
       add(value.consequent, item.entry);
@@ -288,22 +317,17 @@ export function applicationOrigin(
     } else if (item.entry && isFunctionNode(value)) {
       minArguments.set(value, 0);
       returns(value);
-    } else if (builders.has(value)) builtHere = true;
+    } else if (builders.has(value)) reachedBuilder = true;
     else if (value.type === 'CallExpression') {
-      const receiver = registrationReceiver(value);
-      if (
-        receiver !== undefined &&
-        (builders.has(receiver) || registrationReceiver(receiver) !== undefined)
-      ) {
-        // Kernel registration returns its receiver. Follow only a direct
-        // chain, whose receiver cannot have been replaced through an alias.
+      const receiver = registrationReceiver(value) ?? promiseResolution(value, scope);
+      if (receiver !== undefined) {
         add(receiver, item.entry);
         continue;
       }
       const callee = isNode(value.callee) ? unwrapValue(value.callee) : undefined;
       const binding = callee === undefined ? undefined : scope.bindings.get(callee);
-      if (binding?.imported !== undefined) return 'elsewhere';
-      const fn = localFunction(binding);
+      if (binding?.imported !== undefined) return { kind: 'elsewhere' };
+      const fn = callee !== undefined && isFunctionNode(callee) ? callee : localFunction(binding);
       if (fn === undefined || binding?.indirect === true) {
         unknown = true;
         continue;
@@ -335,5 +359,7 @@ export function applicationOrigin(
     const { owner, index } = binding.parameter!;
     if (index >= (minArguments.get(owner) ?? 0)) unknown = true;
   }
-  return builtHere && !unknown ? 'local' : 'unknown';
+  return reachedBuilder && !unknown
+    ? { kind: 'local', entry: entry.binding ?? entry.node }
+    : { kind: 'unknown' };
 }

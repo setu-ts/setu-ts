@@ -180,6 +180,7 @@ function indexNodes(
         binding.constant = node.init;
         const fn = unwrapValue(node.init);
         if (fn !== undefined && isFunctionNode(fn)) binding.fn = fn;
+        if (fn?.type === 'ClassExpression') binding.classDeclaration = fn;
       }
     } else if (node.type === 'CatchClause') {
       declarePattern(scope.names, node.param, undefined);

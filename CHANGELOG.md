@@ -470,11 +470,11 @@ All notable changes to this project are documented here. The format follows
   the variable for you to set.
 - **cli** (#PENDING) — Commands find the dotenv file in more configurations: the plugin list or the
   application may come from a helper in `setu.config.ts`, and equal names in different functions are
-  told apart. Where the application is passed to a function in another file and no path is written,
-  they print the setting instead of using `.env`.
+  told apart. They print the setting when they cannot follow the application, or when it is passed
+  to a function in another file and no path is written.
 - **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
   file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
-  variable to set. A usable secret already there is kept, and `add` registers the plugin.
+  variable to set. A usable secret already there is kept.
 - **cli** (#PENDING) — Generated tests stop when `DATABASE_URL` in `.env.test` is blank or is a
   PostgreSQL address without a database name, which the driver would fill in from elsewhere.
 - **cli** (#PENDING) — `setu add database` lists a SQLite file in the ignore files when its address

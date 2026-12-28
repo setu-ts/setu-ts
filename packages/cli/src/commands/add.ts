@@ -60,6 +60,7 @@ import {
   isFunctionNode,
   isNode,
   nodeList,
+  stringValue,
   unwrapValue,
   type AstNode,
 } from '../diagnostics/ast.ts';
@@ -105,7 +106,8 @@ import {
 } from '../utils/file-writer.ts';
 import {
   databaseFilePath,
-  planAddEnvVariable,
+  dotenvDestination,
+  planEnvVariableAt,
   planIgnoreEntries,
   planMemberDatabaseIgnores,
   planMemberEnvFileRecord,
@@ -113,7 +115,6 @@ import {
   secretEnvIgnoreNotice,
   readProjectText,
   withEnvVariable,
-  resolveEnvFile,
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
@@ -3255,7 +3256,7 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
  */
 async function dotenvFile(configText: string | undefined): Promise<string | undefined> {
   if (configText === undefined) return '.env';
-  const declaration = await envFileDeclaration(configText);
+  const declaration = await envFileDeclaration(configText, CONFIG_MODULE);
   return declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
 }
 
@@ -4647,11 +4648,24 @@ async function addRequests(
   const added: string[] = [];
   for (const [index, request] of requests.entries()) {
     deps.log(`@setu-ts/${packages[index]}:`);
-    const code = await addOne(request, deps, false, reportWorkspaceWarnings, backings, packages);
+    let timeout: ConfigParseTimeoutError | undefined;
+    const code = await addOne(
+      request,
+      deps,
+      false,
+      reportWorkspaceWarnings,
+      backings,
+      packages,
+    ).catch((cause: unknown) => {
+      if (!(cause instanceof ConfigParseTimeoutError)) throw cause;
+      timeout = cause;
+      return EXIT_ERROR;
+    });
     if (code !== EXIT_OK) {
       deps.error(
         `added ${added.join(', ') || 'none'}; stopped at ${packages[index]}; ${packages.slice(index + 1).join(', ') || 'none'} not attempted`,
       );
+      if (timeout !== undefined) deps.error(timeout.message);
       return code;
     }
     added.push(packages[index]!);
@@ -5281,6 +5295,23 @@ async function addOne(
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
   const configText = initialConfig;
+  let declaration: Promise<EnvFileDeclaration | undefined> | undefined;
+  const readDeclaration = (): Promise<EnvFileDeclaration | undefined> =>
+    (declaration ??=
+      configText === undefined
+        ? Promise.resolve(undefined)
+        : envFileDeclaration(configText, CONFIG_MODULE));
+  const envDestination = async (): Promise<string | undefined> =>
+    runtime === 'cloudflare-workers'
+      ? '.dev.vars'
+      : dotenvDestination(runtime, await readDeclaration());
+  const planVariable = async (
+    edits: GeneratedFile[],
+    variable: EnvVariable,
+    value: string | (() => string),
+    keepLocal = false,
+  ): ReturnType<typeof planEnvVariableAt> =>
+    planEnvVariableAt(deps, dir, await envDestination(), edits, variable, value, keepLocal);
   // The option facts this run's `--signed-values` and `--remember` decisions
   // read, parsed once from the configuration as it was read, before any edit.
   // Only a registration written directly — the starter's arm, a `plugins` list
@@ -5438,12 +5469,14 @@ async function addOne(
       description: 'Use a random signing secret of at least 32 characters.',
       generated: 'secret',
     };
-    const candidate = await resolveEnvFile(runtime, configText);
+    const candidate = await envDestination();
     const existing =
       candidate === undefined
         ? undefined
         : await readProjectText(deps, joinPath(dir, candidate), candidate);
     if (existing === null) return EXIT_ERROR;
+    const secret = dotenvSecret(existing ?? '', variableName, runtime);
+    const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
     const guards =
       candidate === undefined
         ? undefined
@@ -5454,24 +5487,28 @@ async function addOne(
             candidate,
             variableName,
             existing !== undefined,
+            secretBytes >= 32,
           );
     if (guards?.ok === false) return EXIT_ERROR;
     const blockedBy = guards?.blockedBy;
+    const keptExposedSecret = blockedBy !== undefined && secretBytes >= 32;
     const envEdits: GeneratedFile[] = [];
     // The signing secret must differ from the JWT secret this plan creates or keeps.
     let generatedJwt: string | undefined;
     const env =
-      blockedBy !== undefined || candidate === undefined
+      blockedBy !== undefined && !keptExposedSecret
         ? { ok: true, added: false }
-        : await planAddEnvVariable(deps, dir, runtime, configText, envEdits, variable, () => {
-            const value = (deps.secret ?? generateSecret)();
-            generatedJwt = value;
-            return value;
-          });
+        : await planVariable(
+            envEdits,
+            variable,
+            () => {
+              const value = (deps.secret ?? generateSecret)();
+              generatedJwt = value;
+              return value;
+            },
+            keptExposedSecret,
+          );
     if (!env.ok) return EXIT_ERROR;
-    const secret = dotenvSecret(existing ?? '', variableName, runtime);
-    const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
-    const keptExposedSecret = blockedBy !== undefined && secretBytes >= 32;
     const envFile = blockedBy === undefined || keptExposedSecret ? candidate : undefined;
     if (envFile !== undefined) {
       if (keptExposedSecret)
@@ -5525,22 +5562,17 @@ async function addOne(
         } else {
           // Planned into the SAME edit list as the JWT row: both rows land in one
           // file, and a second list for the same path would write over the first.
-          const signing = keptExposedSecret
-            ? { ok: true, added: false }
-            : await planAddEnvVariable(
-                deps,
-                dir,
-                runtime,
-                configText,
-                envEdits,
-                {
-                  name: signingName,
-                  description:
-                    'Use a random signing secret of at least 32 characters, different from JWT_SECRET.',
-                  generated: 'secret',
-                },
-                signingValue,
-              );
+          const signing = await planVariable(
+            envEdits,
+            {
+              name: signingName,
+              description:
+                'Use a random signing secret of at least 32 characters, different from JWT_SECRET.',
+              generated: 'secret',
+            },
+            signingValue,
+            keptExposedSecret,
+          );
           if (!signing.ok) return EXIT_ERROR;
           signingInFile =
             signing.added || assignedEnvValue(existing ?? '', signingName) !== undefined;
@@ -5594,9 +5626,7 @@ async function addOne(
       edits.push(...envEdits);
     } else {
       const declaration =
-        blockedBy !== undefined || configText === undefined
-          ? undefined
-          : await envFileDeclaration(configText);
+        blockedBy !== undefined || configText === undefined ? undefined : await readDeclaration();
       deps.log(secretEnvironmentLine(declaration, variableName, blockedBy));
       if (signedValuesRequested) {
         deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET', blockedBy));
@@ -5612,7 +5642,6 @@ async function addOne(
     // A clone has no dotenv file, so its tests take their secrets from a committed
     // one that no start script loads.
     if (
-      !keptExposedSecret &&
       (await planTestSecrets(deps, {
         dir,
         runtime,
@@ -5640,9 +5669,7 @@ async function addOne(
       // of the others: `--signed-values` adds SIGNING_SECRET beside
       // JWT_SECRET, and a member that already carries one must still gain the
       // other rather than skip the record because one name is present.
-      const recorded = keptExposedSecret
-        ? []
-        : [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
+      const recorded = [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
       const missing = recorded.filter((name) => !secrets.includes(name));
       const next: WorkspaceManifest = {
         ...manifest,
@@ -6032,10 +6059,7 @@ async function addOne(
     // project with no configuration keeps the `.env` convention; a configuration
     // that loads no dotenv file but `.env.test`, or names it in a way the CLI
     // cannot read, gets no guess.
-    const declaration =
-      configText !== undefined
-        ? await envFileDeclaration(configText)
-        : ({ kind: 'paths', paths: ['.env'] } as const);
+    const declaration = (await readDeclaration()) ?? ({ kind: 'paths', paths: ['.env'] } as const);
     const envFile = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
     const updated: string[] = [];
     const lacking: string[] = [];
@@ -6170,15 +6194,7 @@ async function addOne(
   // The variables the printed mail options read, so the pasted call has values to read.
   if (bare === 'mail-plugin' && runtime !== 'cloudflare-workers') {
     for (const variable of MAIL_ENV[backendArm] ?? []) {
-      const env = await planAddEnvVariable(
-        deps,
-        dir,
-        runtime,
-        configText,
-        edits,
-        variable,
-        variable.develop ?? '',
-      );
+      const env = await planVariable(edits, variable, variable.develop ?? '');
       if (!env.ok) return EXIT_ERROR;
     }
     if (backendArm === 'smtp') {
@@ -6234,15 +6250,7 @@ async function addOne(
       const env =
         runtime === 'cloudflare-workers'
           ? undefined
-          : await planAddEnvVariable(
-              deps,
-              dir,
-              runtime,
-              configText,
-              edits,
-              MAIL_FROM,
-              MAIL_FROM_PLACEHOLDER,
-            );
+          : await planVariable(edits, MAIL_FROM, MAIL_FROM_PLACEHOLDER);
       if (env?.ok === false) return EXIT_ERROR;
       const place =
         runtime === 'cloudflare-workers' ? 'MAIL_FROM under [vars] in wrangler.toml' : 'MAIL_FROM';
@@ -6283,11 +6291,7 @@ async function addOne(
       deps.log(`left ${VECTOR_STORE_MODULE_PATH} unchanged: already present.`);
     }
     const { variable, localDefault } = VECTOR_STORE_CONNECTION[backendArm];
-    const env = await planAddEnvVariable(
-      deps,
-      dir,
-      runtime,
-      configText,
+    const env = await planVariable(
       edits,
       {
         name: variable,
@@ -6330,7 +6334,7 @@ async function addOne(
     }
     // The paths the configuration declares, `.env` when none is readable: the
     // rendered drizzle/prisma config reads exactly those files.
-    const declared = configText === undefined ? undefined : await envFileDeclaration(configText);
+    const declared = configText === undefined ? undefined : await readDeclaration();
     const envPaths = declared?.kind === 'paths' ? declared.paths : ['.env'];
     const config = databaseConfig(
       backendArm,
@@ -6339,14 +6343,10 @@ async function addOne(
       schemaDialect,
       envPaths,
       runtime,
-      (await resolveEnvFile(runtime, configText)) !== undefined,
+      (await envDestination()) !== undefined,
     );
     if (config !== undefined) {
-      const env = await planAddEnvVariable(
-        deps,
-        dir,
-        runtime,
-        configText,
+      const env = await planVariable(
         edits,
         {
           name: 'DATABASE_URL',
@@ -7575,9 +7575,8 @@ async function startTaskBlocks(
 /** Finds a database guard before the code that builds the application. */
 function callsTestDatabaseCheck(program: AstNode): boolean {
   const body = nodeList(program.body);
-  const top = testSupportBody(body);
   const functions = new Set<AstNode>();
-  let scope: ReturnType<typeof indexConfigBindings> | undefined;
+  const scope = indexConfigBindings(program);
   for (const statement of body) {
     if (statement.exportKind === 'type' || statement.source != null) continue;
     if (
@@ -7589,6 +7588,9 @@ function callsTestDatabaseCheck(program: AstNode): boolean {
       ? unwrapValue(statement.declaration)
       : undefined;
     if (declaration !== undefined && isFunctionNode(declaration)) functions.add(declaration);
+    const local =
+      declaration === undefined ? undefined : localFunction(scope.bindings.get(declaration));
+    if (local !== undefined) functions.add(local);
     for (const entry of nodeList(declaration?.declarations)) {
       const fn = isNode(entry.init) ? unwrapValue(entry.init) : undefined;
       if (fn !== undefined && isFunctionNode(fn)) functions.add(fn);
@@ -7597,22 +7599,23 @@ function callsTestDatabaseCheck(program: AstNode): boolean {
       if (specifier.exportKind === 'type') continue;
       const name = identifierName(specifier.local);
       if (name === undefined) continue;
-      scope ??= indexConfigBindings(program);
       const fn = localFunction(scope.top.get(name));
       if (fn !== undefined) functions.add(fn);
     }
   }
-  const builds = [...functions]
-    .map((fn) => {
-      if (!isNode(fn.body)) return { builds: false, guarded: false };
-      return testSupportBody(
-        fn.body.type === 'BlockStatement' ? nodeList(fn.body.body) : [fn.body],
-      );
-    })
-    .filter((support) => support.builds);
-  return (
-    top.guarded || (!top.builds && builds.length > 0 && builds.every((support) => support.guarded))
-  );
+  const supports = new Map<AstNode, TestSupportBody>([[program, testSupportBody(body, scope)]]);
+  for (const fn of scope.returns.keys()) {
+    if (!isNode(fn.body)) continue;
+    const statements = fn.body.type === 'BlockStatement' ? nodeList(fn.body.body) : [fn.body];
+    supports.set(fn, testSupportBody(statements, scope));
+  }
+  const top = supports.get(program)!;
+  const unguarded = testSupportBuilders(supports, true);
+  if (unguarded.has(program)) return false;
+  if (top.guarded) return true;
+  if ([...functions].some((fn) => unguarded.has(fn))) return false;
+  const builders = testSupportBuilders(supports, false);
+  return builders.has(program) || [...functions].some((fn) => builders.has(fn));
 }
 
 const TEST_APP_BUILDERS: ReadonlySet<string | undefined> = new Set([
@@ -7620,17 +7623,52 @@ const TEST_APP_BUILDERS: ReadonlySet<string | undefined> = new Set([
   'createTestHarness',
 ]);
 
-/** Reads the statements in execution order, ignoring dormant nested functions. */
-function testSupportBody(body: readonly AstNode[]): {
+interface TestSupportBody {
   readonly builds: boolean;
+  readonly unguarded: boolean;
   readonly guarded: boolean;
-} {
+  readonly calls: ReadonlyMap<AstNode, boolean>;
+}
+
+/** Finds all functions that can reach a builder, optionally before a guard. */
+function testSupportBuilders(
+  supports: ReadonlyMap<AstNode, TestSupportBody>,
+  beforeGuard: boolean,
+): ReadonlySet<AstNode> {
+  const callers = new Map<AstNode, AstNode[]>();
+  const pending: AstNode[] = [];
+  for (const [fn, support] of supports) {
+    if (beforeGuard ? support.unguarded : support.builds) pending.push(fn);
+    for (const [callee, guarded] of support.calls) {
+      if (beforeGuard && guarded) continue;
+      const uses = callers.get(callee);
+      if (uses === undefined) callers.set(callee, [fn]);
+      else uses.push(fn);
+    }
+  }
+  const reached = new Set(pending);
+  while (pending.length > 0)
+    for (const caller of callers.get(pending.pop()!) ?? []) {
+      if (reached.has(caller)) continue;
+      reached.add(caller);
+      pending.push(caller);
+    }
+  return reached;
+}
+
+/** Reads the statements in execution order, ignoring dormant nested functions. */
+function testSupportBody(
+  body: readonly AstNode[],
+  scope: ReturnType<typeof indexConfigBindings>,
+): TestSupportBody {
+  const calls = new Map<AstNode, boolean>();
   let builds = false;
+  let unguarded = false;
   let guarded = false;
-  let beforeApp = true;
+  let canReturn = false;
   for (const statement of body) {
     if (statement.type === 'ImportDeclaration' || statement.exportKind === 'type') continue;
-    if (beforeApp && statement.type === 'ExpressionStatement' && isNode(statement.expression)) {
+    if (!canReturn && statement.type === 'ExpressionStatement' && isNode(statement.expression)) {
       const expression = unwrapValue(statement.expression);
       const call =
         expression?.type === 'AwaitExpression' && isNode(expression.argument)
@@ -7647,14 +7685,26 @@ function testSupportBody(body: readonly AstNode[]): {
     while (pending.length > 0) {
       const node = pending.pop()!;
       if (isFunctionNode(node) || node.type.endsWith('Method')) continue;
-      if (node.type === 'ReturnStatement' || TEST_APP_BUILDERS.has(identifierName(node)))
-        beforeApp = false;
-      if (
-        node.type === 'CallExpression' &&
-        isNode(node.callee) &&
-        TEST_APP_BUILDERS.has(identifierName(unwrapValue(node.callee)))
-      )
-        builds = true;
+      if (node.type === 'ReturnStatement') canReturn = true;
+      const callee =
+        node.type === 'CallExpression' && isNode(node.callee)
+          ? unwrapValue(node.callee)
+          : undefined;
+      if (callee !== undefined) {
+        const binding = scope.bindings.get(callee);
+        const local = localFunction(binding);
+        if (local !== undefined) calls.set(local, guarded && (calls.get(local) ?? true));
+        const name =
+          callee.type === 'MemberExpression'
+            ? callee.computed === true
+              ? stringValue(callee.property)
+              : identifierName(callee.property)
+            : (binding?.imported?.imported ?? identifierName(callee));
+        if (TEST_APP_BUILDERS.has(name)) {
+          builds = true;
+          if (!guarded) unguarded = true;
+        }
+      }
       for (const [key, child] of Object.entries(node)) {
         if (AST_METADATA.has(key)) continue;
         if (isNode(child)) pending.push(child);
@@ -7662,7 +7712,7 @@ function testSupportBody(body: readonly AstNode[]): {
       }
     }
   }
-  return { builds, guarded };
+  return { builds, unguarded, guarded, calls };
 }
 
 /**

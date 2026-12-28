@@ -14605,8 +14605,9 @@ written. Card presence is not part of the check, so a CI checkout can run it bef
 `--dry-run` classifies each planned brief from the bytes the real run would write —
 `would create <path>`, `would update <path>` or `unchanged <path>` — and is refused together with
 `--check`. A real write prints one line per file: `created`, `updated` or `unchanged`, then the
-path. Outside a Setu-TS project the command exits `2`; an unreadable manifest or a runtime marker
-whose metadata cannot be inspected exits `1` naming the file.
+path. Outside a Setu-TS project the command exits `2`; an unreadable manifest, a runtime marker
+whose metadata cannot be inspected, or a `setu.config.ts` that takes longer than 5 seconds to parse
+exits `1` naming the file.
 
 In a workspace it may be run from the root or any member directory: it writes the root `AGENTS.md`
 and every member's `apps/<name>/AGENTS.md`, and `--check` checks all of them. The root brief covers

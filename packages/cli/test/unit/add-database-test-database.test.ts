@@ -187,6 +187,41 @@ describe('setu add database and the test database', () => {
       'export function other() { assertTestDatabase(); } ' + buildApp,
       false,
     ],
+    [
+      'an imported builder alias',
+      "import { createApp as make } from '../setu.config.ts'; export function build() { assertTestDatabase(); return make(); }",
+      true,
+    ],
+    [
+      'a builder called as a member',
+      "import * as cfg from '../setu.config.ts'; export function build() { assertTestDatabase(); return cfg.createApp(); }",
+      true,
+    ],
+    [
+      'a builder called through local helpers',
+      "import { createApp as make } from '../setu.config.ts'; function first() { return second(); } function second() { return make(); } export function build() { assertTestDatabase(); return first(); }",
+      true,
+    ],
+    [
+      'an exported function builds before the module check',
+      "import * as cfg from '../setu.config.ts'; export function build() { return cfg.createApp(); } build(); assertTestDatabase();",
+      false,
+    ],
+    [
+      'a different exported builder omits the check',
+      "import { createApp as make } from '../setu.config.ts'; export function guarded() { assertTestDatabase(); return createApp(); } export function other() { return make(); }",
+      false,
+    ],
+    [
+      'an exported default builder omits the check',
+      "import { createApp as make } from '../setu.config.ts'; export function guarded() { assertTestDatabase(); return createApp(); } function other() { return make(); } export default other;",
+      false,
+    ],
+    [
+      'a check inside a try block',
+      "import { createApp as make } from '../setu.config.ts'; export function build() { try { assertTestDatabase(); } catch {} return make(); }",
+      false,
+    ],
     ['a block comment', '/*\nassertTestDatabase();\n*/\n' + buildApp, false],
     ['a line comment', '// assertTestDatabase();\n' + buildApp, false],
     ['template text', 'const text = `\nassertTestDatabase();\n`; ' + buildApp, false],

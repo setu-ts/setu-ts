@@ -1,6 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../../src/cli.ts';
+import type { TargetRuntime } from '../../../src/constants.ts';
 import {
   CONFIG_PARSER_OPTIONS,
   ConfigParseTimeoutError,
@@ -28,7 +29,7 @@ import { createFakeFs } from '../../fixtures/fake-fs.ts';
 const { heldSource, holdParse, clockShift, parseControl } = vi.hoisted(() => ({
   heldSource: '/* wait for the parser */',
   clockShift: { ms: 0, onNextHold: 0 },
-  parseControl: { canHold: (): boolean => true },
+  parseControl: { canHold: (): boolean => true, inDeclaration: false },
   holdParse: (): undefined => {
     const deadline = process.hrtime.bigint() + 250_000_000n;
     while (process.hrtime.bigint() < deadline) {
@@ -66,11 +67,34 @@ vi.mock('@babel/parser', async (original) => {
   };
 });
 
+vi.mock('../../../src/diagnostics/env-declaration.ts', async (original) => {
+  const reader = await original<typeof import('../../../src/diagnostics/env-declaration.ts')>();
+  return {
+    ...reader,
+    async envFileDeclaration(
+      ...args: Parameters<typeof reader.envFileDeclaration>
+    ): ReturnType<typeof reader.envFileDeclaration> {
+      parseControl.inDeclaration = true;
+      try {
+        return await reader.envFileDeclaration(...args);
+      } finally {
+        parseControl.inDeclaration = false;
+      }
+    },
+  };
+});
+
 const DIR = '/work/svc';
 const UNREADABLE = 'took longer than 5 seconds to parse';
 
-function project(files: Record<string, string>, template = REST_TEMPLATE) {
-  const scaffold = projectFiles('svc', 'node', resolveHost(template, 'node'));
+const TEST_SECRET = 'generated-for-tests-'.repeat(3);
+
+function project(
+  files: Record<string, string>,
+  template = REST_TEMPLATE,
+  runtime: TargetRuntime = 'node',
+) {
+  const scaffold = projectFiles('svc', runtime, resolveHost(template, runtime));
   const fs = createFakeFs({
     ...Object.fromEntries(scaffold.map((file) => [`${DIR}/${file.path}`, file.contents])),
     ...Object.fromEntries(
@@ -81,11 +105,12 @@ function project(files: Record<string, string>, template = REST_TEMPLATE) {
   return {
     fs,
     output,
-    run: (argv: readonly string[]) =>
+    run: (argv: readonly string[], cwd = DIR) =>
       runCli(argv, {
         fs,
-        cwd: DIR,
+        cwd,
         now: () => 0,
+        secret: () => TEST_SECRET,
         log: (line) => void output.push(line),
         error: (line) => void output.push(line),
       }),
@@ -227,6 +252,42 @@ describe('config parser timeout', () => {
     },
   );
 
+  it('refuses before writing when mail cannot parse the dotenv declaration', async () => {
+    const p = project({});
+    const config = `${DIR}/setu.config.ts`;
+    await p.fs.writeFile(config, new TextEncoder().encode(p.fs.read(config) + heldSource));
+    const writes = p.fs.projectWrites.length;
+    parseControl.canHold = () => parseControl.inDeclaration;
+    try {
+      expect(await p.run(['add', 'mail', '--yes'])).toBe(1);
+      expect(p.fs.projectWrites).toHaveLength(writes);
+      expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+    } finally {
+      parseControl.canHold = () => true;
+    }
+  });
+
+  it('reports what a batch added before a later config parse timed out', async () => {
+    const p = project({});
+    const manifest = `${DIR}/package.json`;
+    const config = `${DIR}/setu.config.ts`;
+    await p.fs.writeFile(config, new TextEncoder().encode(p.fs.read(config) + heldSource));
+    const before = p.fs.read(manifest);
+    parseControl.canHold = () =>
+      p.fs.read(manifest) !== before && p.output.includes('@setu-ts/session-plugin:');
+    try {
+      expect(await p.run(['add', 'mail', 'session', 'vector-store', '--yes'])).toBe(1);
+      const output = p.output.join('\n');
+      const summary =
+        'added mail-plugin; stopped at session-plugin; vector-store-plugin not attempted';
+      expect(output).toContain(`${summary}\nCannot read setu.config.ts: ${UNREADABLE}.`);
+      expect(p.fs.read(manifest)).not.toBe(before);
+      expect(p.fs.read(manifest)).not.toContain('"@setu-ts/session-plugin"');
+    } finally {
+      parseControl.canHold = () => true;
+    }
+  });
+
   it('refuses to write an agent brief when the config times out', async () => {
     const p = project({ 'setu.config.ts': heldSource });
     expect(await p.run(['agents'])).toBe(1);
@@ -269,6 +330,14 @@ describe('config parser timeout', () => {
     expect(p.fs.projectWrites.some((path) => path.includes('credentials'))).toBe(true);
   });
 
+  it('uses the Workers dotenv file without parsing the config for credentials', async () => {
+    const p = project({ 'setu.config.ts': heldSource }, REST_TEMPLATE, 'cloudflare-workers');
+    expect(await p.run(['credentials', 'init'])).toBe(0);
+    expect(p.fs.read(`${DIR}/.dev.vars`)).toContain('SETU_CREDENTIALS_KEY=');
+    expect(p.output.join('\n')).not.toContain('could not tell which dotenv file to use');
+    expect(p.output.join('\n')).not.toContain('Store this key as');
+  });
+
   it('uses an existing secret and names the ignore file that exposes it', async () => {
     const secret = 'already-configured-secret-'.repeat(2);
     const settings = `SESSION_SECRET=${secret}\n`;
@@ -287,7 +356,65 @@ describe('config parser timeout', () => {
     expect(output).not.toContain(secret);
     expect(p.fs.read(`${DIR}/setu.config.ts`)).toContain('SessionPlugin(');
     expect(p.fs.read(`${DIR}/conf/app.env`)).toBe(settings);
-    expect(p.fs.projectWrites.filter((path) => /\.env/.test(path))).toEqual([]);
+    expect(p.fs.projectWrites).not.toContain(`${DIR}/conf/app.env`);
+    expect(p.fs.read(`${DIR}/conf/app.env.example`)).toContain('SESSION_SECRET=');
+    expect(p.fs.read(`${DIR}/.env.test`)).toContain(`SESSION_SECRET=test-only-${TEST_SECRET}`);
+    expect(p.fs.read(`${DIR}/.env.test`)).not.toContain(secret);
+  });
+
+  it('records a kept member secret and creates independent test and operator values', async () => {
+    const secret = 'already-configured-secret-'.repeat(2);
+    const settings = `JWT_SECRET=${secret}\n`;
+    const member = `${DIR}/apps/svc`;
+    const changedFiles = [
+      'apps/svc/conf/app.env',
+      'apps/svc/conf/app.env.example',
+      'apps/svc/.env.test',
+      'apps/svc/setu.config.ts',
+      'setu.workspace.json',
+      'docker/compose.yaml',
+      'README.md',
+      'k8s/secrets/svc/.env',
+      '.dockerignore',
+    ];
+    const outputs: Record<string, string>[] = [];
+    for (const exposed of [true, false]) {
+      const p = project({});
+      expect(await p.run(['adopt']), p.output.join('\n')).toBe(0);
+      const write = (path: string, text: string): Promise<void> =>
+        p.fs.writeFile(`${member}/${path}`, new TextEncoder().encode(text));
+      await write('conf/.gitignore', exposed ? '!app.env\n' : '*.log\n');
+      await write('conf/app.env', settings);
+      await write(
+        'setu.config.ts',
+        p.fs
+          .read(`${member}/setu.config.ts`)
+          .replace("envFilePath: '.env'", "envFilePath: 'conf/app.env'"),
+      );
+      const writes = p.fs.projectWrites.length;
+      p.output.length = 0;
+      expect(await p.run(['add', 'auth', '--yes'], member), p.output.join('\n')).toBe(0);
+      const output = p.output.join('\n');
+      expect(output.includes('conf/.gitignore exposes conf/app.env to Git')).toBe(exposed);
+      expect(output).not.toContain(secret);
+      expect(p.fs.projectWrites.slice(writes)).not.toContain(`${member}/conf/app.env`);
+      expect(p.fs.read(`${member}/conf/app.env`)).toBe(settings);
+      expect(p.fs.read(`${member}/setu.config.ts`)).toContain('AuthPlugin(');
+      expect(p.fs.read(`${DIR}/setu.workspace.json`)).toMatch(
+        /"generatedSecrets":\s*\[\s*"JWT_SECRET"/,
+      );
+      expect(p.fs.read(`${DIR}/docker/compose.yaml`)).toContain('SVC_JWT_SECRET:?');
+      expect(p.fs.read(`${DIR}/README.md`)).toContain('export SVC_JWT_SECRET=');
+      const testEnv = p.fs.read(`${member}/.env.test`);
+      const operatorEnv = p.fs.read(`${DIR}/k8s/secrets/svc/.env`);
+      expect(testEnv).toContain(`JWT_SECRET=test-only-${TEST_SECRET}`);
+      expect(operatorEnv).toContain(`JWT_SECRET=${TEST_SECRET}`);
+      expect(testEnv + operatorEnv).not.toContain(secret);
+      outputs.push(
+        Object.fromEntries(changedFiles.map((path) => [path, p.fs.read(`${DIR}/${path}`)])),
+      );
+    }
+    expect(outputs[0]).toEqual(outputs[1]);
   });
 
   it.each([

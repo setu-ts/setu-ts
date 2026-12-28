@@ -73,11 +73,11 @@ setu credentials init --dir apps/api --dry-run
 
 - It creates the encrypted file `SecretsPlugin({ provider: 'credentials-file' })` reads, at `--file`
   (default `config/credentials.json`), and prints the `SecretsPlugin` registration line.
-- The key goes into the project's dotenv file and is not printed, except in a project that loads no
-  dotenv file but `.env.test` (a Deno one with no `envFilePath`, for example) or whose `envFilePath`
-  the CLI finds it cannot read, or when a nested `.gitignore` brings that file back into Git. Then
-  it is printed once; keep that output out of shared logs. Set the key in your production secret
-  store too.
+- The key goes into the project's dotenv file and is not printed, except, outside Workers, in a
+  project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, for example)
+  or whose `envFilePath` the CLI finds it cannot read, or when a nested `.gitignore` brings that
+  file back into Git. Then it is printed once; keep that output out of shared logs. Set the key in
+  your production secret store too.
 - It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
   README.
 
@@ -212,10 +212,10 @@ setu db:migrate -- --verbose --dry
   or under `apps/<name>`, an unreadable or invalid `setu.workspace.json` above it is refused.
 - The printed registration line names `keyName` only for a non-default variable; with `--dir` and a
   relative `--file`, a line says the path is relative to that directory, where the app must start.
-- A project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, or an
-  `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI cannot read, prints the
-  key once, only when it created the file, and names the variable to store it as —
-  `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
+- Outside Workers, a project that loads no dotenv file but `.env.test` (a Deno one with no
+  `envFilePath`, or an `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI
+  cannot read, prints the key once, only when it created the file, and names the variable to store
+  it as — `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
 - The CLI reads `envFilePath` from the parsed configuration without running it: a plain relative
   path or a list of them, written in the call or in a `const` of the same file. The call is
   `ConfigPlugin`, `loadConfig` or a starter's `config` option, imported from its package. It does
@@ -225,8 +225,12 @@ setu db:migrate -- --verbose --dry
 - Only `setu.config.ts` is read. When `createApp`, its options or its plugin list come from another
   file, the CLI does not guess either. Nor does it when the file names no `envFilePath` and loads a
   package from outside the framework with `import()`, or passes the application to a function from
-  another file. Passing `app.router` or `app.services` is fine. One plugin imported ready-made from
-  another file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
+  another file. Passing `app.router` or `app.services` is fine. Nor does it guess when it cannot
+  follow what `createApp` returns to a `createApplication` or starter call in this file, as with
+  `return apps[0]` or a class method, or when only code that `createApp` does not reach names the
+  path. Return the application directly, or from a plain function in the same file. One plugin
+  imported ready-made from another file goes unnoticed: the CLI finds no `envFilePath` and uses
+  `.env` on Bun and Node.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

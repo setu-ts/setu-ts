@@ -1639,6 +1639,279 @@ const COMPOSITION_READINGS: readonly ReadingRow[] = COMPOSITION_CASES.map(
   ],
 );
 
+const PATH_A: EnvFileDeclaration = { kind: 'paths', paths: ['a.env'] };
+const CONFIG_PATH = "{ envFilePath: 'a.env' }";
+const IMPORTED_OPTIONS = "import { plugins, opts, list } from './plugins.ts';\n";
+const APPLICATION_IMPORTS = `${KERNEL_IMPORT}\n${CONFIG_IMPORT}\n${REST_IMPORT}\nimport { MailPlugin } from '@setu-ts/mail-plugin';\n`;
+const applicationWithConfig = (options = ''): string =>
+  `createApplication({ plugins: [ConfigPlugin(${options})] })`;
+
+const APPLICATION_PATH_READINGS: readonly ReadingRow[] = (
+  [
+    [
+      'a different exported builder names the file',
+      IMPORTED_OPTIONS +
+        `export const createStagingApp = () => ${applicationWithConfig(CONFIG_PATH)};\nexport const createApp = () => createApplication({ plugins });\n`,
+      UNREADABLE,
+    ],
+    [
+      'the exported builder has imported options',
+      IMPORTED_OPTIONS +
+        `export const other = () => ${applicationWithConfig(CONFIG_PATH)};\nexport const createApp = () => createApplication(opts);\n`,
+      UNREADABLE,
+    ],
+    [
+      'only another builder names a path when a loop registers an imported list',
+      IMPORTED_OPTIONS +
+        `const other = () => ${applicationWithConfig(CONFIG_PATH)};\n` +
+        app(`const app = createApplication(); for (const p of list) app.register(p); return app;`),
+      UNREADABLE,
+    ],
+    [
+      'an unused plugin call names the file',
+      IMPORTED_OPTIONS +
+        `const x = ConfigPlugin(${CONFIG_PATH});\n` +
+        app(`return createApplication({ plugins: list });`),
+      UNREADABLE,
+    ],
+    [
+      'the exported entry preloads a path without using the result',
+      IMPORTED_OPTIONS +
+        app(
+          `const c = await loadConfig({} as never, ${CONFIG_PATH}); return createApplication({ plugins: list });`,
+        ),
+      PATH_A,
+    ],
+    [
+      'the exported builder receives the path',
+      app(`return ${applicationWithConfig(CONFIG_PATH)};`),
+      PATH_A,
+    ],
+    [
+      'a local loading plugin beside an imported spread',
+      IMPORTED_OPTIONS +
+        app(`return createApplication({ plugins: [...list, ConfigPlugin(${CONFIG_PATH})] });`),
+      PATH_A,
+    ],
+    [
+      'the loading plugin is registered on the exported application',
+      IMPORTED_OPTIONS +
+        app(
+          `const app = createApplication({ plugins }); app.register(ConfigPlugin(${CONFIG_PATH})); return app;`,
+        ),
+      PATH_A,
+    ],
+    [
+      'a loading plugin held by a constant',
+      app(
+        `const config = ConfigPlugin(${CONFIG_PATH}); return createApplication({ plugins: [config] });`,
+      ),
+      PATH_A,
+    ],
+    [
+      'the plugin list held by a constant',
+      `const all = [ConfigPlugin(${CONFIG_PATH})];\n` +
+        app(`return createApplication({ plugins: all });`),
+      PATH_A,
+    ],
+    [
+      'a helper returns the plugin list',
+      `const all = () => [ConfigPlugin(${CONFIG_PATH})];\n` +
+        app(`return createApplication({ plugins: all() });`),
+      PATH_A,
+    ],
+    [
+      'a preloaded instance reaches the application',
+      app(
+        `const pre = await loadConfig({} as never, ${CONFIG_PATH}); return createApplication({ plugins: [ConfigPlugin({ instance: pre })] });`,
+      ),
+      PATH_A,
+    ],
+    [
+      'the exported starter receives the path',
+      app(`return createRestApp({ config: ${CONFIG_PATH} });`),
+      PATH_A,
+    ],
+    [
+      'a fluent registration returns the application with a path',
+      app(`const app = ${applicationWithConfig(CONFIG_PATH)}; return app.register(MailPlugin());`),
+      PATH_A,
+    ],
+    [
+      'a fluent registration returns the application without a path',
+      app(`const app = ${applicationWithConfig()}; return app.register(MailPlugin());`),
+      ABSENT,
+    ],
+    [
+      'a cached application initially holds null and names a path',
+      `let cached: unknown = null;\n` +
+        app(`if (!cached) cached = ${applicationWithConfig(CONFIG_PATH)}; return cached;`),
+      PATH_A,
+    ],
+    [
+      'a cached application initially holds null and names no path',
+      `let cached: unknown = null;\n` +
+        app(`if (!cached) cached = ${applicationWithConfig()}; return cached;`),
+      ABSENT,
+    ],
+    [
+      'a cached application initially holds undefined',
+      `let cached: unknown = undefined;\n` +
+        app(`cached ??= ${applicationWithConfig(CONFIG_PATH)}; return cached;`),
+      PATH_A,
+    ],
+    [
+      'a bare return precedes the builder',
+      app(`if (process.env.X) return; return ${applicationWithConfig(CONFIG_PATH)};`),
+      PATH_A,
+    ],
+    [
+      'a class constructor accepts a literal argument',
+      `class L { constructor(readonly name: string) {} register() {} }\n` +
+        app(`const app = ${applicationWithConfig()}; app.register(new L('audit')); return app;`),
+      ABSENT,
+    ],
+    [
+      'a class has a private property',
+      `class L { #n = 1; name = 'l'; register() { this.#n++; } }\n` +
+        app(`const app = ${applicationWithConfig()}; app.register(new L()); return app;`),
+      ABSENT,
+    ],
+    [
+      'a constant holds the class expression',
+      `const L = class { name = 'l'; register() {} };\n` +
+        app(`const app = ${applicationWithConfig()}; app.register(new L()); return app;`),
+      ABSENT,
+    ],
+    [
+      'a class extends an imported base',
+      IMPORTED_OPTIONS +
+        `class L extends opts.Base {}\n` +
+        app(`const app = ${applicationWithConfig()}; app.register(new L()); return app;`),
+      UNREADABLE,
+    ],
+    [
+      'a constructor returns an imported instance',
+      IMPORTED_OPTIONS +
+        `class L { constructor() { return list[0]; } }\n` +
+        app(`const app = ${applicationWithConfig()}; app.register(new L()); return app;`),
+      UNREADABLE,
+    ],
+    [
+      'the cached application can hold an imported value',
+      IMPORTED_OPTIONS +
+        `let cached: unknown = null;\n` +
+        app(
+          `cached = opts; if (!cached) cached = ${applicationWithConfig(CONFIG_PATH)}; return cached;`,
+        ),
+      UNREADABLE,
+    ],
+    [
+      'an entry returns an array member',
+      app(`const apps = [${applicationWithConfig(CONFIG_PATH)}]; return apps[0];`),
+      UNREADABLE,
+    ],
+    [
+      'an entry exports an object method reference',
+      `const factory = { build: () => ${applicationWithConfig(CONFIG_PATH)} };\nexport const createApp = factory.build;\n`,
+      UNREADABLE,
+    ],
+    [
+      'an entry calls a static method',
+      `class F { static make() { return ${applicationWithConfig(CONFIG_PATH)}; } }\n` +
+        app(`return F.make();`),
+      UNREADABLE,
+    ],
+    [
+      'the global promise resolves the application',
+      app(`return Promise.resolve(${applicationWithConfig(CONFIG_PATH)});`),
+      PATH_A,
+    ],
+    [
+      'an inline function returns the application',
+      app(`return (() => ${applicationWithConfig(CONFIG_PATH)})();`),
+      PATH_A,
+    ],
+    [
+      'a promise continuation returns the application',
+      app(`return createRestApp({ config: ${CONFIG_PATH} }).then((app) => app);`),
+      UNREADABLE,
+    ],
+    [
+      'module setup registers the path on the exported application',
+      IMPORTED_OPTIONS +
+        `const application = createApplication(opts);
+        application.register(ConfigPlugin(${CONFIG_PATH}));
+        export const createApp = () => application;`,
+      PATH_A,
+    ],
+    [
+      'a module constant awaits a preload used by another export',
+      IMPORTED_OPTIONS +
+        `const config = await loadConfig({} as never, ${CONFIG_PATH});
+        export const useConfig = () => config;` +
+        app('return createApplication(opts);'),
+      PATH_A,
+    ],
+    [
+      'a module constant preloads a path without await',
+      IMPORTED_OPTIONS +
+        `export const config = loadConfig({} as never, ${CONFIG_PATH});` +
+        app('return createApplication(opts);'),
+      PATH_A,
+    ],
+    [
+      'the entry calls a helper that adds a loading plugin to the list',
+      IMPORTED_OPTIONS +
+        `const all = [...list];
+        function fillList() { all.push(ConfigPlugin(${CONFIG_PATH})); }` +
+        app('fillList(); return createApplication({ plugins: all });'),
+      PATH_A,
+    ],
+    [
+      'a referenced class names the path and refers to itself',
+      IMPORTED_OPTIONS +
+        `class Logging { register() { Logging; ConfigPlugin(${CONFIG_PATH}); } }` +
+        app('return createApplication({ plugins: [...list, new Logging()] });'),
+      PATH_A,
+    ],
+    [
+      'referenced functions call each other and one names the path',
+      IMPORTED_OPTIONS +
+        `function first() { return second(); }
+        function second() { if (condition) first(); ConfigPlugin(${CONFIG_PATH}); }` +
+        app('first(); return createApplication(opts);'),
+      PATH_A,
+    ],
+    [
+      'a type reference alone does not reach a loading call',
+      IMPORTED_OPTIONS +
+        `const preload = () => ConfigPlugin(${CONFIG_PATH});` +
+        app('let config: typeof preload; return createApplication(opts);'),
+      UNREADABLE,
+    ],
+    [
+      'module setup in a conditional block names the path',
+      IMPORTED_OPTIONS +
+        `if (condition) { ConfigPlugin(${CONFIG_PATH}); }` +
+        app('return createApplication(opts);'),
+      PATH_A,
+    ],
+    [
+      'a shadowed Promise can replace the application',
+      app(
+        `const Promise = { resolve() { return null; } }; return Promise.resolve(${applicationWithConfig(CONFIG_PATH)});`,
+      ),
+      UNREADABLE,
+    ],
+  ] satisfies readonly ReadingRow[]
+).map(([title, source, expected]) => [
+  title,
+  APPLICATION_IMPORTS +
+    source.replace('export function createApp(', 'export async function createApp('),
+  expected,
+]);
+
 /** Shapes that are less common. */
 const RARE_READINGS: readonly ReadingRow[] = [
   [
@@ -2085,9 +2358,12 @@ const RARE_READINGS: readonly ReadingRow[] = [
 ];
 
 describe('reading envFilePath from the tree', () => {
-  it.each([...READINGS, ...RARE_READINGS])('%s', async (_title, source, expected) => {
-    expect(await envFileDeclaration(source)).toEqual(expected);
-  });
+  it.each([...READINGS, ...RARE_READINGS, ...APPLICATION_PATH_READINGS])(
+    '%s',
+    async (_title, source, expected) => {
+      expect(await envFileDeclaration(source)).toEqual(expected);
+    },
+  );
 
   it.each([
     [
@@ -2232,6 +2508,38 @@ describe('reading envFilePath from the tree', () => {
       ),
     ).toEqual(UNREADABLE);
   }, 15_000);
+
+  it.each(['builders', 'registrations'] as const)(
+    'follows the path with thousands of %s',
+    async (shape) => {
+      const limit = 1024 * 1024;
+      const count = 4_000;
+      const loading = `ConfigPlugin(${CONFIG_PATH})`;
+      const body =
+        shape === 'builders'
+          ? `const options = { plugins: [...list, ${loading}] };
+` +
+            Array.from(
+              { length: count },
+              (_, index) =>
+                `if (choice === ${index}) return createApplication(options);
+`,
+            ).join('') +
+            'return createApplication(options);'
+          : `const app = createApplication({ plugins: list }); app.register(${loading});
+` +
+            'app.register(MailPlugin());\n'.repeat(count) +
+            'return app;';
+      const source = APPLICATION_IMPORTS + IMPORTED_OPTIONS + app(body);
+      const padded = source.padEnd(limit - 5, ' ') + '/* */';
+      expect(await envFileDeclaration(padded)).toEqual(PATH_A);
+      const unrelated = source.replace(loading, 'MailPlugin()') + `const unused = ${loading};`;
+      expect(await envFileDeclaration(unrelated.padEnd(limit - 5, ' ') + '/* */')).toEqual(
+        UNREADABLE,
+      );
+    },
+    15_000,
+  );
 
   it('reads the single configured path, or none', async () => {
     expect(

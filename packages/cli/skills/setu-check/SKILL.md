@@ -389,7 +389,8 @@ expression into named parts. Once such files have used 20 seconds, the rest are 
 check again.
 
 While the config, or a file it imports, cannot be read, wiring findings are not checked, so the
-findings a run reports beside it come from the scans that do not need the config.
+findings a run reports beside it come from the scans that do not need the config. When
+`setu.config.ts` takes too long to parse, the `AGENTS.md` section (setu.W008) is not checked either.
 
 ### setu.E019
 

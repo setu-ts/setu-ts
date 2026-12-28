@@ -26,7 +26,7 @@ import { posix, win32 } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
-import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
+import { envFileDeclaration, type EnvFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { localDotenvPath } from '../templates/env-file.ts';
 import { ENV_TEST_IGNORE_LINE, isEnvTestPath } from '../templates/env-test-file.ts';
 import type { EnvVariable } from '../templates/registry.ts';
@@ -131,16 +131,28 @@ export async function resolveEnvFile(
   config: string | undefined,
   pathOnTimeout?: string,
 ): Promise<string | undefined> {
-  const declaration =
-    config === undefined ? undefined : await envFileDeclaration(config, pathOnTimeout);
-  return runtime === 'cloudflare-workers'
-    ? '.dev.vars'
-    : declaration?.kind === 'paths'
-      ? localDotenvPath(declaration.paths)
-      : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
-        ? '.env'
-        : undefined;
+  if (runtime === 'cloudflare-workers') return '.dev.vars';
+  return dotenvDestination(
+    runtime,
+    config === undefined ? undefined : await envFileDeclaration(config, pathOnTimeout),
+  );
 }
+
+/** Chooses a writable dotenv destination from a previously read declaration. */
+export function dotenvDestination(
+  runtime: TargetRuntime,
+  declaration: EnvFileDeclaration | undefined,
+): string | undefined {
+  return declaration?.kind === 'paths'
+    ? localDotenvPath(declaration.paths)
+    : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
+      ? '.env'
+      : undefined;
+}
+
+type EnvVariablePlan =
+  | { readonly ok: true; readonly envFile?: string; readonly added: boolean }
+  | { readonly ok: false };
 
 /**
  * Plans the local/example pair through the same dotenv resolution for every add arm.
@@ -165,17 +177,32 @@ export async function planAddEnvVariable(
   edits: GeneratedFile[],
   variable: EnvVariable,
   value: string | (() => string),
-): Promise<
-  { readonly ok: true; readonly envFile?: string; readonly added: boolean } | { readonly ok: false }
-> {
-  const envFile = await resolveEnvFile(runtime, config);
+): Promise<EnvVariablePlan> {
+  return planEnvVariableAt(
+    deps,
+    dir,
+    await resolveEnvFile(runtime, config),
+    edits,
+    variable,
+    value,
+  );
+}
+
+/** Plans the variable at a previously resolved destination. */
+export async function planEnvVariableAt(
+  deps: IEnvPlanningDependencies,
+  dir: string,
+  envFile: string | undefined,
+  edits: GeneratedFile[],
+  variable: EnvVariable,
+  value: string | (() => string),
+  keepLocal = false,
+): Promise<EnvVariablePlan> {
   if (envFile === undefined) return { ok: true, added: false };
-  const local = typeof value === 'function' ? value() : value;
   let added = false;
-  for (const [file, localValue] of [
-    [envFile, local],
-    [`${envFile}.example`, ''],
-  ] as const) {
+  for (const file of [envFile, `${envFile}.example`]) {
+    if (file === envFile && keepLocal) continue;
+    const localValue = file === envFile ? (typeof value === 'function' ? value() : value) : '';
     const path = joinPath(dir, file);
     const text = await readProjectText(deps, path, file);
     if (text === null) return { ok: false };
@@ -388,8 +415,9 @@ async function planDotenvIgnore(
  * dotenv path in a workspace manifest is {@linkcode planMemberEnvFileRecord}'s
  * job, which both commands also call.
  *
- * A nested Git exception that restores visibility blocks a secret write and
- * leaves both ignore files alone. The caller decides whether an existing value suffices.
+ * A nested Git exception leaves the Git rules alone and blocks writes to the
+ * dotenv file. When a usable value is already present, the image exclusion
+ * can still be planned.
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
@@ -397,6 +425,7 @@ async function planDotenvIgnore(
  * @param envFile - The dotenv file holding the secret, relative to the project
  * @param variableName - The variable the logged lines name
  * @param existed - Whether the dotenv file was already there, so Git may track it
+ * @param keepLocal - Whether the existing secret is usable without a dotenv edit
  * @returns The planned notices, a blocking nested rule, or a read failure
  */
 export async function planSecretEnvFileGuards(
@@ -406,11 +435,13 @@ export async function planSecretEnvFileGuards(
   envFile: string,
   variableName: string,
   existed: boolean,
+  keepLocal = false,
 ): Promise<ISecretEnvFileGuards> {
   const notices: string[] = [];
   const ignore = await planDotenvIgnore(deps, dir, edits, envFile);
   if (!ignore.ok) return { ok: false, notices };
-  if (ignore.blockedBy !== undefined) return { ok: true, notices, blockedBy: ignore.blockedBy };
+  if (ignore.blockedBy !== undefined && !keepLocal)
+    return { ok: true, notices, blockedBy: ignore.blockedBy };
   if (ignore.added) {
     notices.push(`Added ${escapeName(envFile)} to .gitignore: it holds ${variableName}.`);
     if (existed)
@@ -432,7 +463,11 @@ export async function planSecretEnvFileGuards(
     edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
     notices.push(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
   }
-  return { ok: true, notices };
+  return {
+    ok: true,
+    notices,
+    ...(ignore.blockedBy === undefined ? {} : { blockedBy: ignore.blockedBy }),
+  };
 }
 
 /** The workspace member a command is recording a custom dotenv path on. */
