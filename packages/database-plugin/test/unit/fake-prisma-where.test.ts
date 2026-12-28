@@ -106,6 +106,21 @@ describe('the Prisma fixture evaluates NOT as Prisma does', () => {
   });
 });
 
+describe('the Prisma fixture refuses ordered comparisons on booleans', () => {
+  it.each(['gt', 'gte', 'lt', 'lte'])('rejects %s on a boolean field', async (op) => {
+    const client = createFakePrismaClient();
+    await client.user.create({ data: { id: 'a', active: false } });
+    await client.user.create({ data: { id: 'b', active: true } });
+    const error = await client.user
+      .findMany({ where: { active: { [op]: false } } })
+      .catch((error: unknown) => error);
+    expect(error).toHaveProperty('name', 'PrismaClientValidationError');
+    expect((await client.user.findMany({ where: { active: true } })).map((row) => row.id)).toEqual([
+      'b',
+    ]);
+  });
+});
+
 describe('the Prisma fixture accepts a singleton AND/OR, as Prisma does', () => {
   it('reads a singleton AND object, not only an array', async () => {
     // A bare `as Record<string, unknown>[]` cast left `.every` undefined and

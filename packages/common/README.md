@@ -1518,16 +1518,18 @@ correctness; authorization still comes from the query's tenant predicates.
 `CursorValue` is what a keyset cursor carries for one sort or key field:
 
 - `string`, `number` or `Date`;
-- `null`, for a field that is null in the cursor row; a key column never carries it;
+- `boolean`, for a true/false sort field, or `null`, for a field that is null in the cursor row; a
+  key column never carries either;
 - `CursorExactTime` (`{ t: 'X', v }`), a time with every stored fractional second, as the database
   renders it;
 - `CursorMissing` (`{ t: 'U' }`), a field absent from the row.
 
-`keysetPredicate` takes the three scalars and throws `InvalidCursorError` for any other value.
-`keysetAfter(payload, orderBy, keyColumns, { nulls, nullable, distinguishesMissing? })` builds the
-"row after this one" comparison for every `CursorValue`, as legs of `KeysetClause`: `eq`, `gt` or
-`lt` with a value, or `is-null`, `not-null` or `is-missing`. `nulls` is `'lowest'` or `'highest'`,
-where the store sorts nulls. A backend translates the clauses into its own query language.
+`keysetPredicate` takes a `string`, `number` or `Date` and throws `InvalidCursorError` for any other
+value. `keysetAfter(payload, orderBy, keyColumns, { nulls, nullable, distinguishesMissing? })`
+builds the "row after this one" comparison for every `CursorValue`, as legs of `KeysetClause`: `eq`,
+`gt` or `lt` with a value (a boolean with `eq` only), or `is-null`, `not-null` or `is-missing`.
+`nulls` is `'lowest'` or `'highest'`, where the store sorts nulls. A backend translates the clauses
+into its own query language.
 `assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
 throws `InvalidCursorError` for a value the store cannot compare on its field. `mintNextCursor`
 takes a sixth argument, `cursorValue(row, field)`, through which a backend returns an exact time or

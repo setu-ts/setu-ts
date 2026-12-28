@@ -407,16 +407,17 @@ caller-safe `detail`: data of a `create()` or `update()` that is not an object o
 `create()`, a write (an insert, an update or a conditional write) that binds more than 100 values
 (the fields, plus the key and precondition values), a `create()` inside a transaction without its
 key, and a read option the D1 data source refuses (below). A `select`, a `count` or a key predicate
-over the limit, an invalid identifier and an unsupported operation keep their answer. SQLite ignores
-ASCII case in a column name, so a write that names one column twice, or a key column in other
-capitals than the mapping, is refused with `UnknownPayloadFieldError` (400); through
-`D1Adapter.fieldKey` the tenant column, stamped fields, encrypted fields and blind-index columns are
-held to their configured spelling too. Entity names are matched through `D1Adapter.entityKey` — the
-resolved table with ASCII `A`–`Z` lowercased, since SQLite folds only ASCII case in table names — so
-field encryption, data-change hooks and write stamps configured for one name cover every name that
-reaches the same table. The cases: WITHOUT a `tables` mapping, `Post`, `post` and `POST` are one
-table; WITH `tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while
-`post` and `POST` reach the separate table `post`.
+over the limit, an invalid table or key column in the configuration and an unsupported operation
+keep their answer. SQLite ignores ASCII case in a column name, so a write that names one column
+twice, or a key column in other capitals than the mapping, is refused with
+`UnknownPayloadFieldError` (400); through `D1Adapter.fieldKey` the tenant column, stamped fields,
+encrypted fields and blind-index columns are held to their configured spelling too. Entity names are
+matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased, since
+SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
+stamps configured for one name cover every name that reaches the same table. The cases: WITHOUT a
+`tables` mapping, `Post`, `post` and `POST` are one table; WITH
+`tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and
+`POST` reach the separate table `post`.
 
 The D1 data source itself refuses these read options with `CloudflareUnsupportedError` and the
 detail `The query options are not valid.`: a `limit` other than `-1` or a whole number (`0` or more
@@ -428,13 +429,17 @@ that holds the data source itself passes `where` and filter values unchecked, ap
 an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as. A
 `limit` of `0` returns no rows.
 
+A name in `select`, `orderBy`, `where`, `filter` or a write condition that is no column of the table
+is refused with `UnknownPayloadFieldError` (`400`), and nothing is written. A configured key column
+the table does not have fails with D1's own error, a masked `500`, except in the data of a write.
+
 Migrations stay a `wrangler d1 migrations` concern — the adapter has no `migrate()`.
 
 D1 honours the same two portable refusal rules `@setu-ts/database-plugin` answers: a primary-key
 change through `update` (or `updateWhere`) is refused with `PrimaryKeyChangeError` (`400`) instead
 of moving the row, and a cursor D1 cannot use — malformed, made under a different sort, of the wrong
-shape for the target, or carrying a `Date`, which SQLite has no type for — is refused with
-`InvalidCursorError` (`400`) before any query runs. Both classes are exported from
+shape for the target, or carrying a `Date` or a boolean, which SQLite has no type for — is refused
+with `InvalidCursorError` (`400`) before any query runs. Both classes are exported from
 `@setu-ts/common`. In a sort D1 places nulls first ascending and last descending; a walk by a
 nullable field follows that order.
 
@@ -1012,8 +1017,7 @@ create and bill an object.
 ## D1 payload refusals (M119e, 0.11.0)
 
 D1 `create`, `update` and `updateWhere` refuse invalid payload identifiers or unknown payload
-columns with `UnknownPayloadFieldError` from `@setu-ts/common` (400). The SQLite unknown-column
-mapping applies only when the reported column belongs to the payload; precondition-column errors
-keep their existing behavior. On an ordinary table SQLite's type affinity stores a wrong-typed value
-as written; a `STRICT` table is what turns a type refusal into `InvalidFieldValueError` (400). Both
+columns with `UnknownPayloadFieldError` from `@setu-ts/common` (400), and so do reads and write
+conditions since 0.15.0. On an ordinary table SQLite's type affinity stores a wrong-typed value as
+written; a `STRICT` table is what turns a type refusal into `InvalidFieldValueError` (400). Both
 HTTP details are fixed and contain no field names or supplied values.

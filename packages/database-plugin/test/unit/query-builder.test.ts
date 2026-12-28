@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyOrderBy,
   applyPagination,
+  compareOrderedRows,
   matchesFilter,
   matchesWhere,
   normalizeCountOptions,
@@ -348,5 +349,98 @@ describe('projectFields', () => {
     const entity = { id: '1', name: 'Alice' };
     const result = projectFields(entity, ['id', 'missing']);
     expect(result).toEqual({ id: '1' });
+  });
+});
+
+describe('byte views in the sort order', () => {
+  /** One row carrying `value` under `blob`, and a name that breaks ties. */
+  const rowOf = (id: string, blob: unknown): Record<string, unknown> => ({ id, blob });
+  const order = [['blob', 'asc'] as const];
+  const idsOf = (rows: readonly Record<string, unknown>[]): string[] =>
+    rows.map((row) => row.id as string);
+
+  it('orders [9] before [10], byte by byte as unsigned numbers', () => {
+    // Text order would give "10" before "9"; byte order must not.
+    const rows = [rowOf('ten', new Uint8Array([10])), rowOf('nine', new Uint8Array([9]))];
+    expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(['nine', 'ten']);
+  });
+
+  it('orders [200] after [100]', () => {
+    const rows = [rowOf('big', new Uint8Array([200])), rowOf('small', new Uint8Array([100]))];
+    expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(['small', 'big']);
+  });
+
+  it('orders a prefix before the value it starts, and empty first', () => {
+    const rows = [
+      rowOf('long', new Uint8Array([1, 0])),
+      rowOf('short', new Uint8Array([1])),
+      rowOf('empty', new Uint8Array(0)),
+    ];
+    expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(['empty', 'short', 'long']);
+  });
+
+  it('compares a view over its own window of a larger buffer', () => {
+    const buffer = new Uint8Array([0, 0, 9, 10]).buffer;
+    const windowed = new Uint8Array(buffer, 2, 2);
+    const rows = [rowOf('windowed', windowed), rowOf('plain', new Uint8Array([9, 9]))];
+    // The window is [9, 10]: it sorts after [9, 9] by its second byte, and its
+    // first two buffer bytes (zeros) never take part.
+    expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(['plain', 'windowed']);
+    expect(compareOrderedRows(rowOf('a', windowed), rowOf('b', new Uint8Array([9])), order)).toBe(
+      1,
+    );
+  });
+
+  it('compares a Buffer and a Uint8Array by their bytes', () => {
+    const rows = [rowOf('buffer', Buffer.from([7, 1])), rowOf('view', new Uint8Array([7, 2]))];
+    expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(['buffer', 'view']);
+  });
+
+  it('reverses byte order under desc, and keeps null and missing last', () => {
+    const rows = [
+      rowOf('small', new Uint8Array([1])),
+      rowOf('big', new Uint8Array([2])),
+      rowOf('null', null),
+      rowOf('absent', undefined),
+    ];
+    const desc = applyOrderBy([...rows], { blob: 'desc' });
+    expect(idsOf(desc)).toEqual(['big', 'small', 'null', 'absent']);
+    const asc = applyOrderBy([...rows], { blob: 'asc' });
+    expect(idsOf(asc)).toEqual(['small', 'big', 'null', 'absent']);
+  });
+
+  it('lets equal bytes tie, so the next sort field decides', () => {
+    const rows = [rowOf('b', new Uint8Array([5])), rowOf('a', new Uint8Array([5]))];
+    expect(idsOf(applyOrderBy(rows, { blob: 'asc', id: 'asc' }))).toEqual(['a', 'b']);
+    expect(compareOrderedRows(rows[0], rows[1], [['blob', 'asc']])).toBe(0);
+  });
+
+  it('gives one order to a mixed table from every starting permutation', () => {
+    class Marker {
+      tag = 'marker';
+    }
+    const values: Record<string, unknown> = {
+      number: 2,
+      text: 'a',
+      instance: new Marker(),
+      bytes: new Uint8Array([1]),
+      object: { x: 1 },
+    };
+    // Kind order: numbers, then text, then a class instance, then bytes, then
+    // an unordered plain object.
+    const expected = ['number', 'text', 'instance', 'bytes', 'object'];
+    const permutations = (list: string[]): string[][] =>
+      list.length <= 1
+        ? [list]
+        : list.flatMap((first, index) =>
+            permutations([...list.slice(0, index), ...list.slice(index + 1)]).map((rest) => [
+              first,
+              ...rest,
+            ]),
+          );
+    for (const permutation of permutations(Object.keys(values))) {
+      const rows = permutation.map((name) => rowOf(name, values[name]));
+      expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(expected);
+    }
   });
 });

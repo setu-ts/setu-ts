@@ -132,6 +132,15 @@ describe('encodeCursor / decodeCursor round-trip', () => {
     expect(typeof decoded!.orderedValues[2]).toBe('string');
   });
 
+  it('round-trips boolean ordered values as booleans', () => {
+    const payload: CursorPayload = {
+      orderedValues: [true, false],
+      keyValues: ['u1'],
+      sortFingerprint: 'active:asc',
+    };
+    expect(decodeCursor(encodeCursor(payload))).toEqual(payload);
+  });
+
   it('copies orderedValues so the returned array is independent', () => {
     const original = [1, 2] as ReadonlyArray<string | number>;
     const payload: CursorPayload = {
@@ -277,22 +286,11 @@ describe('encodeCursor / decodeCursor round-trip', () => {
   });
   /**
    * A malformed VALUE inside the arrays, as distinct from a malformed outer
-   * payload. `decodeCursor` takes untrusted input, so every non-scalar that is
-   * not the reserved Date tag must answer `null` rather than coerce — a
-   * coerced value would silently change which rows a keyset page selects.
+   * payload. `decodeCursor` takes untrusted input, so every object that is
+   * not the reserved Date or presence tag must answer `null` rather than
+   * coerce — a coerced value would silently change which rows a keyset page
+   * selects.
    */
-  it('returns null for a boolean inside orderedValues', () => {
-    expect(
-      decodeCursor(
-        malformedToken({
-          orderedValues: [true],
-          keyValues: [1],
-          sortFingerprint: 'x:asc',
-        }),
-      ),
-    ).toBeNull();
-  });
-
   it('returns null for a null inside keyValues', () => {
     expect(
       decodeCursor(
@@ -616,10 +614,20 @@ describe('mintNextCursor refuses a value that cannot survive the wire', () => {
     return mintNextCursor([row], orderBy, ['id'], fingerprint, true);
   }
 
-  it('mints from a string, a finite number and a valid Date', () => {
+  it('mints from a string, a finite number, a boolean and a valid Date', () => {
     expect(mint({ id: 'u1', score: 10 })).not.toBeNull();
     expect(mint({ id: 'u1', score: -0.5 })).not.toBeNull();
     expect(mint({ id: 'u1', score: new Date('2026-08-31T00:00:00.000Z') })).not.toBeNull();
+    for (const value of [true, false])
+      expect(decodeCursor(mint({ id: 'u1', score: value })!)?.orderedValues).toEqual([value]);
+  });
+
+  it('refuses a boolean in a key column', () => {
+    for (const value of [true, false]) {
+      expect(() => mint({ id: value, score: 1 })).toThrow(
+        /field 'id', which holds boolean\. Order and key columns must be non-null string, finite number or valid Date values\./,
+      );
+    }
   });
 
   it('accepts a null sort field and refuses a null key or undefined field', () => {
@@ -649,7 +657,9 @@ describe('mintNextCursor refuses a value that cannot survive the wire', () => {
 
   it('refuses a non-scalar value by type name', () => {
     expect(() => mint({ id: 'u1', score: { nested: true } })).toThrow(/holds object/);
-    expect(() => mint({ id: 'u1', score: true })).toThrow(/holds boolean/);
+    expect(() => mint({ id: 'u1', score: { nested: true } })).toThrow(
+      /Order and key columns must be string, finite number, valid Date, boolean or null values\./,
+    );
   });
 
   it('mints nothing for a terminal or empty page', () => {
@@ -845,11 +855,14 @@ describe('presence and exact time cursors', () => {
     (value) => expect(decodeCursor(malformedToken({ ...base, orderedValues: [value] }))).toBeNull(),
   );
 
-  it.each([null, time, missing])('keeps %j out of the legacy keyset predicate', (value) => {
-    expect(() => keysetPredicate([value], ['a'], { rank: 'asc' }, ['id'])).toThrow(
-      expect.objectContaining({ name: 'InvalidCursorError' }),
-    );
-  });
+  it.each([null, true, false, time, missing])(
+    'keeps %j out of the legacy keyset predicate',
+    (value) => {
+      expect(() => keysetPredicate([value], ['a'], { rank: 'asc' }, ['id'])).toThrow(
+        expect.objectContaining({ name: 'InvalidCursorError' }),
+      );
+    },
+  );
 
   it('validates exact time, null and missing independently of scalar values', () => {
     const payload = { ...base, orderedValues: [time, null, missing] };
@@ -888,6 +901,33 @@ describe('presence and exact time cursors', () => {
       InvalidCursorError,
     );
     expect(check({ scalar: (_field, value) => value instanceof Date })).toThrow(InvalidCursorError);
+  });
+
+  it('validates boolean cursor values as sort values and never as key values', () => {
+    const sort = { active: 'asc' } as const;
+    const payload = { ...base, orderedValues: [true] };
+    expect(() => assertCursorKinds(payload, sort, ['id'], { nullable: () => true })).not.toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], {
+        nullable: () => true,
+        scalar: (field, value) => (field === 'active' ? value === true : value === 'a'),
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], {
+        nullable: () => true,
+        scalar: (_field, value) => typeof value === 'string',
+      }),
+    ).toThrow(InvalidCursorError);
+    expect(() =>
+      assertCursorKinds(payload, { active: 'asc' }, ['active'], { nullable: () => true }),
+    ).toThrow(InvalidCursorError);
+    expect(() =>
+      assertCursorKinds({ ...base, orderedValues: [true], keyValues: [true] }, sort, ['id'], {
+        nullable: () => true,
+        scalar: () => true,
+      }),
+    ).toThrow(InvalidCursorError);
   });
 
   it('mints exact times and missing fields only from an adapter reading', () => {
@@ -976,6 +1016,152 @@ describe('presence and exact time cursors', () => {
           : { field: 'rank', op: 'eq', value },
       { field: 'id', op: 'gt', value: 'a' },
     ]);
+  });
+
+  it.each([
+    {
+      nulls: 'lowest',
+      direction: 'asc',
+      value: false,
+      nullable: true,
+      missing: true,
+      legs: [
+        [{ field: 'rank', op: 'eq', value: true }],
+        [
+          { field: 'rank', op: 'eq', value: false },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'lowest',
+      direction: 'asc',
+      value: true,
+      nullable: true,
+      missing: true,
+      legs: [
+        [
+          { field: 'rank', op: 'eq', value: true },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'highest',
+      direction: 'asc',
+      value: false,
+      nullable: true,
+      missing: true,
+      legs: [
+        [{ field: 'rank', op: 'eq', value: true }],
+        [{ field: 'rank', op: 'is-null' }],
+        [{ field: 'rank', op: 'is-missing' }],
+        [
+          { field: 'rank', op: 'eq', value: false },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'highest',
+      direction: 'asc',
+      value: true,
+      nullable: true,
+      missing: true,
+      legs: [
+        [{ field: 'rank', op: 'is-null' }],
+        [{ field: 'rank', op: 'is-missing' }],
+        [
+          { field: 'rank', op: 'eq', value: true },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'highest',
+      direction: 'asc',
+      value: false,
+      nullable: true,
+      missing: false,
+      legs: [
+        [{ field: 'rank', op: 'eq', value: true }],
+        [{ field: 'rank', op: 'is-null' }],
+        [
+          { field: 'rank', op: 'eq', value: false },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'lowest',
+      direction: 'desc',
+      value: true,
+      nullable: true,
+      missing: true,
+      legs: [
+        [{ field: 'rank', op: 'eq', value: false }],
+        [{ field: 'rank', op: 'is-null' }],
+        [{ field: 'rank', op: 'is-missing' }],
+        [
+          { field: 'rank', op: 'eq', value: true },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'lowest',
+      direction: 'desc',
+      value: false,
+      nullable: true,
+      missing: true,
+      legs: [
+        [{ field: 'rank', op: 'is-null' }],
+        [{ field: 'rank', op: 'is-missing' }],
+        [
+          { field: 'rank', op: 'eq', value: false },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'highest',
+      direction: 'desc',
+      value: true,
+      nullable: true,
+      missing: true,
+      legs: [
+        [{ field: 'rank', op: 'eq', value: false }],
+        [
+          { field: 'rank', op: 'eq', value: true },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+    {
+      nulls: 'highest',
+      direction: 'desc',
+      value: false,
+      nullable: false,
+      missing: false,
+      legs: [
+        [
+          { field: 'rank', op: 'eq', value: false },
+          { field: 'id', op: 'gt', value: 'a' },
+        ],
+      ],
+    },
+  ] as const)('expands boolean keyset legs for $nulls nulls $direction after $value', (row) => {
+    const legs = keysetAfter(
+      { ...base, orderedValues: [row.value] },
+      { rank: row.direction },
+      ['id'],
+      {
+        nulls: row.nulls,
+        nullable: () => row.nullable,
+        distinguishesMissing: row.missing,
+      },
+    );
+    expect(legs).toEqual(row.legs);
   });
 });
 

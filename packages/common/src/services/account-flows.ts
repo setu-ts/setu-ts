@@ -103,6 +103,9 @@ export interface IAccountFlows {
    * @throws {RangeError} When the new password is empty or longer than 1024 characters
    * @throws {Error} When the session stamp did not change with the password, or multi-tenancy is
    *   registered and no tenant is stated (configuration errors)
+   * @throws When the application's directory or stamp reader throws. auth-plugin turns a recognised
+   *   outage into `BackendUnavailableError` (503) or `BackendOutcomeUnknownError` (504). The new
+   *   password may already be saved; the token is then `invalid`
    */
   resetPassword(
     token: string,
@@ -118,6 +121,7 @@ export interface IAccountFlows {
    * @throws {RangeError} When the tenant is not a non-empty, well-formed string
    * @throws {Error} When the mailer rejects the message, or multi-tenancy is registered and no
    *   tenant is stated (a configuration error)
+   * @throws When the application's directory throws; a recognised outage as `resetPassword` does
    */
   sendEmailVerification(
     userId: string,
@@ -130,6 +134,7 @@ export interface IAccountFlows {
    * @param options - The tenant the token was issued for (since 0.15.0); a malformed one is `invalid`
    * @returns The outcome
    * @throws {Error} When multi-tenancy is registered and no tenant is stated (a configuration error)
+   * @throws When the application's directory throws; a recognised outage as `resetPassword` does
    */
   verifyEmail(token: string, options?: AccountFlowCallOptions): Promise<EmailVerificationOutcome>;
 }

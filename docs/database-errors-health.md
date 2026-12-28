@@ -246,9 +246,21 @@ a `Date`, or text when it is declared with `mode: 'string'`. Without that mode, 
 other value with a `TypeError`, a masked 500. A page cursor that holds a value of the wrong type for
 its column is refused with `InvalidCursorError` (400).
 
+On Drizzle and D1, `select`, `orderBy`, `where` and `filter` take the columns of the table; another
+name is refused with `UnknownPayloadFieldError` (400), and so is one in a write condition on D1. The
+memory adapter refuses a `select` or `orderBy` name that no stored row carries, once the entity
+holds a row.
+
 On Prisma, `select` takes the columns of the model; another name, such as a relation or a computed
 field, is refused with `UnknownPayloadFieldError` (400), unless the client's models show no
 `fields`. With such a client, check the names in `select` yourself.
+
+The data of a Prisma write is refused with `InvalidFieldValueError` (400) when one field nests more
+than 1,000 objects and lists, when an object in it has a `toStringTag` of `[object Decimal]` and
+holds no finite decimal, or when the answer of a `toJSON()` holds an object with text in a `$type`
+key. A plain object with a `$type` key is stored as it is, unless the key holds empty text, which is
+refused too. Inside an object with text in `$type` the rules for `$type` do not apply; the others
+do.
 
 On Prisma the data of a write names the columns of the model; another name, such as a relation, is
 refused with `UnknownPayloadFieldError` (400), unless its value is `undefined` or `Prisma.skip`. A
@@ -320,13 +332,13 @@ DynamoDB rather than the `500 Internal Server Error` it used to (M89b).
 
 A cursor the backend cannot use is not one of these. A `?cursor=` token that is malformed, that was
 made under a different sort (a sort-fingerprint mismatch), whose decoded key-value list is the wrong
-shape for the target, or whose value cannot be compared on its column (D1 refuses a `Date`) is
-refused with `InvalidCursorError` (from `@setu-ts/common`), answered **`400 Bad Request`** with the
-fixed detail `The pagination cursor is not valid for this query.`, before any backend call. On
-Prisma, when a sort time is finer than a millisecond and other rows share its millisecond, a cursor
-whose row is no longer side by side with the row recorded after it in the query's results is refused
-the same way, after the reads that look for it: start the walk again (see
-[Cursor paging](./database-backends.md#cursor-paging)).
+shape for the target, or whose value cannot be compared on its column (D1 refuses a `Date` and a
+boolean) is refused with `InvalidCursorError` (from `@setu-ts/common`), answered
+**`400 Bad Request`** with the fixed detail `The pagination cursor is not valid for this query.`,
+before any backend call. On Prisma, when a sort time is finer than a millisecond and other rows
+share its millisecond, a cursor whose row is no longer side by side with the row recorded after it
+in the query's results is refused the same way, after the reads that look for it: start the walk
+again (see [Cursor paging](./database-backends.md#cursor-paging)).
 
 The error's `message` names the entity and which check failed, and never the token or its values. On
 Drizzle and Prisma, a cursor that decodes cleanly but carries a value of the wrong type for its sort

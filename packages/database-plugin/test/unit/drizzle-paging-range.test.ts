@@ -91,6 +91,58 @@ it.each([
   },
 );
 
+it('accepts a boolean sort value when the dialect is unknown', async () => {
+  const { jsonDialect, ...unknownDialect } = operators;
+  expect(jsonDialect).toBeDefined();
+  const table = createFakeDrizzleTable('user');
+  const source = createDrizzleDataSource(
+    createFakeDrizzleInstance(),
+    'user',
+    { user: table },
+    unknownDialect,
+  );
+  await source.create({ id: 'a', active: false });
+  await source.create({ id: 'b', active: true });
+  const page = await source.findPage!({
+    orderBy: { active: 'asc' },
+    where: {},
+    offset: 0,
+    select: [],
+    limit: 1,
+  });
+  expect(page.rows).toEqual([{ id: 'a', active: false }]);
+  expect(page.nextCursor).not.toBeNull();
+});
+
+it('refuses to mint a boolean from a JSON column as a plain error', async () => {
+  const base = createFakeDrizzleTable('user');
+  const table = {
+    ...base,
+    role: { ...(base.role as Record<string, unknown>), dataType: 'json' },
+  };
+  const source = createDrizzleDataSource(
+    createFakeDrizzleInstance(),
+    'user',
+    { user: table },
+    operators,
+  );
+  await source.create({ id: 'a', role: true });
+  await source.create({ id: 'b', role: false });
+  const error = await source.findPage!({
+    orderBy: { role: 'asc' },
+    where: {},
+    offset: 0,
+    select: [],
+    limit: 1,
+  }).catch((error: unknown) => error);
+  expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
+  expect(error).toHaveProperty(
+    'message',
+    expect.stringContaining("field 'role', which holds a boolean but is not a boolean column"),
+  );
+  expect(httpStatusHintOf(error)).toBeUndefined();
+});
+
 it('reports a null sort field on a table without column metadata as a plain error', async () => {
   const { jsonDialect, ...unknownDialect } = operators;
   expect(jsonDialect).toBeDefined();

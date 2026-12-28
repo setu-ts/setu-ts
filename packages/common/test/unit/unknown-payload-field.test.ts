@@ -21,6 +21,13 @@ describe('UnknownPayloadFieldError', () => {
   });
 });
 
+it('keeps every control character and line separator escaped', () => {
+  const error = new UnknownPayloadFieldError('User', 'a\u007fb\u0085c\u009bd\u2028e\u2029f\n');
+  expect(error.message).toBe(
+    String.raw`Entity 'User' has no payload field "a\u007fb\u0085c\u009bd\u2028e\u2029f\n".`,
+  );
+});
+
 it('bounds and renders names supplied by JavaScript callers', () => {
   for (const field of [null, 7, undefined, {}, 'short', 'x'.repeat(65)]) {
     const error = new UnknownPayloadFieldError('User', field as string);

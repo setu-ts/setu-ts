@@ -985,7 +985,13 @@ function decodePrismaPage(
   ) {
     throw new InvalidCursorError('Prisma cursor key or precision shape mismatch.');
   }
-  assertCursorKinds(payload, orderBy, keyColumns, { nullable: () => true });
+  assertCursorKinds(payload, orderBy, keyColumns, {
+    nullable: () => true,
+    scalar: (field, value) => {
+      const type = types?.[field]?.typeName;
+      return type === undefined || (type === 'Boolean') === (typeof value === 'boolean');
+    },
+  });
   const ordered = Object.keys(orderBy);
   if (
     ![...payload.orderedValues, ...payload.keyValues].every(isPrismaCursorValue) ||
@@ -1839,20 +1845,27 @@ function isOneValue(value: object | null): boolean {
 
 /**
  * Whether `value` looks like a mark of Prisma, told here by its method: `ifUndefined` for
- * `Prisma.skip`, `_getName` for `Prisma.DbNull` and its like. An object with a field, or a
- * `toJSON()`, is none.
+ * `Prisma.skip`, `_getName` for `Prisma.DbNull` and its like. Fields, a `toJSON()` method,
+ * or the reserved argument name exclude a mark.
  */
 function isMark(value: object, method: 'ifUndefined' | '_getName'): boolean {
+  if (PRISMA_RESERVED_NAME in value) return false;
   const { [method]: known, toJSON } = value as Record<string, unknown>;
   if (typeof known !== 'function' || typeof toJSON === 'function') return false;
   for (const _name in value) return false;
   return true;
 }
 
-/** Whether `value` has the shape Prisma reads as a decimal. */
-function isDecimal(value: unknown): value is { d: unknown[]; e?: number; toFixed(): string } {
-  const { d, toFixed } = (value ?? {}) as Record<string, unknown>;
-  return typeof toFixed === 'function' && Array.isArray(d);
+/** Whether the value has Prisma's decimal shape and lacks its reserved argument name. */
+function isDecimal(value: unknown): value is { d: unknown[]; e: number; toFixed(): string } {
+  if (typeof value !== 'object' || value === null || PRISMA_RESERVED_NAME in value) return false;
+  const { s, e, d, toFixed } = value as Record<string, unknown>;
+  return (
+    typeof s === 'number' &&
+    typeof e === 'number' &&
+    typeof toFixed === 'function' &&
+    Array.isArray(d)
+  );
 }
 
 /**
@@ -1863,8 +1876,7 @@ function isDecimal(value: unknown): value is { d: unknown[]; e?: number; toFixed
 function digitsOf(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (!isDecimal(value)) return undefined;
-  const tooLong =
-    Math.abs(value.e ?? 0) > MAX_DECIMAL_DIGITS || value.d.length > MAX_DECIMAL_DIGITS;
+  const tooLong = Math.abs(value.e) > MAX_DECIMAL_DIGITS || value.d.length > MAX_DECIMAL_DIGITS;
   return tooLong ? 'e' : value.toFixed();
 }
 
@@ -2022,10 +2034,12 @@ function checkedValue(
 /**
  * A copy of the own fields of a write's data, which names columns of the model
  * only, checked at every depth for what Prisma cannot take as data: an object
- * with the name Prisma reserves, a decimal with too many digits, a time that
- * would not be read back, and lists with too many members together. Text is read
- * as a decimal or a time only for a field of that type. Data for a JSON field is
- * one value: the lists and dates inside are not looked at.
+ * with the name Prisma reserves, an object tagged as a Decimal that holds no finite one,
+ * a decimal with too many digits, a time that would not be read back, and lists
+ * with too many members together. Text is read as a decimal or a time only for a
+ * field of that type. Data for a JSON field is one value: the lists and dates
+ * inside are not looked at. {@linkcode checkDataShape} checks the nesting and the
+ * answers of `toJSON()`.
  */
 function checkedData(
   target: IWriteTarget,
@@ -2061,23 +2075,30 @@ function checkedData(
       }
       // Bytes are one value, and Prisma sends the answer of `toJSON()` as it is.
       if (ArrayBuffer.isView(one)) continue;
+      refuseMisfit(entity, field, taggedDecimalMisfit(one));
       if (seen.has(one)) continue;
       seen.add(one);
+      assertUnreserved(entity, one);
       if (!json && Array.isArray(one)) {
         members += one.length;
         if (members > MAX_PRISMA_VALUES) refuseLongLists(entity);
       }
       if (!json) refuseMisfit(entity, field, timeMisfit(one));
+      // Prisma reads a list before it looks for a `toJSON()`.
+      if (Array.isArray(one)) {
+        for (const member of one) open.push(member);
+        continue;
+      }
       const { toJSON } = one as { toJSON?: unknown };
       if (typeof toJSON === 'function') {
         if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
         else if (type === 'DateTime') checkStoredTime(isDate(one) ? one : toJSON.call(one));
         continue;
       }
-      assertUnreserved(entity, one);
       // Inherited fields too, as Prisma reads them.
       for (const name in one) open.push((one as Record<string, unknown>)[name]);
     }
+    checkDataShape(entity, field, value);
     copy[field] = dataForm(type, value);
   }
   // The schema is read only when the lists of JSON decide.
@@ -2107,6 +2128,128 @@ function refuseLongLists(entity: string): never {
   throw new InvalidFieldValueError(entity, {
     cause: new Error(`The lists of one write hold at most ${MAX_PRISMA_VALUES} members together.`),
   });
+}
+
+/** The key by which Prisma reads an object as one of its own values. */
+const PRISMA_TYPE_MARKER = '$type';
+
+/** How deep the objects and lists of one field may nest, the field's value included. */
+const MAX_DATA_DEPTH = 1_000;
+
+/** Why an object that Prisma takes for a decimal by its tag cannot be sent. */
+function taggedDecimalMisfit(value: object): string | undefined {
+  return (value as Record<string, unknown>).toStringTag === '[object Decimal]'
+    ? 'is tagged as a Decimal but holds no finite decimal number.'
+    : undefined;
+}
+
+/**
+ * How Prisma reads an object in the data: `plain` it reads field by field; `raw`
+ * is inside a plain object with a `$type`, which it stores as it is; `answer` is
+ * inside what a `toJSON()` returned, which it sends as it is.
+ */
+type DataMode = 'plain' | 'raw' | 'answer';
+
+/** An object whose members are being checked. */
+interface IOpenData {
+  readonly holder: object;
+  readonly holderMode: DataMode;
+  readonly members: readonly unknown[];
+  /** The names of the members, unless they are those of a list. */
+  readonly names?: readonly string[];
+  readonly mode: DataMode;
+  next: number;
+  /** The levels below this object, as far as they are known. */
+  below: number;
+}
+
+/**
+ * Refuses a field's value that nests more than {@linkcode MAX_DATA_DEPTH} objects
+ * and lists, itself the first, and a `$type` or a reserved name that Prisma would
+ * read as its own. The answer of a `toJSON()` takes the place of its object. Each
+ * object is opened once per mode: one met again counts with the levels found
+ * below it, and one that is still open contains itself, which is too deep.
+ */
+function checkDataShape(entity: string, field: string, value: unknown): void {
+  const refuse = (rule: string): never => {
+    throw new InvalidFieldValueError(entity, {
+      cause: new Error(`The value for Prisma field '${field}' ${rule}.`),
+    });
+  };
+  const checkAnswer = (one: object): void => {
+    if (Array.isArray(one)) return;
+    // Read as Prisma reads it, inherited or not.
+    const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
+    if (typeof type === 'string' || PRISMA_RESERVED_NAME in one) {
+      refuse('has a toJSON() whose answer holds a name Prisma keeps for itself');
+    }
+  };
+  const membersOf = (
+    one: object,
+    mode: DataMode,
+    name: string,
+  ): Pick<IOpenData, 'members' | 'names' | 'mode'> | undefined => {
+    if (ArrayBuffer.isView(one)) return undefined;
+    const { toJSON } = one as { toJSON?: unknown };
+    if (mode === 'plain') {
+      if (isDate(one) || isDecimal(one)) return undefined;
+      // Prisma reads a list before it looks for a `toJSON()`.
+      if (Array.isArray(one)) return { members: one, mode };
+      if (typeof toJSON === 'function') {
+        const answer: unknown = toJSON.call(one);
+        return typeof answer === 'object' && answer !== null
+          ? membersOf(answer, 'answer', name)
+          : undefined;
+      }
+      const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
+      if (type === '') refuse('holds an object with an empty $type, which Prisma cannot store');
+      const names: string[] = [];
+      // Inherited fields too, as Prisma reads them.
+      for (const field in one) names.push(field);
+      const members = names.map((field) => (one as Record<string, unknown>)[field]);
+      return { members, names, mode: type ? 'raw' : 'plain' };
+    }
+    // `JSON.stringify` calls the `toJSON()` of each value it meets once, with its name.
+    if (mode === 'answer') checkAnswer(one);
+    const form: unknown = typeof toJSON === 'function' ? toJSON.call(one, name) : one;
+    if (typeof form !== 'object' || form === null || ArrayBuffer.isView(form)) return undefined;
+    if (mode === 'answer') checkAnswer(form);
+    if (Array.isArray(form)) return { members: form, mode };
+    return { members: Object.values(form), names: Object.keys(form), mode };
+  };
+  const levels = {
+    plain: new Map<object, number>(),
+    raw: new Map<object, number>(),
+    answer: new Map<object, number>(),
+  };
+  const open: IOpenData[] = [];
+  const enter = (one: unknown, mode: DataMode, name: string): void => {
+    if (typeof one !== 'object' || one === null) return;
+    const known = levels[mode].get(one);
+    const inside = known === undefined ? membersOf(one, mode, name) : undefined;
+    if (known === undefined && inside === undefined) return;
+    if (open.length + (known ?? 1) > MAX_DATA_DEPTH) {
+      refuse(`holds more than ${MAX_DATA_DEPTH} nested objects and lists`);
+    }
+    const parent = open.at(-1);
+    if (parent !== undefined) parent.below = Math.max(parent.below, known ?? 0);
+    if (inside === undefined) return;
+    levels[mode].set(one, Infinity);
+    open.push({ holder: one, holderMode: mode, ...inside, next: 0, below: 0 });
+  };
+  enter(value, 'plain', field);
+  for (let top = open.at(-1); top !== undefined; top = open.at(-1)) {
+    if (top.next < top.members.length) {
+      const index = top.next++;
+      enter(top.members[index], top.mode, top.names?.[index] ?? String(index));
+      continue;
+    }
+    open.pop();
+    const count = top.below + 1;
+    levels[top.holderMode].set(top.holder, count);
+    const parent = open.at(-1);
+    if (parent !== undefined) parent.below = Math.max(parent.below, count);
+  }
 }
 
 /** Refuses an object with the name Prisma keeps for its own arguments. */

@@ -400,6 +400,8 @@ describe('an object whose prototype was replaced', () => {
     const decimal = Object.assign(Object.create({ toFixed: () => '1.5' }) as object, {
       constructor: Money,
       s: 1,
+      e: 0,
+      d: [1],
     });
     for (const value of [decimal, new Money(1), new (class extends Money {})(2), new Date(0)])
       expect(checkWhere({ name: value }).name).toBe(value);

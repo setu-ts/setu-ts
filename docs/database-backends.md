@@ -448,8 +448,9 @@ field refuses a number that is not whole with `InvalidFieldValueError` (400), bu
 in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the
 point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
 data of one Prisma write hold at most 10,000 members together, not counting what is inside a JSON
-value; the data names the columns of the model, and a relation is refused with
-`UnknownPayloadFieldError` (400); a time that would not be read back is refused, see
+value; one field nests at most 1,000 objects and lists; the data names the columns of the model, and
+a relation is refused with `UnknownPayloadFieldError` (400); a time that would not be read back is
+refused, see
 [What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
 A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
 with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first
@@ -518,8 +519,10 @@ When the connector cannot be determined the same error is thrown naming the `pro
 ## Cursor paging
 
 `findPage` walks a sort with a cursor. The sort is the `orderBy` fields followed by the key columns,
-and a walk passes through null sort values and through times finer than a millisecond. Each database
-places nulls in its own order, and a walk follows that order:
+and a walk passes through null sort values and through times finer than a millisecond. A sort field
+holds text, numbers, times or true/false values; a key column holds no true/false value. A
+true/false column stored as a number must hold only 0, 1 or null. Each database places nulls in its
+own order, and a walk follows that order:
 
 | Database                    | Ascending                         | Descending                       |
 | --------------------------- | --------------------------------- | -------------------------------- |
@@ -532,12 +535,16 @@ places nulls in its own order, and a walk follows that order:
 | Memory adapter              | Null and a missing field last     | Null and a missing field last    |
 
 In a field that holds both, the memory adapter sorts numbers before text, and text first in `desc`.
-Plain objects and lists have no order of their own: they follow text, in `desc` come before it, and
-keep the order of the next sort field or of the store.
+Bytes follow text and sort by their bytes, in `desc` before it. Plain objects and lists have no
+order of their own: they follow bytes, in `desc` come before them, and keep the order of the next
+sort field or of the store.
 
 On PostgreSQL and CockroachDB the Drizzle adapter writes the null order into the statement. Through
 Prisma, CockroachDB uses its own default: leave its `null_ordered_last` setting off to page by a
 nullable field.
+
+A cursor holds the last row's sort values, so a very long text makes it too long for a URL. Limit
+the length of fields people can sort by, or send the cursor in a request body.
 
 DynamoDB and Bigtable page in key order only. DynamoDB serves `orderBy` only when it names the
 access path's sort key, and Bigtable only when it names the mapped key fields, all ascending. Any
@@ -557,11 +564,11 @@ or another key. A Prisma cursor from an earlier version is refused once with `In
 
 A cursor is refused with `InvalidCursorError` (400) when it was made under another sort, when its
 values do not fit the entity's key, or when a value cannot be compared on its column: D1 refuses a
-`Date`. Restart the walk from the first page. A walk cannot sort by a stored value the row does not
-carry, such as Cosmos DB's `_ts` or an `_id` mapped to another key name; sort by a field the row
-carries, which is the mapped key for `_id` and your own timestamp field for `_ts`. Through Drizzle,
-a column read as a `Date` cannot be paged by when it holds a MySQL zero date, or when PostgreSQL's
-`DateStyle` is not ISO.
+`Date` and a boolean. Restart the walk from the first page. A walk cannot sort by a stored value the
+row does not carry, such as Cosmos DB's `_ts` or an `_id` mapped to another key name; sort by a
+field the row carries, which is the mapped key for `_id` and your own timestamp field for `_ts`.
+Through Drizzle, a column read as a `Date` cannot be paged by when it holds a MySQL zero date, or
+when PostgreSQL's `DateStyle` is not ISO.
 
 ## The Memory adapter's guarantees
 
@@ -597,10 +604,11 @@ constraint it knows, and every lookup by id addresses the first match, so a `cre
 caller-supplied key is already stored is refused instead of leaving a second, unaddressable row.
 
 For `select`/`orderBy`: a `select` or `orderBy` field that **no stored row carries** is refused with
-the entity, the clause and the observed column list, matching what Drizzle answers for the same
-call. Two consequences of measuring rather than declaring are worth knowing: a field carried by at
-least one row counts as known (so a sparse optional column works), and an entity holding no rows at
-all accepts anything, because there is nothing to observe and nothing to return.
+`UnknownPayloadFieldError` (400), as Drizzle refuses a name that is no column. The message names the
+field and the error's `cause` lists up to 20 of the observed columns; the response shows neither.
+Two consequences of measuring rather than declaring are worth knowing: a field carried by at least
+one row counts as known (so a sparse optional column works), and an entity holding no rows at all
+refuses no unknown field, because there is nothing to observe and nothing to return.
 
 The field names of `where` and `filter` are deliberately **not** checked. Without a schema this
 adapter cannot tell an unknown column from one that is absent on every row, and returning no rows is

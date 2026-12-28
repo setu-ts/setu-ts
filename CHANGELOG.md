@@ -18,6 +18,15 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — health-plugin** (PR pending) — `endpoints` keeps the default path of every member you
   leave out
   ([upgrade step](docs/upgrading.md#set-the-health-endpoints-you-do-not-want-to-undefined)).
+- **BREAKING — auth-plugin** (#667) — With `errorHandler`, a connection failure in your own
+  refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
+  `AccountDirectory`, or a callback the upgrade step lists answers `503` when it is known that
+  nothing was sent and `504` when the call may have been applied, instead of `500`
+  ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
+- **BREAKING — auth, session** (#667) — With `errorHandler`, a connection failure in your own
+  `ISessionStore` or `ITotpStore` answers `503` when it is known that nothing was sent and `504`
+  when the call may have been applied, instead of `500`. This covers every request with a stored
+  session ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
 - **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (#663) — A Redis client you
   pass in stays open when the application stops; the plugins close only the clients they create
   ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).
@@ -186,6 +195,17 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common** (#661) — `CursorValue` also covers `null`, an exact time and a missing
   field; `keysetPredicate` refuses those with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — common** (#667) — `CursorValue` also covers `boolean`, for sort fields only;
+  `keysetPredicate` refuses it with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — cloudflare-plugin, database-plugin** (#667) — A field name that is no column answers
+  `UnknownPayloadFieldError` (400) in D1 reads and write conditions and in the memory adapter's
+  `findPage`
+  ([upgrade step](docs/upgrading.md#name-only-columns-of-the-table-on-d1-and-in-the-memory-adapters-findpage)).
+- **BREAKING — database-plugin** (#667) — A Prisma write refuses data nested more than 1,000 levels,
+  a `$type` key in an answer of `toJSON()` or with empty text, and an object tagged as a decimal
+  that holds none, with `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#keep-json-for-prisma-within-1000-levels-and-type-out-of-tojson-answers)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
@@ -437,6 +457,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin** (#667) — A field the entity does not have answers `UnknownPayloadFieldError`
+  (400), not a 500: in `select`, `orderBy`, `where` and `filter` on Drizzle, and in `select` and
+  `orderBy` in the memory adapter's `findAll` and `findOne`.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.
@@ -476,7 +499,7 @@ All notable changes to this project are documented here. The format follows
 - **idempotency-plugin** (#663) — The Redis store closes a client made by `fromNodeRedis(() => ...)`
   when the application stops; it kept the process running.
 - **auth-plugin** (#662) — Stricter validation of identity values, options, keys, and provider and
-  store answers; `503` while a sign-in store is down.
+  store answers; `503` when a sign-in check cannot answer.
 - **cli** (#665) — In a new full-stack project, the sign-in guard and the README say how to answer
   `503` or `500` for a sign-in that could not be checked.
 - **queue-plugin** (PR pending) — RabbitMQ delays wait in shared delay queues, so a long delay no
@@ -610,6 +633,16 @@ All notable changes to this project are documented here. The format follows
   stop.
 - **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a
   command that node-redis drops in `destroy()`.
+- **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
+  true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
+- **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
+  a transaction treats list keys as it treats plain-object keys.
+- **database-plugin** (#667) — The memory adapter sorts bytes by their bytes, and the error for an
+  unknown field lists at most 20 known columns.
+- **database-plugin** (#667) — On D1, `findAll`, `find` and `create` of the tenant store answer a
+  tenant column the table lacks with `TenantColumnUnresolvedError`, as on Drizzle.
+- **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
+  shape Prisma 7 checks for.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
   in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A file that
   a loaded dotenv file names is listed too, in a member and in a single project

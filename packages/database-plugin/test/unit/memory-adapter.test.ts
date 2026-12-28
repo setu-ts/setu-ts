@@ -16,7 +16,7 @@ import { InvalidCursorError } from '@setu-ts/common';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DuplicateKeyError, httpStatusHintOf } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
-import type { IAdapterTransaction } from '@setu-ts/common';
+import type { EntityKey, IAdapterTransaction } from '@setu-ts/common';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
 import { UnsupportedRawQueryError } from '../../src/errors.ts';
 
@@ -743,5 +743,162 @@ describe('MemoryAdapter', () => {
       await expect(ds.create({ id: 'u2' })).rejects.toThrow(/primary key/);
       await txn.rollback();
     });
+  });
+});
+
+const ALL = { where: {}, orderBy: {}, select: [], limit: -1, offset: 0 };
+
+class Unconvertible {
+  [Symbol.toPrimitive](): object {
+    return {};
+  }
+}
+
+class Comparable {
+  valueOf(): number {
+    return 2;
+  }
+}
+
+describe('memory transactions with stored object keys', () => {
+  it.each(['list toString', 'list join', 'plain object'] as const)(
+    'skips text conversion for a %s key while reading and writing ordinary keys',
+    async (kind) => {
+      let conversions = 0;
+      const toText = (): string => {
+        conversions++;
+        throw new Error('key converted to text');
+      };
+      const key =
+        kind === 'plain object'
+          ? { nested: { value: [1] }, toString: toText }
+          : Object.assign([[[1]]], { [kind === 'list join' ? 'join' : 'toString']: toText });
+      const rawKey = key as unknown as EntityKey;
+      const adapter = new MemoryAdapter();
+      await adapter.connect();
+      const committed = adapter.createDataSource('Widget');
+      await committed.create({ id: key, label: 'nested' });
+      await committed.create({ id: '42', label: 'text' });
+      await committed.create({ id: 42, label: 'number' });
+
+      const tx = await adapter.beginTransaction();
+      const source = tx.createDataSource('Widget');
+      expect(await source.findById(rawKey)).toMatchObject({ label: 'nested' });
+      expect(conversions).toBe(0);
+      expect(await source.findById('42')).toMatchObject({ label: 'text' });
+      expect(await source.findById(42)).toMatchObject({ label: 'number' });
+      await source.update('42', { label: 'updated' });
+      expect(await source.delete(42)).toBe(true);
+      expect((await source.findAll(ALL)).map((row) => row.label)).toEqual(['nested', 'updated']);
+      expect((await committed.findAll(ALL)).map((row) => row.label)).toEqual([
+        'nested',
+        'text',
+        'number',
+      ]);
+      await tx.commit();
+      expect(conversions).toBe(0);
+      expect(await committed.findById(rawKey)).toMatchObject({ label: 'nested' });
+      expect(await committed.findById('42')).toMatchObject({ label: 'updated' });
+      expect(await committed.findById(42)).toBeNull();
+    },
+  );
+
+  it('uses one overlay marker for list, plain object and unconvertible class keys', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const committed = adapter.createDataSource('Widget');
+    const key = [[1]];
+    await committed.create({ id: key, label: 'list' });
+    await committed.create({ id: { value: 1 }, label: 'object' });
+    await committed.create({ id: new Unconvertible(), label: 'class' });
+    await committed.create({ id: 1, label: 'number' });
+    const tx = await adapter.beginTransaction();
+    const source = tx.createDataSource('Widget');
+    expect(await source.delete(key as unknown as EntityKey)).toBe(true);
+    expect((await source.findAll(ALL)).map((row) => row.label)).toEqual(['number']);
+    await tx.commit();
+    expect((await committed.findAll(ALL)).map((row) => row.label)).toEqual([
+      'object',
+      'class',
+      'number',
+    ]);
+  });
+});
+
+describe('memory ordering with unconvertible values', () => {
+  it.each(['asc', 'desc'] as const)(
+    'orders %s across kinds and preserves ties',
+    async (direction) => {
+      const rows = [
+        { id: 'bad1', rank: new Unconvertible() },
+        { id: 'bad2', rank: new Unconvertible() },
+        { id: 'symbol', rank: Symbol('rank') },
+        { id: 'class', rank: new Comparable() },
+        { id: 'text', rank: 'z' },
+        { id: 'number', rank: 1 },
+        { id: 'plain', rank: {} },
+        { id: 'list', rank: [] },
+        { id: 'null', rank: null },
+        { id: 'missing' },
+      ];
+      const kinds = ['number', 'text', 'class'];
+      const ties = ['bad1', 'bad2', 'symbol', 'plain', 'list'];
+      const adapter = new MemoryAdapter();
+      await adapter.connect();
+      for (const reversed of [false, true]) {
+        const source = adapter.createDataSource(reversed ? 'Reverse' : 'Forward');
+        for (const row of reversed ? rows.toReversed() : rows) await source.create(row);
+        const stableTies = reversed ? ties.toReversed() : ties;
+        const ordered =
+          direction === 'asc' ? [...kinds, ...stableTies] : [...stableTies, ...kinds.toReversed()];
+        expect(
+          (await source.findAll({ ...ALL, orderBy: { rank: direction } })).map((row) => row.id),
+        ).toEqual([...ordered, 'null', 'missing']);
+      }
+    },
+  );
+
+  it('walks tied pages with ordinary keys and reaches a terminal page with object keys', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const source = adapter.createDataSource('Widget');
+    const withObjectKeys = adapter.createDataSource('ObjectKeys');
+    const rows = [
+      { id: 4, rank: 2, value: new Unconvertible() },
+      { id: 2, rank: 1, value: new Unconvertible() },
+      { id: 1, rank: 1, value: new Unconvertible() },
+      { id: 3, rank: 2, value: new Unconvertible() },
+    ];
+    for (const row of rows) {
+      await source.create(row);
+      await withObjectKeys.create({
+        ...row,
+        id: row.rank === 2 ? row.value : row.id,
+        label: row.id,
+      });
+    }
+
+    const query = { ...ALL, orderBy: { rank: 'asc' as const }, limit: 1 };
+    const seen: unknown[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      const page = await source.findPage!({ ...query, ...(cursor === null ? {} : { cursor }) });
+      seen.push(...page.rows.map((row) => row.id));
+      cursor = page.nextCursor;
+    }
+    expect(seen).toEqual([1, 2, 3, 4]);
+    expect(cursor).toBeNull();
+
+    const first = await withObjectKeys.findPage!({ ...query, limit: 2 });
+    expect(first.rows.map((row) => row.label)).toEqual([1, 2]);
+    expect(first.nextCursor).not.toBeNull();
+    const next = { ...query, cursor: first.nextCursor! };
+    expect(await withObjectKeys.findPage!({ ...next, limit: 2 })).toMatchObject({
+      rows: [{ label: 4 }, { label: 3 }],
+      nextCursor: null,
+    });
+    await expect(withObjectKeys.findPage!(next)).rejects.toThrow(
+      "cannot mint a cursor from field 'id'",
+    );
   });
 });

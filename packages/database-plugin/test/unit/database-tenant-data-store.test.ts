@@ -9,10 +9,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { EntityKey, IServiceRegistry } from '@setu-ts/common';
-import { EntityNotFoundError, CAPABILITIES, httpStatusHintOf } from '@setu-ts/common';
+import {
+  EntityNotFoundError,
+  CAPABILITIES,
+  httpStatusHintOf,
+  UnknownPayloadFieldError,
+} from '@setu-ts/common';
 
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
-import { TenantIdRefusedError } from '../../src/errors.ts';
+import { TenantColumnUnresolvedError, TenantIdRefusedError } from '../../src/errors.ts';
 import {
   createDatabaseTenantDataStore,
   DatabaseTenantDataStore,
@@ -637,5 +642,37 @@ describe('M119e resolved tenant field', () => {
       await expect(call()).rejects.toThrow(TenantColumnUnresolvedError);
     }
     expect(repo().calls).toEqual([]);
+  });
+});
+
+describe('an adapter that refuses a column only when it runs', () => {
+  it('names the tenant column as the configuration fault, and no other field', async () => {
+    const service = new FakeDatabaseService();
+    const repo = service.getRepository('Note') as unknown as FakeRepository;
+    const store = new DatabaseTenantDataStore(service, 'tenantId');
+    const answer = (refusal: unknown): Promise<unknown> => {
+      repo.findAll = () => Promise.reject(refusal);
+      return store.findAll('t1', 'Note').catch((error: unknown) => error);
+    };
+    const own = new UnknownPayloadFieldError('Note', 'tenantId');
+    const mapped = await answer(own);
+    expect(mapped).toBeInstanceOf(TenantColumnUnresolvedError);
+    expect((mapped as Error).cause).toBe(own);
+    for (const other of [
+      new UnknownPayloadFieldError('Note', 'tenantIdentity'),
+      new UnknownPayloadFieldError('Other', 'tenantId'),
+      new Error(own.message),
+    ]) {
+      expect(await answer(other)).toBe(other);
+    }
+  });
+
+  it('leaves a longer name alone, which the message does not show whole', async () => {
+    const service = new FakeDatabaseService();
+    const repo = service.getRepository('Note') as unknown as FakeRepository;
+    const refusal = new UnknownPayloadFieldError('Note', `${'t'.repeat(64)}_b`);
+    repo.findAll = () => Promise.reject(refusal);
+    const store = new DatabaseTenantDataStore(service, `${'t'.repeat(64)}_a`);
+    expect(await store.findAll('t1', 'Note').catch((error: unknown) => error)).toBe(refusal);
   });
 });

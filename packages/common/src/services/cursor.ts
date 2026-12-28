@@ -20,6 +20,8 @@ const checks = optionChecks('common').required;
  * - `string`, `number` or `Date`. Dates remain `Date` instances after decoding
  *   so adapters can preserve their comparison semantics instead of treating
  *   them as ordinary ISO strings.
+ * - `boolean` (since 0.15.0): the value of a true/false sort field; a key
+ *   column never carries it.
  * - `null`: the field is null in the cursor row. A key column never carries it.
  * - {@linkcode CursorExactTime} (since 0.15.0): a time with every stored
  *   fractional second, as the database renders it.
@@ -33,7 +35,7 @@ const checks = optionChecks('common').required;
  * ```
  * @since 0.2.0
  */
-export type CursorValue = string | number | Date | null | CursorExactTime | CursorMissing;
+export type CursorValue = string | number | boolean | Date | null | CursorExactTime | CursorMissing;
 
 /**
  * A time value in the database's lossless comparison format.
@@ -65,7 +67,7 @@ interface EncodedDate {
 }
 
 type EncodedCursorValue =
-  string | number | EncodedDate | CursorExactTime | CursorMissing | { readonly t: 'N' };
+  string | number | boolean | EncodedDate | CursorExactTime | CursorMissing | { readonly t: 'N' };
 
 interface EncodedCursorPayload {
   readonly orderedValues: ReadonlyArray<EncodedCursorValue>;
@@ -313,7 +315,8 @@ export function keysetPredicate(
 }
 
 /**
- * One comparison or presence check in a keyset leg.
+ * One comparison or presence check in a keyset leg. `gt` and `lt` never carry
+ * boolean values; booleans are handled with `eq` clauses.
  * @example
  * const clause: KeysetClause = { field: 'rank', op: 'is-null' };
  * @since 0.15.0
@@ -371,7 +374,13 @@ export function keysetAfter(
       }
       pins.push({ field, op: 'is-missing' });
     } else {
-      add({ field, op: direction === 'asc' ? 'gt' : 'lt', value });
+      if (typeof value === 'boolean') {
+        // Not every store takes gt/lt on a boolean. Only the other value can follow, and
+        // only from false ascending or from true descending.
+        if (value !== (direction === 'asc')) add({ field, op: 'eq', value: !value });
+      } else {
+        add({ field, op: direction === 'asc' ? 'gt' : 'lt', value });
+      }
       if (nullsLater && nullable) add({ field, op: 'is-null' });
       if (nullsLater && missing) add({ field, op: 'is-missing' });
       pins.push({ field, op: 'eq', value });
@@ -401,7 +410,7 @@ export function assertCursorKinds(
     readonly nullable: (field: string) => boolean;
     readonly missing?: boolean;
     readonly date?: boolean;
-    readonly scalar?: (field: string, value: string | number | Date) => boolean;
+    readonly scalar?: (field: string, value: string | number | Date | boolean) => boolean;
     readonly exactTime?: (field: string, text: string) => boolean;
   },
 ): void {
@@ -420,6 +429,8 @@ export function assertCursorKinds(
           : options.exactTime?.(field, value.v) === true
       )
         return;
+    } else if (typeof value === 'boolean') {
+      if (!key && options.scalar?.(field, value) !== false) return;
     } else if (options.scalar?.(field, value) !== false) {
       return;
     }
@@ -513,6 +524,7 @@ export function mintNextCursor(
     const isKey = columns.includes(field);
     if (typeof value === 'string') return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'boolean' && !isKey) return value;
     if (value instanceof Date && Number.isFinite(value.getTime())) return value;
     if (value === null && !isKey) return value;
     // An object the row itself stores is no tag of the adapter's, whatever it holds.
@@ -525,7 +537,7 @@ export function mintNextCursor(
         `${describeUnmintable(value)}. Order and key columns must be ` +
         (isKey
           ? 'non-null string, finite number or valid Date values.'
-          : 'string, finite number, valid Date or null values.'),
+          : 'string, finite number, valid Date, boolean or null values.'),
     );
   };
   const orderedValues = Object.keys(orderBy).map(read);
@@ -581,7 +593,11 @@ function decodeCursorValues(values: ReadonlyArray<unknown>): CursorValue[] | nul
 
 /** Decode one cursor wire value, including the reserved Date tag. */
 function decodeCursorValue(value: unknown): CursorValue | undefined {
-  if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))
+  if (
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  )
     return value;
   if (!isRecord(value)) return undefined;
   const size = Object.keys(value).length;
