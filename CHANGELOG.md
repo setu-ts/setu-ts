@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — auth-plugin** (#667) — With `errorHandler`, a connection failure in your own
+  refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
+  `AccountDirectory`, or a callback the upgrade step lists answers `503` when it is known that
+  nothing was sent and `504` when the call may have been applied, instead of `500`
+  ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
+- **BREAKING — auth, session** (#667) — With `errorHandler`, a connection failure in your own
+  `ISessionStore` or `ITotpStore` answers `503` when it is known that nothing was sent and `504`
+  when the call may have been applied, instead of `500`. This covers every request with a stored
+  session ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
 - **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (#663) — A Redis client you
   pass in stays open when the application stops; the plugins close only the clients they create
   ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).

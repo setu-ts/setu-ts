@@ -12,6 +12,20 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Read an auth or session store error from `cause`
+
+**Who:** applications with their own session, TOTP, refresh-token, passkey, quota or rate-limit
+store, `IAccessTokenRevocationStore.revoke`, `AccountDirectory`, `local.verify`, quota `limit`,
+`rateLimitMiddleware`'s `keyGenerator`, passkey `userName`, or `resolvePrincipal` and session-stamp
+reader in `RefreshTokenService` and the account flows; and alerts on a masked `500` or the driver's
+error class.
+
+With `errorHandler`, expect `503` when it is known that nothing was sent, such as a refused
+connection, and `504` for any other lost connection or timeout, because the call may have been
+applied. The driver's `code` and `name` are on `error.cause`; in the `errorHandler` log line the
+driver's class moves from `cause.name` to `cause.cause.name`. An error that carries its own HTTP
+status, or that is not recognised as an outage, is unchanged.
+
 ### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's

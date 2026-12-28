@@ -28,6 +28,7 @@ import type { KeyRing } from '../codec/crypto.ts';
 import { open, seal } from '../codec/crypto.ts';
 import { SessionMiddlewareMissingError, SessionTooLargeError } from '../errors.ts';
 import type { ResolvedSessionConfig } from '../options.ts';
+import { withStoreFaults } from '../stores/store-faults.ts';
 import type { Session } from './session.ts';
 import { createSession, holdsOnlyReservedKeys, parseSnapshot, restoreSession } from './session.ts';
 
@@ -157,7 +158,7 @@ export class SessionService implements ISessionService {
     this.#config = config;
     this.#ring = ring;
     this.#deps = deps;
-    this.#store = store;
+    this.#store = store === undefined ? undefined : withStoreFaults(store);
   }
 
   /** Which strategy is in effect, for the health indicator. */
