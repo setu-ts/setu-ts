@@ -58,7 +58,8 @@ package's `package.json` for its peer ranges rather than installing the latest u
 framework option changes where the package looks: a peer the plugin imports belongs in the root. An
 option that hands the plugin the dependency instead, such as
 `LoggerPlugin({ transport: 'pino', pinoFactory })`, skips that import, so the application may load
-the library from wherever it is installed and pass the factory in.
+the library from wherever it is installed and pass the factory in. That factory also decides where
+lines go.
 
 <!-- version:history -->
 

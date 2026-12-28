@@ -440,7 +440,8 @@ export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
 /**
  * The development entry a full-stack project carries on Deno, Node and Bun, run
  * by its start:dev script, and on Deno also by `dev`. One body for all three:
- * it reaches the runtime only through `createRuntimeServices`.
+ * it reaches the runtime through `createRuntimeServices`, and `process` only for
+ * the SIGTERM listener Vite adds.
  *
  * Runs Vite in-process, hands its server build to the SSR plugin through
  * `createApp`'s `ssr` parameter, and proxies Vite's client URLs (all under
@@ -623,8 +624,9 @@ const OWN_LISTENERS = `const ownListeners = new Set(process.listeners('SIGTERM')
 `;
 
 /** The lines of `dev.ts` that leave SIGTERM to its own stop listeners. */
-const VITE_SIGNAL = `// Vite answers SIGTERM by exiting the process at once, before the application has
-// stopped. The stop listeners below close both.
+const VITE_SIGNAL = `// Vite answers SIGTERM by exiting the process before the application has stopped.
+// The stop listeners below close both. A SIGTERM listener that a Vite plugin adds
+// while Vite starts is removed too.
 for (const listener of process.listeners('SIGTERM')) {
   if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
 }

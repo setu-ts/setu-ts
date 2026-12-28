@@ -46,16 +46,22 @@ type PinoModuleFactory = (
 /**
  * Writes Pino's lines through the console, as the `console` transport does.
  *
- * Pino's default destination writes its remaining lines while the process exits,
- * and retries without end when nothing reads them any more, so a stopping
- * application never ended.
+ * On Node and Deno, Pino's default destination retries lines that nothing reads
+ * any more without end while the process exits, so a stopping application never
+ * ended.
+ *
+ * `console.log` is taken once, so an application that later sends it to this
+ * logger does not call itself.
  */
-const CONSOLE_DESTINATION: PinoLineWriter = {
-  write(line) {
-    // eslint-disable-next-line no-console -- the logger's own output.
-    console.log(line.endsWith('\n') ? line.slice(0, -1) : line);
-  },
-};
+function consoleDestination(): PinoLineWriter {
+  // eslint-disable-next-line no-console -- the logger's own output.
+  const print = console.log;
+  return {
+    write(line) {
+      print(line.endsWith('\n') ? line.slice(0, -1) : line);
+    },
+  };
+}
 
 /**
  * Factory signature for creating a Pino logger instance. Matches the shape
@@ -105,7 +111,8 @@ export interface PinoLoggerOptions {
   /**
    * Inject a pre-loaded Pino factory, bypassing the `import('pino')`
    * path. Useful for tests and environments where the module is already
-   * available in-memory.
+   * available in-memory. The factory also decides where lines go: plain
+   * `pino` writes to its own destination, not through `console.log`.
    *
    * @since 0.1.0
    */
@@ -259,7 +266,7 @@ export class PinoLogger implements ILogger {
       // pino is an OPTIONAL heavy dep, lazily loaded (AI_GUIDELINES §12.2)
       const mod = await import('pino');
       const pino = normalizePinoFactory(mod) as PinoModuleFactory;
-      return (options) => pino(options, CONSOLE_DESTINATION);
+      return (options) => pino(options, consoleDestination());
     } catch {
       throw new Error(
         'PinoLogger requires Pino. Install it (npm i pino · bun add pino · deno add npm:pino) ' +

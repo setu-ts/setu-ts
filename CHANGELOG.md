@@ -469,8 +469,8 @@ All notable changes to this project are documented here. The format follows
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
   the variable for you to set.
 - **logger-plugin** (#PENDING) — With `transport: 'pino'`, an application whose output nobody reads
-  any more, such as after its terminal or log collector ended, exits when it stops; on Node and Deno
-  it kept running. Lines are written through `console.log`; an injected `pinoFactory` keeps its own
+  any more exits when it stops; on Node and Deno it kept running. Lines go through `console.log`, so
+  on Node a slow reader can miss the last ones at exit; an injected `pinoFactory` keeps its own
   output.
 - **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
   and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file

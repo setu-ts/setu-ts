@@ -27,7 +27,7 @@ process.stdin.once('data', () => {
 async function run(stop: (child: ReturnType<typeof start>) => void) {
   const child = start();
   let output = '';
-  const exited = once(child, 'exit');
+  const exited = once(child, 'close');
   const limit = setTimeout(() => child.kill('SIGKILL'), 20_000);
   child.stderr.pipe(process.stderr, { end: false });
   child.stdout.on('data', (chunk: Buffer) => {

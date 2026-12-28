@@ -74,8 +74,9 @@ try {
 }
 
 const viteServer = server;
-// Vite answers SIGTERM by exiting the process at once, before the application has
-// stopped. The stop listeners below close both.
+// Vite answers SIGTERM by exiting the process before the application has stopped.
+// The stop listeners below close both. A SIGTERM listener that a Vite plugin adds
+// while Vite starts is removed too.
 for (const listener of process.listeners('SIGTERM')) {
   if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
 }
