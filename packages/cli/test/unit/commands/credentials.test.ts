@@ -171,8 +171,9 @@ function nestedSecretProject(envFile: string, files: Readonly<Record<string, str
   return harness({
     '/app/package.json': '{}',
     '/app/setu.config.ts':
+      "import { createApplication } from '@setu-ts/kernel';\n" +
       "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-      `export const config = ConfigPlugin({ envFilePath: '${envFile}' });\n`,
+      `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '${envFile}' })] }); }\n`,
     ...files,
   });
 }
@@ -397,8 +398,9 @@ describe('setu credentials init', () => {
     const declared = harness({
       '/app/package.json': '{}',
       '/app/setu.config.ts':
+        "import { createApplication } from '@setu-ts/kernel';\n" +
         "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-        "export const config = ConfigPlugin({ envFilePath: 'config/secrets.env' });\n",
+        "export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: 'config/secrets.env' })] }); }\n",
     });
     expect(await declared.run(['init'])).toBe(0);
     expect(declared.out[0]).toBe(
@@ -653,8 +655,9 @@ describe('setu credentials init', () => {
     const files = {
       '/app/package.json': '{}',
       '/app/setu.config.ts':
+        "import { createApplication } from '@setu-ts/kernel';\n" +
         "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-        "export const config = ConfigPlugin({ envFilePath: 'config/secrets.env' });\n",
+        "export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: 'config/secrets.env' })] }); }\n",
     };
     for (const argv of [['init', '--dry-run'], ['init']]) {
       const h = harness(files);

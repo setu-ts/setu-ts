@@ -5,25 +5,18 @@ import {
   isNode,
   nodeList,
   unwrapValue,
+  VALUE_WRAPPERS,
   type AstNode,
 } from './ast.ts';
 import { collectPatternNames, type ValueImport, valueImports } from './import-bindings.ts';
 
 export interface ConfigBinding {
   readonly values: AstNode[];
-  readonly uses: AstNode[];
   imported?: ValueImport;
   fn?: AstNode;
-  classDeclaration?: AstNode;
-  argumentsOwner?: AstNode;
-  constant?: AstNode;
-  loopLists?: AstNode[];
-  parameter?: { readonly owner: AstNode; readonly index: number };
-  indirect?: true;
-  namespaceBlocks?: number;
 }
 
-export interface ConfigPosition {
+interface ConfigPosition {
   readonly parent: AstNode;
   readonly key: string;
   readonly index: number;
@@ -34,14 +27,10 @@ export interface ConfigBindings {
   readonly bindings: ReadonlyMap<AstNode, ConfigBinding>;
   readonly positions: ReadonlyMap<AstNode, ConfigPosition>;
   readonly returns: ReadonlyMap<AstNode, readonly AstNode[]>;
-  readonly returnOwners: ReadonlyMap<AstNode, AstNode>;
   readonly functionBindings: ReadonlyMap<AstNode, ConfigBinding>;
 }
 
-type ConfigIndex = Pick<
-  ConfigBindings,
-  'positions' | 'returns' | 'returnOwners' | 'functionBindings'
->;
+type ConfigIndex = Pick<ConfigBindings, 'positions' | 'returns' | 'functionBindings'>;
 
 type Names = Map<string, ConfigBinding>;
 
@@ -88,8 +77,7 @@ type Event =
   | {
       readonly kind: 'assignment';
       readonly target: AstNode;
-      readonly value?: AstNode;
-      readonly operator: unknown;
+      readonly value: AstNode;
     };
 
 type Frame =
@@ -99,7 +87,7 @@ type Frame =
 function bindingIn(names: Names, name: string): ConfigBinding {
   let binding = names.get(name);
   if (binding === undefined) {
-    binding = { values: [], uses: [] };
+    binding = { values: [] };
     names.set(name, binding);
   }
   return binding;
@@ -111,7 +99,6 @@ function declarePattern(names: Names, pattern: unknown, value: unknown): void {
   for (const name of bound) {
     const binding = bindingIn(names, name);
     if (isNode(value)) binding.values.push(value);
-    if (identifierName(pattern) === undefined) binding.indirect = true;
   }
 }
 
@@ -135,7 +122,6 @@ function indexNodes(
 ): ConfigIndex & { readonly events: readonly Event[] } {
   const positions = new Map<AstNode, ConfigPosition>();
   const returns = new Map<AstNode, AstNode[]>();
-  const returnOwners = new Map<AstNode, AstNode>();
   const functionBindings = new Map<AstNode, ConfigBinding>();
   const events: Event[] = [{ kind: 'enter', names: top }];
   const pending: Frame[] = [
@@ -168,7 +154,7 @@ function indexNodes(
       binding.fn = node;
       functionBindings.set(node, binding);
     } else if (node.type === 'ClassDeclaration' && name !== undefined) {
-      bindingIn(frame.scope.names, name).classDeclaration = node;
+      bindingIn(frame.scope.names, name);
     } else if (node.type === 'ClassExpression' && name !== undefined) {
       bindingIn(scope.names, name);
     } else if (node.type === 'VariableDeclarator') {
@@ -177,10 +163,8 @@ function indexNodes(
       const local = identifierName(node.id);
       if (local !== undefined && position?.parent.kind === 'const' && isNode(node.init)) {
         const binding = bindingIn(names, local);
-        binding.constant = node.init;
         const fn = unwrapValue(node.init);
         if (fn !== undefined && isFunctionNode(fn)) binding.fn = fn;
-        if (fn?.type === 'ClassExpression') binding.classDeclaration = fn;
       }
     } else if (node.type === 'CatchClause') {
       declarePattern(scope.names, node.param, undefined);
@@ -193,37 +177,18 @@ function indexNodes(
         'TSDeclareFunction',
       ].includes(node.type)
     ) {
-      const binding = bindingIn(scope.names, name);
-      if (node.type === 'TSModuleDeclaration')
-        binding.namespaceBlocks = (binding.namespaceBlocks ?? 0) + 1;
+      bindingIn(scope.names, name);
     }
     if (scope.owner === node) {
-      if (node.type !== 'ArrowFunctionExpression')
-        bindingIn(scope.names, 'arguments').argumentsOwner = node;
-      nodeList(node.params).forEach((param, index) => {
-        declarePattern(scope.names, param, undefined);
-        const name = identifierName(param);
-        if (name !== undefined) bindingIn(scope.names, name).parameter = { owner: node, index };
-      });
+      if (node.type !== 'ArrowFunctionExpression') bindingIn(scope.names, 'arguments');
+      for (const param of nodeList(node.params)) declarePattern(scope.names, param, undefined);
       returns.set(
         node,
         isNode(node.body) && node.body.type !== 'BlockStatement' ? [node.body] : [],
       );
     }
-    if (node.type === 'ForOfStatement' && isNode(node.left) && isNode(node.right)) {
-      const item = nodeList(node.left.declarations)[0];
-      const local = identifierName(item?.id);
-      if (local !== undefined) {
-        const binding = bindingIn(
-          node.left.kind === 'var' ? scope.functionNames : scope.names,
-          local,
-        );
-        (binding.loopLists ??= []).push(node.right);
-      }
-    }
     if (node.type === 'ReturnStatement' && scope.owner !== undefined) {
       returns.get(scope.owner)?.push(isNode(node.argument) ? node.argument : node);
-      if (keepPositions) returnOwners.set(node, scope.owner);
     }
     const reference = identifierName(node);
     if (reference !== undefined) events.push({ kind: 'identifier', name: reference, node });
@@ -232,18 +197,7 @@ function indexNodes(
         kind: 'assignment',
         target: node.left,
         value: node.right,
-        operator: node.operator,
       });
-    // Mutations without an ordinary value assignment leave the binding's
-    // value uncertain. The imported-delegation search ignores this marker.
-    if (node.type === 'UpdateExpression' && isNode(node.argument))
-      events.push({ kind: 'assignment', target: node.argument, operator: node.operator });
-    if (
-      (node.type === 'ForInStatement' || node.type === 'ForOfStatement') &&
-      isNode(node.left) &&
-      node.left.type !== 'VariableDeclaration'
-    )
-      events.push({ kind: 'assignment', target: node.left, operator: node.type });
     const children: Frame[] = [];
     const enclosingChildren: Frame[] = [];
     for (const [key, value] of Object.entries(node)) {
@@ -270,17 +224,13 @@ function indexNodes(
     if (scope !== frame.scope) pending.push({ leave: scope.names });
     for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]!);
   }
-  return { events, positions, returns, returnOwners, functionBindings };
+  return { events, positions, returns, functionBindings };
 }
 
 /** Resolves each identifier and assignment with one lookup in the active lexical bindings. */
-export function indexConfigBindings(
-  program: AstNode,
-  imports: readonly ValueImport[] = valueImports(program),
-  keepPositions = false,
-): ConfigBindings {
+export function indexConfigBindings(program: AstNode, keepPositions = false): ConfigBindings {
   const top: Names = new Map();
-  for (const entry of imports) bindingIn(top, entry.local).imported = entry;
+  for (const entry of valueImports(program)) bindingIn(top, entry.local).imported = entry;
   const { events, ...index } = indexNodes(program, top, keepPositions);
   const active = new Map<string, ConfigBinding[]>();
   const bindings = new Map<AstNode, ConfigBinding>();
@@ -299,18 +249,12 @@ export function indexConfigBindings(
       for (const name of names) {
         const binding = active.get(name)?.at(-1);
         if (binding === undefined) continue;
-        if (event.value !== undefined) binding.values.push(event.value);
-        if (
-          identifierName(event.target) === undefined ||
-          (event.operator !== '=' && !LOGICAL_ASSIGNMENTS.has(event.operator))
-        )
-          binding.indirect = true;
+        binding.values.push(event.value);
       }
     } else if (event.kind === 'identifier') {
       const binding = active.get(event.name)?.at(-1);
       if (binding === undefined) continue;
       bindings.set(event.node, binding);
-      binding.uses.push(event.node);
     }
   }
   return { top, bindings, ...index };
@@ -319,4 +263,15 @@ export function indexConfigBindings(
 /** The only value of an ordinary local function binding. */
 export function localFunction(binding: ConfigBinding | undefined): AstNode | undefined {
   return binding?.values.length === 1 ? binding.fn : undefined;
+}
+
+/** Where a value is used, looking through the wrappers that leave it as it is. */
+export function outsideValueWrappers(
+  node: AstNode,
+  scope: ConfigBindings,
+): ConfigPosition | undefined {
+  let position = scope.positions.get(node);
+  while (position?.key === 'expression' && VALUE_WRAPPERS.has(position.parent.type))
+    position = scope.positions.get(position.parent);
+  return position;
 }

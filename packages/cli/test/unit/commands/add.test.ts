@@ -914,6 +914,25 @@ describe('M139d add request and backend contracts', () => {
     expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
   });
 
+  it('keeps an edit saved after the first configuration read', async () => {
+    const path = '/app/setu.config.ts';
+    const h = harness({ '/app/package.json': '{}', [path]: FUNCTIONAL_CONFIG });
+    const readFile = h.fs.readFile.bind(h.fs);
+    const edit = 'export const localSetting = true;';
+    let saved = false;
+    h.fs.readFile = async (file: string) => {
+      const bytes = await readFile(file);
+      if (file === path && !saved) {
+        saved = true;
+        await h.fs.writeFile(path, new TextEncoder().encode(`${FUNCTIONAL_CONFIG}\n${edit}\n`));
+      }
+      return bytes;
+    };
+    expect(await h.run(['telemetry']), h.err.join('\n')).toBe(0);
+    expect(h.read(path)).toContain(edit);
+    expect(h.read(path)).toContain('TelemetryPlugin()');
+  });
+
   it('proceeds with a setu.config.ts of exactly the 64 KiB cap', async () => {
     const atCap = `${FUNCTIONAL_CONFIG}${' '.repeat(65_536 - FUNCTIONAL_CONFIG.length)}`;
     const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': atCap });
@@ -1087,26 +1106,24 @@ describe('M139d add request and backend contracts', () => {
     expect(await h.run(['view', '--module', 'products', '--dir', '/app/shop'])).toBe(1);
     expect(h.err.join('\n')).toContain('--module products');
   });
-  it.each(['drizzle', 'prisma'])(
-    'L6 loads declared env files and links the %s setup',
-    async (arm) => {
-      const h = harness({
-        '/app/package.json': '{}',
-        '/app/setu.config.ts':
-          "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          "export const plugins = [ConfigPlugin({ envFilePath: ['env/first.env', 'env/local.env'] })];",
-      });
-      expect(await h.run(['database', '--type', arm])).toBe(0);
-      const source = h.read(`/app/${arm}.config.ts`);
-      expect(source).toContain('process.loadEnvFile(file)');
-      expect(source).toContain('if (existsSync(file))');
-      expect(source).toContain('env/first.env');
-      expect(source).toContain('env/local.env');
-      expect(h.out.join('\n')).toContain(
-        arm === 'drizzle' ? '#drizzle-pool-setup' : '#prisma-7-setup',
-      );
-    },
-  );
+  it.each(['drizzle', 'prisma'])('loads declared env files and links the %s setup', async (arm) => {
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/setu.config.ts':
+        "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+        "import { createApplication } from '@setu-ts/kernel';\n" +
+        "export const app = createApplication({ plugins: [ConfigPlugin({ envFilePath: ['env/first.env', 'env/local.env'] })] });",
+    });
+    expect(await h.run(['database', '--type', arm])).toBe(0);
+    const source = h.read(`/app/${arm}.config.ts`);
+    expect(source).toContain('process.loadEnvFile(file)');
+    expect(source).toContain('if (existsSync(file))');
+    expect(source).toContain('env/first.env');
+    expect(source).toContain('env/local.env');
+    expect(h.out.join('\n')).toContain(
+      arm === 'drizzle' ? '#drizzle-pool-setup' : '#prisma-7-setup',
+    );
+  });
   it('L8 names the package in a multi-add preflight refusal', async () => {
     const h = harness({ '/app/package.json': '{}' });
     expect(await h.run(['cache', 'mail', '--provider', 'invalid'])).toBe(2);
@@ -2346,8 +2363,20 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
     const h = harness({ '/app/package.json': '{}', '/app/.env': 'A=1\n' });
     expect(await h.run(['queue', '--queue', 'redis'])).toBe(0);
     expect(h.read('/app/.env')).toMatch(/^REDIS_URL=redis:\/\/127\.0\.0\.1:6379$/m);
-    expect(h.out.join('\n')).toContain(
-      'No .env.example here; set REDIS_URL where the app reads it.',
+    expect(h.out).toContain('  No .env.example here.');
+    expect(h.out.join('\n')).not.toContain('set REDIS_URL');
+
+    // A value the developer already has is as good as one the command wrote.
+    const present = harness({ '/app/package.json': '{}', '/app/.env': 'REDIS_URL=redis://db:1\n' });
+    expect(await present.run(['queue', '--queue', 'redis'])).toBe(0);
+    expect(present.read('/app/.env')).toBe('REDIS_URL=redis://db:1\n');
+    expect(present.out).toContain('  No .env.example here.');
+    expect(present.out.join('\n')).not.toContain('set REDIS_URL');
+
+    const without = harness({ '/app/package.json': '{}' });
+    expect(await without.run(['queue', '--queue', 'redis'])).toBe(0);
+    expect(without.out).toContain(
+      '  No .env or .env.example here; set REDIS_URL where the app reads it.',
     );
   });
 
@@ -7383,16 +7412,15 @@ describe('account-flow choices', () => {
         notContains: ['was not merged', ...armWords],
       },
       // — rest starter (createRestApp) —
-      // The spread holds only literals the env reader can prove carry no
-      // `config` arm, so the dotenv resolution stays readable while the
-      // registration itself cannot be split.
+      // The env reader accepts a generated `...sources` spread, so the dotenv
+      // file stays known while the registration itself cannot be split.
       {
         name: 'rest starter, unreadable options and no call: the registration is unconfirmed',
         command: authCmd,
         config: starterConfig(
           'createRestApp',
           'rest-starter',
-          '{ ...{ port: 3000 } }',
+          '{ ...sources.options }',
           '',
           undefined,
         ),
@@ -7407,7 +7435,7 @@ describe('account-flow choices', () => {
         config: starterConfig(
           'createRestApp',
           'rest-starter',
-          '{ ...{ port: 3000 } }',
+          '{ ...sources.options }',
           authImport,
           'AuthPlugin({ jwt: {} })',
         ),
@@ -9174,5 +9202,79 @@ describe('a seam barrel `add` writes into an existing project (V12-85)', () => {
     expect(
       await scannedSeamArtifacts(duplicated, '/app', 'auth-plugin', new Set(['auth-plugin'])),
     ).toEqual({});
+  });
+});
+
+describe('dotenv guidance for provider setup', () => {
+  const notice = 'The CLI cannot tell which dotenv file setu.config.ts loads.';
+  const drizzle = ['database', '--type', 'drizzle', '--dialect', 'sqlite'];
+  const smtp = ['mail', '--provider', 'smtp'];
+  const drizzlePath = '/app/drizzle.config.ts';
+  const setup = (path: string): ReturnType<typeof harness> =>
+    harness({
+      '/app/package.json': '{}',
+      '/app/.env': 'EXISTING=value\n',
+      '/app/setu.config.ts':
+        "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+        `export function createApp() { return createRestApp({ config: { envFilePath: ${path} } }); }\n`,
+    });
+
+  // Every `add` arm that writes a variable outside the broker and secret paths.
+  const ARMS = [
+    [['mail', '--provider', 'log'], 'MAIL_FROM where the app reads it'],
+    [['mail', '--provider', 'ses'], 'MAIL_FROM where the app reads it'],
+    [smtp, 'SMTP_HOST, SMTP_PORT and MAIL_FROM where the app reads them'],
+    [['mail', '--provider', 'sendgrid'], 'SENDGRID_API_KEY and MAIL_FROM where the app reads them'],
+    [['vector-store', '--adapter', 'pgvector'], 'PGVECTOR_URL where the app reads it'],
+    [['vector-store', '--adapter', 'qdrant'], 'QDRANT_URL where the app reads it'],
+  ] as const;
+  const REASONS = [
+    ['process.env.ENV_FILE', 'The CLI cannot tell which dotenv file setu.config.ts loads'],
+    ["'.env.test'", 'setu.config.ts loads no dotenv file but .env.test, which is for tests'],
+  ] as const;
+
+  it.each(ARMS)('names the variables %j did not write', async (args, sentence) => {
+    for (const [path, reason] of REASONS)
+      for (const extra of [[], ['--dry-run']]) {
+        const h = setup(path);
+        expect(await h.run([...args, ...extra]), h.err.join('\n')).toBe(0);
+        expect(h.out.filter((line) => line.includes('loads no dotenv file but'))).toHaveLength(
+          path === "'.env.test'" ? 1 : 0,
+        );
+        expect(h.out).toContain(`  ${reason}; set ${sentence}.`);
+        expect(h.read('/app/.env')).toBe('EXISTING=value\n');
+      }
+    const known = setup("'.env'");
+    expect(await known.run([...args]), known.err.join('\n')).toBe(0);
+    expect(known.read('/app/.env')).not.toBe('EXISTING=value\n');
+    expect(known.out.join('\n')).not.toMatch(/cannot tell which|loads no dotenv file/);
+  });
+
+  it.each([false, true])('reports the Drizzle dotenv default with dry run %s', async (dryRun) => {
+    const h = setup('process.env.ENV_FILE');
+    expect(await h.run([...drizzle, ...(dryRun ? ['--dry-run'] : [])]), h.err.join('\n')).toBe(0);
+    expect(h.out.filter((line) => line.includes(notice))).toEqual([
+      `  ${notice} drizzle.config.ts ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
+    ]);
+    if (dryRun) {
+      expect(h.out.join('\n')).toContain('would create /app/drizzle.config.ts');
+      expect(h.fs.has(drizzlePath)).toBe(false);
+    } else {
+      expect(h.read(drizzlePath)).toMatch(/for \(const file of \[['"]\.env['"]\]\)/);
+      h.out.length = 0;
+      expect(await h.run(drizzle), h.err.join('\n')).toBe(0);
+      expect(h.out.join('\n')).toContain('left drizzle.config.ts unchanged');
+      expect(h.out.join('\n')).not.toContain(notice);
+    }
+  });
+
+  it('writes the SMTP variables and the Drizzle file for a known path without guidance', async () => {
+    const h = setup("'.env'");
+    expect(await h.run(smtp), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/.env')).toMatch(/^SMTP_HOST=/m);
+    expect(h.read('/app/.env')).toMatch(/^SMTP_PORT=/m);
+    expect(await h.run(drizzle), h.err.join('\n')).toBe(0);
+    expect(h.read(drizzlePath)).toContain('process.loadEnvFile(file)');
+    expect(h.out.join('\n')).not.toContain(notice);
   });
 });

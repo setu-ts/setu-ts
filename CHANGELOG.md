@@ -464,14 +464,13 @@ All notable changes to this project are documented here. The format follows
   in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A file that
   a loaded dotenv file names is listed too, in a member and in a single project
   ([upgrade step](docs/upgrading.md#keep-a-members-sqlite-files-out-of-its-image-with-deploydockerignore)).
-- **cli** (#666) — Commands that write keys and secrets read `envFilePath` from the parsed
-  configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
-  `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
-  the variable for you to set.
-- **cli** (#PENDING) — Commands find the dotenv file in more configurations: the plugin list or the
-  application may come from a helper in `setu.config.ts`, and equal names in different functions are
-  told apart. They print the setting when they cannot follow the application, or when it is passed
-  to a function in another file and no path is written.
+- **cli** (#666) — Commands that write keys and secrets use `envFilePath` only where
+  `setu.config.ts` writes it out in the one call that loads it. For anything else, such as
+  `'.env.' + name` or plugins from another module, no secret goes to a file the application does not
+  load.
+- **cli** (#PENDING) — `setu add mail` and `setu add vector-store` name the variables they did not
+  write to a dotenv file, and why. `setu add database` with Drizzle says so when the CLI cannot tell
+  which dotenv file the application loads.
 - **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
   file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
   variable to set. A usable secret already there is kept.
@@ -490,9 +489,9 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
   and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
   ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
-- **cli** (#PENDING) — On Node, the entry files of a new project wait up to 2 seconds for stdout
-  before they exit, so a slow log reader still gets the last lines; they were lost. Not breaking: an
-  existing project keeps its files
+- **cli** (#PENDING) — On Node, the entry files of a new project call `flushOutput`, which waits up
+  to 2 seconds for stdout before they exit, so a slow log reader still gets the last lines; they
+  were lost. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.

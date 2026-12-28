@@ -59,6 +59,7 @@ import {
   identifierName,
   isFunctionNode,
   isNode,
+  isTypeOnlyNode,
   nodeList,
   stringValue,
   unwrapValue,
@@ -68,6 +69,7 @@ import {
   AST_METADATA,
   indexConfigBindings,
   localFunction,
+  outsideValueWrappers,
 } from '../diagnostics/config-bindings.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
@@ -143,12 +145,7 @@ import {
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
-import {
-  envFileDeclaration,
-  isTypeOnlyNode,
-  outsideValueWrappers,
-  type EnvFileDeclaration,
-} from '../diagnostics/env-declaration.ts';
+import { envFileDeclaration, type EnvFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
@@ -3187,6 +3184,24 @@ export const BACKEND_PEERS: Readonly<
   },
 };
 
+/** `set A, B and C where the app reads them`. */
+function setWhereRead(names: readonly string[]): string {
+  const last = names.at(-1) ?? '';
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${last}` : last;
+  return `set ${list} where the app reads ${names.length > 1 ? 'them' : 'it'}`;
+}
+
+/** Says why no dotenv file received the variables, and names them for the developer to set. */
+function unwrittenVariablesLine(declaration: EnvFileDeclaration, names: readonly string[]): string {
+  const reason =
+    declaration.kind === 'absent'
+      ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
+      : declaration.kind === 'paths'
+        ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
+        : `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads`;
+  return `  ${reason}; ${setWhereRead(names)}.`;
+}
+
 /**
  * The environment variables each mail provider's printed options read, with the
  * local value `setu add mail` writes.
@@ -5299,7 +5314,15 @@ async function addOne(
   // config can have arbitrary composition and is not ours to rewrite.
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
-  const configText = initialConfig;
+  const configText = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (configText === null) return EXIT_ERROR;
+  if (configOverCap(configText, configPath, deps)) return EXIT_ERROR;
+  const configAst =
+    configText === initialConfig
+      ? initialAst
+      : configText === undefined
+        ? undefined
+        : await parseAddConfigAst(configText);
   let declaration: Promise<EnvFileDeclaration | undefined> | undefined;
   const readDeclaration = (): Promise<EnvFileDeclaration | undefined> =>
     (declaration ??=
@@ -5329,7 +5352,7 @@ async function addOne(
   // asks the same facts whether the registration is a direct call.
   const optionFacts =
     (bare === 'auth-plugin' || bare === 'session-plugin') && configText !== undefined
-      ? initialAst
+      ? configAst
       : undefined;
   // Where the config AST found an auth or session registration: a direct call
   // or one it cannot read means the wiring note never names the starter's arm.
@@ -5813,7 +5836,7 @@ async function addOne(
   const cloudflareMessaging =
     runtime === 'cloudflare-workers' &&
     bare === 'messaging-plugin' &&
-    initialAst?.cloudflareMessaging === true;
+    configAst?.cloudflareMessaging === true;
 
   let configSource: string | undefined;
   let openApiEdit: BearerOpenApiEdit | undefined;
@@ -5839,7 +5862,7 @@ async function addOne(
       // unconfirmed registration withholds every edit, so the merge is only
       // attempted where this command may write the configuration at all.
       const existingOpenApi =
-        bare === 'openapi-plugin' ? (initialAst?.openApiSecurity ?? 'absent') : 'absent';
+        bare === 'openapi-plugin' ? (configAst?.openApiSecurity ?? 'absent') : 'absent';
       const signedValuesEdit =
         signedValuesSeam === undefined ||
         configRetargeted ||
@@ -6110,28 +6133,18 @@ async function addOne(
       deps.log(
         `  ${entry.variable} names the local emulator (${entry.localDefault}); leave it unset for the real service.`,
       );
-    const names = variables.map((row) => row.name).join(' and ');
+    const names = variables.map((row) => row.name);
     if (selected.connection.note !== undefined) deps.log(selected.connection.note);
     if (updated.length > 0) {
       const verb = args.flags['dry-run'] === true ? 'Would add' : 'Added';
       deps.log(`  ${verb} ${[...addedVariables].join(', ')} to ${updated.join(' and ')}.`);
     }
     if (lacking.length > 0) {
-      deps.log(
-        `  No ${lacking.join(' or ')} here; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
-      );
+      // With only the example file missing, the local file already names the variables.
+      const advice = lacking[0] === envFile ? `; ${setWhereRead(names)}` : '';
+      deps.log(`  No ${lacking.join(' or ')} here${advice}.`);
     }
-    if (envFile === undefined) {
-      const reason =
-        declaration.kind === 'absent'
-          ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
-          : declaration.kind === 'paths'
-            ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
-            : `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads`;
-      deps.log(
-        `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
-      );
-    }
+    if (envFile === undefined) deps.log(unwrittenVariablesLine(declaration, names));
     const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
     const existingCompose = await readProjectText(deps, composePath, BROKER_COMPOSE_FILE);
     if (existingCompose === null) return EXIT_ERROR;
@@ -6206,11 +6219,14 @@ async function addOne(
     }
   }
 
+  // The variables no dotenv file received: one line at the end names them.
+  const unwritten: string[] = [];
   // The variables the printed mail options read, so the pasted call has values to read.
   if (bare === 'mail-plugin' && runtime !== 'cloudflare-workers') {
     for (const variable of MAIL_ENV[backendArm] ?? []) {
       const env = await planVariable(edits, variable, variable.develop ?? '');
       if (!env.ok) return EXIT_ERROR;
+      if (env.envFile === undefined) unwritten.push(variable.name);
     }
     if (backendArm === 'smtp') {
       // The README claims follow the registration (§3.2): the Mailpit section
@@ -6267,6 +6283,7 @@ async function addOne(
           ? undefined
           : await planVariable(edits, MAIL_FROM, MAIL_FROM_PLACEHOLDER);
       if (env?.ok === false) return EXIT_ERROR;
+      if (env !== undefined && env.envFile === undefined) unwritten.push(MAIL_FROM.name);
       const place =
         runtime === 'cloudflare-workers' ? 'MAIL_FROM under [vars] in wrangler.toml' : 'MAIL_FROM';
       if (senderless)
@@ -6319,6 +6336,7 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
+    if (env.envFile === undefined) unwritten.push(variable);
     if (
       !(await planComposeService(
         deps,
@@ -6334,6 +6352,12 @@ async function addOne(
       return EXIT_ERROR;
   }
 
+  if (unwritten.length > 0) {
+    const declaration = await readDeclaration();
+    if (declaration !== undefined) deps.log(unwrittenVariablesLine(declaration, unwritten));
+  }
+
+  let defaultDrizzleConfig: string | undefined;
   if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
     // The unit tests of a full-stack module take their context from one file.
     const contextPath = joinPath(dir, MODULE_CONTEXT_PATH);
@@ -6586,6 +6610,8 @@ async function addOne(
       if (existingConfig === undefined) {
         createOnlyPaths.add(path);
         edits.push({ path, contents: config.contents });
+        if (backendArm === 'drizzle' && declared?.kind === 'unreadable')
+          defaultDrizzleConfig = path;
       } else {
         // Create-only, so a re-add never rewrites it; say so, and say when it
         // disagrees with this run's dialect, since the install line follows the run.
@@ -7339,6 +7365,11 @@ async function addOne(
       ? { original: originalConfig }
       : {}),
   }));
+  const printDrizzleDotenvNote = (dryRun: boolean): void => {
+    deps.log(
+      `  The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads. drizzle.config.ts ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
+    );
+  };
   if (args.flags['dry-run'] === true) {
     // The plan names what the real run would do, classified by the same
     // classifier the real write reports through (`reportDryRunPlan`), from the
@@ -7362,6 +7393,7 @@ async function addOne(
     }
     // The guidance comes from the same function the real run calls, with the
     // same options: the plan states each write it planned in the future tense.
+    if (defaultDrizzleConfig !== undefined) printDrizzleDotenvNote(true);
     reportAddGuidance(true);
     return EXIT_OK;
   }
@@ -7393,7 +7425,11 @@ async function addOne(
     deps.error(`Failed to update the project files: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
-  for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+  for (const outcome of outcomes) {
+    deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    if (outcome.path === defaultDrizzleConfig && outcome.outcome === 'created')
+      printDrizzleDotenvNote(false);
+  }
   if (
     bigtableTelemetry &&
     [...addedPeers, ...movedPeers.map(({ name }) => name)].some((name) =>
@@ -7591,7 +7627,7 @@ async function startTaskBlocks(
 function callsTestDatabaseCheck(program: AstNode): boolean {
   const body = nodeList(program.body);
   const functions = new Set<AstNode>();
-  const scope = indexConfigBindings(program, undefined, true);
+  const scope = indexConfigBindings(program, true);
   for (const statement of body) {
     if (statement.exportKind === 'type' || statement.source != null) continue;
     if (

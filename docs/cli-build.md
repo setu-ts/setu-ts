@@ -216,23 +216,16 @@ setu db:migrate -- --verbose --dry
   `envFilePath`, or an `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI
   cannot read, prints the key once, only when it created the file, and names the variable to store
   it as — `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
-- The CLI reads `envFilePath` from the parsed configuration without running it: a plain relative
-  path or a list of them, written in the call or in a `const` of the same file. The call is
-  `ConfigPlugin`, `loadConfig` or a starter's `config` option, imported from its package. It does
-  not guess at anything else, such as a computed value (`file()`, `'.env.' + name`), an imported
-  one, options it cannot follow, calls that disagree, or a path like `./.env` or one outside the
-  project.
-- Only `setu.config.ts` is read. When `createApp`, its options or its plugin list come from another
-  file, the CLI does not guess either. Nor does it when the file names no `envFilePath` and loads a
-  package from outside the framework with `import()`, or passes the application to a function from
-  another file. Passing `app.router` or `app.services` is fine. Nor does it guess when it cannot
-  follow what `createApp` returns to a `createApplication` or starter call in this file, as with
-  `return apps[0]` or a class method, or when the path is named only in code that `createApp` does
-  not use, unless that is a top-level statement or a variable holding the `loadConfig` result.
-  Return the application directly, or from a plain function in the same file. Without a written
-  `envFilePath`, a plugin list that is filtered or added to after it is written
-  (`[…].filter(Boolean)`, `plugins.push(…)`) is not followed either. One plugin imported ready-made
-  from another file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
+- The CLI reads `setu.config.ts` without running it, and uses a path only where it is sure:
+  - The file has one `createApplication` or starter call, and the path is written out as text, or as
+    a list of texts, in the one call that loads it: `ConfigPlugin` or `loadConfig` inside
+    `createApplication`, or the starter's `config` option. Write `.env.local`, not `./.env.local`,
+    and stay inside the project.
+  - With no path written, it takes the runtime's default only when the application's options are
+    written out there, and the file imports only `@setu-ts` packages, `node:` modules and what a new
+    project's configuration imports. Another module could load a dotenv file itself.
+  - Otherwise it writes no value to a dotenv file: this command prints the key, and `setu add auth`
+    names the variable to set.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so export a printed key or load the dotenv file

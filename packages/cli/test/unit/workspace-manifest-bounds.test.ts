@@ -272,7 +272,8 @@ describe('workspace brief and member walks surface filesystem failures', () => {
         await h.fs.writeFile(
           `${standalone}/setu.config.ts`,
           encoder.encode(
-            "import type { IApplication, IPlugin } from '@setu-ts/common';\n" +
+            "import { createApplication } from '@setu-ts/kernel';\n" +
+              "import type { IApplication, IPlugin } from '@setu-ts/common';\n" +
               'export function createApp(_env?: Readonly<Record<string, unknown>>, ' +
               'devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions }): IApplication {\n' +
               '  return createApplication({ plugins: [...(devtool?.plugins ?? [])], ...(devtool?.diagnostics !== undefined ? { diagnostics: devtool.diagnostics } : {}) });\n' +

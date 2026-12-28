@@ -579,18 +579,18 @@ Tests that relied on development records now start with an empty database.
 
 ### When plugin commands and `setu commands` load no dotenv file
 
-**Who:** projects whose `setu.config.ts` takes `createApp`, its options, a plugin list or
-`ConfigPlugin`'s options from another file or from code, loads a module with `import()`, passes the
-application to a function from another file, names different dotenv files, or returns an application
-the CLI cannot follow, such as `apps[0]`.
+**Who:** projects where `setu commands` prints `Cannot read the envFilePath declaration`.
 
-If `setu commands` prints `Cannot read the envFilePath declaration`, it, plugin commands and
-`setu client` load no dotenv file here.
+There, plugin commands, `setu commands` and `setu client` load no dotenv file. Write the path as
+text, without `./`, in the one call that loads it, or export the variables:
 
-Write the application, its plugin list and all of `ConfigPlugin`'s options out in `setu.config.ts`,
-with the same plain `envFilePath` in every call, or export the variables. Import `ConfigPlugin` and
-the starters normally, and return the application directly. For another `import()`, or a function
-given the application, a plain `envFilePath` is enough.
+```typescript
+createApplication({
+  plugins: [ConfigPlugin({ envFilePath: '.env', envFileOptional: true })],
+});
+```
+
+The CLI's rule is in [`setu credentials init`](cli-build.md#setu-credentials-init).
 
 ### Keep a member's SQLite files out of its image with `deploy.dockerignore`
 

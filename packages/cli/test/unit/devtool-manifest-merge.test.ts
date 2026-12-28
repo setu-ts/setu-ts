@@ -13,6 +13,7 @@ import { LEGACY_DENO_RUN_ALL, workspaceProfile } from '../../src/workspace/runti
 import { VERSION } from '../../src/version.ts';
 
 const CONFIG =
+  "import { createApplication } from '@setu-ts/kernel';\n" +
   'export function createApp(\n' +
   '  _env?: Readonly<Record<string, unknown>>,\n' +
   '  devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },\n' +
