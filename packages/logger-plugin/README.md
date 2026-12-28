@@ -66,8 +66,9 @@ a console-logging application never pulls it in. You may also inject a pre-built
 `PinoLoggerOptions` to skip the import entirely.
 
 Lines go to stdout through the `console.log` in place when the logger is created; one replaced later
-is not used. On Node, a reader that is far behind when the process exits misses the last lines. An
-injected `pinoFactory` also decides where lines go: plain `pino` writes to its own destination.
+is not used. On Node, a reader that is far behind when the process exits misses the last lines,
+unless the entry waits for it, as the generated entries do for up to 2 seconds. An injected
+`pinoFactory` also decides where lines go: plain `pino` writes to its own destination.
 
 ## Custom logger
 

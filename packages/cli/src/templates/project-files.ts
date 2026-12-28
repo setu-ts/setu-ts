@@ -11,6 +11,12 @@
  * @module
  */
 
+import {
+  firstSignalLines,
+  flushWaitLine,
+  NODE_FLUSH_BLOCK,
+  stopRequestedLine,
+} from './entry-flush.ts';
 import { runtimeEnvRead } from './env-fallback.ts';
 import {
   TELEMETRY_PRELOAD_CONTENTS,
@@ -737,7 +743,7 @@ ${portImport}
 // own instance: runtime services are a stateless facade over platform globals.
 const runtime = createRuntimeServices();
 
-// Report startup failures without dumping error properties that may carry secrets.
+${runtime === 'node' ? NODE_FLUSH_BLOCK : ''}// Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
   const app = await ${CONFIG_EXPORT}(${serverBuild ? 'undefined, undefined, { serverBuild }' : ''});${shutdown}
   await app.start({ port: ${portExpression}, drainTimeoutMs: 10_000 });${
@@ -748,13 +754,13 @@ async function boot() {
   }
 }
 
-const startup = boot().catch((error: unknown) => {
+const startup = boot().catch(${runtime === 'node' ? 'async ' : ''}(error: unknown) => {
   if (error instanceof StartCancelledError) {
     console.info('Startup cancelled by a stop signal.');
     return;
   }
   console.error(\`Startup failed: \${describeError(error)}\`);
-  return runtime.exit(1);
+${runtime === 'node' ? flushWaitLine(2) : ''}  return runtime.exit(1);
 });
 await startup;
 `;
@@ -803,13 +809,17 @@ export function shutdownBlock(runtime: TargetRuntime, duringStartup = false): st
   //
   // `onSignal` is called optionally because it is genuinely absent on Windows
   // and on Workers; `?.` is the honest read, not defensive noise.
+  //
+  // One deliberate exception: the Node render awaits `flushOutput` before each
+  // exit and ignores a second signal while it waits (entry-flush.ts).
+  // The Deno and Bun renders stay byte-identical to what they have always been.
   if (duringStartup) {
     return `
 
 // Install before start() so a signal can cancel startup.
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+${runtime === 'node' ? stopRequestedLine(0) : ''}for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
   runtime.onSignal?.(signal, () => {
-    const logger = app.services.has(CAPABILITIES.LOGGER)
+${runtime === 'node' ? firstSignalLines(4) : ''}    const logger = app.services.has(CAPABILITIES.LOGGER)
       ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
       : undefined;
     const stopping = app.stop();
@@ -817,12 +827,12 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
       .then(async () => {
         // Let the startup catch report cancellation before exiting.
         await startup;
-        runtime.exit(0);
+${runtime === 'node' ? flushWaitLine(8) : ''}        runtime.exit(0);
       })
-      .catch((error: unknown) => {
+      .catch(${runtime === 'node' ? 'async ' : ''}(error: unknown) => {
         if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
         else console.error(\`Graceful shutdown failed: \${describeError(error)}\`);
-        runtime.exit(1);
+${runtime === 'node' ? flushWaitLine(8) : ''}        runtime.exit(1);
       });
   });
 }

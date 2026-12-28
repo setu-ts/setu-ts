@@ -914,6 +914,34 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
       expect(cancel).not.toContain('viteServer.close');
     }
   });
+
+  // On Node a piped stdout keeps buffering past exit(), so the Node render
+  // awaits the drain immediately before every exit; Deno and Bun stay
+  // byte-identical to what they have always been. A new exit without a wait
+  // fails the count, because the two stop matching.
+  it('awaits the stdout drain immediately before every exit of the Node dev.ts, and none elsewhere', () => {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const dev = projectFiles('probe', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
+        (file) => file.path === 'dev.ts',
+      )!.contents;
+      const exits = dev.match(/runtime\.exit\(/g) ?? [];
+      expect(exits.length, runtime).toBe(3);
+      if (runtime === 'node') {
+        const guarded = dev.match(/await flushOutput\(\);\n[ \t]*(?:return )?runtime\.exit\(/g);
+        expect(guarded ?? []).toHaveLength(exits.length);
+        expect(dev.match(/async function flushOutput\(\)/g)).toHaveLength(1);
+        expect(dev.indexOf('async function flushOutput()')).toBeLessThan(
+          dev.indexOf('await flushOutput();'),
+        );
+        // A second signal while the exit waits must not report the stop again.
+        expect(dev).toMatch(
+          /let stopRequested = false;\n\s*for \(const signal of [^\n]+\n[^\n]+=> \{\n\s*if \(stopRequested\) return;\n\s*stopRequested = true;\n/,
+        );
+      } else {
+        expect(dev, runtime).not.toMatch(/flushOutput|stopRequested/);
+      }
+    }
+  });
 });
 
 describe('full-stack vite.config.ts | executed', () => {

@@ -272,7 +272,8 @@ orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the
 The waits run one after another, and each plugin instance has its own, so two named queues count
 twice. A wait ends as soon as nothing is running; the numbers are upper bounds. The manifests
 `setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
-four waits and 10 s for the hooks. With more instances, or longer waits, raise the grace period too.
+four waits and 10 s for the hooks. On Node, the generated entry then waits up to 2 s more for a slow
+log reader. With more instances, or longer waits, raise the grace period too.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. On a connection you pass as `client`, a poll RabbitMQ

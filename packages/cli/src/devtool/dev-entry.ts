@@ -17,6 +17,11 @@
  */
 
 import { runtimeEnvRead, withNullishEnvReads } from '../templates/env-fallback.ts';
+import {
+  NODE_FLUSH_BLOCK,
+  flushWaitLine,
+  withoutFlushWaitAndAsyncCatch,
+} from '../templates/entry-flush.ts';
 import { DISCOVERY_SPECIFIER, SERVICE_PORT_EXPORT } from '../workspace/discovery-module.ts';
 import { isUsablePort } from '../workspace/manifest.ts';
 import {
@@ -112,6 +117,9 @@ export function renderDevEntry(input: DevEntryInput, runtime: TargetRuntime): st
  * bound, and the kernel's cancellation error answered with one info line.
  * Without it the rendering is the pre-loop bytes, kept for ownership
  * recognition of files written before the stop loop moved ahead of start.
+ * The current Node rendering alone also defines `flushOutput` and awaits it
+ * before every exit (entry-flush.ts); every other rendering keeps the exact
+ * released bytes.
  */
 function renderEntry(
   input: DevEntryInput,
@@ -128,6 +136,9 @@ function renderEntry(
     input.port === undefined ? '' : `import { ${input.port.symbol} } from '${input.port.from}';\n`;
   const appPort =
     input.port === undefined ? `Number(${runtimeEnvRead('PORT', '3000')})` : input.port.symbol;
+  // The stdout-drain wait exists only in the entry the CLI writes today, and
+  // only on Node: every historical rendering stays byte-identical.
+  const flushWait = signalsBeforeStart && runtime === 'node';
   const startupIndent = startupCatch ? '  ' : '';
   // The stop loop, indented into `boot()` exactly as `main.ts` carries it. It
   // awaits `startup`, the named boot catch below. Leading newlines are trimmed:
@@ -175,7 +186,7 @@ import { DiagnosticsPlugin } from '@setu-ts/diagnostics-plugin';
 ${portImport}
 ${legacy ? '' : '// Annotated so the never-returning `exit` call narrows the credential checks below.\n'}const runtime${legacy ? '' : ': IRuntimeServices'} = createRuntimeServices();
 
-// The two variable names read below are a contract with the devtool launcher.
+${flushWait ? NODE_FLUSH_BLOCK : ''}// The two variable names read below are a contract with the devtool launcher.
 // Renaming or removing either one stops the devtool connecting, and the error
 // will not say why. In a workspace the same names are read by ${legacy ? "scripts/dev.ts\n// and granted to that runner's --allow-env list in the root deno.json —" : 'the root dev runner\n// (scripts/dev.ts or scripts/dev.mjs) and its environment grant —'}
 // change those sites together.
@@ -187,14 +198,14 @@ if (sessionId === undefined || /^[0-9a-f]{32}$/.test(sessionId) === false) {
     'setu devtool: ${DEVTOOL_SESSION_ID_VARIABLE} is absent or malformed (expected 32 lowercase' +
       ' hex characters, fresh per launch). The connector did not start.',
   );
-  ${legacy ? 'Deno' : 'runtime'}.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  ${legacy ? 'Deno' : 'runtime'}.exit(1);
 }
 if (rawSessionKey === undefined || /^[0-9a-f]{64}$/.test(rawSessionKey) === false) {
   console.error(
     'setu devtool: ${DEVTOOL_SESSION_KEY_VARIABLE} is absent or malformed (expected 32 bytes as' +
       ' 64 lowercase hex characters, fresh per launch). The connector did not start.',
   );
-  ${legacy ? 'Deno' : 'runtime'}.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  ${legacy ? 'Deno' : 'runtime'}.exit(1);
 }
 
 const sessionKey = new Uint8Array(32);
@@ -215,11 +226,11 @@ ${startupIndent}  plugins: [diagnostics${probe ? ', devtoolProbe' : ''}],
 ${startupIndent}  diagnostics: {},
 ${startupIndent}});${afterFactory}${currentWording && runtime !== 'deno' ? `\n${startupIndent}console.log(\`Listening on http://localhost:\${${appPort}}/\`);` : ''}${
     signalsBeforeStart && probe
-      ? `\n${probeCheck(runtime, legacy)
+      ? `\n${probeCheck(runtime, legacy, flushWait)
           .trimEnd()
           .replaceAll(/^(?=.)/gm, '  ')}\n`
       : ''
-  }${startupCatch ? `\n  return app;\n}` : ''}${!startupCatch ? '' : signalsBeforeStart ? `\n\nconst startup = boot().catch((error: unknown) => {\n  if (error instanceof StartCancelledError) {\n    console.info('Startup cancelled by a stop signal.');\n    return;\n  }\n  console.error(\n    ${currentWording ? (prettier ? '`setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`') : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},\n  );\n  return runtime.exit(1);\n});\nawait startup;\n` : `\n\nconst app = await boot().catch((error: unknown) => {\n  console.error(\n    ${currentWording ? (prettier ? '`setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`') : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},\n  );\n  return runtime.exit(1);\n});\n`}${signalsBeforeStart ? '' : '\n'}${!signalsBeforeStart && probe ? probeCheck(runtime, legacy) : ''}${!signalsBeforeStart ? shutdownBlockSource : ''}`;
+  }${startupCatch ? `\n  return app;\n}` : ''}${!startupCatch ? '' : signalsBeforeStart ? `\n\nconst startup = boot().catch(${flushWait ? 'async ' : ''}(error: unknown) => {\n  if (error instanceof StartCancelledError) {\n    console.info('Startup cancelled by a stop signal.');\n    return;\n  }\n  console.error(\n    ${currentWording ? (prettier ? '`setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`') : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},\n  );\n${flushWait ? flushWaitLine(2) : ''}  return runtime.exit(1);\n});\nawait startup;\n` : `\n\nconst app = await boot().catch((error: unknown) => {\n  console.error(\n    ${currentWording ? (prettier ? '`setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`') : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},\n  );\n  return runtime.exit(1);\n});\n`}${signalsBeforeStart ? '' : '\n'}${!signalsBeforeStart && probe ? probeCheck(runtime, legacy) : ''}${!signalsBeforeStart ? shutdownBlockSource : ''}`;
 }
 
 /** Records the probe plugin's registration, so a dropped composition is observable. */
@@ -235,7 +246,7 @@ const devtoolProbe: IPlugin = {
 `;
 
 /** Stops the entry when the factory discarded the composition. */
-function probeCheck(runtime: TargetRuntime, legacy: boolean): string {
+function probeCheck(runtime: TargetRuntime, legacy: boolean, flushWait = false): string {
   return `if (!devtoolRegistered || app.diagnostics === undefined) {
   console.error(
     'setu devtool: setu.config.ts did not pass the devtool composition to createApplication — ' +
@@ -243,7 +254,7 @@ function probeCheck(runtime: TargetRuntime, legacy: boolean): string {
       '\`${cliInvocation(runtime)} devtool enable\`, which names the two lines to add.',
   );
   await app.stop();
-  ${legacy ? 'Deno' : 'runtime'}.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  ${legacy ? 'Deno' : 'runtime'}.exit(1);
 }
 `;
 }
@@ -267,7 +278,9 @@ export { DEVTOOL_ENTRY_MODULE };
  *   path runs no formatter;
  * - the Deno entry v0.13.0's `devtool enable` wrote;
  * - the Prettier-layout Node entry v0.13.0's `setu new --devtool` wrote — its
- *   write path formatted every planned file.
+ *   write path formatted every planned file;
+ * - the current Node entry without the stdout-drain wait, as the releases
+ *   before it wrote the file.
  *
  * Every rendering also appears with the pre-M140d shutdown body; a standalone
  * entry also appears with the nullish port read releases before M140b wrote;
@@ -315,6 +328,11 @@ export function devEntryVariants(devtoolPort: number, member = true): readonly s
     // that write path formatted every planned file — before the entry gained
     // the stop loop installed before start.
     renderEntry(input, true, 'node', false, true, true, true, true),
+    // The Node entry the CLI wrote before it gained the stdout-drain wait:
+    // still on disk in projects earlier releases enabled, so `devtool enable`
+    // and port reallocation keep accepting it. Appended last, so the list
+    // positions other tests pin stay stable.
+    withoutFlushWaitAndAsyncCatch(renderDevEntry(input, 'node')),
   ];
   // V12-81 changes the shared shutdown body. Keep exact pre-M140d renderings
   // eligible for re-enabling; never normalize arbitrary source into a match.

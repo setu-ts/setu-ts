@@ -11,6 +11,13 @@
  */
 
 import { runtimeEnvRead, withNullishEnvReads } from './env-fallback.ts';
+import {
+  firstSignalLines,
+  flushWaitLine,
+  NODE_FLUSH_BLOCK,
+  stopRequestedLine,
+  withoutFlushWait,
+} from './entry-flush.ts';
 import type { TargetRuntime } from '../constants.ts';
 import type { EntryPort } from './project-files.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
@@ -466,6 +473,9 @@ export function renderFullStackDevEntry(
   readonly path: string;
   readonly contents: string;
 } {
+  // Only the Node render carries the stdout-drain wait: Deno and Bun output
+  // stays byte-identical (entry-flush.ts).
+  const flushWait = targetRuntime === 'node';
   return {
     path: 'dev.ts',
     contents: `import * as vite from 'vite';
@@ -482,7 +492,7 @@ import { createRuntimeServices } from '@setu-ts/runtime';
 import { createApp } from './setu.config.ts';
 import { frameworkPackages, workspaceLibraries } from './vite.config.ts';${port === undefined ? '' : `\nimport { ${port.symbol}, VITE_PORT } from '${port.from}';`}
 
-/**
+${flushWait ? NODE_FLUSH_BLOCK : ''}/**
  * Development server: React Router with hot module replacement.
  *
  * Vite serves the route modules and the client graph; the application still
@@ -532,7 +542,7 @@ try {
     );
     console.error('${port === undefined ? 'If the port is taken, choose another VITE_PORT in the environment.' : 'If the port is taken, choose another Vite port in setu.workspace.json.'}');
   } else console.error(\`Startup failed: \${describeError(error)}\`);
-  runtime.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  runtime.exit(1);
 }
 
 const viteServer = server;
@@ -577,9 +587,9 @@ ${HOST_CHECK}  app.router.get(\`\${BASE}*\`, async (ctx) => {
   // Installed before start(), so a stop signal can cancel a start that never
   // finishes. The logger is resolved at signal time: it exists only after
   // createApp(), and a project without LoggerPlugin has none.
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+${flushWait ? stopRequestedLine(2) : ''}  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     runtime.onSignal?.(signal, () => {
-      const logger = app.services.has(CAPABILITIES.LOGGER)
+${flushWait ? firstSignalLines(6) : ''}      const logger = app.services.has(CAPABILITIES.LOGGER)
         ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
       // Both are stopped even when one fails; any failure exits 1, like main.ts.
@@ -590,7 +600,7 @@ ${HOST_CHECK}  app.router.get(\`\${BASE}*\`, async (ctx) => {
         for (const failure of failures) {
           logger?.error('Graceful shutdown failed', { error: failure.reason });
         }
-        runtime.exit(failures.length === 0 ? 0 : 1);
+${flushWait ? flushWaitLine(8) : ''}        runtime.exit(failures.length === 0 ? 0 : 1);
       });
     });
   }
@@ -607,7 +617,7 @@ const startup = boot().catch(async (error: unknown) => {
   }
   console.error(\`Startup failed: \${describeError(error)}\`);
   await viteServer.close();
-  return runtime.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  return runtime.exit(1);
 });
 await startup;
 `,
@@ -763,9 +773,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 export function fullStackDevEntryVariants(
   runtime: TargetRuntime,
 ): readonly { path: string; contents: string }[] {
-  // Every release before the public files were served wrote the entry without them.
+  // Every release before the public files were served wrote the entry without
+  // them, and without the wait for stdout.
   const rendered = renderFullStackDevEntry(undefined, runtime, { publicFiles: false });
-  const current = { ...rendered, contents: withEarlierStart(rendered.contents) };
+  const current = { ...rendered, contents: withEarlierStart(withoutFlushWait(rendered.contents)) };
   const start = current.contents.indexOf('let server: vite.ViteDevServer | undefined;');
   const end =
     current.contents.indexOf('const viteServer = server;') + 'const viteServer = server;'.length;

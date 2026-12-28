@@ -661,6 +661,14 @@ Then add `isAllowedHost` and the `development-hosts` middleware from
 [the development guide](react-router-dev.md#4-add-the-host-check-and-the-proxy-route) before the
 proxy route.
 
+### Keep the last log lines on Node with `flushOutput`
+
+**Who:** Node projects whose `main.ts` the CLI wrote earlier.
+
+On Node, `runtime.exit()` drops stdout output that a slow log reader has not taken yet. From the
+entry in [the deployment guide](deployment.md#graceful-shutdown), copy `flushOutput`, the signal
+loop and the startup `catch` into your `main.ts`.
+
 ### Let `dev.ts` finish its shutdown on `SIGTERM`
 
 **Who:** full-stack projects on Node, Bun or Deno, whose `dev.ts` the CLI wrote earlier.

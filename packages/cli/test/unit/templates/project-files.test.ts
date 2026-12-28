@@ -3,6 +3,10 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { parseEnvRead } from '../../fixtures/env-read-shape.ts';
 import {
+  withoutFlushWait,
+  withoutFlushWaitAndAsyncCatch,
+} from '../../../src/templates/entry-flush.ts';
+import {
   BROKER_COMPOSE_FILE,
   WORKERS_COMPATIBILITY_DATE,
   WRANGLER_PIN,
@@ -420,10 +424,39 @@ describe('the entry shutdown handler', () => {
     const node = entryFor('node');
     const bun = entryFor('bun');
 
-    expect(node).toBe(bun);
     expect(node).toContain('Listening on http://localhost:');
     expect(deno).not.toContain('Listening on http://localhost:');
-    expect(node.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(deno);
+    // Node is the Deno entry plus exactly the stdout-drain additions: the
+    // function, one awaited wait at each exit, the second-signal guard, and the
+    // two callbacks that await became async (entry-flush.ts). Every Deno and Bun byte stays what
+    // it has always been.
+    const nodeWithoutDrain = withoutFlushWaitAndAsyncCatch(node);
+    expect(nodeWithoutDrain).toBe(bun);
+    expect(nodeWithoutDrain.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(deno);
+  });
+
+  // On Node a piped stdout keeps buffering past exit(), so every exit the
+  // generated entry reaches after the program has run must drain first — and
+  // the wait must sit immediately before the exit it guards, after the failure
+  // was logged or the application stopped. A new exit without a wait fails
+  // this, because the counts stop matching.
+  it('awaits the stdout drain immediately before every exit on Node', () => {
+    const main = entryFor('node');
+    const exits = main.match(/runtime\.exit\(/g) ?? [];
+    expect(exits.length).toBeGreaterThan(0);
+    const guarded = main.match(/await flushOutput\(\);\n[ \t]*(?:return )?runtime\.exit\(/g);
+    expect(guarded ?? []).toHaveLength(exits.length);
+    // The function is defined once, ahead of the exits that await it.
+    expect(main.match(/async function flushOutput\(\)/g)).toHaveLength(1);
+    expect(main.indexOf('async function flushOutput()')).toBeLessThan(
+      main.indexOf('await flushOutput();'),
+    );
+  });
+
+  it('renders no stdout drain on Deno and Bun', () => {
+    for (const runtime of ['deno', 'bun'] as const) {
+      expect(entryFor(runtime), runtime).not.toContain('flushOutput');
+    }
   });
 
   for (const runtime of ['deno', 'node', 'bun'] as const) {
@@ -442,7 +475,12 @@ describe('the entry shutdown handler', () => {
       expect(main).toContain(
         "if (error instanceof StartCancelledError) {\n    console.info('Startup cancelled by a stop signal.');\n    return;\n  }",
       );
-      expect(main).toMatch(/await startup;\s+runtime\.exit\(0\);/);
+      // Node drains stdout between the cancellation report and the exit.
+      expect(main).toMatch(
+        runtime === 'node'
+          ? /await startup;\n {10}await flushOutput\(\);\n {10}runtime\.exit\(0\);/
+          : /await startup;\s+runtime\.exit\(0\);/,
+      );
       // A rejecting onShutdown hook makes stop() reject; without the catch the
       // process reports an unhandled rejection instead of the reason.
       expect(main).toContain('Graceful shutdown failed');
@@ -618,9 +656,11 @@ describe('a template with a frontend build, on a Deno target', () => {
       expect(contentsOf(files, 'dev.ts')).toContain(
         'pageRoutes: { build: loadServerBuild, matchRoutes }',
       );
-      expect(contentsOf(files, 'dev.ts').replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(
-        deno,
-      );
+      // Node alone adds the stdout drain (entry-flush.ts); without it, and
+      // without the banner only Deno lacks, every runtime's entry is the same.
+      const entryText = contentsOf(files, 'dev.ts');
+      const withoutDrain = runtime === 'node' ? withoutFlushWait(entryText) : entryText;
+      expect(withoutDrain.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(deno);
       const scripts = (
         JSON.parse(contentsOf(files, 'package.json')) as {
           scripts: Record<string, string>;

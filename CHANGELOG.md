@@ -490,6 +490,10 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
   and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
   ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
+- **cli** (#PENDING) — On Node, the entry files of a new project wait up to 2 seconds for stdout
+  before they exit, so a slow log reader still gets the last lines; they were lost. Not breaking: an
+  existing project keeps its files
+  ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,

@@ -300,9 +300,10 @@ setu devtool enable                     # a standalone project that already exis
 - `setu.config.ts` is byte-identical between `node` and `bun`. On `deno` it keeps the line breaks
   the CLI renders, which differ where Prettier would rewrap them. Environment reads are written in
   the same Node form on all three.
-- `main.ts` and `src/` are byte-identical between `node` and `bun`. Deno's form uses `deno fmt` line
-  breaks and prints no `Listening on http://localhost:<port>/` line, because Deno prints its runtime
-  banner. `main.ts` reaches no `Deno` or `process` API, only `createRuntimeServices()`.
+- `src/` is byte-identical between `node` and `bun`. Deno's form uses `deno fmt` line breaks, and
+  its `main.ts` prints no `Listening on http://localhost:<port>/` line, because Deno prints its
+  runtime banner. `main.ts` uses `createRuntimeServices()` instead of `Deno` or `process`, except
+  that the Node one waits for `process.stdout` in `flushOutput` before it exits.
 - The `dist/main.js` check is in `start`, not a `prestart` hook, because package managers do not all
   run those hooks. Bun and Deno starts are unchanged.
 - Deno needs no runner and carries no `tsx`. Bun compiles TypeScript itself. Workers declares `tsx`
