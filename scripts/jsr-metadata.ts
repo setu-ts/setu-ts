@@ -219,8 +219,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: NO_EDGE,
   },
   'queue-plugin': {
-    description:
-      'Background jobs over memory, Redis, RabbitMQ, or SQS, with retries and cron scheduling',
+    description: 'Background jobs over memory, Redis, RabbitMQ, or SQS, with retries and cron',
     runtimeCompat: NO_EDGE,
   },
   'storage-plugin': {

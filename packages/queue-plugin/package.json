@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/queue-plugin",
   "version": "0.14.1",
-  "description": "Background jobs over memory, Redis, RabbitMQ, or SQS, with retries and cron scheduling",
+  "description": "Background jobs over memory, Redis, RabbitMQ, or SQS, with retries and cron",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",
