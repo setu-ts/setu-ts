@@ -73,6 +73,8 @@ async function withDevServer(
   // Created once, at spawn, and the only exit wait there is: a child that has
   // already exited settles it, so no path waits for a second exit event.
   const exited = once(child, 'exit');
+  // Its output is complete only once its streams have closed too.
+  const closed = once(child, 'close');
   // Registered once per child, before it can start listening, and removed
   // when it has exited.
   const stop = (signal: (typeof STOP_SIGNALS)[number]): void => {
@@ -99,7 +101,7 @@ async function withDevServer(
     // At most 15 seconds to stop, then SIGKILL. The timer is cleared the
     // moment the exit is seen, so it cannot keep this process alive.
     const lapsed = new Promise<true>((resolve) => {
-      const timer = setTimeout(resolve, STOP_GRACE_MS);
+      const timer = setTimeout(resolve, STOP_GRACE_MS, true);
       void exited.then(() => clearTimeout(timer));
     });
     if (await Promise.race([exited.then(() => false), lapsed])) {
@@ -114,7 +116,7 @@ async function withDevServer(
     throw new Error(
       `dev.ts did not stop within ${STOP_GRACE_MS / 1000} seconds of SIGTERM and was killed:\n${output}`,
     );
-  const [code] = (await exited) as [number | null];
+  const [code] = (await closed) as [number | null];
   return { code, output };
 }
 
