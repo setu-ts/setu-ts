@@ -54,7 +54,7 @@ import {
   sortFingerprint,
 } from '@setu-ts/common';
 import type { DrizzleAdapterOptions, IDatabaseService } from '../../src/interfaces/index.ts';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { NormalizedQuery, IRuntimeServices } from '@setu-ts/common';
 
 const users = pgTable('users', {
@@ -866,9 +866,22 @@ it(
     const pool = new Pool({ connectionString: endpoint.href, max: 2 });
     const native = nodePostgresDrizzle(pool);
     const configured = createDrizzleDatabase(native, (db, work) => db.transaction(work));
+    let now = 0;
+    let restoreClock: (() => void) | undefined;
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        {
+          // The probes keep the clock they are given at registration, so replace it before that.
+          name: 'test-clock',
+          version: '0.0.0',
+          priority: PLUGIN_PRIORITY.HIGH,
+          dependencies: ['runtime'],
+          register(ctx) {
+            const clock = vi.spyOn(ctx.runtime, 'hrtime').mockImplementation(() => now);
+            restoreClock = () => clock.mockRestore();
+          },
+        },
         DatabasePlugin({
           type: 'drizzle',
           options: { drizzleInstance: configured, drizzleTables: { Item: users } },
@@ -877,14 +890,8 @@ it(
       ],
     });
     const pending: Promise<unknown>[] = [];
-    let restoreClock: (() => void) | undefined;
     try {
       await app.start();
-      let now = 0;
-      const clock = vi
-        .spyOn(app.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME), 'hrtime')
-        .mockImplementation(() => now);
-      restoreClock = () => clock.mockRestore();
       const handle = getDrizzleDatabase(
         app.services.get<IDatabaseService>(CAPABILITIES.DATABASE),
         configured,

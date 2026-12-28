@@ -24,7 +24,12 @@ function harness(
   options: { readonly withConfig?: boolean; readonly loadFails?: string } = {},
 ): Harness {
   const fs = createFakeFs(
-    options.withConfig === false ? {} : { [CONFIG]: 'export function createApp() {}' },
+    options.withConfig === false
+      ? {}
+      : {
+          [CONFIG]:
+            "import { createApplication } from '@setu-ts/kernel';\nexport const createApp = () => createApplication();\n",
+        },
   );
   const out = createRecorder();
   const err = createRecorder();

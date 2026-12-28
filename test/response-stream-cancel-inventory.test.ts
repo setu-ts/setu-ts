@@ -321,9 +321,10 @@ const HAND_OFFS: readonly Row[] = [
     // renderToReadableStream), whose cancel() is synchronous and aborts render
     // work without waiting; loaders receive ctx.signal through the bridge. A
     // resource route, or a custom `loadRequestHandler`, returns its own
-    // Response, whose cancel() this site cannot vouch for.
+    // Response, whose cancel() this site cannot vouch for. The second hand-off is
+    // an empty Blob's stream, for a HEAD reply of unknown length.
     file: 'packages/react-router-plugin/src/handler/request-bridge.ts',
-    count: 1,
+    count: 2,
     cancelSettles: 'unknown',
     kind: 'pass-through',
     evidence: /return ctx\.response\.stream\(response\.body\);/,
