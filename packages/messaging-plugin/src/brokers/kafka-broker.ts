@@ -753,7 +753,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
     } catch (error) {
       // kafkajs keeps the connection of a client whose connect() failed until
       // disconnect() is called, and that connection keeps the process running.
-      await this.#releaseFailedConnect(producer);
+      await this.#releaseFailedConnect(generation, producer);
       throw error;
     }
     await refuseStopped(producer);
@@ -763,7 +763,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
         await admin.connect();
       } catch (error) {
         // The producer is already connected, and the admin keeps its connection.
-        await this.#releaseFailedConnect(producer, admin);
+        await this.#releaseFailedConnect(generation, producer, admin);
         throw error;
       }
       await refuseStopped(producer, admin);
@@ -801,12 +801,16 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * fields back. The releases run side by side and their failures are ignored:
    * the original error is what the caller needs.
    *
+   * @param generation - The connection generation this `connect()` began in
    * @param clients - The created clients to release, the producer first
    */
-  async #releaseFailedConnect(...clients: Array<{ disconnect(): Promise<void> }>): Promise<void> {
+  async #releaseFailedConnect(
+    generation: number,
+    ...clients: Array<{ disconnect(): Promise<void> }>
+  ): Promise<void> {
     await Promise.allSettled(clients.map((client) => client.disconnect()));
-    // The fields may belong to another connect() already.
-    if (this.#producer === (clients[0] as unknown)) {
+    // The fields may belong to another connect() already, or to a disconnect().
+    if (generation === this.#generation && this.#producer === (clients[0] as unknown)) {
       this.#producer = null;
       this.#factory = null;
       this.#probeAdmin = null;

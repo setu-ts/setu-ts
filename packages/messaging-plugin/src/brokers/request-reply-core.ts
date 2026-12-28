@@ -257,8 +257,8 @@ export class RequestReplyCore {
    * @throws {RangeError} When `timeoutMs` is not a whole number from 1 to 2147483647
    * @throws {RequestTimeoutError} When no reply arrives within `timeoutMs` of
    *   this call, which covers opening the reply inbox and publishing
-   * @throws {ReplyInboxUnavailableError} When the reply inbox cannot be opened,
-   *   or does not open within the broker's limit
+   * @throws {ReplyInboxUnavailableError} When the broker reports that its reply
+   *   inbox is unavailable, or it does not open within the broker's limit
    * @throws {Error} When `close()` runs before the reply arrives
    * @throws {RemoteHandlerError} When the responder throws
    * @throws {Error} When three inboxes in a row are retired before the request can be sent

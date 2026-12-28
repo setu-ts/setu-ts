@@ -641,9 +641,9 @@ its deadline. An ordinary application 503 has no such guarantee.
    or longer waits, raise `terminationGracePeriodSeconds` or `stop_grace_period`. When RabbitMQ does
    not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a connection it
    opened; count it under hooks. Other plugins can wait in their hooks too, and those waits add up.
-   For example: a Kafka server that stops answering (up to 30 s), an OTLP collector that does not
-   answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both),
-   a mail event listener or an authentication event listener that hangs (twice
+   For example: a Kafka server that stops answering (about a minute), an OTLP collector that does
+   not answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens
+   both), a mail event listener or an authentication event listener that hangs (twice
    `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by default), and a password
    reset whose account lookup or mail hangs (10 s).
 

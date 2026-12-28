@@ -115,6 +115,24 @@ describe('M113a Kafka bounds and start position', () => {
     },
   );
 
+  it('ends a disconnect whenever a connect fails while it runs', async () => {
+    for (let turns = 0; turns < 40; turns++) {
+      const factory = new FakeKafkaFactory();
+      const failing = Promise.withResolvers<void>();
+      vi.spyOn(factory.producer(), 'connect').mockReturnValue(failing.promise);
+      const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), {
+        client: factory,
+      });
+      const early = broker.connect().catch((error: unknown) => error);
+      await flushCloud();
+      const stopped = broker.disconnect();
+      for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+      failing.reject(new Error('broker down'));
+      await expect(stopped).resolves.toBeUndefined();
+      expect(await early).toMatchObject({ message: 'broker down' });
+    }
+  });
+
   it('releases the producer and the admin together when the admin cannot connect, even when the producer refuses to close', async () => {
     const factory = new FakeKafkaFactory();
     const producer = factory.producer();
