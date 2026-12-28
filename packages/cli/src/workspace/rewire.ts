@@ -495,7 +495,7 @@ function missingCalls(
       ? [
           [
             TRANSPORT_EXPORTS.csrf,
-            'csrf: { <its existing options>, exclude: [...csrfExclusions()] },',
+            'csrf: { <its existing options>, exclude: [<its existing entries>, ...csrfExclusions()] },  // in the session option, when it has csrf',
           ] as const,
         ]
       : []),

@@ -822,8 +822,8 @@ All notable changes to this project are documented here. The format follows
 - **react-router-plugin** (#PENDING) — A page response without a body no longer states a content
   type, or a length of 0 for `HEAD`, that it was not given.
 - **cli** (#PENDING) — `setu add mail` and `setu add vector-store` name the variables they did not
-  write to a dotenv file, and why. `setu add database` says so when the CLI cannot tell which dotenv
-  file the application loads.
+  write to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it
+  creates the tool's config and cannot tell which dotenv file the application loads.
 - **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
   file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
   variable to set. A usable secret already there is kept.
