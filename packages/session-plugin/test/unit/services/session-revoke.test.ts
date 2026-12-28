@@ -394,6 +394,7 @@ describe('revocation markers', () => {
       `read:revoked:${s.id}`,
       `read:revoked:${id}`,
       `read:${id}`,
+      `read:superseded:${s.id}`,
     ]);
   });
 

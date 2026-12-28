@@ -200,16 +200,19 @@ describe('the limit on linked sessions', () => {
     expect(await live(cookies)).toEqual(cookies);
   });
 
-  it('refuses a renewal another one ended before it answered', async () => {
+  it.each([
+    ['that overlapped with another', true],
+    ['that knows of no other', false],
+  ])('refuses a renewal %s and was ended before it answered', async (_name, overlaps) => {
     const { store, open, renew, cookie } = await setUp();
     const slow = await open(cookie);
-    await renew(cookie);
+    if (overlaps) await renew(cookie);
     slow.session.regenerate();
     const id = slow.session.id;
     let ended = false;
     store.before = (step, key) => {
       if (step !== 'read' || key !== `revoked:${id}` || ended) return;
-      // What the overlapping renewal writes when it ends this one over the limit.
+      // What another renewal writes when it ends this one over the limit.
       ended = true;
       store.rows.set(`superseded:${id}`, { __setu_marker: 'superseded' });
       store.rows.delete(id);
@@ -218,5 +221,61 @@ describe('the limit on linked sessions', () => {
     expect(await slow.commit()).toBe('refused');
     expect(ended).toBe(true);
     expect(slow.cookies()).toEqual([]);
+  });
+});
+
+describe('shortening the links', () => {
+  /** One of an overlapping pair renewed until the next renewal of either shortens the links. */
+  const longRing = async (f: Awaited<ReturnType<typeof setUp>>) => {
+    const [first, other] = (await f.renew(f.cookie, 2)) as [string, string];
+    let current = first;
+    for (let i = 0; i < 7; i++) [current] = (await f.renew(current)) as [string];
+    return { current, other };
+  };
+
+  it('leaves out no session that is renewed meanwhile', async () => {
+    const f = await setUp();
+    const { store, open, live, renew, signOut } = f;
+    const { current, other } = await longRing(f);
+    const moving = (await open(current)).session.id;
+    const shortening = await open(other);
+    shortening.session.regenerate();
+    let renewed: string | undefined;
+    store.before = async (step, key) => {
+      // The walk along the links read this session's link already; its row is read next.
+      if (step !== 'read' || key !== moving || renewed !== undefined) return;
+      renewed = '';
+      [renewed] = await renew(current);
+    };
+    expect(await shortening.commit()).toBe('written');
+    store.before = () => {};
+
+    expect(await live([renewed!, shortening.cookie()])).toHaveLength(2);
+    await signOut(shortening.cookie());
+    expect(await live([renewed!])).toEqual([]);
+  });
+
+  it('does not fail the renewal when the store refuses one of its steps', async () => {
+    const f = await setUp();
+    const { store, open, live, signOut } = f;
+    const { current, other } = await longRing(f);
+    const renewal = await open(current);
+    renewal.session.regenerate();
+    const own = [renewal.session.loadedId, renewal.session.id].map((id) => `superseded:${id}`);
+    let failed = 0;
+    store.before = (step, key) => {
+      // Only the shortening reads the markers of earlier ids.
+      if (step !== 'read' || !key.startsWith('superseded:') || own.includes(key)) return;
+      failed++;
+      throw new Error('the store refused the read');
+    };
+    expect(await renewal.commit()).toBe('written');
+    store.before = () => {};
+    expect(failed).toBeGreaterThan(0);
+
+    const cookies = [renewal.cookie(), other];
+    expect(await live(cookies)).toEqual(cookies);
+    await signOut(other);
+    expect(await live(cookies)).toEqual([]);
   });
 });

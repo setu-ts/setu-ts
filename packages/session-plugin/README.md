@@ -97,16 +97,18 @@ say), the later link replaces the earlier, so the two also link their new ids to
 sign-out from either, or with the old id, ends both. A browser that sent both keeps whichever cookie
 reached it last; the sign-out's cleared cookie wins only if its response arrives after both.
 
-At most 16 live sessions stay linked. A further overlapping regeneration ends another linked one,
-never its own new session or the one it overlapped with, and a regeneration ended that way before it
-answered is refused. The links skip ended sessions, so a renewal and a repeated sign-out make a
-limited number of store calls. The first sign-out with an old cookie makes about four for each
-renewal since that cookie.
+At most 16 live sessions stay linked: a further overlapping regeneration ends another linked one.
+When two overlap, both new sessions stay; of three or more, one that has already answered can be
+ended. A regeneration ended that way before it answered is refused. The links skip ended sessions,
+so repeating a sign-out, or a regeneration, makes a limited number of store calls. The first
+sign-out with an old cookie makes about four for each renewal since that cookie, and a regeneration
+that others overtook about five for each of them.
 
-Two limits remain. The links do not cover every case of more than two overlapping regenerations, or
-of a store failure during one. A session a sign-out did not reach stays valid until its row expires
-(under `rolling`, its own commits keep extending it). An application that must end every session of
-a user for certain sets `signIn.sessionStamp` (below).
+Two limits remain. The links do not cover every case of more than two overlapping regenerations (two
+that overlap on a session already linked to another count), or of a store failure during one. A
+session a sign-out did not reach stays valid until its row expires (under `rolling`, its own commits
+keep extending it). An application that must end every session of a user for certain sets
+`signIn.sessionStamp` (below).
 
 **When the store fails during a sign-out.** The sign-out throws and sends no cookie, so the browser
 keeps its own and the user can try again. Its remaining steps are still attempted:
@@ -139,10 +141,11 @@ matches is anonymous, and bumping the stamp on the user record is one write.
 its marker check, can restore the row for one store round trip. Set `restoreRevocationCheck: true`
 to close it: every store-held restore then reads both markers beside the row (two extra keys per
 restore, twice for a request authenticated by `auth-plugin`'s session strategy). Use it where no
-request after a sign-out may be served signed in (a bank, an admin console). It closes this window
-only: the limits above (overlapping regenerations or a store failure a sign-out can miss, a sign-out
-outliving `maxAge` under `rolling`) still apply, so such an application also sets
-`signIn.sessionStamp` in `@setu-ts/auth-plugin` to end every session of a user for certain.
+request after a sign-out may be served signed in (a bank, an admin console). It also covers a
+session write the store applies only after a sign-out has finished. It closes nothing else: the
+limits above (overlapping regenerations or a store failure a sign-out can miss, a sign-out outliving
+`maxAge` under `rolling`) still apply, so such an application also sets `signIn.sessionStamp` in
+`@setu-ts/auth-plugin` to end every session of a user for certain.
 
 **Where the guarantee holds.** The store must be linearizable (a read sees every write that finished
 before it) and must not evict a live key:

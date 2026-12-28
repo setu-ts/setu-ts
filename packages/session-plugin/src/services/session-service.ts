@@ -60,7 +60,7 @@ function signsOut(session: Session): boolean {
  * that moves a stored session back into the cookie) and for a commit that kept its id and reached
  * its fence past every marker; `superseded` for the old id of a `regenerate()`, for a linked session
  * ended over {@linkcode MAX_LINKED_SESSIONS}, and, in the row itself when its delete fails, for the
- * new id of a regeneration that failed or stalled. A marker lives under its own id,
+ * id a commit wrote when its check failed, it stalled, or it was over the limit. A marker lives under its own id,
  * `<kind>:<session id>`, so a racing commit to the session id cannot overwrite it. Session ids are
  * UUIDs and never contain `:`.
  */
@@ -821,7 +821,10 @@ export class SessionService implements ISessionService {
       }
     }
     if (tail !== written) await this.#link(tail, written);
-    if (path.length > MAX_LINK_PATH) await this.#shorten(written, path, siblings);
+    if (path.length > MAX_LINK_PATH) {
+      // The ring is complete already, so a fault here only leaves it long until the next renewal.
+      await this.#shorten(written, path, siblings).catch(() => undefined);
+    }
   }
 
   /**
@@ -844,10 +847,21 @@ export class SessionService implements ISessionService {
       await this.#revoke(id, 'superseded');
       live.delete(id);
     }
+    // An id counts as ended once its row is gone, its marker is there and its link still names the id
+    // the walk saw, read in that order: a renewal writes its link and marker before it deletes the
+    // row, so one that ran since then shows here. Any other id stays in the ring.
+    const ended = await Promise.all(
+      path.map(
+        async (id, index) =>
+          !live.has(id) &&
+          (await this.#hasMarker(id, MARKER_KINDS)) &&
+          (await this.#successorOf(id)) === (path[index + 1] ?? written),
+      ),
+    );
     // The first of each run of ended ids is what a walk reaches; the others drop out of the ring.
     for (const [index, id] of path.entries()) {
-      if (live.has(id) || (index > 0 && !live.has(path[index - 1]!))) continue;
-      const next = path.slice(index).find((later) => live.has(later)) ?? written;
+      if (!ended[index] || ended[index - 1]) continue;
+      const next = path.find((_, later) => later > index && !ended[later]) ?? written;
       if (next !== path[index + 1]) await this.#link(id, next);
     }
   }
@@ -936,7 +950,7 @@ export class SessionService implements ISessionService {
         marked = signedOut || ended.includes(true);
         // Last, so that whichever overlapping commit answers last still has its session: one that
         // ended this session over the limit after this read is itself still running.
-        if (!marked && siblings.size > 0 && (await this.#hasMarker(written, ['superseded']))) {
+        if (!marked && (await this.#hasMarker(written, ['superseded']))) {
           await this.#removeRow(written, 'superseded');
           return true;
         }
