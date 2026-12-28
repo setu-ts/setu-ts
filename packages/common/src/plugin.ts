@@ -19,6 +19,7 @@ import type { ILogger } from './services/logger.ts';
 import type { IConfig } from './services/config.ts';
 import type { HealthIndicatorFn, HealthIndicatorOptions } from './services/health.ts';
 import type { MetricConfig } from './services/metrics.ts';
+import type { JoinPath, KnownRouteName, RouteParams, UrlArguments } from './route-types.ts';
 
 /**
  * Options accepted when adding middleware to the pipeline.
@@ -105,7 +106,7 @@ export interface RouteInfo {
  *
  * @since 0.1.0
  */
-export interface IRouterApi {
+export interface IRouterApi<Prefix extends string = ''> {
   /**
    * Registers a GET route.
    *
@@ -114,7 +115,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  get(path: string, route: RouteHandler | RouteDefinition): void;
+  get<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers a POST route.
    *
@@ -123,7 +127,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  post(path: string, route: RouteHandler | RouteDefinition): void;
+  post<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers a PUT route.
    *
@@ -132,7 +139,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  put(path: string, route: RouteHandler | RouteDefinition): void;
+  put<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers a PATCH route.
    *
@@ -141,7 +151,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  patch(path: string, route: RouteHandler | RouteDefinition): void;
+  patch<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers a DELETE route.
    *
@@ -150,7 +163,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  delete(path: string, route: RouteHandler | RouteDefinition): void;
+  delete<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers a HEAD route.
    *
@@ -159,7 +175,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  head(path: string, route: RouteHandler | RouteDefinition): void;
+  head<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers an OPTIONS route.
    *
@@ -168,7 +187,10 @@ export interface IRouterApi {
    * @throws When this method and path are already registered — a duplicate
    * would otherwise replace the earlier route and silently shadow it
    */
-  options(path: string, route: RouteHandler | RouteDefinition): void;
+  options<const Path extends string>(
+    path: Path,
+    route: RouteHandler<RouteParams<Prefix, Path>> | RouteDefinition<RouteParams<Prefix, Path>>,
+  ): void;
   /**
    * Registers routes under the given path prefix.
    *
@@ -177,7 +199,10 @@ export interface IRouterApi {
    * @throws {TypeError} When called with a third argument; set `middleware`
    * on each route to share it.
    */
-  group(prefix: string, configure: (router: IRouterApi) => void): void;
+  group<const Path extends string>(
+    prefix: Path,
+    configure: (router: IRouterApi<JoinPath<Prefix, Path>>) => void,
+  ): void;
   /**
    * Builds the path for a named route, percent-encoding every parameter value.
    *
@@ -193,10 +218,9 @@ export interface IRouterApi {
    * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
    * @since 0.14.0
    */
-  urlFor(
-    name: string,
-    params?: Readonly<Record<string, string>>,
-    query?: Readonly<Record<string, string>>,
+  urlFor<const Name extends string>(
+    name: KnownRouteName<Name>,
+    ...args: UrlArguments<Name>
   ): string;
   /**
    * Returns all registered routes for introspection.
@@ -215,7 +239,7 @@ export interface IRouterApi {
    * @throws {TypeError} When no route is registered with the name
    * @since 0.14.0
    */
-  methodFor(name: string): HttpMethod;
+  methodFor<const Name extends string>(name: KnownRouteName<Name>): HttpMethod;
   /**
    * Reports whether the router puts a route's `version` in its registered
    * path — `true` for the kernel's `'uri'` strategy, `false` for `'header'`
@@ -248,10 +272,9 @@ export interface IRouteUrls {
    * @returns The origin-relative path
    * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
    */
-  urlFor(
-    name: string,
-    params?: Readonly<Record<string, string>>,
-    query?: Readonly<Record<string, string>>,
+  urlFor<const Name extends string>(
+    name: KnownRouteName<Name>,
+    ...args: UrlArguments<Name>
   ): string;
   /**
    * Returns the HTTP method the named route is registered with.
@@ -264,7 +287,7 @@ export interface IRouteUrls {
    * @throws {TypeError} When no route is registered with the name
    * @since 0.14.0
    */
-  methodFor(name: string): HttpMethod;
+  methodFor<const Name extends string>(name: KnownRouteName<Name>): HttpMethod;
 }
 
 /**

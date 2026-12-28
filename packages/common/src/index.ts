@@ -1133,3 +1133,14 @@ export { isSecretNotFound, SecretNotFoundError } from './errors/secret-not-found
 export { assertStorageKey, storageKeyRefusal } from './services/storage-key.ts';
 
 export { guardLogger } from './services/guarded-logger.ts';
+
+export type {
+  AppRoutes,
+  JoinPath,
+  KnownRouteName,
+  PathParams,
+  RouteName,
+  RouteParams,
+  UrlArguments,
+  UrlParams,
+} from './route-types.ts';
