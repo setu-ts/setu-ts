@@ -7,6 +7,15 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { Buffer } from 'node:buffer';
+import {
+  DbNull,
+  JsonNull,
+  AnyNull,
+  Decimal,
+  skip,
+  serializeJsonQuery,
+} from '@prisma/client/runtime/client';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { InvalidFieldValueError } from '@setu-ts/common';
 import { PRISMA_RESERVED_NAME } from '../../src/query/query-input.ts';
@@ -99,6 +108,194 @@ function expectFieldRefusal(error: unknown): void {
   expect(error).toBeInstanceOf(InvalidFieldValueError);
   expect(httpStatusHintOf(error)?.status).toBe(400);
 }
+
+function protocolData(data: Record<string, unknown>): unknown {
+  const protocol = serializeJsonQuery({
+    modelName: 'Doc',
+    action: 'create',
+    args: { data } as NonNullable<Parameters<typeof serializeJsonQuery>[0]['args']>,
+    runtimeDataModel: { models: {}, enums: {}, types: {} },
+    clientMethod: 'doc.create',
+    clientVersion: '7.10.1',
+    errorFormat: 'minimal',
+    previewFeatures: [],
+  });
+  const args = protocol.query.arguments;
+  return args !== undefined && 'data' in args
+    ? (JSON.parse(JSON.stringify(args.data)) as unknown)
+    : undefined;
+}
+
+describe('the checked Prisma write copy', () => {
+  it('sends the first answer for a field, list member and object member', async () => {
+    const { source, written } = await database({
+      ...FIELDS,
+      other: { typeName: 'Json' },
+      list: { typeName: 'Json' },
+    });
+    let calls = 0;
+    const holder = { toJSON: () => ({ answer: ++calls }) };
+    const input = Object.freeze({ id: 1, js: holder, list: [holder], other: { nested: holder } });
+    await source.create(input);
+    expect(protocolData(written[0]!.data)).toEqual({
+      id: 1,
+      js: { answer: 1 },
+      list: [{ answer: 1 }],
+      other: { nested: { answer: 1 } },
+    });
+    expect(calls).toBe(1);
+    expect(input.js).toBe(holder);
+  });
+
+  it.each([
+    ['amount', '12.5'],
+    ['at', '2026-01-01T00:00:00.000Z'],
+  ] as const)('checks and sends the same answer for %s', async (field, first) => {
+    const { source, written } = await database();
+    let calls = 0;
+    const holder = { toJSON: () => (++calls === 1 ? first : 'later') };
+    await source.create({ id: 1, [field]: holder });
+    expect(protocolData(written[0]!.data)).toHaveProperty(field, first);
+    expect(calls).toBe(1);
+  });
+
+  it.each(['answer', 'raw'] as const)(
+    'copies JSON data inside %s using member names',
+    async (mode) => {
+      const { source, written } = await database();
+      const fn = Object.assign(() => {}, { toJSON: (key: string) => ({ key }) });
+      const bytes = Object.assign(Buffer.from([1]), { toJSON: (key: string) => ({ key }) });
+      const data = Object.assign(Object.create({ inherited: 42 }) as Record<string, unknown>, {
+        fn,
+        bytes,
+        list: [() => {}, undefined, Symbol('list')],
+        missing: undefined,
+        symbol: Symbol('object'),
+        function: () => {},
+      });
+      Object.defineProperty(data, '__proto__', { value: { own: true }, enumerable: true });
+      if (mode === 'raw') data['$type'] = 'Json';
+      await source.create({ id: 1, js: mode === 'answer' ? { toJSON: () => data } : data });
+      const sent = written[0]!.data['js'] as object;
+      const checked = 'toJSON' in sent ? (sent.toJSON as () => object)() : sent;
+      expect(Object.keys(checked)).toContain('__proto__');
+      const expected: unknown = JSON.parse(
+        '{"fn":{"key":"fn"},"bytes":{"key":"bytes"},"list":[null,null,null],"__proto__":{"own":true}' +
+          (mode === 'raw' ? ',"$type":"Json"}' : '}'),
+      );
+      expect(JSON.parse(JSON.stringify(checked))).toEqual(expected);
+      expect(checked).toHaveProperty('fn', { key: 'fn' });
+      expect(checked).toHaveProperty('bytes', { key: 'bytes' });
+      expect(checked).not.toHaveProperty('inherited');
+    },
+  );
+
+  it.each(['$type', PRISMA_RESERVED_NAME])(
+    'refuses %s returned by a function or byte view',
+    async (name) => {
+      const { source, calls } = await database();
+      const toJSON = () => ({ [name]: 'Json' });
+      for (const one of [
+        Object.assign(() => {}, { toJSON }),
+        Object.assign(Buffer.from([1]), { toJSON }),
+      ]) {
+        await expect(
+          source.create({ id: 1, js: { toJSON: () => ({ one }) } }),
+        ).rejects.toBeInstanceOf(InvalidFieldValueError);
+      }
+      expect(calls()).toBe(0);
+    },
+  );
+
+  it('keeps ordinary data equal and preserves Prisma values in plain mode', async () => {
+    const { source, written } = await database();
+    const at = new Date(0);
+    const bytes = new Uint8Array([1]);
+    const decimal = new Decimal(5);
+    class FieldReference {
+      readonly modelName = 'Doc';
+      readonly name = 'id';
+      readonly typeName = 'Int';
+      readonly isList = undefined;
+      readonly isEnum = false;
+      _toGraphQLInputType(): string {
+        return 'IntFieldRefInput<Doc>';
+      }
+    }
+    const markers = [DbNull, JsonNull, AnyNull, new FieldReference(), skip];
+    const plain = Object.freeze({ values: [1, { text: 'a' }] });
+    await source.create({ id: 1, at, amount: decimal, tags: bytes, js: { plain, markers } });
+    const data = written[0]!.data;
+    expect(data['at']).toBe(at);
+    expect(data['tags']).toBe(bytes);
+    expect(data['amount']).toBe(decimal);
+    const js = data['js'] as { plain: unknown; markers: unknown[] };
+    expect(js.plain).toEqual(plain);
+    for (const [index, marker] of markers.entries()) expect(js.markers[index]).toBe(marker);
+  });
+
+  it('refuses bigint inside an answer', async () => {
+    const { source, calls } = await database();
+    await expect(source.create({ id: 1, js: { toJSON: () => ({ big: 1n }) } })).rejects.toThrow(
+      'Do not know how to serialize a BigInt',
+    );
+    expect(calls()).toBe(0);
+  });
+
+  it('stores a bigint that has a toJSON(), and raw JSON, as JSON.stringify writes them', async () => {
+    const { source, written } = await database();
+    const raw = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON(
+      '12345678901234567890',
+    );
+    const prototype = BigInt.prototype as { toJSON?: () => string };
+    prototype.toJSON = function (this: bigint) {
+      return this.toString();
+    };
+    try {
+      await source.create({ id: 1, js: { toJSON: () => ({ total: 10n, raw, list: [2n] }) } });
+      const sent = written[0]!.data['js'];
+      expect(JSON.stringify(sent)).toBe('{"total":"10","raw":12345678901234567890,"list":["2"]}');
+    } finally {
+      delete prototype.toJSON;
+    }
+  });
+
+  it('takes a bounded snapshot of shared plain data', async () => {
+    const { source, written } = await database();
+    let reads = 0;
+    let value: unknown = {
+      get leaf() {
+        return ++reads;
+      },
+    };
+    for (let level = 0; level < 30; level++) value = { left: value, right: value };
+    await source.create({ id: 1, js: value });
+    let sent = written[0]!.data['js'] as Record<string, unknown>;
+    for (let level = 0; level < 30; level++) {
+      expect(sent['left']).toBe(sent['right']);
+      sent = sent['left'] as Record<string, unknown>;
+    }
+    expect(sent['leaf']).toBe(1);
+    expect(reads).toBe(1);
+  });
+});
+
+describe('Prisma field diagnostics', () => {
+  const field = 'first\n' + 'a'.repeat(9_994);
+
+  it.each([
+    ['misfit', { toStringTag: '[object Decimal]' }],
+    ['shape', { toJSON: () => ({ $type: 'Json' }) }],
+  ])('puts the field in a bounded single-line %s cause', async (_rule, value) => {
+    const { source } = await database({ ...FIELDS, [field]: { typeName: 'Json' } });
+    const result = await source.create({ id: 1, [field]: value }).catch((error: unknown) => error);
+    expectFieldRefusal(result);
+    const message = ((result as Error).cause as Error).message;
+    expect(message).toContain('"first\\n');
+    expect(message).not.toMatch(/[\r\n]/);
+    expect(message.length).toBeLessThan(200);
+  });
+});
 
 describe('an object tagged as a Decimal', () => {
   it('is refused for its own tag, in a field of no declared type', async () => {
@@ -217,7 +414,7 @@ describe('the answer of a toJSON()', () => {
     };
     await source.create({ id: 1, js: holder });
     expect(answers).toBe(1);
-    expect(written[0]?.data).toEqual({ id: 1, js: holder });
+    expect(protocolData(written[0]!.data)).toEqual({ id: 1, js: { plain: 1 } });
     expect(calls()).toBe(1);
   });
 
@@ -238,7 +435,7 @@ describe('the answer of a toJSON()', () => {
     expect(written).toHaveLength(0);
     const stored = new Itself({ plain: 1 });
     await source.create({ id: 1, js: stored });
-    expect(written[0]?.data).toEqual({ id: 1, js: stored });
+    expect(protocolData(written[0]!.data)).toEqual({ id: 1, js: { plain: 1 } });
   });
 
   it('is refused for a key at either step at which it is read', async () => {
@@ -270,7 +467,10 @@ describe('the answer of a toJSON()', () => {
     for (const answer of [{ $type: undefined, a: 1 }, { $type: 5 }, { m: { $type: null } }, list]) {
       const js = { toJSON: () => answer };
       await source.create({ id: 1, js });
-      expect(written.at(-1)?.data).toEqual({ id: 1, js });
+      expect(protocolData(written.at(-1)!.data)).toEqual({
+        id: 1,
+        js: JSON.parse(JSON.stringify(answer)),
+      });
     }
   });
 
@@ -283,7 +483,7 @@ describe('the answer of a toJSON()', () => {
         return 'x';
       },
     };
-    const js = { toJSON: () => ({ when: member, list: [member] }) };
+    const js = { toJSON: () => ({ when: member, list: [{ ...member }, member] }) };
     await source.create({ id: 1, js });
     expect(names).toEqual(['when', '0']);
     expect(written).toHaveLength(1);
@@ -295,7 +495,7 @@ describe('the answer of a toJSON()', () => {
       Object.assign(members, { toJSON: () => answer });
     const stored = list([1, 2], { $type: 'Raw' });
     await source.create({ id: 1, js: stored });
-    expect(written[0]?.data['js']).toBe(stored);
+    expect(protocolData(written[0]!.data)).toEqual({ id: 1, js: [1, 2] });
     for (const js of [
       list([{ $type: '' }], 1),
       list([deep(1_000)], 1),
@@ -425,8 +625,7 @@ describe('the depth of one field value', () => {
     Object.assign(a, { left: b, right: b });
     Object.assign(b, { left: a, right: a });
     expectFieldRefusal(await source.create({ id: 1, js: a }).catch((error: unknown) => error));
-    // The first is read as data once, and once more inside an answer.
-    expect(opened).toBe(3);
+    expect(opened).toBe(2);
     let read = 0;
     const wide: Record<string, unknown> = {};
     for (let field = 0; field < 100; field += 1) {
@@ -470,7 +669,10 @@ describe('data that must still be stored', () => {
     const { source, calls, written } = await database();
     const js = { $type: 'Json', inner: { $type: '' }, one: { toJSON: () => ({ $type: 'Raw' }) } };
     await source.create({ id: 1, js });
-    expect(written[0]?.data).toEqual({ id: 1, js });
+    expect(written[0]?.data).toEqual({
+      id: 1,
+      js: { $type: 'Json', inner: { $type: '' }, one: { $type: 'Raw' } },
+    });
     // Prisma has no form for an object whose $type is empty text.
     const error: unknown = await source
       .create({ id: 1, js: { a: { $type: '' } } })

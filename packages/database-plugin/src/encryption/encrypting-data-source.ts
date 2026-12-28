@@ -18,12 +18,16 @@ import type {
   FilterComparison,
   FilterExpression,
   IDataSource,
+  IDatabaseAdapter,
   NormalizedQuery,
   PageResult,
   WritePrecondition,
 } from '@setu-ts/common';
 
 import { UnsupportedRelationModeError } from '../errors.ts';
+import { renderDiagnosticName } from '../errors/diagnostic-name.ts';
+import { FIELD_FOR_COLUMN, type FieldForColumn } from '../adapters/drizzle/field-for-column.ts';
+import { checkConfiguredColumns } from '../query/configured-columns.ts';
 import { unwrapExactText, wrapExactText } from '../tenancy/exact-text.ts';
 import type { EncryptedFieldOperation } from './errors.ts';
 import {
@@ -70,6 +74,7 @@ function setOwn(target: Row, key: string, value: unknown): void {
  * @param cipher - The cipher over the configured keyring
  * @param fieldKey - The adapter's `fieldKey`: a name that reaches a column of the
  *   plan under another spelling is refused with `UnknownPayloadFieldError`
+ * @param scope - The adapter and entity for column metadata reads, when available
  * @returns The encrypting data source
  * @throws {FieldEncryptionConfigError} When an encrypted field is a key column,
  *   or the data source reports no key columns and the entity declares no `keyFields`
@@ -79,6 +84,7 @@ export function encryptingDataSource(
   ds: IDataSource,
   cipher: FieldCipher,
   fieldKey?: FieldKey,
+  scope?: { readonly adapter: IDatabaseAdapter; readonly entity: string },
 ): IDataSource {
   const { entity, fields, blindColumns, tenantColumn } = plan;
   const checkSpelling = spellingCheck(entity, fieldKey, [
@@ -104,6 +110,32 @@ export function encryptingDataSource(
       );
     }
   }
+
+  const configured = new Map<string, string>();
+  if (tenantColumn !== undefined) configured.set(tenantColumn, 'tenantColumn');
+  for (const [column, field] of blindColumns) {
+    configured.set(column, `fields[${renderDiagnosticName(field)}].blindIndex.column`);
+  }
+  const unresolved = (column: string, actual: string | undefined): FieldEncryptionConfigError =>
+    new FieldEncryptionConfigError(
+      `encryption.entities.${entity}.${configured.get(column)}: column ${renderDiagnosticName(column)} cannot be resolved.` +
+        (actual === undefined ? '' : ` The table uses ${renderDiagnosticName(actual)}.`),
+      entity,
+    );
+  const resolve = (ds as IDataSource & { [FIELD_FOR_COLUMN]?: FieldForColumn })[FIELD_FOR_COLUMN];
+  if (resolve !== undefined) {
+    for (const name of configured.keys()) {
+      if (resolve.call(ds, name, { propertyOnly: true }) === undefined) {
+        const actual =
+          resolve.call(ds, name, { propertyOnly: true, ignoreCase: true }) ??
+          resolve.call(ds, name, { ignoreCase: true });
+        throw unresolved(name, actual === name ? undefined : actual);
+      }
+    }
+  }
+  const names = [...configured.keys()];
+  const checkColumns = (): Promise<void> | undefined =>
+    checkConfiguredColumns(scope?.adapter, scope?.entity ?? entity, names, unresolved);
 
   const refuse = (field: string, operation: EncryptedFieldOperation, reason: string): never => {
     throw new EncryptedFieldQueryError(entity, field, operation, reason);
@@ -415,17 +447,23 @@ export function encryptingDataSource(
     // pass through; every IDataSource method is overridden below.
     ...ds,
     async findAll(query: NormalizedQuery): Promise<Row[]> {
+      const check = checkColumns();
+      if (check !== undefined) await check;
       const { query: rewritten, drop } = await rewriteQuery(query);
       const rows = await ds.findAll(rewritten);
       return Promise.all(rows.map((row) => decryptRow(row, drop)));
     },
     async findById(id: EntityKey): Promise<Row | null> {
+      const check = checkColumns();
+      if (check !== undefined) await check;
       checkKey(id);
       const row = await ds.findById(id);
       return row === null ? null : decryptRow(row);
     },
     async create(input: Partial<Row>): Promise<Row> {
       const data = snapshot(input);
+      const check = checkColumns();
+      if (check !== undefined) await check;
       const encrypted = await encryptData(data, () =>
         Promise.resolve(
           tenantString(tenantColumn === undefined ? undefined : data[tenantColumn], 'tenant'),
@@ -436,6 +474,8 @@ export function encryptingDataSource(
     async update(idInput: EntityKey, input: Partial<Row>): Promise<Row> {
       const id = snapshotKey(idInput);
       const data = snapshot(input);
+      const check = checkColumns();
+      if (check !== undefined) await check;
       checkKey(id);
       if (
         tenantColumn !== undefined &&
@@ -496,10 +536,14 @@ export function encryptingDataSource(
       return decryptRow(await ds.update(id, encrypted));
     },
     async delete(id: EntityKey): Promise<boolean> {
+      const check = checkColumns();
+      if (check !== undefined) await check;
       checkKey(id);
       return await ds.delete(id);
     },
     async count(where: Row, filter?: FilterExpression): Promise<number> {
+      const check = checkColumns();
+      if (check !== undefined) await check;
       const lookupTenant = tenantOfLookup(where, filter);
       const tenant = (): string => tenantString(lookupTenant, 'tenant');
       const rewritten = await rewriteEqualities(where, 'where', tenant);
@@ -511,6 +555,8 @@ export function encryptingDataSource(
       ? {}
       : {
           async findPage(query: NormalizedQuery): Promise<PageResult> {
+            const check = checkColumns();
+            if (check !== undefined) await check;
             const { query: rewritten, drop } = await rewriteQuery(query);
             const page = await findPageImpl(rewritten);
             return {
@@ -532,6 +578,8 @@ export function encryptingDataSource(
             const id = snapshotKey(idInput);
             const plain = unwrapExactText(snapshot(whereInput));
             const where = plain.where as WritePrecondition;
+            const check = checkColumns();
+            if (check !== undefined) await check;
             checkKey(id);
             const data = snapshot(input);
             // A condition naming one tenant and data naming another would
@@ -596,6 +644,8 @@ export function encryptingDataSource(
             const id = snapshotKey(idInput);
             const plain = unwrapExactText(snapshot(whereInput));
             const where = plain.where as WritePrecondition;
+            const check = checkColumns();
+            if (check !== undefined) await check;
             checkKey(id);
             const known = tenantColumn === undefined ? undefined : where[tenantColumn];
             const preconditionTenant = hasEncryptedField(where)

@@ -8,6 +8,8 @@ import {
   BackendOutcomeUnknownError,
   BackendUnavailableError,
   httpStatusHintOf,
+  retryHintOf,
+  withRetryHint,
   withHttpStatusHint,
 } from '@setu-ts/common';
 
@@ -30,6 +32,11 @@ function shapedHttpError(statusCode: unknown, cause?: unknown): Error {
 }
 
 describe('storeFault', () => {
+  it('keeps the driver retry refusal when wrapping a store fault', () => {
+    const original = withRetryHint(connectionRefused(), { retryable: false });
+    expect(retryHintOf(storeFault(original, SOURCE))).toEqual({ retryable: false });
+  });
+
   it('turns a connection refusal into a 503 keeping the original as cause', () => {
     const original = connectionRefused();
     const fault = storeFault(original, SOURCE);

@@ -4,6 +4,7 @@
  * Every function here is pure: no driver, no runtime service, no I/O.
  */
 import { describe, expect, it } from 'vitest';
+import { describeValueKind } from '../../src/checks.ts';
 import {
   assertCursorKinds,
   keysetAfter,
@@ -928,6 +929,63 @@ describe('presence and exact time cursors', () => {
         scalar: () => true,
       }),
     ).toThrow(InvalidCursorError);
+  });
+
+  it('refuses a scalar answer that is not true or false, naming the callback', () => {
+    const payload = { ...base, orderedValues: ['a'] };
+    const sort = { name: 'asc' } as const;
+    const options = { nullable: (): boolean => false };
+    for (const answer of [undefined, Promise.resolve(true), 1, 'yes']) {
+      let caught: unknown;
+      try {
+        assertCursorKinds(payload, sort, ['id'], {
+          ...options,
+          scalar: (): boolean => answer as unknown as boolean,
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, String(answer)).toBeInstanceOf(TypeError);
+      expect((caught as Error).message, String(answer)).toContain(
+        `'scalar()' must be a boolean; received ${describeValueKind(answer)}`,
+      );
+    }
+    // A left-out callback still accepts, and `true` and `false` keep today's
+    // accept-or-refuse answers.
+    expect(() => assertCursorKinds(payload, sort, ['id'], options)).not.toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], { ...options, scalar: (): boolean => true }),
+    ).not.toThrow();
+    expect(() =>
+      assertCursorKinds(payload, sort, ['id'], { ...options, scalar: (): boolean => false }),
+    ).toThrow(InvalidCursorError);
+  });
+
+  it('lets true and false answer for a text, a number, a boolean and a Date value', () => {
+    const at = new Date(0);
+    let calls = 0;
+    for (const value of ['a', 2, true, at]) {
+      const payload = { ...base, orderedValues: [value] };
+      const sort = { field: 'asc' } as const;
+      expect(() =>
+        assertCursorKinds(payload, sort, ['id'], {
+          nullable: (): boolean => false,
+          scalar: (): boolean => {
+            calls += 1;
+            return true;
+          },
+        }),
+      ).not.toThrow();
+      expect(() =>
+        assertCursorKinds(payload, sort, ['id'], {
+          nullable: (): boolean => false,
+          scalar: (): boolean => false,
+        }),
+      ).toThrow(InvalidCursorError);
+    }
+    // At most one call per value: four ordered values and their four key
+    // columns, never two answers for one value.
+    expect(calls).toBe(8);
   });
 
   it('mints exact times and missing fields only from an adapter reading', () => {

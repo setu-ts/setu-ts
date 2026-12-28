@@ -630,7 +630,11 @@ describe('M119e resolved tenant field', () => {
       await import('../../src/adapters/drizzle/field-for-column.ts');
     const { TenantColumnUnresolvedError } = await import('../../src/errors.ts');
     const { store, service, repo } = storeWith();
-    Object.assign(service, { [ENTITY_FIELD_RESOLVER]: () => undefined });
+    Object.assign(service, {
+      [ENTITY_FIELD_RESOLVER]: (entity: string, column: string) => {
+        throw new TenantColumnUnresolvedError(entity, column);
+      },
+    });
     for (const call of [
       () => store.findAll('a', 'Patient'),
       () => store.find('a', 'Patient', {}),

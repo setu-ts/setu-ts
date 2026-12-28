@@ -535,7 +535,8 @@ own order, and a walk follows that order:
 | Memory adapter              | Null and a missing field last     | Null and a missing field last    |
 
 In a field that holds both, the memory adapter sorts numbers before text, and text first in `desc`.
-Bytes follow text and sort by their bytes, in `desc` before it. Plain objects and lists have no
+Class instances follow text: those that convert to a number first, then those that convert to text.
+Bytes follow them and sort by their bytes, in `desc` before them. Plain objects and lists have no
 order of their own: they follow bytes, in `desc` come before them, and keep the order of the next
 sort field or of the store.
 

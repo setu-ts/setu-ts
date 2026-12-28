@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import type { ID1Database } from '../../src/index.ts';
+import { D1_CONFIGURED_COLUMN_CASES } from '../d1-configured-column-cases.ts';
 import { D1_COLUMN_CASES } from '../d1-column-cases.ts';
 import { D1_TRANSACTION_CASES } from '../d1-transaction-cases.ts';
 
@@ -39,7 +40,11 @@ describe.skipIf(!hasWrangler && !onCi)('conditional writes and unknown columns o
     await dispose?.();
   });
 
-  for (const [name, run] of Object.entries({ ...D1_TRANSACTION_CASES, ...D1_COLUMN_CASES })) {
+  for (const [name, run] of Object.entries({
+    ...D1_TRANSACTION_CASES,
+    ...D1_COLUMN_CASES,
+    ...D1_CONFIGURED_COLUMN_CASES,
+  })) {
     it(name, () => run(db), 60_000);
   }
 });

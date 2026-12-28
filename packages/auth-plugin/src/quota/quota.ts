@@ -1,6 +1,7 @@
 /** Weighted, reserve-then-settle quotas with epoch or UTC calendar windows. @module */
 import type { IRuntimeServices } from '@setu-ts/common';
 import { describeValueKind } from '@setu-ts/common';
+import { requireMethods } from '../utils/options.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
 import { callStore } from '../utils/store-fault.ts';
 import { QuotaExceededError } from './refusal.ts';
@@ -171,7 +172,9 @@ interface Receipt {
  * Creates a standalone weighted quota. No plugin or capability token is registered.
  * @param options - Policy, atomic store, window and runtime clock
  * @returns A quota whose receipts can be settled only by this instance
- * @throws {TypeError} For invalid configuration, keys or integer units
+ * @throws {TypeError} For invalid configuration, keys or integer units, and
+ *   when the store lacks one of the methods the quota calls (`read`,
+ *   `reserve`, `adjust`) or the runtime lacks `now`, `hrtime` or `uuid`
  * @example
  * ```typescript
  * const quota = createQuota({ name: 'spend', store, limit: 1000, window: 'utc-month', runtime });
@@ -181,7 +184,17 @@ interface Receipt {
  * @since 0.12.0
  */
 export function createQuota(options: QuotaOptions): IQuota {
-  const { name, store, limit, window, runtime, message } = options;
+  const { name, limit, window, message } = options;
+  const store = requireMethods('createQuota', 'store', options.store, [
+    'read',
+    'reserve',
+    'adjust',
+  ]);
+  const runtime = requireMethods('createQuota', 'runtime', options.runtime, [
+    'now',
+    'hrtime',
+    'uuid',
+  ]);
   if (message !== undefined && (typeof message !== 'string' || message.length === 0)) {
     throw new TypeError('Quota message must be a non-empty string');
   }

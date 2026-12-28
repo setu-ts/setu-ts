@@ -10,11 +10,12 @@ import {
   createD1DataSource,
   D1_UNKNOWN_COLUMN_PATTERNS,
 } from '../../../src/database/d1-data-source.ts';
+import { D1_CONFIGURED_COLUMN_CASES } from '../../d1-configured-column-cases.ts';
 import { D1_COLUMN_CASES } from '../../d1-column-cases.ts';
 import { RecordingD1, SqliteD1 } from '../../d1-fakes.ts';
 
 describe('columns a D1 table does not have', () => {
-  for (const [name, run] of Object.entries(D1_COLUMN_CASES)) {
+  for (const [name, run] of Object.entries({ ...D1_COLUMN_CASES, ...D1_CONFIGURED_COLUMN_CASES })) {
     it(name, () => run(new SqliteD1()));
   }
 });

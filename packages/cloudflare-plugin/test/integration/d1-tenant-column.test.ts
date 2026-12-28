@@ -52,14 +52,14 @@ type Call = (
   >,
 ) => Promise<unknown>;
 
-/** The calls that name the tenant column to D1 without reading a row first. */
+/** The calls that name the tenant column in their statements. */
 const CALLS: Readonly<Record<string, Call>> = {
   findAll: (store) => store.findAll('t1', 'Note'),
   find: (store) => store.find('t1', 'Note', { title: 'one' }),
   create: (store) => store.create('t1', 'Note', { id: 'n3', title: 'three' }),
 };
 
-/** The calls by key, which read the row first. */
+/** The calls that address the row by key. */
 const KEYED: Readonly<Record<string, Call>> = {
   findById: (store) => store.findById('t1', 'Note', 'n1'),
   update: (store) => store.update('t1', 'Note', 'n1', { title: 'new' }),
@@ -81,7 +81,7 @@ describe('the tenant column on D1', () => {
           const error = await failure(call(store));
           expect(error).toBeInstanceOf(TenantColumnUnresolvedError);
           expect((error as Error).message).toContain(`tenant column "${column}"`);
-          expect((error as Error).cause).toBeInstanceOf(UnknownPayloadFieldError);
+          expect((error as Error).cause).toBeUndefined();
           expect(httpStatusHintOf(error)).toBeUndefined();
           expect(await titles(db)).toEqual(['one', 'two']);
         });
@@ -89,15 +89,12 @@ describe('the tenant column on D1', () => {
     );
   }
 
-  it.each(Object.entries(KEYED))(
-    'finds no row by key without the column in %s',
-    async (_name, call) => {
-      await withStore('tenantId', async (store, db) => {
-        expect([null, false]).toContain(await call(store));
-        expect(await titles(db)).toEqual(['one', 'two']);
-      });
-    },
-  );
+  it.each(Object.entries(KEYED))('refuses a missing tenant column in %s', async (_name, call) => {
+    await withStore('tenantId', async (store, db) => {
+      await expect(call(store)).rejects.toBeInstanceOf(TenantColumnUnresolvedError);
+      expect(await titles(db)).toEqual(['one', 'two']);
+    });
+  });
 
   it('answers a configuration error for a read in a unit of work', async () => {
     await withStore('tenantId', async (store, db) => {

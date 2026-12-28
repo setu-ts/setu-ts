@@ -49,6 +49,26 @@ The paths you leave out are now served at their defaults. To serve only `/live`,
 `endpoints: { health: undefined, live: '/live', ready: undefined }`. Set all three to `undefined` to
 serve none.
 
+### Handle `DatabaseTimeoutError` for a lost connection
+
+**Who:** apps that retry or alert on `DatabaseUnavailableError` or a `503`.
+
+- Handle `DatabaseTimeoutError` with reason `connection-lost` as well.
+- After it, repeat a write only if the write is idempotent.
+
+### Correct `tenantColumn` and `blindIndex.column` names
+
+**Who:** apps that see `TenantColumnUnresolvedError` or `FieldEncryptionConfigError` in the log.
+
+- Write the name exactly as in the table; the log names it.
+- On Prisma, and for encryption on Drizzle, write the model's property name.
+
+### Name the key column of a D1 table, not `rowid`
+
+**Who:** apps on D1 that write `rowid`, `oid` or `_rowid_`.
+
+- Write the key column by its own name.
+
 ### Read an auth or session store error from `cause`
 
 **Who:** applications with their own session, TOTP, refresh-token, passkey, quota or rate-limit
@@ -861,11 +881,12 @@ the tenant store answers `null` for it under every isolation strategy.
 
 ### Handle `database-unconfirmed` like a timeout
 
-**Who:** MongoDB applications that retry on a 503, or list the database problem types.
+**Who:** MongoDB and PostgreSQL applications that retry on a 503, or list the database problem
+types.
 
-An applied write whose write concern was not met, or one that the server interrupted (`11601`), now
-answers 504 with the type `database-unconfirmed`: it may have been stored, so check before you
-repeat it.
+An applied write whose write concern was not met, one that the server interrupted (`11601`), or a
+PostgreSQL transaction whose result is unknown (`08007`) now answers 504 with the type
+`database-unconfirmed`: it may have been stored, so check before you repeat it.
 
 ### Handle a 409 at the commit (`SerializationConflictError`)
 

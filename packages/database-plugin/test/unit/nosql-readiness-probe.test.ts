@@ -102,6 +102,20 @@ for (const type of ['dynamodb', 'cosmos', 'bigtable'])
           await f.adapter.disconnect();
         }
       });
+    if (type !== 'bigtable')
+      it.each(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED'])(
+        'reports a connection lost with %s as false',
+        async (code) => {
+          const f = fixture(type);
+          await f.adapter.connect();
+          try {
+            f.fail(Object.assign(new Error('socket'), { code }));
+            expect(await f.adapter.isHealthy!()).toBe(false);
+          } finally {
+            await f.adapter.disconnect();
+          }
+        },
+      );
     it('rejects an unknown failure rather than treating it as a refusal', async () => {
       const f = fixture(type);
       await f.adapter.connect();

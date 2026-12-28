@@ -17,7 +17,7 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
-import { EntityNotFoundError } from '@setu-ts/common';
+import { describeValueKind, EntityNotFoundError } from '@setu-ts/common';
 import { httpStatusHintOf } from '@setu-ts/common';
 
 import { CloudflareUnsupportedError, D1Adapter } from '../../../src/index.ts';
@@ -40,6 +40,31 @@ describe('D1Adapter transactions — commit', () => {
       "D1 does not support 'serializable' transaction isolation",
     );
   });
+
+  it.each([
+    ['a list that holds a string', ['read committed'], 'read committed'],
+    ['a symbol', Symbol('serializable'), 'serializable'],
+    ['a promise', Promise.resolve('read committed'), 'read committed'],
+  ])(
+    'refuses a non-string isolation (%s) by naming only its kind, never its contents',
+    async (_label, isolation, hidden) => {
+      const { adapter } = await connected();
+      let caught: unknown;
+      try {
+        await adapter.beginTransaction({ isolation } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, _label).toBeInstanceOf(CloudflareUnsupportedError);
+      const message = (caught as Error).message;
+      expect(message, _label).toBe(
+        `D1 does not support ${describeValueKind(isolation)} transaction isolation. ` +
+          'Its deferred batch transaction has no isolation-level surface.',
+      );
+      // The value's contents stay out of the message.
+      expect(message, _label).not.toContain(hidden);
+    },
+  );
 
   it('flushes every buffered write as ONE batch, in order', async () => {
     const { db, adapter } = await connected();

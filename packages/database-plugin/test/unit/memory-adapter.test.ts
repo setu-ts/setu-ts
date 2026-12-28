@@ -18,6 +18,7 @@ import { DuplicateKeyError, httpStatusHintOf } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { EntityKey, IAdapterTransaction } from '@setu-ts/common';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
+import { compareOrderedRows, normalizeQuery } from '../../src/query/query-builder.ts';
 import { UnsupportedRawQueryError } from '../../src/errors.ts';
 
 describe('MemoryAdapter', () => {
@@ -900,5 +901,87 @@ describe('memory ordering with unconvertible values', () => {
     await expect(withObjectKeys.findPage!(next)).rejects.toThrow(
       "cannot mint a cursor from field 'id'",
     );
+  });
+});
+
+describe('instance sort order', () => {
+  class Value {
+    constructor(private readonly value: number | bigint | string) {}
+    [Symbol.toPrimitive](hint: string): number | bigint | string {
+      if (hint !== 'number') throw new Error('expected the number hint');
+      return this.value;
+    }
+  }
+  class Numeric {
+    constructor(private readonly value: number) {}
+    valueOf(): number {
+      return this.value;
+    }
+  }
+  class Text {
+    constructor(private readonly value: string) {}
+    toString(): string {
+      return this.value;
+    }
+  }
+
+  function* permutations<T>(items: readonly T[]): Generator<T[]> {
+    if (items.length === 0) yield [];
+    for (const [index, item] of items.entries()) {
+      for (const tail of permutations(items.filter((_, i) => i !== index))) yield [item, ...tail];
+    }
+  }
+
+  const values = [
+    new Numeric(NaN),
+    new Numeric(1),
+    new Value(3n),
+    new Numeric(5),
+    new Text('10'),
+    new Text('9'),
+    new Text('abc'),
+  ];
+  const rows = values.map((rank, id) => ({ id: String(id), rank }));
+  const order = (ordered: readonly Record<string, unknown>[]) =>
+    ordered.map((row) => row.id).join(',');
+  const asc = order(rows);
+  const desc = order(rows.toReversed());
+
+  it('compares every permutation in the same ascending and descending order', () => {
+    for (const permutation of permutations(rows)) {
+      expect(
+        order(permutation.toSorted((a, b) => compareOrderedRows(a, b, [['rank', 'asc']]))),
+      ).toBe(asc);
+      expect(
+        order(permutation.toSorted((a, b) => compareOrderedRows(a, b, [['rank', 'desc']]))),
+      ).toBe(desc);
+    }
+  });
+
+  it('finds every permutation in the same ascending and descending order', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const source = adapter.createDataSource('Rank');
+    const ascQuery = normalizeQuery({ orderBy: { rank: 'asc' } });
+    const descQuery = normalizeQuery({ orderBy: { rank: 'desc' } });
+    for (const permutation of permutations(rows)) {
+      for (const row of permutation) await source.create(row);
+      expect(order(await source.findAll(ascQuery))).toBe(asc);
+      expect(order(await source.findAll(descQuery))).toBe(desc);
+      for (const row of permutation) await source.delete(row.id);
+    }
+  });
+
+  it('uses the primitive conversion once per instance per comparison', () => {
+    let reads = 0;
+    class Rank {
+      valueOf(): number {
+        return ++reads;
+      }
+    }
+    expect(compareOrderedRows({ rank: new Rank() }, { rank: new Rank() }, [['rank', 'asc']])).toBe(
+      -1,
+    );
+    expect(reads).toBe(2);
   });
 });
