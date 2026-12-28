@@ -102,7 +102,7 @@ export function checkAddOptions(
   options: Pick<AddJobOptions, 'maxAttempts' | 'headers'> | undefined,
 ): Record<'maxAttempts', AddJobOptions['maxAttempts']> &
   Record<'headers', AddJobOptions['headers']> {
-  const given = checks.object('options', options);
+  const given = refusing(options, () => checks.object('options', options));
   const read = { maxAttempts: given?.maxAttempts, headers: given?.headers };
   return refusing([given, read], () => {
     const maxAttempts = checks.number('options.maxAttempts', read.maxAttempts, {

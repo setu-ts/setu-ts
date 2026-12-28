@@ -781,8 +781,10 @@ export class QueueService implements IQueue {
   }
 
   async add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
-    checkJobName(name);
-    checkJobData(data);
+    refusing(options, () => {
+      checkJobName(name);
+      checkJobData(data);
+    });
     const { headers, maxAttempts = this.#defaultMaxAttempts } = checkAddOptions(options);
     const id = this.#runtime.uuid();
     const now = this.#runtime.now();
@@ -894,7 +896,7 @@ export class QueueService implements IQueue {
   }
 
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
-    this.#refuseUnusableName(name);
+    refusing([processor, options], () => this.#refuseUnusableName(name));
     checkProcessor(processor, options);
     const concurrency = options?.concurrency ?? 1;
     // Whole 1–2147483647, refused at registration (plan M149 D1).
@@ -980,17 +982,17 @@ export class QueueService implements IQueue {
     if (this.#adapter.supportsRecurring === false || store === undefined) {
       throw new RecurringNotSupportedError(this.#adapterLabel());
     }
-    this.#refuseUnusableName(name);
     refusing(options, () => {
+      this.#refuseUnusableName(name);
       checks.required.object('options', options);
       if (options.id !== undefined) checkJobName(options.id, 'options.id');
       if (typeof options.cron !== 'string') {
         throw new TypeError("queue-plugin: 'options.cron' must be text");
       }
+      checkJobData(data);
     });
     const id = options.id ?? name;
     const cron = options.cron;
-    checkJobData(data);
     const raw = JSON.stringify({ id, name, cron, data });
     const implicit = options.id === undefined;
     await this.#changeSchedule(id, async (active) => {

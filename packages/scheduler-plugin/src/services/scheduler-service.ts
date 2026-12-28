@@ -596,7 +596,7 @@ export class SchedulerService implements IScheduler {
 
     checkJob(name, handler, options, intervalMs);
     if (!Number.isFinite(intervalMs) || intervalMs < 1) {
-      observeRefusedInput(intervalMs);
+      observeRefusedInput([intervalMs, options]);
       throw new RangeError(`Job '${name}': intervalMs must be a finite number >= 1`);
     }
 
@@ -643,7 +643,7 @@ export class SchedulerService implements IScheduler {
 
     checkJob(name, handler, options, delayMs);
     if (!Number.isFinite(delayMs) || delayMs < 0) {
-      observeRefusedInput(delayMs);
+      observeRefusedInput([delayMs, options]);
       throw new RangeError(`Job '${name}': delayMs must be a finite number >= 0`);
     }
 

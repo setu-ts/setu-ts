@@ -1075,6 +1075,17 @@ const pluginRows: readonly {
 }[] = [
   { place: 'cqrs-plugin: behaviors', run: (behaviors) => CqrsPlugin({ behaviors } as never) },
   {
+    place: 'cqrs-plugin: a list and an entry',
+    run: ([a, b]) => CqrsPlugin({ behaviors: a, commandHandlers: [b] } as never),
+  },
+  {
+    place: 'scheduler-plugin: job entries, at the start',
+    run: (jobs) =>
+      createApplication({
+        plugins: [RuntimePlugin(), SchedulerPlugin({ jobs } as never)],
+      }).start(),
+  },
+  {
     place: 'cqrs-plugin: handlers of both lists',
     run: ([a, b]) => CqrsPlugin({ commandHandlers: [a], queryHandlers: [b] } as never),
   },
@@ -1142,6 +1153,33 @@ const callRows: readonly {
     run: ({ queue }: { queue: IQueue }, [a, b]: unknown[]) =>
       queue.add('j', {}, (options as (a: unknown, b: unknown) => never)(a, b)),
   })),
+  {
+    place: 'queue add: a list as options',
+    run: ({ queue }, late) => queue.add('j', {}, late as never),
+  },
+  {
+    place: 'queue add: options beside a bad name',
+    run: ({ queue }, [a, b]) => queue.add('', {}, { delayMs: a, priority: b } as never),
+  },
+  {
+    place: 'queue process: options beside a bad name',
+    run: ({ queue }, [a, b]) => queue.process('', a as never, { timeoutMs: b } as never),
+  },
+  {
+    place: 'queue addRecurring: options beside bad data',
+    run: ({ queue }, [a, b]) =>
+      queue.addRecurring('j', undefined, { cron: '* * * * *', x: a, y: b } as never),
+  },
+  {
+    place: 'scheduler every: interval and data',
+    run: ({ scheduler }, [a, b]) =>
+      scheduler.every('j', a as number, () => undefined, { data: b } as never),
+  },
+  {
+    place: 'scheduler delay: delay and data',
+    run: ({ scheduler }, [a, b]) =>
+      scheduler.delay('j', a as number, () => undefined, { data: b } as never),
+  },
   {
     place: 'queue addRecurring: id and cron',
     run: ({ queue }, [a, b]) => queue.addRecurring('j', {}, { id: a, cron: b } as never),

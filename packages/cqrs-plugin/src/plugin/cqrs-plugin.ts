@@ -151,6 +151,17 @@ function checkHandlerEntry(
  * @since 0.1.0
  */
 export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
+  try {
+    return createCqrsPlugin(options);
+  } catch (refusal) {
+    // One value is named; the promises among all of them are observed.
+    observeRefusedInput(options);
+    throw refusal;
+  }
+}
+
+/** Builds the plugin of {@linkcode CqrsPlugin}, which reads the promises in refused options. */
+function createCqrsPlugin(options?: CqrsPluginOptions): IPlugin {
   const behaviors = readList('behaviors', options?.behaviors);
   const commandHandlers = readList('commandHandlers', options?.commandHandlers);
   const queryHandlers = readList('queryHandlers', options?.queryHandlers);
@@ -160,20 +171,14 @@ export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
   // a message naming the option and the entry's declared index. A factory
   // entry (a function) is checked when it is called at `onInit`, right after
   // it is resolved, so a wrong result still stops the start.
-  try {
-    for (const [index, behavior] of behaviors.entries()) {
-      if (typeof behavior !== 'function') checkBehavior(behavior, index);
-    }
-    for (const [index, entry] of commandHandlers.entries()) {
-      checkHandlerEntry(entry, index, 'commandHandlers');
-    }
-    for (const [index, entry] of queryHandlers.entries()) {
-      checkHandlerEntry(entry, index, 'queryHandlers');
-    }
-  } catch (refusal) {
-    // One entry is named; the promises among all of them are observed.
-    observeRefusedInput([behaviors, commandHandlers, queryHandlers]);
-    throw refusal;
+  for (const [index, behavior] of behaviors.entries()) {
+    if (typeof behavior !== 'function') checkBehavior(behavior, index);
+  }
+  for (const [index, entry] of commandHandlers.entries()) {
+    checkHandlerEntry(entry, index, 'commandHandlers');
+  }
+  for (const [index, entry] of queryHandlers.entries()) {
+    checkHandlerEntry(entry, index, 'queryHandlers');
   }
 
   // Split the two arms once, at plugin construction. Instances keep their
