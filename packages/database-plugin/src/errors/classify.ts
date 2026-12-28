@@ -978,6 +978,8 @@ function classifyFallback(
   //    not classes it could `instanceof`.
   for (const candidateName of names ?? (typeof name === 'string' ? [name] : [])) {
     const name = candidateName;
+    // Before the pool-cleared name it extends: this one interrupts a running call.
+    if (name === 'PoolClearedOnNetworkError') return 'timeout';
     if (name === 'MongoNetworkError') return mongoLoss ?? 'timeout';
     if (name === 'MongoNetworkTimeoutError' && mongoLoss === 'unavailable') return mongoLoss;
     if (name === 'MongoNetworkTimeoutError' || name === 'MongoOperationTimeoutError')

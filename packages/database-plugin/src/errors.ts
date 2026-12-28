@@ -781,9 +781,10 @@ export { SerializationConflictError } from '@setu-ts/common';
  * Thrown when the database, its connection pool, or its network is
  * temporarily unreachable. In the usual case the operation did **not** happen
  * and **may be retried**. A connection lost during a call is
- * `DatabaseTimeoutError` instead. With MongoDB's `retryWrites` a failed retry
- * can read as unavailable after a first attempt was sent, so retry a write
- * there only when it is idempotent (see `docs/problem-types.md`).
+ * `DatabaseTimeoutError` instead. When the driver repeats a call by itself
+ * (MongoDB's `retryWrites`, the AWS SDK), a failed repeat can read as
+ * unavailable after a first attempt was sent, so retry a write there only when
+ * it is idempotent (see `docs/problem-types.md`).
  *
  * The condition reaches the client as `503 Service Unavailable` — the
  * load-shedding status — instead of a masked `500`. **No `Retry-After` is

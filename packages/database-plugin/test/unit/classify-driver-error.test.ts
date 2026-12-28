@@ -1166,7 +1166,7 @@ describe('socket call stages', () => {
   );
 
   it('reads a Mongo network loss and lets handshake and pool errors outrank the socket cause', async () => {
-    const { MongoNetworkError } = await import('mongodb');
+    const { MongoNetworkError, MongoNetworkTimeoutError } = await import('mongodb');
     const errorModule = 'mongodb/lib/cmap/errors.js';
     const { PoolClearedError, PoolClearedOnNetworkError } = (await import(errorModule)) as {
       PoolClearedError: new (pool: { address: string }) => Error;
@@ -1187,6 +1187,12 @@ describe('socket call stages', () => {
     const interrupted = new PoolClearedOnNetworkError({ address: 'local' });
     expect(classifyDriverError(interrupted)).toBe('timeout');
     expect(isConnectionLostMidCall(interrupted)).toBe(true);
+    // As the driver raises it: the monitor's timeout is the cause.
+    const monitored = Object.assign(new PoolClearedOnNetworkError({ address: 'local' }), {
+      cause: new MongoNetworkTimeoutError('monitor timed out'),
+    });
+    expect(classifyDriverError(monitored)).toBe('timeout');
+    expect(isConnectionLostMidCall(monitored)).toBe(true);
   });
 
   it('reads a socket closed before the TLS setup ended as a failed connect', () => {
