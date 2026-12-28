@@ -1,6 +1,6 @@
 /** Parser-backed, non-executing analysis of setu.config.ts. @module */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { runInNewContext } from 'node:vm';
+import { createContext, Script } from 'node:vm';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ParserOptions, ParseResult } from '@babel/parser';
 import { isRecognizedSpecifier, UNDECIDABLE_IDENTIFIERS } from '../devtool/sources.ts';
@@ -52,6 +52,32 @@ export class ConfigParseTimeoutError extends SyntaxError {
   }
 }
 
+/** One context serves every parse: making a new one costs more than parsing a small file. */
+let parseRunner:
+  | { readonly script: Script; readonly context: { parse: (() => ParseResult) | undefined } }
+  | undefined;
+
+/**
+ * Runs one parse under the VM's time limit. The context only ever runs `parse()`; the parser itself
+ * belongs to the CLI's own realm, so parses share no state through the context.
+ */
+function runBounded(parse: () => ParseResult, timeout: number): ParseResult {
+  if (parseRunner === undefined) {
+    const context: { parse: (() => ParseResult) | undefined } = { parse: undefined };
+    createContext(context);
+    parseRunner = { script: new Script('parse()'), context };
+  }
+  const { script, context } = parseRunner;
+  const outer = context.parse;
+  context.parse = parse;
+  try {
+    return script.runInContext(context, { timeout }) as ParseResult;
+  } finally {
+    // The closure holds the project's source text, so it must not outlive its parse.
+    context.parse = outer;
+  }
+}
+
 /** Bounds each parse without passing project text to the VM as code. */
 export function wrapConfigParser(
   parser: ConfigParser,
@@ -65,13 +91,7 @@ export function wrapConfigParser(
       if (timeout < 1) throw new ConfigParseTimeoutError(PARSE_BUDGET_REASON);
       const start = performance.now();
       try {
-        return runInNewContext(
-          'parse()',
-          { parse: () => parser.parse(source, options) },
-          {
-            timeout,
-          },
-        ) as ParseResult;
+        return runBounded(() => parser.parse(source, options), timeout);
       } catch (error) {
         // The VM's timeout error comes from a different realm.
         if ((error as { readonly code?: unknown } | null)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT')

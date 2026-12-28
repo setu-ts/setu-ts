@@ -1,4 +1,4 @@
-import { runInNewContext } from 'node:vm';
+import type { Context, RunningScriptInNewContextOptions } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../../src/cli.ts';
 import type { TargetRuntime } from '../../../src/constants.ts';
@@ -29,7 +29,13 @@ import { readWorkspaceManifest } from '../../../src/workspace/manifest.ts';
 import { findUnwiredMember } from '../../../src/workspace/member-wiring.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
-const { heldSource, holdParse, clockShift, parseControl } = vi.hoisted(() => ({
+const { heldSource, holdParse, clockShift, parseControl, vmCalls } = vi.hoisted(() => ({
+  vmCalls: {
+    sources: [] as string[],
+    // Plain lists: the runner clears mocks between tests, and the context is made only once.
+    contexts: [] as object[],
+    run: vi.fn<(context: object, timeout: number | undefined) => void>(),
+  },
   heldSource: '/* wait for the parser */',
   clockShift: { ms: 0, onNextHold: 0 },
   parseControl: { canHold: (): boolean => true, inDeclaration: false },
@@ -46,12 +52,23 @@ vi.mock('node:vm', async (original) => {
   const vm = await original<typeof import('node:vm')>();
   return {
     ...vm,
-    runInNewContext: vi.fn<typeof vm.runInNewContext>((code, context, options) =>
-      vm.runInNewContext(code, context, {
-        ...(typeof options === 'object' ? options : {}),
-        timeout: Math.min(50, typeof options === 'object' ? (options.timeout ?? 50) : 50),
-      }),
-    ),
+    createContext(context: Context): Context {
+      vmCalls.contexts.push(context);
+      return vm.createContext(context);
+    },
+    Script: class extends vm.Script {
+      constructor(source: string) {
+        super(source);
+        vmCalls.sources.push(source);
+      }
+      override runInContext(context: Context, options: RunningScriptInNewContextOptions): unknown {
+        vmCalls.run({ ...context }, options.timeout);
+        return super.runInContext(context, {
+          ...options,
+          timeout: Math.min(50, options.timeout ?? 50),
+        });
+      }
+    },
   };
 });
 
@@ -127,12 +144,73 @@ describe('config parser timeout', () => {
     const parse = vi.fn<ConfigParser['parse']>(() => result);
     const parser = await loadConfigParser(() => Promise.resolve({ parse }), 50);
     expect(parser.parse(source, CONFIG_PARSER_OPTIONS)).toBe(result);
-    const [script, context, options] = vi.mocked(runInNewContext).mock.lastCall!;
-    expect(script).toBe('parse()');
-    expect(Object.keys(context ?? {})).toEqual(['parse']);
-    expect(context).toEqual({ parse: expect.any(Function) });
-    expect(options).toEqual({ timeout: 50 });
+    expect(vmCalls.sources).toEqual(['parse()']);
+    expect(vmCalls.run).toHaveBeenLastCalledWith({ parse: expect.any(Function) }, 50);
     expect(parse).toHaveBeenCalledExactlyOnceWith(source, CONFIG_PARSER_OPTIONS);
+  });
+
+  it('reuses one context after a timeout and after a parser that throws', async () => {
+    const { parse } = await import('@babel/parser');
+    const failure = new RangeError('too deep');
+    const parser = await loadConfigParser(
+      () =>
+        Promise.resolve({
+          parse: (input, options) => {
+            if (input === 'throw') throw failure;
+            return parse(input, options);
+          },
+        }),
+      50,
+    );
+    const statements = (source: string): number => parser.parse(source).program.body.length;
+    expect(statements('const first = 1;')).toBe(1);
+    expect(() => parser.parse(heldSource)).toThrow(ConfigParseTimeoutError);
+    expect(statements('const a = 1; const b = 2;')).toBe(2);
+    expect(() => parser.parse('throw')).toThrow(failure);
+    expect(statements('const a = 1; const b = 2; const c = 3;')).toBe(3);
+    expect(vmCalls.contexts).toHaveLength(1);
+    expect(vmCalls.sources).toHaveLength(1);
+  });
+
+  it('keeps nothing of a parse once it has ended, whatever its outcome', async () => {
+    const { parse } = await import('@babel/parser');
+    const parser = await loadConfigParser(
+      () =>
+        Promise.resolve({
+          parse: (input, options) => {
+            if (input === 'throw') throw new SyntaxError('cannot parse');
+            return parse(input, options);
+          },
+        }),
+      50,
+    );
+    parser.parse('const only = 1;');
+    const [context] = vmCalls.contexts;
+    expect(context).toEqual({ parse: undefined });
+    expect(() => parser.parse('throw')).toThrow(SyntaxError);
+    expect(context).toEqual({ parse: undefined });
+    expect(() => parser.parse(heldSource)).toThrow(ConfigParseTimeoutError);
+    expect(context).toEqual({ parse: undefined });
+  });
+
+  it('gives a parse that starts another one its own closure back', async () => {
+    const { parse } = await import('@babel/parser');
+    const inner = await loadConfigParser(() => Promise.resolve({ parse }), 50);
+    const outer = await loadConfigParser(
+      () =>
+        Promise.resolve({
+          parse: (input, options) => {
+            expect(inner.parse('const a = 1; const b = 2;').program.body).toHaveLength(2);
+            expect(context).toEqual({ parse: expect.any(Function) });
+            return parse(input, options);
+          },
+        }),
+      50,
+    );
+    inner.parse('const only = 1;');
+    const [context] = vmCalls.contexts;
+    expect(outer.parse('const only = 1;').program.body).toHaveLength(1);
+    expect(context).toEqual({ parse: undefined });
   });
 
   it.each([SyntaxError, RangeError])('preserves the original %s and its line', async (Kind) => {
@@ -181,9 +259,9 @@ describe('config parser timeout', () => {
         clock.mockRestore();
       }
       expect(() => parser.parse(heldSource)).toThrow(ConfigParseTimeoutError);
-      const attempts = vi.mocked(runInNewContext).mock.calls.length;
+      const attempts = vmCalls.run.mock.calls.length;
       expect(() => parser.parse('const third = true;')).toThrow(/budget was exhausted/);
-      expect(runInNewContext).toHaveBeenCalledTimes(attempts);
+      expect(vmCalls.run).toHaveBeenCalledTimes(attempts);
     }, 40);
     expect(parser.parse('const third = true;').program.body).toHaveLength(1);
   });
@@ -715,9 +793,9 @@ describe('config parser timeout', () => {
     await withConfigParseTimeBudget(async () => {
       const unreadable = [`${config} (does not parse, not read)`];
       expect((await read(heldSource)).unresolved).toEqual(unreadable);
-      const attempts = vi.mocked(runInNewContext).mock.calls.length;
+      const attempts = vmCalls.run.mock.calls.length;
       expect((await read('export {};')).unresolved).toEqual(unreadable);
-      expect(runInNewContext).toHaveBeenCalledTimes(attempts);
+      expect(vmCalls.run).toHaveBeenCalledTimes(attempts);
     }, 40);
   });
 

@@ -156,6 +156,7 @@ function fixture(text: string): { reads: Read[]; visits: number } {
 }
 
 describe('registered logger reads', () => {
+  // It type-checks every package's source, which passed 60 s on a busy CI runner.
   it('guards every executable registry read except the declared exceptions', () => {
     const files = readdirSync('packages', { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name !== 'starters')
@@ -174,7 +175,7 @@ describe('registered logger reads', () => {
         row.count,
       );
     }
-  }, 60_000);
+  }, 180_000);
 
   it('resolves token and guard aliases, respects shadowing and ignores template contents', () => {
     const found = fixture(`
