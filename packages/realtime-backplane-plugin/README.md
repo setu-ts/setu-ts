@@ -219,12 +219,12 @@ On `'redis'`, a frame published while a connection is down is lost:
 - **A publish before `connect()` or after `close()` rejects** rather than resolving, so a frame sent
   nowhere reads as a failure. Earlier releases resolved it without sending.
 - **`close()` after a successful backplane open releases both clients the plugin created, even
-  during an outage.** Each step runs even when an earlier one fails, a connection whose QUIT fails
-  is force-closed through `disconnect()` (without it, ioredis reconnects and re-subscribes once an
-  unreachable server returns), and the first failure is rethrown afterwards, so a shutdown during an
-  outage is reported rather than leaving connections reconnecting behind it. UNSUBSCRIBE and each
-  QUIT wait at most 5 seconds (or `commandTimeoutMs`, when shorter, on a built client), so `close()`
-  takes at most about 15 seconds against a silent server.
+  during an outage.** Each step runs even when an earlier one fails, a connection whose QUIT fails,
+  or that is not ready, is force-closed through `disconnect()` (without it, ioredis reconnects and
+  re-subscribes once an unreachable server returns), and the first failure is rethrown afterwards,
+  so a shutdown during an outage is reported rather than leaving connections reconnecting behind it.
+  UNSUBSCRIBE and each QUIT wait at most 5 seconds (or `commandTimeoutMs`, when shorter, on a built
+  client), so `close()` takes at most about 15 seconds against a silent server.
 - **`close()` ends an open still waiting on SUBSCRIBE, with a finite bound or with
   `commandTimeoutMs: 0`.** It cancels the wait and force-disconnects owned connections. An open
   overtaken later, during the publisher-ready wait, bypasses waiting on UNSUBSCRIBE or QUIT only

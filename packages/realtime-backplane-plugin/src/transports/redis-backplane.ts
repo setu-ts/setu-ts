@@ -585,7 +585,8 @@ export class RedisBackplane implements IRealtimeBackplane {
 
   /**
    * Leaves the topic, removes the listener this transport added, and ends the
-   * clients it owns, with disconnect as the fallback on a failed QUIT.
+   * clients it owns: with QUIT, or with disconnect when QUIT fails or the
+   * connection is not ready.
    *
    * A client the application passed in stays open for the application on every
    * path — normal stop, a failed or cancelled open, a timeout — unless a factory
